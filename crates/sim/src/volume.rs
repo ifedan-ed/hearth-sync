@@ -1,0 +1,196 @@
+//! What each kind of volume does with names, as modelled rules.
+//!
+//! The simulated disk takes these rules from here, written from the
+//! operating systems' documented behaviour (docs/sync.md 3.8 has the
+//! table), not from the engine's own name handling: if the engine's idea
+//! of a volume is wrong, the simulated volume disagrees with it and a run
+//! shows it. What is modelled:
+//!
+//! | Volume | Case | Unicode forms | Stored form | Refused names |
+//! | --- | --- | --- | --- | --- |
+//! | ext4 | sensitive | different bytes are different names | as given | `/`, NUL, over 255 bytes |
+//! | APFS | insensitive, preserving | one name (compares normalised) | as given | not UTF-8, over 255 UTF-16 units |
+//! | HFS+ | insensitive, preserving | one name | decomposed (NFD) | as APFS |
+//! | NTFS | insensitive (upper-case table), preserving | different code points are different names | as given | Windows' characters, trailing dot or space, device names, over 255 UTF-16 units |
+//! | FAT, exFAT | as NTFS | as NTFS | as given | as NTFS |
+//!
+//! Not modelled: ext4's per-folder casefold attribute, NTFS's per-folder
+//! case sensitivity, 8.3 short names, path length limits of 260 and
+//! 32,767 (the engine works below one root; docs/sim.md lists this).
+
+use hearth_sync_core::names::VolumeRules;
+use unicode_normalization::UnicodeNormalization;
+
+/// A kind of volume a device's sync root is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VolumeKind {
+    /// ext4, btrfs, xfs.
+    Ext4,
+    /// APFS, case-insensitive (macOS's default).
+    Apfs,
+    /// HFS+ (macOS's older volumes, disk images).
+    HfsPlus,
+    /// NTFS.
+    Ntfs,
+    /// FAT32 and exFAT.
+    Fat,
+}
+
+impl VolumeKind {
+    /// Every kind, for generators.
+    pub const ALL: [VolumeKind; 5] = [
+        VolumeKind::Ext4,
+        VolumeKind::Apfs,
+        VolumeKind::HfsPlus,
+        VolumeKind::Ntfs,
+        VolumeKind::Fat,
+    ];
+
+    /// The word for it in scenario files (the reference model's words).
+    pub fn code(self) -> &'static str {
+        match self {
+            VolumeKind::Ext4 => "ext4",
+            VolumeKind::Apfs => "apfs",
+            VolumeKind::HfsPlus => "hfsplus",
+            VolumeKind::Ntfs => "ntfs",
+            VolumeKind::Fat => "fat",
+        }
+    }
+
+    /// The kind a word names.
+    pub fn from_code(code: &str) -> Option<VolumeKind> {
+        VolumeKind::ALL.into_iter().find(|v| v.code() == code)
+    }
+
+    /// What the real file system crate's probe would tell the engine about
+    /// this volume (the engine's `Config::volume`).
+    pub fn rules(self) -> VolumeRules {
+        match self {
+            VolumeKind::Ext4 => VolumeRules::LINUX,
+            VolumeKind::Apfs | VolumeKind::HfsPlus => VolumeRules::MACOS,
+            VolumeKind::Ntfs | VolumeKind::Fat => VolumeRules::WINDOWS,
+        }
+    }
+
+    /// The form a name is stored in when created with `name`.
+    pub fn stored(self, name: &[u8]) -> Vec<u8> {
+        match (self, std::str::from_utf8(name)) {
+            (VolumeKind::HfsPlus, Ok(s)) => s.nfd().collect::<String>().into_bytes(),
+            _ => name.to_vec(),
+        }
+    }
+
+    /// The comparison key: two names with one key are one name on this
+    /// volume (a lookup of either finds the other).
+    pub fn key(self, name: &[u8]) -> Vec<u8> {
+        let Ok(s) = std::str::from_utf8(name) else {
+            return name.to_vec();
+        };
+        match self {
+            VolumeKind::Ext4 => name.to_vec(),
+            // Normalisation-insensitive and case-insensitive: decompose,
+            // fold case, compose again (so the key is stable whatever form
+            // came in).
+            VolumeKind::Apfs | VolumeKind::HfsPlus => {
+                let folded: String = s.nfd().flat_map(char::to_lowercase).collect();
+                folded.nfc().collect::<String>().into_bytes()
+            }
+            // NTFS compares UTF-16 units through its upper-case table: one
+            // unit to one unit, no normalisation.
+            VolumeKind::Ntfs | VolumeKind::Fat => s
+                .chars()
+                .map(|c| {
+                    let mut up = c.to_uppercase();
+                    match (up.next(), up.next()) {
+                        (Some(u), None) if u.len_utf16() == c.len_utf16() => u,
+                        _ => c,
+                    }
+                })
+                .collect::<String>()
+                .into_bytes(),
+        }
+    }
+
+    /// Whether this volume can hold a name at all.
+    pub fn holds(self, name: &[u8]) -> bool {
+        if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
+            return false;
+        }
+        if self == VolumeKind::Ext4 {
+            return name.len() <= 255 && !name.contains(&0);
+        }
+        let Ok(s) = std::str::from_utf8(name) else {
+            return false;
+        };
+        if s.encode_utf16().count() > 255 {
+            return false;
+        }
+        match self {
+            VolumeKind::Apfs | VolumeKind::HfsPlus => !s.contains('\0'),
+            VolumeKind::Ntfs | VolumeKind::Fat => windows_holds(s),
+            VolumeKind::Ext4 => true,
+        }
+    }
+}
+
+/// Windows' name rules (the Win32 layer every program goes through).
+fn windows_holds(s: &str) -> bool {
+    if s.chars()
+        .any(|c| (c as u32) < 32 || matches!(c, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    if s.ends_with('.') || s.ends_with(' ') {
+        return false;
+    }
+    // The device names, alone or with any extension, in any case, also
+    // with spaces before the dot; COM and LPT with 1-9 and the superscript
+    // digits Windows also reserves.
+    let stem = s.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let upper = stem.to_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return false;
+    }
+    for prefix in ["COM", "LPT"] {
+        if let Some(rest) = upper.strip_prefix(prefix) {
+            let mut cs = rest.chars();
+            if let (Some(d), None) = (cs.next(), cs.next())
+                && matches!(d, '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_as_each_volume_treats_them() {
+        let nfc = "Caf\u{e9}".as_bytes();
+        let nfd = "Cafe\u{301}".as_bytes();
+        assert_ne!(VolumeKind::Ext4.key(nfc), VolumeKind::Ext4.key(nfd));
+        assert_eq!(
+            VolumeKind::Apfs.key(nfc),
+            VolumeKind::Apfs.key(b"CAFE\xcc\x81")
+        );
+        assert_ne!(VolumeKind::Ntfs.key(nfc), VolumeKind::Ntfs.key(nfd));
+        assert_eq!(
+            VolumeKind::Ntfs.key(b"readme"),
+            VolumeKind::Ntfs.key(b"README")
+        );
+        assert_eq!(VolumeKind::HfsPlus.stored(nfc), nfd.to_vec());
+        assert!(!VolumeKind::Ntfs.holds(b"con.txt"));
+        assert!(!VolumeKind::Ntfs.holds(b"COM1"));
+        assert!(VolumeKind::Ntfs.holds(b"COM10"));
+        assert!(!VolumeKind::Ntfs.holds(b"a."));
+        assert!(!VolumeKind::Fat.holds(b"a:b"));
+        assert!(VolumeKind::Apfs.holds(b"a:b"));
+        assert!(VolumeKind::Ext4.holds(b"\xff\xfe"));
+        assert!(!VolumeKind::Apfs.holds(b"\xff\xfe"));
+        assert!(!VolumeKind::Ext4.holds(&[b'a'; 256]));
+    }
+}

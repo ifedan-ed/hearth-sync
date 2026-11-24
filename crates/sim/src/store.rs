@@ -1,0 +1,120 @@
+//! The engine's state database in a simulated run: the core's `MemStore`,
+//! with the device's process-death flag in front of every write.
+//!
+//! Why a wrapper: a simulated process dies at a numbered call to the disk
+//! or the network, in the middle of a step. Everything the dead process
+//! would still have done in that step must not happen; the disk and the
+//! link refuse their calls, and this refuses the database's writes, so the
+//! committed state is exactly what was committed before the death (I11).
+//! A power cut inside a commit is the core's own `fail_writes_after`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use hearth_sync_core::MemStore;
+use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
+use hearth_sync_core::names::NameKey;
+use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
+use hearth_sync_core::tree::{
+    ConflictRow, HeldRow, MountRow, NodeRecord, OpRow, ProblemRow, TransferRow,
+};
+
+/// The in-memory store with a kill switch.
+#[derive(Clone, Debug)]
+pub struct SimStore {
+    inner: MemStore,
+    dead: Rc<Cell<bool>>,
+    /// Batches committed (for logs).
+    pub commits: u64,
+}
+
+impl SimStore {
+    /// A store over a `MemStore`, refusing writes once `dead` is set.
+    pub fn new(inner: MemStore, dead: Rc<Cell<bool>>) -> SimStore {
+        SimStore {
+            inner,
+            dead,
+            commits: 0,
+        }
+    }
+}
+
+impl Store for SimStore {
+    fn meta(&self, key: MetaKey) -> StoreResult<Option<String>> {
+        self.inner.meta(key)
+    }
+    fn mounts(&self) -> StoreResult<Vec<MountRow>> {
+        self.inner.mounts()
+    }
+    fn node(&self, node: NodeId) -> StoreResult<Option<NodeRecord>> {
+        self.inner.node(node)
+    }
+    fn node_by_remote(&self, id: &RemoteId) -> StoreResult<Option<NodeId>> {
+        self.inner.node_by_remote(id)
+    }
+    fn nodes_by_file_id(&self, fid: FileId) -> StoreResult<Vec<NodeId>> {
+        self.inner.nodes_by_file_id(fid)
+    }
+    fn local_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
+        self.inner.local_children(parent)
+    }
+    fn local_child_by_key(&self, parent: NodeId, key: &NameKey) -> StoreResult<Option<NodeId>> {
+        self.inner.local_child_by_key(parent, key)
+    }
+    fn remote_children(&self, parent: &RemoteId) -> StoreResult<Vec<NodeId>> {
+        self.inner.remote_children(parent)
+    }
+    fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
+        self.inner.synced_children(parent)
+    }
+    fn mount_nodes(&self, mount: &MountId) -> StoreResult<Vec<NodeId>> {
+        self.inner.mount_nodes(mount)
+    }
+    fn count_nodes(&self, mount: &MountId) -> StoreResult<u64> {
+        self.inner.count_nodes(mount)
+    }
+    fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
+        self.inner.all_nodes()
+    }
+    fn ops(&self) -> StoreResult<Vec<OpRow>> {
+        self.inner.ops()
+    }
+    fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>> {
+        self.inner.transfer(op)
+    }
+    fn problems(&self) -> StoreResult<Vec<ProblemRow>> {
+        self.inner.problems()
+    }
+    fn held(&self) -> StoreResult<Vec<HeldRow>> {
+        self.inner.held()
+    }
+    fn conflicts(&self) -> StoreResult<Vec<ConflictRow>> {
+        self.inner.conflicts()
+    }
+    fn dirty(&self, after: Option<NodeId>, limit: usize) -> StoreResult<Vec<NodeId>> {
+        self.inner.dirty(after, limit)
+    }
+    fn waiters_on(&self, target: NodeId) -> StoreResult<Vec<NodeId>> {
+        self.inner.waiters_on(target)
+    }
+    fn waiting(&self, limit: usize) -> StoreResult<Vec<NodeId>> {
+        self.inner.waiting(limit)
+    }
+    fn remote_departed(&self) -> StoreResult<Vec<NodeId>> {
+        self.inner.remote_departed()
+    }
+    fn unselected(&self) -> StoreResult<Vec<NodeId>> {
+        self.inner.unselected()
+    }
+    fn apply(&mut self, batch: Batch) -> StoreResult<()> {
+        if self.dead.get() {
+            return Err(StoreError::Injected);
+        }
+        self.inner.apply(batch)?;
+        self.commits += 1;
+        Ok(())
+    }
+    fn fail_writes_after(&mut self, n: Option<usize>) {
+        self.inner.fail_writes_after(n);
+    }
+}

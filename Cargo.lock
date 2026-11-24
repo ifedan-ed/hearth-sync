@@ -286,6 +286,11 @@ version = "0.0.0"
 [[package]]
 name = "hearth-sync-sim"
 version = "0.0.0"
+dependencies = [
+ "hearth-sync-core",
+ "hearth-sync-model",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "hearth-sync-store"

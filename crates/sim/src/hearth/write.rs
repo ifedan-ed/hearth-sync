@@ -1,0 +1,749 @@
+//! The writing half of the contract: the rules every write obeys
+//! (sync-api.md 8), the write operations (9), names (13), and the web
+//! user's changes, which go through the same commit steps (8.6: every
+//! door ends in one place) without the sync API's conditions.
+//!
+//! Each operation checks, then commits in one go: a refused write changes
+//! nothing (no number taken, no version made), which is 8.2's "atomic,
+//! each one" in a single-threaded server.
+
+use hearth_sync_core::ids::{Cursor, Hash, Kind, RemoteId};
+use hearth_sync_core::remote::{
+    Details, Entry, FileCondition, GoneReason, Lock, MoveCondition, MoveRequest, RemoteError,
+    RemoteResult,
+};
+use unicode_normalization::{UnicodeNormalization, is_nfc};
+
+use super::{Ent, Hearth, Refusal, refuse, refuse0, removal_reason};
+
+/// The rights bits (sync-api.md 5.2; reading, 1, is never refused here):
+/// replace content.
+pub(crate) const UPDATE: u32 = 2;
+/// Create, be a move's target.
+pub(crate) const CREATE: u32 = 4;
+/// Delete, be a move's source.
+pub(crate) const DELETE: u32 = 8;
+
+/// Section 13: why Hearth refuses a name, if it does.
+pub fn name_refusal(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        return Some("empty");
+    }
+    if !is_nfc(name) {
+        return Some("not_nfc");
+    }
+    if name == "." || name == ".." {
+        return Some("dot");
+    }
+    if name.len() > super::sim_limits().name_bytes_max {
+        return Some("too_long");
+    }
+    if name.contains('/') || name.contains('\\') {
+        return Some("separator");
+    }
+    if name.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+        return Some("control");
+    }
+    if name.chars().all(char::is_whitespace) {
+        return Some("blank");
+    }
+    let lower = name.to_lowercase();
+    if lower == ".htaccess" || lower == ".part" {
+        return Some("reserved");
+    }
+    None
+}
+
+fn name_error(reason: &str) -> RemoteError {
+    refuse(
+        422,
+        "name_refused",
+        Details {
+            reason: Some(reason.to_owned()),
+            ..Details::default()
+        },
+    )
+}
+
+/// What a content write is: the refusal codes that apply to it differ.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteKind {
+    /// New bytes arrive (create, replace, copy, an upload's finish).
+    Content,
+    /// Names or places only (mkdir, move, delete).
+    Place,
+}
+
+impl Hearth {
+    /// The refusal standing on a path, if any (the path or a folder above
+    /// it is refused).
+    pub(crate) fn refusal_at(&self, path: &str, kind: WriteKind) -> Option<RemoteError> {
+        for (p, r) in &self.refused {
+            let covers = path == p || path.starts_with(&format!("{p}/"));
+            if !covers {
+                continue;
+            }
+            return match r {
+                Refusal::Locked => Some(refuse(
+                    423,
+                    "locked",
+                    Details {
+                        lock: Some(Lock {
+                            kind: "webdav".into(),
+                            by: "ada".into(),
+                            until_us: None,
+                        }),
+                        ..Details::default()
+                    },
+                )),
+                Refusal::Forbidden => Some(refuse0(403, "no_permission")),
+                Refusal::Infected if kind == WriteKind::Content => Some(refuse0(422, "infected")),
+                Refusal::Quota if kind == WriteKind::Content => Some(refuse0(507, "quota")),
+                _ => None,
+            };
+        }
+        None
+    }
+
+    /// Bytes the home mount holds (what the quota counts).
+    fn used(&self) -> u64 {
+        self.state
+            .entries
+            .values()
+            .filter(|e| e.storage == "home:1" && e.kind == Kind::File)
+            .map(|e| e.bytes.len() as u64)
+            .sum()
+    }
+
+    /// 507 when `adding` more bytes would exceed the quota of `storage`.
+    pub(crate) fn quota_check(&self, storage: &str, adding: u64) -> RemoteResult<()> {
+        match self.quota {
+            Some(q) if storage == "home:1" && self.used().saturating_add(adding) > q => {
+                Err(refuse0(507, "quota"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The mount's rights allow `bits` for the entry's storage.
+    pub(crate) fn rights(&self, storage: &str, bits: u32) -> RemoteResult<()> {
+        let ok = self
+            .state
+            .mounts
+            .iter()
+            .any(|m| m.storage == storage && m.present && m.perms & bits == bits);
+        if ok {
+            Ok(())
+        } else {
+            Err(refuse0(403, "no_permission"))
+        }
+    }
+
+    fn precondition(&self, failed: &str, e: &Ent) -> RemoteError {
+        refuse(
+            412,
+            "precondition",
+            Details {
+                failed: Some(failed.to_owned()),
+                entry: Some(self.wire(e)),
+                ..Details::default()
+            },
+        )
+    }
+
+    /// Checks a file condition against the file as it is now (8.1).
+    pub(crate) fn file_condition(&self, e: &Ent, c: &FileCondition) -> RemoteResult<()> {
+        match c {
+            FileCondition::IfMatch(t) => {
+                if e.etag.as_deref() == Some(t.0.as_str()) {
+                    Ok(())
+                } else {
+                    Err(self.precondition("ifMatch", e))
+                }
+            }
+            FileCondition::IfHash(h) => match e.hash {
+                None => Err(refuse(
+                    409,
+                    "hash_unknown",
+                    Details {
+                        entry: Some(self.wire(e)),
+                        ..Details::default()
+                    },
+                )),
+                Some(x) if x == *h => Ok(()),
+                Some(_) => Err(self.precondition("ifHash", e)),
+            },
+        }
+    }
+
+    /// The folder a create or move puts something in, checked.
+    pub(crate) fn target_folder(&self, parent: &RemoteId) -> RemoteResult<Ent> {
+        let p = self.live(parent).ok_or_else(|| refuse0(404, "not_found"))?;
+        if p.kind != Kind::Folder {
+            return Err(refuse(
+                409,
+                "not_folder",
+                Details {
+                    entry: Some(self.wire(p)),
+                    ..Details::default()
+                },
+            ));
+        }
+        Ok(p.clone())
+    }
+
+    /// The live entry named exactly `name` in a folder.
+    pub(crate) fn child_named(&self, folder: u64, name: &str) -> Option<&Ent> {
+        self.children(folder)
+            .into_iter()
+            .map(|c| &self.state.entries[&c])
+            .find(|e| e.name == name)
+    }
+
+    fn exists_error(&self, e: &Ent) -> RemoteError {
+        refuse(
+            409,
+            "exists",
+            Details {
+                entry: Some(self.wire(e)),
+                ..Details::default()
+            },
+        )
+    }
+
+    /// Everything a create in `parent` under `name` must pass before any
+    /// byte counts (9.1, 9.4, 10.1).
+    pub(crate) fn create_checks(
+        &self,
+        parent: &RemoteId,
+        name: &str,
+        kind: WriteKind,
+        size: u64,
+    ) -> RemoteResult<Ent> {
+        let p = self.target_folder(parent)?;
+        if let Some(r) = name_refusal(name) {
+            return Err(name_error(r));
+        }
+        self.rights(&p.storage, CREATE)?;
+        if let Some(e) = self.child_named(p.id, name) {
+            return Err(self.exists_error(e));
+        }
+        let path = format!("{}/{name}", self.path_of(p.id).unwrap_or_default());
+        if let Some(err) = self.refusal_at(path.trim_start_matches('/'), kind) {
+            return Err(err);
+        }
+        if kind == WriteKind::Content {
+            self.quota_check(&p.storage, size)?;
+        }
+        Ok(p)
+    }
+
+    /// Makes a new entry (the commit step every door shares).
+    pub(crate) fn commit_create(
+        &mut self,
+        parent: &Ent,
+        name: &str,
+        kind: Kind,
+        bytes: Vec<u8>,
+        mtime_us: i64,
+        exec: bool,
+    ) -> Entry {
+        let id = self.state.next_id;
+        self.state.next_id += 1;
+        let seq = self.next_seq(&parent.storage);
+        let etag = (kind == Kind::File).then(|| self.new_etag(&bytes));
+        let e = Ent {
+            id,
+            storage: parent.storage.clone(),
+            parent: Some(parent.id),
+            name: name.to_owned(),
+            kind,
+            hash: (kind == Kind::File).then(|| Hash::of(&bytes)),
+            bytes,
+            etag,
+            mtime_us,
+            exec,
+            seq,
+            placed_seq: None,
+            trashed: false,
+        };
+        self.state.entries.insert(id, e);
+        self.wire(&self.state.entries[&id])
+    }
+
+    /// Replaces a file's bytes (the commit step every door shares). The
+    /// replaced content becomes a version where the mount keeps them. A
+    /// write that changes nothing changes nothing (9.2).
+    pub(crate) fn commit_replace(
+        &mut self,
+        id: u64,
+        bytes: Vec<u8>,
+        mtime_us: i64,
+        exec: Option<bool>,
+    ) -> Entry {
+        let e = self.state.entries[&id].clone();
+        let hash = Hash::of(&bytes);
+        let exec = exec.unwrap_or(e.exec);
+        if e.hash == Some(hash) && e.mtime_us == mtime_us && e.exec == exec {
+            return self.wire(&e);
+        }
+        let content_changed = e.hash != Some(hash) || e.bytes != bytes;
+        let keeps = self.mount_of(&e).is_some_and(|m| m.versions);
+        if content_changed && keeps {
+            self.state.versions.insert(Hash::of(&e.bytes));
+        } else if content_changed {
+            self.finally_removed.insert(Hash::of(&e.bytes));
+        }
+        let seq = self.next_seq(&e.storage);
+        let etag = self.new_etag(&bytes);
+        let n = self.state.entries.get_mut(&id).expect("checked above");
+        n.bytes = bytes;
+        n.hash = Some(hash);
+        n.mtime_us = mtime_us;
+        n.exec = exec;
+        n.seq = seq;
+        n.etag = Some(etag);
+        self.wire(&self.state.entries[&id])
+    }
+
+    /// Moves or renames, keeping the id, also into another storage of the
+    /// primary store (9.5): the old mount is given one `moved` marker, the
+    /// new one an upsert; a move inside a mount leaves an inner marker
+    /// with the entry's new number (6.2, 6.3).
+    pub(crate) fn commit_move(&mut self, id: u64, parent: &Ent, name: &str) -> Entry {
+        let e = self.state.entries[&id].clone();
+        let cross = e.storage != parent.storage;
+        if cross {
+            let ids = self.subtree(id);
+            let old = self.next_seq(&e.storage);
+            self.mark(&e.storage, id, old, GoneReason::Moved, false);
+            for i in &ids {
+                if let Some(x) = self.state.entries.get_mut(i) {
+                    x.storage = parent.storage.clone();
+                }
+            }
+        }
+        let seq = self.next_seq(&parent.storage);
+        if !cross {
+            self.mark(&e.storage, id, seq, GoneReason::Moved, true);
+        }
+        let etag = (e.kind == Kind::File).then(|| self.new_etag(&e.bytes));
+        let n = self.state.entries.get_mut(&id).expect("checked above");
+        n.parent = Some(parent.id);
+        n.name = name.to_owned();
+        n.seq = seq;
+        if etag.is_some() {
+            n.etag = etag;
+        }
+        if n.kind == Kind::Folder {
+            n.placed_seq = Some(seq);
+        }
+        if cross {
+            // Contents keep their numbers (6.2) but count from now in their
+            // new storage's feed: a listing (the `list` flag) brings them.
+            let below: Vec<u64> = self.subtree(id).into_iter().skip(1).collect();
+            let head = self.state.storages[&parent.storage].head;
+            for i in below {
+                if let Some(x) = self.state.entries.get_mut(&i) {
+                    x.seq = x.seq.min(head);
+                }
+            }
+        }
+        self.wire(&self.state.entries[&id])
+    }
+
+    /// Removes an entry with everything below it: to the trash where the
+    /// mount has one, else for good (9.7). One number, one marker (for the
+    /// entry itself; 6.10).
+    pub(crate) fn commit_remove(&mut self, id: u64) -> GoneReason {
+        let e = self.state.entries[&id].clone();
+        let trash = self.mount_of(&e).is_some_and(|m| m.trash);
+        let reason = removal_reason(trash);
+        let ids = self.subtree(id);
+        let seq = self.next_seq(&e.storage);
+        self.mark(&e.storage, id, seq, reason, false);
+        for i in &ids {
+            if trash {
+                if let Some(x) = self.state.entries.get_mut(i) {
+                    x.trashed = true;
+                }
+            } else if let Some(x) = self.state.entries.remove(i)
+                && x.kind == Kind::File
+            {
+                self.finally_removed.insert(Hash::of(&x.bytes));
+            }
+        }
+        reason
+    }
+
+    // ----- the sync API's writes -----------------------------------------
+
+    /// 9.1.
+    pub(crate) fn create_file(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        body: &[u8],
+        hash: Hash,
+        mtime_us: i64,
+        exec: bool,
+    ) -> RemoteResult<Entry> {
+        if body.len() as u64 > super::sim_limits().body_max {
+            return Err(refuse0(413, "too_large"));
+        }
+        let p = self.create_checks(parent, name, WriteKind::Content, body.len() as u64)?;
+        if Hash::of(body) != hash {
+            return Err(refuse0(422, "hash_mismatch"));
+        }
+        Ok(self.commit_create(&p, name, Kind::File, body.to_vec(), mtime_us, exec))
+    }
+
+    /// The checks of a replace before any byte counts (9.2, 10.1).
+    pub(crate) fn replace_checks(
+        &self,
+        id: &RemoteId,
+        c: &FileCondition,
+        size: u64,
+    ) -> RemoteResult<Ent> {
+        let e = self
+            .live(id)
+            .ok_or_else(|| refuse0(404, "not_found"))?
+            .clone();
+        if e.kind == Kind::Folder {
+            return Err(refuse0(409, "is_folder"));
+        }
+        self.rights(&e.storage, UPDATE)?;
+        self.file_condition(&e, c)?;
+        if let Some(err) =
+            self.refusal_at(&self.path_of(e.id).unwrap_or_default(), WriteKind::Content)
+        {
+            return Err(err);
+        }
+        self.quota_check(&e.storage, size.saturating_sub(e.bytes.len() as u64))?;
+        Ok(e)
+    }
+
+    /// 9.2.
+    pub(crate) fn replace(
+        &mut self,
+        id: &RemoteId,
+        c: &FileCondition,
+        body: &[u8],
+        hash: Hash,
+        mtime_us: i64,
+    ) -> RemoteResult<Entry> {
+        if body.len() as u64 > super::sim_limits().body_max {
+            return Err(refuse0(413, "too_large"));
+        }
+        let e = self.replace_checks(id, c, body.len() as u64)?;
+        if Hash::of(body) != hash {
+            return Err(refuse0(422, "hash_mismatch"));
+        }
+        Ok(self.commit_replace(e.id, body.to_vec(), mtime_us, None))
+    }
+
+    /// 9.4: two devices making one folder make one folder.
+    pub(crate) fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
+        let p = self.create_checks(parent, name, WriteKind::Place, 0)?;
+        let now = self.time.now_us();
+        Ok(self.commit_create(&p, name, Kind::Folder, Vec::new(), now, false))
+    }
+
+    /// 9.5.
+    pub(crate) fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
+        let e = self
+            .live(id)
+            .ok_or_else(|| refuse0(404, "not_found"))?
+            .clone();
+        if self.mount_of(&e).is_some_and(|m| m.root == e.id) {
+            return Err(refuse0(403, "mount_root"));
+        }
+        let target = self
+            .live(&req.parent)
+            .ok_or_else(|| refuse0(404, "not_found"))?
+            .clone();
+        // Already there: done, whatever the conditions say (8.5).
+        if e.parent == Some(target.id) && e.name == req.name {
+            return Ok(self.wire(&e));
+        }
+        if target.kind != Kind::Folder {
+            return Err(refuse0(409, "not_folder"));
+        }
+        match (&req.condition, e.kind) {
+            (MoveCondition::File(c), Kind::File) => self.file_condition(&e, c)?,
+            (MoveCondition::Folder(seq), Kind::Folder) => {
+                if *seq != e.seq {
+                    return Err(self.precondition("ifSeq", &e));
+                }
+            }
+            _ => return Err(refuse0(428, "precondition_required")),
+        }
+        if e.kind == Kind::Folder && self.subtree(e.id).contains(&target.id) {
+            return Err(refuse0(409, "into_itself"));
+        }
+        if let Some(r) = name_refusal(&req.name) {
+            return Err(name_error(r));
+        }
+        self.rights(&e.storage, DELETE)?;
+        self.rights(&target.storage, CREATE)?;
+        if let Some(x) = self.child_named(target.id, &req.name) {
+            return Err(self.exists_error(x));
+        }
+        let from = self.path_of(e.id).unwrap_or_default();
+        let to = format!(
+            "{}/{}",
+            self.path_of(target.id).unwrap_or_default(),
+            req.name
+        );
+        for p in [from.as_str(), to.trim_start_matches('/')] {
+            if let Some(err) = self.refusal_at(p, WriteKind::Place) {
+                return Err(err);
+            }
+        }
+        if e.kind == Kind::File && e.storage != target.storage {
+            self.quota_check(&target.storage, e.bytes.len() as u64)?;
+        }
+        Ok(self.commit_move(e.id, &target, &req.name))
+    }
+
+    /// 9.6.
+    pub(crate) fn copy(
+        &mut self,
+        id: &RemoteId,
+        parent: &RemoteId,
+        name: &str,
+        if_hash: Hash,
+    ) -> RemoteResult<Entry> {
+        let src = self
+            .live(id)
+            .ok_or_else(|| refuse0(404, "not_found"))?
+            .clone();
+        if src.kind == Kind::Folder {
+            return Err(refuse0(409, "is_folder"));
+        }
+        self.file_condition(&src, &FileCondition::IfHash(if_hash))?;
+        let p = self.create_checks(parent, name, WriteKind::Content, src.bytes.len() as u64)?;
+        Ok(self.commit_create(
+            &p,
+            name,
+            Kind::File,
+            src.bytes.clone(),
+            src.mtime_us,
+            src.exec,
+        ))
+    }
+
+    fn removal_checks(&self, e: &Ent) -> RemoteResult<()> {
+        if self.mount_of(e).is_some_and(|m| m.root == e.id) {
+            return Err(refuse0(403, "mount_root"));
+        }
+        self.rights(&e.storage, DELETE)?;
+        if let Some(err) =
+            self.refusal_at(&self.path_of(e.id).unwrap_or_default(), WriteKind::Place)
+        {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// 9.7, a file.
+    pub(crate) fn delete_file(
+        &mut self,
+        id: &RemoteId,
+        c: &FileCondition,
+    ) -> RemoteResult<GoneReason> {
+        let e = self
+            .live(id)
+            .ok_or_else(|| refuse0(404, "not_found"))?
+            .clone();
+        if e.kind == Kind::Folder {
+            return Err(refuse0(428, "precondition_required"));
+        }
+        self.removal_checks(&e)?;
+        self.file_condition(&e, c)?;
+        Ok(self.commit_remove(e.id))
+    }
+
+    /// 9.7, a folder: only if nothing at or below it has a number above the
+    /// cursor's; an expired or foreign cursor is 412, never 410.
+    pub(crate) fn delete_folder(
+        &mut self,
+        id: &RemoteId,
+        cursor: &Cursor,
+    ) -> RemoteResult<GoneReason> {
+        let e = self
+            .live(id)
+            .ok_or_else(|| refuse0(404, "not_found"))?
+            .clone();
+        if e.kind == Kind::File {
+            return Err(refuse0(428, "precondition_required"));
+        }
+        self.removal_checks(&e)?;
+        let Some(m) = self.mount_of(&e).map(|m| m.id.clone()) else {
+            return Err(refuse0(404, "not_found"));
+        };
+        let unchanged = match self.check_cursor(&m, cursor) {
+            Ok(f) => self
+                .subtree(e.id)
+                .iter()
+                .all(|i| self.state.entries[i].seq <= f.seq),
+            Err(_) => false,
+        };
+        if !unchanged {
+            return Err(self.precondition("unchangedSince", &e));
+        }
+        Ok(self.commit_remove(e.id))
+    }
+
+    // ----- the web user (a person in Hearth's web app) ---------------------
+
+    /// The web user writes a file at a path, new or replacing (WebDAV and
+    /// the web app normalise names to NFC: sync-api.md 16). False when it
+    /// cannot be done (no folder there, a folder at the name, a name
+    /// Hearth refuses).
+    pub fn web_write(&mut self, path: &str, bytes: Vec<u8>, create_only: bool) -> bool {
+        let path: String = path.nfc().collect();
+        let now = self.time.now_us();
+        if let Some(id) = self.at_path(&path) {
+            if create_only || self.state.entries[&id].kind != Kind::File {
+                return false;
+            }
+            self.commit_replace(id, bytes, now, None);
+            return true;
+        }
+        let (parent_path, name) = split_last(&path);
+        let Some(pid) = self.at_path(parent_path) else {
+            return false;
+        };
+        let p = self.state.entries[&pid].clone();
+        if p.kind != Kind::Folder || name_refusal(name).is_some() {
+            return false;
+        }
+        self.commit_create(&p, name, Kind::File, bytes, now, false);
+        true
+    }
+
+    /// The web user makes a folder.
+    pub fn web_mkdir(&mut self, path: &str) -> bool {
+        let path: String = path.nfc().collect();
+        if self.at_path(&path).is_some() {
+            return false;
+        }
+        let (parent_path, name) = split_last(&path);
+        let Some(pid) = self.at_path(parent_path) else {
+            return false;
+        };
+        let p = self.state.entries[&pid].clone();
+        if p.kind != Kind::Folder || name_refusal(name).is_some() {
+            return false;
+        }
+        let now = self.time.now_us();
+        self.commit_create(&p, name, Kind::Folder, Vec::new(), now, false);
+        true
+    }
+
+    /// The web user renames or moves (also between mounts, keeping the id).
+    pub fn web_rename(&mut self, from: &str, to: &str) -> bool {
+        let to: String = to.nfc().collect();
+        let Some(id) = self.at_path(from) else {
+            return false;
+        };
+        if self
+            .mount_of(&self.state.entries[&id])
+            .is_some_and(|m| m.root == id)
+        {
+            return false;
+        }
+        let (parent_path, name) = split_last(&to);
+        let Some(pid) = self.at_path(parent_path) else {
+            return false;
+        };
+        let p = self.state.entries[&pid].clone();
+        if p.kind != Kind::Folder
+            || name_refusal(name).is_some()
+            || self.subtree(id).contains(&pid)
+            || self.child_named(pid, name).is_some_and(|x| x.id != id)
+        {
+            return false;
+        }
+        self.commit_move(id, &p, name);
+        true
+    }
+
+    /// The web user deletes a file or a folder with all it holds.
+    pub fn web_delete(&mut self, path: &str) -> bool {
+        let Some(id) = self.at_path(path) else {
+            return false;
+        };
+        if self
+            .mount_of(&self.state.entries[&id])
+            .is_some_and(|m| m.root == id)
+        {
+            return false;
+        }
+        self.commit_remove(id);
+        true
+    }
+
+    /// The web user copies a file.
+    pub fn web_copy(&mut self, from: &str, to: &str) -> bool {
+        let Some(id) = self.at_path(from) else {
+            return false;
+        };
+        let src = self.state.entries[&id].clone();
+        if src.kind != Kind::File {
+            return false;
+        }
+        self.web_write(to, src.bytes, true)
+    }
+
+    /// A file changed on the storage behind Hearth's back (sync-api.md 6.10,
+    /// 18.2): found by the scanner with a new etag and number, its hash
+    /// unknown until the hashing job runs (`web_hash_all`).
+    pub fn backend_change(&mut self, path: &str, bytes: Vec<u8>) -> bool {
+        let Some(id) = self.at_path(path) else {
+            return false;
+        };
+        if self.state.entries[&id].kind != Kind::File {
+            return false;
+        }
+        let storage = self.state.entries[&id].storage.clone();
+        let seq = self.next_seq(&storage);
+        let etag = self.new_etag(&bytes);
+        let now = self.time.now_us();
+        let n = self.state.entries.get_mut(&id).expect("checked above");
+        n.bytes = bytes;
+        n.hash = None;
+        n.seq = seq;
+        n.etag = Some(etag);
+        n.mtime_us = now;
+        true
+    }
+
+    /// The hashing job: every file with an unknown hash gets it, a new
+    /// number and the same etag (18.2).
+    pub fn web_hash_all(&mut self) {
+        let ids: Vec<u64> = self
+            .state
+            .entries
+            .values()
+            .filter(|e| e.kind == Kind::File && e.hash.is_none())
+            .map(|e| e.id)
+            .collect();
+        for id in ids {
+            let storage = self.state.entries[&id].storage.clone();
+            let seq = self.next_seq(&storage);
+            let n = self.state.entries.get_mut(&id).expect("listed above");
+            n.hash = Some(Hash::of(&n.bytes));
+            n.seq = seq;
+        }
+    }
+}
+
+/// `a/b/c` -> (`a/b`, `c`); `c` -> (``, `c`).
+pub(crate) fn split_last(path: &str) -> (&str, &str) {
+    match path.rsplit_once('/') {
+        Some((a, b)) => (a, b),
+        None => ("", path),
+    }
+}
