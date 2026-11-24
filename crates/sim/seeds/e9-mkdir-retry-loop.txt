@@ -1,0 +1,20 @@
+# found: I7 [World] on 800be6e (9ff9aa8), reproduced on ebfb3f0 (ae4c094) (seed 33)
+# detail: not settled within 20000 steps: ["Lap"] still busy
+# status: open
+hearth-sync-scenario 1
+seed 33
+device "Lap" ntfs +19800
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "f9.txt" c6
+admin cursor-expire
+settle
+"Lap" delete "f9.txt"
+"Lap" mkdir "f9.txt"
+"Lap" edit "d1/f7.txt" c8
+web edit "d1/f7.txt" c9
+"Lap" mkdir "d2/d10"
+admin restore
+fault "Lap" lose-answer 1

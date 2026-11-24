@@ -1,0 +1,10 @@
+# found: run [Run] on 800be6e (9ff9aa8), reproduced on ebfb3f0 (ae4c094) (seed 27)
+# detail: the engine stopped: Store(Constraint("name key NameKey(\"σοφίασ\") in n2 already held by n3"))
+# status: open
+hearth-sync-scenario 1
+seed 27
+device "Desk" apfs -18000
+---
+web mkdir "d1"
+web create "d1/\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c10
+web create "d1/\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}" c11

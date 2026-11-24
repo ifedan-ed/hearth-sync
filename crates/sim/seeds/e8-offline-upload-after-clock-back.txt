@@ -1,0 +1,11 @@
+# found: I8 [Engine] on 800be6e (9ff9aa8), reproduced on ebfb3f0 (ae4c094) (seed 16)
+# detail: n3 not converged: local true, remote false, base false
+# status: open
+hearth-sync-scenario 1
+seed 16
+device "Lap" ext4 +46800
+mount "Team" trash=yes versions=no perms=31 at-start=yes
+---
+fault "Lap" offline
+"Lap" create "Team/n1.pdf" c1
+fault "Lap" skew -7200

@@ -384,10 +384,7 @@ impl<'r> World<'r> {
                     // minutes: docs/sync.md 3.10); then time moves on to
                     // it. The hourly retry of listed problems and the
                     // six-hourly rescan are not waited for.
-                    // A clock moved back delays a timer set before by as
-                    // much (docs/sim-findings.md, E8): that delay is waited
-                    // out too.
-                    let horizon = RETRY_HORIZON_NS + dev.clock.moved_back_ns();
+                    let horizon = RETRY_HORIZON_NS;
                     match wake_at {
                         Some(t) if t - dev.clock.now_ns() <= horizon => {
                             let skew = dev.clock.skew_ns();

@@ -60,7 +60,6 @@ impl Default for WorldTime {
 pub struct SimClock {
     world: WorldTime,
     skew_ns: Cell<i64>,
-    back_ns: Cell<i64>,
     utc_offset_s: i32,
 }
 
@@ -70,7 +69,6 @@ impl SimClock {
         SimClock {
             world,
             skew_ns: Cell::new(0),
-            back_ns: Cell::new(0),
             utc_offset_s,
         }
     }
@@ -80,14 +78,6 @@ impl SimClock {
     pub fn skew(&self, secs: i64) {
         let d = secs.saturating_mul(1_000_000_000);
         self.skew_ns.set(self.skew_ns.get().saturating_add(d));
-        if d < 0 {
-            self.back_ns.set(self.back_ns.get().saturating_add(-d));
-        }
-    }
-
-    /// How far this clock has been moved back in all.
-    pub fn moved_back_ns(&self) -> i64 {
-        self.back_ns.get()
     }
 
     /// The device's skew now, nanoseconds.
