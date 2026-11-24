@@ -613,8 +613,8 @@ fn listing_code(
 ) -> String {
     match k {
         ProblemKind::NameNotHoldable => {
-            if hearth_sync_core::names::is_engine_name(name, true)
-                || hearth_sync_core::names::is_engine_name(name, false)
+            if hearth_sync_core::names::is_engine_name(name, true, &volume.rules())
+                || hearth_sync_core::names::is_engine_name(name, false, &volume.rules())
             {
                 "engine_name".into()
             } else {
