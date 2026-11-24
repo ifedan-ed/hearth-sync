@@ -1,0 +1,13 @@
+# testLocalDelete: a local delete goes to Hearth's trash and the other device.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a.txt" c1
+web mkdir "D"
+web create "D/x" c2
+settle
+"Lap" delete "a.txt"
+"Lap" delete "D"
+settle

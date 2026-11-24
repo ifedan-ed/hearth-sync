@@ -1,0 +1,16 @@
+# testDeepHierarchy: nested renames with new files on each side.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "a"
+web mkdir "a/b"
+web mkdir "a/b/c"
+web create "a/b/c/f" c1
+settle
+"Lap" rename "a/b/c" "a/b/c2"
+"Lap" rename "a/b" "a/b2"
+"Lap" create "a/b2/c2/new" c2
+web create "a/b/c/new2" c3
+settle

@@ -1,0 +1,12 @@
+# testRemoteMoveFailedForbiddenLocalMoveRolledBack: a refused move is undone locally, nothing lost.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "Locked"
+web create "a.txt" c1
+settle
+admin refuse "Locked" forbidden
+"Lap" rename "a.txt" "Locked/a.txt"
+settle

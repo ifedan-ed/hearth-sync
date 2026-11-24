@@ -1,0 +1,14 @@
+# testInsufficientRemoteStorage: over quota, uploads wait; smaller ones and downloads go on.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+admin quota 3000
+settle
+"Lap" create "big.bin" c8
+"Lap" create "small.txt" c1
+web create "down.txt" c2
+settle
+admin quota 100000000
+settle

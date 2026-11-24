@@ -1,0 +1,33 @@
+# testLateAbortHard: the process dies inside the upload at disk calls 1 to 12, one after another.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" create "big" c8
+fault "Lap" crash 1
+run 3
+fault "Lap" crash 2
+run 3
+fault "Lap" crash 3
+run 3
+fault "Lap" crash 4
+run 3
+fault "Lap" crash 5
+run 3
+fault "Lap" crash 6
+run 3
+fault "Lap" crash 7
+run 3
+fault "Lap" crash 8
+run 3
+fault "Lap" crash 9
+run 3
+fault "Lap" crash 10
+run 3
+fault "Lap" crash 11
+run 3
+fault "Lap" crash 12
+run 3
+settle

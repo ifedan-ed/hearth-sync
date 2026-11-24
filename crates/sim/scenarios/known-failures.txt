@@ -1,0 +1,4 @@
+# Named scenarios that fail because of a known, reported fault, each with
+# its finding in docs/sim-findings.md. One per line: <name> <finding>.
+# The corpus test fails on any failure not listed here, and reports a
+# listed one that passes so it can be removed.

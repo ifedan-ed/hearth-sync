@@ -1,0 +1,10 @@
+# Power cut at disk call 2 during a download and an upload.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "down" c8
+"Lap" create "up" c16
+fault "Lap" power-cut 2
+settle

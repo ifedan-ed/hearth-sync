@@ -1,0 +1,15 @@
+# testAllFilesDeletedKeep: the sync root unplugged is never read as deletions.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a" c1
+web mkdir "D"
+web create "D/b" c2
+settle
+fault "Lap" root-vanish
+run 40
+web create "c" c3
+fault "Lap" root-back
+settle

@@ -1,0 +1,15 @@
+# testRemoteDiscoveryError: failures while listing never read as deletions.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a" c1
+web mkdir "D"
+web create "D/b" c2
+settle
+admin cursor-expire
+fault "Lap" server-error 2
+fault "Lap" drop 3
+fault "Lap" unavailable 4
+settle

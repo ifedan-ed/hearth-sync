@@ -1,0 +1,11 @@
+# testChecksumValidation: a download altered in flight is never put in place.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "a.txt" c1
+web create "b.bin" c8
+fault "Lap" corrupt 1
+fault "Lap" corrupt 3
+settle

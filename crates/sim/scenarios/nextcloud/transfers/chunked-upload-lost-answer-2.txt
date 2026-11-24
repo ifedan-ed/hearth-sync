@@ -1,0 +1,10 @@
+# connectionDroppedBeforeEtagRecieved: the answer of request 2 is lost after Hearth acted.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" create "big" c8
+fault "Lap" lose-answer 2
+settle

@@ -1,0 +1,13 @@
+# Files and folders up and down between two devices and the web.
+hearth-sync-scenario 1
+seed 1
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "Docs"
+web create "Docs/a.txt" c1
+settle
+"Lap" create "Docs/b.txt" c2
+"Desk" mkdir "Photos"
+"Desk" create "Photos/big.jpg" c8
+settle

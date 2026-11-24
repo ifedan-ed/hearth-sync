@@ -1,0 +1,10 @@
+# testResume1-4: the connection dropped at request 3 of an upload; it resumes.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" create "big" c8
+fault "Lap" drop 3
+settle

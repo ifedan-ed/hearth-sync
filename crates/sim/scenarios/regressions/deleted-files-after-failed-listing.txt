@@ -1,0 +1,15 @@
+# Nextcloud: files deleted after a listing failed. A failed or partial listing is never read as deletions.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web mkdir "D"
+web create "D/a" c1
+web create "D/b" c2
+settle
+admin cursor-expire
+fault "Lap" drop 2
+fault "Lap" server-error 3
+fault "Lap" stall 4
+settle

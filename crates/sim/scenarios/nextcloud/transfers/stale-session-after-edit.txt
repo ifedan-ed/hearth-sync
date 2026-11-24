@@ -1,0 +1,13 @@
+# testRemoveStale1: a local edit after a partial upload.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+"Lap" create "big" c8
+run 5
+fault "Lap" offline
+"Lap" edit "big" c16
+fault "Lap" online
+settle
