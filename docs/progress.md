@@ -2,6 +2,19 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-25: block-level transfer designed (contract section 21)
+
+Docs only; nothing built here. Decided in the Hearth repository:
+docs/sync.md 3.18 (the study, the reasons, the measurements, who builds
+what) and docs/sync-api.md section 21 (changelog 2026-11-25 (e), still
+version 1, feature `blocks`). For this repository it means, after the
+server's upload sessions are live: a new crate `crates/chunk` (the
+chunker `cdc1`, which must reproduce Hearth's
+docs/sync-blocks/vectors.json; no chunking library), upload and
+download by manifest in the core and the HTTP crate, and the simulated
+Hearth's section 21. The reference model does not change. `CONTRACT`
+moves to a commit holding (e) when that code begins.
+
 ## 2026-11-24, night: the core follows the rulings (sync-core)
 
 The engine is in line with docs/sync.md 3.17 and contract 2026-11-24 (c)

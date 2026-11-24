@@ -27,6 +27,9 @@ file system or HTTP code yet, so it does not sync real folders yet.
   correctly.
 - Work with large trees (a million files) within stated limits of memory
   and time.
+- Planned, not built: send only the changed parts of large files, cut by
+  content into chunks of about 2 MiB, in both directions (the contract's
+  section 21; a crate of its own, `crates/chunk`).
 
 ## How it is put together
 
