@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-24: the simulator's choices (sync-sim)
+
+- One dependency beyond the engine: `unicode-normalization`, already in
+  the build for the core (the simulated volumes store and compare names
+  in each system's form; the simulated Hearth refuses non-NFC names). The
+  seeded generator (splitmix64) and every fault are written here, so no
+  outside crate decides what a seed means.
+- The reference model is a cargo feature (`model`) of the simulator, not
+  a plain dependency: the simulator builds and judges with the engine's
+  own functions alone, and the model's author never needs the simulator.
+  CI turns the feature on.
+- The runner knows nothing of the model: it reports events through a
+  `Recorder`, and the model's adapter is one recorder. Nothing of the
+  engine's internals crosses that seam.
+- The scenario text is the model's format, read and written here
+  independently, extended with words for the faults the model has no
+  name for. Where the model has no equivalent, it does not judge that
+  run; the run is still judged by the engine's functions and the world
+  checks.
+- A run stops at its first finding, which is then shrunk to the same
+  guarantee, replayed twice to prove the replay, and saved as text.
+- The simulated Hearth announces small limits (16 KiB a request, 1 to
+  8 KiB chunks) and the devices use matching settings, so small files
+  take the paths of large ones and a run of small scenarios stays fast.
+- Each share is a top-level mount on a storage of its own; overlapping
+  mounts are not simulated yet (docs/sim.md lists what is not).
 ## 2026-11-24: the core follows the rulings R1 to R19 (sync.md 3.17)
 
 - Case folding (R7): Unicode simple case folding, statuses C and S of

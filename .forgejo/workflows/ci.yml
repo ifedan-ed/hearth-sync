@@ -49,3 +49,11 @@ jobs:
         run: |
           ulimit -c 0
           cargo test --workspace --locked
+      - name: Simulator (named scenarios, archive, determinism)
+        run: |
+          ulimit -c 0
+          cargo test --release -p hearth-sync-sim --features model --locked
+      - name: Simulator, quick set (docs/sim.md)
+        run: |
+          ulimit -c 0
+          cargo run --release -p hearth-sync-sim --features model --locked -- quick --model --count 200 --first 0

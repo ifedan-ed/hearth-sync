@@ -1,7 +1,9 @@
 # Nightly: the property tests with many more cases, the store compared with
-# the in-memory store on many more random batches, and the budgets of
-# docs/sync.md 7.9 at a million entries. A failing case prints its seed and
-# its shrunk input in the log.
+# the in-memory store on many more random batches, the budgets of
+# docs/sync.md 7.9 at a million entries, and the whole-engine simulation
+# (docs/sim.md) on fresh seeds. A failing case prints its seed and its
+# shrunk input in the log; the simulator's failures are also kept as an
+# artifact (crates/sim/seeds), each with the commit it failed on.
 name: nightly
 
 on:
@@ -34,3 +36,27 @@ jobs:
         run: |
           ulimit -c 0
           cargo test --release -p hearth-sync-store --test budgets --locked -- --ignored --nocapture
+  simulation:
+    # Eight shards of 100,000 scenarios: 800,000 a night. Each night's seed
+    # range follows from the run number and is printed, so the total since
+    # the last change (gate G2) can be added up from the logs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simulation
+        run: |
+          ulimit -c 0
+          first=$(( (${{ github.run_number }} * 8 + ${{ matrix.shard }}) * 100000 ))
+          echo "seeds $first to $(( first + 100000 ))"
+          cargo run --release -p hearth-sync-sim --features model --locked -- nightly --model --first "$first" --count 100000 --commit "${{ github.sha }}" --archive crates/sim/seeds
+      - name: Keep the failing seeds
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failing-seeds-${{ matrix.shard }}
+          path: crates/sim/seeds/

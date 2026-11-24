@@ -76,16 +76,29 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
-- `crates/fs`, `crates/remote`, `crates/sim`, `crates/cli`, `crates/ffi`
-  and `crates/desktop` are placeholders so far.
 - `docs/model.md`: the model's rules, the scenario format, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.
+- `crates/fs`, `crates/remote`, `crates/cli`, `crates/ffi` and
+  `crates/desktop` are placeholders so far.
+- `crates/sim`: the whole engine run against a simulated disk (each
+  operating system's name rules, file ids, what a power cut keeps and
+  loses), a simulated Hearth built from the sync API's text, a network
+  that drops, stalls, loses and repeats requests, and clocks that move
+  only when told; several devices and a web user changing things at any
+  moment; crashes, power cuts and database failures at numbered points.
+  Every step is judged by the engine's guarantee functions, by checks of
+  the world itself, and by the reference model. A failure prints its
+  seed, shrinks to a short scenario, is saved in `crates/sim/seeds/` and
+  replays exactly. Named scenarios replicate the Nextcloud desktop
+  client's test classes and known failures; the nasty-names corpus runs on
+  every kind of volume. `docs/sim.md` says what is and is not simulated.
 - `docs/observation.md`: what checkers and the simulator can observe.
 - `docs/core-design.md`: how the core is arranged and why.
 - `docs/performance.md`: measured figures against the budgets.
 - `docs/contract-questions.md`: open questions about the sync API.
 - `docs/decisions.md` and `docs/progress.md`: choices made and why; what
   was done last and what is next.
+- `docs/sim.md`, `docs/sim-findings.md`: the simulator, and what it found.
 
 ## Checking it
 
@@ -110,6 +123,7 @@ See `docs/model.md`.
 
     cargo build --workspace
     cargo test --workspace
+    cargo run -p hearth-sync-sim --features model --release -- quick --model
 
 The compiler version is pinned in `rust-toolchain.toml`. `ci/cargo.sh`
 runs any cargo command in a container with that compiler, with capped

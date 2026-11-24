@@ -1,0 +1,37 @@
+# The simulator's merge set (docs/sim.md): 2,000 scenarios from fresh
+# seeds, judged by the engine's guarantee functions, the world checks and
+# the reference model. Started by hand before a merge that touches the
+# core, the store or the simulator; the seed range is the run number's,
+# printed in the log, so every run covers new seeds.
+name: sim-merge
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_JOBS: "4"
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  merge-set:
+    runs-on: docker
+    container:
+      image: docker.io/library/rust:1.100.0-trixie@sha256:223cc32ddca8f3ee90c436dbc94b6b5f052ea7f9653c5201e9612f08ad7d21b8
+    steps:
+      - name: Checkout
+        run: |
+          git init -q .
+          auth=$(printf 'ci:%s' "${{ github.token }}" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $auth" fetch -q --depth 1 "${{ github.server_url }}/${{ github.repository }}.git" "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: Merge set
+        run: |
+          ulimit -c 0
+          first=$(( ${{ github.run_number }} * 2000 + 10000000 ))
+          echo "seeds $first to $(( first + 2000 ))"
+          cargo run --release -p hearth-sync-sim --features model --locked -- merge --model --first "$first" --count 2000 --commit "${{ github.sha }}" --archive crates/sim/seeds
