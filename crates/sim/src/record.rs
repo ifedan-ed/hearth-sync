@@ -1,0 +1,106 @@
+//! What a run reports as it goes: the seam between the runner and any
+//! second judge.
+//!
+//! The runner knows nothing of the reference model. After every event it
+//! calls a `Recorder` with what happened (`SimEvent`) and a read-only view
+//! of the whole world (`WorldView`). The model's adapter (`crate::model`,
+//! feature `model`) is one recorder: it turns each event into a step of the
+//! model's trace with a snapshot. Nothing of the engine's internals passes
+//! this seam: only the disk, Hearth, the requests and the engine's
+//! documented observation (docs/observation.md).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use hearth_sync_core::observe::Observation;
+
+use crate::disk::SimDisk;
+use crate::hearth::Hearth;
+use crate::link::Logged;
+use crate::scenario::{Act, Admin, Fault, Side};
+
+/// One thing that happened in a run.
+#[derive(Clone, Debug)]
+pub enum SimEvent {
+    /// A person acted; `applied` is false when the act was skipped.
+    Person {
+        /// Where.
+        side: Side,
+        /// What.
+        act: Act,
+        /// Whether it happened.
+        applied: bool,
+    },
+    /// The operator acted.
+    Admin(Admin),
+    /// A fault was set or happened.
+    Fault {
+        /// Which device.
+        device: String,
+        /// What.
+        fault: Fault,
+    },
+    /// A pause was confirmed.
+    Confirm {
+        /// Which device.
+        device: String,
+    },
+    /// A request an engine made, with its outcome.
+    Request {
+        /// Which device.
+        device: String,
+        /// The request.
+        logged: Logged,
+    },
+    /// An engine changed its disk in a way a reader could see.
+    Disk {
+        /// Which device.
+        device: String,
+        /// For people reading a counterexample.
+        what: String,
+    },
+    /// The holding area was emptied of old entries.
+    Purge {
+        /// Which device.
+        device: String,
+    },
+    /// The run is settled: faults stopped, every device quiet.
+    Settled,
+}
+
+/// One device as a recorder may see it.
+pub struct DeviceView<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// Its disk.
+    pub disk: &'a SimDisk,
+    /// The engine's observation now (none while no engine runs).
+    pub obs: Option<&'a Observation>,
+    /// Whether it has network.
+    pub online: bool,
+}
+
+/// The whole world, read-only, at one moment.
+pub struct WorldView<'a> {
+    /// Hearth.
+    pub hearth: &'a Rc<RefCell<Hearth>>,
+    /// Every device.
+    pub devices: Vec<DeviceView<'a>>,
+}
+
+/// Something that wants every event of a run.
+pub trait Recorder {
+    /// Called once before the first event, with the world as it starts.
+    fn start(&mut self, world: &WorldView<'_>);
+    /// Called after each event, with the world as it is after it.
+    fn event(&mut self, event: SimEvent, world: &WorldView<'_>);
+}
+
+/// A recorder that keeps nothing (runs judged by the engine's guarantee
+/// functions alone).
+pub struct NoRecorder;
+
+impl Recorder for NoRecorder {
+    fn start(&mut self, _world: &WorldView<'_>) {}
+    fn event(&mut self, _event: SimEvent, _world: &WorldView<'_>) {}
+}

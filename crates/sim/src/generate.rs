@@ -1,0 +1,604 @@
+//! Random scenarios from a seed: the simulator's own generator, weighted
+//! toward the world-level faults the reference model's generator has no
+//! words for (power cuts, torn writes, store failures inside a commit,
+//! killed requests, throttling, duplicated requests, server errors, bit
+//! rot, files in use, watcher overflows and misses, a rebuilt instance,
+//! quota, files changed behind Hearth's back), mixed with people's changes
+//! on every side, the nasty names of docs/sync.md 7.7 and several mounts.
+//!
+//! The model's generator (crates/model, `generate`) is the other source of
+//! scenarios; both write the same text format.
+
+use std::collections::BTreeSet;
+
+use crate::rng::SimRng;
+use crate::scenario::{Act, Admin, DeviceSpec, Fault, MountSpec, Op, Scenario, Side};
+use crate::volume::VolumeKind;
+
+/// The corpus file every layer reads (docs/sync.md 7.7).
+const CORPUS: &str = include_str!("../../core/corpus/nasty-names.txt");
+
+/// The corpus' names that are text (names of raw bytes cannot be written
+/// in a scenario; the core's own tests cover them).
+pub fn corpus_names() -> Vec<String> {
+    CORPUS
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| l.split('\t').next())
+        .filter_map(unescape)
+        .filter(|n| !n.contains('/') && !n.is_empty())
+        .collect()
+}
+
+fn unescape(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut cs = s.chars();
+    while let Some(c) = cs.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match cs.next()? {
+            '\\' => out.push('\\'),
+            't' => out.push('\t'),
+            'u' => {
+                cs.next()?;
+                let hex: String = cs.by_ref().take_while(|c| *c != '}').collect();
+                out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// The nasty-names corpus as scenarios: every name made on Hearth and
+/// synced to one device of each kind of volume; and every name made on
+/// each kind of volume and synced up. Names a side cannot hold are listed
+/// there, and block nothing else (I10).
+pub fn names_scenarios() -> Vec<(String, Scenario)> {
+    let names = corpus_names();
+    let dev = |v: VolumeKind| DeviceSpec {
+        name: format!("on-{}", v.code()),
+        volume: v,
+        utc_offset: 0,
+    };
+    let mut out = Vec::new();
+    let mut ops = vec![Op::Person {
+        side: Side::Web,
+        act: Act::Mkdir {
+            path: "names".into(),
+        },
+    }];
+    for (i, n) in names.iter().enumerate() {
+        ops.push(Op::Person {
+            side: Side::Web,
+            act: Act::Create {
+                path: format!("names/{n}"),
+                content: format!("c{}", 1000 + i),
+            },
+        });
+    }
+    ops.push(Op::Settle);
+    out.push((
+        "names/from-hearth-to-every-volume".to_owned(),
+        Scenario {
+            seed: 0,
+            devices: VolumeKind::ALL.iter().map(|v| dev(*v)).collect(),
+            mounts: Vec::new(),
+            ops,
+        },
+    ));
+    for v in VolumeKind::ALL {
+        let d = dev(v);
+        let mut ops = vec![Op::Settle];
+        for (i, n) in names.iter().enumerate() {
+            ops.push(Op::Person {
+                side: Side::Device(d.name.clone()),
+                act: Act::Create {
+                    path: n.clone(),
+                    content: format!("c{}", 2000 + i),
+                },
+            });
+        }
+        ops.push(Op::Settle);
+        out.push((
+            format!("names/from-{}-to-hearth", v.code()),
+            Scenario {
+                seed: 0,
+                devices: if v == VolumeKind::Ext4 {
+                    vec![d]
+                } else {
+                    vec![d, dev(VolumeKind::Ext4)]
+                },
+                mounts: Vec::new(),
+                ops,
+            },
+        ));
+    }
+    out
+}
+
+/// The generator's settings.
+#[derive(Clone, Debug)]
+pub struct GenConfig {
+    /// At most this many devices.
+    pub max_devices: usize,
+    /// At most this many rounds (each ends in `settle`).
+    pub max_rounds: usize,
+    /// At most this many acts and faults in a round.
+    pub max_ops: usize,
+    /// Percent of new names from the corpus.
+    pub corpus_percent: u64,
+    /// Percent of ops that are faults.
+    pub fault_percent: u64,
+}
+
+impl GenConfig {
+    /// Small scenarios: fast, and readable when they fail.
+    pub fn small() -> GenConfig {
+        GenConfig {
+            max_devices: 3,
+            max_rounds: 3,
+            max_ops: 12,
+            corpus_percent: 25,
+            fault_percent: 30,
+        }
+    }
+}
+
+struct Gen {
+    rng: SimRng,
+    cfg: GenConfig,
+    corpus: Vec<String>,
+    devices: Vec<String>,
+    mounts: Vec<String>,
+    /// Paths believed to exist (files and folders), by the generator's
+    /// rough idea; acts on missing paths are skipped by the runner.
+    files: BTreeSet<String>,
+    folders: BTreeSet<String>,
+    next_name: u32,
+    next_content: u32,
+    ops: Vec<Op>,
+}
+
+/// A scenario from a seed.
+pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
+    let mut g = Gen {
+        rng: SimRng::split(seed, "generate"),
+        cfg: cfg.clone(),
+        corpus: corpus_names(),
+        devices: Vec::new(),
+        mounts: Vec::new(),
+        files: BTreeSet::new(),
+        folders: BTreeSet::new(),
+        next_name: 0,
+        next_content: 0,
+        ops: Vec::new(),
+    };
+    let n_dev = g.rng.range(1, cfg.max_devices.max(1) as u64) as usize;
+    let names = ["Lap", "Desk", "Work", "Old", "Tab"];
+    let mut devices = Vec::new();
+    for name in names.iter().take(n_dev) {
+        let volume = *g.rng.pick(&VolumeKind::ALL).unwrap_or(&VolumeKind::Ext4);
+        let utc_offset = *g
+            .rng
+            .pick(&[0i64, 3600, -18_000, 19_800, 46_800])
+            .unwrap_or(&0);
+        devices.push(DeviceSpec {
+            name: (*name).to_owned(),
+            volume,
+            utc_offset,
+        });
+        g.devices.push((*name).to_owned());
+    }
+    let mut mounts = Vec::new();
+    if g.rng.chance(35) {
+        let perms = *g.rng.pick(&[31u32, 31, 15, 7, 5, 1]).unwrap_or(&31);
+        let at_start = g.rng.chance(80);
+        mounts.push(MountSpec {
+            path: "Team".into(),
+            trash: g.rng.chance(70),
+            versions: g.rng.chance(70),
+            perms,
+            at_start,
+        });
+        g.mounts.push("Team".into());
+        if at_start {
+            g.folders.insert("Team".into());
+        }
+    }
+    // A few things on Hearth to start from.
+    for _ in 0..g.rng.range(0, 4) {
+        g.web_seed();
+    }
+    g.ops.push(Op::Settle);
+    let rounds = g.rng.range(1, cfg.max_rounds.max(1) as u64);
+    for _ in 0..rounds {
+        g.round();
+        g.ops.push(Op::Settle);
+    }
+    Scenario {
+        seed,
+        devices,
+        mounts,
+        ops: g.ops,
+    }
+}
+
+impl Gen {
+    fn name(&mut self) -> String {
+        if self.rng.chance(self.cfg.corpus_percent)
+            && let Some(n) = self.rng.pick(&self.corpus).cloned()
+        {
+            return n;
+        }
+        self.next_name += 1;
+        let ext = *self
+            .rng
+            .pick(&["txt", "pdf", "md", "jpg", ""])
+            .unwrap_or(&"");
+        if ext.is_empty() {
+            format!("n{}", self.next_name)
+        } else {
+            format!("n{}.{ext}", self.next_name)
+        }
+    }
+
+    fn content(&mut self) -> String {
+        if self.rng.chance(4) {
+            return "c0".into();
+        }
+        self.next_content += 1;
+        format!("c{}", self.next_content)
+    }
+
+    fn folder(&mut self) -> String {
+        let all: Vec<String> = std::iter::once(String::new())
+            .chain(self.folders.iter().cloned())
+            .collect();
+        self.rng.pick(&all).cloned().unwrap_or_default()
+    }
+
+    fn join(parent: &str, name: &str) -> String {
+        if parent.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{parent}/{name}")
+        }
+    }
+
+    fn side(&mut self) -> Side {
+        if self.rng.chance(30) {
+            Side::Web
+        } else {
+            Side::Device(self.rng.pick(&self.devices).cloned().unwrap_or_default())
+        }
+    }
+
+    fn person(&mut self, side: Side, act: Act) {
+        self.ops.push(Op::Person { side, act });
+    }
+
+    fn web_seed(&mut self) {
+        let parent = self.folder();
+        let name = self.name();
+        let path = Gen::join(&parent, &name);
+        if self.rng.chance(40) {
+            self.person(Side::Web, Act::Mkdir { path: path.clone() });
+            self.folders.insert(path);
+        } else {
+            let content = self.content();
+            self.person(
+                Side::Web,
+                Act::Create {
+                    path: path.clone(),
+                    content,
+                },
+            );
+            self.files.insert(path);
+        }
+    }
+
+    fn any_file(&mut self) -> Option<String> {
+        let v: Vec<String> = self.files.iter().cloned().collect();
+        self.rng.pick(&v).cloned()
+    }
+
+    fn any_item(&mut self) -> Option<String> {
+        let v: Vec<String> = self
+            .files
+            .iter()
+            .chain(self.folders.iter())
+            .filter(|p| !self.mounts.contains(p))
+            .cloned()
+            .collect();
+        self.rng.pick(&v).cloned()
+    }
+
+    fn forget(&mut self, path: &str) {
+        let pre = format!("{path}/");
+        self.files.retain(|p| p != path && !p.starts_with(&pre));
+        self.folders.retain(|p| p != path && !p.starts_with(&pre));
+    }
+
+    fn round(&mut self) {
+        // Some devices start the round offline, so their changes meet the
+        // others' at once.
+        let offline: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|_| self.rng.chance(20))
+            .cloned()
+            .collect();
+        for d in &offline {
+            self.ops.push(Op::Fault {
+                device: d.clone(),
+                fault: Fault::Offline,
+            });
+        }
+        let n = self.rng.range(1, self.cfg.max_ops as u64);
+        for _ in 0..n {
+            if self.rng.chance(self.cfg.fault_percent) {
+                self.fault();
+            } else {
+                self.act();
+            }
+        }
+        for d in offline {
+            self.ops.push(Op::Fault {
+                device: d,
+                fault: Fault::Online,
+            });
+        }
+    }
+
+    fn act(&mut self) {
+        let side = self.side();
+        match self.rng.below(14) {
+            0..=3 => {
+                let parent = self.folder();
+                let name = self.name();
+                let path = Gen::join(&parent, &name);
+                let content = self.content();
+                self.person(
+                    side,
+                    Act::Create {
+                        path: path.clone(),
+                        content,
+                    },
+                );
+                self.files.insert(path);
+            }
+            4..=6 => {
+                if let Some(path) = self.any_file() {
+                    let content = self.content();
+                    self.person(side, Act::Edit { path, content });
+                }
+            }
+            7 => {
+                // The same file changed on two sides.
+                if let Some(path) = self.any_file() {
+                    let (a, b) = (self.content(), self.content());
+                    let other = self.side();
+                    self.person(
+                        side,
+                        Act::Edit {
+                            path: path.clone(),
+                            content: a,
+                        },
+                    );
+                    if self.rng.chance(25) {
+                        self.person(other, Act::Delete { path });
+                    } else {
+                        self.person(other, Act::Edit { path, content: b });
+                    }
+                }
+            }
+            8 => {
+                let parent = self.folder();
+                let name = self.name();
+                let path = Gen::join(&parent, &name);
+                self.person(side, Act::Mkdir { path: path.clone() });
+                self.folders.insert(path);
+            }
+            9 => {
+                if let Some(path) = self.any_item() {
+                    self.person(side, Act::Delete { path: path.clone() });
+                    self.forget(&path);
+                }
+            }
+            10 | 11 => {
+                if let Some(from) = self.any_item() {
+                    let to = if self.rng.chance(30) {
+                        // Case-only rename.
+                        let (p, n) = from
+                            .rsplit_once('/')
+                            .map_or(("", from.as_str()), |(a, b)| (a, b));
+                        let flipped: String = n
+                            .chars()
+                            .map(|c| {
+                                if c.is_lowercase() {
+                                    c.to_uppercase().next().unwrap_or(c)
+                                } else {
+                                    c.to_lowercase().next().unwrap_or(c)
+                                }
+                            })
+                            .collect();
+                        Gen::join(p, &flipped)
+                    } else {
+                        let parent = self.folder();
+                        let name = self.name();
+                        Gen::join(&parent, &name)
+                    };
+                    if !to.starts_with(&format!("{from}/")) {
+                        let was_folder = self.folders.contains(&from);
+                        self.person(
+                            side,
+                            Act::Rename {
+                                from: from.clone(),
+                                to: to.clone(),
+                            },
+                        );
+                        self.forget(&from);
+                        if was_folder {
+                            self.folders.insert(to)
+                        } else {
+                            self.files.insert(to)
+                        };
+                    }
+                }
+            }
+            12 => {
+                if let Some(from) = self.any_file() {
+                    let parent = self.folder();
+                    let name = self.name();
+                    let to = Gen::join(&parent, &name);
+                    self.person(
+                        side,
+                        Act::Copy {
+                            from,
+                            to: to.clone(),
+                        },
+                    );
+                    self.files.insert(to);
+                }
+            }
+            _ => {
+                if let Some(path) = self.any_item() {
+                    let content = self.content();
+                    let was_folder = self.folders.contains(&path);
+                    self.person(
+                        side,
+                        Act::Retype {
+                            path: path.clone(),
+                            content,
+                        },
+                    );
+                    self.forget(&path);
+                    if was_folder {
+                        self.files.insert(path)
+                    } else {
+                        self.folders.insert(path)
+                    };
+                }
+            }
+        }
+    }
+
+    fn fault(&mut self) {
+        let Some(d) = self.rng.pick(&self.devices).cloned() else {
+            return;
+        };
+        let n = self.rng.range(1, 12) as u32;
+        let fault = match self.rng.below(26) {
+            0 | 1 => Fault::Drop(n),
+            2 => Fault::Stall(n),
+            3 | 4 => Fault::LoseAnswer(n),
+            5 | 6 => Fault::Crash(n * 3),
+            7 | 8 => Fault::PowerCut(n * 3),
+            9 => Fault::StoreCut(n),
+            10 => Fault::KillAtRequest(n),
+            11 => Fault::Throttle(n),
+            12 => Fault::ServerError(n),
+            13 => Fault::Unavailable(n),
+            14 => Fault::Duplicate(n),
+            15 => Fault::Corrupt(self.rng.range(1, 3) as u32),
+            16 => Fault::Bitrot(n),
+            17 => Fault::Skew(
+                *self
+                    .rng
+                    .pick(&[3600i64, -7200, 86_400 * 365 * 3, -86_400 * 30])
+                    .unwrap_or(&3600),
+            ),
+            18 => Fault::WatcherOverflow,
+            19 => Fault::WatcherMiss,
+            20 => {
+                // The root goes and comes back.
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::RootVanish,
+                });
+                self.ops.push(Op::Run(self.rng.range(0, 20) as u32));
+                Fault::RootBack
+            }
+            21 => Fault::DbDeleted,
+            22 => Fault::DiskFull(n),
+            23 => match self.any_item() {
+                Some(p) => Fault::Deny(p),
+                None => Fault::Drop(n),
+            },
+            24 => match self.any_file() {
+                Some(p) => Fault::InUse(p),
+                None => Fault::Drop(n),
+            },
+            _ => return self.admin(),
+        };
+        self.ops.push(Op::Fault { device: d, fault });
+    }
+
+    fn admin(&mut self) {
+        let a = match self.rng.below(9) {
+            0 => Admin::Restart,
+            1 => Admin::CursorExpire,
+            2 => Admin::EmptyTrash,
+            3 => match self.any_item() {
+                Some(p) => Admin::Refuse(
+                    p,
+                    (*self
+                        .rng
+                        .pick(&["locked", "quota", "virus", "forbidden"])
+                        .unwrap_or(&"locked"))
+                    .to_owned(),
+                ),
+                None => Admin::Restart,
+            },
+            4 => match self.any_file() {
+                Some(p) => {
+                    let c = self.content();
+                    self.ops.push(Op::Admin(Admin::BackendChange(p, c)));
+                    Admin::HashAll
+                }
+                None => Admin::Restart,
+            },
+            5 => Admin::Quota(self.rng.range(2_000, 200_000)),
+            6 => match self.mounts.first().cloned() {
+                Some(m) => {
+                    let leave = self.rng.chance(50);
+                    if leave {
+                        Admin::ShareLeave(m)
+                    } else {
+                        Admin::ShareArrive(m)
+                    }
+                }
+                None => Admin::CursorExpire,
+            },
+            7 => Admin::Restore,
+            _ => {
+                // A rebuilt instance: every device pauses and asks.
+                self.ops.push(Op::Admin(Admin::NewInstance));
+                for d in self.devices.clone() {
+                    self.ops.push(Op::Run(40));
+                    self.ops.push(Op::Confirm { device: d });
+                }
+                return;
+            }
+        };
+        self.ops.push(Op::Admin(a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_seed_same_scenario_and_text_round_trips() {
+        for seed in 0..50 {
+            let a = generate(seed, &GenConfig::small());
+            assert_eq!(a, generate(seed, &GenConfig::small()));
+            assert_eq!(Scenario::parse(&a.to_text()).unwrap(), a);
+        }
+        assert!(corpus_names().len() > 40);
+    }
+}

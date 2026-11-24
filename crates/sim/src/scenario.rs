@@ -1,0 +1,687 @@
+//! Scenarios: what happens in one simulated run, as data and as text.
+//!
+//! The text is the reference model's format (docs/model.md, "The scenario
+//! format": `hearth-sync-scenario 1`, a header of devices and mounts, `---`,
+//! one op per line), read and written here independently of the model's
+//! own reader, so a scenario the model generates runs here and a scenario
+//! saved here can be read by the model. On top of the model's ops the
+//! simulator understands its own world-level faults, which the model has
+//! no words for; those lines are listed in docs/sim.md and marked `sim:`
+//! below. A scenario that uses them is still plain text and replays the
+//! same way.
+//!
+//! Content tokens (`c17`) stand for bytes: the same token is the same
+//! bytes everywhere; `c0` is the empty file. Most tokens are a few hundred
+//! bytes; some are larger than the simulated Hearth's one-request limit,
+//! so they travel through upload sessions and ranged downloads.
+
+use std::fmt::Write as _;
+
+use crate::volume::VolumeKind;
+
+/// The first line of every scenario.
+pub const HEADER: &str = "hearth-sync-scenario 1";
+
+/// One device taking part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceSpec {
+    /// Its name (also in conflict copies' names).
+    pub name: String,
+    /// The sync root's volume.
+    pub volume: VolumeKind,
+    /// Offset from UTC, seconds.
+    pub utc_offset: i64,
+}
+
+/// A mount besides home: a share on a storage of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MountSpec {
+    /// Where it sits in the person's tree.
+    pub path: String,
+    /// Deletes go to the trash.
+    pub trash: bool,
+    /// Replaced content is kept as a version.
+    pub versions: bool,
+    /// Rights bits.
+    pub perms: u32,
+    /// Present from the start (else it arrives by `admin share-arrive`).
+    pub at_start: bool,
+}
+
+/// Who acts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// A person on a device, in its synced folder.
+    Device(String),
+    /// A person in Hearth's web app.
+    Web,
+}
+
+/// What a person does (the model's acts, plus `symlink`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// A new file.
+    Create {
+        /// Where.
+        path: String,
+        /// Content token.
+        content: String,
+    },
+    /// New content for a file.
+    Edit {
+        /// Which.
+        path: String,
+        /// Content token.
+        content: String,
+    },
+    /// A new folder.
+    Mkdir {
+        /// Where.
+        path: String,
+    },
+    /// Rename or move.
+    Rename {
+        /// From.
+        from: String,
+        /// To.
+        to: String,
+    },
+    /// Delete a file or a folder with all it holds.
+    Delete {
+        /// Which.
+        path: String,
+    },
+    /// A second file with the same content.
+    Copy {
+        /// From.
+        from: String,
+        /// To.
+        to: String,
+    },
+    /// A file becomes a folder of the same name, or the reverse.
+    Retype {
+        /// Which.
+        path: String,
+        /// The new file's content.
+        content: String,
+    },
+    /// sim: a person's program sets a file's modification time without
+    /// changing its content: `zero` (1970), `future` (decades ahead),
+    /// `past` (a year back). The "invalid modification time" class.
+    Touch {
+        /// Which file.
+        path: String,
+        /// `zero`, `future` or `past`.
+        when: String,
+    },
+    /// sim: a symbolic link (never followed, never synced: 3.9).
+    Symlink {
+        /// Where.
+        path: String,
+        /// Its target text.
+        target: String,
+    },
+}
+
+/// What the operator (or another person) does to Hearth.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admin {
+    /// A share arrives.
+    ShareArrive(String),
+    /// A share leaves.
+    ShareLeave(String),
+    /// Restore from the backup taken at the last `settle`, new epochs.
+    Restore,
+    /// A restart.
+    Restart,
+    /// Every cursor expires by retention.
+    CursorExpire,
+    /// The trash is emptied.
+    EmptyTrash,
+    /// Writes to a path are refused with a code (`locked`, `quota`,
+    /// `virus`, `forbidden`).
+    Refuse(String, String),
+    /// sim: a refusal set by `refuse` is lifted (the lock released, the
+    /// right given back).
+    Unrefuse(String),
+    /// sim: the instance is rebuilt (a new instance id).
+    NewInstance,
+    /// sim: the account's quota, in bytes.
+    Quota(u64),
+    /// sim: a file changed on the storage behind Hearth's back (hash
+    /// unknown until `hash-all`).
+    BackendChange(String, String),
+    /// sim: the hashing job runs.
+    HashAll,
+}
+
+/// A fault on one device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// No network.
+    Offline,
+    /// Network back.
+    Online,
+    /// Reset at the n-th request.
+    Drop(u32),
+    /// Stall at the n-th request.
+    Stall(u32),
+    /// Answer lost at the n-th request.
+    LoseAnswer(u32),
+    /// The process is killed at the n-th disk call.
+    Crash(u32),
+    /// The disk is full from the n-th write.
+    DiskFull(u32),
+    /// Permission denied below a path.
+    Deny(String),
+    /// The clock moves by seconds.
+    Skew(i64),
+    /// The n-th download is altered in flight.
+    Corrupt(u32),
+    /// The root disappears.
+    RootVanish,
+    /// It comes back.
+    RootBack,
+    /// An empty folder without the marker takes its place.
+    RootReplaced,
+    /// The state database is deleted.
+    DbDeleted,
+    /// sim: the power is cut at the n-th disk call (unflushed data and
+    /// renames kept or lost at random).
+    PowerCut(u32),
+    /// sim: the power is cut inside the n-th write of the state database.
+    StoreCut(u32),
+    /// sim: the process is killed at the n-th request (half the time
+    /// after Hearth acted).
+    KillAtRequest(u32),
+    /// sim: 429 at the n-th request.
+    Throttle(u32),
+    /// sim: 500 at the n-th request, after Hearth acted.
+    ServerError(u32),
+    /// sim: 503 at the n-th request.
+    Unavailable(u32),
+    /// sim: the n-th request reaches Hearth twice.
+    Duplicate(u32),
+    /// sim: the n-th local read returns other bytes than were written.
+    Bitrot(u32),
+    /// sim: another program holds a file open (Windows).
+    InUse(String),
+    /// sim: the watcher overflows (the engine must rescan everything).
+    WatcherOverflow,
+    /// sim: the watcher misses the next change (found by the next scan).
+    WatcherMiss,
+}
+
+/// One step of a scenario.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// A person acts.
+    Person {
+        /// Where.
+        side: Side,
+        /// What.
+        act: Act,
+    },
+    /// The operator acts.
+    Admin(Admin),
+    /// A fault on a device.
+    Fault {
+        /// Which device.
+        device: String,
+        /// What.
+        fault: Fault,
+    },
+    /// The person answers a pause with "go on".
+    Confirm {
+        /// Which device.
+        device: String,
+    },
+    /// Faults stop; everything settles; convergence is checked.
+    Settle,
+    /// sim: the engines run this many steps before the next op (in place
+    /// of a random number).
+    Run(u32),
+}
+
+/// A whole scenario.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scenario {
+    /// The seed (0 for a hand-written one): it also seeds every choice the
+    /// runner makes that the ops leave open.
+    pub seed: u64,
+    /// The devices.
+    pub devices: Vec<DeviceSpec>,
+    /// The mounts besides home.
+    pub mounts: Vec<MountSpec>,
+    /// What happens.
+    pub ops: Vec<Op>,
+}
+
+/// Quotes a name: printable ASCII as is, `\\`, `\"`, everything else as
+/// `\u{hex}`, so any name survives a round trip and is readable.
+pub fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            ' '..='~' => out.push(c),
+            _ => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Splits a line into words; quoted words are unquoted.
+fn words(line: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cs = line.trim().chars().peekable();
+    while let Some(&c) = cs.peek() {
+        if c.is_whitespace() {
+            cs.next();
+            continue;
+        }
+        let mut w = String::new();
+        if c == '"' {
+            cs.next();
+            loop {
+                match cs.next() {
+                    None => return Err("unclosed quote".into()),
+                    Some('"') => break,
+                    Some('\\') => match cs.next() {
+                        Some('\\') => w.push('\\'),
+                        Some('"') => w.push('"'),
+                        Some('u') => {
+                            if cs.next() != Some('{') {
+                                return Err("bad \\u escape".into());
+                            }
+                            let hex: String = cs.by_ref().take_while(|c| *c != '}').collect();
+                            let v = u32::from_str_radix(&hex, 16)
+                                .map_err(|_| format!("bad hex {hex:?}"))?;
+                            w.push(char::from_u32(v).ok_or(format!("not a character: {hex}"))?);
+                        }
+                        other => return Err(format!("bad escape {other:?}")),
+                    },
+                    Some(x) => w.push(x),
+                }
+            }
+        } else {
+            while let Some(&x) = cs.peek() {
+                if x.is_whitespace() {
+                    break;
+                }
+                w.push(x);
+                cs.next();
+            }
+        }
+        out.push(w);
+    }
+    Ok(out)
+}
+
+fn yes(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
+}
+
+impl Scenario {
+    /// The scenario as text.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "{HEADER}");
+        let _ = writeln!(out, "seed {}", self.seed);
+        for d in &self.devices {
+            let _ = writeln!(
+                out,
+                "device {} {} {:+}",
+                quote(&d.name),
+                d.volume.code(),
+                d.utc_offset
+            );
+        }
+        for m in &self.mounts {
+            let _ = writeln!(
+                out,
+                "mount {} trash={} versions={} perms={} at-start={}",
+                quote(&m.path),
+                yes(m.trash),
+                yes(m.versions),
+                m.perms,
+                yes(m.at_start)
+            );
+        }
+        let _ = writeln!(out, "---");
+        for op in &self.ops {
+            let _ = writeln!(out, "{}", op_text(op));
+        }
+        out
+    }
+
+    /// Reads the text form; the error names the line.
+    pub fn parse(text: &str) -> Result<Scenario, String> {
+        let mut sc = Scenario {
+            seed: 0,
+            devices: Vec::new(),
+            mounts: Vec::new(),
+            ops: Vec::new(),
+        };
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty() && !l.trim().starts_with('#'));
+        match lines.next() {
+            Some((_, l)) if l.trim() == HEADER => {}
+            _ => return Err(format!("line 1: expected {HEADER:?}")),
+        }
+        let mut body = false;
+        for (n, line) in lines {
+            let at = |e: String| format!("line {}: {e}", n + 1);
+            let ws = words(line).map_err(at)?;
+            let w: Vec<&str> = ws.iter().map(String::as_str).collect();
+            if !body {
+                match w.as_slice() {
+                    ["---"] => body = true,
+                    ["seed", s] => {
+                        sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?
+                    }
+                    ["device", name, vol, off] => sc.devices.push(DeviceSpec {
+                        name: (*name).to_owned(),
+                        volume: VolumeKind::from_code(vol)
+                            .ok_or_else(|| at(format!("unknown volume {vol:?}")))?,
+                        utc_offset: off.parse().map_err(|_| at(format!("bad offset {off:?}")))?,
+                    }),
+                    ["mount", path, rest @ ..] => {
+                        sc.mounts.push(parse_mount(path, rest).map_err(at)?)
+                    }
+                    _ => return Err(at(format!("unexpected {line:?} before ---"))),
+                }
+            } else {
+                sc.ops.push(parse_op(&w, &sc).map_err(at)?);
+            }
+        }
+        if !body {
+            return Err("no --- line".into());
+        }
+        Ok(sc)
+    }
+
+    /// Whether a device of this name takes part.
+    pub fn has_device(&self, name: &str) -> bool {
+        self.devices.iter().any(|d| d.name == name)
+    }
+}
+
+fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
+    let mut m = MountSpec {
+        path: path.to_owned(),
+        trash: true,
+        versions: true,
+        perms: 31,
+        at_start: true,
+    };
+    let mut seen = Vec::new();
+    for kv in rest {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or(format!("expected key=value, got {kv:?}"))?;
+        let flag = || match v {
+            "yes" => Ok(true),
+            "no" => Ok(false),
+            _ => Err(format!("{k} must be yes or no")),
+        };
+        match k {
+            "trash" => m.trash = flag()?,
+            "versions" => m.versions = flag()?,
+            "perms" => m.perms = v.parse().map_err(|_| format!("bad perms {v:?}"))?,
+            "at-start" => m.at_start = flag()?,
+            _ => return Err(format!("unknown mount key {k:?}")),
+        }
+        seen.push(k);
+    }
+    for k in ["trash", "versions", "perms", "at-start"] {
+        if !seen.contains(&k) {
+            return Err(format!("mount needs {k}="));
+        }
+    }
+    Ok(m)
+}
+
+fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
+    let device = |d: &str| {
+        if sc.has_device(d) {
+            Ok(d.to_owned())
+        } else {
+            Err(format!("unknown device {d:?}"))
+        }
+    };
+    let num = |s: &str| s.parse::<u32>().map_err(|_| format!("bad number {s:?}"));
+    Ok(match w {
+        ["settle"] => Op::Settle,
+        ["run", n] => Op::Run(num(n)?),
+        ["confirm", d] => Op::Confirm { device: device(d)? },
+        ["admin", rest @ ..] => Op::Admin(match rest {
+            ["share-arrive", p] => Admin::ShareArrive((*p).to_owned()),
+            ["share-leave", p] => Admin::ShareLeave((*p).to_owned()),
+            ["restore"] => Admin::Restore,
+            ["restart"] => Admin::Restart,
+            ["cursor-expire"] => Admin::CursorExpire,
+            ["empty-trash"] => Admin::EmptyTrash,
+            ["refuse", p, code] => Admin::Refuse((*p).to_owned(), (*code).to_owned()),
+            ["unrefuse", p] => Admin::Unrefuse((*p).to_owned()),
+            ["new-instance"] => Admin::NewInstance,
+            ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
+            ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), (*c).to_owned()),
+            ["hash-all"] => Admin::HashAll,
+            _ => return Err(format!("unknown admin op {rest:?}")),
+        }),
+        ["fault", d, rest @ ..] => Op::Fault {
+            device: device(d)?,
+            fault: match rest {
+                ["offline"] => Fault::Offline,
+                ["online"] => Fault::Online,
+                ["drop", n] => Fault::Drop(num(n)?),
+                ["stall", n] => Fault::Stall(num(n)?),
+                ["lose-answer", n] => Fault::LoseAnswer(num(n)?),
+                ["crash", n] => Fault::Crash(num(n)?),
+                ["disk-full", n] => Fault::DiskFull(num(n)?),
+                ["deny", p] => Fault::Deny((*p).to_owned()),
+                ["skew", s] => Fault::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
+                ["corrupt", n] => Fault::Corrupt(num(n)?),
+                ["root-vanish"] => Fault::RootVanish,
+                ["root-back"] => Fault::RootBack,
+                ["root-replaced"] => Fault::RootReplaced,
+                ["db-deleted"] => Fault::DbDeleted,
+                ["power-cut", n] => Fault::PowerCut(num(n)?),
+                ["store-cut", n] => Fault::StoreCut(num(n)?),
+                ["kill-at-request", n] => Fault::KillAtRequest(num(n)?),
+                ["throttle", n] => Fault::Throttle(num(n)?),
+                ["server-error", n] => Fault::ServerError(num(n)?),
+                ["unavailable", n] => Fault::Unavailable(num(n)?),
+                ["duplicate", n] => Fault::Duplicate(num(n)?),
+                ["bitrot", n] => Fault::Bitrot(num(n)?),
+                ["in-use", p] => Fault::InUse((*p).to_owned()),
+                ["watcher-overflow"] => Fault::WatcherOverflow,
+                ["watcher-miss"] => Fault::WatcherMiss,
+                _ => return Err(format!("unknown fault {rest:?}")),
+            },
+        },
+        [who, verb, args @ ..] => {
+            let side = if *who == "web" {
+                Side::Web
+            } else {
+                Side::Device(device(who)?)
+            };
+            let s = |x: &str| x.to_owned();
+            let act = match (*verb, args) {
+                ("create", [p, c]) => Act::Create {
+                    path: s(p),
+                    content: s(c),
+                },
+                ("edit", [p, c]) => Act::Edit {
+                    path: s(p),
+                    content: s(c),
+                },
+                ("mkdir", [p]) => Act::Mkdir { path: s(p) },
+                ("rename", [a, b]) => Act::Rename {
+                    from: s(a),
+                    to: s(b),
+                },
+                ("delete", [p]) => Act::Delete { path: s(p) },
+                ("copy", [a, b]) => Act::Copy {
+                    from: s(a),
+                    to: s(b),
+                },
+                ("retype", [p, c]) => Act::Retype {
+                    path: s(p),
+                    content: s(c),
+                },
+                ("symlink", [p, t]) => Act::Symlink {
+                    path: s(p),
+                    target: s(t),
+                },
+                ("touch", [p, w]) if ["zero", "future", "past"].contains(w) => Act::Touch {
+                    path: s(p),
+                    when: s(w),
+                },
+                _ => return Err(format!("unknown act {verb:?} {args:?}")),
+            };
+            Op::Person { side, act }
+        }
+        _ => return Err(format!("unknown op {w:?}")),
+    })
+}
+
+/// One op as one line.
+pub fn op_text(op: &Op) -> String {
+    match op {
+        Op::Person { side, act } => {
+            let who = match side {
+                Side::Device(d) => quote(d),
+                Side::Web => "web".into(),
+            };
+            match act {
+                Act::Create { path, content } => format!("{who} create {} {content}", quote(path)),
+                Act::Edit { path, content } => format!("{who} edit {} {content}", quote(path)),
+                Act::Mkdir { path } => format!("{who} mkdir {}", quote(path)),
+                Act::Rename { from, to } => format!("{who} rename {} {}", quote(from), quote(to)),
+                Act::Delete { path } => format!("{who} delete {}", quote(path)),
+                Act::Copy { from, to } => format!("{who} copy {} {}", quote(from), quote(to)),
+                Act::Retype { path, content } => format!("{who} retype {} {content}", quote(path)),
+                Act::Symlink { path, target } => {
+                    format!("{who} symlink {} {}", quote(path), quote(target))
+                }
+                Act::Touch { path, when } => format!("{who} touch {} {when}", quote(path)),
+            }
+        }
+        Op::Admin(a) => match a {
+            Admin::ShareArrive(p) => format!("admin share-arrive {}", quote(p)),
+            Admin::ShareLeave(p) => format!("admin share-leave {}", quote(p)),
+            Admin::Restore => "admin restore".into(),
+            Admin::Restart => "admin restart".into(),
+            Admin::CursorExpire => "admin cursor-expire".into(),
+            Admin::EmptyTrash => "admin empty-trash".into(),
+            Admin::Refuse(p, c) => format!("admin refuse {} {c}", quote(p)),
+            Admin::Unrefuse(p) => format!("admin unrefuse {}", quote(p)),
+            Admin::NewInstance => "admin new-instance".into(),
+            Admin::Quota(n) => format!("admin quota {n}"),
+            Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
+            Admin::HashAll => "admin hash-all".into(),
+        },
+        Op::Fault { device, fault } => {
+            let d = quote(device);
+            match fault {
+                Fault::Offline => format!("fault {d} offline"),
+                Fault::Online => format!("fault {d} online"),
+                Fault::Drop(n) => format!("fault {d} drop {n}"),
+                Fault::Stall(n) => format!("fault {d} stall {n}"),
+                Fault::LoseAnswer(n) => format!("fault {d} lose-answer {n}"),
+                Fault::Crash(n) => format!("fault {d} crash {n}"),
+                Fault::DiskFull(n) => format!("fault {d} disk-full {n}"),
+                Fault::Deny(p) => format!("fault {d} deny {}", quote(p)),
+                Fault::Skew(s) => format!("fault {d} skew {s:+}"),
+                Fault::Corrupt(n) => format!("fault {d} corrupt {n}"),
+                Fault::RootVanish => format!("fault {d} root-vanish"),
+                Fault::RootBack => format!("fault {d} root-back"),
+                Fault::RootReplaced => format!("fault {d} root-replaced"),
+                Fault::DbDeleted => format!("fault {d} db-deleted"),
+                Fault::PowerCut(n) => format!("fault {d} power-cut {n}"),
+                Fault::StoreCut(n) => format!("fault {d} store-cut {n}"),
+                Fault::KillAtRequest(n) => format!("fault {d} kill-at-request {n}"),
+                Fault::Throttle(n) => format!("fault {d} throttle {n}"),
+                Fault::ServerError(n) => format!("fault {d} server-error {n}"),
+                Fault::Unavailable(n) => format!("fault {d} unavailable {n}"),
+                Fault::Duplicate(n) => format!("fault {d} duplicate {n}"),
+                Fault::Bitrot(n) => format!("fault {d} bitrot {n}"),
+                Fault::InUse(p) => format!("fault {d} in-use {}", quote(p)),
+                Fault::WatcherOverflow => format!("fault {d} watcher-overflow"),
+                Fault::WatcherMiss => format!("fault {d} watcher-miss"),
+            }
+        }
+        Op::Confirm { device } => format!("confirm {}", quote(device)),
+        Op::Settle => "settle".into(),
+        Op::Run(n) => format!("run {n}"),
+    }
+}
+
+/// The bytes a content token stands for: deterministic, distinct per
+/// token; `c0` is empty; about one token in eight is larger than the
+/// simulated Hearth's one-request limit.
+pub fn content_bytes(token: &str) -> Vec<u8> {
+    if token == "c0" {
+        return Vec::new();
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in token.as_bytes() {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let size = if h.is_multiple_of(8) {
+        20_000 + (h >> 8) % 30_000
+    } else {
+        1 + (h >> 8) % 1500
+    };
+    let mut out = format!("{token}\n").into_bytes();
+    let mut x = h;
+    while (out.len() as u64) < size {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        out.push(b'a' + (x >> 59) as u8);
+    }
+    out.truncate(size.max(token.len() as u64 + 1) as usize);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_round_trips_with_nasty_names() {
+        let text = format!(
+            "{HEADER}\nseed 9\ndevice \"Lap\" ntfs +3600\nmount \"Team\" trash=no versions=yes perms=1 at-start=yes\n---\n\
+             \"Lap\" create {} c1\nweb rename \"a\" \"b\"\nfault \"Lap\" power-cut 3\nadmin quota 100\nrun 4\nsettle\n",
+            quote("Cafe\u{301} \"x\"\\.txt")
+        );
+        let sc = Scenario::parse(&text).unwrap();
+        assert_eq!(Scenario::parse(&sc.to_text()).unwrap(), sc);
+        assert_eq!(
+            sc.ops[0],
+            Op::Person {
+                side: Side::Device("Lap".into()),
+                act: Act::Create {
+                    path: "Cafe\u{301} \"x\"\\.txt".into(),
+                    content: "c1".into()
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn contents_are_stable_and_some_are_large() {
+        assert_eq!(content_bytes("c5"), content_bytes("c5"));
+        assert!(content_bytes("c0").is_empty());
+        assert!((1..200).any(|i| content_bytes(&format!("c{i}")).len() > 16 << 10));
+    }
+}
