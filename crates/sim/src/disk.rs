@@ -99,21 +99,31 @@ enum MetaOp {
     },
     /// A name removed (its item freed).
     Unlink { dir: u64, key: Vec<u8> },
-    /// Times and the execute bit.
-    SetMeta { ino: u64, mtime_ns: i64, exec: bool },
+    /// Times and the execute bit (`ctime_ns`: the system's time of the
+    /// change).
+    SetMeta {
+        ino: u64,
+        mtime_ns: i64,
+        ctime_ns: i64,
+        exec: bool,
+    },
 }
 
 /// A change of one file's bytes (committed with that file's flush).
 #[derive(Clone, Debug)]
 enum DataOp {
+    /// `ctime_ns` is the system's time of the change: unlike the
+    /// modification time, no program can set it.
     Write {
         offset: u64,
         bytes: Vec<u8>,
         mtime_ns: i64,
+        ctime_ns: i64,
     },
     Truncate {
         len: u64,
         mtime_ns: i64,
+        ctime_ns: i64,
     },
 }
 
@@ -122,6 +132,17 @@ enum DataOp {
 enum LogOp {
     Meta(MetaOp),
     Data { ino: u64, op: DataOp },
+}
+
+/// What an engine call does to the volume (which faults apply to it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    /// Reads only.
+    Read,
+    /// Changes names or metadata: needs no new space.
+    Change,
+    /// Makes something or writes bytes: needs space.
+    Grow,
 }
 
 /// Whether the sync root is there (docs/sync.md 3.11).
@@ -410,6 +431,13 @@ impl SimDisk {
         }
     }
 
+    /// The change time of the item at a path (what the system's own clock
+    /// said when it last changed).
+    pub fn ctime(&self, path: &LocalPath) -> Option<i64> {
+        let ino = self.lookup(path)?;
+        self.cur.inodes.get(&ino).map(|n| n.ctime_ns)
+    }
+
     /// Whether a folder is at a path.
     pub fn is_folder(&self, path: &LocalPath) -> bool {
         self.lookup(path)
@@ -489,6 +517,7 @@ impl SimDisk {
             op: DataOp::Truncate {
                 len: 0,
                 mtime_ns: mtime,
+                ctime_ns: self.clock.now_ns(),
             },
         });
         self.push(LogOp::Data {
@@ -497,6 +526,7 @@ impl SimDisk {
                 offset: 0,
                 bytes: bytes.to_vec(),
                 mtime_ns: mtime,
+                ctime_ns: self.clock.now_ns(),
             },
         });
         self.commit_all();
@@ -509,9 +539,11 @@ impl SimDisk {
         self.person_check()?;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         let exec = self.cur.inodes.get(&ino).is_some_and(|n| n.exec);
+        let ctime_ns = self.clock.now_ns();
         self.push(LogOp::Meta(MetaOp::SetMeta {
             ino,
             mtime_ns,
+            ctime_ns,
             exec,
         }));
         self.commit_all();
@@ -711,7 +743,8 @@ impl SimDisk {
     }
 
     /// Counts one engine call and applies the faults that fire on it.
-    fn enter(&mut self, path: Option<&LocalPath>, writes: bool) -> FsResult<()> {
+    fn enter(&mut self, path: Option<&LocalPath>, access: Access) -> FsResult<()> {
+        let writes = access != Access::Read;
         if self.dead.get() {
             return Err(FsError::Io(KILLED.into()));
         }
@@ -739,7 +772,9 @@ impl SimDisk {
             if self.faults.full_at.is_some_and(|n| self.writes >= n) {
                 self.faults.full = true;
             }
-            if self.faults.full {
+            // A full disk refuses what needs space; renames and removals
+            // still work, as on the file systems the engine runs on.
+            if self.faults.full && access == Access::Grow {
                 return Err(FsError::NoSpace);
             }
         }
@@ -784,12 +819,12 @@ impl SimDisk {
 
 impl Fs for SimDisk {
     fn volume(&mut self) -> FsResult<u64> {
-        self.enter(None, false)?;
+        self.enter(None, Access::Read)?;
         Ok(self.volume_id)
     }
 
     fn read_marker(&mut self) -> FsResult<Option<String>> {
-        self.enter(None, false)?;
+        self.enter(None, Access::Read)?;
         let p = LocalPath::from_strs(&[ENGINE_DIR, "root"]);
         Ok(self
             .content(&p)
@@ -797,7 +832,7 @@ impl Fs for SimDisk {
     }
 
     fn write_marker(&mut self, marker: &str) -> FsResult<()> {
-        self.enter(None, true)?;
+        self.enter(None, Access::Grow)?;
         let dir = LocalPath::from_strs(&[ENGINE_DIR]);
         if self.lookup(&dir).is_none() {
             self.do_create(&dir, Body::Dir(BTreeMap::new()))?;
@@ -813,6 +848,7 @@ impl Fs for SimDisk {
             op: DataOp::Truncate {
                 len: 0,
                 mtime_ns: now,
+                ctime_ns: now,
             },
         });
         self.push(LogOp::Data {
@@ -821,6 +857,7 @@ impl Fs for SimDisk {
                 offset: 0,
                 bytes: marker.as_bytes().to_vec(),
                 mtime_ns: now,
+                ctime_ns: now,
             },
         });
         self.commit(Some(ino));
@@ -828,7 +865,7 @@ impl Fs for SimDisk {
     }
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
-        self.enter(Some(dir), false)?;
+        self.enter(Some(dir), Access::Read)?;
         let ino = self.dir_ino(dir)?;
         let Some(Body::Dir(d)) = self.cur.inodes.get(&ino).map(|n| &n.body) else {
             return Err(FsError::NotAFolder);
@@ -844,7 +881,7 @@ impl Fs for SimDisk {
     }
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
-        self.enter(Some(path), false)?;
+        self.enter(Some(path), Access::Read)?;
         match path.parent() {
             Some(p) if self.lookup(&p).is_none() => return Ok(None),
             _ => {}
@@ -853,7 +890,7 @@ impl Fs for SimDisk {
     }
 
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
-        self.enter(Some(path), false)?;
+        self.enter(Some(path), Access::Read)?;
         self.reads += 1;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         let Some(Body::File(b)) = self.cur.inodes.get(&ino).map(|n| &n.body) else {
@@ -870,12 +907,12 @@ impl Fs for SimDisk {
     }
 
     fn create(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Grow)?;
         self.do_create(path, Body::File(Vec::new()))
     }
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Grow)?;
         if self.used().saturating_add(data.len() as u64) > self.capacity {
             self.faults.full = true;
             return Err(FsError::NoSpace);
@@ -894,55 +931,62 @@ impl Fs for SimDisk {
                 offset,
                 bytes: data.to_vec(),
                 mtime_ns: now,
+                ctime_ns: now,
             },
         });
         Ok(())
     }
 
     fn truncate(&mut self, path: &LocalPath, len: u64) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Grow)?;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         let now = self.clock.now_ns();
         self.push(LogOp::Data {
             ino,
-            op: DataOp::Truncate { len, mtime_ns: now },
+            op: DataOp::Truncate {
+                len,
+                mtime_ns: now,
+                ctime_ns: now,
+            },
         });
         Ok(())
     }
 
     fn set_meta(&mut self, path: &LocalPath, mtime_ns: i64, exec: bool) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Change)?;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
+        let ctime_ns = self.clock.now_ns();
         self.push(LogOp::Meta(MetaOp::SetMeta {
             ino,
             mtime_ns,
+            ctime_ns,
             exec,
         }));
         Ok(())
     }
 
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.enter(Some(path), false)?;
+        self.enter(Some(path), Access::Read)?;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         self.commit(Some(ino));
         Ok(())
     }
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.enter(Some(path), false)?;
+        self.enter(Some(path), Access::Read)?;
         self.dir_ino(path)?;
         self.commit(None);
         Ok(())
     }
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
-        self.enter(Some(from), true)?;
+        self.enter(Some(from), Access::Change)?;
         self.enter_path_only(to)?;
         self.do_rename(from, to)
     }
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
-        self.enter(Some(a), true)?;
+        self.enter(Some(a), Access::Change)?;
         self.enter_path_only(b)?;
         let (ia, ib) = (
             self.lookup(a).ok_or(FsError::NotFound)?,
@@ -963,12 +1007,12 @@ impl Fs for SimDisk {
     }
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Grow)?;
         self.do_create(path, Body::Dir(BTreeMap::new()))
     }
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Change)?;
         let ino = self.dir_ino(path)?;
         if ino == self.cur.root {
             return Err(FsError::PermissionDenied);
@@ -984,7 +1028,7 @@ impl Fs for SimDisk {
     }
 
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Change)?;
         let allowed = SimDisk::in_engine_dir(path, "tmp")
             || path
                 .file_name()
@@ -1000,7 +1044,7 @@ impl Fs for SimDisk {
     }
 
     fn remove_held(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.enter(Some(path), true)?;
+        self.enter(Some(path), Access::Change)?;
         if !SimDisk::in_engine_dir(path, "held") {
             self.breaches.push(format!(
                 "remove_held outside the holding area: {}",
@@ -1012,7 +1056,7 @@ impl Fs for SimDisk {
     }
 
     fn free_space(&mut self) -> FsResult<u64> {
-        self.enter(None, false)?;
+        self.enter(None, Access::Read)?;
         if self.faults.full {
             return Ok(0);
         }
@@ -1117,10 +1161,12 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
         MetaOp::SetMeta {
             ino,
             mtime_ns,
+            ctime_ns,
             exec,
         } => {
             if let Some(n) = v.inodes.get_mut(ino) {
                 n.mtime_ns = *mtime_ns;
+                n.ctime_ns = *ctime_ns;
                 n.exec = *exec;
             }
         }
@@ -1158,6 +1204,7 @@ fn apply_data(v: &mut Volume, ino: u64, op: &DataOp) {
             offset,
             bytes,
             mtime_ns,
+            ctime_ns,
         } => {
             let off = *offset as usize;
             if b.len() < off + bytes.len() {
@@ -1165,12 +1212,16 @@ fn apply_data(v: &mut Volume, ino: u64, op: &DataOp) {
             }
             b[off..off + bytes.len()].copy_from_slice(bytes);
             n.mtime_ns = *mtime_ns;
-            n.ctime_ns = *mtime_ns;
+            n.ctime_ns = *ctime_ns;
         }
-        DataOp::Truncate { len, mtime_ns } => {
+        DataOp::Truncate {
+            len,
+            mtime_ns,
+            ctime_ns,
+        } => {
             b.resize(*len as usize, 0);
             n.mtime_ns = *mtime_ns;
-            n.ctime_ns = *mtime_ns;
+            n.ctime_ns = *ctime_ns;
         }
     }
 }
@@ -1182,10 +1233,12 @@ fn tear(op: &DataOp, rng: &mut SimRng) -> DataOp {
             offset,
             bytes,
             mtime_ns,
+            ctime_ns,
         } => DataOp::Write {
             offset: *offset,
             bytes: bytes[..rng.below(bytes.len() as u64 + 1) as usize].to_vec(),
             mtime_ns: *mtime_ns,
+            ctime_ns: *ctime_ns,
         },
         DataOp::Truncate { .. } => op.clone(),
     }

@@ -384,8 +384,12 @@ impl<'r> World<'r> {
                     // minutes: docs/sync.md 3.10); then time moves on to
                     // it. The hourly retry of listed problems and the
                     // six-hourly rescan are not waited for.
+                    // A clock moved back delays a timer set before by as
+                    // much (docs/sim-findings.md, E8): that delay is waited
+                    // out too.
+                    let horizon = RETRY_HORIZON_NS + dev.clock.moved_back_ns();
                     match wake_at {
-                        Some(t) if t - dev.clock.now_ns() <= RETRY_HORIZON_NS => {
+                        Some(t) if t - dev.clock.now_ns() <= horizon => {
                             let skew = dev.clock.skew_ns();
                             self.time.advance_to(t - skew);
                             dev.waited = false;
@@ -518,6 +522,8 @@ impl<'r> World<'r> {
             .iter()
             .filter(|f| self.saved.contains(&f.hash))
             .filter(|f| !(judge::in_held(&f.path) && finally.contains(&f.hash)))
+            // A download just begun is an empty temp file, not saved bytes.
+            .filter(|f| !(judge::in_tmp(&f.path) && f.size == 0))
             .map(|f| f.hash)
             .collect();
         let world = WorldHashes {
@@ -542,13 +548,20 @@ impl<'r> World<'r> {
             .filter(|x| self.saved.iter().any(|h| x.detail.contains(&h.hex())))
             .collect();
         self.find_all(Judge::Engine, Some(&name), v);
-        let dev = &self.devices[d];
         let v = guarantees::i4_nothing_half_written(after, &self.saved);
-        let root_present = dev.disk.root_state() == RootState::Present;
-        let obs = dev.obs.clone();
+        let root_present = self.devices[d].disk.root_state() == RootState::Present;
+        let obs = self.devices[d].obs.clone();
         self.find_all(Judge::Engine, Some(&name), v);
         if let Some(obs) = obs {
-            let v = guarantees::i5_hashes_verified(&obs, after);
+            let dev = &self.devices[d];
+            // The function judges "unchanged" by id, size and mtime; a
+            // person's program may keep both size and mtime across an
+            // edit (docs/sync.md 7.3, "time"), which the change time shows
+            // and the engine sees. Such a file has changed.
+            let v: Vec<Violation> = guarantees::i5_hashes_verified(&obs, after)
+                .into_iter()
+                .filter(|x| !judge::changed_since_recorded(&x.detail, &obs, &dev.disk))
+                .collect();
             self.find_all(Judge::Engine, Some(&name), v);
             let v = guarantees::i6_no_deletion_from_missing_root(&obs, root_present);
             self.find_all(Judge::Engine, Some(&name), v);

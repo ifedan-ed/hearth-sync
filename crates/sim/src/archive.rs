@@ -5,11 +5,13 @@
 //! One file per failure in `crates/sim/seeds/`, the shrunk scenario's text
 //! after a few comment lines:
 //!
-//!     # found: I8 [Engine] on 1a2b3c4 (seed 1234)
-//!     # detail: n7 not converged: ...
-//!     # status: open
-//!     hearth-sync-scenario 1
-//!     ...
+//! ```text
+//! # found: I8 [Engine] on 1a2b3c4 (seed 1234)
+//! # detail: n7 not converged: ...
+//! # status: open
+//! hearth-sync-scenario 1
+//! ...
+//! ```
 //!
 //! `status: open` means the fault is known and not fixed: the archive test
 //! runs it and reports it, and tells when it starts to pass. `status:
@@ -43,7 +45,8 @@ pub fn default_dir() -> PathBuf {
 /// seed, so the same failure found twice is one file.
 pub fn save(dir: &Path, sc: &Scenario, f: &Finding, commit: &str) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
-    let name = format!("{}-seed{}", f.guarantee.to_lowercase(), sc.seed);
+    let g = f.guarantee.split_whitespace().next().unwrap_or("run");
+    let name = format!("{}-seed{}", g.to_lowercase(), sc.seed);
     let path = dir.join(format!("{name}.txt"));
     let detail: String = f.detail.chars().filter(|c| *c != '\n').take(300).collect();
     let text = format!(

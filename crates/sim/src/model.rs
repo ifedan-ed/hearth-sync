@@ -444,7 +444,10 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
             // written are no one's content and are not counted.
             holding: files
                 .iter()
-                .filter(|f| in_held(&f.path) || ((in_tmp(&f.path) || is_temp_name(&f.path)) && names.known(&f.hash)))
+                .filter(|f| {
+                    in_held(&f.path)
+                        || ((in_tmp(&f.path) || is_temp_name(&f.path)) && names.known(&f.hash))
+                })
                 .map(|f| names.name(&f.hash))
                 .collect(),
             root: match d.disk.root_state() {

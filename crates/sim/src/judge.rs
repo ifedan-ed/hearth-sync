@@ -38,7 +38,8 @@ pub fn in_tmp(p: &LocalPath) -> bool {
 /// Whether a path's last name is a temp name beside a target
 /// (`*.hearthtmp`).
 pub fn is_temp_name(p: &LocalPath) -> bool {
-    p.file_name().is_some_and(|n| n.0.ends_with(TEMP_SUFFIX.as_bytes()))
+    p.file_name()
+        .is_some_and(|n| n.0.ends_with(TEMP_SUFFIX.as_bytes()))
 }
 
 /// Whether a path is the engine's own (its folder, or a temp name).
@@ -108,7 +109,12 @@ pub fn disk_matches_hearth(
     let mut renamed: Vec<(String, String)> = Vec::new();
     for p in &obs.problems {
         let node = p.node.and_then(|n| obs.node(n));
-        let paths = node.map(|n| (n.local_path.as_ref().map(|l| l.display()), n.remote_path.as_ref().map(|r| r.join("/"))));
+        let paths = node.map(|n| {
+            (
+                n.local_path.as_ref().map(|l| l.display()),
+                n.remote_path.as_ref().map(|r| r.join("/")),
+            )
+        });
         match (p.kind, paths) {
             (ProblemKind::NameNotHoldable, Some((Some(l), Some(r)))) if l != r => {
                 renamed.push((key(kind, &r), key(kind, &l)));
@@ -175,4 +181,16 @@ pub fn disk_matches_hearth(
         out.push(format!("{p:?} is on the device, not on Hearth"));
     }
     out
+}
+
+/// Whether the file an I5 finding names has changed on disk since the
+/// engine recorded it, by its change time (the one time no program can
+/// set). The finding's text starts with the path in `{:?}` form.
+pub fn changed_since_recorded(detail: &str, obs: &Observation, disk: &SimDisk) -> bool {
+    obs.nodes.iter().any(|n| {
+        let (Some(l), Some(p)) = (&n.local, &n.local_path) else {
+            return false;
+        };
+        detail.starts_with(&format!("{p:?} ")) && disk.ctime(p).is_some_and(|c| c != l.ctime_ns)
+    })
 }

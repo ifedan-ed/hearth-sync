@@ -1,17 +1,19 @@
 //! `hearth-sim`: the simulator's command line.
 //!
-//!     hearth-sim quick                  the set for every commit
-//!     hearth-sim merge                  the set before a merge
-//!     hearth-sim nightly --first N --count M
-//!     hearth-sim run FILE...            run scenario files (the corpus)
-//!     hearth-sim replay FILE            run one file, print its log
-//!     hearth-sim archive                replay the seed archive
-//!     hearth-sim determinism --count M  each seed twice, logs compared
-//!     hearth-sim seeds N... [--from-model] run given seeds, print findings
-//!                                       and the scenario text
-//!     hearth-sim hunt --count M         named scenarios, then seeds, until
-//!                                       the first failure (the mutation
-//!                                       check: tools/mutants.py)
+//! ```text
+//! hearth-sim quick                  the set for every commit
+//! hearth-sim merge                  the set before a merge
+//! hearth-sim nightly --first N --count M
+//! hearth-sim run FILE...            run scenario files (the corpus)
+//! hearth-sim replay FILE            run one file, print its log
+//! hearth-sim archive                replay the seed archive
+//! hearth-sim determinism --count M  each seed twice, logs compared
+//! hearth-sim seeds N... [--from-model] run given seeds, print findings
+//!                                   and the scenario text
+//! hearth-sim hunt --count M         named scenarios, then seeds, until
+//!                                   the first failure (the mutation
+//!                                   check: tools/mutants.py)
+//! ```
 //!
 //! Options: `--first`, `--count`, `--archive DIR` (save failures there),
 //! `--commit SHA` (written into saved failures), `--model` (run the
