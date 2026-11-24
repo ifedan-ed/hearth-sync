@@ -18,6 +18,45 @@ answer that cannot be true; no deletion from a 404), R27 (I3 judged
 against the synced tree), R24 (I2's window), R21 (ignored names left
 out of both trees; no folder delete over what is not held as synced).
 
+## 2026-11-25: the simulator (sync-sim)
+
+Done:
+
+- `crates/sim`: the real engine run against a simulated disk (the name
+  rules of ext4, APFS, HFS+, NTFS and FAT; file ids reused on ext4;
+  journal-like durability with power cuts and torn writes; disk faults),
+  a simulated Hearth from docs/sync-api.md alone (contract (c)), a
+  network with faults at numbered requests, per-device clocks, several
+  devices and a web user. Crashes, power cuts, store cuts and a deleted
+  database at numbered points. Judged after every step by the engine's
+  guarantee functions, by checks of the world (each settled disk against
+  Hearth, quiet after settling) and, with the feature `model`, by the
+  reference model's checkers; the scenario text is the model's format.
+  Failures shrink, are archived (crates/sim/seeds) and replay exactly.
+- 120 named scenarios (the Nextcloud desktop client's test classes and
+  known failures) and the names corpus on every volume kind; the quick,
+  merge and nightly sets; the mutation tool (tools/mutants.py, seven
+  broken engines); CI (Forgejo: tests and the quick set; the build copy:
+  eight nightly shards).
+- Tests on ae4c094: unit 8, archive 1, corpus 1 (126 scenarios, 34,453
+  engine steps, 16 known failures each tied to a finding), determinism 2;
+  clippy and fmt clean.
+- Found: E1 to E9 (docs/sim-findings.md); E2, E3, E4 fixed in ae4c094.
+  Quick set on ae4c094: 200 seeds, 303,274 engine steps, 106 failed, not
+  yet triaged.
+
+Not done or not proven:
+
+- The quick set's failures are not triaged; it does not gate CI yet.
+- The mutation check has not been run on ae4c094.
+- No long campaign yet (the nightly shards wait for the build copy).
+- The shared request scripts that keep the simulated Hearth equal to the
+  Go server (sync-api.md 17) are not written.
+- Not simulated: overlapping mounts, external storage, end-to-end
+  folders, selective sync, names that are not UTF-8, path length limits
+  (docs/sim.md).
+
+Next: triage the quick set; run tools/mutants.py; longer campaigns.
 ## 2026-11-25: block-level transfer designed (contract section 21)
 
 Docs only; nothing built here. Decided in the Hearth repository:
