@@ -34,7 +34,7 @@ use hearth_sync_model::tree::{Kind as MKind, PathTree};
 
 use crate::disk::RootState;
 use crate::hearth::name_refusal;
-use crate::judge::{engine_path, in_held, in_tmp};
+use crate::judge::{engine_path, in_held, in_tmp, is_temp_name};
 use crate::link::{CondFacts, Logged, Outcome, WriteFacts};
 use crate::record::{Recorder, SimEvent, WorldView};
 use crate::run::{Finding, Judge, RunConfig, RunReport, run};
@@ -438,14 +438,13 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
         let files = d.disk.files();
         let mut v = mt::DeviceView {
             tree: disk_tree(&files, &d.disk.folders(), names),
-            // The holding area, and the engine's temp place, where a
-            // replaced file waits while it is compared (sync.md 3.7: "the
-            // old file is held and compared"). docs/sim-findings.md, J1.
-            // A download being written there (partial bytes) is no one's
-            // content and is not counted.
+            // The engine's holding area for I1 (sync.md 3.17, R17):
+            // `.hearthsync/held/`, `.hearthsync/tmp/` and a `*.hearthtmp`
+            // file beside a target. Partial bytes of a download being
+            // written are no one's content and are not counted.
             holding: files
                 .iter()
-                .filter(|f| in_held(&f.path) || (in_tmp(&f.path) && names.known(&f.hash)))
+                .filter(|f| in_held(&f.path) || ((in_tmp(&f.path) || is_temp_name(&f.path)) && names.known(&f.hash)))
                 .map(|f| names.name(&f.hash))
                 .collect(),
             root: match d.disk.root_state() {
@@ -643,10 +642,7 @@ fn listing_code(
         // the device's own refusal of access.
         ProblemKind::Refused => {
             let r = reason.to_lowercase();
-            if r.contains("permissiondenied")
-                || r.contains("permission denied")
-                || r.contains("denied")
-            {
+            if r.contains("system refused access") || r.contains("denied") {
                 "denied".into()
             } else {
                 "refused:forbidden".into()

@@ -7,7 +7,10 @@
 //! device's synced folder (as a person would list it) must hold Hearth's
 //! tree, names equal in NFC as the volume compares them, contents equal by
 //! hash, except what the device lists as not syncable (I10) and what its
-//! ignore rules leave out (docs/sync.md 3.14).
+//! ignore rules leave out (docs/sync.md 3.14, 3.17 R16). An item Hearth
+//! renamed to a name this device cannot hold is compared under its old
+//! name, and a folder's contents below it (3.17 R10): only the name stays
+//! behind.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +19,7 @@ use hearth_sync_core::ids::Hash;
 use hearth_sync_core::ignore::IgnoreRules;
 use hearth_sync_core::names::{ENGINE_DIR, LocalPath, TEMP_SUFFIX};
 use hearth_sync_core::observe::Observation;
+use hearth_sync_core::tree::ProblemKind;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::disk::SimDisk;
@@ -29,6 +33,12 @@ pub fn in_held(p: &LocalPath) -> bool {
 /// Whether a path is inside the engine's temp folder.
 pub fn in_tmp(p: &LocalPath) -> bool {
     p.0.len() >= 2 && p.0[0].0 == ENGINE_DIR.as_bytes() && p.0[1].0 == b"tmp"
+}
+
+/// Whether a path's last name is a temp name beside a target
+/// (`*.hearthtmp`).
+pub fn is_temp_name(p: &LocalPath) -> bool {
+    p.file_name().is_some_and(|n| n.0.ends_with(TEMP_SUFFIX.as_bytes()))
 }
 
 /// Whether a path is the engine's own (its folder, or a temp name).
@@ -93,14 +103,22 @@ pub fn disk_matches_hearth(
     let kind = disk.kind();
     let (ignore, _) = IgnoreRules::new(&cfg.ignore);
     let mut excused = BTreeSet::new();
+    // Hearth's path prefix -> the device's, for items kept under an old
+    // name (R10).
+    let mut renamed: Vec<(String, String)> = Vec::new();
     for p in &obs.problems {
-        excused.insert(key(kind, &p.path));
-        if let Some(n) = p.node.and_then(|n| obs.node(n)) {
-            if let Some(lp) = &n.local_path {
-                excused.insert(key(kind, &lp.display()));
+        let node = p.node.and_then(|n| obs.node(n));
+        let paths = node.map(|n| (n.local_path.as_ref().map(|l| l.display()), n.remote_path.as_ref().map(|r| r.join("/"))));
+        match (p.kind, paths) {
+            (ProblemKind::NameNotHoldable, Some((Some(l), Some(r)))) if l != r => {
+                renamed.push((key(kind, &r), key(kind, &l)));
             }
-            if let Some(rp) = &n.remote_path {
-                excused.insert(key(kind, &rp.join("/")));
+            (_, paths) => {
+                excused.insert(key(kind, &p.path));
+                if let Some((l, r)) = paths {
+                    excused.extend(l.map(|l| key(kind, &l)));
+                    excused.extend(r.map(|r| key(kind, &r)));
+                }
             }
         }
     }
@@ -120,9 +138,20 @@ pub fn disk_matches_hearth(
         .into_iter()
         .map(|(p, h)| (key(kind, &p), (p, h)))
         .collect();
+    let map_renamed = |k: String| {
+        for (r, l) in &renamed {
+            if k == *r {
+                return l.clone();
+            }
+            if let Some(rest) = k.strip_prefix(&format!("{r}/")) {
+                return format!("{l}/{rest}");
+            }
+        }
+        k
+    };
     let remote: BTreeMap<String, (String, Option<Hash>)> = hearth
         .iter()
-        .map(|(p, v)| (key(kind, p), (p.clone(), v.map(|x| x.0))))
+        .map(|(p, v)| (map_renamed(key(kind, p)), (p.clone(), v.map(|x| x.0))))
         .collect();
     let mut out = Vec::new();
     for (k, (p, h)) in &remote {

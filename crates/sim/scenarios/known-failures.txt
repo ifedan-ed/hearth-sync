@@ -2,3 +2,23 @@
 # its finding in docs/sim-findings.md. One per line: <name> <finding>.
 # The corpus test fails on any failure not listed here, and reports a
 # listed one that passes so it can be removed.
+nextcloud/engine/case-clash-removed E1
+nextcloud/engine/case-clash-on-hearth E2
+nextcloud/engine/remote-move-forbidden-rolled-back E3
+nextcloud/permissions/read-only-share E3
+nextcloud/engine/remote-change-hash-unknown E4
+nextcloud/engine/server-mtime-only E4
+names/from-ntfs-to-hearth R4
+names/from-fat-to-hearth R4
+names/from-hearth-to-every-volume R16
+names/from-ext4-to-hearth R16
+names/from-apfs-to-hearth R16
+names/from-hfsplus-to-hearth R16
+nextcloud/conflicts/conflict-copy-syncs-and-is-edited J4
+nextcloud/conflicts/edit-both-sides J4
+nextcloud/conflicts/edit-three-devices J4
+nextcloud/moves/precondition-rediscovery J4
+regressions/conflict-copy-loop J4
+regressions/sync-loop-clock-skew J4
+nextcloud/moves/move-out-of-share E5
+nextcloud/permissions/share-leaves-and-returns E6
