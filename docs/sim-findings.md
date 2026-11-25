@@ -22,6 +22,10 @@ clash on this device with A.txt" (true). Then `A.txt` is deleted on
 Hearth. After settling the device still lists `a.txt` with the same text,
 although `A.txt` is gone from Hearth, and `a.txt` never arrives.
 
+Guarantees: I8 and I10 (the model: the listing is untrue at step 26).
+Suspected cause: a clash, once listed, is not looked at again when the
+other name's entry leaves Hearth.
+
 ### E5. A move on Hearth out of a share into home is undone by the devices
 
 `scenarios/nextcloud/moves/move-out-of-share`. `Team/f` (in a share) is
@@ -33,12 +37,21 @@ from its local copy and deletes `g` there; the other tries to delete `g`
 devices hold `Team/f` and no `g`: the person's move is reversed. No bytes
 are lost.
 
+Guarantees: I7 (the settled outcome reverses a person's move; the model,
+step 63) and I8. Suspected cause: a `gone moved` in one mount and the
+same id's upsert in another are taken as a remote delete and a new
+remote file, not as one move (contract 6.6 rule 4).
+
 ### E6. A share that leaves and comes back is never synced again
 
 `scenarios/nextcloud/permissions/share-leaves-and-returns`. While the
 share is gone, its items are listed as "in a mount not synced" (not as
 no longer available, R6). When the same share comes back (same mount
 id), they stay listed so and nothing in it syncs again.
+
+Guarantees: I8 and I10 (the model, step 45). Suspected cause: the
+mount's "not synced" state is kept when the same mount id is listed
+again.
 
 ### E7. Two remote names that one volume folds together stop the engine
 
@@ -48,6 +61,11 @@ id), they stay listed so and nothing in it syncs again.
 The engine stops with a store error, "name key ... in n2 already held by
 n3": it tried to record both names in one folder where the volume holds
 one. Expected: one arrives, the other is listed as a name clash.
+
+Guarantee: I11 (the engine stops with a store error: step 29 on APFS, 49
+on NTFS) and I10. Suspected cause: two remote entries that the volume's
+rules give one key are both placed under one local folder without the
+clash check new arrivals get.
 
 ### E8. After the device's clock moves back, a file made offline is never uploaded
 
@@ -60,12 +78,21 @@ many simulated hours of its hourly retries. Also
 years back) no longer settles within 20,000 steps on ae4c094; the same
 family, not yet shrunk apart.
 
+Guarantees: I7 and I8 (the engine's I8 at step 23). Suspected cause: the
+pending upload's retry time, set before the clock moved back, lies hours
+in the device's future and is not brought forward when the network
+returns; why it is not tried even then is not known.
+
 ### E9. A folder made on Hearth whose answer was lost is asked for for ever
 
 `seeds/e9-mkdir-retry-loop.txt`. After a restore and a lost answer, the
 device sends `POST /sync/folders` for `d2/d10` again and again, each
 answered 409 `exists` with the folder's entry (a folder: 8.5 says adopt
 it). It never settles.
+
+Guarantee: I7 (not settled within 20,000 steps; first repeat at step
+76). Suspected cause: a 409 `exists` whose entry is the wanted folder is
+not adopted after a lost answer (contract 8.5).
 
 ## Closed
 
