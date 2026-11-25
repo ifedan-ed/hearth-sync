@@ -242,12 +242,16 @@ impl Gen {
         self.plain_name(folder)
     }
 
-    /// A name for an act on `side`: names like the engine's own are
-    /// made only on the web (a person's own `x.hearthtmp` on a disk is
-    /// left alone by the engine, docs/contract-questions.md M14).
-    fn name_for(&mut self, side: &Side, folder: bool) -> String {
+    /// A name for an act on `side`. Names like the engine's own are made
+    /// only on the web (a person's own `x.hearthtmp` on a disk is left
+    /// alone by the engine, R14), and no item is renamed into or out of
+    /// an ignored name (what that means is not settled: question M17).
+    fn name_for(&mut self, side: &Side, folder: bool, rename: bool) -> String {
         let n = self.name(folder);
-        if matches!(side, Side::Device(_)) && crate::name::is_engine_name(&n, true) {
+        let engine =
+            matches!(side, Side::Device(_)) && crate::name::is_engine_name(&n, true, Volume::Ext4);
+        let ignored = rename && crate::name::is_ignored(&n, false, folder);
+        if engine || ignored {
             self.plain_name(folder)
         } else {
             n
@@ -286,8 +290,17 @@ impl Gen {
         self.rng.pick(&folders).cloned().unwrap_or_default()
     }
 
+    /// An existing item to act on, never one with an ignored name (see
+    /// `name_for`).
     fn existing(&mut self, folders: bool) -> Option<String> {
-        let all = self.paths(folders);
+        let all: Vec<String> = self
+            .paths(folders)
+            .into_iter()
+            .filter(|p| {
+                !p.split('/')
+                    .any(|n| crate::name::is_ignored(n, false, folders))
+            })
+            .collect();
         self.rng.pick(&all).cloned()
     }
 
@@ -372,7 +385,7 @@ impl Gen {
         match p {
             Pattern::Create => {
                 let (side, parent, content) = (self.side(), self.folder(), self.content());
-                let name = self.name_for(&side, false);
+                let name = self.name_for(&side, false, false);
                 self.push(
                     side,
                     Act::Create {
@@ -389,7 +402,7 @@ impl Gen {
             }
             Pattern::Mkdir => {
                 let (side, parent) = (self.side(), self.folder());
-                let name = self.name_for(&side, true);
+                let name = self.name_for(&side, true, false);
                 self.push(
                     side,
                     Act::Mkdir {
@@ -401,7 +414,7 @@ impl Gen {
                 let folder = self.rng.chance(30);
                 if let Some(from) = self.existing(folder) {
                     let side = self.side();
-                    let name = self.name_for(&side, false);
+                    let name = self.name_for(&side, false, true);
                     let to = join(parent(&from), &name);
                     self.push(side, Act::Rename { from, to });
                 }
@@ -443,7 +456,7 @@ impl Gen {
             Pattern::Copy => {
                 if let Some(from) = self.existing(false) {
                     let (side, folder) = (self.side(), self.folder());
-                    let name = self.name_for(&side, false);
+                    let name = self.name_for(&side, false, false);
                     self.push(
                         side,
                         Act::Copy {

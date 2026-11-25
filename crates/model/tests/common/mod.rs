@@ -431,6 +431,11 @@ impl World {
                         Some(sub) => self.server.nodes.extend(sub.nodes),
                         None => self.make_mount_folder(path),
                     }
+                    if let Some(root) = lookup(&self.server, Namespace::Hearth, path) {
+                        for name in self.devs.keys().cloned().collect::<Vec<_>>() {
+                            self.share_back_on(&name, root);
+                        }
+                    }
                 }
             }
             AdminOp::ShareLeave { path } => {
@@ -448,7 +453,7 @@ impl World {
                             }
                         }
                         for name in self.devs.keys().cloned().collect::<Vec<_>>() {
-                            self.share_left_on(&name, root, path);
+                            self.share_left_on(&name, root);
                         }
                     }
                     self.mounts[i].present = false;
@@ -477,54 +482,35 @@ impl World {
         self.sync_all();
     }
 
-    /// A share left: unchanged local files go to the holding area; local
-    /// changes not uploaded stay in "<name> (no longer shared)", listed
-    /// (sync.md 4.2).
-    fn share_left_on(&mut self, name: &str, root: NodeId, path: &str) {
+    /// A mount left (3.17, R6): its local folder stays exactly as it is,
+    /// shut out of sync, listed once as `no_longer_shared`; nothing held,
+    /// renamed, deleted or uploaded.
+    fn share_left_on(&mut self, name: &str, root: NodeId) {
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
         if !d.tree.has(root) {
             return;
         }
-        let keep_name = format!("{} (no longer shared)", path);
-        let kept_id = self.next_id;
-        self.next_id += 1;
-        let mut kept_any = false;
         for id in d.tree.subtree(root) {
-            let Some(node) = d.tree.get(id).cloned() else {
-                continue;
-            };
-            if id == root {
-                continue;
-            }
-            let unchanged = d
-                .base
-                .get(id)
-                .is_some_and(|b| b.kind.same_content(&node.kind));
-            if node.kind.is_folder() {
-                continue;
-            }
-            if unchanged {
-                if let Some(h) = node.kind.hash() {
-                    d.holding.insert(h.clone());
-                }
-            } else {
-                d.local_only.insert(id);
-                kept_any = true;
-                d.tree.insert(id, kept_id, &node.name, node.kind.clone());
-                d.base.nodes.remove(&id);
-            }
-        }
-        for id in d.tree.subtree(root) {
-            d.tree.nodes.remove(&id);
+            d.local_only.insert(id);
             d.base.nodes.remove(&id);
         }
-        if kept_any {
-            d.tree.insert(kept_id, ROOT, &keep_name, Kind::Folder);
-            d.local_only.insert(kept_id);
-            d.listed.insert(keep_name, "no_longer_shared".into());
+        if let Some(p) = d.tree.path(root) {
+            d.listed.insert(p.join("/"), "no_longer_shared".into());
         }
+    }
+
+    /// The mount came back: its folder is synced with it again, without
+    /// history (R6, R5).
+    fn share_back_on(&mut self, name: &str, root: NodeId) {
+        let Some(d) = self.devs.get_mut(name) else {
+            return;
+        };
+        for id in d.tree.subtree(root) {
+            d.local_only.remove(&id);
+        }
+        d.listed.retain(|_, r| r != "no_longer_shared");
     }
 
     fn fault(&mut self, device: &str, f: &FaultOp) {
@@ -616,6 +602,11 @@ impl World {
     /// Every online device syncs, round after round, until a round
     /// changes nothing (bounded: a loop here is a bug of this stand-in).
     fn sync_all(&mut self) {
+        // A runaway stand-in (a defect the checkers then report) is cut
+        // off rather than left to fill the memory.
+        if self.trace.steps.len() > 20_000 {
+            return;
+        }
         for _ in 0..50 {
             let mut changed = false;
             let names: Vec<String> = self.devs.keys().cloned().collect();
@@ -687,15 +678,15 @@ impl World {
                 (Listing::DeviceRefused(_) | Listing::EngineName, Some(d), Some(h))
                     if nfc(&d) != h =>
                 {
+                    // R10: only the name stays behind; the device's path
+                    // is listed with the Hearth path it stands for.
+                    listed.insert(d, format!("other_name:{h}"));
                     listed.insert(h, why.code());
-                    listed.insert(d, "other_name".into());
                 }
                 (Listing::HearthRefused(_), Some(d), Some(h)) if nfc(&d) != h => {
                     listed.insert(d, why.code());
                     listed.insert(h, "other_name".into());
                 }
-                // Covered by its folder's listing.
-                (Listing::InsideListed, _, _) => {}
                 (_, Some(p), _) | (_, None, Some(p)) => {
                     listed.insert(p, why.code());
                 }
@@ -934,14 +925,13 @@ impl World {
             }) else {
                 continue;
             };
-            // Hearth's refusal stops only this device's writes to Hearth;
-            // a denied path stops everything the device does there.
-            let is_denied = reason == "denied";
-            let changes = if is_denied {
-                s.server.get(id) != self.server.get(id) || s.device.get(id) != dev.tree.get(id)
-            } else {
-                s.server.get(id) != self.server.get(id)
-            };
+            // A refused or denied path: the stand-in holds back
+            // everything the device would do there, on both sides (a
+            // simpler stand-in than a real engine, which could still
+            // follow Hearth's own changes; the simulator plays it for
+            // real).
+            let changes =
+                s.server.get(id) != self.server.get(id) || s.device.get(id) != dev.tree.get(id);
             if !changes {
                 continue;
             }
@@ -960,11 +950,15 @@ impl World {
             if changes {
                 listed.insert(root.clone(), reason.clone());
                 blocked_nodes.push(id);
-                // Kept back under two names: the other one is listed too.
+                // Kept back under two names: Hearth's is listed too (and
+                // the device's, when the blocked path does not cover it).
                 if let (Some(d), Some(h)) = (dev.tree.path(id), self.server.path(id)) {
                     let (d, h) = (d.join("/"), h.join("/"));
                     if nfc(&d) != h {
-                        listed.insert(d, "other_name".into());
+                        listed.insert(h, "other_name".into());
+                        if !is_within(&nfc(&d), root) {
+                            listed.insert(d, "other_name".into());
+                        }
                     }
                 }
             }
@@ -1015,40 +1009,34 @@ impl World {
         });
     }
 
+    /// The guard of 3.11 and 3.17 R1: files deleted or overwritten by
+    /// the other side's content, per side and mount, against the mount's
+    /// files in the synced tree; a content still visible elsewhere on that
+    /// side (a conflict copy, a move) does not count.
     fn mass_change(&self, dev: &Dev, s: &Settled) -> bool {
         if self.mutant == Mutant::NoMassGuard || dev.mass_confirmed {
             return false;
         }
-        let mut deleted: BTreeMap<String, usize> = BTreeMap::new();
-        let after_server = s.server.to_paths();
-        for (p, k) in self.server.to_paths().entries {
-            if let Some(h) = k.hash()
-                && !after_server.entries.contains_key(&p)
-                && !after_server.holds(h)
-            {
-                let m = self
-                    .mount_at(&p)
-                    .map(|m| m.path.clone())
-                    .unwrap_or_default();
-                *deleted.entry(m).or_insert(0) += 1;
+        let mut changed: BTreeMap<(bool, String), usize> = BTreeMap::new();
+        let mut count = |before: PathTree, after: PathTree, on_hearth: bool| {
+            for (p, k) in &before.entries {
+                if let Some(h) = k.hash()
+                    && after.hash_at(p) != Some(h)
+                    && !after.holds(h)
+                {
+                    let m = self
+                        .mount_at(&nfc(p))
+                        .map(|m| m.path.clone())
+                        .unwrap_or_default();
+                    *changed.entry((on_hearth, m)).or_insert(0) += 1;
+                }
             }
-        }
-        let after_device = s.device.to_paths();
-        for (p, k) in dev.tree.to_paths().entries {
-            if let Some(h) = k.hash()
-                && !after_device.entries.contains_key(&p)
-                && !after_device.holds(h)
-            {
-                let m = self
-                    .mount_at(&nfc(&p))
-                    .map(|m| m.path.clone())
-                    .unwrap_or_default();
-                *deleted.entry(m).or_insert(0) += 1;
-            }
-        }
-        let files = self.server.to_paths();
-        deleted.iter().any(|(m, n)| {
-            let total = files
+        };
+        count(self.server.to_paths(), s.server.to_paths(), true);
+        count(dev.tree.to_paths(), s.device.to_paths(), false);
+        let synced = dev.base.to_paths();
+        changed.iter().any(|((_, m), n)| {
+            let total = synced
                 .entries
                 .iter()
                 .filter(|(p, k)| !k.is_folder() && is_within(p, m))

@@ -31,8 +31,15 @@ crate of the workspace.
 
 ## The merge, in prose
 
-`reconcile(base, local, remote, device)` follows sync.md 3.5 in eight
-stages. Each is a paragraph of the plan.
+`reconcile(base, local, remote, device)` follows sync.md 3.5, with the
+rulings of 3.17 (R1 to R19), in eight stages. Each is a paragraph of the
+plan. Before them, names the default ignore rules match (3.14: `~$*`,
+`.~lock.*#`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `desktop.ini`,
+`*.hearthtmp`, `/.hearthsync/`) are taken out of both sides; afterwards
+each side keeps its own as it was (R16), and a folder the device would
+remove stays while ignored files remain in it, listed once. (On Hearth's
+side the engine's own names are listed `engine_name` instead, R14; see
+M17.)
 
 1. Classify each node on each side against the base: none, edit, move,
    both, delete, create (absent when neither). A local name is compared
@@ -45,12 +52,17 @@ stages. Each is a paragraph of the plan.
    content. In short: an edit beats a delete on the other side (B, E);
    Hearth's place wins when both moved (C); two different edits keep
    Hearth's at the name and the local one as a conflict copy (A); a
-   move against a delete applies the delete (D).
+   move against a delete applies the delete (D), except that an item
+   one side took out of a folder the other side deleted survives at its
+   new place when it was deleted only with its folder (R8).
 3. Rights (3.5, Permissions): a local edit in a mount without the update
    right is undone and kept as a conflict copy on the device only; a
    local delete without the delete right is undone; a local create
-   without the create right stays local; a local move out of or into a
-   folder without the rights is undone. Each is listed.
+   without the create right stays local; a local edit of a file Hearth
+   deleted, without the create right, stays local (R9). Each of these
+   is listed. A local move out of, within or into a folder without the
+   rights is undone on the device, not listed; only if its old name is
+   taken does it stay where the person put it, listed (R18).
 4. Names Hearth refuses (3.8 last rule, sync-api 13): a new local item
    with such a name stays local; a local rename to one leaves Hearth's
    name. Listed.
@@ -62,26 +74,36 @@ stages. Each is a paragraph of the plan.
    folders become one and their contents are merged by the same rules;
    a file and a folder: the folder keeps the name; two files with equal
    hashes are one; two different files: the one Hearth already holds
-   keeps the name, the other becomes a conflict copy.
+   keeps the name, the other becomes a conflict copy. Two local items
+   whose names are one in NFC (a volume that keeps both spellings): the
+   one already synced, else the one already NFC on disk, else the first
+   by bytes keeps the name; the other stays, listed `name_clash` (R4).
 8. The device's side of names (3.8): a remote name the volume cannot
    hold, or the engine's own names (`.hearthsync` at the root,
-   `*.hearthtmp` anywhere), stay on Hearth, listed; an item the device
-   already holds that Hearth renamed to such a name stays at its old
-   local name, and a folder kept so keeps everything in it as it is;
-   two remote names one volume holds as one: the one already on the
-   device stays, the other is listed; if neither is there yet, either
-   may arrive first.
+   `*.hearthtmp` anywhere, as the volume compares names, R14), stay on
+   Hearth, listed. When Hearth renames an item the device holds to such
+   a name, only the name stays behind: the device keeps the old name,
+   listed `other_name:<Hearth path>`, and the content, and a folder's
+   contents, go on syncing by identity (R10). Two names one volume holds
+   as one: whatever is already on the device stays (the disk holds it);
+   an arriving item that wants such a name is listed and waits; if none
+   is there yet, any one may arrive first.
 
-The result carries both trees, the listings, the conflict copies, the
-moves undone, the cells reached, and the synced tree to continue from
-(listed items keep their old synced state, so they are decided the same
-way next time and never retried).
+The device's tree is kept by the names on its disk, never merged by NFC
+(R4). The result carries both trees, the listings, the conflict copies,
+the moves undone, the cells and rules reached, and the synced tree to
+continue from (listed items keep their old synced state, so they are
+decided the same way next time and never retried; an R10 item is synced
+under the name it keeps here).
 
 Conflict copies are named `<stem> (conflict <device>, <yyyy-MM-dd
-HH.mm.ss>)<.ext>` with the device's cleaned label and the losing file's
-mtime in the device's local time, numbered ` 2`, ` 3` before the bracket
-when taken, the stem shortened to fit Hearth's 250 bytes. Readings of
-the open details are in docs/contract-questions.md (M2, M3, M11).
+HH.mm.ss>)<.ext>` with the device's label (R3: NFC, `< > : " / \ | ? *`
+and controls removed, 30 characters, leading spaces and trailing dots
+and spaces trimmed, `device` when empty) and the losing file's mtime in
+the device's local time (R11), numbered ` 2`, ` 3` before the bracket
+when taken, the stem shortened to fit Hearth's 250 bytes; the extension
+is what follows the last dot when it is neither first nor last (R2).
+Name keys follow Unicode 18.0.0 (R7; docs/decisions.md).
 
 ## The settled outcome: exact, or a set
 
@@ -138,19 +160,18 @@ step, device, path, what was expected and what was found.
 | I4, I5 | At every step, every file at a real name on any disk and on Hearth holds a content some person saved: on Hearth, otherwise I5; on a device, I5 after an injected corruption, else I4. | `check_i4_i5` |
 | I6 | While a root is missing or replaced, its engine deletes and moves nothing on Hearth. After a restore, no engine removes from its disk a content Hearth lacks. | `check_i6` |
 | I7 | After `Settled`, only `/sync/wait`, and no disk change; the settle took at most the bound of engine steps. The exact outcome where fixed; no superseded content back on Hearth. | `check_i7_quiescence`, `outcome` |
-| I8 | At `Settled`: Hearth's names in NFC; every device equal to Hearth in NFC except listed items; the synced tree agreeing. | `check_i8` |
+| I8 | At `Settled`: Hearth's names in NFC; every device equal to Hearth item by item, its names compared in NFC but never merged (R4), the names R10 keeps behind mapped to Hearth's, ignored names left out (R16), every other difference listed; the synced tree agreeing. | `check_i8` |
 | I9 | At `Settled`: no content more often than made; engine-made conflict names well formed with a device of the run. | `check_i9` |
 | I10 | At every settled point every listing's reason is one the documents give and true of that item, and every name on Hearth is one a person gave or a conflict copy name (the engine invents no names); at every step an engine never changes an item that stays listed through its run. | `check_i10` |
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place. | `check_i11` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment. | `check_i12` |
 | I13 | Two runs of one seed have byte-identical logs. | `check_i13` |
-| 3.11 | No engine run deletes more than 50 files and a quarter of a mount without the person's confirmation. | `check_mass_change` |
+| 3.11, R1 | No engine run deletes or overwrites more than 50 files and a quarter of a mount's synced files on one side without the person's confirmation (a conflict copy does not count). | `check_mass_change` |
 
 Where a guarantee speaks of something no observer sees, the checker
 checks its observable consequence: I4 and I5 as "only saved contents at
 real names", I11 as "no completed transfer redone", the mass-change
-guard by engine runs between outside events (M1 in
-docs/contract-questions.md).
+guard by engine runs between outside events (R1: "seen from outside").
 
 ### The proof that they bite
 
@@ -289,32 +310,25 @@ failure stays. The shrunk scenario's text is what the archive keeps.
     /usr/local/bin/loadwait cargo test -p hearth-sync-model -j 4
     MODEL_SEEDS=5000 MODEL_FIRST_SEED=0 cargo test -p hearth-sync-model --release --test properties
 
-## Open findings (2026-11-24)
+## Open findings (2026-11-25, branch model-rulings)
 
-The model's self-test (the naive sync over random seeds) is clean for
-seeds 0 to 999. A run over seeds 1000 to 3999 (2,999 scenarios, 617,227
-steps checked, 11,858 settled points, 4,491 of them against the exact
-outcome) still reports the cases below. Each is a rare combination; for
-each it is not yet settled whether the test stand-in, the merge or a
-checker's reading is at fault. Replay with
-`MODEL_SEEDS=1 MODEL_FIRST_SEED=<seed>`; the shrunk scripts:
+With the rulings of sync.md 3.17 in, the model's own self-test is not
+clean. The decision-table tests (66), unit tests (21) and the 18 mutant
+tests pass; the property run of the naive test sync over random seeds
+fails, the first failure per guarantee shrunk to a short script:
 
-- seed 1359, the stand-in panics: in a read-only share, a device turns a
-  file into a folder, then the share leaves.
-- seed 1383 (I1, I2, I10): Hearth refuses writes to `n1`; the device
-  edits `n1`; the web turns `n1` into a folder. The local edit is lost
-  in the stand-in; whether the merge or the stand-in's handling of a
-  refused path is at fault is open.
-- seed 1883 (I6): after a restore, on a FAT device, a file renamed on the
-  web before the backup is removed locally.
-- seed 1300 (I7): Hearth refuses writes to `n1`; the device renames it
-  and then deletes it; the delete never reaches Hearth, and the
-  checker's "refused" exemption follows paths, not items.
-- seed 1439 (I8): in a read-only share, a device turns a file into a
-  folder and moves another folder into it.
-- seed 1311 (I10): two offline devices and the web create `README` and
-  `readme` in one folder on case-insensitive volumes.
+- seeds 0 to 99 (the CI default): seed 17 (I1): a lost database, then
+  an edit; not yet diagnosed.
+- seeds 0 to 999: the run is killed for memory before it reports (a
+  runaway in the test stand-in; it now stops at 20,000 steps, not yet
+  enough to keep the run inside 6 GB with a snapshot per step).
+- seeds 1000 to 3999: first failures per guarantee at seeds 1359 (the
+  stand-in panics), 1088 (I1, I8), 1883 (I6), 1451 and 2263 and 3437
+  (I7), 1887 (I9, 200 copies of one version), 1498 and 2701 (I10), 2125
+  and 3130 (I1), 3852 (I2), 3823 (I6), 3046 (I8).
 
-Fixed on the way, by the same run: a conflict copy made again every
-round for an item a device keeps at an old local name (seeds 1313 and
-3033, 499 and 150 copies; I9 caught both).
+Replay any with `MODEL_SEEDS=1 MODEL_FIRST_SEED=<seed>`. The generator's
+draws changed with this branch (no renames into ignored names, engine
+names only on the web), so a seed number names another scenario than
+before; the six cases of 2026-11-24 are listed by their scripts in the
+progress entry.

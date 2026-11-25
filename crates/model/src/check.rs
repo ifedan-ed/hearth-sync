@@ -773,25 +773,72 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out
 }
 
-/// The listed path covering `path` on a device (itself or a folder above
-/// it), compared in NFC. A transient listing covers nothing.
+/// The listing covering a device path (itself or a folder above it),
+/// compared byte for byte: a device's tree is kept by the names on its
+/// disk (3.17, R4), so an NFD file's listing does not cover its NFC twin.
+/// A transient listing covers nothing.
 fn listed_reason<'a>(d: &'a DeviceView, path: &str) -> Option<&'a String> {
-    let p = nfc_path(path);
     d.listed
         .iter()
         .filter(|(_, r)| !r.starts_with("transient:"))
-        .find(|(l, _)| is_within(&p, &nfc_path(l)))
+        .find(|(l, _)| is_within(path, l))
         .map(|(_, r)| r)
+}
+
+/// The listing covering a Hearth path on a device: a listing whose path,
+/// in NFC, is the Hearth path or a folder above it, and whose own name
+/// is already NFC (a listing of a device's other spelling of a name is
+/// about that local item, not about Hearth's).
+fn listed_on_hearth<'a>(d: &'a DeviceView, path: &str) -> Option<&'a String> {
+    d.listed
+        .iter()
+        .filter(|(l, r)| !r.starts_with("transient:") && nfc_path(l) == **l)
+        .find(|(l, _)| is_within(path, l))
+        .map(|(_, r)| r)
+}
+
+/// Whether a path is outside sync by the default ignore rules: any name
+/// on it ignored (sync.md 3.14, 3.17 R16).
+pub fn ignored_path(tree: &PathTree, path: &str) -> bool {
+    let names: Vec<&str> = path.split('/').collect();
+    names.iter().enumerate().any(|(i, n)| {
+        let here = names[..=i].join("/");
+        let folder = i + 1 < names.len() || tree.get(&here).is_some_and(Kind::is_folder);
+        crate::name::is_ignored(n, i == 0, folder)
+    })
+}
+
+/// The device's paths renamed through R10's listings: an item Hearth
+/// renamed to a name this device cannot hold stays under its old name
+/// here, listed `other_name:<Hearth path>`; below it, every path maps to
+/// the same path under the Hearth name.
+fn mapped_to_hearth(d: &DeviceView, path: &str) -> String {
+    let mut best: Option<(&str, &str)> = None;
+    for (l, r) in &d.listed {
+        if let Some(target) = r.strip_prefix("other_name:")
+            && is_within(path, l)
+            && best.is_none_or(|(b, _)| l.len() > b.len())
+        {
+            best = Some((l, target));
+        }
+    }
+    match best {
+        Some((from, to)) => format!("{to}{}", &path[from.len()..]),
+        None => path.to_string(),
+    }
 }
 
 /// I8 (sync.md 2): "After convergence, for every synced path, local
 /// content hash, remote content hash and synced-tree hash are equal;
 /// names are equal as byte strings in NFC."
 ///
-/// Checked at every `Settled`: Hearth's names are NFC; each device's tree
-/// in NFC equals Hearth's except for listed items (I10 checks the
-/// listings are right); and the engine's synced tree agrees with both for
-/// every path they share.
+/// Checked at every `Settled`: Hearth's names are NFC; each device equals
+/// Hearth, path by path, with the device's own names compared in NFC but
+/// never merged (two local spellings of one name are two items, one of
+/// them listed, R4), the names R10 keeps behind mapped to Hearth's, and
+/// ignored names left out on both sides (R16); every other difference is
+/// a listed item (I10 checks the listings are right); and the engine's
+/// synced tree agrees with both wherever they agree.
 pub fn check_i8(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     for (i, step) in trace.steps.iter().enumerate() {
@@ -815,20 +862,25 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
             if d.root != RootState::Present {
                 continue;
             }
-            let local = d.tree.nfc();
-            for (path, kind) in &server.entries {
-                let here = local.get(path);
-                if here.is_some_and(|k| k.same_content(kind)) {
-                    if !d.synced.get(path).is_some_and(|s| s.same_content(kind))
-                        && listed_reason(d, path).is_none()
-                    {
+            // Each device item under its Hearth path, never merged.
+            let mut matched: BTreeSet<String> = BTreeSet::new();
+            for (path, kind) in &d.tree.entries {
+                if ignored_path(&d.tree, path) {
+                    continue;
+                }
+                let hearth = nfc_path(&mapped_to_hearth(d, path));
+                let same = server.get(&hearth).is_some_and(|k| k.same_content(kind));
+                if same && matched.insert(hearth.clone()) {
+                    let excused =
+                        listed_on_hearth(d, &hearth).is_some() || listed_reason(d, path).is_some();
+                    if !d.synced.get(&hearth).is_some_and(|s| s.same_content(kind)) && !excused {
                         out.push(violation(
                             Guarantee::I8,
                             i,
                             Some(name),
                             Some(path),
                             format!("the synced tree to record {kind:?}"),
-                            format!("{:?}", d.synced.get(path)),
+                            format!("{:?}", d.synced.get(&hearth)),
                         ));
                     }
                     continue;
@@ -839,22 +891,26 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                         i,
                         Some(name),
                         Some(path),
-                        format!("the device to hold Hearth's {kind:?} (or list why not)"),
-                        format!("{here:?}, not listed"),
+                        format!("Hearth to hold this {kind:?} at {hearth:?} (or the item listed)"),
+                        format!("Hearth holds {:?}, not listed", server.get(&hearth)),
                     ));
                 }
             }
-            for (path, kind) in &local.entries {
-                if server.get(path).is_none() && listed_reason(d, path).is_none() {
-                    out.push(violation(
-                        Guarantee::I8,
-                        i,
-                        Some(name),
-                        Some(path),
-                        "nothing on the device that Hearth lacks (or listed)".into(),
-                        format!("{kind:?}, not on Hearth, not listed"),
-                    ));
+            for (path, kind) in &server.entries {
+                if matched.contains(path)
+                    || ignored_path(server, path)
+                    || listed_on_hearth(d, path).is_some()
+                {
+                    continue;
                 }
+                out.push(violation(
+                    Guarantee::I8,
+                    i,
+                    Some(name),
+                    Some(path),
+                    format!("the device to hold Hearth's {kind:?} (or list why not)"),
+                    "not held, not listed".into(),
+                ));
             }
         }
     }
@@ -975,7 +1031,7 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut refused: BTreeSet<String> = BTreeSet::new();
     let mut denied: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut share_left = false;
+    let mut share_left: BTreeSet<String> = BTreeSet::new();
     // Every name a person or the start ever gave, in NFC.
     let mut given: BTreeSet<String> = BTreeSet::new();
     for t in std::iter::once(&trace.start.server.tree)
@@ -1026,7 +1082,9 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
             Event::Admin(AdminOp::Refuse { path, code }) => {
                 refused.insert(format!("{}\u{0}{code}", nfc_path(path)));
             }
-            Event::Admin(AdminOp::ShareLeave { .. }) => share_left = true,
+            Event::Admin(AdminOp::ShareLeave { path }) => {
+                share_left.insert(nfc_path(path));
+            }
             Event::Fault {
                 device,
                 fault: FaultOp::Deny(p),
@@ -1041,6 +1099,22 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
         for (name, d) in step.after.devices.iter().filter(|_| settled) {
             let volume = trace.scenario.device(name).map(|s| s.volume);
             for (path, reason) in &d.listed {
+                // Ignored names are outside sync and never listed (R16),
+                // except as a folder ignored files keep (3.14) or the
+                // engine's own names on Hearth (R14).
+                if ignored_path(&d.tree, path)
+                    && !matches!(reason.as_str(), "ignored_remain" | "engine_name")
+                {
+                    out.push(violation(
+                        Guarantee::I10,
+                        i,
+                        Some(name),
+                        Some(path),
+                        "ignored names in no listing (3.17, R16)".into(),
+                        format!("listed as {reason:?}"),
+                    ));
+                    continue;
+                }
                 let ok = listing_is_true(
                     path,
                     reason,
@@ -1050,7 +1124,7 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
                     &refused,
                     &denied,
                     name,
-                    share_left,
+                    &share_left,
                 );
                 if !ok {
                     out.push(violation(
@@ -1082,11 +1156,55 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
             end += 1;
         }
         let still = trace.steps[end].after.device(dev).map(|d| &d.listed);
-        for path in b
+        for (path, reason) in b
             .listed
-            .keys()
-            .filter(|p| still.is_some_and(|l| l.contains_key(*p)))
+            .iter()
+            .filter(|(p, _)| still.is_some_and(|l| l.contains_key(*p)))
         {
+            // A name listing (the name cannot go to the other side) keeps
+            // the item at its place under its name; its content, and what
+            // a folder holds, go on syncing (3.17, R10).
+            // A name clash listed at a path Hearth also holds may be about
+            // Hearth's item there, not the local file: a path cannot tell.
+            if reason == "name_clash"
+                && trace.steps[end]
+                    .after
+                    .server
+                    .tree
+                    .get(&nfc_path(path))
+                    .is_some()
+            {
+                continue;
+            }
+            let name_only = [
+                "name_refused:",
+                "device_refused:",
+                "other_name",
+                "engine_name",
+            ]
+            .iter()
+            .any(|r| reason.starts_with(r));
+            if name_only {
+                // Judged where the run ends: a download replacing the
+                // content leaves the path empty for a step in between.
+                let at_end = trace.steps[end].after.device(dev).map(|d| &d.tree);
+                if let Some(kind) = b.tree.get(path)
+                    && !at_end.is_some_and(|t| {
+                        t.get(path)
+                            .is_some_and(|k| k.is_folder() == kind.is_folder())
+                    })
+                {
+                    out.push(violation(
+                        Guarantee::I10,
+                        i,
+                        Some(dev),
+                        Some(path),
+                        "a listed name left where it is".into(),
+                        "moved or removed".into(),
+                    ));
+                }
+                continue;
+            }
             for (p, kind) in b.tree.entries.iter().filter(|(p, _)| is_within(p, path)) {
                 // Still there, or carried along by a folder that moved
                 // (same name, same content, another folder).
@@ -1123,7 +1241,7 @@ fn listing_is_true(
     refused: &BTreeSet<String>,
     denied: &BTreeSet<(String, String)>,
     device: &str,
-    share_left: bool,
+    share_left: &BTreeSet<String>,
 ) -> bool {
     let name = base_name(path);
     let p = nfc_path(path);
@@ -1149,57 +1267,76 @@ fn listing_is_true(
         });
     }
     match reason {
-        "engine_name" => is_engine_name(name, parent_path(path).is_empty()),
+        "engine_name" => {
+            volume.is_some_and(|v| is_engine_name(name, parent_path(path).is_empty(), v))
+        }
+        // 3.17, R4: true when another item in the same folder, on this
+        // device or on Hearth, has the same name under this volume's rules
+        // or under Hearth's (NFC, exact case). Names are taken as each side
+        // holds them (the device's as on disk), so an NFD file beside its
+        // NFC twin is another item.
         "name_clash" => {
             let Some(v) = volume else { return false };
-            let key = name_key(v, name);
             let folder = parent_path(&p);
-            let same_key = |t: &PathTree| {
-                t.entries
-                    .keys()
-                    .filter(|q| {
-                        parent_path(&nfc_path(q)) == folder && name_key(v, base_name(q)) == key
-                    })
-                    .map(|q| nfc_path(q))
-                    .collect::<BTreeSet<_>>()
-            };
-            let mut names = same_key(&server.tree);
-            names.extend(same_key(&d.tree));
-            names.insert(p.clone());
-            // Two names one device holds as one, or one name held with
-            // different contents on the two sides (one side's item could
-            // not be sent).
-            let differs = match (
-                server.tree.get(&p),
-                d.tree.entries.iter().find(|(q, _)| nfc_path(q) == p),
-            ) {
-                (Some(a), Some((_, b))) => !a.same_content(b),
-                _ => false,
-            };
-            names.len() > 1 || differs
+            let same =
+                |other: &str| name_key(v, other) == name_key(v, name) || nfc(other) == nfc(name);
+            let on_device = d
+                .tree
+                .entries
+                .keys()
+                .filter(|q| *q != path && nfc_path(parent_path(q)) == folder && same(base_name(q)))
+                .count();
+            let here = d.tree.get(path);
+            let on_hearth = server
+                .tree
+                .entries
+                .iter()
+                .filter(|(q, k)| {
+                    parent_path(q) == folder
+                        && same(base_name(q))
+                        && (base_name(q) != name || here.is_none_or(|h| !h.same_content(k)))
+                })
+                .count();
+            on_device + on_hearth > 0
         }
         "read_only_edit" => lacks(perms::UPDATE),
         "read_only_create" => lacks(perms::CREATE),
-        "read_only_move" => lacks(perms::DELETE) || lacks(perms::CREATE),
+        // Stays where the person put it only when it could not go back
+        // (R18); its mount, where it went, may be any: true when some
+        // present mount lacks the rights a move needs.
+        "read_only_move" => server
+            .mounts
+            .values()
+            .any(|m| m.perms & (perms::DELETE | perms::CREATE) != perms::DELETE | perms::CREATE),
         "denied" => denied
             .iter()
             .any(|(dv, dp)| dv == device && is_within(&p, dp)),
-        "inside_listed" => d
-            .listed
-            .keys()
-            .any(|l| *l != path && is_within(&p, &nfc_path(l))),
-        // One item held under two names, because one side cannot take
-        // the other's name (a remote rename to a name this device cannot
-        // hold, M10; a local rename to a name Hearth refuses, 3.8): the
-        // side with the refused name is listed with its reason, the other
-        // name with this code. True while exactly one side holds the path.
-        "other_name" => {
-            d.tree.entries.keys().any(|q| nfc_path(q) == p) != server.tree.get(&p).is_some()
+        // A local rename to a name Hearth refuses (3.8): the item is on
+        // the device under the refused name, listed with its reason, and
+        // Hearth keeps the old name, listed so. True while exactly one
+        // side holds the path.
+        "other_name" => d.tree.entries.contains_key(path) != server.tree.get(&p).is_some(),
+        // A folder kept only because ignored files remain in it (3.14).
+        "ignored_remain" => {
+            d.tree.get(path).is_some_and(Kind::is_folder)
+                && d.tree
+                    .entries
+                    .keys()
+                    .any(|q| q != path && is_within(q, path) && ignored_path(&d.tree, q))
         }
-        "no_longer_shared" => {
-            share_left && p.split('/').any(|n| n.ends_with(" (no longer shared)"))
-        }
-        _ => false,
+        // A mount that left (R6): its folder, at the mount's own path,
+        // while the mount is not there.
+        "no_longer_shared" => share_left.contains(&p) && !server.mounts.contains_key(&p),
+        _ => reason
+            .strip_prefix("other_name:")
+            // R10: the device's old name of an item Hearth renamed to a
+            // name this device cannot hold. True while the device holds
+            // the old path and Hearth holds the item under the new one.
+            .is_some_and(|hearth| {
+                d.tree.entries.contains_key(path)
+                    && server.tree.get(hearth).is_some()
+                    && server.tree.get(&p).is_none()
+            }),
     }
 }
 
@@ -1342,21 +1479,26 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
     None
 }
 
-/// The mass-change guard (sync.md 3.11): "a plan that would delete or
-/// overwrite more than 50 files and more than a quarter of a mount on
-/// either side pauses and asks".
+/// The mass-change guard (sync.md 3.11 and 3.17, R1): a plan that would
+/// delete or overwrite more than 50 files and more than a quarter of a
+/// mount's files in the synced tree, on one side, pauses and asks. A file
+/// counts when it is deleted, or its content replaced by the other side's;
+/// a replace that keeps both versions under visible names (a conflict
+/// copy) does not count.
 ///
 /// A plan is not observable, so the checker counts what one run of a
 /// device's engine does between two outside events that concern that
-/// device (its person's act, a web act, an admin act, a fault on it):
-/// files it removes from its disk and files that leave Hearth's tree by
-/// its steps. Past both thresholds for one mount, without the person's
-/// confirmation since the last settled point, is a violation.
-/// docs/model.md states this reading.
+/// device (its person's act, a web act, an admin act, a fault on it), per
+/// mount and per side: files gone from a path, or holding another content
+/// there, whose old content is nowhere else on that side. Past both
+/// thresholds without the person's confirmation since the last settled
+/// point is a violation ("seen from outside", R1).
 pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     let mut out = Vec::new();
-    // device -> (snapshot index at burst start, files removed per mount)
-    let mut bursts: BTreeMap<String, (usize, BTreeMap<String, BTreeSet<String>>)> = BTreeMap::new();
+    // device -> (snapshot index at burst start, files changed per side
+    // and mount)
+    type Counted = BTreeMap<(&'static str, String), BTreeSet<String>>;
+    let mut bursts: BTreeMap<String, (usize, Counted)> = BTreeMap::new();
     let mut confirmed: BTreeSet<String> = BTreeSet::new();
     let mut flagged: BTreeSet<(String, usize)> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
@@ -1367,25 +1509,24 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     .entry(device.clone())
                     .or_insert_with(|| (i, BTreeMap::new()));
                 let start = entry.0;
-                let removed = removed_files(before, &step.after, device);
-                for path in removed {
+                for (side, path) in changed_files(before, &step.after, device) {
                     let mount = mount_of(&before.server, &path)
                         .map(|(m, _)| m.clone())
                         .unwrap_or_default();
-                    entry.1.entry(mount).or_default().insert(path);
+                    entry.1.entry((side, mount)).or_default().insert(path);
                 }
                 if confirmed.contains(device) {
                     continue;
                 }
-                let base = trace.before(start);
-                for (mount, files) in &entry.1 {
-                    let total = base
-                        .server
-                        .tree
-                        .entries
-                        .iter()
-                        .filter(|(p, k)| !k.is_folder() && is_within(p, mount))
-                        .count()
+                let synced = trace.before(start).device(device).map(|d| &d.synced);
+                for ((side, mount), files) in &entry.1 {
+                    let total = synced
+                        .map_or(0, |t| {
+                            t.entries
+                                .iter()
+                                .filter(|(p, k)| !k.is_folder() && is_within(p, mount))
+                                .count()
+                        })
                         .max(1);
                     let n = files.len();
                     if n > cfg.mass_files
@@ -1397,8 +1538,11 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                             i,
                             Some(device),
                             Some(mount),
-                            format!("a pause before deleting more than {} files and a quarter of the mount ({total} files)", cfg.mass_files),
-                            format!("{n} files deleted without confirmation"),
+                            format!(
+                                "a pause before deleting or overwriting more than {} files and a quarter of the mount ({total} synced files) on {side}",
+                                cfg.mass_files
+                            ),
+                            format!("{n} files deleted or overwritten without confirmation"),
                         ));
                     }
                 }
@@ -1429,27 +1573,29 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out
 }
 
-/// The files an engine step of `device` removed: from its disk (a path
-/// gone whose content is nowhere else on the disk: not a move) and from
-/// Hearth's tree (likewise). Paths are Hearth's (NFC).
-fn removed_files(before: &Snapshot, after: &Snapshot, device: &str) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// The files an engine step of `device` deleted or overwrote, by side
+/// (`device`, `hearth`) and Hearth path: a path gone, or holding another
+/// content, whose old content is nowhere else on that side (so a move,
+/// and a conflict copy that keeps the old content visible, do not count).
+fn changed_files(before: &Snapshot, after: &Snapshot, device: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let gone = |b: &PathTree, a: &PathTree, p: &str, h: &Hash| {
+        a.hash_at(p) != Some(h) && !a.holds(h) && b.get(p).is_some()
+    };
     if let (Some(b), Some(a)) = (before.device(device), after.device(device)) {
         for (p, k) in &b.tree.entries {
             if let Some(h) = k.hash()
-                && !a.tree.entries.contains_key(p)
-                && !a.tree.holds(h)
+                && gone(&b.tree, &a.tree, p, h)
             {
-                out.insert(nfc_path(p));
+                out.push(("device", nfc_path(p)));
             }
         }
     }
     for (p, k) in &before.server.tree.entries {
         if let Some(h) = k.hash()
-            && !after.server.tree.entries.contains_key(p)
-            && !after.server.tree.holds(h)
+            && gone(&before.server.tree, &after.server.tree, p, h)
         {
-            out.insert(p.clone());
+            out.push(("hearth", p.clone()));
         }
     }
     out

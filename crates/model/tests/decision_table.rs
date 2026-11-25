@@ -508,6 +508,7 @@ fn permissions_read_only_create_stays_local() {
 
 #[test]
 fn permissions_read_only_move_out_undone() {
+    // R18: undone on the device, not listed (the activity list says so).
     let mut local = base();
     local.insert(X, E, "x.txt", file("c0"));
     let s = reconcile(
@@ -519,7 +520,70 @@ fn permissions_read_only_move_out_undone() {
     )
     .expect("ok");
     ends_with(&s, &[("d/x.txt", "c0")]);
+    assert!(s.moved_back.contains(&X));
+    assert!(s.listed.is_empty());
+}
+
+#[test]
+fn permissions_read_only_move_stays_when_its_place_is_taken() {
+    // R18: only if it cannot go back does it stay, listed, nothing sent.
+    let mut local = base();
+    local.insert(X, E, "x.txt", file("c0"));
+    local.insert(30, D, "x.txt", file("c9"));
+    let s = reconcile(
+        &base(),
+        &local,
+        &base(),
+        &ctx(Volume::Ext4, read_only()),
+        100,
+    )
+    .expect("ok");
     assert_eq!(s.listed.get(&X), Some(&Listing::ReadOnlyMove));
+    assert!(files(&s.server).contains(&("d/x.txt".to_string(), "c0".to_string())));
+    assert!(files(&s.device).contains(&("e/x.txt".to_string(), "c0".to_string())));
+}
+
+#[test]
+fn r8_moved_out_of_a_folder_the_other_side_deleted_survives() {
+    // Locally x.txt is taken out of d; Hearth deletes d (and so x.txt).
+    let mut local = base();
+    local.insert(X, E, "x.txt", file("c0"));
+    let mut remote = base();
+    remote.nodes.remove(&D);
+    remote.nodes.remove(&X);
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    ends_with(&s, &[("e/x.txt", "c0")]);
+    assert!(s.server.to_paths().get("d").is_none());
+    // The mirror: moved out on Hearth, the folder deleted here.
+    let s = reconcile(&base(), &remote, &local, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    ends_with(&s, &[("e/x.txt", "c0")]);
+}
+
+#[test]
+fn r8_a_direct_delete_against_a_move_stays_d() {
+    // Deleted by itself (its folder still there): cell D applies.
+    let mut local = base();
+    local.insert(X, E, "x.txt", file("c0"));
+    let mut remote = base();
+    remote.nodes.remove(&X);
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    ends_with(&s, &[]);
+}
+
+#[test]
+fn r8_a_folder_moved_out_keeps_its_contents() {
+    // A folder f inside d is moved to the root here; Hearth deletes d.
+    let mut b = base();
+    b.insert(40, D, "f", Kind::Folder);
+    b.insert(41, 40, "in.txt", file("c4"));
+    let mut local = b.clone();
+    local.insert(40, ROOT, "f", Kind::Folder);
+    let mut remote = b.clone();
+    for id in [D, X, 40, 41] {
+        remote.nodes.remove(&id);
+    }
+    let s = reconcile(&b, &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    ends_with(&s, &[("f/in.txt", "c4")]);
 }
 
 #[test]
@@ -593,6 +657,72 @@ fn names_nfd_local_file_uploaded_under_its_nfc_name() {
     .expect("ok");
     assert_eq!(files(&again.server), files(&s.server));
     assert!(again.copies.is_empty());
+}
+
+#[test]
+fn r10_only_the_name_stays_behind() {
+    // Hearth renames x.txt to a name NTFS cannot hold and edits it: the
+    // device keeps the old name and gets the new content.
+    let mut remote = base();
+    remote.insert(X, D, "x?.txt", file("c2"));
+    let s = reconcile(&base(), &base(), &remote, &ctx(Volume::Ntfs, vec![]), 100).expect("ok");
+    assert_eq!(files(&s.server), want(&[("d/x?.txt", "c2")]));
+    assert_eq!(files(&s.device), want(&[("d/x.txt", "c2")]));
+    assert!(matches!(s.listed.get(&X), Some(Listing::DeviceRefused(_))));
+    // A local edit then goes up by identity, and nothing is renamed back.
+    let mut local = s.device.clone();
+    local.insert(X, D, "x.txt", file("c7"));
+    let next = reconcile(&s.base, &local, &s.server, &ctx(Volume::Ntfs, vec![]), 200).expect("ok");
+    assert_eq!(files(&next.server), want(&[("d/x?.txt", "c7")]));
+    assert_eq!(files(&next.device), want(&[("d/x.txt", "c7")]));
+    assert!(next.copies.is_empty());
+    // A folder: its contents keep syncing under the old name.
+    let mut remote = base();
+    remote.insert(D, ROOT, "d:", Kind::Folder);
+    remote.insert(X, D, "x.txt", file("c3"));
+    let s = reconcile(&base(), &base(), &remote, &ctx(Volume::Ntfs, vec![]), 100).expect("ok");
+    assert_eq!(files(&s.device), want(&[("d/x.txt", "c3")]));
+}
+
+#[test]
+fn r4_two_local_spellings_of_one_name() {
+    // An ext4 device holds both spellings; neither is synced yet: the
+    // NFC one gets the name, the other stays, listed, never merged.
+    let mut local = base();
+    local.insert(30, ROOT, "Cafe\u{301}", file("c5"));
+    local.insert(31, ROOT, "Caf\u{E9}", file("c6"));
+    let s = reconcile(&base(), &local, &base(), &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert!(files(&s.server).contains(&("Caf\u{E9}".to_string(), "c6".to_string())));
+    assert_eq!(s.listed.get(&30), Some(&Listing::NameClash));
+    let device = files(&s.device);
+    assert!(
+        device.contains(&("Cafe\u{301}".to_string(), "c5".to_string())),
+        "{device:?}"
+    );
+    assert!(
+        device.contains(&("Caf\u{E9}".to_string(), "c6".to_string())),
+        "{device:?}"
+    );
+}
+
+#[test]
+fn r16_ignored_names_stay_where_they_are() {
+    let mut local = base();
+    local.insert(30, D, "~$x.docx", file("c5"));
+    let mut remote = base();
+    remote.insert(31, E, "Thumbs.db", file("c6"));
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert!(!files(&s.server).iter().any(|(p, _)| p.contains("~$")));
+    assert!(!files(&s.device).iter().any(|(p, _)| p.contains("Thumbs")));
+    assert!(s.listed.is_empty());
+    // A folder deleted on Hearth stays here while ignored files remain.
+    let mut remote = base();
+    remote.nodes.remove(&D);
+    remote.nodes.remove(&X);
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert_eq!(files(&s.device), want(&[("d/~$x.docx", "c5")]));
+    assert_eq!(s.listed.get(&D), Some(&Listing::IgnoredRemain));
+    assert!(s.server.to_paths().get("d").is_none());
 }
 
 #[test]

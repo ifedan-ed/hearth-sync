@@ -49,8 +49,8 @@ records those steps too (I7 checks they are only `/sync/wait`).
 | `server.versions` | Every content hash Hearth keeps as an older version. |
 | `server.trash` | Every content hash in Hearth's trash. |
 | `server.mounts` | Present mounts by path (`""` is home): `trash`, `versions`, `perms`. |
-| `devices[name].tree` | The synced folder as a person sees it, names as on disk, without `.hearthsync/` and `*.hearthtmp`. Empty while the root is missing or replaced. |
-| `devices[name].holding` | Every content hash in the holding area ("Removed by sync"). |
+| `devices[name].tree` | The synced folder as a person sees it, names exactly as on disk (never merged by NFC: two local spellings of one name are two entries, sync.md 3.17 R4), without `.hearthsync/` at the root and `*.hearthtmp` anywhere. Ignored names (3.14) are included: the checkers leave them out of every comparison (R16). Empty while the root is missing or replaced. |
+| `devices[name].holding` | Every content hash the engine holds (R17): under `.hearthsync/held/`, under `.hearthsync/tmp/` and in a `*.hearthtmp` beside a target while a journal operation names it (a replaced file between steps 4 and 5 of 3.7 is held). |
 | `devices[name].listed` | What the device lists as not syncable: path (as on disk, or Hearth's path for an item only on Hearth) to reason code (below). |
 | `devices[name].synced` | The engine's synced tree (its base), by Hearth path. |
 | `devices[name].remote_view` | The engine's remote tree: what Hearth last told it, by Hearth path. |
@@ -85,13 +85,15 @@ The codes a device may list, and when each is true (I10 checks it):
 | `name_refused:<reason>` | Hearth refuses the name, `<reason>` as sync-api 13. |
 | `device_refused:windows_character`, `windows_trailing`, `windows_reserved`, `device_too_long` | The device's volume cannot hold the name (sync.md 3.8). |
 | `name_clash` | Another item in the folder has the same name on this device (case or normalisation). |
-| `engine_name` | A remote `.hearthsync` or `*.hearthtmp` at the sync root. |
+| `engine_name` | An item on Hearth with the engine's own name (R14): `.hearthsync` at the sync root, or a name ending `.hearthtmp` in any folder, compared as the volume compares names. Never synced. (Such names are also in the default ignore list; listing them is allowed, not required: contract-questions M17.) |
 | `read_only_edit`, `read_only_create`, `read_only_move` | The mount lacks the right (sync.md 3.5, Permissions). |
 | `refused:<code>` | Hearth refused writes there (`locked`, `quota`, `virus`, `forbidden`). |
 | `denied` | The device's file system denied access. |
-| `no_longer_shared` | Kept local after a share left (sync.md 4.2). |
-| `other_name` | One item held under two names because one side cannot take the other's name (Hearth renamed it to a name this device cannot hold, or the person renamed it to a name Hearth refuses): the refused name is listed with its reason, the other with this code. True while exactly one side holds the path. |
-| `inside_listed` | Inside a listed folder (the folder's listing covers it; a runner need not list it separately). |
+| `no_longer_shared` | A mount that left (R6): its local folder, at the mount's path, stays as it is, unsynced, listed once. True while that mount is gone. |
+| `other_name:<Hearth path>` | Hearth renamed the item to a name this device cannot hold (R10): the device keeps it under its old name, this path, which stands for the Hearth path given; the Hearth path is listed with the device's reason. Everything else (content, a folder's contents) keeps syncing, and I8 compares through this mapping. |
+| `other_name` | A local rename to a name Hearth refuses (3.8): the device path is listed `name_refused:...`, Hearth's old path with this code. True while exactly one side holds the path. |
+| `ignored_remain` | A folder the device keeps only because ignored files remain in it (3.14: listed once). |
+| (ignored names) | Never listed (R16), except as `ignored_remain` or `engine_name`. |
 | `transient:<kind>` | A problem that passes on its own (a hash mismatch being retried); accepted at any step, excuses nothing at `Settled`. |
 
 ## Scenario ops the runner must honour
@@ -112,9 +114,9 @@ each field of the trace maps to it, for the simulator:
 
 | Trace field | From |
 | --- | --- |
-| `devices[d].tree` | The simulated disk itself (the fake file system), not the engine's picture of it: what a person would see, without `.hearthsync/` and `*.hearthtmp`. |
-| `devices[d].holding` | The hashes of the files under `.hearthsync/held/` on the simulated disk (or `Observation::held[].hash`; the disk is the stronger source). |
-| `devices[d].listed` | `Observation::problems`: path to code, by `ProblemKind`: `NameNotHoldable` to `device_refused:<reason>`, `NameRefused` to `name_refused:<reason>`, `NameClash` to `name_clash`, `ReadOnly` to `read_only_edit`, `read_only_create` or `read_only_move`, `Locked` to `refused:locked`, `Quota` to `refused:quota`, `Infected` to `refused:virus`. Problems that pass on their own (`HashMismatch`, `StillChanging`) as `transient:<kind>`: accepted at any step, but a device still listing one at `Settled` has not converged (I8). Kinds no scenario provokes yet (`Ignored`, `NotSelected`, `Symlink`, `Special`, `E2eeUnsupported`) are reported as unknown codes until the model learns them. |
+| `devices[d].tree` | The simulated disk itself (the fake file system), not the engine's picture of it: what a person would see, names as on disk, without `.hearthsync/` and `*.hearthtmp`. |
+| `devices[d].holding` | The hashes of the files under `.hearthsync/held/` and `.hearthsync/tmp/`, and of `*.hearthtmp` files beside targets, on the simulated disk while a journal operation names them (R17; `Observation::held` and `ops` say which). |
+| `devices[d].listed` | `Observation::problems`: path to code, by `ProblemKind`: `NameNotHoldable` to `device_refused:<reason>` on Hearth's path and `other_name:<Hearth path>` on the device's old path when the device keeps the item (R10), `NameRefused` to `name_refused:<reason>`, `NameClash` to `name_clash`, `ReadOnly` to `read_only_edit`, `read_only_create` or `read_only_move`, `Locked` to `refused:locked`, `Quota` to `refused:quota`, `Infected` to `refused:virus`. Problems that pass on their own (`HashMismatch`, `StillChanging`) as `transient:<kind>`: accepted at any step, but a device still listing one at `Settled` has not converged (I8). Kinds no scenario provokes yet (`Ignored`, `NotSelected`, `Symlink`, `Special`, `E2eeUnsupported`) are reported as unknown codes until the model learns them. |
 | `devices[d].synced` | `NodeView.synced`, by path (the synced parents and NFC names). |
 | `devices[d].remote_view` | `NodeView.remote` with `NodeView.remote_path`. |
 | `devices[d].paused` | `Phase::Paused(reason)`. |

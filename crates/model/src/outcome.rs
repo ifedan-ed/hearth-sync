@@ -142,6 +142,8 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut live = initial_live(&trace.start);
     let mut refused: BTreeSet<String> = BTreeSet::new();
     let mut denied: BTreeSet<(String, String)> = BTreeSet::new();
+    // Devices that lost their database, until their disk is seen again.
+    let mut lost_db: BTreeSet<String> = BTreeSet::new();
     // What each departed share held that was live, for its return.
     let mut away: BTreeMap<String, Live> = BTreeMap::new();
     // (content, path) pairs retired since the last settled point.
@@ -153,6 +155,23 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut may_stay: BTreeSet<Hash> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
+        // A lost database seen on a present disk: the files that differ
+        // from Hearth's at their path come back as conflict copies (I12).
+        for dev in lost_db.clone() {
+            if let Some(d) = step.after.device(&dev)
+                && d.root == RootState::Present
+            {
+                for (p, k) in &d.tree.entries {
+                    if let Some(h) = k.hash()
+                        && step.after.server.tree.hash_at(&nfc_path(p)) != Some(h)
+                    {
+                        let e = live.entry(h.clone()).or_insert(0);
+                        *e = (*e).max(1);
+                    }
+                }
+                lost_db.remove(&dev);
+            }
+        }
         match &step.event {
             Event::Person {
                 side,
@@ -215,6 +234,17 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // what the share holds.
                 match away.remove(path) {
                     Some(kept) => {
+                        // The folder that stayed (R6) is synced with the returning
+                        // mount without history (R5): what it holds may stay.
+                        for d in before.devices.values() {
+                            for (p, k) in &d.tree.entries {
+                                if is_within(&nfc_path(p), &nfc_path(path))
+                                    && let Some(h) = k.hash()
+                                {
+                                    may_stay.insert(h.clone());
+                                }
+                            }
+                        }
                         for (h, n) in kept {
                             *live.entry(h).or_insert(0) += n;
                         }
@@ -263,14 +293,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 device,
                 fault: FaultOp::DbDeleted,
             } => {
-                // Without history every differing local file is kept as a
-                // conflict copy (I12): everything on the disk is live.
-                if let Some(d) = before.device(device) {
-                    for (h, n) in d.tree.hash_counts() {
-                        let e = live.entry(h).or_insert(0);
-                        *e = (*e).max(n);
-                    }
-                }
+                // Without history every local file that differs from
+                // Hearth's is kept as a conflict copy (I12): those are live
+                // again, counted when the disk is seen (below).
+                lost_db.insert(device.clone());
                 may_stay.extend(before.server.tree.hash_counts().into_keys());
                 retired.clear();
             }
@@ -280,11 +306,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     after.server.tree.hash_counts().into_keys().collect();
                 for d in after.devices.values() {
                     for (p, k) in &d.tree.entries {
-                        let listed = d
-                            .listed
-                            .keys()
-                            .any(|l| is_within(&nfc_path(p), &nfc_path(l)));
-                        if listed && let Some(h) = k.hash() {
+                        // Listed items, and ignored ones (outside sync,
+                        // R16), are where the device keeps them.
+                        let kept = d.listed.keys().any(|l| is_within(p, l))
+                            || crate::check::ignored_path(&d.tree, p);
+                        if kept && let Some(h) = k.hash() {
                             visible.insert(h.clone());
                         }
                     }
@@ -370,7 +396,7 @@ impl Window {
         let mut clean = true;
         let mut local = BTreeMap::new();
         for (name, d) in &snapshot.devices {
-            if d.tree.nfc() != snapshot.server.tree
+            if by_hearth_path(&d.tree) != by_hearth_path(&snapshot.server.tree)
                 || !d.listed.is_empty()
                 || d.root != RootState::Present
                 || d.paused.is_some()
@@ -405,6 +431,7 @@ pub fn check_exact(trace: &Trace) -> Vec<Violation> {
 pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
     let mut compared = 0usize;
     let mut out = Vec::new();
+    let mut denied_ever = false;
     let mut w = Window::from(&trace.start);
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
@@ -468,8 +495,12 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 | FaultOp::DiskFull(_)
                 | FaultOp::Skew(_)
                 | FaultOp::Corrupt(_) => {}
-                FaultOp::Deny(_)
-                | FaultOp::RootVanish
+                FaultOp::Deny(_) => {
+                    // A denied path stays denied: no later window is exact.
+                    denied_ever = true;
+                    w.clean = false;
+                }
+                FaultOp::RootVanish
                 | FaultOp::RootBack
                 | FaultOp::RootReplaced
                 | FaultOp::DbDeleted => {
@@ -485,7 +516,7 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 }
             }
             Event::Settled => {
-                if w.clean && w.changed.len() <= 1 {
+                if w.clean && !denied_ever && w.changed.len() <= 1 {
                     compared += 1;
                     out.extend(compare_exact(trace, &w, i));
                 }
@@ -583,7 +614,12 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Vec<Violation> {
         }
     }
     let expected_server = server.to_paths();
-    out.extend(tree_diff(i, None, &expected_server, &after.server.tree));
+    out.extend(tree_diff(
+        i,
+        None,
+        &without_ignored(&expected_server),
+        &without_ignored(&after.server.tree),
+    ));
     for (name, s) in &devices {
         // A device that was online while the web changed things saw the
         // steps in between; where its volume refuses or clashes a name,
@@ -596,10 +632,16 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Vec<Violation> {
         let Some(observed) = after.device(name) else {
             continue;
         };
-        let observed = observed.tree.nfc();
+        let observed_tree = &observed.tree;
+        let observed = by_hearth_path(observed_tree);
         let candidates = device_candidates(s);
-        if !candidates.contains(&observed) {
-            out.extend(tree_diff(i, Some(name), &candidates[0], &observed));
+        if !candidates.iter().any(|c| by_hearth_path(c) == observed) {
+            out.extend(tree_diff(
+                i,
+                Some(name),
+                &without_ignored(&candidates[0]),
+                &without_ignored(observed_tree),
+            ));
         }
     }
     out
@@ -614,6 +656,34 @@ fn model_error(i: usize, device: &str, e: &crate::reconcile::ModelError) -> Viol
         expected: "trees the model can read".into(),
         found: format!("{e:?}"),
     }
+}
+
+/// A tree without its ignored names (sync.md 3.14, 3.17 R16: outside
+/// every comparison).
+fn without_ignored(tree: &PathTree) -> PathTree {
+    PathTree {
+        entries: tree
+            .entries
+            .iter()
+            .filter(|(p, _)| !crate::check::ignored_path(tree, p))
+            .map(|(p, k)| (p.clone(), k.clone()))
+            .collect(),
+    }
+}
+
+/// A tree as Hearth names it, without merging anything: each entry's
+/// content filed under its path in NFC, a list per path, ignored names
+/// left out. Two local spellings of one name stay two entries (3.17, R4),
+/// and a decomposed name on HFS+ meets its NFC original.
+fn by_hearth_path(tree: &PathTree) -> BTreeMap<String, Vec<Option<Hash>>> {
+    let mut out: BTreeMap<String, Vec<Option<Hash>>> = BTreeMap::new();
+    for (p, k) in &without_ignored(tree).entries {
+        out.entry(nfc_path(p)).or_default().push(k.hash().cloned());
+    }
+    for v in out.values_mut() {
+        v.sort();
+    }
+    out
 }
 
 /// Every device tree the outcome allows: the default, and one per choice

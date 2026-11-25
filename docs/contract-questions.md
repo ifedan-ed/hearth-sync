@@ -181,6 +181,21 @@ Recorded so it is a choice, not an oversight; no question for the contract.
 
 ## From the reference model (crates/model), 2026-11-24
 
+M1 to M16 are ruled (the table above; sync.md 3.17) and the model now
+follows the rulings; the questions are kept below as asked. M17 is new.
+
+M17. The engine's own names and the ignore rules. R16 puts `*.hearthtmp`
+and `/.hearthsync/` in the default ignore list, and ignored names "are
+not listed as problems"; R14 says one found on Hearth "is listed
+`engine_name`". Reading, in the model: on a device such names are
+ignored (never uploaded, never listed); on Hearth's side they are listed
+`engine_name` as R14 says, never downloaded. The checkers accept either
+(listed or not), since ignored names are outside every comparison.
+Also open: renaming an item into or out of an ignored name (a synced
+`report.txt` renamed to `report.tmp`, or the reverse). The model treats
+an item whose name is ignored on either side as outside sync on both;
+the generator makes no such renames until this is ruled.
+
 Questions on the plan (docs/sync.md) as much as on the contract, numbered
 M1 and on. Each gives the reading the model uses meanwhile.
 

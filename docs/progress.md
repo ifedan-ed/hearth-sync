@@ -18,6 +18,29 @@ answer that cannot be true; no deletion from a 404), R27 (I3 judged
 against the synced tree), R24 (I2's window), R21 (ignored names left
 out of both trees; no folder delete over what is not held as synced).
 
+## 2026-11-25: the model follows the rulings (sync-model, branch model-rulings, not merged)
+
+Done (crates/model): R1 (mass change counts deletes and overwrites, per
+side and mount, against the synced tree), R3 (device label), R4 (device
+trees kept by names on disk; the keeper rule; the `name_clash` truth),
+R6 (a left mount's folder stays, unsynced, listed `no_longer_shared`),
+R7 (Unicode 18.0.0 named and tested), R8 (moved out of a deleted
+folder survives), R10 (only the name stays behind; I8 maps through
+`other_name:<Hearth path>`), R14 (engine names compared as the volume
+compares), R16 (the default ignore list; ignored names outside every
+comparison and never listed; a folder kept for ignored files listed
+once), R17 (holding covers `.hearthsync/tmp` and `*.hearthtmp`, in
+docs/model-needs.md), R18 (refused moves undone, listed only when they
+cannot go back). Also: a read-only copy is uploaded when the person may
+create; no conflict copies of an item kept local by a refused name.
+
+Tests: 21 unit, 66 decision-table (rulings included), 18 mutants (all
+caught), fmt and clippy clean. Not clean: the property run (see
+docs/model.md, "Open findings"), including the CI default seeds.
+
+Waiting: a reviewer's reading before merge (AGENTS.md, "How the sync
+work is done"); M17 (engine names against the ignore list; renames into
+or out of ignored names).
 ## 2026-11-25: block-level transfer designed (contract section 21)
 
 Docs only; nothing built here. Decided in the Hearth repository:

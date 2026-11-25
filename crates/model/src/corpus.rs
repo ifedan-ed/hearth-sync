@@ -93,7 +93,18 @@ pub const NAMES: &[NastyName] = &[
         "a character Hearth's NFC and Apple's variant treat differently",
     ),
     n("\u{FB01}le", "ligature fi: no simple fold"),
-    n("~$lock.docx", "an office lock file name"),
+    n(
+        "~$lock.docx",
+        "an office lock file name: ignored by default (3.14)",
+    ),
+    n(
+        ".~lock.report.odt#",
+        "a LibreOffice lock file: ignored by default",
+    ),
+    n("cache.tmp", "ignored by default"),
+    n("Thumbs.db", "ignored by default (exact case)"),
+    n("thumbs.db", "not ignored: the rules match exact case"),
+    n(".DS_Store", "ignored by default"),
 ];
 
 /// A name of exactly `bytes` bytes of UTF-8, of the given repeated

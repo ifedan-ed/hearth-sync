@@ -301,12 +301,14 @@ fn simple_fold(c: char) -> char {
 
 /// Whether the engine keeps `name` for itself in a folder (`at_root`:
 /// the sync root itself) and never syncs an entry so named there
-/// (sync-api 13, "The engine's own names"; sync.md 3.7): `.hearthsync` at
-/// the root, and anything ending `.hearthtmp` in any folder, since the
-/// engine's temporary files sit beside their targets wherever those are
-/// (docs/contract-questions.md M14).
-pub fn is_engine_name(name: &str, at_root: bool) -> bool {
-    (at_root && name == ".hearthsync") || name.ends_with(".hearthtmp")
+/// (sync-api 13; sync.md 3.17, R14): `.hearthsync` at the root, and
+/// anything ending `.hearthtmp` in any folder, compared as `volume`
+/// compares names.
+pub fn is_engine_name(name: &str, at_root: bool, volume: Volume) -> bool {
+    // "Compared as the volume compares names" (3.17, R14).
+    let key = name_key(volume, name);
+    (at_root && key == name_key(volume, ".hearthsync"))
+        || key.ends_with(&name_key(volume, ".hearthtmp"))
 }
 
 /// A name split into stem and extension for a conflict copy. The
@@ -321,13 +323,12 @@ pub fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
-/// The device name as it appears in a conflict copy: "cut to 30
-/// characters and cleaned of characters any OS refuses" (sync.md 3.5.1).
-/// Cleaning removes the Windows characters and controls (the union of
-/// what the volumes of 3.8 refuse) and then trailing dots and spaces;
-/// cutting is by characters, after cleaning.
+/// The device name as it appears in a conflict copy (sync.md 3.17, R3):
+/// the name in NFC; `< > : " / \ | ? *` and control characters removed;
+/// cut to 30 characters (Unicode scalar values); leading spaces and
+/// trailing dots and spaces removed; `device` when nothing is left.
 pub fn conflict_device_label(device: &str) -> String {
-    let cleaned: String = device
+    let cleaned: String = nfc(device)
         .chars()
         .filter(|c| {
             !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
@@ -336,7 +337,77 @@ pub fn conflict_device_label(device: &str) -> String {
         })
         .collect();
     let cut: String = cleaned.chars().take(30).collect();
-    cut.trim_end_matches(['.', ' ']).to_string()
+    let trimmed = cut.trim_start_matches(' ').trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "device".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// The Unicode version the name keys follow: 18.0.0 (sync.md 3.17, R7:
+/// the engine and the model use one version, and changing it is a
+/// migration of the engine's database). Case folding comes from the
+/// standard library's lower-case mapping plus the table in `simple_fold`,
+/// so it is the pinned compiler's version (Rust 1.100.0); NFC comes from
+/// unicode-normalization 0.1.26, the same version. A test fails when
+/// either changes, so the change is made on purpose.
+pub const UNICODE_VERSION: (u8, u8, u8) = char::UNICODE_VERSION;
+
+/// The ignore rules every root starts with (sync.md 3.14, exactly), in
+/// gitignore syntax, matched against names with exact case. Ignored names
+/// are outside sync in both directions (3.17, R16).
+pub const DEFAULT_IGNORES: &[&str] = &[
+    "~$*",
+    ".~lock.*#",
+    "*.tmp",
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    "*.hearthtmp",
+    "/.hearthsync/",
+];
+
+/// Whether a name at a place is ignored by the default rules (sync.md
+/// 3.14). `at_root`: the item is directly in the sync root; `is_folder`:
+/// it is a folder (the rule `/.hearthsync/` names a folder at the root).
+/// The patterns are matched as gitignore matches a single name: `*`
+/// stands for any run of characters, everything else is literal, case
+/// exact.
+pub fn is_ignored(name: &str, at_root: bool, is_folder: bool) -> bool {
+    DEFAULT_IGNORES
+        .iter()
+        .any(|pattern| match pattern.strip_prefix('/') {
+            Some(rooted) => {
+                let (body, dir_only) = match rooted.strip_suffix('/') {
+                    Some(b) => (b, true),
+                    None => (rooted, false),
+                };
+                at_root && (!dir_only || is_folder) && glob(body, name)
+            }
+            None => glob(pattern, name),
+        })
+}
+
+/// A gitignore single-name match with `*` as the only wildcard (the
+/// default list uses no other).
+fn glob(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || name.len() < first.len() + last.len() || !name.ends_with(last) {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for middle in &parts[1..parts.len() - 1] {
+        match rest.find(middle) {
+            Some(i) => rest = &rest[i + middle.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 /// A civil date and time, for the stamp of a conflict copy.
@@ -630,6 +701,49 @@ mod tests {
         assert_eq!(conflict_device_label("My:PC|"), "MyPC");
         assert_eq!(conflict_device_label(&"x".repeat(40)).len(), 30);
         assert_eq!(conflict_device_label("Laptop. "), "Laptop");
+        assert_eq!(conflict_device_label("  Lap"), "Lap");
+        assert_eq!(conflict_device_label("::"), "device");
+        assert_eq!(conflict_device_label("Cafe\u{301}"), "Caf\u{E9}");
+        assert_eq!(
+            conflict_device_label(&"\u{E9}".repeat(31)).chars().count(),
+            30
+        );
+    }
+
+    /// R7: one Unicode version, changed on purpose only. Raising the
+    /// compiler changes it: update this, docs/decisions.md, and tell the
+    /// core (its database's name keys migrate).
+    #[test]
+    fn unicode_version_is_the_named_one() {
+        assert_eq!(UNICODE_VERSION, (18, 0, 0));
+        // NFC's tables come from the normalisation crate: the same version.
+        assert_eq!(unicode_normalization::UNICODE_VERSION, UNICODE_VERSION);
+    }
+
+    #[test]
+    fn default_ignores() {
+        for (name, root, folder) in [
+            ("~$Budget.xlsx", false, false),
+            (".~lock.a.odt#", false, false),
+            ("x.tmp", false, false),
+            (".DS_Store", false, false),
+            ("Thumbs.db", false, false),
+            ("desktop.ini", false, false),
+            ("a.hearthtmp", false, false),
+            (".hearthsync", true, true),
+        ] {
+            assert!(is_ignored(name, root, folder), "{name}");
+        }
+        for (name, root, folder) in [
+            ("thumbs.db", false, false),
+            ("x.TMP", false, false),
+            (".hearthsync", false, true),
+            (".hearthsync", true, false),
+            ("tmp", false, false),
+            (".~lock.a.odt", false, false),
+        ] {
+            assert!(!is_ignored(name, root, folder), "{name}");
+        }
     }
 
     #[test]
