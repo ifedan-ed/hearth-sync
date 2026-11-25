@@ -2,6 +2,22 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-25: rulings R20 to R41 (contract changelog (f))
+
+Docs only; nothing built here. The questions of
+docs/contract-questions.md (Q1, M17), of the simulator's review and of
+the server's review are answered in the Hearth repository:
+docs/sync.md 3.17 (R20 to R41) and docs/sync-api.md, changelog
+2026-11-25 (f), still version 1. docs/contract-questions.md has the
+table. `CONTRACT` is not moved: the code and the simulated server do
+not follow (f) yet. What follows for this repository, by crate, is in
+the Hearth repository's docs/todo.md ("build, engine", "build,
+simulator", "build, model"). The ones that touch a guarantee first:
+R22 (a changed epoch resyncs a mount without its base or its ids; an
+answer that cannot be true; no deletion from a 404), R27 (I3 judged
+against the synced tree), R24 (I2's window), R21 (ignored names left
+out of both trees; no folder delete over what is not held as synced).
+
 ## 2026-11-25: block-level transfer designed (contract section 21)
 
 Docs only; nothing built here. Decided in the Hearth repository:

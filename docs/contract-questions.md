@@ -55,6 +55,33 @@ and R19; then it moves to a commit that holds (c).
 | a move the rights refuse | R18: undone on the device; listed only if it cannot go back | engine |
 | unknown hash and convergence | R19: not a difference; etag and size stand in | engine's convergence check |
 
+## Rulings (2026-11-25): R20 to R41, contract 2026-11-25 (f)
+
+Decided in the Hearth repository, docs/sync.md 3.17 (R20 to R41), each
+with its reason, who changes what and a test; the contract's words are
+its changelog entry 2026-11-25 (f), still version 1. Every question
+below is answered. `CONTRACT` keeps its pin until the code and the
+simulated server follow (f); the Hearth repository's docs/todo.md lists
+what that is for the engine, the simulator and the model.
+
+| Question | Ruling (sync.md 3.17) | Who changes here |
+| --- | --- | --- |
+| Q1 hash check for versions and trash | R20: no, current files only, for good; the engine's conservative rule is the rule | none |
+| Q2 a mount that disappears | R6 (stands); R31: a mount is never missing because something failed | engine: 503 naming a mount, a list without home not acted on |
+| Q3 a folder between two mounts | contract (b) stands; R23: across storages everything moved is numbered anew, and the arriving number is taken | engine (6.6 rule 4), simulator |
+| Q4 a folder's size | contract (b), `rootSize` | none |
+| Q5 equal hash, other mtime | the engine's recorded choice (contract 20, point 11) | none |
+| Q6 moved into a folder then trashed | contract (b), 6.3 | none |
+| M17 the engine's names against the ignore list; renames into and out of ignored names (asked on branch model-rulings) | R21: engine names are fixed above the list, ignored on a device, listed `engine_name` on Hearth; ignored names are left out of both trees before comparing, so a rename into one is a delete for the other side and a rename out of one a creation; a folder is never deleted on Hearth over anything the device does not hold as synced | engine, model, simulator |
+| Simulator review 1: an id given out again after a restore | R22: never; a changed epoch resyncs the mount without its base or ids; answers that cannot be true; no deletion from a 404 | engine, simulator (E9), model |
+| Simulator review 2: numbers below a folder moved to another storage | R23 | simulator, engine |
+| Simulator review 3 (J4): the replaced file between steps 4 and 5 | R24: allowed under a journalled temporary name only, waiting for nothing, never at a settled point | engine, model, simulator |
+| Simulator review 4: a feed read after a network change when settled | R25: against I7; a new wait only | engine, simulator, model |
+| Simulator review 5: a refused finish | R26: the session is open, the next finish judged afresh; abort before planning again | engine (the abort) |
+| Simulator review 6: "never retry with the new etag blindly" | R27: what a write removes from Hearth is the device's synced content for that entry | simulator (`judge_i3`), model |
+| Server review 1 to 10 | R28 to R37 | engine: R28 (crates/remote), R31, R32, R35, R36, R37; simulator: R29, R30, R31, R35, R37 |
+| The write path's three | R38 to R41 | none yet (`replace` is not built here) |
+
 The questions as they were asked follow.
 
 ## Q1. The holding area needs to know whether Hearth still has some bytes
