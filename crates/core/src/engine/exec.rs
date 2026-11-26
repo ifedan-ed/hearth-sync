@@ -120,6 +120,13 @@ impl<S: Store> Engine<S> {
             0
         };
         let op = ready[i].clone();
+        self.run_op(env, op)?;
+        Ok(true)
+    }
+
+    /// One step of one operation, and what its outcome means for the
+    /// journal and the pictures.
+    pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         let outcome = match op.kind {
             OpKind::Download => self.op_download(env, op.clone())?,
             OpKind::MkdirLocal => self.op_mkdir_local(env, &op)?,
@@ -156,7 +163,7 @@ impl<S: Store> Engine<S> {
             }
             Outcome::Fail(f) => self.fail_op(env, op, *f)?,
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Acts on a failed step (3.10's four classes).
@@ -180,6 +187,7 @@ impl<S: Store> Engine<S> {
                 self.commit(vec![Write::PutOp(op)])?;
             }
             Failure::WaitForChange(kind, why) => {
+                self.hold_window_leftover(env, &op)?;
                 self.runtime.remove(&op.id);
                 // A temp file is removed only while it holds downloaded
                 // bytes; from the swap on it holds the replaced file, which
@@ -191,6 +199,7 @@ impl<S: Store> Engine<S> {
                 self.commit(vec![Write::DelOp(op.id), w, Write::ClearDirty(op.node)])?;
             }
             Failure::Replan => {
+                self.hold_window_leftover(env, &op)?;
                 self.runtime.remove(&op.id);
                 if op.kind == OpKind::Download && op.state < OpState::Swapping {
                     let _ = env.fs.remove_temp(&layout::temp_for(op.id));
@@ -210,6 +219,33 @@ impl<S: Store> Engine<S> {
             }
             Failure::Stop(r) => self.stop(r),
         }
+        Ok(())
+    }
+
+    /// R24 (c): a download that gives up between its swap and its check
+    /// leaves the journal only once nothing is under its temporary name.
+    /// What is there may be the replaced file, possibly unsynced: it goes
+    /// to the holding area as `recovered`, never unlinked. (A retry keeps
+    /// the operation, which examines the file on its next step.)
+    fn hold_window_leftover(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<()> {
+        if !super::startup::is_in_window(op) {
+            return Ok(());
+        }
+        let temp = layout::temp_for(op.id);
+        if !matches!(env.fs.stat(&temp), Ok(Some(_))) {
+            return Ok(());
+        }
+        let Some(rec) = self.rec(op.node)? else {
+            return Ok(());
+        };
+        let original = self.path(op.node)?.unwrap_or_else(|| temp.clone());
+        self.hold_recovered(
+            env,
+            &temp,
+            original,
+            rec.mount,
+            "a replaced file whose check could not finish; kept in the holding area",
+        )?;
         Ok(())
     }
 
@@ -637,8 +673,12 @@ impl<S: Store> Engine<S> {
         } else {
             match env.fs.exchange(&temp, &target) {
                 Ok(()) => {
+                    // R24 (b): the replaced file is examined in the same
+                    // step, waiting for nothing: no request, no timer, no
+                    // other operation comes between the swap and step 5.
                     op.state = OpState::Swapped;
-                    Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+                    self.commit(vec![Write::PutOp(op.clone())])?;
+                    self.download_examine(env, op, rec)
                 }
                 Err(e) => fail(Fail::fs(&e).rescan(rec.local.as_ref().and_then(|l| l.parent))),
             }

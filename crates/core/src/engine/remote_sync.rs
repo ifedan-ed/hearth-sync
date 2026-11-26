@@ -826,6 +826,10 @@ impl<S: Store> Engine<S> {
         if self.pause.is_some() || self.hello.is_none() {
             return Ok(());
         }
+        // R24 (b): not even the wait comes before a replaced file's check.
+        if self.store.ops()?.iter().any(super::startup::is_in_window) {
+            return Ok(());
+        }
         let cursors: Vec<(MountId, Cursor)> = self
             .store
             .mounts()?

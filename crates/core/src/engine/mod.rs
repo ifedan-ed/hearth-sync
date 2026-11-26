@@ -92,7 +92,9 @@ pub enum Event {
     WatcherOverflow,
     /// The event stream or a push says Hearth has news.
     RemoteHint,
-    /// The network came back or changed: retry what waits for it now.
+    /// The network came back or changed: what backs off for Hearth is
+    /// tried now. It reads nothing by itself (R25): the host ends its open
+    /// wait and starts a new one, and only that wait tells of news.
     NetworkChanged,
 }
 
@@ -123,12 +125,21 @@ impl std::error::Error for EngineError {}
 /// Shorthand for engine results.
 pub type EngineResult<T> = Result<T, EngineError>;
 
-/// The start-up stages, in order.
+/// The start-up stages, in order. Everything before `Hello` touches only
+/// the disk and the store: a replaced file waiting for its check after a
+/// crash is examined before the first request (R24 (d)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
-    Hello,
+    /// The root guard (3.11) and the id counters.
     Root,
+    /// The journal after a crash (3.10).
     Recover,
+    /// Downloads caught between their swap and its check (3.7 steps 4 and
+    /// 5) finished, one durable step at a time.
+    Window,
+    /// Hearth's hello and the instance check.
+    Hello,
+    /// Syncing.
     Running,
 }
 
@@ -208,7 +219,7 @@ impl<S: Store> Engine<S> {
             cfg,
             device,
             ignore,
-            stage: Stage::Hello,
+            stage: Stage::Root,
             pause: None,
             hello: None,
             ids: Counters::default(),
@@ -267,10 +278,13 @@ impl<S: Store> Engine<S> {
                 self.wake_all_mounts();
                 self.remote_retry_at = None;
             }
+            // R25: a network change wakes nothing. What waits for the
+            // network (a backoff of Hearth's side) is tried now; a settled
+            // engine sends only its wait, which the host opens anew and
+            // which answers at once when anything is new (contract 6.7).
             Event::NetworkChanged => {
                 self.remote_retry_at = None;
                 self.remote_attempt = 0;
-                self.wake_all_mounts();
             }
         }
     }
@@ -281,9 +295,10 @@ impl<S: Store> Engine<S> {
             return Ok(StepOutcome::Paused(p.clone()));
         }
         let worked = match self.stage {
-            Stage::Hello => self.start_hello(env)?,
             Stage::Root => self.start_root(env)?,
             Stage::Recover => self.start_recover(env)?,
+            Stage::Window => self.start_window(env)?,
+            Stage::Hello => self.start_hello(env)?,
             Stage::Running => self.run(env)?,
         };
         if let Some(p) = &self.pause {
@@ -301,6 +316,17 @@ impl<S: Store> Engine<S> {
     /// One step of the running engine: the first kind of work found.
     fn run(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let now = env.clock.now_ns();
+        // R24 (b): a replaced file waiting for its check is examined before
+        // any other work, a request included. One whose step the disk
+        // refused waits for its retry, and so does everything else: no
+        // request, scan or other operation comes before its check.
+        if let Some(op) = self.window_op(now)? {
+            self.run_op(env, op)?;
+            return Ok(true);
+        }
+        if self.store.ops()?.iter().any(startup::is_in_window) {
+            return Ok(false);
+        }
         self.fire_timers(now)?;
         let remote_ready = self.remote_retry_at.is_none_or(|t| t <= now);
         if remote_ready && self.remote_work(env)? {
@@ -356,7 +382,7 @@ impl<S: Store> Engine<S> {
         if let Some(PauseReason::InstanceChanged { now, .. }) = self.pause.clone() {
             self.forget_remote_history(Some(now))?;
             self.pause = None;
-            self.stage = Stage::Hello;
+            self.stage = Stage::Root;
         }
         Ok(())
     }
@@ -376,7 +402,7 @@ impl<S: Store> Engine<S> {
             )
         ) {
             self.pause = None;
-            self.stage = Stage::Hello;
+            self.stage = Stage::Root;
         }
     }
 
@@ -453,7 +479,7 @@ impl<S: Store> Engine<S> {
         self.commit(b)?;
         self.runtime.clear();
         self.pause = None;
-        self.stage = Stage::Hello;
+        self.stage = Stage::Root;
         Ok(())
     }
 
