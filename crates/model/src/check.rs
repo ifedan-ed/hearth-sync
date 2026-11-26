@@ -329,11 +329,22 @@ fn is_final_write(event: &Event, server: &ServerView) -> bool {
 /// tree does not record (anywhere: a file the person only renamed is
 /// still the synced file) that the step takes from a real name or out of
 /// the temporary places: it is afterwards at a real name on the device
-/// or on Hearth (the conflict copy), or in the temporary places, or
-/// listed `recovered` in the holding area. And at every `Settled`: no
-/// such content is in the temporary places.
+/// or among Hearth's current files (the conflict copy, sent up; a version
+/// or the trash is not a conflict copy), or in the temporary places, or
+/// listed `recovered` in the holding area. While such a content waits in
+/// the temporary places the device sends no request (R24 (b): "the
+/// operation waits for nothing between the two steps: no request ...
+/// Step 5 is its next action, with or without a network"; and (d), after
+/// a crash, step 5 comes first). And at every `Settled`: no such content
+/// is in the temporary places (R24 (e)).
 pub fn check_i2(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
+    // Per device, the contents that waited in the swap's window: taken
+    // from a real name on its disk into the temporary places while not
+    // recorded as synced. (The temporary places also hold downloads being
+    // written; those never came from the disk. A download whose bytes
+    // happen to equal an unsynced file of the disk is not told apart.)
+    let mut swapped: BTreeMap<&str, BTreeSet<Hash>> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         if matches!(step.event, Event::Settled) {
             for (name, d) in &step.after.devices {
@@ -352,13 +363,36 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
         let Some(dev) = engine_device(&step.event) else {
             continue;
         };
-        let (Some(b), Some(a)) = (trace.before(i).device(dev), step.after.device(dev)) else {
+        let before = trace.before(i);
+        let (Some(b), Some(a)) = (before.device(dev), step.after.device(dev)) else {
             continue;
         };
+        let waiting = swapped.entry(dev).or_default();
+        if let Some((_, r)) = request(&step.event)
+            && let Some(h) = waiting.iter().find(|h| b.temporary.contains(*h))
+        {
+            out.push(violation(
+                Guarantee::I2,
+                i,
+                Some(dev),
+                None,
+                format!(
+                    "no request while the replaced, unsynced content {h} waits under its temporary name (3.17, R24 (b), (d))"
+                ),
+                format!("{:?}", r.kind),
+            ));
+        }
+        waiting.retain(|h| a.temporary.contains(h));
+        waiting.extend(
+            a.temporary
+                .difference(&b.temporary)
+                .filter(|h| b.tree.holds(h) && !b.synced.holds(h))
+                .cloned(),
+        );
         // Where an unsynced content may be after the step.
         let kept = |old: &Hash| {
             a.tree.holds(old)
-                || on_hearth(&step.after.server, old)
+                || step.after.server.tree.holds(old)
                 || a.temporary.contains(old)
                 || (a.holding.contains(old)
                     && a.listed.get(&ListedAt::Held(old.clone())).map(String::as_str)
@@ -460,32 +494,38 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
 
 /// R27, first rule: the file contents write `w` removed from Hearth's
 /// current files that were not the device's synced content when it was
-/// sent.
+/// sent. What Hearth held is the write's own record of it
+/// (`Write::before`) for a file, and Hearth's tree before the step for
+/// what a folder held or a move landed on. A folder's delete is held to
+/// R21 part 3 as well: "a folder is deleted on Hearth in one request
+/// ... only when every entry the device's remote tree holds below it,
+/// unfiltered, is in its synced tree with the same content"
+/// ([`folder_delete_unsynced`]).
 fn removed_unsynced(step: usize, dev: &str, w: &Write, before: &Snapshot) -> Vec<Violation> {
     let Some(device) = before.device(dev) else {
         return Vec::new();
     };
     let hearth = &before.server.tree;
-    let removed: Vec<(&String, &Hash)> = match &w.op {
-        WriteOp::Replace | WriteOp::DeleteFile => hearth
+    let landed_on = |path: &str| {
+        hearth
             .entries
-            .get_key_value(&w.path)
-            .and_then(|(p, k)| k.hash().map(|h| (p, h)))
-            .into_iter()
-            .collect(),
-        WriteOp::DeleteFolder => hearth
-            .entries
+            .get_key_value(path)
+            .and_then(|(p, k)| k.hash().map(|h| (p.clone(), h.clone())))
+    };
+    let removed: Vec<(String, Hash)> = match &w.op {
+        WriteOp::Replace | WriteOp::DeleteFile => w
+            .before
             .iter()
-            .filter(|(p, _)| is_within(p, &w.path))
-            .filter_map(|(p, k)| k.hash().map(|h| (p, h)))
+            .map(|h| (w.path.clone(), h.clone()))
             .collect(),
+        WriteOp::DeleteFolder => {
+            if let Some(v) = folder_delete_unsynced(step, dev, w, hearth, &device.synced) {
+                return vec![v];
+            }
+            Vec::new()
+        }
         // A move that lands on an existing file replaces it.
-        WriteOp::Move(to) => hearth
-            .entries
-            .get_key_value(to)
-            .and_then(|(p, k)| k.hash().map(|h| (p, h)))
-            .into_iter()
-            .collect(),
+        WriteOp::Move(to) => landed_on(to).into_iter().collect(),
         WriteOp::CreateFile | WriteOp::Mkdir => Vec::new(),
     };
     // "For that entry": a tree by path cannot follow an entry through a
@@ -494,23 +534,81 @@ fn removed_unsynced(step: usize, dev: &str, w: &Write, before: &Snapshot) -> Vec
     // the entry's synced content is looked for in the whole synced tree,
     // as I2 does. A content Hearth got from elsewhere, which the device
     // never agreed on, is in none of its entries.
-    let synced_as = |_path: &str, hash: &Hash| device.synced.holds(hash);
     removed
         .into_iter()
-        .filter(|(path, hash)| !synced_as(path, hash))
+        .filter(|(_, hash)| !device.synced.holds(hash))
         .map(|(path, hash)| {
             violation(
                 Guarantee::I3,
                 step,
                 Some(dev),
-                Some(path),
+                Some(&path),
                 format!(
                     "content {hash}, which this request removes from Hearth, to be the device's synced content for that entry (3.17, R27)"
                 ),
-                format!("{:?} with the synced tree holding {:?}", w.op, device.synced.get(path)),
+                format!("{:?} with the synced tree holding {:?}", w.op, device.synced.get(&path)),
             )
         })
         .collect()
+}
+
+/// R21 part 3 and R27 for a folder's delete in one request: every entry
+/// Hearth held below the folder (its files with their contents, its
+/// folders) is in the device's synced tree, below the synced place of
+/// that folder, under the same relative path. The synced place is looked
+/// for by shape, not by path: Hearth may have renamed the folder, or one
+/// above it, since the device last recorded it (the server's condition
+/// still holds the delete to "unchanged since" the device's cursor).
+/// Returns the violation, if any.
+fn folder_delete_unsynced(
+    step: usize,
+    dev: &str,
+    w: &Write,
+    hearth: &PathTree,
+    synced: &PathTree,
+) -> Option<Violation> {
+    let below: Vec<(&str, &Kind)> = hearth
+        .entries
+        .iter()
+        .filter(|(p, _)| *p != &w.path && is_within(p, &w.path))
+        .map(|(p, k)| (&p[w.path.len()..], k))
+        .collect();
+    let holds_all = |place: &str| {
+        below.iter().all(|(rel, kind)| {
+            synced
+                .get(&format!("{place}{rel}"))
+                .is_some_and(|s| s.same_content(kind))
+        })
+    };
+    let candidates = std::iter::once(w.path.as_str()).chain(
+        synced
+            .entries
+            .iter()
+            .filter(|(_, k)| k.is_folder())
+            .map(|(p, _)| p.as_str()),
+    );
+    let mut places = candidates.filter(|p| synced.get(p).is_some_and(Kind::is_folder));
+    if places.any(holds_all) {
+        return None;
+    }
+    let unsynced: Vec<&str> = below
+        .iter()
+        .filter(|(rel, kind)| {
+            !synced
+                .get(&format!("{}{rel}", w.path))
+                .is_some_and(|s| s.same_content(kind))
+        })
+        .map(|(rel, _)| *rel)
+        .take(3)
+        .collect();
+    Some(violation(
+        Guarantee::I3,
+        step,
+        Some(dev),
+        Some(&w.path),
+        "a folder deleted on Hearth in one request only when everything below it is in the device's synced tree with the same content (3.17, R21 part 3, R27)".into(),
+        format!("below it, not as synced: {unsynced:?}"),
+    ))
 }
 
 /// R27, second rule: the contents that entered the device's synced tree
@@ -988,13 +1086,28 @@ pub fn outside_sync_on_device(tree: &PathTree, path: &str, volume: crate::name::
     ignored_path(tree, path) || engine_named(path, volume)
 }
 
-/// Whether a path on Hearth is left out before anything is compared:
-/// ignored by the default rules and not under one of the engine's own
-/// names. The engine's names are a rule above the ignore list (R21 part
-/// 1): one on Hearth "is listed `engine_name` and never downloaded", so
-/// it is compared, and only its listing explains it.
+/// Whether a path on Hearth is left out before anything is compared. The
+/// engine's names are a rule above the ignore list (R21 part 1): one on
+/// Hearth "is listed `engine_name` and never downloaded", so it is
+/// compared, and only its listing explains it (with what is in it). An
+/// ignored name is left out with everything below it (R21 part 2). The
+/// name nearest the root that is either decides: `x.tmp/a.hearthtmp` is
+/// inside an ignored folder and outside sync, `.hearthsync/x.tmp` is
+/// inside an engine name and explained by that one's listing. The merge
+/// filters Hearth's tree the same way (`reconcile`, `ignored_nodes`).
 pub fn outside_sync_on_hearth(tree: &PathTree, path: &str, volume: crate::name::Volume) -> bool {
-    ignored_path(tree, path) && !engine_named(path, volume)
+    let names: Vec<&str> = path.split('/').collect();
+    for (i, name) in names.iter().enumerate() {
+        if crate::name::is_engine_name(name, i == 0, volume) {
+            return false;
+        }
+        let here = names[..=i].join("/");
+        let folder = i + 1 < names.len() || tree.get(&here).is_some_and(Kind::is_folder);
+        if crate::name::is_ignored(name, i == 0, folder) {
+            return true;
+        }
+    }
+    false
 }
 
 /// I8 (sync.md 2): "After convergence, for every synced path, local

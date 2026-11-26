@@ -740,7 +740,9 @@ fn r4_two_local_spellings_of_one_name() {
     local.insert(31, ROOT, "Caf\u{E9}", file("c6"));
     let s = reconcile(&base(), &local, &base(), &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     assert!(files(&s.server).contains(&("Caf\u{E9}".to_string(), "c6".to_string())));
-    assert_eq!(s.listed.get(&30), Some(&Listing::NameClash));
+    // The second spelling stays on the device, listed as a name clash.
+    assert_eq!(s.listed.get(&30), Some(&Listing::SecondSpelling));
+    assert_eq!(Listing::SecondSpelling.code(), "name_clash");
     let device = files(&s.device);
     assert!(
         device.contains(&("Cafe\u{301}".to_string(), "c5".to_string())),
