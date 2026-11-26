@@ -644,7 +644,13 @@ impl Hearth {
             self.new_epochs();
         }
         // A join answered 202 goes on while the client is away (10.5).
-        self.joins_go_on();
+        // An abort of a session whose join is making its file visible
+        // meets that join instead of finding it done (10.6).
+        let aborting = match req {
+            Request::UploadAbort(id) => Some(id.as_str()),
+            _ => None,
+        };
+        self.joins_go_on(aborting);
         match req {
             Request::Hello => Ok(Answer::Hello(self.hello())),
             Request::Mounts => Ok(Answer::Mounts(self.mounts())),
@@ -714,10 +720,7 @@ impl Hearth {
                 .map(|()| Answer::Unit),
             Request::UploadStatus(id) => self.upload_status(id).map(Answer::Session),
             Request::UploadFinish(id) => self.upload_finish(id).map(Answer::Finish),
-            Request::UploadAbort(id) => {
-                self.upload_abort(id);
-                Ok(Answer::Unit)
-            }
+            Request::UploadAbort(id) => self.upload_abort(id).map(|()| Answer::Unit),
             Request::HashesHave { mount, hashes } => {
                 self.hashes_have(mount, hashes).map(Answer::Have)
             }
@@ -1087,8 +1090,9 @@ impl Hearth {
     /// A restart: finishing sessions go back to open with their chunks
     /// (sync-api.md 10.5); nothing answered is lost (F9).
     pub fn restart(&mut self) {
+        let now = self.time.now_us();
         for u in self.state.uploads.values_mut() {
-            u.restart();
+            u.restart(now);
         }
         // The start-up check of 6.8.
         if self.behind_the_mark() {

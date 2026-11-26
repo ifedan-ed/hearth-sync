@@ -2,7 +2,8 @@
 //! and for the whole, conditions fixed at the start and checked again at
 //! the finish, a finish that may answer 202 and can be asked again with
 //! the same answer, expiry from the last activity, and a restart that puts
-//! a finishing session back to open with its chunks.
+//! a finishing session back to open with its chunks once the dead join's
+//! hold has run out (changelog 2026-11-26 (g)).
 //!
 //! Invariants:
 //!
@@ -18,6 +19,17 @@
 //!   entry again. After a refused finish the session is open (removed
 //!   after `infected`) and the next finish is judged afresh (R26).
 //! - A chunk is stored whole or not at all (10.2).
+//! - A finish checks the target and the conditions before it joins
+//!   (10.5, changelog (g)): one bound to be refused is refused at once,
+//!   never answered 202 first.
+//! - A join cut by a restart is indistinguishable from a slow one for
+//!   `DEAD_JOIN_HOLD_US` (30 s of world time): finish answers 202 and the
+//!   status `finishing`; after that the session is open with its chunks.
+//! - An abort that meets a join still joining makes nothing; one that
+//!   meets a join already making the file visible waits for it, so that
+//!   no file of the session appears after the abort has answered 204. A
+//!   wait longer than 50 s is answered 503 `unavailable` instead, and the
+//!   file then appears with the server's next act (10.6).
 
 use std::collections::BTreeMap;
 
@@ -32,11 +44,16 @@ use super::{Hearth, refuse, refuse0};
 
 /// Where a session stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Stage {
+pub(crate) enum Stage {
     /// Accepting chunks.
     Open,
-    /// Joining: done after this many more requests reach the server.
+    /// Joining: done after this many more requests reach the server. At
+    /// 0 the join is making the file visible (10.6: an abort waits for
+    /// it).
     Finishing(u32),
+    /// A join the server's restart cut: answered as joining until this
+    /// world time (µs), then open (10.5, changelog (g)).
+    Dead(i64),
     /// Done: the same answer again for `uploadTtl`.
     Finished(Entry),
 }
@@ -46,7 +63,7 @@ enum Stage {
 pub struct Upload {
     start: UploadStart,
     chunks: BTreeMap<u64, Vec<u8>>,
-    stage: Stage,
+    pub(crate) stage: Stage,
     last_us: i64,
 }
 
@@ -69,10 +86,12 @@ pub struct JoinDone {
 }
 
 impl Upload {
-    /// A restart of the server: a join in progress starts again later.
-    pub(crate) fn restart(&mut self) {
+    /// A restart of the server at world time `now_us`: a join in
+    /// progress died, and its session is open again once the dead join's
+    /// hold has run out.
+    pub(crate) fn restart(&mut self, now_us: i64) {
         if matches!(self.stage, Stage::Finishing(_)) {
-            self.stage = Stage::Open;
+            self.stage = Stage::Dead(now_us + DEAD_JOIN_HOLD_US);
         }
     }
 
@@ -85,7 +104,7 @@ impl Upload {
             id: self.start.id.clone(),
             state: match &self.stage {
                 Stage::Open => UploadState::Open,
-                Stage::Finishing(_) => UploadState::Finishing,
+                Stage::Finishing(_) | Stage::Dead(_) => UploadState::Finishing,
                 Stage::Finished(e) => UploadState::Finished(e.clone()),
             },
             chunks: self.chunks.keys().copied().collect(),
@@ -109,6 +128,12 @@ impl Hearth {
             return Err(refuse0(404, "upload_gone"));
         }
         let u = self.state.uploads.get_mut(id).expect("checked above");
+        // A dead join's hold has run out: the session is open again.
+        if let Stage::Dead(until) = u.stage
+            && now >= until
+        {
+            u.stage = Stage::Open;
+        }
         Ok(u)
     }
 
@@ -169,7 +194,10 @@ impl Hearth {
     ) -> RemoteResult<()> {
         let now = self.time.now_us();
         let u = self.session(id)?;
-        if matches!(u.stage, Stage::Finishing(_) | Stage::Finished(_)) {
+        if matches!(
+            u.stage,
+            Stage::Finishing(_) | Stage::Dead(_) | Stage::Finished(_)
+        ) {
             return Err(refuse0(409, "upload_finished"));
         }
         if n == 0 || n > u.count() {
@@ -209,11 +237,19 @@ impl Hearth {
         u.last_us = now;
         match &u.stage {
             Stage::Finished(e) => return Ok(FinishAnswer::Done(e.clone())),
-            Stage::Finishing(_) => return Ok(FinishAnswer::Finishing(1)),
+            Stage::Finishing(_) | Stage::Dead(_) => return Ok(FinishAnswer::Finishing(1)),
             Stage::Open => {}
         }
+        // The target and the conditions are checked before the join, as
+        // at the start, so a finish bound to be refused is refused now and
+        // the session stays open (10.5, changelog (g)). They are checked
+        // again, for good, in `join`.
+        let start = u.start.clone();
+        self.target_checks(&start)?;
         if slow {
-            u.stage = Stage::Finishing(1 + more);
+            if let Some(u) = self.state.uploads.get_mut(id) {
+                u.stage = Stage::Finishing(1 + more);
+            }
             return Ok(FinishAnswer::Finishing(1));
         }
         self.join(id).map(FinishAnswer::Done)
@@ -221,14 +257,17 @@ impl Hearth {
 
     /// Joins that were answered 202 go on: each is one request nearer to
     /// done, and one that is due is carried out now, whoever is asking
-    /// and for whatever.
-    pub(crate) fn joins_go_on(&mut self) {
+    /// and for whatever; except the one session an arriving abort names,
+    /// which that abort meets in its commit (10.6).
+    pub(crate) fn joins_go_on(&mut self, aborting: Option<&str>) {
         let waiting: Vec<(String, u32)> = self
             .state
             .uploads
             .iter()
             .filter_map(|(id, u)| match u.stage {
-                Stage::Finishing(k) => Some((id.clone(), k)),
+                Stage::Finishing(k) if Some(id.as_str()) != aborting || k > 0 => {
+                    Some((id.clone(), k))
+                }
                 _ => None,
             })
             .collect();
@@ -238,31 +277,35 @@ impl Hearth {
                     u.stage = Stage::Finishing(k - 1);
                 }
             } else {
-                let Some(start) = self.session_start(&id).cloned() else {
-                    continue;
-                };
-                let before = match &start.target {
-                    UploadTarget::Replace { file, .. } => self
-                        .live(file)
-                        .map(|e| Hash::of(&e.bytes)),
-                    UploadTarget::Create { .. } => None,
-                };
-                let mark = self.gone_for_good.len();
-                // A refusal is kept in the session for the client's next
-                // finish; only a join that made a file is news.
-                if let Ok(entry) = self.join(&id) {
-                    let gone = self.gone_for_good.split_off(mark);
-                    let path = entry.id.0.parse().ok().and_then(|n| self.path_of(n));
-                    self.joins_done.push(JoinDone {
-                        session: id,
-                        path,
-                        content: start.hash,
-                        replaced: matches!(start.target, UploadTarget::Replace { .. }),
-                        before,
-                        gone,
-                    });
-                }
+                self.join_away(&id);
             }
+        }
+    }
+
+    /// Carries out the join of a session whose client is away (it was
+    /// answered 202), and records it as that client's write when it made
+    /// a file. A refusal leaves the session open for the client's next
+    /// finish (R26); only a join that made a file is news.
+    fn join_away(&mut self, id: &str) {
+        let Some(start) = self.session_start(id).cloned() else {
+            return;
+        };
+        let before = match &start.target {
+            UploadTarget::Replace { file, .. } => self.live(file).map(|e| Hash::of(&e.bytes)),
+            UploadTarget::Create { .. } => None,
+        };
+        let mark = self.gone_for_good.len();
+        if let Ok(entry) = self.join(id) {
+            let gone = self.gone_for_good.split_off(mark);
+            let path = entry.id.0.parse().ok().and_then(|n| self.path_of(n));
+            self.joins_done.push(JoinDone {
+                session: id.to_owned(),
+                path,
+                content: start.hash,
+                replaced: matches!(start.target, UploadTarget::Replace { .. }),
+                before,
+                gone,
+            });
         }
     }
 
@@ -325,18 +368,44 @@ impl Hearth {
         Ok(entry)
     }
 
-    /// 10.6: 204 also when there is none.
-    pub(crate) fn upload_abort(&mut self, id: &str) {
-        let finished = self
-            .state
-            .uploads
-            .get(id)
-            .is_some_and(|u| matches!(u.stage, Stage::Finished(_)));
-        if !finished {
-            self.state.uploads.remove(id);
-        } else if let Some(u) = self.state.uploads.get_mut(id) {
-            // A finished session is only forgotten; its file stays.
-            u.last_us = i64::MIN / 2;
+    /// 10.6: 204 also when there is none. A join still joining makes
+    /// nothing; one already making the file visible (`Finishing(0)`) is
+    /// waited for, and answered 503 `unavailable` when the wait would be
+    /// longer than 50 seconds (the file then appears with the server's
+    /// next act, as the join was going to).
+    pub(crate) fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
+        // Drawn before the session is looked at (I13).
+        let long_wait = self.chance(25);
+        let stage = self.state.uploads.get(id).map(|u| u.stage.clone());
+        match stage {
+            Some(Stage::Finishing(0)) => {
+                if long_wait {
+                    return Err(refuse0(503, "unavailable"));
+                }
+                self.join_away(id);
+                self.forget(id);
+            }
+            Some(Stage::Finished(_)) => self.forget(id),
+            _ => {
+                self.state.uploads.remove(id);
+            }
+        }
+        Ok(())
+    }
+
+    /// A finished session is only forgotten; its file stays (10.6).
+    fn forget(&mut self, id: &str) {
+        match self.state.uploads.get(id).map(|u| &u.stage) {
+            Some(Stage::Finished(_)) => {
+                if let Some(u) = self.state.uploads.get_mut(id) {
+                    u.last_us = i64::MIN / 2;
+                }
+            }
+            // The wait ended in a refusal: nothing was made, and the
+            // abort removes the session as for any open one.
+            _ => {
+                self.state.uploads.remove(id);
+            }
         }
     }
 
@@ -352,6 +421,11 @@ impl Hearth {
         self.state.uploads.get(id).map(|u| &u.start)
     }
 }
+
+/// How long a join cut by a restart is still answered as joining (10.5,
+/// changelog 2026-11-26 (g): "once the dead finish's hold of it has run
+/// out, 30 seconds"), in µs of world time.
+const DEAD_JOIN_HOLD_US: i64 = 30_000_000;
 
 fn parse_id(id: &RemoteId) -> RemoteResult<u64> {
     id.0.parse().map_err(|_| refuse0(404, "not_found"))

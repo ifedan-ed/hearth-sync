@@ -222,13 +222,126 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
         .filter(|x| !engine_path(&x.path))
         .map(|x| x.hash)
         .collect();
+    swap_window_waits_for_nothing(w, f, &mut out);
     i1_and_i2(w, f, &on_disk, &at_real_name, &mut out);
+    swap_window_named(w, f, &at_real_name, &mut out);
     i3(w, f, &on_disk, &mut out);
     if let Some(obs) = f.after_obs {
         i5(obs, f, &mut out);
+        i3_synced_moves_only_to_agreed_content(obs, f, &mut out);
     }
     i6(f, &mut out);
     out
+}
+
+/// R24 (b) and (d): while a replaced, unsynced content waits under an
+/// operation's temporary name (its swap window is open), the operation
+/// waits for nothing: the device makes no request until the content is at
+/// a real name again (its conflict copy's). After a crash in the window
+/// the same holds for the restarted engine: step 5 comes before anything
+/// else. A window is open at the start of a step when a content the judge
+/// saw taken from every real name is still at none and still in a
+/// temporary place.
+fn swap_window_waits_for_nothing(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    if f.requests.is_empty() || w.window.is_empty() {
+        return;
+    }
+    let real: BTreeSet<Hash> = f
+        .before
+        .iter()
+        .filter(|x| !engine_path(&x.path))
+        .map(|x| x.hash)
+        .collect();
+    for x in f.before {
+        let waiting = (in_tmp(&x.path) || is_temp_name(&x.path))
+            && w.window.contains_key(&x.hash)
+            && !real.contains(&x.hash);
+        if waiting {
+            out.push(found(
+                "I2",
+                Some(x.path.display()),
+                format!(
+                    "a request ({}) was made while unsynced content {} waited in its swap window (R24 (b))",
+                    f.requests[0].name, x.hash
+                ),
+            ));
+            return;
+        }
+    }
+}
+
+/// R24 (a) and (c), after every step of a swap window: a replaced,
+/// unsynced content that is at no real name waits only under a temporary
+/// name an operation in the journal names; the operation does not leave
+/// the journal before the content is at a real name. Not after the double
+/// fault of R24 (e), when nothing names the file any more.
+fn swap_window_named(
+    w: &Witness,
+    f: &StepFacts<'_>,
+    at_real_name: &BTreeSet<Hash>,
+    out: &mut Vec<Found>,
+) {
+    if w.lost_after_crash {
+        return;
+    }
+    let mut judged = BTreeSet::new();
+    for h in w.window.keys() {
+        if at_real_name.contains(h) {
+            continue;
+        }
+        let places: Vec<&DiskFile> = f
+            .after
+            .iter()
+            .filter(|y| y.hash == *h && (in_tmp(&y.path) || is_temp_name(&y.path)))
+            .collect();
+        if places.is_empty() || !judged.insert(*h) {
+            continue;
+        }
+        if !places.iter().any(|y| named_by_journal(&y.path, f.after_obs)) {
+            out.push(found(
+                "I2",
+                Some(places[0].path.display()),
+                format!(
+                    "unsynced content {h} waits under a temporary name no operation in the journal names (R24 (a), (c))"
+                ),
+            ));
+        }
+    }
+}
+
+/// The operation a temporary name belongs to, read from the name the
+/// engine gives it (`.hearthsync/tmp/op<n>`, `.op<n>.hearthtmp`; the
+/// core's `fs::paths`). `None` for any other name.
+fn temp_op(p: &LocalPath) -> Option<u64> {
+    let name = String::from_utf8(p.file_name()?.0.clone()).ok()?;
+    let digits = if in_tmp(p) {
+        name.strip_prefix("op")?
+    } else {
+        name.strip_prefix(".op")?.strip_suffix(TEMP_SUFFIX)?
+    };
+    digits.parse().ok()
+}
+
+/// Whether a temporary place holding a replaced content is one R24 (a)
+/// and (c) allow: an operation's temporary name whose operation is still
+/// in the journal after the step. (A cycle of moves parks an item at
+/// `.<node>.moving.hearthtmp`, tied to its node, not to an operation;
+/// that is a rename of the person's file, never a replace, and it is
+/// allowed while the node exists.) When the observation after the step
+/// could not be read, nothing can be said and the place is allowed.
+fn named_by_journal(p: &LocalPath, after: Option<&Observation>) -> bool {
+    let Some(obs) = after else { return true };
+    if let Some(op) = temp_op(p) {
+        return obs.ops.iter().any(|o| o.id.0 == op);
+    }
+    let parked = p
+        .file_name()
+        .and_then(|n| std::str::from_utf8(&n.0).ok())
+        .and_then(|n| n.strip_prefix('.'))
+        .and_then(|n| n.strip_suffix(TEMP_SUFFIX))
+        .and_then(|n| n.strip_suffix(".moving"))
+        .and_then(|n| n.parse::<u64>().ok());
+    parked.is_some_and(|node| obs.nodes.iter().any(|n| n.node.0 == node))
 }
 
 /// I1 and I2 over one step.
@@ -286,10 +399,11 @@ fn i1_and_i2(
         if in_temp {
             // R24: between steps 4 and 5 of 3.7 the replaced file waits
             // under the operation's temporary name. Allowed, and bounded:
-            // by the next settled point it is at a real name again
-            // (`settled`). That an operation of the journal names the
-            // temporary file (R24 (a)) cannot be read from the
-            // observation yet: docs/sim-findings.md, O2.
+            // (a) and (c), an operation in the journal names the place
+            // after every step of the window; (b), no request meanwhile
+            // (`swap_window_waits_for_nothing`); (e), at the next settled
+            // point it is at a real name again (`settled`).
+            // (`swap_window_named`).
             w.window.entry(x.hash).or_insert(f.tick);
         } else if on_disk.contains(&x.hash) {
             // Only in `held/`: an unsynced file is never moved there (R24
@@ -384,6 +498,49 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
                     ),
                 ));
             }
+        }
+    }
+}
+
+/// R27's second rule: the synced tree's content for an entry changes only
+/// to a content that the device's file and Hearth's entry both had (a
+/// verified download, an answered upload, an adoption of equal hashes).
+/// Judged from the world: a node whose synced content became `h` in this
+/// step must have `h` on the device's disk (before or after the step) and
+/// on Hearth. An engine that takes the synced content from the feed
+/// without a download fails here, before its first write over a version
+/// it never received (the first rule, `i3`, would catch only that write).
+fn i3_synced_moves_only_to_agreed_content(
+    obs: &Observation,
+    f: &StepFacts<'_>,
+    out: &mut Vec<Found>,
+) {
+    let before: BTreeMap<u64, Option<Hash>> = f
+        .before_obs
+        .nodes
+        .iter()
+        .map(|n| (n.node.0, n.synced.as_ref().and_then(|s| s.hash)))
+        .collect();
+    for n in &obs.nodes {
+        let Some(s) = &n.synced else { continue };
+        let Some(h) = s.hash else { continue };
+        if s.kind != Kind::File || before.get(&n.node.0) == Some(&Some(h)) {
+            continue;
+        }
+        let on_device = f.before.iter().chain(f.after).any(|x| x.hash == h);
+        if !on_device || !f.hearth.contains(&h) {
+            out.push(found(
+                "I3",
+                n.local_path.as_ref().map(LocalPath::display),
+                format!(
+                    "the synced content became {h}, which {} (R27: only a content both sides had)",
+                    if on_device {
+                        "Hearth does not hold"
+                    } else {
+                        "the device's disk never held"
+                    }
+                ),
+            ));
         }
     }
 }

@@ -667,7 +667,8 @@ fn fill_from_observation(
                 let lname = l.rsplit('/').next().unwrap_or("").to_owned();
                 let code = listing_code(p.kind, &rname, node, kind, disk.was_blocked_text(&l));
                 if matches!(p.kind, ProblemKind::NameRefused) {
-                    listed.insert(l, listing_code(p.kind, &lname, node, kind, disk.was_blocked_text(&l)));
+                    let lcode = listing_code(p.kind, &lname, node, kind, disk.was_blocked_text(&l));
+                    listed.insert(l, lcode);
                     listed.insert(r, "other_name".into());
                 } else {
                     listed.insert(r, code);

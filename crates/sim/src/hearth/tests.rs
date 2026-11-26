@@ -698,8 +698,135 @@ fn a_restart_reopens_a_join_and_an_idle_session_expires() {
     assert_eq!((view.state, view.chunks), (UploadState::Open, vec![1, 2]));
     h.time.advance(86_401_000_000_000);
     assert_eq!(refused(h.upload_status("session-0004")), (404, ErrorCode::UploadGone));
-    h.upload_abort("session-0004");
-    h.upload_abort("never-was");
+    h.upload_abort("session-0004").unwrap();
+    h.upload_abort("never-was").unwrap();
+}
+
+/// Changelog 2026-11-26 (g), 10.5: a join cut by a restart is answered as
+/// joining for 30 seconds, then the session is open with its chunks and
+/// the next finish joins again.
+#[test]
+fn a_dead_join_is_finishing_for_thirty_seconds_then_open() {
+    for seed in 0..40 {
+        let mut h = Hearth::new(WorldTime::new(), seed, &[]);
+        let root = id_at(&h, "");
+        let bytes = vec![4u8; 1800];
+        let s = start(
+            "session-0005",
+            UploadTarget::Create {
+                parent: root,
+                name: "f".into(),
+            },
+            &bytes,
+        );
+        h.upload_start(&s).unwrap();
+        send_chunks(&mut h, "session-0005", &bytes);
+        if !matches!(h.upload_finish("session-0005"), Ok(FinishAnswer::Finishing(_))) {
+            continue;
+        }
+        h.restart();
+        assert_eq!(
+            h.upload_status("session-0005").unwrap().state,
+            UploadState::Finishing,
+            "a dead join looks like a slow one at first"
+        );
+        assert!(matches!(
+            h.upload_finish("session-0005"),
+            Ok(FinishAnswer::Finishing(_))
+        ));
+        h.time.advance(29_000_000_000);
+        assert_eq!(h.upload_status("session-0005").unwrap().state, UploadState::Finishing);
+        assert!(h.at_path("f").is_none(), "nothing made by the dead join");
+        h.time.advance(1_000_000_000);
+        let view = h.upload_status("session-0005").unwrap();
+        assert_eq!((view.state, view.chunks), (UploadState::Open, vec![1, 2]));
+        assert!(h.join("session-0005").is_ok(), "the next finish joins again");
+        return;
+    }
+    panic!("no seed answered 202");
+}
+
+/// Changelog (g), 10.5's table: the target and the conditions are
+/// checked before the join, so a finish bound to be refused is never
+/// answered 202 first, whatever the server's draw.
+#[test]
+fn a_finish_bound_to_be_refused_is_refused_at_once() {
+    for seed in 0..40 {
+        let mut h = Hearth::new(WorldTime::new(), seed, &[]);
+        let root = id_at(&h, "");
+        let bytes = vec![6u8; 1500];
+        let s = start(
+            "session-0006",
+            UploadTarget::Create {
+                parent: root,
+                name: "f".into(),
+            },
+            &bytes,
+        );
+        h.upload_start(&s).unwrap();
+        send_chunks(&mut h, "session-0006", &bytes);
+        assert!(h.web_write("f", b"theirs".to_vec(), true));
+        assert_eq!(refused(h.upload_finish("session-0006")), (409, ErrorCode::Exists));
+        assert_eq!(h.upload_status("session-0006").unwrap().state, UploadState::Open);
+    }
+}
+
+/// 10.6 with changelog (g): an abort that meets a join still joining
+/// makes nothing; one that meets the join making its file visible waits
+/// for it (204, the file is there and no file can appear later), or is
+/// answered 503 `unavailable` and the file appears with the next act.
+#[test]
+fn an_abort_meeting_a_join_waits_for_its_commit_or_answers_503() {
+    let (mut nothing, mut waited, mut unavailable) = (false, false, false);
+    for seed in 0..200 {
+        let mut h = Hearth::new(WorldTime::new(), seed, &[]);
+        let root = id_at(&h, "");
+        let bytes = vec![7u8; 1500];
+        let s = start(
+            "session-0007",
+            UploadTarget::Create {
+                parent: root,
+                name: "f".into(),
+            },
+            &bytes,
+        );
+        h.upload_start(&s).unwrap();
+        send_chunks(&mut h, "session-0007", &bytes);
+        if !matches!(h.upload_finish("session-0007"), Ok(FinishAnswer::Finishing(_))) {
+            continue;
+        }
+        // Others' requests move the join on by zero to two steps.
+        for _ in 0..seed % 3 {
+            let _ = h.request(&Request::Hello);
+        }
+        if h.at_path("f").is_some() {
+            continue;
+        }
+        let committing = matches!(
+            h.state.uploads.get("session-0007").map(|u| &u.stage),
+            Some(super::uploads::Stage::Finishing(0))
+        );
+        match h.request(&Request::UploadAbort("session-0007".into())).map(|_| ()) {
+            Ok(()) if committing => {
+                waited = true;
+                assert_eq!(h.content_at("f"), Some(bytes.clone()), "waited for the commit");
+            }
+            Ok(()) => {
+                nothing = true;
+                let _ = h.request(&Request::Hello);
+                let _ = h.request(&Request::Hello);
+                assert!(h.at_path("f").is_none(), "an abort while joining makes nothing");
+            }
+            Err(e) => {
+                assert!(committing);
+                assert_eq!(refused::<()>(Err(e)), (503, ErrorCode::Unavailable));
+                unavailable = true;
+                let _ = h.request(&Request::Hello);
+                assert_eq!(h.content_at("f"), Some(bytes.clone()));
+            }
+        }
+    }
+    assert!(nothing && waited && unavailable, "{nothing} {waited} {unavailable}");
 }
 
 // ----- 12, 14.1, 17 --------------------------------------------------------------------
