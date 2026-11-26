@@ -5,6 +5,24 @@
 //! Sources: docs/sync-api.md section 13 (Hearth's rules), docs/sync.md
 //! 3.8 (devices, case, Unicode, Windows) and 3.5.1 (conflict copy names).
 //! Each rule below names its sentence. Nothing here asks the engine.
+//!
+//! Invariants of this module:
+//!
+//! - Every function is pure: the same name gives the same answer, with
+//!   no state and no input but its arguments.
+//! - Hearth's names are judged in the form given; a device's name is
+//!   judged in NFC, the form the engine writes ([`hearth_refuses_local`],
+//!   [`device_refuses`]).
+//! - [`name_key`] is the engine's estimate of when a volume holds two
+//!   names as one (NFC, plus simple case folding on case-insensitive
+//!   volumes, sync.md 3.17 R7); [`volume_key`] is what the volume itself
+//!   does (3.8, the table). Names the volume holds as one have one
+//!   `name_key` too; the reverse does not hold (R4).
+//! - [`conflict_name`] and [`parse_conflict_name`] are inverses for every
+//!   name the first makes, and a made name never passes the byte limit
+//!   it was given unless the marker and extension alone do.
+//! - The Unicode version is pinned ([`UNICODE_VERSION`]); a test fails
+//!   when the compiler or the normalisation crate moves it.
 
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -262,6 +280,25 @@ pub fn name_key(volume: Volume, name: &str) -> String {
         n.chars().map(simple_fold).collect()
     } else {
         n
+    }
+}
+
+/// The key a volume itself holds two names as one by: what its file
+/// system does, by the table of sync.md 3.8. It is not [`name_key`]: that
+/// one is the engine's estimate, "never the truth" (3.17, R7), and the
+/// two differ exactly where R4 arises. A volume that keeps bytes as
+/// given (ext4; NTFS and FAT apart from case) holds a composed and a
+/// decomposed spelling as two names, which the engine's key calls one.
+///
+/// - ext4: case sensitive, bytes as given: the name itself.
+/// - NTFS, FAT: case insensitive, bytes as given: case folded, not
+///   normalised.
+/// - APFS, HFS+: case insensitive, compare normalised: NFC, case folded.
+pub fn volume_key(volume: Volume, name: &str) -> String {
+    match volume {
+        Volume::Ext4 => name.to_string(),
+        Volume::Ntfs | Volume::Fat => name.chars().map(simple_fold).collect(),
+        Volume::Apfs | Volume::HfsPlus => nfc(name).chars().map(simple_fold).collect(),
     }
 }
 

@@ -471,6 +471,53 @@ fn permissions_read_only_edit_restored_and_copy_kept_locally() {
     assert!(s.listed.values().any(|l| *l == Listing::ReadOnlyEdit));
 }
 
+/// The mount `d` with exactly these rights.
+fn mount_with(rights: u8) -> Vec<MountRule> {
+    vec![MountRule {
+        root: D,
+        perms: rights,
+    }]
+}
+
+/// Locally `d/x.txt` is edited; Hearth deleted it (cell B).
+fn edit_against_delete(rights: u8) -> Settled {
+    let mut local = base();
+    local.insert(X, D, "x.txt", file("c1"));
+    let mut remote = base();
+    remote.nodes.remove(&X);
+    reconcile(
+        &base(),
+        &local,
+        &remote,
+        &ctx(Volume::Ext4, mount_with(rights)),
+        100,
+    )
+    .expect("ok")
+}
+
+#[test]
+fn r9_edit_against_delete_without_the_right_to_create_stays_local() {
+    // 3.5 Permissions, R9: "local edit of a file Hearth deleted, no right
+    // to create -> stays local, listed". The right to update changes
+    // nothing: there is no file left to update.
+    for rights in [perms::READ, perms::READ | perms::UPDATE] {
+        let s = edit_against_delete(rights);
+        assert!(files(&s.server).is_empty(), "rights {rights}");
+        assert_eq!(files(&s.device), want(&[("d/x.txt", "c1")]), "rights {rights}");
+        assert_eq!(s.listed.get(&X), Some(&Listing::ReadOnlyEdit), "rights {rights}");
+    }
+}
+
+#[test]
+fn r9_edit_against_delete_with_the_right_to_create_is_uploaded_again() {
+    // Cell B: "uploaded again as a new file", which needs the right to
+    // create and no other (found by the tightened read_only_edit truth).
+    let s = edit_against_delete(perms::READ | perms::CREATE);
+    assert_eq!(files(&s.server), want(&[("d/x.txt", "c1")]));
+    assert_eq!(files(&s.device), want(&[("d/x.txt", "c1")]));
+    assert!(s.listed.is_empty());
+}
+
 #[test]
 fn permissions_read_only_delete_downloaded_again() {
     let mut local = base();
@@ -721,8 +768,162 @@ fn r16_ignored_names_stay_where_they_are() {
     remote.nodes.remove(&X);
     let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     assert_eq!(files(&s.device), want(&[("d/~$x.docx", "c5")]));
-    assert_eq!(s.listed.get(&D), Some(&Listing::IgnoredRemain));
+    assert_eq!(s.listed.get(&D), Some(&Listing::KeptForIgnored));
     assert!(s.server.to_paths().get("d").is_none());
+}
+
+#[test]
+fn r16_an_ignored_folder_is_not_listed_as_kept_for_ignored_files() {
+    // Seed 2771: a folder that is itself ignored, with something in it,
+    // was listed as a folder kept for ignored files when its contents
+    // happened to be read first. Ignored names are in no listing (R16).
+    // And by R21 part 2 the synced file moved into it is, for sync,
+    // deleted on the device: the delete goes to Hearth, and the file
+    // under the ignored folder is not touched.
+    let mut local = base();
+    local.insert(40, ROOT, ".DS_Store", Kind::Folder);
+    // An item with a lower id than its ignored folder, inside it.
+    local.insert(X, 40, "x.txt", file("c0"));
+    let s = reconcile(&base(), &local, &base(), &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert!(s.listed.is_empty(), "{:?}", s.listed);
+    assert!(files(&s.server).is_empty());
+    assert_eq!(files(&s.device), want(&[(".DS_Store/x.txt", "c0")]));
+    assert!(s.base.to_paths().get("d/x.txt").is_none());
+}
+
+/// The synced `d/x.txt` under another name on one side.
+fn renamed(to: &str, hash: &str) -> IdTree {
+    let mut t = base();
+    t.insert(X, D, to, file(hash));
+    t
+}
+
+#[test]
+fn r21_renamed_to_an_ignored_name_on_the_device_is_a_delete_for_hearth() {
+    // R21, test (a): Hearth's tree has neither name (the entry is in its
+    // trash), the device holds `x.tmp` byte for byte, nothing is listed.
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let s = reconcile(&base(), &renamed("x.tmp", "c0"), &base(), &ext4, 100).expect("ok");
+    assert!(files(&s.server).is_empty());
+    assert_eq!(files(&s.device), want(&[("d/x.tmp", "c0")]));
+    assert!(s.listed.is_empty());
+    // An edit made on Hearth meanwhile wins (row E): it is downloaded
+    // beside the ignored file, which is not touched.
+    let s = reconcile(&base(), &renamed("x.tmp", "c0"), &renamed("x.txt", "c2"), &ext4, 100)
+        .expect("ok");
+    assert_eq!(files(&s.server), want(&[("d/x.txt", "c2")]));
+    assert_eq!(files(&s.device), want(&[("d/x.tmp", "c0"), ("d/x.txt", "c2")]));
+    // Renamed back out of the ignored name later: a creation.
+    let first = reconcile(&base(), &renamed("x.tmp", "c0"), &base(), &ext4, 100).expect("ok");
+    let mut local = first.device.clone();
+    let id = local.at_path(&["d".into(), "x.tmp".into()]).expect("there");
+    local.insert(id, D, "y.txt", file("c0"));
+    let s = reconcile(&first.base, &local, &first.server, &ext4, 200).expect("ok");
+    assert_eq!(files(&s.server), want(&[("d/y.txt", "c0")]));
+}
+
+#[test]
+fn r21_renamed_to_an_ignored_name_on_hearth_is_a_delete_for_the_device() {
+    // R21, test (b): the device's file leaves (through the holding
+    // area), Hearth has `x.tmp`, and the device never downloads it.
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let s = reconcile(&base(), &base(), &renamed("x.tmp", "c0"), &ext4, 100).expect("ok");
+    assert_eq!(files(&s.server), want(&[("d/x.tmp", "c0")]));
+    assert!(files(&s.device).is_empty());
+    assert!(s.listed.is_empty());
+    // Test (c): with an edit on the device not yet sent, the edit wins
+    // (row B) and is uploaded as a new file under its old name.
+    let s = reconcile(&base(), &renamed("x.txt", "c1"), &renamed("x.tmp", "c0"), &ext4, 100)
+        .expect("ok");
+    assert_eq!(
+        files(&s.server),
+        want(&[("d/x.tmp", "c0"), ("d/x.txt", "c1")])
+    );
+    assert_eq!(files(&s.device), want(&[("d/x.txt", "c1")]));
+    // Hearth's entry keeps its id; the new file has one of its own.
+    assert_eq!(s.server.get(X).map(|n| n.name.as_str()), Some("x.tmp"));
+    assert!(s.renumbered.contains_key(&X));
+}
+
+#[test]
+fn r21_a_folder_is_not_deleted_on_hearth_over_what_the_device_does_not_sync() {
+    // R21, test (d): Hearth's folder holds `x.txt` and a web-made
+    // `Thumbs.db`; the device deletes its folder. `x.txt` is deleted on
+    // Hearth, the folder and `Thumbs.db` stay there, and the folder is
+    // back on the device, listed.
+    let mut remote = base();
+    remote.insert(31, D, "Thumbs.db", file("c6"));
+    let mut local = base();
+    local.nodes.remove(&D);
+    local.nodes.remove(&X);
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert_eq!(files(&s.server), want(&[("d/Thumbs.db", "c6")]));
+    assert!(s.device.get(D).is_some_and(|n| n.kind.is_folder()));
+    assert!(files(&s.device).is_empty());
+    assert_eq!(s.listed.get(&D), Some(&Listing::KeptForIgnored));
+    // The same for a name the device cannot hold.
+    let mut remote = base();
+    remote.insert(31, D, "a:b", file("c6"));
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ntfs, vec![]), 100).expect("ok");
+    assert_eq!(files(&s.server), want(&[("d/a:b", "c6")]));
+    assert_eq!(s.listed.get(&D), Some(&Listing::KeptForIgnored));
+    assert!(s.device.get(D).is_some_and(|n| n.kind.is_folder()));
+}
+
+#[test]
+fn r16_a_folder_kept_for_ignored_files_holds_its_name() {
+    // Seeds 5814 and 7446: Hearth replaced the folder `e` by a file `e`
+    // while the device has an ignored file in the folder. The folder
+    // stays, listed once (3.14), and holds its name: the file that wants
+    // it is the clash and waits on Hearth, instead of landing on top of
+    // the folder and the ignored file in it.
+    let mut local = base();
+    local.insert(31, E, "~$lock.docx", file("c8"));
+    let mut remote = base();
+    remote.nodes.remove(&E);
+    remote.insert(40, ROOT, "e", file("c9"));
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert_eq!(s.listed.get(&E), Some(&Listing::KeptForIgnored));
+    assert_eq!(s.listed.get(&40), Some(&Listing::NameClash));
+    assert!(s.device.get(E).is_some_and(|n| n.kind.is_folder()));
+    assert!(files(&s.device).contains(&("e/~$lock.docx".to_string(), "c8".to_string())));
+    assert!(!s.device.has(40));
+    assert!(files(&s.server).contains(&("e".to_string(), "c9".to_string())));
+    assert!(!s.server.has(E));
+}
+
+#[test]
+fn names_an_item_renamed_into_a_clash_keeps_its_name_here() {
+    // Seed 6769: on a volume that folds case the device holds a new
+    // `report.txt`, and Hearth renames `x.txt` (which the device holds)
+    // to `REPORT.TXT`. The disk cannot give it that name. It keeps the
+    // name it has here, listed, and its content goes on syncing (R10);
+    // before, the outcome held both names in one NTFS folder.
+    let mut local = base();
+    local.insert(30, D, "report.txt", file("c5"));
+    let mut remote = base();
+    remote.insert(X, D, "REPORT.TXT", file("c0"));
+    let ntfs = ctx(Volume::Ntfs, vec![]);
+    let s = reconcile(&base(), &local, &remote, &ntfs, 100).expect("ok");
+    assert_eq!(
+        files(&s.server),
+        want(&[("d/REPORT.TXT", "c0"), ("d/report.txt", "c5")])
+    );
+    assert_eq!(
+        files(&s.device),
+        want(&[("d/report.txt", "c5"), ("d/x.txt", "c0")])
+    );
+    assert_eq!(s.listed.get(&X), Some(&Listing::NameClash));
+    // Hearth then edits it: the content arrives under the kept name.
+    let mut remote = s.server.clone();
+    remote.insert(X, D, "REPORT.TXT", file("c2"));
+    let next = reconcile(&s.base, &s.device, &remote, &ntfs, 200).expect("ok");
+    assert!(files(&next.device).contains(&("d/x.txt".to_string(), "c2".to_string())));
+    assert!(next.copies.is_empty());
+    // On a volume that keeps case apart there is no clash at all.
+    let s = reconcile(&base(), &local, &s.server, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert!(s.listed.is_empty());
+    assert!(files(&s.device).contains(&("d/REPORT.TXT".to_string(), "c0".to_string())));
 }
 
 #[test]

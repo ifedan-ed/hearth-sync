@@ -18,12 +18,13 @@ crate of the workspace.
 
 | Part | What it states |
 | --- | --- |
-| `name` | Hearth's name rules (sync-api 13), what each volume holds and compares as one (sync.md 3.8), conflict copy names (3.5.1). |
+| `name` | Hearth's name rules (sync-api 13), what each volume holds as one name (`volume_key`, sync.md 3.8) and what the engine estimates it holds as one (`name_key`, R7), conflict copy names (3.5.1). |
 | `tree` | Trees by identity (`IdTree`) and by path (`PathTree`). |
 | `reconcile` | The three-way merge: from base, local and remote, the trees after settling. |
 | `apply` | What a person's act does to one side. |
 | `scenario` | Scenarios as data and as text. |
 | `trace` | The observations a run produces (docs/model-needs.md says how to fill them). |
+| `listing` | What a device lists as not syncable: the reason codes, what each explains, when each is true. |
 | `check` | One checker per guarantee of sync.md 2, and the mass-change guard. |
 | `outcome` | The settled outcome: exact where the plan fixes it, a set where order is free. |
 | `generate`, `corpus`, `rng` | Random scenarios from a seed, weighted toward the nasty cases. |
@@ -36,8 +37,9 @@ rulings of 3.17 (R1 to R19), in eight stages. Each is a paragraph of the
 plan. Before them, names the default ignore rules match (3.14: `~$*`,
 `.~lock.*#`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `desktop.ini`,
 `*.hearthtmp`, `/.hearthsync/`) are taken out of both sides; afterwards
-each side keeps its own as it was (R16), and a folder the device would
-remove stays while ignored files remain in it, listed once. (On Hearth's
+each side keeps what it has of them as it was (R16), and a folder the
+device would remove stays while ignored files remain in it, listed
+once; it holds its name like any item that stays (M18). (On Hearth's
 side the engine's own names are listed `engine_name` instead, R14; see
 M17.)
 
@@ -59,8 +61,9 @@ M17.)
    right is undone and kept as a conflict copy on the device only; a
    local delete without the delete right is undone; a local create
    without the create right stays local; a local edit of a file Hearth
-   deleted, without the create right, stays local (R9). Each of these
-   is listed. A local move out of, within or into a folder without the
+   deleted stays local where the person may not create, whatever the
+   right to update (R9); with the right to create it is uploaded again
+   (B). Each of these is listed. A local move out of, within or into a folder without the
    rights is undone on the device, not listed; only if its old name is
    taken does it stay where the person put it, listed (R18).
 4. Names Hearth refuses (3.8 last rule, sync-api 13): a new local item
@@ -85,9 +88,11 @@ M17.)
    a name, only the name stays behind: the device keeps the old name,
    listed `other_name:<Hearth path>`, and the content, and a folder's
    contents, go on syncing by identity (R10). Two names one volume holds
-   as one: whatever is already on the device stays (the disk holds it);
-   an arriving item that wants such a name is listed and waits; if none
-   is there yet, any one may arrive first.
+   as one: whatever is on the device under that name stays (the disk
+   holds it); any other item that wants the name is the clash, listed:
+   one that is not on the device waits on Hearth, one that is here under
+   another name keeps that name while its content goes on syncing (R10;
+   M18); if no item holds the name yet, any one may arrive first.
 
 The device's tree is kept by the names on its disk, never merged by NFC
 (R4). The result carries both trees, the listings, the conflict copies,
@@ -155,18 +160,39 @@ step, device, path, what was expected and what was found.
 | Guarantee | What is checked | Where |
 | --- | --- | --- |
 | I1 | At every engine step: content leaving a device is on that device under another name, on Hearth (files, versions, trash) or in its holding area; no engine step removes a content's last copy anywhere (except a delete on a mount without trash or a replace without versions, which the contract makes final). At every settled point: every live version is visible. | `check_i1`, `outcome::check_versions` |
-| I2 | At every engine step: a file replaced or removed whose content is not the synced tree's keeps that content visible on the device or on Hearth (a conflict copy; the holding area is not enough). | `check_i2` |
+| I2 | At every engine step: a file replaced or removed whose content the synced tree does not record (anywhere: a file the person only renamed is still the synced file) keeps that content visible on the device or on Hearth (a conflict copy; the holding area is not enough). | `check_i2` |
 | I3 | Every write Hearth carried out had its operation's condition (sync-api 8.1), a file condition named the version Hearth held, and that version was in the device's view of Hearth or is content the device itself sent (a hash condition on its own bytes). | `check_i3` |
 | I4, I5 | At every step, every file at a real name on any disk and on Hearth holds a content some person saved: on Hearth, otherwise I5; on a device, I5 after an injected corruption, else I4. | `check_i4_i5` |
 | I6 | While a root is missing or replaced, its engine deletes and moves nothing on Hearth. After a restore, no engine removes from its disk a content Hearth lacks. | `check_i6` |
-| I7 | After `Settled`, only `/sync/wait`, and no disk change; the settle took at most the bound of engine steps. The exact outcome where fixed; no superseded content back on Hearth. | `check_i7_quiescence`, `outcome` |
-| I8 | At `Settled`: Hearth's names in NFC; every device equal to Hearth item by item, its names compared in NFC but never merged (R4), the names R10 keeps behind mapped to Hearth's, ignored names left out (R16), every other difference listed; the synced tree agreeing. | `check_i8` |
+| I7 | After `Settled`, only `/sync/wait`, and no disk change; the settle took at most the bound of engine steps; the runner did not give up (`Event::Stuck`). The exact outcome where fixed; no superseded content back on Hearth. | `check_i7_quiescence`, `outcome` |
+| I8 | At `Settled`: Hearth's names in NFC; every item on a device on Hearth with the same content at the path it stands for (its own in NFC, or through the pair of an item kept under another name, R10), never two device items for one Hearth item (R4); every Hearth item on the device so; ignored names left out (R16); the synced tree recording each. The only differences allowed are those a listing explains by its own rule. | `check_i8`, `listing` |
 | I9 | At `Settled`: no content more often than made; engine-made conflict names well formed with a device of the run. | `check_i9` |
-| I10 | At every settled point every listing's reason is one the documents give and true of that item, and every name on Hearth is one a person gave or a conflict copy name (the engine invents no names); at every step an engine never changes an item that stays listed through its run. | `check_i10` |
+| I10 | At every settled point every listing is true of its item, on the side it belongs to, and no ignored name is listed; every name on Hearth is one a person gave or a conflict copy name (R15). At every step a listed device item is exactly as it was (for R10 its place and kind: the content syncs), and a Hearth item that waits for its name or bears an engine name is not written by the device that lists it. | `check_i10`, `listing` |
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place. | `check_i11` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment. | `check_i12` |
 | I13 | Two runs of one seed have byte-identical logs. | `check_i13` |
 | 3.11, R1 | No engine run deletes or overwrites more than 50 files and a quarter of a mount's synced files on one side without the person's confirmation (a conflict copy does not count). | `check_mass_change` |
+
+What a listing explains, and when it is true, is one module
+(`listing`), used by I8, I10 and the version check alike. A reason
+explains only what its own rule says: `device_refused` the name of a
+Hearth item (and, for one the device does not hold at all, everything
+in it), `name_refused` a device item that stays local, `denied` and
+`refused:` an item kept back on both sides, and so on; a pointer
+(`other_name:<path>`) explains nothing and only ties the two paths of
+one item together. A reason on the wrong side, or one the module does
+not know, explains nothing and is reported as untrue.
+
+The version check (`outcome::check_versions`) lets a content stay on
+Hearth after a person replaced or deleted it only by one of these
+rules, each commented where it is granted: the mount's rights refuse
+the act (3.5 Permissions; the rights are those of the place the file
+was last synced at, followed back through the person's renames); the
+change sits under a path Hearth refuses or the disk denies, whichever
+came first (I10); a resync without history (a lost database, a
+restore, a replaced root, a mount that returns: I12, 3.11, R5, R6); a
+file deleted only with its folder that some side holds outside that
+folder (R8).
 
 Where a guarantee speaks of something no observer sees, the checker
 checks its observable consequence: I4 and I5 as "only saved contents at
@@ -201,6 +227,20 @@ it on a short scenario the unbroken sync passes:
 | leaks a run counter into its log | I13 |
 | deletes 60 files without pausing | mass change |
 | decides conflicts by modification time | I1 |
+| lists an edit it did not send as a name clash | I10 (the listing is untrue) |
+| leaves a refused edit of a read-only file in place, listed | I10 (the listing is untrue) |
+| stops syncing the content of an item kept under its old name | I8 (R10) |
+| replaces the content of a file it lists | I10 |
+| renames a waiting item on Hearth so that it fits the device | I10 |
+| renames a departed share's folder and uploads it | I10 (invented name, R6, R15) |
+| uploads again a file Hearth deleted | I7 |
+
+The unbroken stand-in is itself held to the documents: where a seed
+showed it breaking one (a conflict copy made in every round, a share's
+folder uploaded after the root came back), it was fixed, never the
+checker loosened. A run of it is bounded by design: it ends with
+`Event::Stuck` when the devices are not at rest after 50 rounds or the
+run passes 30,000 steps, and the trees of its snapshots are shared.
 
 ## The scenario format
 
@@ -266,7 +306,7 @@ weights:
 | case-only rename | 3 | `readme` to `README` |
 | retype | 3 | file to folder or back |
 | edit during upload | 3 | edit, a lost answer, stall or crash, edit again |
-| clash pair | 3 | two names one volume holds as one |
+| clash pair | 3 | two names one volume holds as one, the second on the web or (for a device, 40 percent) on the same device, where a volume that keeps bytes as given holds both spellings (R4) |
 | deep rename | 2 | a chain of 5 to 28 folders, renamed at the top |
 | copy | 2 | a second file with one content |
 | fault | 12 | drop, stall, lost answer, crash, disk full, corruption, clock skew of an hour to three years |
@@ -281,6 +321,15 @@ refuses, trailing dots and spaces, reserved device names in all forms,
 emoji, bidi and zero-width marks, names Hearth refuses, the engine's own
 names and names that look like conflict copies, and long names at and
 past 250 and 255 bytes.
+
+No generated act renames or moves an item into or out of an ignored
+name, a folder with such a name included: what that means is question
+M17. A test of the generator holds it to that.
+
+A person's act meets the disk as the volume itself compares names
+(`name::volume_key`, the table of sync.md 3.8), not as the engine
+estimates it (`name_key`): on ext4, NTFS and FAT a composed and a
+decomposed spelling are two files, which is the case R4 rules on.
 
 `op_histogram` counts what a batch of scenarios holds; the property test
 prints it.
@@ -310,25 +359,19 @@ failure stays. The shrunk scenario's text is what the archive keeps.
     /usr/local/bin/loadwait cargo test -p hearth-sync-model -j 4
     MODEL_SEEDS=5000 MODEL_FIRST_SEED=0 cargo test -p hearth-sync-model --release --test properties
 
-## Open findings (2026-11-25, branch model-rulings)
+(Here through `ci/cargo.sh`, which passes these settings on.) The
+property test shrinks and prints the first failing seed of each kind;
+`MODEL_REPORT_EVERY=1` shrinks and prints every failing seed. To read
+one failure by hand, tests/replay.rs plays a scenario file
+(`MODEL_REPLAY=<path>`) or a seed's unshrunk scenario
+(`MODEL_REPLAY_SEED=<n>`) and prints the violations, with every step
+and what it changed when `MODEL_REPLAY_TRACE=1`.
 
-With the rulings of sync.md 3.17 in, the model's own self-test is not
-clean. The decision-table tests (66), unit tests (21) and the 18 mutant
-tests pass; the property run of the naive test sync over random seeds
-fails, the first failure per guarantee shrunk to a short script:
+## The seed archive
 
-- seeds 0 to 99 (the CI default): seed 17 (I1): a lost database, then
-  an edit; not yet diagnosed.
-- seeds 0 to 999: the run is killed for memory before it reports (a
-  runaway in the test stand-in; it now stops at 20,000 steps, not yet
-  enough to keep the run inside 6 GB with a snapshot per step).
-- seeds 1000 to 3999: first failures per guarantee at seeds 1359 (the
-  stand-in panics), 1088 (I1, I8), 1883 (I6), 1451 and 2263 and 3437
-  (I7), 1887 (I9, 200 copies of one version), 1498 and 2701 (I10), 2125
-  and 3130 (I1), 3852 (I2), 3823 (I6), 3046 (I8).
+tests/regressions.rs keeps every failure the random runs found, as its
+shrunk scenario text with a comment saying what was wrong and where it
+was fixed: the merge, a checker, the stand-in or the generator. A
+scenario there is never edited to make it pass. Faults of the merge
+itself also get a test in tests/decision_table.rs.
 
-Replay any with `MODEL_SEEDS=1 MODEL_FIRST_SEED=<seed>`. The generator's
-draws changed with this branch (no renames into ignored names, engine
-names only on the web), so a seed number names another scenario than
-before; the six cases of 2026-11-24 are listed by their scripts in the
-progress entry.

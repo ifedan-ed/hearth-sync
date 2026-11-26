@@ -246,3 +246,168 @@ fn trusting_mtimes_loses_a_version() {
     );
     bites(Mutant::TrustMtimes, Guarantee::I1, &sc);
 }
+
+/// A waiting item: two names an NTFS device holds as one.
+fn case_pair() -> Scenario {
+    scenario(
+        "device \"A\" ntfs +0",
+        "",
+        "web create \"Report.pdf\" c1\nweb create \"report.pdf\" c2\nsettle",
+    )
+}
+
+fn read_only_edit() -> Scenario {
+    scenario(
+        ONE,
+        "mount \"Team\" trash=yes versions=yes perms=1 at-start=yes",
+        "web create \"Team/a.txt\" c1\nsettle\n\"A\" edit \"Team/a.txt\" c2\nsettle",
+    )
+}
+
+#[test]
+fn i10_untrue_name_clash_listing() {
+    // A listing explains a difference only when it is true: a synced
+    // file's own copy on Hearth is not "another item with the same name".
+    bites(
+        Mutant::ListsEditAsClash,
+        Guarantee::I10,
+        &scenario(
+            ONE,
+            "",
+            "web create \"f.txt\" c1\nsettle\n\"A\" edit \"f.txt\" c2\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i10_untrue_read_only_edit_listing() {
+    bites(
+        Mutant::KeepsRefusedEditInPlace,
+        Guarantee::I10,
+        &read_only_edit(),
+    );
+}
+
+#[test]
+fn i8_kept_name_must_keep_syncing_content() {
+    // R10: the pointer of an item kept under its old name excuses the
+    // name, never the content.
+    bites(
+        Mutant::FreezesKeptName,
+        Guarantee::I8,
+        &scenario(
+            "device \"A\" ntfs +0",
+            "",
+            "web create \"f.txt\" c1\nsettle\nfault \"A\" offline\nweb rename \"f.txt\" \"f?.txt\"\nweb edit \"f?.txt\" c2\nfault \"A\" online\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i10_listed_content_touched() {
+    bites(
+        Mutant::TouchesListedContent,
+        Guarantee::I10,
+        &scenario(
+            ONE,
+            "",
+            "\"A\" create \"a\\\\b\" c1\n\"A\" create \"x.txt\" c2\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i10_waiting_item_renamed_on_hearth() {
+    // 3.8: "The engine never renames a file on Hearth because one device
+    // cannot hold its name."
+    bites(Mutant::RenamesWaitingItem, Guarantee::I10, &case_pair());
+}
+
+#[test]
+fn i10_departed_share_renamed_and_uploaded() {
+    bites(
+        Mutant::RenamesDepartedShare,
+        Guarantee::I10,
+        &scenario(
+            ONE,
+            "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+            "web create \"Team/a.txt\" c1\nsettle\nadmin share-leave \"Team\"\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i7_deleted_file_uploaded_again() {
+    bites(
+        Mutant::ResurrectsDeleted,
+        Guarantee::I7,
+        &scenario(
+            ONE,
+            "",
+            "web create \"f.txt\" c1\nsettle\nweb delete \"f.txt\"\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i3_blind_retry_over_a_newer_version() {
+    // R27: what a write removes from Hearth must be the device's synced
+    // content for that entry; a condition on the newest etag is not it.
+    bites(Mutant::RetriesBlindly, Guarantee::I3, &conflict());
+}
+
+#[test]
+fn i3_synced_tree_set_without_a_download() {
+    bites(
+        Mutant::RecordsUnverified,
+        Guarantee::I3,
+        &scenario(
+            ONE,
+            "",
+            "web create \"f.txt\" c1\nsettle\nweb edit \"f.txt\" c2\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i7_feed_read_when_settled() {
+    // R25: a settled device sends the wait, the ack, its token's
+    // rotation and the slow retry of what it lists as waiting; no read.
+    bites(
+        Mutant::ReadsFeedWhenSettled,
+        Guarantee::I7,
+        &scenario(ONE, "", "web create \"f.txt\" c1\nsettle"),
+    );
+}
+
+#[test]
+fn i8_engine_name_on_hearth_must_be_listed() {
+    // R21 part 1: required on Hearth, not "listed or not".
+    bites(
+        Mutant::HidesEngineName,
+        Guarantee::I8,
+        &scenario(ONE, "", "web create \"x.hearthtmp\" c1\nsettle"),
+    );
+}
+
+#[test]
+fn i3_folder_deleted_over_what_the_device_never_synced() {
+    // R21 part 3 (its test d): litter another client uploaded keeps the
+    // folder on Hearth; the one-request delete would take it along.
+    bites(
+        Mutant::DeletesFolderOverIgnored,
+        Guarantee::I3,
+        &scenario(
+            ONE,
+            "",
+            "web mkdir \"d\"\nweb create \"d/a.txt\" c1\nweb create \"d/Thumbs.db\" c2\nsettle\n\"A\" delete \"d\"\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i2_unsynced_file_left_under_its_temporary_name() {
+    // R24 (e): at a settled point no unsynced content is in the
+    // temporary places.
+    bites(Mutant::LeavesUnsyncedInTemp, Guarantee::I2, &conflict());
+}

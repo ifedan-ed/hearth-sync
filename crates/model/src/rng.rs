@@ -6,6 +6,13 @@
 //! change its stream between versions; SplitMix64 is ten lines whose
 //! output is fixed by its published constants, and it is good enough for
 //! choosing test operations (it is not used for anything secret).
+//!
+//! Invariants of this module:
+//!
+//! - The stream of a seed is fixed for ever: the algorithm and its
+//!   constants are never changed (a test pins the first outputs).
+//! - No method panics, whatever it is given: choosing from nothing gives
+//!   "nothing", never a crash.
 
 /// A seeded, deterministic random number generator (SplitMix64).
 #[derive(Debug, Clone)]

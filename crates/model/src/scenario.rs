@@ -7,6 +7,15 @@
 //! against a naive "perfect sync". The text form is what the seed archive
 //! keeps, so a failing run can be read, edited by hand and replayed
 //! (sync.md 7.2, "Shrinking"; docs/model.md, "The scenario format").
+//!
+//! Invariants of this module:
+//!
+//! - The text form is exact: `Scenario::parse(&s.to_text()) == Ok(s)` for
+//!   every scenario, whatever its names hold (a test checks it over
+//!   generated scenarios, the corpus included).
+//! - Parsing never panics; a text it cannot read gives an error naming
+//!   the line.
+//! - A scenario says what happens, never how an engine should answer.
 
 use std::fmt::Write as _;
 

@@ -36,7 +36,7 @@ run=(docker run --rm --init
   -v "$root:/src"
   -w /src)
 # Pass the test runners' settings through when they are set.
-for v in PROPTEST_CASES STORE_SEEDS SIM_SEEDS SIM_FIRST_SEED SIM_BUDGET RUST_BACKTRACE; do
+for v in PROPTEST_CASES STORE_SEEDS SIM_SEEDS SIM_FIRST_SEED SIM_BUDGET MODEL_SEEDS MODEL_FIRST_SEED MODEL_REPORT_EVERY MODEL_REPLAY MODEL_REPLAY_SEED MODEL_REPLAY_TRACE RUST_BACKTRACE; do
   [ -n "${!v:-}" ] && run+=(-e "$v=${!v}")
 done
 run+=("$image" bash -c 'ulimit -c 0 && mkdir -p /target/tmp && exec cargo "$@"' cargo "$@")

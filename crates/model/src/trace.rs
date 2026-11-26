@@ -7,11 +7,46 @@
 //! facts of the engine's state (its synced tree and its view of Hearth)
 //! that the contract makes observable. It never holds a plan or a reason
 //! for a decision. docs/model-needs.md says what a runner must fill in.
+//!
+//! Invariants of this module:
+//!
+//! - A [`Trace`] is plain data. Nothing here checks or decides; a trace
+//!   that breaks a guarantee is still a valid trace, and the checkers
+//!   say what it breaks.
+//! - A [`Step`]'s snapshot is the state right after its event, and the
+//!   snapshot before step 0 is [`Trace::start`]; [`Trace::before`] is the
+//!   only way the checkers reach "the state before a step".
+//! - The trees of a snapshot are shared, never copied ([`Shared`]): a
+//!   runner hands the same tree to every snapshot it has not changed in,
+//!   so a trace costs memory for what changed, not for every step. A
+//!   shared tree is never changed after it is put in a snapshot.
+//! - [`Event::Stuck`] is always the last step of its trace.
+//! - A listing names its side ([`ListedAt`]); no reader of a trace has to
+//!   guess from a path whether the device's item or Hearth's is meant.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::scenario::{Act, AdminOp, FaultOp, Scenario, Side};
 use crate::tree::{Hash, PathTree};
+
+/// A tree of a snapshot, shared between the snapshots it is the same in.
+/// Read it as a [`PathTree`]; make one with `Shared::new(tree)`, and for
+/// the next snapshot pass a clone of the handle when the tree did not
+/// change (see [`share`]).
+pub type Shared = Arc<PathTree>;
+
+/// The handle to put in the next snapshot for `tree`: `previous` itself
+/// when the tree is still equal to it (no new memory), else a new one.
+/// Runners call this for each tree of each snapshot, which is what keeps
+/// a long trace from growing by a whole world per step.
+pub fn share(previous: &Shared, tree: PathTree) -> Shared {
+    if **previous == tree {
+        Arc::clone(previous)
+    } else {
+        Arc::new(tree)
+    }
+}
 
 /// A whole run: the scenario and a snapshot after every step.
 #[derive(Debug, Clone)]
@@ -51,7 +86,7 @@ pub struct Snapshot {
 #[derive(Debug, Clone, Default)]
 pub struct ServerView {
     /// The person's tree: home with every present mount at its path.
-    pub tree: PathTree,
+    pub tree: Shared,
     /// Every content kept as an older version.
     pub versions: BTreeSet<Hash>,
     /// Every content held in the trash.
@@ -88,16 +123,24 @@ pub enum RootState {
 pub struct DeviceView {
     /// The synced folder as a person sees it: without the engine's own
     /// `.hearthsync` folder and `*.hearthtmp` files. Names as on disk.
-    pub tree: PathTree,
-    /// Every content in the holding area ("Removed by sync", sync.md
-    /// 3.7).
+    pub tree: Shared,
+    /// Every content in the holding area proper, `.hearthsync/held/`
+    /// ("Removed by sync", sync.md 3.7).
     pub holding: BTreeSet<Hash>,
-    /// What the device lists as not syncable: path -> reason code.
-    pub listed: BTreeMap<String, String>,
+    /// Every content under a temporary name that an operation in the
+    /// engine's journal names (`.hearthsync/tmp/<op id>`, or
+    /// `.<name>.<op id>.hearthtmp` beside a target): a download being
+    /// written, or a replaced file waiting for its check between steps
+    /// 4 and 5 of 3.7. Held for I1 (R17), but told apart from `holding`,
+    /// because I2 lets an unsynced file wait only here (3.17, R24).
+    pub temporary: BTreeSet<Hash>,
+    /// What the device lists as not syncable: the item, by side and path,
+    /// to its reason code (docs/model-needs.md has the codes).
+    pub listed: BTreeMap<ListedAt, String>,
     /// The engine's synced tree (its base, sync.md 1), by path.
-    pub synced: PathTree,
+    pub synced: Shared,
     /// The engine's view of Hearth (its remote tree, sync.md 1), by path.
-    pub remote_view: PathTree,
+    pub remote_view: Shared,
     /// The root's state.
     pub root: RootState,
     /// The device has network.
@@ -105,6 +148,31 @@ pub struct DeviceView {
     /// The engine is paused waiting for the person, and why
     /// (`mass_change`, `root`, `instance`).
     pub paused: Option<String>,
+}
+
+/// Which item a listing is about. An item a device cannot sync is on its
+/// disk, on Hearth, or on both under two paths; a path alone cannot say
+/// which is meant (a device may hold another item at the very path of
+/// the Hearth item it lists), so every listing names its side.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ListedAt {
+    /// The item on the device's disk at this path, exactly as on disk.
+    Device(String),
+    /// The item on Hearth at this path (Hearth's own spelling, NFC).
+    Hearth(String),
+    /// A content in the device's holding area that no path names any
+    /// more (3.17, R24 (e): listed `recovered`).
+    Held(Hash),
+}
+
+impl ListedAt {
+    /// The path, whichever side it is on (for a held content, which has
+    /// no path, the content's hash: it is what a report can show).
+    pub fn path(&self) -> &str {
+        match self {
+            ListedAt::Device(p) | ListedAt::Hearth(p) | ListedAt::Held(p) => p,
+        }
+    }
 }
 
 /// What one step was.
@@ -145,6 +213,15 @@ pub enum Event {
     /// online and with nothing left to do. The convergence checks run
     /// here (sync.md 7.3).
     Settled,
+    /// The runner gave up: after an outside event the engines did not
+    /// come to rest within the runner's own bound (rounds of every
+    /// device, or steps of the whole run). The run ends here; nothing
+    /// follows this step. It is a failure of I7 ("in bounded steps ...
+    /// no sync loops"), reported with the scenario, never a silent cut.
+    Stuck {
+        /// Which bound was passed, for the reader of a counterexample.
+        reason: String,
+    },
 }
 
 /// One action of an engine.
@@ -199,7 +276,13 @@ pub enum RequestKind {
     /// A write that changes or removes something already on Hearth, or
     /// makes something new (sync-api 9).
     Write(Write),
-    /// Anything else (ack, token rotation, the device grant).
+    /// `/sync/ack`: a mount's batch taken (allowed once settled, R25).
+    Ack,
+    /// The sync token's rotation when it is due (allowed once settled,
+    /// R25).
+    TokenRotation,
+    /// Anything else (`/sync/hello`, the device grant). Never allowed
+    /// once settled (R25).
     Other(String),
 }
 
@@ -259,6 +342,18 @@ pub enum Outcome {
     AnswerLost,
     /// Failed before Hearth acted (refused connection, reset, stall).
     Failed,
+}
+
+impl ServerView {
+    /// The mount a Hearth path is in: the present mount with the longest
+    /// path at or above it ("each entry is delivered through exactly one
+    /// mount, the one whose root is nearest above it", sync-api 4).
+    pub fn mount_of(&self, path: &str) -> Option<(&String, &MountView)> {
+        self.mounts
+            .iter()
+            .filter(|(mount, _)| crate::tree::is_within(path, mount))
+            .max_by_key(|(mount, _)| mount.len())
+    }
 }
 
 impl Snapshot {

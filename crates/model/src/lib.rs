@@ -25,6 +25,7 @@
 //! - [`apply`]: what a person's act does to a tree.
 //! - [`scenario`]: scenarios as data and as text.
 //! - [`trace`]: the observations a run produces, which checkers read.
+//! - [`listing`]: what a device lists as not syncable, read and judged.
 //! - [`check`]: one checker per guarantee.
 //! - [`outcome`]: the settled outcome, exact where the plan fixes it and
 //!   as a set where order is free.
@@ -35,11 +36,16 @@
 //! scenario format, and how to add a guarantee; docs/model-needs.md says
 //! what a runner must observe.
 #![forbid(unsafe_code)]
+// Clippy's pedantic lints are on for this crate (AGENTS.md, "How the sync
+// work is done"). An exception is an `#[allow]` at the item with its
+// reason beside it, never one for the whole crate.
+#![warn(clippy::pedantic)]
 
 pub mod apply;
 pub mod check;
 pub mod corpus;
 pub mod generate;
+pub mod listing;
 pub mod name;
 pub mod outcome;
 pub mod reconcile;

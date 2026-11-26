@@ -7,6 +7,18 @@
 //!   (sync.md 1 and 3.4: "Files are known by identity, not by path").
 //! - [`PathTree`]: entries by path. What an observer sees on a disk or on
 //!   Hearth, and what the checkers compare.
+//!
+//! Invariants of this module:
+//!
+//! - Both trees are ordered maps: every walk gives the same order on
+//!   every run (I13). Nothing here depends on a hash map's order.
+//! - A node's identity never changes kind; a tree may still be handed a
+//!   malformed shape (a missing parent, a loop), and then [`IdTree::path`]
+//!   answers `None` instead of looping or panicking.
+//! - [`ROOT`] is never stored as a node and always counts as held.
+//! - A path is names joined by `/`, never starting or ending with one;
+//!   the empty path is the root.
+//! - Times never decide equality of content ([`Kind::same_content`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -178,6 +190,23 @@ impl IdTree {
             }
         }
         out
+    }
+
+    /// Gives nodes new ids: every node whose id is a key of `new_ids`
+    /// takes the id it maps to, and every parent link follows. The shape
+    /// of the tree does not change. (The caller sees to it that the new
+    /// ids are free.)
+    pub fn renumber(&mut self, new_ids: &BTreeMap<NodeId, NodeId>) {
+        for (old, new) in new_ids {
+            if let Some(node) = self.nodes.remove(old) {
+                self.nodes.insert(*new, node);
+            }
+        }
+        for node in self.nodes.values_mut() {
+            if let Some(parent) = new_ids.get(&node.parent) {
+                node.parent = *parent;
+            }
+        }
     }
 
     /// One more than the largest id in use: a fresh id for this tree.

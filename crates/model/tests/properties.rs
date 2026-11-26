@@ -35,6 +35,21 @@ fn first_seed() -> u64 {
     }
 }
 
+/// What kind of failure a violation is: its guarantee and the first
+/// words of what was expected, without the particulars (a word holding a
+/// digit is a content, a count or a path). A shrunk scenario must show
+/// the same kind, or shrinking wanders to another fault of the same
+/// guarantee and hides the one that was found.
+fn kind(v: &Violation) -> (Guarantee, String) {
+    let words: Vec<&str> = v
+        .expected
+        .split(' ')
+        .filter(|w| !w.chars().any(|c| c.is_ascii_digit()))
+        .take(4)
+        .collect();
+    (v.guarantee, words.join(" "))
+}
+
 fn violations(sc: &Scenario) -> Vec<Violation> {
     match run_caught(sc) {
         Some(t) => check_trace(&t, &CheckConfig::plan_defaults()),
@@ -56,11 +71,19 @@ fn naive_sync_satisfies_every_checker() {
     let (mut settles, mut exact) = (0usize, 0usize);
     // The first failing seed of each guarantee, shrunk: one run shows
     // every kind of failure at once.
-    let mut failures: BTreeMap<Option<Guarantee>, String> = BTreeMap::new();
+    // With MODEL_REPORT_EVERY=1, every failing seed is shrunk and shown.
+    let every = std::env::var("MODEL_REPORT_EVERY").is_ok_and(|v| v == "1");
+    let key = |g: Option<Guarantee>, seed: u64| (g, if every { seed } else { 0 });
+    let mut failures: BTreeMap<(Option<Guarantee>, u64), String> = BTreeMap::new();
+    // Every failing seed by guarantee, so one run shows how far a fault
+    // reaches (`None`: the run panicked).
+    let mut failing: BTreeMap<Option<Guarantee>, Vec<u64>> = BTreeMap::new();
+    let mut longest = (0usize, 0u64);
     for seed in first_seed()..first_seed() + seeds() {
         let sc = generate(seed, &cfg);
         let Some(trace) = run_caught(&sc) else {
-            failures.entry(None).or_insert_with(|| {
+            failing.entry(None).or_default().push(seed);
+            failures.entry(key(None, seed)).or_insert_with(|| {
                 let small = shrink(&sc, |s| run_caught(s).is_none(), 3000);
                 format!(
                     "seed {seed}: the run panicked\nshrunk scenario:\n{}",
@@ -70,6 +93,7 @@ fn naive_sync_satisfies_every_checker() {
             continue;
         };
         steps += trace.steps.len();
+        longest = longest.max((trace.steps.len(), seed));
         settles += trace
             .steps
             .iter()
@@ -77,18 +101,22 @@ fn naive_sync_satisfies_every_checker() {
             .count();
         exact += hearth_sync_model::outcome::exact_windows(&trace).1;
         let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        for g in found.iter().map(|v| v.guarantee).collect::<std::collections::BTreeSet<_>>() {
+            failing.entry(Some(g)).or_default().push(seed);
+        }
         for v in &found {
-            if failures.contains_key(&Some(v.guarantee)) {
+            if failures.contains_key(&key(Some(v.guarantee), seed)) {
                 continue;
             }
             let g = v.guarantee;
+            let wanted = kind(v);
             // A shrunk scenario must still be one a runner may play (no
             // pause left unconfirmed), or it shows another failure.
             let small = shrink(
                 &sc,
                 |s| {
                     let v = violations(s);
-                    v.iter().any(|v| v.guarantee == g)
+                    v.iter().any(|v| kind(v) == wanted)
                         && (g == Guarantee::Runner
                             || v.iter().all(|v| v.guarantee != Guarantee::Runner))
                 },
@@ -96,7 +124,7 @@ fn naive_sync_satisfies_every_checker() {
             );
             let again = violations(&small);
             failures.insert(
-                Some(g),
+                key(Some(g), seed),
                 format!(
                     "seed {seed}: {v}\nshrunk scenario:\n{}its violations:\n{}\n",
                     small.to_text(),
@@ -114,6 +142,11 @@ fn naive_sync_satisfies_every_checker() {
         "{} scenarios, {steps} steps checked, {settles} settled points, {exact} of them against the exact outcome",
         scenarios.len()
     );
+    eprintln!("longest run: {} steps (seed {})", longest.0, longest.1);
+    for (g, seeds) in &failing {
+        let what = g.map_or("panic".to_string(), |g| g.to_string());
+        eprintln!("failing seeds, {what}: {seeds:?}");
+    }
     for (kind, n) in op_histogram(&scenarios) {
         eprintln!("  {n:6}  {kind}");
     }

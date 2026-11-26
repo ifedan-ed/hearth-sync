@@ -2,6 +2,39 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-25: the model's listings name their side; a trace is bounded (sync-model)
+
+- A listing in a trace is an item on a side (`trace::ListedAt`), not a
+  path. A device may hold another item at the very path of the Hearth
+  item it lists, and the checkers that had to guess the side from a
+  path had been loosened until they excused too much. An item that is
+  on both sides under two paths is a pair: the reason on the side
+  where the obstacle is, `other_name:<path>` on the other
+  (docs/model-needs.md).
+- What a reason explains and when it is true is one module
+  (`listing`), used by I8, I10 and the version check. A reason explains
+  only what its own rule says; one on the wrong side, or unknown, is
+  untrue. A checker is never relaxed because a case is hard to judge:
+  every allowance names its rule or ruling beside it.
+- A person's act meets a device's disk as the volume itself compares
+  names (`name::volume_key`, the table of sync.md 3.8). The engine's
+  key (`name::name_key`) is its estimate (R7) and is used only where
+  the plan has the engine decide by it. The two differ exactly where
+  R4 arises, which no generated scenario could reach before.
+- A runner is bounded by design: it ends a run that does not come to
+  rest with `Event::Stuck`, which I7 reports, and the trees of a
+  trace's snapshots are shared (`trace::Shared`), so a trace costs
+  memory for what changed. No run is cut silently or by a memory cap.
+- The test stand-in is held to the documents like an engine: where a
+  seed shows it breaking one, it is fixed. Without its history it
+  forgets which of its files are Hearth's entries elsewhere (its trees
+  share node ids, an engine's do not).
+- Every failure of a random run is kept in
+  crates/model/tests/regressions.rs as its shrunk scenario; a scenario
+  there is never edited to pass.
+- Clippy's pedantic lints are on in crates/model (the library and its
+  tests), each exception at its item with the reason.
+
 ## 2026-11-24: the core follows the rulings R1 to R19 (sync.md 3.17)
 
 - Case folding (R7): Unicode simple case folding, statuses C and S of

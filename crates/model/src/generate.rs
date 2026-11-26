@@ -7,6 +7,16 @@
 //! exist; an act whose target is gone when it runs is skipped, so the
 //! picture does not need to be exact. The weights are in [`WEIGHTS`],
 //! one table, and docs/model.md shows them.
+//!
+//! Invariants of this module:
+//!
+//! - A seed and a configuration give one scenario, on every machine and
+//!   for ever: the only randomness is [`Rng`], and no map with a random
+//!   order is walked.
+//! - Every scenario ends in `settle`, and every `settle` that follows a
+//!   pattern that pauses a device (a mass delete, a replaced root) is
+//!   preceded by every device's confirmation.
+//! - A root that vanished is back before the round's `settle`.
 
 use crate::apply::{Namespace, apply_act};
 use crate::corpus::{CLASH_PAIRS, NAMES, long_names};
@@ -243,15 +253,15 @@ impl Gen {
     }
 
     /// A name for an act on `side`. Names like the engine's own are made
-    /// only on the web (a person's own `x.hearthtmp` on a disk is left
-    /// alone by the engine, R14), and no item is renamed into or out of
-    /// an ignored name (what that means is not settled: question M17).
-    fn name_for(&mut self, side: &Side, folder: bool, rename: bool) -> String {
+    /// only on the web: a trace leaves such files out of a device's tree
+    /// (docs/model-needs.md), so an act on one could not be followed.
+    /// Ignored names are made and renamed into and out of on every side
+    /// (3.17, R21 part 2 says what each means).
+    fn name_for(&mut self, side: &Side, folder: bool) -> String {
         let n = self.name(folder);
         let engine =
             matches!(side, Side::Device(_)) && crate::name::is_engine_name(&n, true, Volume::Ext4);
-        let ignored = rename && crate::name::is_ignored(&n, false, folder);
-        if engine || ignored {
+        if engine {
             self.plain_name(folder)
         } else {
             n
@@ -290,17 +300,9 @@ impl Gen {
         self.rng.pick(&folders).cloned().unwrap_or_default()
     }
 
-    /// An existing item to act on, never one with an ignored name (see
-    /// `name_for`).
+    /// An existing item to act on.
     fn existing(&mut self, folders: bool) -> Option<String> {
-        let all: Vec<String> = self
-            .paths(folders)
-            .into_iter()
-            .filter(|p| {
-                !p.split('/')
-                    .any(|n| crate::name::is_ignored(n, false, folders))
-            })
-            .collect();
+        let all = self.paths(folders);
         self.rng.pick(&all).cloned()
     }
 
@@ -385,7 +387,7 @@ impl Gen {
         match p {
             Pattern::Create => {
                 let (side, parent, content) = (self.side(), self.folder(), self.content());
-                let name = self.name_for(&side, false, false);
+                let name = self.name_for(&side, false);
                 self.push(
                     side,
                     Act::Create {
@@ -402,7 +404,7 @@ impl Gen {
             }
             Pattern::Mkdir => {
                 let (side, parent) = (self.side(), self.folder());
-                let name = self.name_for(&side, true, false);
+                let name = self.name_for(&side, true);
                 self.push(
                     side,
                     Act::Mkdir {
@@ -414,7 +416,7 @@ impl Gen {
                 let folder = self.rng.chance(30);
                 if let Some(from) = self.existing(folder) {
                     let side = self.side();
-                    let name = self.name_for(&side, false, true);
+                    let name = self.name_for(&side, false);
                     let to = join(parent(&from), &name);
                     self.push(side, Act::Rename { from, to });
                 }
@@ -456,7 +458,7 @@ impl Gen {
             Pattern::Copy => {
                 if let Some(from) = self.existing(false) {
                     let (side, folder) = (self.side(), self.folder());
-                    let name = self.name_for(&side, false, false);
+                    let name = self.name_for(&side, false);
                     self.push(
                         side,
                         Act::Copy {
@@ -556,7 +558,15 @@ impl Gen {
             Pattern::ClashPair => {
                 if let Some(&(a, b)) = self.rng.pick(CLASH_PAIRS) {
                     let folder = self.folder();
-                    let (s1, s2) = (self.side(), Side::Web);
+                    // The second name on the web, or, now and then, on
+                    // the same device: a volume that keeps bytes as given
+                    // then holds both spellings of one name (3.17, R4).
+                    let s1 = self.side();
+                    let s2 = if matches!(s1, Side::Device(_)) && self.rng.chance(40) {
+                        s1.clone()
+                    } else {
+                        Side::Web
+                    };
                     let (c1, c2) = (self.content(), self.content());
                     self.push(
                         s1,
@@ -686,6 +696,16 @@ enum After {
     RootBack(String),
 }
 
+/// Whether any name on `path` is one the default rules ignore (sync.md
+/// 3.14); `is_folder` says what the last name is.
+#[cfg(test)]
+fn has_ignored_name(path: &str, is_folder: bool) -> bool {
+    let names: Vec<&str> = path.split('/').collect();
+    names.iter().enumerate().any(|(i, name)| {
+        crate::name::is_ignored(name, i == 0, i + 1 < names.len() || is_folder)
+    })
+}
+
 fn join(parent: &str, name: &str) -> String {
     crate::tree::join(parent, name)
 }
@@ -752,6 +772,28 @@ mod tests {
         let b = generate(42, &GenConfig::small());
         assert_eq!(a, b);
         assert_ne!(a, generate(43, &GenConfig::small()));
+    }
+
+    /// R21 part 2 rules on renames into and out of ignored names, so the
+    /// generator makes them: some scenario of the first thousands does
+    /// each (the cases the ruling's tests a to c are about).
+    #[test]
+    fn renames_into_and_out_of_ignored_names_are_generated() {
+        let (mut into, mut out_of) = (0, 0);
+        for seed in 0..3000 {
+            for op in &generate(seed, &GenConfig::small()).ops {
+                if let Op::Person {
+                    act: Act::Rename { from, to },
+                    ..
+                } = op
+                {
+                    let ignored = |p: &str| has_ignored_name(p, false) || has_ignored_name(p, true);
+                    into += usize::from(!ignored(from) && ignored(to));
+                    out_of += usize::from(ignored(from) && !ignored(to));
+                }
+            }
+        }
+        assert!(into > 0 && out_of > 0, "into {into}, out of {out_of}");
     }
 
     #[test]

@@ -184,17 +184,68 @@ Recorded so it is a choice, not an oversight; no question for the contract.
 M1 to M16 are ruled (the table above; sync.md 3.17) and the model now
 follows the rulings; the questions are kept below as asked. M17 is new.
 
-M17. The engine's own names and the ignore rules. R16 puts `*.hearthtmp`
-and `/.hearthsync/` in the default ignore list, and ignored names "are
-not listed as problems"; R14 says one found on Hearth "is listed
-`engine_name`". Reading, in the model: on a device such names are
-ignored (never uploaded, never listed); on Hearth's side they are listed
-`engine_name` as R14 says, never downloaded. The checkers accept either
-(listed or not), since ignored names are outside every comparison.
-Also open: renaming an item into or out of an ignored name (a synced
-`report.txt` renamed to `report.tmp`, or the reverse). The model treats
-an item whose name is ignored on either side as outside sync on both;
-the generator makes no such renames until this is ruled.
+M17. The engine's own names and the ignore rules. Not ruled; the model
+rules on neither part.
+
+(a) R16 puts `*.hearthtmp` and `/.hearthsync/` in the default ignore
+list, and ignored names "are not listed as problems"; R14 says one
+found on Hearth "is listed `engine_name`". Which holds for an item on
+Hearth whose name is an engine name: listed `engine_name`, or ignored
+and not listed? Meanwhile, in the model: on a device such names are
+ignored (never uploaded, never listed); on Hearth's side the merge
+lists them `engine_name`, never downloads them; the checkers accept
+either (I10 lets an `engine_name` listing stand on an ignored name and
+does not require it).
+
+(b) What happens when an item that is synced gets an ignored name, or
+an item with an ignored name gets a name that is not ignored: by a
+rename (`report.txt` to `report.tmp`, or the reverse), or by a move
+into or out of a folder whose name is ignored (a synced folder moved
+into `.DS_Store/`), on the device or on Hearth. R16 says an ignored
+name is "never uploaded, never downloaded, never deleted"; it does not
+say whether the other side's copy under the old name stays (the item
+then lives on under two names for good), is deleted (the rename read
+as a delete, against "never deleted" only if the ignored copy is the
+one deleted), or follows (the rename synced, against "never uploaded").
+Meanwhile, in the model: an item whose name is ignored on either side
+is outside sync on both, each side keeps what it has, and I8 does not
+excuse the copy left under the old name, so the checkers would report
+such a run. The generator therefore makes no such rename or move (a
+test holds it to that), and no checker's verdict rests on this reading
+until it is ruled.
+
+M18. Readings the model uses where the plan has no sentence, found by
+the random runs of 2026-11-25. None is ruled; each is the reading that
+follows the nearest ruling, and each has a test that states it.
+
+(a) Hearth renames an item this device holds to a name that another
+item on the device already has under the volume's rules (`x.txt` to
+`REPORT.TXT` beside the device's own `report.txt` on NTFS). 3.8 speaks
+of two remote names of which "the second is listed ... and left on
+Hearth", R10 of a name the device "cannot hold". Reading: it is R10's
+case (a name another item holds is one this device cannot give): the
+item keeps the name it has here, listed (`name_clash` on Hearth's name,
+`other_name` on the device's), and its content goes on syncing.
+(reconcile.rs, `resolve_device_names`; table test
+`names_an_item_renamed_into_a_clash_keeps_its_name_here`.)
+
+(b) A folder the device keeps only because ignored files remain in it
+(3.14), when Hearth then has another item that wants the folder's
+name. Reading, as R6 says of a departed share's folder: the folder
+holds its name; the other item is the name clash and waits on Hearth.
+(reconcile.rs; table test
+`r16_a_folder_kept_for_ignored_files_holds_its_name`.)
+
+(c) A folder that sync would remove on one side while an item that
+cannot be synced (a denied path, a refused write) remains in it there.
+I10 leaves the item "untouched on the side that has it"; nothing says
+what becomes of its folder. Reading: the folder stays on that side,
+holding just that item, and is listed (`holds_listed`), as 3.14 says
+of a folder that holds ignored files. (listing.rs; the checkers accept
+the listing, they do not require this behaviour of an engine that
+finds another way to leave the item untouched.)
+
+Asked: are these the intended behaviours?
 
 Questions on the plan (docs/sync.md) as much as on the contract, numbered
 M1 and on. Each gives the reading the model uses meanwhile.

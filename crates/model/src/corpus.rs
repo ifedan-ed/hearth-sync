@@ -4,6 +4,13 @@
 //! Names Rust strings cannot hold (bytes that are not UTF-8, unpaired
 //! surrogates) are the file-system layer's business (crates/fs); the
 //! model's names are always valid Unicode, as Hearth's are (sync-api 13).
+//!
+//! Invariants of this module:
+//!
+//! - The lists are constant data: the generator's draws from them are
+//!   fixed by the seed, and adding a name changes which scenario a seed
+//!   names (say so in docs/progress.md when it happens).
+//! - No name here contains `/`: each is one name, never a path.
 
 /// A name and the case it stands for.
 #[derive(Debug, Clone, Copy)]
