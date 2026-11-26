@@ -1,27 +1,35 @@
 //! The simulated Hearth: the sync API of docs/sync-api.md (version 1, the
-//! commit `CONTRACT` pins), built from that document alone.
+//! commit `CONTRACT` pins, changelog 2026-11-24 (c)), built from that
+//! document alone.
 //!
 //! One `Hearth` serves every device of a run and the "web user" who acts on
 //! it directly. Requests arrive as `Request` values (`request`), one at a
 //! time, and are answered as the contract says, section by section; each
-//! section is named where it is implemented. Everything it does depends
-//! only on the requests and their order and on its own seeded generator
-//! (etags, epochs, the 202 of a slow finish), never on a real clock
-//! (sync-api.md 17, I13).
+//! section is named where it is implemented.
 //!
-//! What is simulated: the feed with its numbering, markers decided when the
-//! change is made, `list` flags, paging, cursor expiry by retention, epoch,
-//! `ahead` and `invalid`; listings paged by id, never ordered by path;
-//! conditional writes, atomic per entry; moves keeping ids also between
-//! storages of the primary store; trash and versions; upload sessions with
-//! chunk and whole-file hashes and a repeatable finish; the hash check;
-//! name refusals (section 13); quota; refusals by path (locks, the virus
-//! scanner, rights); a restart that puts finishing sessions back to open;
-//! a restore from a backup with new epochs; a new instance id; shares
-//! arriving and leaving; several mounts.
+//! Invariants:
 //!
-//! Choices where the contract leaves one open, each kept here so it can be
-//! changed in one place:
+//! - Every answer depends only on the requests and their order and on the
+//!   server's own seeded generator (etags, epochs, how long a join takes),
+//!   never on a real clock (sync-api.md 17, I13).
+//! - An entry id is given out once on the whole instance and never again,
+//!   also across a restore (1.4; plan 3.17, R22). An etag is never given
+//!   out twice.
+//! - Every entry's `storage` has a row in `storages`; an entry's `seq` is
+//!   at most its storage's `head`; `head` only grows within an epoch.
+//!   Every `parent` names an entry of the same storage, or is none for a
+//!   mount's root.
+//! - A refused write changes nothing: no number is taken, no version
+//!   made, no marker left (8.2).
+//! - Every door ends in the same commit steps (`commit_create`,
+//!   `commit_replace`, `commit_move`, `commit_remove`): the sync API's
+//!   writes and the web user's differ only in the checks before them
+//!   (8.6).
+//! - `state` is exactly what a restore from a backup puts back; what is
+//!   outside it (the instance id, standing refusals, quota, the mark of
+//!   6.8, every etag ever given) survives a restore.
+//!
+//! Choices where the contract leaves one open, each kept in one place:
 //!
 //! - Each mount other than home is a share on a storage of its own (one
 //!   mount per storage); overlapping mounts (two mounts on one storage)
@@ -33,8 +41,13 @@
 //!   a folder it had been moved into: docs/contract-questions.md Q6).
 //! - "Which file" in the hash check is the lowest id; listing pages are in
 //!   id order (sync-api.md 17, I13: made deterministic here).
+//! - The contract is followed as amended by its changelog 2026-11-25 (f)
+//!   (the rulings R20 to R41 of the plan's 3.17) where the simulator
+//!   builds the part concerned; docs/sim.md lists what it does not.
 
 mod feed;
+#[cfg(test)]
+mod tests;
 mod uploads;
 mod write;
 
@@ -49,7 +62,7 @@ use hearth_sync_core::remote::{
 use crate::clock::WorldTime;
 use crate::rng::SimRng;
 
-pub use uploads::Upload;
+pub use uploads::{JoinDone, Upload};
 pub use write::name_refusal;
 
 /// The limits this Hearth announces (sync-api.md 2). Small on purpose:
@@ -233,7 +246,34 @@ impl Request {
         )
     }
 
+    /// The file bytes the request carries up, if it carries any.
+    #[must_use]
+    pub fn body(&self) -> Option<&[u8]> {
+        match self {
+            Request::CreateFile { body, .. }
+            | Request::Replace { body, .. }
+            | Request::UploadChunk { body, .. } => Some(body),
+            _ => None,
+        }
+    }
+
+    /// The same request with the first byte of its body altered, as a
+    /// fault on the way would leave it; none when it carries no byte.
+    #[must_use]
+    pub fn with_altered_body(&self) -> Option<Request> {
+        let mut altered = self.clone();
+        let (Request::CreateFile { body, .. }
+        | Request::Replace { body, .. }
+        | Request::UploadChunk { body, .. }) = &mut altered
+        else {
+            return None;
+        };
+        *body.first_mut()? ^= 0x3c;
+        Some(altered)
+    }
+
     /// A short name for logs.
+    #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             Request::Hello => "hello",
@@ -322,6 +362,9 @@ pub struct Ent {
     pub placed_seq: Option<u64>,
     /// In the trash.
     pub trashed: bool,
+    /// Trashed by itself (the entry a delete named), not with a folder
+    /// above it: the entry a restore from the trash names.
+    pub trash_top: bool,
 }
 
 /// A removal marker (sync-api.md 6.1, 6.3), decided when it is made.
@@ -376,16 +419,23 @@ pub struct MountDef {
 
 /// What a refused path answers to writes (an operator's or another
 /// person's doing: a lock, the virus scanner, rights; sync-api.md 14.2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
     /// 423 `locked`.
     Locked,
     /// 422 `infected` (writes of content only).
     Infected,
-    /// 403 `no_permission`.
-    Forbidden,
     /// 507 `quota`.
     Quota,
+}
+
+/// A condition of the whole server (sync-api.md 14.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    /// Answering.
+    Up,
+    /// 503 `maintenance` to every request, with `Retry-After`.
+    Maintenance,
 }
 
 /// Everything a restore from a backup puts back (sync-api.md 6.8).
@@ -419,14 +469,29 @@ pub struct Hearth {
     pub time: WorldTime,
     rng: SimRng,
     /// Refused paths in the person's tree.
-    pub refused: BTreeMap<String, Refusal>,
+    refused: BTreeMap<String, Refusal>,
+    /// Every refusal that stood at some moment since the last settled
+    /// point (for the judge of listings: a refusal lifted since is still
+    /// the true reason of what was listed while it stood).
+    refused_since: BTreeSet<(String, Refusal)>,
+    /// The rights a share had before `revoke_rights` lowered them.
+    revoked: BTreeMap<String, u32>,
     /// Bytes the account may hold (none: unlimited).
     pub quota: Option<u64>,
-    /// Every content that ever left a file by trash-emptying or a final
-    /// delete: what the contract makes final (no trash, no versions).
-    pub finally_removed: BTreeSet<Hash>,
+    /// Whether the server answers at all (14.1).
+    pub service: Service,
+    /// Contents removed for good (no trash, no versions kept) since the
+    /// link or the runner last took them.
+    gone_for_good: Vec<Hash>,
     /// The content each etag named (etags are never reused).
     etag_hashes: BTreeMap<String, Hash>,
+    /// Joins carried out while their clients were away, until taken.
+    joins_done: Vec<JoinDone>,
+    /// The head each storage had when a database was put back by hand:
+    /// while one is recorded, the guard of R29 has a restore to find.
+    marks: BTreeMap<String, u64>,
+    /// When the database was last put back (world microseconds).
+    put_back_us: Option<i64>,
 }
 
 /// A refusal with the contract's body.
@@ -504,6 +569,7 @@ impl Hearth {
                     seq: 1,
                     placed_seq: None,
                     trashed: false,
+                    trash_top: false,
                 },
             );
             state.mounts.push(MountDef {
@@ -542,14 +608,43 @@ impl Hearth {
             time,
             rng,
             refused: BTreeMap::new(),
+            refused_since: BTreeSet::new(),
+            revoked: BTreeMap::new(),
             quota: None,
-            finally_removed: BTreeSet::new(),
+            service: Service::Up,
+            gone_for_good: Vec::new(),
             etag_hashes: BTreeMap::new(),
+            joins_done: Vec::new(),
+            marks: BTreeMap::new(),
+            put_back_us: None,
         }
     }
 
     /// Answers one request (the dispatcher of the whole contract).
+    ///
+    /// # Errors
+    ///
+    /// The refusal the contract gives for the request, with its body.
     pub fn request(&mut self, req: &Request) -> RemoteResult<Answer> {
+        if self.service == Service::Maintenance {
+            return Err(RemoteError::Api(Box::new(ApiError {
+                status: 503,
+                code: ErrorCode::parse("maintenance", 503),
+                message: "maintenance".to_owned(),
+                details: Details::default(),
+                retry_after_s: Some(30),
+            })));
+        }
+        // R29: the guard compares at least every 60 seconds while serving.
+        if self.behind_the_mark()
+            && self
+                .put_back_us
+                .is_some_and(|t| self.time.now_us() - t >= 60_000_000)
+        {
+            self.new_epochs();
+        }
+        // A join answered 202 goes on while the client is away (10.5).
+        self.joins_go_on();
         match req {
             Request::Hello => Ok(Answer::Hello(self.hello())),
             Request::Mounts => Ok(Answer::Mounts(self.mounts())),
@@ -571,7 +666,7 @@ impl Hearth {
                 cursors,
                 tag,
                 wait_s,
-            } => Ok(Answer::Wait(self.wait(cursors, tag, *wait_s))),
+            } => self.wait(cursors, tag, *wait_s).map(Answer::Wait),
             Request::Read {
                 id,
                 etag,
@@ -811,6 +906,12 @@ impl Hearth {
 
     /// Takes the storage's next number.
     pub(crate) fn next_seq(&mut self, storage: &str) -> u64 {
+        // A server that knows its database was put back by hand makes new
+        // epochs before it gives out a number a client may already hold
+        // (`restore_by_hand`).
+        if self.behind_the_mark() {
+            self.new_epochs();
+        }
         let s = self
             .state
             .storages
@@ -884,6 +985,17 @@ impl Hearth {
         out
     }
 
+    /// Every file at or below a path of the person's tree, with its
+    /// content.
+    #[must_use]
+    pub fn files_below(&self, path: &str) -> Vec<(String, Hash)> {
+        self.person_tree()
+            .into_iter()
+            .filter(|(p, _)| p == path || p.starts_with(&format!("{path}/")))
+            .filter_map(|(p, v)| v.map(|(h, _)| (p, h)))
+            .collect()
+    }
+
     /// The bytes of the file at a path.
     pub fn content_at(&self, path: &str) -> Option<Vec<u8>> {
         let id = self.at_path(path)?;
@@ -902,16 +1014,74 @@ impl Hearth {
     /// (`hearth sync new-epoch`, sync-api.md 6.8). Returns false when there
     /// was no backup.
     pub fn restore(&mut self) -> bool {
+        if !self.put_back() {
+            return false;
+        }
+        self.new_epochs();
+        true
+    }
+
+    /// The database is put back from the backup by hand, under a running
+    /// server and without the command that makes new epochs (R29): every
+    /// storage's head goes back and its epoch stays, so a cursor from
+    /// after the backup is `ahead`, and an entry made since is answered
+    /// 404 with no marker (R22, parts 3 and 4, are the device's net). The
+    /// server's guard finds the restore and makes new epochs itself: at
+    /// its next start (`restart`), 60 seconds of world time after the
+    /// put-back at the latest, and, here, before it gives a number out
+    /// again (the guard's lineage value is what tells the real server;
+    /// a simulated server that numbered on would hand out numbers a
+    /// device already holds within the same epoch, which R29 says the
+    /// guard exists to prevent). Returns false when there was no backup.
+    pub fn restore_by_hand(&mut self) -> bool {
+        let heads: BTreeMap<String, u64> = self
+            .state
+            .storages
+            .iter()
+            .map(|(k, s)| (k.clone(), s.head))
+            .collect();
+        if !self.put_back() {
+            return false;
+        }
+        for (k, head) in heads {
+            let mark = self.marks.entry(k).or_insert(0);
+            *mark = (*mark).max(head);
+        }
+        true
+    }
+
+    /// The state of the backup, with what a restore must not put back:
+    /// the mounts tag goes on counting, and ids are not given out again.
+    fn put_back(&mut self) -> bool {
         let Some(b) = self.backup.clone() else {
             return false;
         };
         let tag = self.state.tag + 1;
+        let next_id = self.state.next_id;
         self.state = b;
         self.state.tag = tag;
+        // R22, part 1: no id is given out twice, a restore included. (The
+        // real server moves its id sequences on where it makes new epochs;
+        // here the counter is simply never put back, also by a restore by
+        // hand, so the lineage the restore lost is never met again.)
+        self.state.next_id = self.state.next_id.max(next_id);
+        self.put_back_us = Some(self.time.now_us());
+        true
+    }
+
+    /// `hearth sync new-epoch`: a new random epoch for every storage.
+    fn new_epochs(&mut self) {
         for s in self.state.storages.values_mut() {
             s.epoch = format!("e_{:012x}", self.rng.draw() >> 16);
         }
-        true
+        self.marks.clear();
+        self.state.tag += 1;
+    }
+
+    /// Whether a database put back by hand is still waiting for the
+    /// guard to find it.
+    fn behind_the_mark(&self) -> bool {
+        !self.marks.is_empty()
     }
 
     /// A restart: finishing sessions go back to open with their chunks
@@ -919,6 +1089,10 @@ impl Hearth {
     pub fn restart(&mut self) {
         for u in self.state.uploads.values_mut() {
             u.restart();
+        }
+        // The start-up check of 6.8.
+        if self.behind_the_mark() {
+            self.new_epochs();
         }
     }
 
@@ -944,9 +1118,150 @@ impl Hearth {
             if let Some(e) = self.state.entries.remove(&id)
                 && e.kind == Kind::File
             {
-                self.finally_removed.insert(Hash::of(&e.bytes));
+                self.gone_for_good.push(Hash::of(&e.bytes));
             }
         }
+    }
+
+    /// Contents removed for good since the last call that are on Hearth
+    /// nowhere now (not in another file, a version or the trash).
+    pub fn take_gone_for_good(&mut self) -> Vec<Hash> {
+        let still = self.all_hashes();
+        let mut gone = std::mem::take(&mut self.gone_for_good);
+        gone.retain(|h| !still.contains(h));
+        gone.sort_unstable();
+        gone.dedup();
+        gone
+    }
+
+    // ----- refusals standing on paths ---------------------------------------
+
+    /// Writes to a path are refused from now on (a lock, the scanner,
+    /// quota).
+    pub fn refuse_path(&mut self, path: &str, r: Refusal) {
+        self.refused.insert(path.to_owned(), r.clone());
+        self.refused_since.insert((path.to_owned(), r));
+    }
+
+    /// A refusal on a path is lifted. Returns whether one stood.
+    pub fn unrefuse_path(&mut self, path: &str) -> bool {
+        self.refused.remove(path).is_some()
+    }
+
+    /// Whether one of these refusals stood, since the last settled point,
+    /// on `path`, on a folder above it, or (a lock) below it.
+    #[must_use]
+    pub fn refusal_stood(&self, path: &str, kinds: &[Refusal]) -> bool {
+        self.refused_since.iter().any(|(p, r)| {
+            kinds.contains(r)
+                && (path == p
+                    || path.starts_with(&format!("{p}/"))
+                    || (*r == Refusal::Locked && p.starts_with(&format!("{path}/"))))
+        })
+    }
+
+    /// A settled point is passed: only the refusals standing now count as
+    /// reasons from here on.
+    pub fn settled(&mut self) {
+        self.refused_since = self
+            .refused
+            .iter()
+            .map(|(p, r)| (p.clone(), r.clone()))
+            .collect();
+    }
+
+    // ----- mounts changing (section 4) ----------------------------------------
+
+    /// The rights of the share holding `path` are taken back to reading
+    /// only (5.2: rights are per mount; the tag changes). Returns false
+    /// when the path is in no share: the home mount's rights are the
+    /// person's own and nobody revokes them.
+    pub fn revoke_rights(&mut self, path: &str) -> bool {
+        let Some(id) = self
+            .split_path(path)
+            .filter(|(m, _)| m.kind == "share")
+            .map(|(m, _)| m.id.clone())
+        else {
+            return false;
+        };
+        let Some(m) = self.state.mounts.iter_mut().find(|m| m.id == id) else {
+            return false;
+        };
+        if m.perms == 1 {
+            return false;
+        }
+        self.revoked.entry(id).or_insert(m.perms);
+        m.perms = 1;
+        self.state.tag += 1;
+        true
+    }
+
+    /// The rights `revoke_rights` took from the share holding `path` are
+    /// given back. Returns whether any were.
+    pub fn restore_rights(&mut self, path: &str) -> bool {
+        let Some(id) = self.split_path(path).map(|(m, _)| m.id.clone()) else {
+            return false;
+        };
+        let Some(perms) = self.revoked.remove(&id) else {
+            return false;
+        };
+        if let Some(m) = self.state.mounts.iter_mut().find(|m| m.id == id) {
+            m.perms = perms;
+        }
+        self.state.tag += 1;
+        true
+    }
+
+    /// A share's rights are set (the owner changed them): the tag changes.
+    /// Returns false when no such share exists or nothing changes.
+    pub fn set_share_perms(&mut self, path: &str, perms: u32) -> bool {
+        let Some(m) = self
+            .state
+            .mounts
+            .iter_mut()
+            .find(|m| m.path == path && m.kind == "share")
+        else {
+            return false;
+        };
+        if m.perms == perms {
+            return false;
+        }
+        m.perms = perms;
+        self.state.tag += 1;
+        true
+    }
+
+    /// The person moves or renames a share in their tree (section 4: its
+    /// `path` changes, and the tag; no entry is renumbered). Returns
+    /// false when it cannot be done: no such share, the new place taken
+    /// or not directly in the home mount's root.
+    pub fn move_share(&mut self, from: &str, to: &str) -> bool {
+        if to.is_empty() || to.contains('/') || self.at_path(to).is_some() {
+            return false;
+        }
+        if self.state.mounts.iter().any(|m| m.path == to) {
+            return false;
+        }
+        let Some(m) = self
+            .state
+            .mounts
+            .iter_mut()
+            .find(|m| m.path == from && m.kind == "share")
+        else {
+            return false;
+        };
+        m.path = to.to_owned();
+        self.state.tag += 1;
+        true
+    }
+
+    /// Whether a present mount other than home sits at this path.
+    #[must_use]
+    pub fn is_mount_path(&self, path: &str) -> bool {
+        self.state
+            .mounts
+            .iter()
+            .any(|m| m.present && !m.path.is_empty() && m.path == path)
     }
 
     /// A share arrives or leaves (sync-api.md 4: the tag changes, no
@@ -968,9 +1283,44 @@ impl Hearth {
         true
     }
 
-    /// The instance is replaced by a new one (rebuilt, not restored).
+    /// The instance is replaced by a new one (rebuilt, not restored) that
+    /// holds the same files under the same ids.
     pub fn new_instance(&mut self) {
         self.instance = format!("inst-{:016x}", self.rng.draw());
+    }
+
+    /// The instance is replaced by a new, empty one: the same person and
+    /// mounts, no file in any of them, new ids and new epochs. The case
+    /// I6 is about: a device full of files meets a server that has none.
+    pub fn new_empty_instance(&mut self) {
+        self.instance = format!("inst-{:016x}", self.rng.draw());
+        let roots: Vec<u64> = self.state.mounts.iter().map(|m| m.root).collect();
+        let now = self.time.now_us();
+        let mut next = self.state.next_id;
+        let mut entries = BTreeMap::new();
+        for m in &mut self.state.mounts {
+            let mut root = self.state.entries[&m.root].clone();
+            root.id = next;
+            root.seq = 1;
+            root.mtime_us = now;
+            m.root = next;
+            entries.insert(next, root);
+            next += 1;
+        }
+        debug_assert_eq!(roots.len(), entries.len());
+        self.state.entries = entries;
+        self.state.next_id = next;
+        self.state.versions.clear();
+        self.state.uploads.clear();
+        for s in self.state.storages.values_mut() {
+            s.epoch = format!("e_{:012x}", self.rng.draw() >> 16);
+            s.head = 1;
+            s.markers.clear();
+            s.floor = 0;
+        }
+        self.state.tag += 1;
+        self.backup = None;
+        self.marks.clear();
     }
 }
 

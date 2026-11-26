@@ -1,5 +1,5 @@
 //! The runner: plays a scenario against real engines in the simulated
-//! world, with faults, crashes and settling, and judges every step.
+//! world, with faults, crashes and settling, and has every step judged.
 //!
 //! A run, from one seed (docs/sync.md 7.3):
 //!
@@ -9,28 +9,51 @@
 //!    number of steps the seed chooses (or `run n`), one device at a time,
 //!    the device chosen by the seed; so people act at any moment, also in
 //!    the middle of a transfer.
-//! 3. After every engine step the guarantees that must always hold are
-//!    judged (I1 to I6, I3 at every write, I11 after every crash).
-//! 4. At `settle` (and at the end) faults stop, every device comes back,
-//!    and the engines run until each is quiet: idle, and Hearth's wait has
-//!    nothing new. Then convergence and quiet are judged (I7 to I10), and
-//!    the world itself is compared: every device's disk against Hearth.
+//! 3. Every engine step is judged, the step a process dies or the power
+//!    is cut in included, and the first step after a deleted database
+//!    (`judge::step`; I11 after every crash).
+//! 4. At `settle` (and at the end) standing conditions are lifted (the
+//!    network returns, the root comes back, space is freed, Hearth serves
+//!    again) and the engines run until each is quiet: idle, and Hearth's
+//!    wait has nothing new. Numbered faults stay armed until they happen.
+//!    Then convergence and quiet are judged (`judge::settled`,
+//!    `judge::quiet`).
+//!
+//! Invariants:
+//!
+//! - One thread, no real time, every choice from a generator split from
+//!   the scenario's seed by a fixed label: the same scenario gives the
+//!   same log, byte for byte (I13). The log has no address, pointer or
+//!   real time in it.
+//! - People, the operator and faults act only between engine steps, with
+//!   one exception that is recorded as theirs: a file another program
+//!   rewrites while the engine reads it (`SimDisk::take_replaced`).
+//! - An engine is given no event the scenario does not name (R25): a
+//!   network change is told to it when its network came back, or when
+//!   the scenario says `fault network-change`.
+//! - Every engine step is judged with the observation and the files from
+//!   before it; there is always such an observation (it is read when the
+//!   world is built and after a database is deleted). No step is left
+//!   out because a process died in it.
+//! - The first finding stops the run: what follows a broken guarantee
+//!   says nothing more, and it is the first that is shrunk and replayed.
+//! - A numbered fault is never cleared: it happens, or the run ends with
+//!   it armed, and then it is counted (`RunReport::faults_armed`,
+//!   `faults_fired`) and, where the run requires its faults, found.
+//! - A paused device is not stepped, except for the two steps that check
+//!   it does nothing (`judge::paused_step`).
 //!
 //! A crash is the engine dropped and a new one built on the same store,
 //! after the process died at a numbered disk call or request (with the
 //! disk as a killed process or a power cut leaves it), or inside a commit
 //! of the store. Deleting the database is a new engine on an empty store.
-//!
-//! The log (`RunReport::log`) is one line per event and per step, with no
-//! address, pointer or real time in it, so two runs of one seed can be
-//! compared byte for byte (I13).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use hearth_sync_core::engine::{EngineError, Event, PauseReason, StepOutcome};
-use hearth_sync_core::guarantees::{self, DiskFile, Violation, WorldHashes};
+use hearth_sync_core::guarantees::{self, DiskFile, Violation};
 use hearth_sync_core::ids::Hash;
 use hearth_sync_core::names::LocalPath;
 use hearth_sync_core::observe::{Observation, Phase};
@@ -38,43 +61,33 @@ use hearth_sync_core::store::{Store, StoreError};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
 use crate::clock::{SimClock, WorldTime};
-use crate::disk::{RootState, SimDisk};
-use crate::hearth::{Hearth, Refusal};
-use crate::judge;
-use crate::link::Link;
+use crate::disk::{Death, RootState, SimDisk};
+pub use crate::finding::{Finding, Judge, Outcome};
+use crate::hearth::{Hearth, Refusal, Service};
+use crate::judge::{self, Found, Witness};
+use crate::link::{Link, Logged, NetFault, Standing};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
-use crate::scenario::{Act, Admin, DeviceSpec, Fault, Op, Scenario, Side, content_bytes};
+use crate::scenario::{
+    Act, Admin, DeviceSpec, Fault, Op, RefuseCode, Scenario, Side, content_bytes, op_text,
+};
 use crate::store::SimStore;
 
-/// Which judge found something.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Judge {
-    /// The engine's own guarantee functions (`hearth_sync_core::guarantees`)
-    /// fed with the simulated world.
-    Engine,
-    /// The simulator's own checks of the world (disks against Hearth,
-    /// quiet, the disk contract).
-    World,
-    /// The reference model's checkers.
-    Model,
-    /// The engine stopped with an error, or the run could not go on.
-    Run,
-}
-
-/// One broken promise found in a run.
+/// A deliberate breach of a guarantee by the world itself, for the tests
+/// that show the judges see it (tests/judges.rs). Never set by a set of
+/// runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Finding {
-    /// `I1` to `I13`, or `run`.
-    pub guarantee: String,
-    /// Who found it.
-    pub judge: Judge,
-    /// The engine step (counted over the run) it was found at.
-    pub tick: u64,
-    /// The device concerned.
-    pub device: Option<String>,
-    /// What was found.
-    pub detail: String,
+pub enum Sabotage {
+    /// In the step a device's process next dies, this file is removed
+    /// from its disk as a faulty engine would remove it.
+    RemoveAtDeath(String),
+    /// In the first engine step after a device's database was deleted,
+    /// this file is removed likewise.
+    RemoveAfterLostDatabase(String),
+    /// In the first engine step after this tick, this file is moved into
+    /// the holding area as an engine that never makes the conflict copy
+    /// would move it.
+    HoldAfter(u64, String),
 }
 
 /// The settings of a run.
@@ -84,13 +97,34 @@ pub struct RunConfig {
     pub settle_bound: u64,
     /// The most engine steps between two ops.
     pub max_interleave: u32,
+    /// Whether a numbered fault that never happened is a finding. Named
+    /// scenarios are written to provoke their faults, so there it is; a
+    /// generated scenario arms faults blindly, so there they are counted.
+    pub require_faults: bool,
+    /// See `Sabotage`.
+    pub sabotage: Option<Sabotage>,
 }
 
-impl Default for RunConfig {
-    fn default() -> Self {
+impl RunConfig {
+    /// The settings for scenarios written by hand: each must meet the
+    /// faults it arms.
+    #[must_use]
+    pub fn named() -> RunConfig {
         RunConfig {
             settle_bound: 20_000,
             max_interleave: 12,
+            require_faults: true,
+            sabotage: None,
+        }
+    }
+
+    /// The settings for generated scenarios: faults that never happen are
+    /// counted, not found.
+    #[must_use]
+    pub fn generated() -> RunConfig {
+        RunConfig {
+            require_faults: false,
+            ..RunConfig::named()
         }
     }
 }
@@ -106,8 +140,17 @@ pub struct RunReport {
     pub requests: u64,
     /// Simulated crashes, power cuts and deleted databases.
     pub crashes: u64,
+    /// The steps in which a process died.
+    pub deaths: Vec<u64>,
     /// Settles carried out.
     pub settles: u64,
+    /// Numbered faults armed.
+    pub faults_armed: u64,
+    /// Numbered faults that happened.
+    pub faults_fired: u64,
+    /// Whether the reference model judged the run: none when it was not
+    /// asked to, false when it has no words for something in the scenario.
+    pub model_judged: Option<bool>,
     /// What was found.
     pub findings: Vec<Finding>,
     /// The log, for people and for I13.
@@ -116,30 +159,30 @@ pub struct RunReport {
 
 impl RunReport {
     /// Whether anything was found.
+    #[must_use]
     pub fn failed(&self) -> bool {
         !self.findings.is_empty()
     }
 
+    /// How the run ended, as the lists of expected failures write it.
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        Outcome::of(&self.findings)
+    }
+
     /// A digest of the log (I13 compares two runs by it, and by the log).
+    #[must_use]
     pub fn digest(&self) -> Hash {
         Hash::of(self.log.join("\n").as_bytes())
     }
 
     /// The first findings, one line each.
+    #[must_use]
     pub fn summary(&self, n: usize) -> String {
         self.findings
             .iter()
             .take(n)
-            .map(|f| {
-                format!(
-                    "{} [{:?}] step {} {}: {}",
-                    f.guarantee,
-                    f.judge,
-                    f.tick,
-                    f.device.as_deref().unwrap_or("-"),
-                    f.detail
-                )
-            })
+            .map(Finding::line)
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -148,6 +191,7 @@ impl RunReport {
 /// The engine settings every simulated device uses: the plan's values,
 /// with transfer sizes small enough that files of a few kilobytes take the
 /// paths a large file takes (sessions, chunks, ranges, the hash check).
+#[must_use]
 pub fn sim_config(spec: &DeviceSpec) -> Config {
     let mut c = Config::recommended(&spec.name, spec.volume.rules());
     c.small_file_max = 4 << 10;
@@ -160,6 +204,9 @@ pub fn sim_config(spec: &DeviceSpec) -> Config {
 
 /// How far ahead a timer may be for a settling run to wait for it: the
 /// longest backoff (`Config::backoff_cap_ms`, five minutes) and a margin.
+/// The hourly retry of listed items and the six-hourly rescan are waited
+/// for only when a scenario lets the time pass (`admin wait`) or a change
+/// was missed by the watcher (then the rescan is what finds it).
 const RETRY_HORIZON_NS: i64 = 600 * 1_000_000_000;
 
 /// One device of a run.
@@ -173,18 +220,37 @@ struct Device {
     random: SimRng,
     sched: SimRng,
     engine: Option<Engine<SimStore>>,
+    /// The engine's observation after its last step.
     obs: Option<Observation>,
     paused: Option<PauseReason>,
     /// Idle, and the last wait said nothing was new.
     quiet: bool,
     /// The last step was idle and a wait followed it.
     waited: bool,
-    /// The next process death is a power cut.
-    power_on_death: bool,
-    /// A store power cut is armed.
-    store_cut: bool,
+    /// A cut inside the n-th write of the database is armed.
+    store_cut: Option<u32>,
     /// The watcher misses the next change.
     watcher_miss: bool,
+    /// Until this world time a change the watcher missed may be waiting
+    /// for the periodic scan: settling lets the time pass to it.
+    missed_until: Option<i64>,
+    /// The scenario's `confirm`, kept for the device's next pause up to
+    /// the end of the next settle.
+    confirm_pending: bool,
+    /// Steps still to be judged for quiet after a network change at a
+    /// settled point (R25).
+    quiet_watch: u8,
+    /// Its database was just deleted and it has not stepped since.
+    lost_database: bool,
+    /// Joins Hearth carried out for this device while it was away, to be
+    /// judged with its next step.
+    joined: Vec<Logged>,
+    /// What the world's judge remembers of it.
+    witness: Witness,
+    /// Numbered faults armed, by word, with the scenario's line.
+    armed: Vec<(&'static str, String)>,
+    /// How many of each word happened.
+    fired: BTreeMap<&'static str, usize>,
 }
 
 /// The world of one run.
@@ -202,6 +268,13 @@ pub struct World<'r> {
     tick: u64,
 }
 
+/// What one step left for its judges, beside the files.
+struct StepSeen {
+    root_before: RootState,
+    requests: Vec<Logged>,
+    replaced: BTreeSet<Hash>,
+}
+
 /// Runs one scenario to its end and reports.
 pub fn run(sc: &Scenario, cfg: &RunConfig, recorder: &mut dyn Recorder) -> RunReport {
     let mut w = World::new(sc, cfg, recorder);
@@ -210,19 +283,31 @@ pub fn run(sc: &Scenario, cfg: &RunConfig, recorder: &mut dyn Recorder) -> RunRe
         if w.stop() {
             break;
         }
-        match op {
-            Op::Run(n) => w.run_steps(u64::from(*n)),
-            _ => {
-                let k = w.rng.below(u64::from(w.cfg.max_interleave) + 1);
-                w.run_steps(k);
-                w.play(op);
-            }
+        if let Op::Run(n) = op {
+            w.run_steps(u64::from(*n));
+        } else {
+            let k = w.rng.below(u64::from(w.cfg.max_interleave) + 1);
+            w.run_steps(k);
+            w.play(op);
         }
     }
     if !w.stop() && !matches!(sc.ops.last(), Some(Op::Settle)) {
         w.play(&Op::Settle);
     }
+    w.finish();
     w.report
+}
+
+fn lp(s: &str) -> LocalPath {
+    LocalPath::from_strs(&s.split('/').collect::<Vec<_>>())
+}
+
+fn found(guarantee: &'static str, detail: String) -> Found {
+    Found {
+        guarantee,
+        path: None,
+        detail,
+    }
 }
 
 impl<'r> World<'r> {
@@ -234,17 +319,17 @@ impl<'r> World<'r> {
             .map(|m| (m.path.clone(), m.perms, m.trash, m.versions, m.at_start))
             .collect();
         let hearth = Rc::new(RefCell::new(Hearth::new(time.clone(), sc.seed, &shares)));
-        let devices = sc
-            .devices
-            .iter()
-            .enumerate()
-            .map(|(i, spec)| {
+        let devices = (7000u64..)
+            .zip(&sc.devices)
+            .map(|(volume_id, spec)| {
                 let dead = Rc::new(Cell::new(false));
-                let clock = Rc::new(SimClock::new(time.clone(), spec.utc_offset as i32));
+                // A time zone is hours from UTC: far inside an `i32`.
+                let offset = i32::try_from(spec.utc_offset).unwrap_or(0);
+                let clock = Rc::new(SimClock::new(time.clone(), offset));
                 let cfg = sim_config(spec);
                 let store = SimStore::new(MemStore::new(), dead.clone());
                 Device {
-                    disk: SimDisk::new(spec.volume, 7000 + i as u64, clock.clone(), dead.clone()),
+                    disk: SimDisk::new(spec.volume, volume_id, clock.clone(), dead.clone()),
                     link: Link::new(hearth.clone(), sc.seed, &spec.name, dead.clone()),
                     engine: Some(
                         Engine::new(store, cfg.clone())
@@ -260,13 +345,20 @@ impl<'r> World<'r> {
                     paused: None,
                     quiet: false,
                     waited: false,
-                    power_on_death: false,
-                    store_cut: false,
+                    store_cut: None,
                     watcher_miss: false,
+                    missed_until: None,
+                    confirm_pending: false,
+                    quiet_watch: 0,
+                    lost_database: false,
+                    joined: Vec::new(),
+                    witness: Witness::default(),
+                    armed: Vec::new(),
+                    fired: BTreeMap::new(),
                 }
             })
             .collect();
-        World {
+        let mut w = World {
             hearth,
             time,
             devices,
@@ -279,11 +371,14 @@ impl<'r> World<'r> {
             recorder,
             saved: BTreeSet::new(),
             tick: 0,
+        };
+        for d in 0..w.devices.len() {
+            w.observe(d);
         }
+        w
     }
 
-    /// Whether the run must stop (a finding was made: the first failure is
-    /// what is shrunk and replayed).
+    /// Whether the run must stop: a finding was made.
     fn stop(&self) -> bool {
         !self.report.findings.is_empty()
     }
@@ -292,23 +387,29 @@ impl<'r> World<'r> {
         self.report.log.push(line);
     }
 
-    fn find(&mut self, g: &str, judge: Judge, device: Option<&str>, detail: String) {
-        self.log(format!(
-            "FINDING {g} {judge:?} {}: {detail}",
-            device.unwrap_or("-")
-        ));
-        self.report.findings.push(Finding {
-            guarantee: g.to_owned(),
+    fn find(&mut self, judge: Judge, device: Option<&str>, x: Found) {
+        let f = Finding {
+            guarantee: x.guarantee.to_owned(),
             judge,
             tick: self.tick,
             device: device.map(str::to_owned),
-            detail,
-        });
+            path: x.path,
+            detail: x.detail,
+        };
+        self.log(format!("FINDING {}", f.line()));
+        self.report.findings.push(f);
     }
 
-    fn find_all(&mut self, judge: Judge, device: Option<&str>, vs: Vec<Violation>) {
+    fn find_all(&mut self, judge: Judge, device: Option<&str>, all: Vec<Found>) {
+        for x in all {
+            self.find(judge, device, x);
+        }
+    }
+
+    /// Findings of the engine's own guarantee functions.
+    fn find_engine(&mut self, device: &str, vs: Vec<Violation>) {
         for v in vs {
-            self.find(v.guarantee, judge, device, v.detail);
+            self.find(Judge::Engine, Some(device), found(v.guarantee, v.detail));
         }
     }
 
@@ -322,8 +423,13 @@ impl<'r> World<'r> {
         self.recorder.event(e, &view);
     }
 
-    fn device_index(&self, name: &str) -> Option<usize> {
-        self.devices.iter().position(|d| d.spec.name == name)
+    /// The device a scenario's op names. The reader refuses a name the
+    /// header does not have, so a miss here is a bug of the simulator.
+    fn device_index(&self, name: &str) -> usize {
+        self.devices
+            .iter()
+            .position(|d| d.spec.name == name)
+            .unwrap_or_else(|| panic!("the scenario names a device it does not have: {name:?}"))
     }
 
     fn note_hearth_contents(&mut self) {
@@ -358,6 +464,8 @@ impl<'r> World<'r> {
         let tick = self.tick;
         let before_files = self.devices[d].disk.files();
         let before_obs = self.devices[d].obs.clone();
+        let root_before = self.devices[d].disk.root_state();
+        let was_paused = self.devices[d].paused.is_some();
         let mark = self.hearth.borrow().change_mark();
         let dev = &mut self.devices[d];
         let Some(engine) = dev.engine.as_mut() else {
@@ -371,6 +479,7 @@ impl<'r> World<'r> {
             scheduler: &mut dev.sched,
         };
         let out = engine.step(&mut env);
+        let mut newly_paused = None;
         let line = match &out {
             Ok(StepOutcome::Worked) => {
                 dev.waited = false;
@@ -382,11 +491,12 @@ impl<'r> World<'r> {
                     // Idle twice with a wait between: quiet, unless a timer
                     // of a retry is near (within the longest backoff, five
                     // minutes: docs/sync.md 3.10); then time moves on to
-                    // it. The hourly retry of listed problems and the
-                    // six-hourly rescan are not waited for.
-                    let horizon = RETRY_HORIZON_NS;
+                    // it. A change the watcher missed waits for the
+                    // periodic scan, however far that is.
+                    let now = dev.clock.now_ns();
+                    let scan_due = dev.missed_until.is_some_and(|t| self.time.now_ns() < t);
                     match wake_at {
-                        Some(t) if t - dev.clock.now_ns() <= horizon => {
+                        Some(t) if t - now <= RETRY_HORIZON_NS || scan_due => {
                             let skew = dev.clock.skew_ns();
                             self.time.advance_to(t - skew);
                             dev.waited = false;
@@ -414,21 +524,49 @@ impl<'r> World<'r> {
                 }
             }
             Ok(StepOutcome::Paused(p)) => {
+                if dev.paused.is_none() {
+                    newly_paused = Some(p.clone());
+                }
                 dev.paused = Some(p.clone());
                 format!("paused: {}", pause_word(p))
             }
             Err(e) => format!("error: {e}"),
         };
         let name = dev.spec.name.clone();
-        let died = dev.dead.get() || matches!(out, Err(EngineError::Store(StoreError::Injected)));
+        // How the process ended, if it did: at a numbered disk call, at a
+        // request, or inside a write of the database (a power cut).
+        let store_cut =
+            !dev.dead.get() && matches!(out, Err(EngineError::Store(StoreError::Injected)));
+        let death = match (dev.disk.take_death(), dev.dead.get(), store_cut) {
+            (Some(death), _, _) => Some(death),
+            (None, true, _) => Some(Death::Kill),
+            (None, false, true) => Some(Death::PowerCut),
+            (None, false, false) => None,
+        };
+        if store_cut {
+            dev.store_cut = None;
+            *dev.fired.entry("store-cut").or_default() += 1;
+        }
         let other_error = match &out {
-            Err(EngineError::Store(StoreError::Injected)) => None,
-            Err(e) if !dev.dead.get() => Some(e.to_string()),
+            Err(e) if death.is_none() => Some(e.to_string()),
             _ => None,
         };
+        let still_paused = matches!(out, Ok(StepOutcome::Paused(_)));
         let logged = dev.link.take_log();
         let i3 = dev.link.take_i3();
         let breaches = dev.disk.take_breaches();
+        let replaced = dev.disk.take_replaced();
+        for word in dev
+            .link
+            .take_fired()
+            .into_iter()
+            .chain(dev.disk.take_fired())
+        {
+            *dev.fired.entry(word).or_default() += 1;
+        }
+        if !replaced.is_empty() {
+            dev.witness.altered();
+        }
         self.log(format!("t{tick} {name}: {line}"));
         for l in &logged {
             self.log(format!(
@@ -437,27 +575,30 @@ impl<'r> World<'r> {
             ));
         }
         self.report.requests += logged.len() as u64;
-        self.find_all(Judge::Engine, Some(&name), i3);
+        self.find_engine(&name, i3);
         for b in breaches {
-            self.find("I1", Judge::World, Some(&name), b);
+            self.find(Judge::World, Some(&name), found("I1", b));
         }
         if let Some(e) = other_error {
             self.find(
-                "run",
                 Judge::Run,
                 Some(&name),
-                format!("the engine stopped: {e}"),
+                found("run", format!("the engine stopped: {e}")),
             );
         }
-        // The request events, then what changed on the disk.
-        for l in logged {
+        // Joins Hearth carried out for sessions whose device was away:
+        // each is that device's write, recorded now and judged with that
+        // device's next step.
+        self.note_joins();
+        for l in &logged {
             self.record(SimEvent::Request {
                 device: name.clone(),
-                logged: l,
+                logged: l.clone(),
             });
         }
-        if died {
-            self.crash(d, "process died");
+        self.sabotage(d, death.is_some());
+        if let Some(death) = death {
+            self.crash(d, death);
         } else {
             self.observe(d);
         }
@@ -472,15 +613,98 @@ impl<'r> World<'r> {
             }
         }
         let after_files = self.devices[d].disk.files();
-        if before_files != after_files {
-            self.record(SimEvent::Disk {
+        self.record_disk(d, &before_files, &after_files);
+        let mut requests = std::mem::take(&mut self.devices[d].joined);
+        requests.extend(logged);
+        let seen = StepSeen {
+            root_before,
+            requests,
+            replaced,
+        };
+        if let Some(obs) = &before_obs {
+            self.judge_step(d, obs, &before_files, &after_files, &seen);
+        }
+        if was_paused {
+            let all = judge::paused_step(still_paused, &seen.requests, &before_files, &after_files);
+            self.find_all(Judge::World, Some(&name), all);
+        }
+        if self.devices[d].quiet_watch > 0 {
+            // R25: after a network change at a settled point, a new wait
+            // and nothing else.
+            self.devices[d].quiet_watch -= 1;
+            let all = judge::quiet(&seen.requests, &before_files, &after_files);
+            self.find_all(Judge::World, Some(&name), all);
+        }
+        if let Some(p) = newly_paused {
+            self.paused(d, &p);
+        }
+    }
+
+    /// Attributes the joins Hearth carried out to the devices that
+    /// started their sessions.
+    fn note_joins(&mut self) {
+        let joins = self.hearth.borrow_mut().take_joins();
+        for j in joins {
+            let Some(owner) = self
+                .devices
+                .iter()
+                .position(|x| x.link.started_session(&j.session))
+            else {
+                continue;
+            };
+            let logged = Logged::of_join(&j);
+            let device = self.devices[owner].spec.name.clone();
+            self.log(format!(
+                "  {device} -> upload-join {:?} (after a 202)",
+                j.path
+            ));
+            self.devices[owner].joined.push(logged.clone());
+            self.record(SimEvent::Request { device, logged });
+        }
+    }
+
+    /// Carries out the configured sabotage, if this is its moment.
+    fn sabotage(&mut self, d: usize, died: bool) {
+        let lost_database = std::mem::take(&mut self.devices[d].lost_database);
+        let (path, hold) = match &self.cfg.sabotage {
+            Some(Sabotage::RemoveAtDeath(p)) if died => (p.clone(), false),
+            Some(Sabotage::RemoveAfterLostDatabase(p)) if lost_database => (p.clone(), false),
+            Some(Sabotage::HoldAfter(t, p)) if self.tick > *t => (p.clone(), true),
+            _ => return,
+        };
+        let disk = &mut self.devices[d].disk;
+        let done = if hold {
+            disk.rogue_hold(&lp(&path))
+        } else {
+            disk.rogue_remove(&lp(&path))
+        };
+        if done {
+            self.cfg.sabotage = None;
+            self.log(format!("  sabotage: {path:?} taken away"));
+        }
+    }
+
+    /// Records what a step changed on a device's disk.
+    fn record_disk(&mut self, d: usize, before: &[DiskFile], after: &[DiskFile]) {
+        if before == after {
+            return;
+        }
+        let name = self.devices[d].spec.name.clone();
+        // An entry of the holding area that is on the disk no more was
+        // emptied (the model's `Purge`).
+        let ids: BTreeSet<u128> = after.iter().map(|f| f.file_id.id).collect();
+        if before
+            .iter()
+            .any(|f| judge::in_held(&f.path) && !ids.contains(&f.file_id.id))
+        {
+            self.record(SimEvent::Purge {
                 device: name.clone(),
-                what: disk_change(&before_files, &after_files),
             });
         }
-        if !died && let Some(obs) = before_obs {
-            self.judge_step(d, &obs, &before_files, &after_files);
-        }
+        self.record(SimEvent::Disk {
+            device: name,
+            what: judge::disk_change(before, after),
+        });
     }
 
     /// Reads the engine's observation of device `d`.
@@ -491,94 +715,74 @@ impl<'r> World<'r> {
             Some(Err(e)) => {
                 let name = dev.spec.name.clone();
                 self.find(
-                    "run",
                     Judge::Run,
                     Some(&name),
-                    format!("observe failed: {e}"),
+                    found("run", format!("observe failed: {e}")),
                 );
             }
             None => {}
         }
     }
 
-    /// The guarantees that hold after every step (I1, I2, I4, I5, I6).
+    /// Has one step judged: by the world's judge (I1, I2, I3, I5, I6) and
+    /// by the engine's own functions where they add a second opinion (I4,
+    /// I6).
     fn judge_step(
         &mut self,
         d: usize,
         before_obs: &Observation,
         before: &[DiskFile],
         after: &[DiskFile],
+        seen: &StepSeen,
     ) {
         let name = self.devices[d].spec.name.clone();
         let hearth_hashes = self.hearth.borrow().all_hashes();
-        let finally = self.hearth.borrow().finally_removed.clone();
-        // I1: what was on the device and saved is still on it or on Hearth;
-        // a holding-area entry may go once Hearth's trash was emptied by
-        // the person (the plan's stated limit, docs/sync.md 2).
-        let candidates: BTreeSet<Hash> = before
-            .iter()
-            .filter(|f| self.saved.contains(&f.hash))
-            .filter(|f| !(judge::in_held(&f.path) && finally.contains(&f.hash)))
-            // A download just begun is an empty temp file, not saved bytes.
-            .filter(|f| !(judge::in_tmp(&f.path) && f.size == 0))
-            .map(|f| f.hash)
-            .collect();
-        let world = WorldHashes {
-            device: after.iter().map(|f| f.hash).collect(),
-            hearth: hearth_hashes,
+        let tick = self.tick;
+        let dev = &mut self.devices[d];
+        let facts = judge::StepFacts {
+            before,
+            after,
+            before_obs,
+            after_obs: dev.obs.as_ref(),
+            disk: &dev.disk,
+            root_before: seen.root_before,
+            saved: &self.saved,
+            hearth: &hearth_hashes,
+            requests: &seen.requests,
+            replaced_meanwhile: &seen.replaced,
+            tick,
         };
-        let v = guarantees::i1_saved_bytes_present(&candidates, &world);
-        self.find_all(Judge::Engine, Some(&name), v);
-        // I2 speaks of files at real names; the engine's temp files and
-        // holding area are its own.
-        let real = |fs: &[DiskFile]| -> Vec<DiskFile> {
-            fs.iter()
-                .filter(|f| !judge::engine_path(&f.path))
-                .cloned()
-                .collect()
-        };
-        let v = guarantees::i2_no_unsynced_overwrite(before_obs, &real(before), after);
-        // Only what a person saved counts (the engine's half-made temp files
-        // and a power cut's torn leftovers are not saved bytes).
-        let v: Vec<Violation> = v
-            .into_iter()
-            .filter(|x| self.saved.iter().any(|h| x.detail.contains(&h.hex())))
-            .collect();
-        self.find_all(Judge::Engine, Some(&name), v);
-        let v = guarantees::i4_nothing_half_written(after, &self.saved);
-        let root_present = self.devices[d].disk.root_state() == RootState::Present;
-        let obs = self.devices[d].obs.clone();
-        self.find_all(Judge::Engine, Some(&name), v);
-        if let Some(obs) = obs {
-            let dev = &self.devices[d];
-            // The function judges "unchanged" by id, size and mtime; a
-            // person's program may keep both size and mtime across an
-            // edit (docs/sync.md 7.3, "time"), which the change time shows
-            // and the engine sees. Such a file has changed.
-            let v: Vec<Violation> = guarantees::i5_hashes_verified(&obs, after)
-                .into_iter()
-                .filter(|x| !judge::changed_since_recorded(&x.detail, &obs, &dev.disk))
-                .collect();
-            self.find_all(Judge::Engine, Some(&name), v);
-            let v = guarantees::i6_no_deletion_from_missing_root(&obs, root_present);
-            self.find_all(Judge::Engine, Some(&name), v);
-        }
+        let all = judge::step(&mut dev.witness, &facts);
+        let i4 = guarantees::i4_nothing_half_written(after, &self.saved);
+        let i6 = dev.obs.as_ref().map_or_else(Vec::new, |obs| {
+            guarantees::i6_no_deletion_from_missing_root(
+                obs,
+                seen.root_before == RootState::Present,
+            )
+        });
+        self.find_all(Judge::World, Some(&name), all);
+        self.find_engine(&name, i4);
+        self.find_engine(&name, i6);
     }
 
-    /// The process of device `d` died (or its power went): a new engine on
-    /// the same store, the disk as the death left it.
-    fn crash(&mut self, d: usize, why: &str) {
+    /// The process of device `d` died: a new engine on the same store, the
+    /// disk as the death left it.
+    fn crash(&mut self, d: usize, death: Death) {
         self.report.crashes += 1;
+        self.report.deaths.push(self.tick);
         let dev = &mut self.devices[d];
-        let power = dev.power_on_death || dev.store_cut;
-        dev.power_on_death = false;
-        dev.store_cut = false;
-        let mut line = format!("{}: {why}", dev.spec.name);
-        if power {
+        let mut line = format!(
+            "{}: process died ({})",
+            dev.spec.name,
+            match death {
+                Death::Kill => "killed",
+                Death::PowerCut => "power cut",
+            }
+        );
+        if death == Death::PowerCut {
             line.push_str("; ");
             line.push_str(&dev.disk.power_cut(&mut dev.random));
         }
-        dev.disk.faults.kill_at = None;
         let mut store = dev
             .engine
             .take()
@@ -587,28 +791,53 @@ impl<'r> World<'r> {
         store.fail_writes_after(None);
         dev.dead.set(false);
         let consistent = guarantees::i11_store_consistent(&store);
-        dev.engine = Some(Engine::new(store, dev.cfg.clone()).expect("valid settings"));
+        let mut engine = Engine::new(store, dev.cfg.clone()).expect("valid settings");
+        // A database cut armed and not yet met counts again from the
+        // restart: the store keeps no count across one.
+        if let Some(n) = dev.store_cut {
+            engine.store_mut().fail_writes_after(Some(n as usize));
+        }
+        dev.engine = Some(engine);
         dev.quiet = false;
         dev.waited = false;
         dev.paused = None;
+        dev.witness.restarted(false);
         let name = dev.spec.name.clone();
         self.log(line);
         match consistent {
-            Ok(v) => self.find_all(Judge::Engine, Some(&name), v),
+            Ok(v) => self.find_engine(&name, v),
             Err(e) => self.find(
-                "I11",
                 Judge::Engine,
                 Some(&name),
-                format!("store unreadable: {e}"),
+                found("I11", format!("store unreadable: {e}")),
             ),
         }
         self.observe(d);
     }
 
+    /// A device has just paused: the pause is checked, the engine is
+    /// shown to do nothing while paused, and a confirmation the scenario
+    /// already gave is applied.
+    fn paused(&mut self, d: usize, p: &PauseReason) {
+        let name = self.devices[d].spec.name.clone();
+        let due = judge::pause_is_due(p, &self.devices[d].cfg);
+        self.find_all(Judge::World, Some(&name), due);
+        for _ in 0..2 {
+            if self.stop() || self.devices[d].paused.is_none() {
+                return;
+            }
+            self.step(d);
+        }
+        if self.devices[d].confirm_pending && self.devices[d].paused.is_some() {
+            self.devices[d].confirm_pending = false;
+            self.answer_pause(d);
+        }
+    }
+
     // ----- ops --------------------------------------------------------------
 
     fn play(&mut self, op: &Op) {
-        self.log(format!("op {}", crate::scenario::op_text(op)));
+        self.log(format!("op {}", op_text(op)));
         match op {
             Op::Person { side, act } => {
                 let applied = match side {
@@ -624,12 +853,13 @@ impl<'r> World<'r> {
                 });
             }
             Op::Admin(a) => {
-                self.admin(a);
+                let applied = self.admin(a);
+                self.log(format!("  applied {applied}"));
                 self.note_hearth_contents();
                 self.record(SimEvent::Admin(a.clone()));
             }
             Op::Fault { device, fault } => {
-                self.fault(device, fault);
+                self.fault(device, fault, &op_text(op));
                 self.record(SimEvent::Fault {
                     device: device.clone(),
                     fault: fault.clone(),
@@ -672,8 +902,12 @@ impl<'r> World<'r> {
                         && h.web_write(path, content_bytes(content), true)
                 }
             },
+            Act::Restore { path } => h.web_restore(path),
+            // Not things a person does in the web app.
             Act::Symlink { .. } | Act::Touch { .. } => false,
         };
+        // What a person removes for good is their doing, nobody's write.
+        let _ = h.take_gone_for_good();
         drop(h);
         if let Act::Create { content, .. }
         | Act::Edit { content, .. }
@@ -688,13 +922,14 @@ impl<'r> World<'r> {
     }
 
     fn device_act(&mut self, name: &str, act: &Act) -> bool {
-        let Some(d) = self.device_index(name) else {
-            return false;
-        };
+        let d = self.device_index(name);
         let shift = self.mtime_shift();
         let now_ns = self.time.now_ns();
+        let rescan_ns = i64::try_from(self.devices[d].cfg.rescan_interval_s)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000_000_000);
         let dev = &mut self.devices[d];
-        let lp = |s: &str| LocalPath::from_strs(&s.split('/').collect::<Vec<_>>());
+        let before: BTreeSet<Hash> = real_contents(&dev.disk);
         let disk = &mut dev.disk;
         let mut touched: Vec<LocalPath> = Vec::new();
         let ok = match act {
@@ -766,7 +1001,19 @@ impl<'r> World<'r> {
                 };
                 disk.content(&p).is_some() && disk.person_set_mtime(&p, t).is_ok()
             }
+            // The trash is Hearth's: restored in the web app only (the
+            // reader refuses it on a device).
+            Act::Restore { .. } => false,
         };
+        // The disk notes what a person's save replaced for an engine step
+        // in progress; between steps the comparison below says it.
+        let _ = dev.disk.take_replaced();
+        let after = real_contents(&dev.disk);
+        dev.witness
+            .person_removed(before.difference(&after).copied());
+        for h in after.difference(&before) {
+            dev.witness.person_saved(*h);
+        }
         if let Act::Create { content, .. }
         | Act::Edit { content, .. }
         | Act::Retype { content, .. } = act
@@ -779,6 +1026,8 @@ impl<'r> World<'r> {
             dev.waited = false;
             if dev.watcher_miss {
                 dev.watcher_miss = false;
+                *dev.fired.entry("watcher-miss").or_default() += 1;
+                dev.missed_until = Some(now_ns.saturating_add(rescan_ns));
             } else if let Some(e) = dev.engine.as_mut() {
                 for p in touched {
                     e.notify(Event::FolderChanged(
@@ -803,217 +1052,302 @@ impl<'r> World<'r> {
         }
     }
 
-    fn admin(&mut self, a: &Admin) {
+    /// The operator's act; whether it changed anything.
+    fn admin(&mut self, a: &Admin) -> bool {
         let mut h = self.hearth.borrow_mut();
-        match a {
-            Admin::ShareArrive(p) => {
-                h.set_share_present(p, true);
+        let applied = match a {
+            Admin::ShareArrive(p) => h.set_share_present(p, true),
+            Admin::ShareLeave(p) => h.set_share_present(p, false),
+            Admin::Restore => h.restore(),
+            Admin::RestoreByHand => h.restore_by_hand(),
+            Admin::Restart => {
+                h.restart();
+                true
             }
-            Admin::ShareLeave(p) => {
-                h.set_share_present(p, false);
+            Admin::CursorExpire => {
+                h.expire_cursors();
+                true
             }
-            Admin::Restore => {
-                h.restore();
+            Admin::EmptyTrash => {
+                h.empty_trash();
+                true
             }
-            Admin::Restart => h.restart(),
-            Admin::CursorExpire => h.expire_cursors(),
-            Admin::EmptyTrash => h.empty_trash(),
-            Admin::Refuse(p, code) => {
-                let r = match code.as_str() {
-                    "locked" => Refusal::Locked,
-                    "quota" => Refusal::Quota,
-                    "virus" => Refusal::Infected,
-                    _ => Refusal::Forbidden,
-                };
-                h.refused.insert(p.clone(), r);
-            }
+            Admin::Refuse(p, code) => match code {
+                RefuseCode::Locked => {
+                    h.refuse_path(p, Refusal::Locked);
+                    true
+                }
+                RefuseCode::Quota => {
+                    h.refuse_path(p, Refusal::Quota);
+                    true
+                }
+                RefuseCode::Virus => {
+                    h.refuse_path(p, Refusal::Infected);
+                    true
+                }
+                // Rights are per mount (sync-api.md 5.2): a revoked right
+                // is the share's `perms` lowered, with the tag.
+                RefuseCode::Forbidden => h.revoke_rights(p),
+            },
             Admin::Unrefuse(p) => {
-                h.refused.remove(p);
+                let lifted = h.unrefuse_path(p);
+                h.restore_rights(p) || lifted
             }
-            Admin::NewInstance => h.new_instance(),
-            Admin::Quota(n) => h.quota = Some(*n),
-            Admin::BackendChange(p, c) => {
-                h.backend_change(p, content_bytes(c));
+            Admin::NewInstance => {
+                h.new_instance();
+                true
             }
-            Admin::HashAll => h.web_hash_all(),
-        }
+            Admin::NewInstanceEmpty => {
+                h.new_empty_instance();
+                true
+            }
+            Admin::Quota(n) => {
+                h.quota = Some(*n);
+                true
+            }
+            Admin::BackendChange(p, c) => h.backend_change(p, content_bytes(c)),
+            Admin::HashAll => {
+                h.web_hash_all();
+                true
+            }
+            Admin::ShareMove(from, to) => h.move_share(from, to),
+            Admin::SharePerms(p, perms) => h.set_share_perms(p, *perms),
+            Admin::Maintenance(on) => {
+                h.service = if *on {
+                    Service::Maintenance
+                } else {
+                    Service::Up
+                };
+                true
+            }
+            Admin::Wait(seconds) => {
+                let ns = i64::try_from(*seconds)
+                    .unwrap_or(i64::MAX)
+                    .saturating_mul(1_000_000_000);
+                self.time.advance(ns);
+                true
+            }
+        };
+        // What the operator or a person removed for good is their doing.
+        let _ = h.take_gone_for_good();
         drop(h);
         if let Admin::BackendChange(_, c) = a {
             self.saved.insert(Hash::of(&content_bytes(c)));
         }
         self.wake_all();
+        applied
     }
 
-    fn fault(&mut self, name: &str, f: &Fault) {
-        let Some(d) = self.device_index(name) else {
-            return;
-        };
+    /// Arms or lifts a fault on a device. `text` is the scenario's line,
+    /// kept for the report of a numbered fault that never happens.
+    fn fault(&mut self, name: &str, f: &Fault, text: &str) {
+        let d = self.device_index(name);
+        if let Some(word) = f.once() {
+            self.devices[d].armed.push((word, text.to_owned()));
+        }
         let dev = &mut self.devices[d];
+        let was_quiet = dev.quiet;
         dev.quiet = false;
         dev.waited = false;
-        let disk_at = |dev: &Device, n: u32| dev.disk.calls() + u64::from(n.max(1));
+        let calls = dev.disk.calls();
+        let disk_at = |n: u32| calls + u64::from(n.max(1));
         match f {
             Fault::Offline => dev.link.faults.offline = true,
             Fault::Online => {
-                dev.link.faults.offline = false;
-                if let Some(e) = dev.engine.as_mut() {
+                if std::mem::take(&mut dev.link.faults.offline)
+                    && let Some(e) = dev.engine.as_mut()
+                {
                     e.notify(Event::NetworkChanged);
                 }
             }
-            Fault::Drop(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.drop_at.insert(at);
-            }
-            Fault::Stall(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.stall_at.insert(at);
-            }
-            Fault::LoseAnswer(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.lose_at.insert(at);
-            }
-            Fault::Throttle(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.throttle_at.insert(at);
-            }
-            Fault::ServerError(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.error_at.insert(at);
-            }
-            Fault::Unavailable(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.unavailable_at.insert(at);
-            }
-            Fault::Duplicate(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.duplicate_at.insert(at);
-            }
-            Fault::KillAtRequest(n) => {
-                let at = dev.link.at(u64::from(*n));
-                dev.link.faults.kill_at.insert(at);
-            }
+            Fault::Drop(n) => dev.link.arm(NetFault::Drop, u64::from(*n)),
+            Fault::Stall(n) => dev.link.arm(NetFault::Stall, u64::from(*n)),
+            Fault::LoseAnswer(n) => dev.link.arm(NetFault::Lose, u64::from(*n)),
+            Fault::Throttle(n) => dev.link.arm(NetFault::Throttle, u64::from(*n)),
+            Fault::ServerError(n) => dev.link.arm(NetFault::Error, u64::from(*n)),
+            Fault::Unavailable(n) => dev.link.arm(NetFault::Unavailable, u64::from(*n)),
+            Fault::Draining(n) => dev.link.arm(NetFault::Draining, u64::from(*n)),
+            Fault::Duplicate(n) => dev.link.arm(NetFault::Duplicate, u64::from(*n)),
+            Fault::KillAtRequest(n) => dev.link.arm(NetFault::Kill, u64::from(*n)),
             Fault::Corrupt(n) => {
-                let at = dev.link.download_at(u64::from(*n));
-                dev.link.faults.corrupt_read_at.insert(at);
+                dev.link.arm_corrupt_read(u64::from(*n));
+                dev.witness.altered();
+            }
+            Fault::CorruptUpload(n) => {
+                dev.link.arm_corrupt_upload(u64::from(*n));
+                dev.witness.altered();
             }
             Fault::Crash(n) => {
-                dev.disk.faults.kill_at = Some(disk_at(dev, *n));
-                dev.power_on_death = false;
+                dev.disk.faults.kill_at.insert(disk_at(*n), Death::Kill);
             }
             Fault::PowerCut(n) => {
-                dev.disk.faults.kill_at = Some(disk_at(dev, *n));
-                dev.power_on_death = true;
+                dev.disk.faults.kill_at.insert(disk_at(*n), Death::PowerCut);
             }
             Fault::StoreCut(n) => {
                 if let Some(e) = dev.engine.as_mut() {
                     e.store_mut().fail_writes_after(Some(*n as usize));
-                    dev.store_cut = true;
+                    dev.store_cut = Some(*n);
                 }
             }
             Fault::DiskFull(n) => {
-                dev.disk.faults.full_at = Some(dev.disk.writes() + u64::from((*n).max(1)));
+                let at = dev.disk.writes() + u64::from((*n).max(1));
+                dev.disk.faults.full_at.insert(at);
             }
             Fault::Deny(p) => {
                 let keys = path_keys(&dev.disk, p);
-                dev.disk.faults.denied.insert(keys);
+                dev.disk.deny(keys);
+                dev.witness.blocked(p);
             }
             Fault::InUse(p) => {
                 let keys = path_keys(&dev.disk, p);
-                dev.disk.faults.in_use.insert(keys);
+                dev.disk.hold_open(keys);
+                dev.witness.blocked(p);
             }
             Fault::Bitrot(n) => {
-                dev.disk.faults.bitrot_at = Some(dev.disk.reads() + u64::from((*n).max(1)))
+                let at = dev.disk.reads() + u64::from((*n).max(1));
+                dev.disk.faults.bitrot_at.insert(at);
+                dev.witness.altered();
+            }
+            Fault::ChangeDuringRead(p, c) => {
+                let bytes = content_bytes(c);
+                self.saved.insert(Hash::of(&bytes));
+                let dev = &mut self.devices[d];
+                dev.disk.faults.change_during_read = Some((path_keys(&dev.disk, p), bytes));
             }
             Fault::Skew(s) => dev.clock.skew(*s),
-            Fault::RootVanish => dev.disk.root_vanish(),
+            Fault::RootVanish => {
+                let line = dev.disk.root_vanish(&mut dev.random);
+                self.log(format!("  {line}"));
+            }
+            Fault::RootReplaced => {
+                let line = dev.disk.root_replace(&mut dev.random);
+                self.log(format!("  {line}"));
+            }
+            Fault::VolumeChanged => dev.disk.volume_change(),
             Fault::RootBack => dev.disk.root_back(),
-            Fault::RootReplaced => dev.disk.root_replace(),
             Fault::WatcherOverflow => {
                 if let Some(e) = dev.engine.as_mut() {
                     e.notify(Event::WatcherOverflow);
                 }
             }
             Fault::WatcherMiss => dev.watcher_miss = true,
+            Fault::NetworkChange => {
+                // R25: a settled engine told only that the network
+                // changed starts a new wait and does nothing else. Its
+                // next steps are judged for that.
+                if was_quiet {
+                    dev.quiet_watch = 4;
+                }
+                if let Some(e) = dev.engine.as_mut() {
+                    e.notify(Event::NetworkChanged);
+                }
+            }
+            Fault::SignedOut => dev.link.faults.refused = Some(Standing::SignedOut),
+            Fault::Revoked => dev.link.faults.refused = Some(Standing::Revoked),
+            Fault::ClientRefused => dev.link.faults.refused = Some(Standing::ClientRefused),
+            Fault::AccountDisabled => dev.link.faults.refused = Some(Standing::AccountDisabled),
+            Fault::ApiUnsupported => dev.link.faults.refused = Some(Standing::ApiUnsupported),
+            Fault::Served => dev.link.faults.refused = None,
             Fault::DbDeleted => {
                 self.report.crashes += 1;
                 dev.engine = None;
                 let store = SimStore::new(MemStore::new(), dev.dead.clone());
                 dev.engine = Some(Engine::new(store, dev.cfg.clone()).expect("valid settings"));
+                dev.store_cut = None;
                 dev.link.forget_seen();
                 dev.paused = None;
-                dev.obs = None;
+                dev.lost_database = true;
+                dev.witness.restarted(true);
+                // What the new engine records (nothing) is what its first
+                // step is judged against.
+                self.observe(d);
             }
         }
     }
 
+    /// The scenario's `confirm`: answers the device's present pause, or
+    /// is kept for its next one, up to the end of the next settle (a
+    /// scenario writes `confirm` on the line after the act that will make
+    /// the engine pause, before the engine has had a step to notice).
     fn confirm(&mut self, name: &str) {
-        let Some(d) = self.device_index(name) else {
-            return;
-        };
+        let d = self.device_index(name);
+        if self.devices[d].paused.is_some() {
+            self.answer_pause(d);
+        } else {
+            self.devices[d].confirm_pending = true;
+            self.log("  kept for the next pause".to_owned());
+        }
+    }
+
+    /// The person says "go on" to the pause device `d` is in.
+    fn answer_pause(&mut self, d: usize) {
         let dev = &mut self.devices[d];
         let Some(e) = dev.engine.as_mut() else { return };
+        let mut failed = None;
         match dev.paused.take() {
             Some(PauseReason::MassChange(v)) => e.approve_mass_change(v.token),
             Some(PauseReason::InstanceChanged { .. }) => {
-                if let Err(err) = e.confirm_new_instance() {
-                    let name = name.to_owned();
-                    self.find(
-                        "run",
-                        Judge::Run,
-                        Some(&name),
-                        format!("confirm failed: {err}"),
-                    );
-                    return;
-                }
+                failed = e.confirm_new_instance().err();
+            }
+            // R5: the folder found in the root's place becomes the root.
+            Some(PauseReason::RootUnavailable) if dev.disk.root_state() == RootState::Replaced => {
+                dev.disk.root_accept();
+                let mut env = Env {
+                    fs: &mut dev.disk,
+                    remote: &mut dev.link,
+                    clock: &*dev.clock,
+                    random: &mut dev.random,
+                    scheduler: &mut dev.sched,
+                };
+                failed = e.confirm_replaced_root(&mut env).err();
             }
             Some(_) => e.resume(),
             None => {}
         }
-        let dev = &mut self.devices[d];
         dev.quiet = false;
         dev.waited = false;
+        let name = dev.spec.name.clone();
+        self.log(format!("  {name}: pause answered"));
+        if let Some(err) = failed {
+            self.find(
+                Judge::Run,
+                Some(&name),
+                found("run", format!("confirm failed: {err}")),
+            );
+        }
+        self.observe(d);
     }
 
     // ----- settling ---------------------------------------------------------
 
-    /// Faults stop, everything comes back and settles; then convergence and
-    /// quiet are judged.
+    /// Standing conditions are lifted, everything settles; then
+    /// convergence and quiet are judged. Numbered faults stay armed: one
+    /// that has not happened yet happens while settling, or is reported.
     fn settle(&mut self) {
         self.report.settles += 1;
-        for d in 0..self.devices.len() {
-            let dev = &mut self.devices[d];
-            dev.link.clear_faults();
-            dev.disk.faults = Default::default();
-            dev.watcher_miss = false;
-            if dev.disk.root_state() != RootState::Present {
-                dev.disk.root_back();
-            }
-            if dev.store_cut {
-                if let Some(e) = dev.engine.as_mut() {
-                    e.store_mut().fail_writes_after(None);
-                }
-                dev.store_cut = false;
-            }
-            if let Some(e) = dev.engine.as_mut() {
+        self.hearth.borrow_mut().service = Service::Up;
+        for dev in &mut self.devices {
+            dev.disk.faults.denied.clear();
+            dev.disk.faults.in_use.clear();
+            dev.link.faults.refused = None;
+            // The network returns: the one case in which settling tells an
+            // engine that the network changed. An engine whose network
+            // never left is told nothing (R25: no event the trace does
+            // not record; finding 17b of the review).
+            if std::mem::take(&mut dev.link.faults.offline)
+                && let Some(e) = dev.engine.as_mut()
+            {
                 e.notify(Event::NetworkChanged);
             }
             dev.quiet = false;
             dev.waited = false;
-            // The host fixes what it can: the disk is back, space is free.
-            if matches!(
-                dev.paused,
-                Some(PauseReason::RootUnavailable | PauseReason::DiskFull)
-            ) && let Some(e) = dev.engine.as_mut()
-            {
-                e.resume();
-                dev.paused = None;
-            }
         }
         let start = self.tick;
         loop {
             if self.stop() {
                 return;
             }
+            self.host_fixes();
             let busy = self.devices.iter().any(|d| d.paused.is_none() && !d.quiet);
             if !busy {
                 break;
@@ -1025,13 +1359,13 @@ impl<'r> World<'r> {
                     .filter(|d| d.paused.is_none() && !d.quiet)
                     .map(|d| d.spec.name.clone())
                     .collect();
+                let bound = self.cfg.settle_bound;
                 self.find(
-                    "I7",
                     Judge::World,
                     None,
-                    format!(
-                        "not settled within {} steps: {busy:?} still busy",
-                        self.cfg.settle_bound
+                    found(
+                        "I7",
+                        format!("not settled within {bound} steps: {busy:?} still busy"),
                     ),
                 );
                 return;
@@ -1043,23 +1377,61 @@ impl<'r> World<'r> {
         if !self.stop() {
             self.judge_quiet();
         }
-        self.hearth.borrow_mut().take_backup();
+        for dev in &mut self.devices {
+            dev.confirm_pending = false;
+            dev.missed_until = None;
+        }
+        let mut h = self.hearth.borrow_mut();
+        h.settled();
+        h.take_backup();
+        drop(h);
         self.record(SimEvent::Settled);
     }
 
-    /// I8, I9, I10 from the engine's functions, and the world compared:
-    /// every device's disk against Hearth.
+    /// What a host fixes without asking the person, whenever it arises
+    /// while settling: the disk is plugged in again, space is freed.
+    fn host_fixes(&mut self) {
+        for dev in &mut self.devices {
+            if dev.disk.root_state() != RootState::Present {
+                dev.disk.root_back();
+                dev.quiet = false;
+            }
+            if dev.disk.faults.full {
+                dev.disk.faults.full = false;
+                dev.quiet = false;
+            }
+            if matches!(
+                dev.paused,
+                Some(PauseReason::RootUnavailable | PauseReason::DiskFull)
+            ) && let Some(e) = dev.engine.as_mut()
+            {
+                e.resume();
+                dev.paused = None;
+                dev.quiet = false;
+                dev.waited = false;
+            }
+        }
+    }
+
+    /// A settled point: the engine's own functions (I8 to I11) and the
+    /// world's judge (I2's bound, I8, I9, I10).
     fn judge_settled(&mut self) {
-        let tree = self.hearth.borrow().person_tree();
         for d in 0..self.devices.len() {
             let name = self.devices[d].spec.name.clone();
             if let Some(p) = &self.devices[d].paused {
+                // 3.11 and R1: the pause is the right behaviour, and only
+                // a person ends it. A scenario that provokes a pause must
+                // confirm it; this one does not, so nothing is compared.
                 let word = pause_word(p);
                 self.find(
-                    "I7",
-                    Judge::World,
+                    Judge::Run,
                     Some(&name),
-                    format!("paused at settle ({word}) without a confirmation in the scenario"),
+                    found(
+                        "scenario",
+                        format!(
+                            "paused at the settled point ({word}) and the scenario confirms nothing"
+                        ),
+                    ),
                 );
                 continue;
             }
@@ -1078,37 +1450,31 @@ impl<'r> World<'r> {
                 .map(Engine::conflict_copies)
                 .and_then(Result::ok)
                 .unwrap_or_default();
-            self.find_all(Judge::Engine, Some(&name), guarantees::i8_converged(&obs));
-            self.find_all(
-                Judge::Engine,
-                Some(&name),
-                guarantees::i9_conflict_copies(&obs, &copies),
-            );
-            self.find_all(
-                Judge::Engine,
-                Some(&name),
-                guarantees::i10_problems_listed(&obs),
-            );
+            self.find_engine(&name, guarantees::i8_converged(&obs));
+            self.find_engine(&name, guarantees::i9_conflict_copies(&obs, &copies));
+            self.find_engine(&name, guarantees::i10_problems_listed(&obs));
             if let Some(store) = self.devices[d].engine.as_ref().map(Engine::store) {
                 match guarantees::i11_store_consistent(store) {
-                    Ok(v) => self.find_all(Judge::Engine, Some(&name), v),
-                    Err(e) => self.find("I11", Judge::Engine, Some(&name), e.to_string()),
+                    Ok(v) => self.find_engine(&name, v),
+                    Err(e) => self.find(Judge::Engine, Some(&name), found("I11", e.to_string())),
                 }
             }
-            let v = judge::disk_matches_hearth(
-                &tree,
-                &self.devices[d].disk,
-                &obs,
-                &self.devices[d].cfg,
-            );
-            for x in v {
-                self.find("I8", Judge::World, Some(&name), x);
-            }
+            let h = self.hearth.borrow();
+            let dev = &mut self.devices[d];
+            let facts = judge::SettledFacts {
+                disk: &dev.disk,
+                obs: &obs,
+                cfg: &dev.cfg,
+                hearth: &h,
+            };
+            let all = judge::settled(&mut dev.witness, &facts);
+            drop(h);
+            self.find_all(Judge::World, Some(&name), all);
         }
     }
 
     /// I7's second half: once settled, an engine makes no request but the
-    /// wait and changes nothing on its disk.
+    /// wait and changes nothing on its disk, in four more steps.
     fn judge_quiet(&mut self) {
         for d in 0..self.devices.len() {
             if self.devices[d].paused.is_some() {
@@ -1118,6 +1484,7 @@ impl<'r> World<'r> {
             self.devices[d].waited = false;
             let before = self.devices[d].disk.files();
             let mut requests = Vec::new();
+            let mut errors = Vec::new();
             for _ in 0..4 {
                 let dev = &mut self.devices[d];
                 let Some(e) = dev.engine.as_mut() else { break };
@@ -1128,48 +1495,73 @@ impl<'r> World<'r> {
                     random: &mut dev.random,
                     scheduler: &mut dev.sched,
                 };
-                let out = e.step(&mut env);
-                if let Ok(StepOutcome::Idle { .. }) = out {
-                    let _ = e.wait_remote(&mut env, 0);
+                match e.step(&mut env) {
+                    Ok(StepOutcome::Idle { .. }) => {
+                        if let Err(err) = e.wait_remote(&mut env, 0) {
+                            errors.push(format!("the wait failed: {err}"));
+                        }
+                    }
+                    Ok(StepOutcome::Worked) => {}
+                    Ok(StepOutcome::Paused(p)) => {
+                        errors.push(format!("paused ({})", pause_word(&p)));
+                    }
+                    Err(err) => errors.push(format!("the engine stopped: {err}")),
                 }
                 requests.extend(dev.link.take_log());
             }
             let dev = &mut self.devices[d];
             dev.quiet = true;
             let name = dev.spec.name.clone();
-            let busy: Vec<String> = requests
-                .iter()
-                .filter(|r| r.name != "wait")
-                .map(|r| format!("{} {:?}", r.name, r.path))
-                .collect();
             let after = dev.disk.files();
-            if !busy.is_empty() {
-                self.find(
-                    "I7",
-                    Judge::World,
-                    Some(&name),
-                    format!("requests after settling: {busy:?}"),
-                );
-            }
-            if before != after {
-                self.find(
-                    "I7",
-                    Judge::World,
-                    Some(&name),
-                    format!(
-                        "disk changed after settling: {}",
-                        disk_change(&before, &after)
-                    ),
-                );
-            }
             self.report.requests += requests.len() as u64;
+            let mut all = judge::quiet(&requests, &before, &after);
+            // An engine that fails or pauses once settled is not quiet
+            // (finding 24 of the review: an error here used to be dropped).
+            all.extend(
+                errors
+                    .into_iter()
+                    .map(|detail| found("I7", format!("at a settled point, {detail}"))),
+            );
+            self.find_all(Judge::World, Some(&name), all);
         }
     }
 
-    /// For the determinism test: the log so far.
-    pub fn log_lines(&self) -> &[String] {
-        &self.report.log
+    /// The end of the run: every numbered fault is counted, and one that
+    /// never happened is found where the run requires its faults.
+    fn finish(&mut self) {
+        let mut unmet = Vec::new();
+        for dev in &self.devices {
+            let mut left = dev.fired.clone();
+            for (word, text) in &dev.armed {
+                self.report.faults_armed += 1;
+                match left.get_mut(word) {
+                    Some(n) if *n > 0 => {
+                        *n -= 1;
+                        self.report.faults_fired += 1;
+                    }
+                    _ => unmet.push(text.clone()),
+                }
+            }
+        }
+        if self.cfg.require_faults && !self.stop() {
+            for text in unmet {
+                self.find(
+                    Judge::Run,
+                    None,
+                    found("scenario", format!("`{text}` never happened")),
+                );
+            }
+        }
     }
+}
+
+/// The contents at real names on a disk.
+fn real_contents(disk: &SimDisk) -> BTreeSet<Hash> {
+    disk.files()
+        .iter()
+        .filter(|f| !judge::engine_path(&f.path))
+        .map(|f| f.hash)
+        .collect()
 }
 
 /// The world as a recorder sees it.
@@ -1195,6 +1587,7 @@ fn path_keys(disk: &SimDisk, p: &str) -> Vec<Vec<u8>> {
 }
 
 /// One word for a pause, for logs.
+#[must_use]
 pub fn pause_word(p: &PauseReason) -> &'static str {
     match p {
         PauseReason::RootUnavailable => "root",
@@ -1208,27 +1601,8 @@ pub fn pause_word(p: &PauseReason) -> &'static str {
     }
 }
 
-/// A line saying what changed between two lists of files.
-fn disk_change(before: &[DiskFile], after: &[DiskFile]) -> String {
-    let b: BTreeMap<String, Hash> = before.iter().map(|f| (f.path.display(), f.hash)).collect();
-    let a: BTreeMap<String, Hash> = after.iter().map(|f| (f.path.display(), f.hash)).collect();
-    let mut parts = Vec::new();
-    for (p, h) in &a {
-        match b.get(p) {
-            None => parts.push(format!("+{p}")),
-            Some(x) if x != h => parts.push(format!("~{p}")),
-            _ => {}
-        }
-    }
-    for p in b.keys() {
-        if !a.contains_key(p) {
-            parts.push(format!("-{p}"));
-        }
-    }
-    parts.join(" ")
-}
-
 /// Whether the phase is paused (for recorders).
+#[must_use]
 pub fn paused_word(obs: &Observation) -> Option<&'static str> {
     match &obs.phase {
         Phase::Paused(p) => Some(pause_word(p)),

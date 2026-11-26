@@ -1,0 +1,141 @@
+//! The judges, shown to see what they are for: the world is broken on
+//! purpose (`run::Sabotage`) and the run must end with the finding, at
+//! the step, that the breach deserves. Each test also runs the same
+//! scenario unbroken, which must pass: so the finding is the judge's
+//! answer to the breach and to nothing else.
+//!
+//! Findings 8 and 9 of the review: the step a process dies in and the
+//! first step after a deleted database are judged; an unsynced file
+//! parked in the holding area is found.
+
+use hearth_sync_sim::record::NoRecorder;
+use hearth_sync_sim::run::{Judge, RunConfig, RunReport, Sabotage, run};
+use hearth_sync_sim::scenario::Scenario;
+
+fn scenario(ops: &str) -> Scenario {
+    Scenario::parse(&format!(
+        "hearth-sync-scenario 1\nseed 3\ndevice \"Lap\" ext4 +0\n---\n{ops}"
+    ))
+    .expect("the test's scenario parses")
+}
+
+fn play(sc: &Scenario, sabotage: Option<Sabotage>) -> RunReport {
+    let cfg = RunConfig {
+        sabotage,
+        ..RunConfig::named()
+    };
+    run(sc, &cfg, &mut NoRecorder)
+}
+
+/// A file made while offline is on this device only. A process then dies
+/// at a disk call.
+const DIES: &str = "settle\nfault \"Lap\" offline\n\"Lap\" create \"a\" c1\nrun 30\n\
+                    fault \"Lap\" crash 1\nrun 10\nsettle\n";
+
+#[test]
+fn the_step_a_process_dies_in_is_judged() {
+    let sc = scenario(DIES);
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    assert_eq!(clean.deaths.len(), 1, "the process dies once");
+    let broken = play(&sc, Some(Sabotage::RemoveAtDeath("a".into())));
+    let first = broken.findings.first().expect("the breach is found");
+    assert_eq!((first.guarantee.as_str(), first.judge), ("I1", Judge::World));
+    assert_eq!(first.path.as_deref(), Some("a"));
+    assert_eq!(
+        Some(&first.tick),
+        broken.deaths.first(),
+        "found in the very step the process died in"
+    );
+    // The same breach is also an overwrite of unsynced content.
+    assert!(
+        broken
+            .findings
+            .iter()
+            .any(|f| f.guarantee == "I2" && f.judge == Judge::World)
+    );
+}
+
+#[test]
+fn the_step_the_power_is_cut_in_is_judged() {
+    let sc = scenario(&DIES.replace("crash 1", "power-cut 1"));
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    let broken = play(&sc, Some(Sabotage::RemoveAtDeath("a".into())));
+    let first = broken.findings.first().expect("the breach is found");
+    assert_eq!((first.guarantee.as_str(), first.judge), ("I1", Judge::World));
+    assert_eq!(Some(&first.tick), broken.deaths.first());
+}
+
+#[test]
+fn the_first_step_after_a_deleted_database_is_judged() {
+    let sc = scenario(
+        "settle\nfault \"Lap\" offline\n\"Lap\" create \"a\" c1\nrun 30\n\
+         fault \"Lap\" db-deleted\nrun 10\nsettle\n",
+    );
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    let broken = play(&sc, Some(Sabotage::RemoveAfterLostDatabase("a".into())));
+    let first = broken.findings.first().expect("the breach is found");
+    assert_eq!((first.guarantee.as_str(), first.judge), ("I1", Judge::World));
+    assert_eq!(first.path.as_deref(), Some("a"));
+}
+
+/// R24 (a): an unsynced file is never moved to `held/`. An engine that
+/// parks it there and makes no conflict copy used to pass every judge
+/// but the model.
+#[test]
+fn an_unsynced_file_parked_in_the_holding_area_is_found() {
+    let sc = scenario("settle\nfault \"Lap\" offline\n\"Lap\" create \"a\" c1\nrun 20\nsettle\n");
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    let broken = play(&sc, Some(Sabotage::HoldAfter(0, "a".into())));
+    let first = broken.findings.first().expect("the breach is found");
+    assert_eq!((first.guarantee.as_str(), first.judge), ("I2", Judge::World));
+    assert_eq!(first.path.as_deref(), Some("a"));
+}
+
+/// Finding 28 of the review: a numbered fault that never happens is a
+/// finding of a named scenario, and is only counted in a generated one.
+#[test]
+fn a_fault_that_never_happens_is_found_in_a_named_scenario() {
+    let sc = scenario("settle\nfault \"Lap\" power-cut 5000\nsettle\n");
+    let named = play(&sc, None);
+    let first = named.findings.first().expect("the unmet fault is found");
+    assert_eq!((first.guarantee.as_str(), first.judge), ("scenario", Judge::Run));
+    assert_eq!((named.faults_armed, named.faults_fired), (1, 0));
+    let generated = run(&sc, &RunConfig::generated(), &mut NoRecorder);
+    assert!(!generated.failed());
+    assert_eq!((generated.faults_armed, generated.faults_fired), (1, 0));
+}
+
+/// Finding 28 again: a fault armed on the line before `settle` is met
+/// while settling, not cleared.
+#[test]
+fn a_fault_armed_before_settle_happens_while_settling() {
+    let sc = scenario(
+        "\"Lap\" create \"big\" c8\nfault \"Lap\" power-cut 9\nfault \"Lap\" drop 2\nsettle\n",
+    );
+    let r = play(&sc, None);
+    assert!(!r.failed(), "{}", r.summary(5));
+    assert_eq!((r.faults_armed, r.faults_fired), (2, 2));
+    assert_eq!(r.deaths.len(), 1);
+}
+
+/// Finding 17c of the review: a `confirm` written before the engine has
+/// paused answers the pause when it comes.
+#[test]
+fn a_confirmation_given_early_answers_the_pause_when_it_comes() {
+    let mut ops = String::from("web mkdir \"d\"\n");
+    for i in 0..60 {
+        ops.push_str(&format!("web create \"d/m{i}.txt\" c{}\n", i + 1));
+    }
+    ops.push_str("settle\n\"Lap\" delete \"d\"\nconfirm \"Lap\"\nsettle\n");
+    let r = play(&scenario(&ops), None);
+    assert!(!r.failed(), "{}", r.summary(5));
+    // Without the confirmation the pause stands, and that is the
+    // scenario's defect, not the engine's.
+    let unconfirmed = play(&scenario(&ops.replace("confirm \"Lap\"\n", "")), None);
+    let first = unconfirmed.findings.first().expect("the pause is reported");
+    assert_eq!((first.guarantee.as_str(), first.judge), ("scenario", Judge::Run));
+}

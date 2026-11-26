@@ -1,0 +1,19 @@
+# R23: a folder moved into a share and out again is numbered anew with all
+# it carries; the devices follow both moves.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web mkdir "d"
+web create "d/a.txt" c1
+web create "d/b.txt" c2
+web mkdir "d/sub"
+web create "d/sub/c.txt" c3
+settle
+web rename "d" "Team/d"
+settle
+web edit "Team/d/a.txt" c4
+web rename "Team/d" "back"
+settle

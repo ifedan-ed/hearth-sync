@@ -49,15 +49,18 @@ jobs:
         run: |
           ulimit -c 0
           cargo test --workspace --locked
-      - name: Simulator (named scenarios, archive, determinism)
+      - name: Simulator (named scenarios against their list, archive, judges, determinism)
         run: |
           ulimit -c 0
           cargo test --release -p hearth-sync-sim --features model --locked
       - name: Simulator, quick set (docs/sim.md)
-        # Not yet a gate: its failures on ae4c094 are being triaged
-        # (docs/sim-findings.md, "The quick set"). The simulator's tests
-        # above are.
-        continue-on-error: true
+        # A gate. 200 seeds, compared with the committed list of expected
+        # failures (crates/sim/quick-expected.txt): the step fails on a
+        # seed that fails and is not listed, a listed seed that fails in
+        # another way, and a listed seed that passes. The list can only
+        # shrink; what is on it and what closes it is in
+        # docs/sim-findings.md ("The quick set") and in the plan's state
+        # (Hearth repository, docs/todo.md, "the simulator's quick set").
         run: |
           ulimit -c 0
-          cargo run --release -p hearth-sync-sim --features model --locked -- quick --model --count 200 --first 0
+          cargo run --release -p hearth-sync-sim --features model --locked -- quick --model --count 200 --first 0 --shrink 0 --expect crates/sim/quick-expected.txt

@@ -18,7 +18,17 @@
 //! denied path); where it has none (a rebuilt instance, quota, a file
 //! changed behind Hearth's back, a symbolic link), the model cannot judge
 //! the run and only the engine's functions and the world checks do. Which
-//! runs the model judged is counted (`judged_run` logs it).
+//! runs the model judged is counted (`RunReport::model_judged`,
+//! `campaign::Stats`).
+//!
+//! Invariants:
+//!
+//! - The trace is built from the world alone: the simulated disk and
+//!   Hearth, the requests, and the engine's documented observation. No
+//!   sentence of the engine or of a judge is read.
+//! - A scenario the model has no words for is run without it and counted
+//!   as unjudged, with the reason; a scenario it should read and cannot
+//!   is a finding. No run loses its second judge silently.
 
 use std::collections::BTreeMap;
 
@@ -32,9 +42,9 @@ use hearth_sync_model::scenario as ms;
 use hearth_sync_model::trace as mt;
 use hearth_sync_model::tree::{Kind as MKind, PathTree};
 
-use crate::disk::RootState;
+use crate::disk::{RootState, SimDisk};
 use crate::hearth::name_refusal;
-use crate::judge::{engine_path, in_held, in_tmp, is_temp_name};
+use crate::judge::{engine_path, holds_saved_content};
 use crate::link::{CondFacts, Logged, Outcome, WriteFacts};
 use crate::record::{Recorder, SimEvent, WorldView};
 use crate::run::{Finding, Judge, RunConfig, RunReport, run};
@@ -63,26 +73,69 @@ fn model_fault(f: &Fault) -> Option<Fault> {
     })
 }
 
-/// The scenario as the model can read it, or none when it uses something
-/// the model has no equivalent for.
-pub fn model_view(sc: &Scenario) -> Option<ms::Scenario> {
+/// Whether the model can judge a scenario.
+pub enum ModelView {
+    /// It can: the scenario in its own form.
+    Reads(ms::Scenario),
+    /// It has no words for something the scenario does (named here), so
+    /// only the engine's functions and the world's judge do.
+    NoWords(&'static str),
+    /// It should be able to read the scenario and its reader refused the
+    /// text: a fault of the adapter or of the model, reported as a
+    /// finding, never passed over.
+    Unreadable(String),
+}
+
+/// What in an op the model has no words for, if anything.
+fn no_words(op: &Op) -> Option<&'static str> {
+    match op {
+        Op::Person { act, .. } => match act {
+            Act::Symlink { .. } => Some("a symbolic link"),
+            Act::Touch { .. } => Some("a touched modification time"),
+            Act::Restore { .. } => Some("a restore from the trash"),
+            _ => None,
+        },
+        Op::Admin(a) => match a {
+            Admin::NewInstance | Admin::NewInstanceEmpty => Some("a rebuilt instance"),
+            Admin::Unrefuse(_) => Some("a refusal lifted"),
+            Admin::Quota(_) => Some("a quota"),
+            Admin::BackendChange(..) | Admin::HashAll => Some("a change behind Hearth's back"),
+            Admin::RestoreByHand => Some("a restore without new epochs"),
+            Admin::ShareMove(..) | Admin::SharePerms(..) => Some("a mount changed"),
+            Admin::Maintenance(_) => Some("maintenance"),
+            Admin::Wait(_) => Some("time passing"),
+            // A right taken back is the mount's rights changing (contract
+            // 5.2), which the model's `refuse ... forbidden` does not say.
+            Admin::Refuse(_, crate::scenario::RefuseCode::Forbidden) => Some("a right taken back"),
+            _ => None,
+        },
+        Op::Fault { fault, .. } => match fault {
+            Fault::NetworkChange => Some("a network change"),
+            Fault::SignedOut
+            | Fault::Revoked
+            | Fault::ClientRefused
+            | Fault::AccountDisabled
+            | Fault::ApiUnsupported
+            | Fault::Served => Some("a device Hearth does not serve"),
+            Fault::CorruptUpload(_) => Some("an upload altered in flight"),
+            Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
+            Fault::VolumeChanged => Some("another volume at the root"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The scenario as the model can read it.
+#[must_use]
+pub fn model_view(sc: &Scenario) -> ModelView {
     let mut ops = Vec::new();
     for op in &sc.ops {
+        if let Some(what) = no_words(op) {
+            return ModelView::NoWords(what);
+        }
         match op {
             Op::Run(_) => {}
-            Op::Person {
-                act: Act::Symlink { .. } | Act::Touch { .. },
-                ..
-            } => return None,
-            Op::Admin(
-                Admin::NewInstance
-                | Admin::Unrefuse(_)
-                | Admin::Quota(_)
-                | Admin::BackendChange(..)
-                | Admin::HashAll,
-            ) => {
-                return None;
-            }
             Op::Fault { device, fault } => {
                 if let Some(f) = model_fault(fault) {
                     ops.push(Op::Fault {
@@ -95,41 +148,57 @@ pub fn model_view(sc: &Scenario) -> Option<ms::Scenario> {
         }
     }
     let view = Scenario { ops, ..sc.clone() };
-    ms::Scenario::parse(&view.to_text()).ok()
+    match ms::Scenario::parse(&view.to_text()) {
+        Ok(s) => ModelView::Reads(s),
+        Err(e) => ModelView::Unreadable(format!("{e:?}")),
+    }
 }
 
-/// Runs a scenario with both judges: the engine's functions and world
-/// checks in the runner, the model's checkers on the trace.
+/// Runs a scenario with both judges: the engine's functions and the
+/// world's judge in the runner, the model's checkers on the trace.
 pub fn judged_run(sc: &Scenario, cfg: &RunConfig) -> RunReport {
-    let Some(mscen) = model_view(sc) else {
-        let mut r = run(sc, cfg, &mut crate::record::NoRecorder);
-        r.log.push(
-            "model: not judged (the scenario uses a fault the model has no words for)".into(),
-        );
-        return r;
+    let mscen = match model_view(sc) {
+        ModelView::Reads(s) => s,
+        ModelView::NoWords(what) => {
+            let mut r = run(sc, cfg, &mut crate::record::NoRecorder);
+            r.model_judged = Some(false);
+            r.log
+                .push(format!("model: not judged (it has no words for {what})"));
+            return r;
+        }
+        ModelView::Unreadable(why) => {
+            let mut r = run(sc, cfg, &mut crate::record::NoRecorder);
+            r.model_judged = Some(false);
+            r.findings.push(Finding {
+                guarantee: "model".to_owned(),
+                judge: Judge::Run,
+                tick: 0,
+                device: None,
+                path: None,
+                detail: format!("the model's reader refused the scenario: {why}"),
+            });
+            return r;
+        }
     };
     let mut rec = TraceRecorder::new(mscen, Names::of(sc));
     let mut r = run(sc, cfg, &mut rec);
     let mut trace = rec.finish();
-    trace.log = r.log.clone();
+    trace.log.clone_from(&r.log);
     let check = CheckConfig {
-        settle_bound: cfg.settle_bound as usize,
+        settle_bound: usize::try_from(cfg.settle_bound).unwrap_or(usize::MAX),
         ..CheckConfig::plan_defaults()
     };
     for v in check_trace(&trace, &check) {
         r.findings.push(Finding {
             guarantee: v.guarantee.to_string(),
             judge: Judge::Model,
-            tick: v.step.unwrap_or(0) as u64,
+            tick: v.step.map_or(0, |s| s as u64),
             device: v.device.clone(),
-            detail: format!(
-                "{}: expected {}; found {}",
-                v.path.as_deref().unwrap_or("-"),
-                v.expected,
-                v.found
-            ),
+            path: v.path.clone(),
+            detail: format!("expected {}; found {}", v.expected, v.found),
         });
     }
+    r.model_judged = Some(true);
     r.log.push("model: judged".into());
     r
 }
@@ -285,7 +354,7 @@ fn model_act(a: &Act) -> Option<ms::Act> {
         Act::Delete { path } => ms::Act::Delete { path },
         Act::Copy { from, to } => ms::Act::Copy { from, to },
         Act::Retype { path, content } => ms::Act::Retype { path, content },
-        Act::Symlink { .. } | Act::Touch { .. } => return None,
+        Act::Symlink { .. } | Act::Touch { .. } | Act::Restore { .. } => return None,
     })
 }
 
@@ -297,7 +366,10 @@ fn model_admin(a: &Admin) -> Option<ms::AdminOp> {
         Admin::Restart => ms::AdminOp::Restart,
         Admin::CursorExpire => ms::AdminOp::CursorExpire,
         Admin::EmptyTrash => ms::AdminOp::EmptyTrash,
-        Admin::Refuse(path, code) => ms::AdminOp::Refuse { path, code },
+        Admin::Refuse(path, code) => ms::AdminOp::Refuse {
+            path,
+            code: code.word().to_owned(),
+        },
         _ => return None,
     })
 }
@@ -440,13 +512,18 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
             tree: disk_tree(&files, &d.disk.folders(), names),
             // The engine's holding area for I1 (sync.md 3.17, R17):
             // `.hearthsync/held/`, `.hearthsync/tmp/` and a `*.hearthtmp`
-            // file beside a target. Partial bytes of a download being
-            // written are no one's content and are not counted.
+            // file beside a target, for files that were once at a real
+            // name (`judge::holds_saved_content`: a download in progress,
+            // an empty one just begun included, is no one's saved
+            // content). R24 asks the model to tell the temporary places
+            // from `held/`; the model on main has one list, so both are
+            // in it until the model's rework merges.
             holding: files
                 .iter()
                 .filter(|f| {
-                    in_held(&f.path)
-                        || ((in_tmp(&f.path) || is_temp_name(&f.path)) && names.known(&f.hash))
+                    engine_path(&f.path)
+                        && names.known(&f.hash)
+                        && holds_saved_content(d.disk, f)
                 })
                 .map(|f| names.name(&f.hash))
                 .collect(),
@@ -454,12 +531,15 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
                 RootState::Present => mt::RootState::Present,
                 RootState::Missing => mt::RootState::Missing,
                 RootState::Replaced => mt::RootState::Replaced,
+                // The model has no word for another volume; such a
+                // scenario is not judged by it (`no_words`).
+                RootState::OtherVolume => mt::RootState::Missing,
             },
             online: d.online,
             ..mt::DeviceView::default()
         };
         if let Some(obs) = d.obs {
-            fill_from_observation(&mut v, obs, d.disk.kind(), names);
+            fill_from_observation(&mut v, obs, d.disk, names);
         }
         devices.insert(d.name.to_owned(), v);
     }
@@ -499,9 +579,10 @@ fn disk_tree(
 fn fill_from_observation(
     v: &mut mt::DeviceView,
     obs: &Observation,
-    kind: VolumeKind,
+    disk: &SimDisk,
     names: &Names,
 ) {
+    let kind = disk.kind();
     v.paused = crate::run::paused_word(obs).map(str::to_owned);
     let by_id: BTreeMap<_, _> = obs.nodes.iter().map(|n| (n.node, n)).collect();
     let roots: BTreeMap<_, _> = obs
@@ -584,9 +665,9 @@ fn fill_from_observation(
             (Some(l), Some(r)) if l != r => {
                 let rname = r.rsplit('/').next().unwrap_or("").to_owned();
                 let lname = l.rsplit('/').next().unwrap_or("").to_owned();
-                let code = listing_code(p.kind, &rname, node, kind, &p.reason);
+                let code = listing_code(p.kind, &rname, node, kind, disk.was_blocked_text(&l));
                 if matches!(p.kind, ProblemKind::NameRefused) {
-                    listed.insert(l, listing_code(p.kind, &lname, node, kind, &p.reason));
+                    listed.insert(l, listing_code(p.kind, &lname, node, kind, disk.was_blocked_text(&l)));
                     listed.insert(r, "other_name".into());
                 } else {
                     listed.insert(r, code);
@@ -596,20 +677,32 @@ fn fill_from_observation(
             (l, r) => {
                 let path = l.or(r).unwrap_or_else(|| p.path.clone());
                 let name = path.rsplit('/').next().unwrap_or("").to_owned();
-                listed.insert(path, listing_code(p.kind, &name, node, kind, &p.reason));
+                let blocked = disk.was_blocked_text(&path);
+                listed.insert(path, listing_code(p.kind, &name, node, kind, blocked));
             }
         }
     }
     v.listed = listed;
 }
 
-/// The model's reason code for a problem (docs/model-needs.md, the table).
+/// The model's reason code for a problem (docs/model-needs.md, the table,
+/// which asks the adapter for this mapping by `ProblemKind`).
+///
+/// The engine's observation carries the kind and a sentence for people,
+/// no code. So where the model's code says more than the kind (which
+/// Windows rule, which of Hearth's name rules, which read-only case,
+/// denied by the device or refused by Hearth), the rest is worked out
+/// here from the world: the name, the volume, the node's pictures, and
+/// whether a fault of the run blocked the path (`blocked`). The sentence
+/// is never read. What this cannot check is that the engine's own reason
+/// is the right one of its kind: docs/sim-findings.md, O1, asks for the
+/// code in the observation.
 fn listing_code(
     k: ProblemKind,
     name: &str,
     node: Option<&NodeView>,
     volume: VolumeKind,
-    reason: &str,
+    blocked: bool,
 ) -> String {
     match k {
         ProblemKind::NameNotHoldable => {
@@ -644,8 +737,7 @@ fn listing_code(
         // "Hearth refused for another reason (its code is in the text)", or
         // the device's own refusal of access.
         ProblemKind::Refused => {
-            let r = reason.to_lowercase();
-            if r.contains("system refused access") || r.contains("denied") {
+            if blocked {
                 "denied".into()
             } else {
                 "refused:forbidden".into()

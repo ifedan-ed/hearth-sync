@@ -1,0 +1,13 @@
+# R21 tests (b) and (c): the web renames a synced file to a name the device
+# ignores; one device has an edit not yet sent.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+---
+web create "report.txt" c1
+settle
+fault "Desk" offline
+"Desk" edit "report.txt" c2
+web rename "report.txt" "report.tmp"
+settle

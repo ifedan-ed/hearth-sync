@@ -3,9 +3,23 @@
 //! user's changes, which go through the same commit steps (8.6: every
 //! door ends in one place) without the sync API's conditions.
 //!
-//! Each operation checks, then commits in one go: a refused write changes
-//! nothing (no number taken, no version made), which is 8.2's "atomic,
-//! each one" in a single-threaded server.
+//! Invariants:
+//!
+//! - Each operation checks, then commits in one go: a refused write
+//!   changes nothing (no number taken, no version made, no marker left),
+//!   which is 8.2's "atomic, each one" in a single-threaded server.
+//! - A commit step takes its numbers from the storage the change lands
+//!   in, gives a file a new etag whenever its content, name or place
+//!   changes (1.7, 18.3), and leaves exactly the markers 6.2 and 6.3 ask
+//!   for: one per departing entry, one for a move inside a mount.
+//! - The checks of one operation run in the order the contract's error
+//!   table gives them; where the contract gives no order, "already there"
+//!   and the conditions come before rights and standing refusals.
+//! - Rights are per mount (5.2). There is no refusal of rights on one
+//!   path: a revoked right is a mount whose `perms` changed, with the
+//!   tag (`Hearth::revoke_rights`).
+//! - A content removed for good (no trash or versions on that mount) is
+//!   noted in `gone_for_good`, whoever removed it.
 
 use hearth_sync_core::ids::{Cursor, Hash, Kind, RemoteId};
 use hearth_sync_core::remote::{
@@ -65,42 +79,53 @@ fn name_error(reason: &str) -> RemoteError {
     )
 }
 
-/// What a content write is: the refusal codes that apply to it differ.
+/// What a write is: the refusals that apply to it differ.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WriteKind {
     /// New bytes arrive (create, replace, copy, an upload's finish).
     Content,
-    /// Names or places only (mkdir, move, delete).
+    /// A name or place only, of one entry (mkdir, a file's move or
+    /// delete).
     Place,
+    /// A folder is moved or deleted with all it holds: a lock anywhere
+    /// below it stands in the way too (9.5 and 9.7: "the entry or
+    /// anything below it").
+    Subtree,
+}
+
+fn locked() -> RemoteError {
+    refuse(
+        423,
+        "locked",
+        Details {
+            lock: Some(Lock {
+                kind: "webdav".into(),
+                by: "ada".into(),
+                until_us: None,
+            }),
+            ..Details::default()
+        },
+    )
 }
 
 impl Hearth {
-    /// The refusal standing on a path, if any (the path or a folder above
-    /// it is refused).
+    /// The refusal standing in the way of a write at a path, if any: one
+    /// on the path or on a folder above it, and for a folder's move or
+    /// delete a lock anywhere below it.
     pub(crate) fn refusal_at(&self, path: &str, kind: WriteKind) -> Option<RemoteError> {
         for (p, r) in &self.refused {
             let covers = path == p || path.starts_with(&format!("{p}/"));
-            if !covers {
-                continue;
+            let below = kind == WriteKind::Subtree && p.starts_with(&format!("{path}/"));
+            match r {
+                Refusal::Locked if covers || below => return Some(locked()),
+                Refusal::Infected if covers && kind == WriteKind::Content => {
+                    return Some(refuse0(422, "infected"));
+                }
+                Refusal::Quota if covers && kind == WriteKind::Content => {
+                    return Some(refuse0(507, "quota"));
+                }
+                _ => {}
             }
-            return match r {
-                Refusal::Locked => Some(refuse(
-                    423,
-                    "locked",
-                    Details {
-                        lock: Some(Lock {
-                            kind: "webdav".into(),
-                            by: "ada".into(),
-                            until_us: None,
-                        }),
-                        ..Details::default()
-                    },
-                )),
-                Refusal::Forbidden => Some(refuse0(403, "no_permission")),
-                Refusal::Infected if kind == WriteKind::Content => Some(refuse0(422, "infected")),
-                Refusal::Quota if kind == WriteKind::Content => Some(refuse0(507, "quota")),
-                _ => None,
-            };
         }
         None
     }
@@ -266,6 +291,7 @@ impl Hearth {
             seq,
             placed_seq: None,
             trashed: false,
+            trash_top: false,
         };
         self.state.entries.insert(id, e);
         self.wire(&self.state.entries[&id])
@@ -292,7 +318,7 @@ impl Hearth {
         if content_changed && keeps {
             self.state.versions.insert(Hash::of(&e.bytes));
         } else if content_changed {
-            self.finally_removed.insert(Hash::of(&e.bytes));
+            self.gone_for_good.push(Hash::of(&e.bytes));
         }
         let seq = self.next_seq(&e.storage);
         let etag = self.new_etag(&bytes);
@@ -339,13 +365,17 @@ impl Hearth {
             n.placed_seq = Some(seq);
         }
         if cross {
-            // Contents keep their numbers (6.2) but count from now in their
-            // new storage's feed: a listing (the `list` flag) brings them.
+            // R23: numbers never cross storages. Everything the move
+            // carries takes new numbers in the new storage, consecutive
+            // (which entry gets which is not specified: here in id
+            // order), so the arrivals come through the feed above every
+            // cursor made before the move. `list` is still set on the
+            // folder.
             let below: Vec<u64> = self.subtree(id).into_iter().skip(1).collect();
-            let head = self.state.storages[&parent.storage].head;
             for i in below {
+                let n = self.next_seq(&parent.storage);
                 if let Some(x) = self.state.entries.get_mut(&i) {
-                    x.seq = x.seq.min(head);
+                    x.seq = n;
                 }
             }
         }
@@ -366,14 +396,47 @@ impl Hearth {
             if trash {
                 if let Some(x) = self.state.entries.get_mut(i) {
                     x.trashed = true;
+                    x.trash_top = *i == id;
                 }
             } else if let Some(x) = self.state.entries.remove(i)
                 && x.kind == Kind::File
             {
-                self.finally_removed.insert(Hash::of(&x.bytes));
+                self.gone_for_good.push(Hash::of(&x.bytes));
             }
         }
         reason
+    }
+
+    /// Puts a trashed entry back where it was, with everything that went
+    /// to the trash with it (6.2: one number, for itself; 6.10: an upsert
+    /// of the same id, a folder with `list`).
+    pub(crate) fn commit_restore(&mut self, id: u64) {
+        let storage = self.state.entries[&id].storage.clone();
+        let seq = self.next_seq(&storage);
+        let mut ids = vec![id];
+        let mut i = 0;
+        while i < ids.len() {
+            let parent = ids[i];
+            ids.extend(
+                self.state
+                    .entries
+                    .values()
+                    .filter(|e| e.parent == Some(parent) && e.trashed && !e.trash_top)
+                    .map(|e| e.id),
+            );
+            i += 1;
+        }
+        for i in ids {
+            if let Some(x) = self.state.entries.get_mut(&i) {
+                x.trashed = false;
+                x.trash_top = false;
+            }
+        }
+        let n = self.state.entries.get_mut(&id).expect("named by the caller");
+        n.seq = seq;
+        if n.kind == Kind::Folder {
+            n.placed_seq = Some(seq);
+        }
     }
 
     // ----- the sync API's writes -----------------------------------------
@@ -495,10 +558,16 @@ impl Hearth {
             self.path_of(target.id).unwrap_or_default(),
             req.name
         );
-        for p in [from.as_str(), to.trim_start_matches('/')] {
-            if let Some(err) = self.refusal_at(p, WriteKind::Place) {
-                return Err(err);
-            }
+        let moved = if e.kind == Kind::Folder {
+            WriteKind::Subtree
+        } else {
+            WriteKind::Place
+        };
+        if let Some(err) = self
+            .refusal_at(&from, moved)
+            .or_else(|| self.refusal_at(to.trim_start_matches('/'), WriteKind::Place))
+        {
+            return Err(err);
         }
         if e.kind == Kind::File && e.storage != target.storage {
             self.quota_check(&target.storage, e.bytes.len() as u64)?;
@@ -538,9 +607,12 @@ impl Hearth {
             return Err(refuse0(403, "mount_root"));
         }
         self.rights(&e.storage, DELETE)?;
-        if let Some(err) =
-            self.refusal_at(&self.path_of(e.id).unwrap_or_default(), WriteKind::Place)
-        {
+        let removed = if e.kind == Kind::Folder {
+            WriteKind::Subtree
+        } else {
+            WriteKind::Place
+        };
+        if let Some(err) = self.refusal_at(&self.path_of(e.id).unwrap_or_default(), removed) {
             return Err(err);
         }
         Ok(())
@@ -682,6 +754,31 @@ impl Hearth {
             return false;
         }
         self.commit_remove(id);
+        true
+    }
+
+    /// The web user restores from the trash the entry that was deleted at
+    /// this path (the newest, if several were). False when none is in the
+    /// trash, its folder is gone, or the name is taken again.
+    pub fn web_restore(&mut self, path: &str) -> bool {
+        let (parent_path, name) = split_last(path);
+        let Some(pid) = self.at_path(parent_path) else {
+            return false;
+        };
+        if self.child_named(pid, name).is_some() {
+            return false;
+        }
+        let Some(id) = self
+            .state
+            .entries
+            .values()
+            .filter(|e| e.trashed && e.trash_top && e.parent == Some(pid) && e.name == name)
+            .map(|e| e.id)
+            .max()
+        else {
+            return false;
+        };
+        self.commit_restore(id);
         true
     }
 

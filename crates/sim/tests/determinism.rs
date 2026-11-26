@@ -6,7 +6,7 @@ use hearth_sync_sim::run::RunConfig;
 
 #[test]
 fn same_seed_same_log() {
-    let cfg = RunConfig::default();
+    let cfg = RunConfig::generated();
     for seed in 0..12 {
         let sc = scenario(seed, Source::Sim);
         let a = judged(&sc, &cfg, false);
@@ -22,7 +22,7 @@ fn same_seed_same_log() {
 #[cfg(feature = "model")]
 #[test]
 fn the_models_own_i13_agrees() {
-    let cfg = RunConfig::default();
+    let cfg = RunConfig::generated();
     for seed in 0..6 {
         let sc = scenario(seed, Source::Model);
         let a = judged(&sc, &cfg, true);

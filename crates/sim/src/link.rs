@@ -3,29 +3,53 @@
 //!
 //! Every request the engine makes becomes a `Request` value, is numbered,
 //! meets the faults armed on this link, reaches Hearth (or not), and is
-//! logged with its outcome. The faults are those of docs/sync.md 7.3,
-//! "network", each at a numbered request:
+//! logged with its outcome.
 //!
-//! - offline: nothing gets through;
+//! Invariants:
+//!
+//! - Requests are numbered from 1 in the order the engine makes them,
+//!   also while the link is offline; downloads and uploads (requests that
+//!   carry a file's bytes up) have counts of their own.
+//! - A numbered fault happens once, at the first request at or after its
+//!   number at which it can take effect, and is then gone and reported in
+//!   `take_fired`. It is never dropped without having happened: while the
+//!   link is offline, or another fault takes the same request, it moves
+//!   to the next request. Settling does not clear it.
+//! - Standing conditions (offline, every request refused) last until
+//!   they are lifted and are no "numbered fault".
+//! - The log has one `Logged` per request sent, in order, with what
+//!   Hearth held before it acted; a request the dead process never sent
+//!   is not logged.
+//! - Whatever the faults do, Hearth sees a request at most once per
+//!   delivery, and what it answered is what the log's outcome says:
+//!   `Done` and `Refused` only when that answer reached the engine.
+//!
+//! The faults are those of docs/sync.md 7.3, "network", each at a
+//! numbered request:
+//!
 //! - drop: the connection resets before Hearth acts;
 //! - stall: as drop, after the timeout's worth of world time;
 //! - lose: Hearth acts, the answer is lost (the client cannot know);
 //! - throttle: 429 with `Retry-After`, nothing done;
 //! - error: 500 after Hearth acted ("nothing is promised", 14.1);
-//! - unavailable: 503 before Hearth acts;
+//! - unavailable: 503 `unavailable` before Hearth acts;
+//! - draining: 503 `draining` with `Retry-After: 1` (14.5);
 //! - duplicate: the request reaches Hearth again a few requests later
 //!   (a retry by a proxy, a replayed packet); the second answer is
 //!   discarded;
 //! - corrupt: the bytes of a download are altered in flight;
+//! - corrupt-upload: the bytes of an upload are altered in flight, so
+//!   Hearth receives other bytes than were announced;
 //! - kill: the device's process dies at this request, half the time after
 //!   Hearth acted.
 //!
-//! The link also keeps what the engine was told, so I3 can be judged: an
-//! etag or hash the engine conditions a write on must be one an answer
-//! gave it (or, for a hash, the content it sent itself).
+//! The link also keeps what the engine was told, so the engine's own I3
+//! function can be asked: an etag or hash the engine conditions a write
+//! on must be one an answer gave it. What I3 means for the world (which
+//! version a write may replace) is `judge`'s.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use hearth_sync_core::guarantees::{Violation, i3_condition_seen};
@@ -37,33 +61,92 @@ use hearth_sync_core::remote::{
 };
 use hearth_sync_core::tree::Condition;
 
-use crate::hearth::{Answer, Hearth, Request};
+use crate::hearth::{Answer, Hearth, JoinDone, Request};
 use crate::rng::SimRng;
 
-/// Faults armed on a link, by request number counted from when each was
-/// armed (`Link::arm` turns a relative position into an absolute one).
+/// A fault at a numbered request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NetFault {
+    /// Reset before Hearth acts.
+    Drop,
+    /// Stalled past the timeout.
+    Stall,
+    /// 429.
+    Throttle,
+    /// 503 `unavailable` before Hearth acts.
+    Unavailable,
+    /// 503 `draining`.
+    Draining,
+    /// The process dies here.
+    Kill,
+    /// 500 after Hearth acted.
+    Error,
+    /// Answer lost after Hearth acted.
+    Lose,
+    /// Sent again later.
+    Duplicate,
+}
+
+impl NetFault {
+    /// The word a scenario arms it with.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            NetFault::Drop => "drop",
+            NetFault::Stall => "stall",
+            NetFault::Throttle => "throttle",
+            NetFault::Unavailable => "unavailable",
+            NetFault::Draining => "draining",
+            NetFault::Kill => "kill-at-request",
+            NetFault::Error => "server-error",
+            NetFault::Lose => "lose-answer",
+            NetFault::Duplicate => "duplicate",
+        }
+    }
+}
+
+/// What Hearth answers to every request of a device it does not serve
+/// (sync-api.md 14.1), until the condition is lifted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// 401 `unauthorized`: signed out.
+    SignedOut,
+    /// 401 `device_revoked`.
+    Revoked,
+    /// 403 `client_refused`.
+    ClientRefused,
+    /// 403 `account_disabled`.
+    AccountDisabled,
+    /// 400 `sync_api_unsupported`.
+    ApiUnsupported,
+}
+
+impl Standing {
+    fn refusal(self) -> RemoteError {
+        let (status, code) = match self {
+            Standing::SignedOut => (401, "unauthorized"),
+            Standing::Revoked => (401, "device_revoked"),
+            Standing::ClientRefused => (403, "client_refused"),
+            Standing::AccountDisabled => (403, "account_disabled"),
+            Standing::ApiUnsupported => (400, "sync_api_unsupported"),
+        };
+        api(status, code, None)
+    }
+}
+
+/// Faults armed on a link.
 #[derive(Clone, Debug, Default)]
 pub struct NetFaults {
     /// Nothing gets through.
     pub offline: bool,
-    /// Reset before Hearth acts.
-    pub drop_at: BTreeSet<u64>,
-    /// Stalled past the timeout.
-    pub stall_at: BTreeSet<u64>,
-    /// Answer lost after Hearth acted.
-    pub lose_at: BTreeSet<u64>,
-    /// 429.
-    pub throttle_at: BTreeSet<u64>,
-    /// 500 after Hearth acted.
-    pub error_at: BTreeSet<u64>,
-    /// 503 before Hearth acts.
-    pub unavailable_at: BTreeSet<u64>,
-    /// Sent again later.
-    pub duplicate_at: BTreeSet<u64>,
-    /// The n-th download (counted separately) altered.
-    pub corrupt_read_at: BTreeSet<u64>,
-    /// The process dies here.
-    pub kill_at: BTreeSet<u64>,
+    /// Every request is refused so.
+    pub refused: Option<Standing>,
+    /// Numbered faults by the request they are due at.
+    at: BTreeMap<u64, Vec<NetFault>>,
+    /// Downloads (counted separately) to alter.
+    corrupt_read_at: BTreeSet<u64>,
+    /// Uploads (counted separately) to alter.
+    corrupt_upload_at: BTreeSet<u64>,
 }
 
 /// How a request ended, as the trace records it.
@@ -145,8 +228,44 @@ pub struct Logged {
     pub condition: Option<CondFacts>,
     /// For writes: what Hearth held at `path` when it arrived.
     pub before: Option<Hash>,
+    /// Every file content the request, if carried out, takes out of
+    /// Hearth's current files, by the entry's path: the file a replace or
+    /// a delete names, and every file below a folder a delete names.
+    pub removed: Vec<(String, Hash)>,
+    /// Contents that are on Hearth nowhere any more because of this
+    /// request (a delete without trash, a replace without versions).
+    pub left_for_good: Vec<Hash>,
     /// How it ended.
     pub outcome: Outcome,
+}
+
+impl Logged {
+    /// A join Hearth carried out while this device was away after a 202:
+    /// a write whose answer the device has not had (10.5).
+    #[must_use]
+    pub fn of_join(j: &JoinDone) -> Logged {
+        Logged {
+            n: 0,
+            name: "upload-join",
+            path: j.path.clone(),
+            content: Some(j.content),
+            write: Some(if j.replaced {
+                WriteFacts::Replace
+            } else {
+                WriteFacts::CreateFile
+            }),
+            condition: None,
+            before: j.before,
+            removed: j
+                .path
+                .clone()
+                .zip(j.before)
+                .into_iter()
+                .collect(),
+            left_for_good: j.gone.clone(),
+            outcome: Outcome::AnswerLost,
+        }
+    }
 }
 
 /// The network between one device and Hearth.
@@ -156,11 +275,14 @@ pub struct Link {
     pub faults: NetFaults,
     requests: u64,
     downloads: u64,
+    uploads: u64,
     instance: Option<String>,
     rng: SimRng,
     dead: Rc<Cell<bool>>,
     replays: Vec<(u64, Request)>,
     log: Vec<Logged>,
+    fired: Vec<&'static str>,
+    sessions: BTreeSet<String>,
     seen_etags: BTreeSet<(RemoteId, Etag)>,
     seen_hashes: BTreeSet<(RemoteId, Hash)>,
     i3: Vec<Violation>,
@@ -180,33 +302,31 @@ fn api(status: u16, code: &str, retry: Option<u64>) -> RemoteError {
     }))
 }
 
+/// How a delivery ended: the answer, or the error with whether Hearth
+/// acted before it.
+type Delivery = Result<Answer, (RemoteError, bool)>;
+
 impl Link {
     /// A link for one device. `dead` is the device's process-death flag.
+    #[must_use]
     pub fn new(hearth: Rc<RefCell<Hearth>>, seed: u64, device: &str, dead: Rc<Cell<bool>>) -> Link {
         Link {
             hearth,
             faults: NetFaults::default(),
             requests: 0,
             downloads: 0,
+            uploads: 0,
             instance: None,
             rng: SimRng::split(seed, &format!("link:{device}")),
             dead,
             replays: Vec::new(),
             log: Vec::new(),
+            fired: Vec::new(),
+            sessions: BTreeSet::new(),
             seen_etags: BTreeSet::new(),
             seen_hashes: BTreeSet::new(),
             i3: Vec::new(),
         }
-    }
-
-    /// Requests made so far.
-    pub fn requests(&self) -> u64 {
-        self.requests
-    }
-
-    /// Downloads made so far.
-    pub fn downloads(&self) -> u64 {
-        self.downloads
     }
 
     /// Takes the requests logged since the last call.
@@ -219,6 +339,17 @@ impl Link {
         std::mem::take(&mut self.i3)
     }
 
+    /// The numbered faults that happened since the last call, by word.
+    pub fn take_fired(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.fired)
+    }
+
+    /// Whether this device started the upload session of this id.
+    #[must_use]
+    pub fn started_session(&self, id: &str) -> bool {
+        self.sessions.contains(id)
+    }
+
     /// Forgets what the engine had been told: its state database was
     /// deleted, so it knows nothing it is not told again (I12).
     pub fn forget_seen(&mut self) {
@@ -226,20 +357,20 @@ impl Link {
         self.seen_hashes.clear();
     }
 
-    /// Clears every armed fault (faults stop before settling).
-    pub fn clear_faults(&mut self) {
-        self.faults = NetFaults::default();
-        self.replays.clear();
+    /// Arms a fault at the `k`-th request from now.
+    pub fn arm(&mut self, fault: NetFault, k: u64) {
+        let at = self.requests + k.max(1);
+        self.faults.at.entry(at).or_default().push(fault);
     }
 
-    /// The request number `k` requests from now (for arming faults).
-    pub fn at(&self, k: u64) -> u64 {
-        self.requests + k.max(1)
+    /// Alters the `k`-th download from now.
+    pub fn arm_corrupt_read(&mut self, k: u64) {
+        self.faults.corrupt_read_at.insert(self.downloads + k.max(1));
     }
 
-    /// The download number `k` downloads from now.
-    pub fn download_at(&self, k: u64) -> u64 {
-        self.downloads + k.max(1)
+    /// Alters the `k`-th upload from now.
+    pub fn arm_corrupt_upload(&mut self, k: u64) {
+        self.faults.corrupt_upload_at.insert(self.uploads + k.max(1));
     }
 
     fn note_entry(&mut self, e: &Entry) {
@@ -473,6 +604,12 @@ impl Link {
         if matches!(req, Request::Read { .. }) {
             self.downloads += 1;
         }
+        if req.body().is_some() {
+            self.uploads += 1;
+        }
+        if let Request::UploadStart(s) = &req {
+            self.sessions.insert(s.id.clone());
+        }
         self.judge_i3(&req);
         let Facts {
             path,
@@ -481,6 +618,13 @@ impl Link {
             condition,
             before,
         } = self.facts(&self.hearth.borrow(), &req);
+        let removed = match (&write, &path, before) {
+            (Some(WriteFacts::DeleteFolder), Some(p), _) => self.hearth.borrow().files_below(p),
+            (Some(WriteFacts::Replace | WriteFacts::DeleteFile), Some(p), Some(h)) => {
+                vec![(p.clone(), h)]
+            }
+            _ => Vec::new(),
+        };
         let mut log = Logged {
             n,
             name: req.name(),
@@ -489,9 +633,14 @@ impl Link {
             write,
             condition,
             before,
+            removed,
+            left_for_good: Vec::new(),
             outcome: Outcome::Failed,
         };
+        // What left Hearth for good before this request is not its doing.
+        let _ = self.hearth.borrow_mut().take_gone_for_good();
         let r = self.deliver(n, &req);
+        log.left_for_good = self.hearth.borrow_mut().take_gone_for_good();
         log.outcome = match &r {
             Ok(_) => Outcome::Done,
             Err((RemoteError::Api(e), false)) => {
@@ -500,6 +649,14 @@ impl Link {
             Err((_, true)) => Outcome::AnswerLost,
             Err((_, false)) => Outcome::Failed,
         };
+        // A finish answered 202 has written nothing yet (10.5): the join
+        // is logged when Hearth carries it out (`Logged::of_join`).
+        if matches!(r, Ok(Answer::Finish(FinishAnswer::Finishing(_)))) {
+            log.write = None;
+            log.condition = None;
+            log.before = None;
+            log.removed.clear();
+        }
         self.log.push(log);
         match r {
             Ok(a) => {
@@ -513,28 +670,87 @@ impl Link {
         }
     }
 
+    /// The numbered fault that takes this request, if one is due, and
+    /// whether the request is also to be sent twice. Those due that
+    /// cannot take it (another did) move to the next request.
+    fn due_fault(&mut self, n: u64) -> (Option<NetFault>, bool) {
+        let mut due = self.faults.at.remove(&n).unwrap_or_default();
+        due.sort_unstable();
+        // A duplicate rides along with whatever else happens to the
+        // request; a second duplicate waits for the next one.
+        let duplicates = due.iter().filter(|f| **f == NetFault::Duplicate).count();
+        due.retain(|f| *f != NetFault::Duplicate);
+        let first = if due.is_empty() {
+            None
+        } else {
+            Some(due.remove(0))
+        };
+        due.extend(std::iter::repeat_n(
+            NetFault::Duplicate,
+            duplicates.saturating_sub(1),
+        ));
+        if !due.is_empty() {
+            self.faults.at.entry(n + 1).or_default().extend(due);
+        }
+        (first, duplicates > 0)
+    }
+
+    /// Every numbered fault due at this request moves to the next one
+    /// (nothing got through, so none could happen).
+    fn postpone(&mut self, n: u64) {
+        if let Some(due) = self.faults.at.remove(&n) {
+            self.faults.at.entry(n + 1).or_default().extend(due);
+        }
+    }
+
     /// The faults, then Hearth. The error side says whether Hearth acted.
-    fn deliver(&mut self, n: u64, req: &Request) -> Result<Answer, (RemoteError, bool)> {
-        let f = &self.faults;
-        if f.offline {
+    fn deliver(&mut self, n: u64, req: &Request) -> Delivery {
+        if self.faults.offline {
+            self.postpone(n);
             return Err((lost("offline"), false));
         }
-        if f.drop_at.contains(&n) {
-            return Err((lost("connection reset"), false));
+        if let Some(standing) = self.faults.refused {
+            self.postpone(n);
+            return Err((standing.refusal(), false));
         }
-        if f.stall_at.contains(&n) {
-            self.hearth.borrow().time.advance(30_000_000_000);
-            return Err((lost("timed out"), false));
+        let (fault, duplicate) = self.due_fault(n);
+        if let Some(f) = fault {
+            self.fired.push(f.word());
         }
-        if f.throttle_at.contains(&n) {
-            return Err((api(429, "throttled", Some(2)), false));
+        let reaches_hearth = !matches!(
+            fault,
+            Some(
+                NetFault::Drop
+                    | NetFault::Stall
+                    | NetFault::Throttle
+                    | NetFault::Unavailable
+                    | NetFault::Draining
+            )
+        );
+        if duplicate && !reaches_hearth {
+            // Nothing reached Hearth, so nothing can reach it twice: the
+            // duplicate waits for the next request.
+            self.arm(NetFault::Duplicate, 1);
         }
-        if f.unavailable_at.contains(&n) {
-            return Err((api(503, "unavailable", Some(1)), false));
+        match fault {
+            Some(NetFault::Drop) => return Err((lost("connection reset"), false)),
+            Some(NetFault::Stall) => {
+                self.hearth.borrow().time.advance(30_000_000_000);
+                return Err((lost("timed out"), false));
+            }
+            Some(NetFault::Throttle) => return Err((api(429, "throttled", Some(2)), false)),
+            Some(NetFault::Unavailable) => {
+                return Err((api(503, "unavailable", Some(1)), false));
+            }
+            Some(NetFault::Draining) => return Err((api(503, "draining", Some(1)), false)),
+            _ => {}
         }
-        let killed = f.kill_at.contains(&n);
+        let killed = fault == Some(NetFault::Kill);
         if killed && self.rng.chance(50) {
             self.dead.set(true);
+            if duplicate {
+                self.arm(NetFault::Duplicate, 1);
+            }
             return Err((lost("process killed (simulated)"), false));
         }
         // Earlier requests replayed by the network arrive first.
@@ -545,13 +761,15 @@ impl Link {
             now.into_iter().map(|(_, r)| r).collect()
         };
         for old in due {
+            // The network delivers it; nobody reads the second answer.
             let _ = self.hearth.borrow_mut().request(&old);
         }
-        if self.faults.duplicate_at.contains(&n) {
+        if duplicate {
+            self.fired.push(NetFault::Duplicate.word());
             let at = n + self.rng.range(1, 5);
             self.replays.push((at, req.clone()));
         }
-        let answer = self.hearth.borrow_mut().request(req);
+        let answer = self.to_hearth(req);
         // The instance check comes before trusting any answer (1.9).
         let now_instance = self.hearth.borrow().instance.clone();
         if let Request::Hello = req {
@@ -567,20 +785,42 @@ impl Link {
             self.dead.set(true);
             return Err((lost("process killed (simulated)"), true));
         }
-        if self.faults.error_at.contains(&n) {
+        if fault == Some(NetFault::Error) {
             return Err((api(500, "error", None), true));
         }
-        if self.faults.lose_at.contains(&n) {
+        if fault == Some(NetFault::Lose) {
             return Err((lost("answer lost"), true));
         }
         let mut answer = answer.map_err(|e| (e, false))?;
         if let Answer::Read(r) = &mut answer
-            && self.faults.corrupt_read_at.contains(&self.downloads)
+            && let Some(at) = self.faults.corrupt_read_at.first().copied()
+            && at <= self.downloads
             && let Some(b) = r.bytes.first_mut()
         {
             *b ^= 0xa5;
+            self.faults.corrupt_read_at.remove(&at);
+            self.fired.push("corrupt");
         }
         Ok(answer)
+    }
+
+    /// Hands the request to Hearth, its bytes altered on the way when an
+    /// upload fault is due.
+    fn to_hearth(&mut self, req: &Request) -> RemoteResult<Answer> {
+        let due = self
+            .faults
+            .corrupt_upload_at
+            .first()
+            .copied()
+            .filter(|at| *at <= self.uploads);
+        if let Some(at) = due
+            && let Some(altered) = req.with_altered_body()
+        {
+            self.faults.corrupt_upload_at.remove(&at);
+            self.fired.push("corrupt-upload");
+            return self.hearth.borrow_mut().request(&altered);
+        }
+        self.hearth.borrow_mut().request(req)
     }
 }
 

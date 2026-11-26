@@ -7,10 +7,22 @@
 //! the seed range recorded in the output. Scenarios alternate between the
 //! simulator's own generator (world-level faults) and, with the feature
 //! `model`, the reference model's generator.
+//!
+//! Invariants:
+//!
+//! - A seed's run is named `seed-<n>` and its result is its `Outcome`;
+//!   a set's result is the map of those, which is what a list of expected
+//!   failures is checked against (`expected::Expected`).
+//! - Every run is counted as judged by the model or not (`Stats`), and
+//!   every numbered fault as armed and as having happened or not, so the
+//!   share of runs with two judges and of faults met is printed with
+//!   every set, never guessed.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::archive;
+use crate::finding::Outcome;
 use crate::generate::{GenConfig, generate};
 use crate::record::NoRecorder;
 use crate::run::{Finding, RunConfig, RunReport, run};
@@ -57,6 +69,8 @@ pub struct Failure {
     pub source: Source,
     /// The first finding of the full run.
     pub finding: Finding,
+    /// How the full run ended.
+    pub outcome: Outcome,
     /// Ops before and after shrinking.
     pub ops: (usize, usize),
     /// The archived file, if archived.
@@ -80,30 +94,77 @@ pub struct Stats {
     pub crashes: u64,
     /// Settles carried out.
     pub settles: u64,
+    /// Runs the reference model judged.
+    pub model_judged: u64,
+    /// Runs it was asked to judge and had no words for.
+    pub model_unjudged: u64,
+    /// Numbered faults armed over all runs.
+    pub faults_armed: u64,
+    /// Numbered faults that happened.
+    pub faults_fired: u64,
+    /// How each run ended, by `seed-<n>`.
+    pub results: BTreeMap<String, Outcome>,
     /// The failures.
     pub failures: Vec<Failure>,
     /// Runs where one judge found something and the other did not.
     pub disagreements: Vec<String>,
 }
 
+impl Stats {
+    /// Adds one run's counts.
+    pub fn count(&mut self, r: &RunReport) {
+        self.scenarios += 1;
+        self.steps += r.steps;
+        self.requests += r.requests;
+        self.crashes += r.crashes;
+        self.settles += r.settles;
+        self.faults_armed += r.faults_armed;
+        self.faults_fired += r.faults_fired;
+        match r.model_judged {
+            Some(true) => self.model_judged += 1,
+            Some(false) => self.model_unjudged += 1,
+            None => {}
+        }
+    }
+}
+
 /// The scenario for a seed from a source.
+#[must_use]
 pub fn scenario(seed: u64, source: Source) -> Scenario {
     match source {
         Source::Sim => generate(seed, &GenConfig::small()),
         #[cfg(feature = "model")]
         Source::Model => crate::model::model_scenario(seed),
         #[cfg(not(feature = "model"))]
-        Source::Model => generate(seed, &GenConfig::small()),
+        Source::Model => panic!("the model's scenarios need the feature `model`"),
+    }
+}
+
+/// The source of a seed in a set: every odd seed from the model's
+/// generator when the set takes scenarios from it.
+#[must_use]
+pub fn source_of(seed: u64, model_scenarios: bool) -> Source {
+    if model_scenarios && seed % 2 == 1 {
+        Source::Model
+    } else {
+        Source::Sim
     }
 }
 
 /// Runs one scenario with the judges asked for.
+///
+/// # Panics
+///
+/// When the model's judge is asked for and the crate was built without
+/// the feature `model`: a run must never lose a judge silently.
+#[must_use]
 pub fn judged(sc: &Scenario, cfg: &RunConfig, model_judge: bool) -> RunReport {
-    #[cfg(feature = "model")]
     if model_judge {
+        #[cfg(feature = "model")]
         return crate::model::judged_run(sc, cfg);
+        #[cfg(not(feature = "model"))]
+        panic!("the model's judge needs the feature `model`");
     }
-    let _ = model_judge;
     run(sc, cfg, &mut NoRecorder)
 }
 
@@ -112,21 +173,14 @@ pub fn campaign(cfg: &CampaignConfig, mut progress: impl FnMut(&Stats, u64)) -> 
     let mut st = Stats::default();
     for i in 0..cfg.count {
         let seed = cfg.first_seed + i;
-        let source = if cfg.model_scenarios && cfg!(feature = "model") && seed % 2 == 1 {
-            Source::Model
-        } else {
-            Source::Sim
-        };
+        let source = source_of(seed, cfg.model_scenarios);
         let sc = scenario(seed, source);
         let r = judged(&sc, &cfg.run, cfg.model_judge);
-        st.scenarios += 1;
-        st.steps += r.steps;
-        st.requests += r.requests;
-        st.crashes += r.crashes;
-        st.settles += r.settles;
+        st.count(&r);
+        st.results.insert(format!("seed-{seed}"), r.outcome());
         note_disagreement(&mut st, seed, &r);
-        if let Some(f) = r.findings.first().cloned() {
-            let failure = handle_failure(cfg, &sc, source, f);
+        if !r.findings.is_empty() {
+            let failure = handle_failure(cfg, &sc, source, &r);
             st.failures.push(failure);
         }
         progress(&st, seed);
@@ -137,48 +191,58 @@ pub fn campaign(cfg: &CampaignConfig, mut progress: impl FnMut(&Stats, u64)) -> 
 fn note_disagreement(st: &mut Stats, seed: u64, r: &RunReport) {
     use crate::run::Judge;
     let model = r.findings.iter().any(|f| f.judge == Judge::Model);
-    let other = r.findings.iter().any(|f| f.judge != Judge::Model);
-    if model != other
-        && r.findings
-            .iter()
-            .any(|f| f.judge == Judge::Model || f.judge == Judge::Engine)
-    {
+    let other = r
+        .findings
+        .iter()
+        .any(|f| matches!(f.judge, Judge::Engine | Judge::World));
+    if r.model_judged == Some(true) && model != other {
         let who = if model {
             "only the model"
         } else {
-            "only the engine's functions or the world checks"
+            "only the engine's functions or the world's judge"
         };
         st.disagreements
             .push(format!("seed {seed}: {who} found: {}", r.summary(1)));
     }
 }
 
-/// Shrinks a failure (keeping the same guarantee), archives it and checks
-/// that it replays exactly.
-pub fn handle_failure(cfg: &CampaignConfig, sc: &Scenario, source: Source, f: Finding) -> Failure {
-    let g = f.guarantee.clone();
+/// Shrinks a failure (keeping the same first guarantee and judge),
+/// archives it and checks that it replays exactly.
+///
+/// # Panics
+///
+/// When `full` has no finding.
+#[must_use]
+pub fn handle_failure(
+    cfg: &CampaignConfig,
+    sc: &Scenario,
+    source: Source,
+    full: &RunReport,
+) -> Failure {
+    let first = full.findings.first().cloned().expect("a failed run");
+    let same = |r: &RunReport| {
+        r.findings
+            .first()
+            .is_some_and(|x| x.guarantee == first.guarantee && x.judge == first.judge)
+    };
     let small = shrink(
         sc,
-        |cand| {
-            judged(cand, &cfg.run, cfg.model_judge)
-                .findings
-                .first()
-                .is_some_and(|x| x.guarantee == g)
-        },
+        |cand| same(&judged(cand, &cfg.run, cfg.model_judge)),
         cfg.shrink_budget,
     );
     let a = judged(&small, &cfg.run, cfg.model_judge);
     let b = judged(&small, &cfg.run, cfg.model_judge);
     let replays_exactly = a.log == b.log;
-    let finding = a.findings.first().cloned().unwrap_or(f);
     let archived = cfg
         .archive
         .as_ref()
-        .and_then(|dir| archive::save(dir, &small, &finding, &cfg.commit).ok());
+        .filter(|_| a.failed())
+        .and_then(|dir| archive::save(dir, &small, &a.findings, &cfg.commit).ok());
     Failure {
         seed: sc.seed,
         source,
-        finding,
+        finding: first,
+        outcome: full.outcome(),
         ops: (sc.ops.len(), small.ops.len()),
         archived,
         shrunk: small.to_text(),

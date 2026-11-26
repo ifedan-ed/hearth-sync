@@ -1,81 +1,72 @@
 //! The named scenarios (crates/sim/scenarios: the Nextcloud client's test
-//! classes, its known failures, the basics) and the nasty-names corpus,
-//! each run once and judged. A scenario that fails because of a known,
-//! reported engine fault is listed in scenarios/known-failures.txt with
-//! the finding it belongs to (docs/sim-findings.md); everything else must
-//! pass, and a listed one that passes is reported so the list shrinks.
+//! classes, its known failures, the rulings' scenarios, the basics) and
+//! the nasty-names corpus, each run once with every judge the build has.
+//!
+//! A scenario that fails because of a known, written-up fault is listed
+//! in scenarios/known-failures.txt with the finding it belongs to and
+//! exactly how it fails. The test fails on a failure that is not listed,
+//! a listed scenario that fails otherwise, a listed one that passes, and
+//! a listed name that does not exist: the list can only shrink. Each
+//! scenario must also meet every numbered fault it arms
+//! (`RunConfig::named`).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
 use hearth_sync_sim::campaign::judged;
-use hearth_sync_sim::generate::names_scenarios;
+use hearth_sync_sim::corpus::{EXPECTED_FILE, default_dir, named};
+use hearth_sync_sim::expected::Expected;
 use hearth_sync_sim::run::RunConfig;
-use hearth_sync_sim::scenario::Scenario;
 
-fn files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .expect("the scenarios folder")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            files(&p, out);
-        } else if p.extension().is_some_and(|e| e == "txt")
-            && p.file_name().is_some_and(|n| n != "known-failures.txt")
-        {
-            out.push(p);
-        }
-    }
-}
+/// The fewest scenarios this test must have run. Raise it when scenarios
+/// are added; never lower it: a corpus that silently lost files would
+/// otherwise pass.
+const AT_LEAST: usize = 126;
 
 #[test]
 fn every_named_scenario() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
-    let known: BTreeMap<String, String> = std::fs::read_to_string(root.join("known-failures.txt"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        .filter_map(|l| l.split_once(char::is_whitespace))
-        .map(|(a, b)| (a.to_owned(), b.trim().to_owned()))
-        .collect();
-    let mut all: Vec<(String, Scenario)> = Vec::new();
-    let mut paths = Vec::new();
-    files(&root, &mut paths);
-    for p in paths {
-        let name = p
-            .strip_prefix(&root)
-            .expect("below the root")
-            .with_extension("")
-            .to_string_lossy()
-            .into_owned();
-        let text = std::fs::read_to_string(&p).expect("readable");
-        let sc = Scenario::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        all.push((name, sc));
-    }
-    all.extend(names_scenarios());
-    let cfg = RunConfig::default();
+    // The list pins outcomes with the model's judge: without the feature
+    // the model's findings cannot be made, so the list is not checked.
     let model = cfg!(feature = "model");
-    let mut unexpected = Vec::new();
-    let mut steps = 0;
+    let root = default_dir();
+    let all = named(&root).expect("every scenario file parses");
+    assert!(
+        all.len() >= AT_LEAST,
+        "only {} named scenarios were found",
+        all.len()
+    );
+    let cfg = RunConfig::named();
+    let mut results = BTreeMap::new();
+    let (mut steps, mut armed, mut fired) = (0, 0, 0);
     for (name, sc) in &all {
         let r = judged(sc, &cfg, model);
         steps += r.steps;
-        match (r.failed(), known.get(name)) {
-            (true, None) => unexpected.push(format!("{name}:\n{}", r.summary(3))),
-            (true, Some(_)) => println!("known failure {name}: {}", r.summary(1)),
-            (false, Some(f)) => {
-                println!("PASSES NOW (remove from known-failures.txt, finding {f}): {name}")
-            }
-            (false, None) => {}
+        armed += r.faults_armed;
+        fired += r.faults_fired;
+        if r.failed() {
+            println!("fails {name}: {}\n{}", r.outcome(), r.summary(3));
         }
+        results.insert(name.clone(), r.outcome());
     }
-    println!("{} named scenarios, {steps} engine steps", all.len());
+    println!(
+        "{} named scenarios, {steps} engine steps, {armed} numbered faults armed, {fired} happened",
+        all.len()
+    );
+    if !model {
+        let failing: Vec<&String> = results
+            .iter()
+            .filter(|(_, o)| !o.passed())
+            .map(|(n, _)| n)
+            .collect();
+        println!("without the model's judge the list is not checked; failing: {failing:?}");
+        return;
+    }
+    let text = std::fs::read_to_string(root.join(EXPECTED_FILE)).expect("the list is there");
+    let list = Expected::parse(&text).expect("the list parses");
+    let diffs = list.check(&results);
     assert!(
-        unexpected.is_empty(),
-        "{} failed:\n{}",
-        unexpected.len(),
-        unexpected.join("\n")
+        diffs.is_empty(),
+        "{} differences from {EXPECTED_FILE}:\n{}",
+        diffs.len(),
+        diffs.join("\n")
     );
 }

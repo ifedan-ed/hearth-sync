@@ -1,34 +1,54 @@
 //! The simulated disk: the engine's `Fs` over an in-memory volume.
 //!
-//! What it models, and why:
+//! Invariants:
 //!
-//! - Names by the volume's rules (`volume`): case, Unicode forms, stored
-//!   forms, refused names.
-//! - File ids: every item has a number that stays with it across renames;
-//!   on ext4 a freed number is given again to the next new item (inode
-//!   reuse), so an engine that trusts a file id alone is caught
-//!   (docs/sync.md 3.4).
-//! - Durability as a journal would give it: every change goes to `log`
-//!   until a flush (`sync_file`, `sync_dir`) commits the journal (every
-//!   change of names so far) and the flushed file's data. A power cut
-//!   keeps a random prefix of the uncommitted name changes and, per file,
-//!   a random prefix of its uncommitted writes, the last one possibly torn
-//!   in the middle. Unflushed renames and data are lost or kept at random,
-//!   which is how a rename that reaches the disk before its file's bytes
-//!   leaves an empty or half file at the new name ("torn rename").
-//! - A process killed (not a power cut) keeps everything: the operating
-//!   system had it.
-//! - Faults, each at a numbered call: the process dies at the n-th call;
-//!   the disk is full from the n-th write; permission denied below a path;
-//!   a file in use by another program; a read returning other bytes than
-//!   were written; the root missing or replaced by an empty folder.
-//! - Contract checks of its own: the engine may remove only its temp files
-//!   and holding-area entries (`Fs::remove_temp`, `Fs::remove_held`); a
-//!   call outside those places is recorded as a breach (I1).
+//! - `cur` is what a reader of the volume sees now. `durable` together
+//!   with the pending changes in `log` whose `durable` flag is set is what
+//!   a power cut is certain to leave; every other pending change is kept
+//!   or lost by the cut. Applying the whole of `log` to `durable` in order
+//!   gives `cur`.
+//! - A change of names (a new item, a rename, an exchange, a removal) is
+//!   certain to survive only once every folder it touches was flushed
+//!   with `sync_dir` after it was made: both folders for a rename or an
+//!   exchange across folders. Flushing a file (`sync_file`) makes that
+//!   file's bytes, times and execute bit certain and nothing else: not
+//!   its name, not any other change. This is what POSIX promises and what
+//!   XFS, btrfs, APFS and NTFS keep to; ext4's journal in practice does
+//!   more, and an engine correct here is correct there.
+//! - A person's act (`person_*`) is durable at once, with the folders
+//!   leading to what it touches, and makes nothing else durable: saving
+//!   one's own file does not flush the engine's.
+//! - A power cut loses unflushed changes in one of two patterns the
+//!   device's generator picks: as a journal would (a prefix of the name
+//!   changes survives, and per file a prefix of its writes, the next one
+//!   possibly torn), or scattered (each change kept or lost by itself, so
+//!   a later rename can survive an earlier one, and a lost write under a
+//!   kept later one leaves zeros in the file).
+//! - The root vanishing or being replaced is a power cut for this disk
+//!   first: pulling a disk flushes nothing.
+//! - Every item has a number that stays with it across renames; on ext4 a
+//!   freed number is given again to the next new item (inode reuse), so
+//!   an engine that trusts a file id alone is caught (docs/sync.md 3.4).
+//!   A rename or exchange moves the item's change time, as Linux, macOS
+//!   and Windows do.
+//! - `was_real` of an item is true from the moment it is first at a name
+//!   outside the engine's own places and stays true: it tells a replaced
+//!   or held file (once a person's) from a file the engine made for
+//!   itself (`judge::holds_saved_content`).
+//! - The engine may remove only its temp files and holding-area entries
+//!   (`Fs::remove_temp`, `Fs::remove_held`); a call outside those places
+//!   changes nothing and is recorded as a breach (I1).
+//! - A process killed (not a power cut) loses nothing: the operating
+//!   system had it. Once the device's `dead` flag is set, every call
+//!   fails until the runner starts a new engine.
 //!
-//! People change the disk through `person_*` methods, which are durable at
-//! once (a person's program flushes what it saves; "saved" in I1 means at
-//! rest) and never count as the engine's calls.
+//! Faults, each at a numbered call counted from when it was armed and
+//! each happening once: the process dies or the power is cut at the n-th
+//! call; the disk is full from the n-th write; the n-th read returns
+//! other bytes than were written; a file changes between two reads of it.
+//! Standing until lifted: permission denied below a path; a file held
+//! open by another program; the root missing, replaced by an empty folder
+//! without the marker, or answered by another volume.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +82,8 @@ struct Inode {
     mtime_ns: i64,
     ctime_ns: i64,
     exec: bool,
+    /// Whether it has ever been at a name outside the engine's places.
+    was_real: bool,
 }
 
 /// A whole volume's state at one moment.
@@ -83,19 +105,30 @@ enum MetaOp {
         init: Inode,
     },
     /// A rename (the target name was free, or held this same item).
+    /// `ino` is the item moved; `to_real` whether the new name is outside
+    /// the engine's places; `ctime_ns` the system's time of the rename.
     Rename {
         from_dir: u64,
         from_key: Vec<u8>,
         to_dir: u64,
         to_key: Vec<u8>,
         to_name: Vec<u8>,
+        ino: u64,
+        to_real: bool,
+        ctime_ns: i64,
     },
-    /// Two names swap their items.
+    /// Two names swap their items (`a_ino` was at name a, `b_ino` at b;
+    /// `a_real` and `b_real` say whether each name is a real one).
     Exchange {
         a_dir: u64,
         a_key: Vec<u8>,
         b_dir: u64,
         b_key: Vec<u8>,
+        a_ino: u64,
+        b_ino: u64,
+        a_real: bool,
+        b_real: bool,
+        ctime_ns: i64,
     },
     /// A name removed (its item freed).
     Unlink { dir: u64, key: Vec<u8> },
@@ -107,6 +140,53 @@ enum MetaOp {
         ctime_ns: i64,
         exec: bool,
     },
+}
+
+impl MetaOp {
+    /// The folders this change is made in.
+    fn dirs(&self) -> Vec<u64> {
+        match self {
+            MetaOp::Link { dir, .. } | MetaOp::Unlink { dir, .. } => vec![*dir],
+            MetaOp::Rename {
+                from_dir, to_dir, ..
+            } => vec![*from_dir, *to_dir],
+            MetaOp::Exchange { a_dir, b_dir, .. } => vec![*a_dir, *b_dir],
+            MetaOp::SetMeta { .. } => Vec::new(),
+        }
+    }
+
+    /// The names (folder and key) this change acts at.
+    fn slots(&self) -> Vec<(u64, Vec<u8>)> {
+        match self {
+            MetaOp::Link { dir, key, .. } | MetaOp::Unlink { dir, key } => {
+                vec![(*dir, key.clone())]
+            }
+            MetaOp::Rename {
+                from_dir,
+                from_key,
+                to_dir,
+                to_key,
+                ..
+            } => vec![(*from_dir, from_key.clone()), (*to_dir, to_key.clone())],
+            MetaOp::Exchange {
+                a_dir,
+                a_key,
+                b_dir,
+                b_key,
+                ..
+            } => vec![(*a_dir, a_key.clone()), (*b_dir, b_key.clone())],
+            MetaOp::SetMeta { .. } => Vec::new(),
+        }
+    }
+
+    /// The items this change puts at a name.
+    fn places(&self) -> Vec<u64> {
+        match self {
+            MetaOp::Link { ino, .. } | MetaOp::Rename { ino, .. } => vec![*ino],
+            MetaOp::Exchange { a_ino, b_ino, .. } => vec![*a_ino, *b_ino],
+            MetaOp::Unlink { .. } | MetaOp::SetMeta { .. } => Vec::new(),
+        }
+    }
 }
 
 /// A change of one file's bytes (committed with that file's flush).
@@ -127,11 +207,55 @@ enum DataOp {
     },
 }
 
-/// One entry of the not-yet-durable log.
+/// A change made since `durable`.
 #[derive(Clone, Debug)]
 enum LogOp {
     Meta(MetaOp),
     Data { ino: u64, op: DataOp },
+}
+
+/// One pending change with what it still waits for.
+#[derive(Clone, Debug)]
+struct Pending {
+    op: LogOp,
+    /// Folders whose flush a change of names still waits for.
+    waits: BTreeSet<u64>,
+    /// Certain to survive a power cut.
+    durable: bool,
+}
+
+impl Pending {
+    /// Whether this is a change of names (as opposed to one file's bytes,
+    /// times or execute bit, which that file's flush makes durable).
+    fn is_names(&self) -> bool {
+        matches!(
+            self.op,
+            LogOp::Meta(
+                MetaOp::Link { .. }
+                    | MetaOp::Rename { .. }
+                    | MetaOp::Exchange { .. }
+                    | MetaOp::Unlink { .. }
+            )
+        )
+    }
+
+    /// The file whose flush makes this change durable, if it is one of a
+    /// file's own.
+    fn file(&self) -> Option<u64> {
+        match &self.op {
+            LogOp::Data { ino, .. } | LogOp::Meta(MetaOp::SetMeta { ino, .. }) => Some(*ino),
+            LogOp::Meta(_) => None,
+        }
+    }
+}
+
+/// How a process ends at a numbered call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Death {
+    /// Killed: the operating system keeps everything written.
+    Kill,
+    /// The power is cut: what was not flushed is kept or lost.
+    PowerCut,
 }
 
 /// What an engine call does to the volume (which faults apply to it).
@@ -154,21 +278,27 @@ pub enum RootState {
     Missing,
     /// An empty folder without the root marker in its place.
     Replaced,
+    /// The same files answered by another volume (a disk restored onto a
+    /// new one): the marker is there, the volume's identity is not.
+    OtherVolume,
 }
 
 /// Faults armed on a disk. Positions count the engine's calls from the
 /// moment the fault was armed.
 #[derive(Clone, Debug, Default)]
 pub struct DiskFaults {
-    /// The process dies at this call (and every later call of the same
+    /// The process dies at these calls (and every later call of the same
     /// step fails as if it never happened).
-    pub kill_at: Option<u64>,
-    /// The disk is full from this write on, until cleared.
-    pub full_at: Option<u64>,
+    pub kill_at: BTreeMap<u64, Death>,
+    /// The disk is full from these writes on, until cleared.
+    pub full_at: BTreeSet<u64>,
     /// The disk is full now.
     pub full: bool,
-    /// Reading this read (by number) returns altered bytes.
-    pub bitrot_at: Option<u64>,
+    /// These reads (by number) return altered bytes.
+    pub bitrot_at: BTreeSet<u64>,
+    /// A file (as key components) that another program rewrites with
+    /// these bytes between two reads of it by the engine.
+    pub change_during_read: Option<(Vec<Vec<u8>>, Vec<u8>)>,
     /// Paths (as key components) below which every call is refused.
     pub denied: BTreeSet<Vec<Vec<u8>>>,
     /// Paths (as key components) another program holds open (Windows).
@@ -181,12 +311,12 @@ pub struct SimDisk {
     volume_id: u64,
     cur: Volume,
     durable: Volume,
-    log: Vec<LogOp>,
+    log: Vec<Pending>,
     free_inos: BTreeSet<u64>,
     next_ino: u64,
     root_state: RootState,
     /// The volume while the root is replaced or missing.
-    stashed: Option<(Volume, Volume, Vec<LogOp>)>,
+    stashed: Option<Volume>,
     clock: Rc<SimClock>,
     /// The faults armed now.
     pub faults: DiskFaults,
@@ -195,6 +325,16 @@ pub struct SimDisk {
     reads: u64,
     dead: Rc<Cell<bool>>,
     breaches: Vec<String>,
+    /// How the process died at its last numbered call, until taken.
+    death: Option<Death>,
+    /// The file `change_during_read` names was read once already.
+    read_once: bool,
+    /// Contents another program replaced during the engine's calls.
+    replaced: BTreeSet<Hash>,
+    /// Numbered faults that happened, by their word, until taken.
+    fired: Vec<&'static str>,
+    /// Every path a deny or in-use fault of this run named.
+    blocked_ever: BTreeSet<Vec<Vec<u8>>>,
     /// Bytes the volume offers in all.
     pub capacity: u64,
 }
@@ -220,6 +360,7 @@ impl SimDisk {
                 mtime_ns: now,
                 ctime_ns: now,
                 exec: false,
+                was_real: true,
             },
         );
         let v = Volume { inodes, root: 1 };
@@ -240,6 +381,11 @@ impl SimDisk {
             reads: 0,
             dead,
             breaches: Vec::new(),
+            death: None,
+            read_once: false,
+            replaced: BTreeSet::new(),
+            fired: Vec::new(),
+            blocked_ever: BTreeSet::new(),
             capacity: 1 << 40,
         }
     }
@@ -275,35 +421,158 @@ impl SimDisk {
         std::mem::take(&mut self.breaches)
     }
 
+    /// How the process died at a numbered call since the last time this
+    /// was asked.
+    pub fn take_death(&mut self) -> Option<Death> {
+        self.death.take()
+    }
+
+    /// The numbered faults that happened since the last call, by word
+    /// (`crash`, `power-cut`, `disk-full`, `bitrot`, `change-during-read`).
+    pub fn take_fired(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.fired)
+    }
+
+    /// Contents another program replaced while the engine was working,
+    /// since the last call.
+    pub fn take_replaced(&mut self) -> BTreeSet<Hash> {
+        std::mem::take(&mut self.replaced)
+    }
+
+    /// Whether the item with this file id has ever been at a name outside
+    /// the engine's own places.
+    #[must_use]
+    pub fn was_at_real_name(&self, id: u128) -> bool {
+        u64::try_from(id)
+            .ok()
+            .and_then(|i| self.cur.inodes.get(&i))
+            .is_some_and(|n| n.was_real)
+    }
+
+    /// Whether a symbolic link is at a path given as text.
+    #[must_use]
+    pub fn is_symlink_text(&self, path: &str) -> bool {
+        let p = LocalPath::from_strs(&path.split('/').collect::<Vec<_>>());
+        self.lookup(&p)
+            .and_then(|i| self.cur.inodes.get(&i))
+            .is_some_and(|n| matches!(n.body, Body::Link(_)))
+    }
+
+    /// A path (as key components) below which every call of the engine
+    /// is refused from now on.
+    pub fn deny(&mut self, keys: Vec<Vec<u8>>) {
+        self.blocked_ever.insert(keys.clone());
+        self.faults.denied.insert(keys);
+    }
+
+    /// A file (as key components) another program holds open from now on.
+    pub fn hold_open(&mut self, keys: Vec<Vec<u8>>) {
+        self.blocked_ever.insert(keys.clone());
+        self.faults.in_use.insert(keys);
+    }
+
+    /// Whether a fault of this run ever denied access at or above a path
+    /// given as text, or held it open.
+    #[must_use]
+    pub fn was_blocked_text(&self, path: &str) -> bool {
+        let keys: Vec<Vec<u8>> = path
+            .split('/')
+            .map(|c| self.kind.key(c.as_bytes()))
+            .collect();
+        self.blocked_ever.iter().any(|b| keys.starts_with(b))
+    }
+
+    /// For the tests of the judges (`run::Sabotage`): removes a file as a
+    /// faulty engine would, with no trace in the holding area. Returns
+    /// whether a file was there.
+    pub fn rogue_remove(&mut self, path: &LocalPath) -> bool {
+        let mark = self.log.len();
+        let done = self.unlink_file(path).is_ok();
+        self.person_done(mark);
+        done
+    }
+
+    /// For the tests of the judges: moves a file into the holding area as
+    /// an engine that never makes a conflict copy would. Returns whether
+    /// a file was there.
+    pub fn rogue_hold(&mut self, path: &LocalPath) -> bool {
+        if self.content(path).is_none() {
+            return false;
+        }
+        let mark = self.log.len();
+        let dir = LocalPath::from_strs(&[ENGINE_DIR]);
+        let held = LocalPath::from_strs(&[ENGINE_DIR, "held"]);
+        for p in [&dir, &held] {
+            if self.lookup(p).is_none() && self.do_create(p, Body::Dir(BTreeMap::new())).is_err() {
+                return false;
+            }
+        }
+        let to = held.join(&LocalName(format!("rogue-{}", self.calls).into_bytes()));
+        let done = self.do_rename(path, &to).is_ok();
+        self.person_done(mark);
+        done
+    }
+
+    /// The volume's identity as the engine is told it now.
+    fn volume_now(&self) -> u64 {
+        if self.root_state == RootState::OtherVolume {
+            self.volume_id ^ 0x5a5a_0000
+        } else {
+            self.volume_id
+        }
+    }
+
     // ----- faults of the whole volume ---------------------------------
 
-    /// The root disappears (unplugged, unmounted).
-    pub fn root_vanish(&mut self) {
-        if self.root_state == RootState::Present {
-            self.stash();
-        }
+    /// The root disappears (unplugged, unmounted): a power cut for this
+    /// disk, then nothing answers. Returns the cut's line for the log.
+    pub fn root_vanish(&mut self, rng: &mut SimRng) -> String {
+        let line = self.leave(rng);
         self.root_state = RootState::Missing;
+        line
     }
 
-    /// An empty folder without the marker takes the root's place.
-    pub fn root_replace(&mut self) {
-        if self.root_state == RootState::Present {
-            self.stash();
-        }
+    /// An empty folder without the marker takes the root's place (the
+    /// volume was unmounted and its mount point is left): a power cut for
+    /// the volume that was there.
+    pub fn root_replace(&mut self, rng: &mut SimRng) -> String {
+        let line = self.leave(rng);
         self.root_state = RootState::Replaced;
+        line
     }
 
-    /// The root comes back as it was.
+    /// Another volume with the same files answers at the root's path.
+    pub fn volume_change(&mut self) {
+        if self.root_state == RootState::Present {
+            self.root_state = RootState::OtherVolume;
+        }
+    }
+
+    /// The root comes back as the cut left it.
     pub fn root_back(&mut self) {
-        if let Some((cur, durable, log)) = self.stashed.take() {
-            self.cur = cur;
-            self.durable = durable;
-            self.log = log;
+        if let Some(v) = self.stashed.take() {
+            self.cur = v.clone();
+            self.durable = v;
+            self.log.clear();
         }
         self.root_state = RootState::Present;
     }
 
-    fn stash(&mut self) {
+    /// The person accepts the folder found in the root's place as the
+    /// root from now on (plan 3.17, R5): what was there before is gone
+    /// from this device.
+    pub fn root_accept(&mut self) {
+        self.stashed = None;
+        self.root_state = RootState::Present;
+    }
+
+    /// Cuts the present volume off and leaves an empty folder in its
+    /// place, unless that already happened.
+    fn leave(&mut self, rng: &mut SimRng) -> String {
+        if self.root_state != RootState::Present && self.root_state != RootState::OtherVolume {
+            return "the root was gone already".to_owned();
+        }
+        let line = self.power_cut(rng);
         let now = self.clock.now_ns();
         let mut inodes = BTreeMap::new();
         inodes.insert(
@@ -313,63 +582,95 @@ impl SimDisk {
                 mtime_ns: now,
                 ctime_ns: now,
                 exec: false,
+                was_real: true,
             },
         );
         let empty = Volume {
             inodes,
             root: self.cur.root,
         };
-        let cur = std::mem::replace(&mut self.cur, empty.clone());
-        let durable = std::mem::replace(&mut self.durable, empty);
-        let log = std::mem::take(&mut self.log);
-        self.stashed = Some((cur, durable, log));
+        self.stashed = Some(std::mem::replace(&mut self.cur, empty.clone()));
+        self.durable = empty;
+        line
     }
 
-    /// A power cut: what was not flushed is kept or lost at random, as the
-    /// module comment says. Returns a line for the run's log.
+    /// A power cut: every pending change that is not durable is kept or
+    /// lost, in one of the two patterns of the module comment. Returns a
+    /// line for the run's log.
     pub fn power_cut(&mut self, rng: &mut SimRng) -> String {
-        let metas = self
+        let journal = rng.chance(50);
+        let pending_names = self
             .log
             .iter()
-            .filter(|o| matches!(o, LogOp::Meta(_)))
+            .filter(|p| p.is_names() && !p.durable)
             .count() as u64;
-        let keep_meta = rng.range(0, metas);
-        // Per file: how many of its pending writes survive, and whether the
-        // first lost one is torn halfway.
-        let mut data_count: BTreeMap<u64, u64> = BTreeMap::new();
-        for o in &self.log {
-            if let LogOp::Data { ino, .. } = o {
-                *data_count.entry(*ino).or_default() += 1;
+        // Journal pattern: a prefix of the pending name changes, and per
+        // file a prefix of its pending changes.
+        let keep_names = rng.range(0, pending_names);
+        let mut per_file: BTreeMap<u64, u64> = BTreeMap::new();
+        for p in self.log.iter().filter(|p| !p.durable) {
+            if let Some(ino) = p.file() {
+                *per_file.entry(ino).or_default() += 1;
             }
         }
-        let keep_data: BTreeMap<u64, (u64, bool)> = data_count
+        let keep_file: BTreeMap<u64, u64> = per_file
             .iter()
-            .map(|(ino, n)| (*ino, (rng.range(0, *n), rng.chance(30))))
+            .map(|(ino, n)| (*ino, rng.range(0, *n)))
             .collect();
         let mut v = self.durable.clone();
-        let mut seen_meta = 0;
-        let mut seen_data: BTreeMap<u64, u64> = BTreeMap::new();
-        let mut kept = (0, 0, 0);
-        for o in std::mem::take(&mut self.log) {
-            match o {
-                LogOp::Meta(m) => {
-                    if seen_meta < keep_meta {
-                        apply_meta(&mut v, &m);
-                        kept.0 += 1;
+        let mut seen_names = 0;
+        let mut seen_file: BTreeMap<u64, u64> = BTreeMap::new();
+        let (mut kept, mut lost, mut torn) = (0u32, 0u32, 0u32);
+        // Scattered pattern: a change of names cannot survive a lost one
+        // it stands on (the same name, the item's own creation, the
+        // folder it is in): unrelated changes are lost by themselves.
+        let mut lost_slots: BTreeSet<(u64, Vec<u8>)> = BTreeSet::new();
+        let mut lost_inos: BTreeSet<u64> = BTreeSet::new();
+        for p in std::mem::take(&mut self.log) {
+            let keep = if p.durable {
+                true
+            } else if let (true, LogOp::Meta(m)) = (p.is_names(), &p.op) {
+                seen_names += 1;
+                let keep = if journal {
+                    seen_names <= keep_names
+                } else {
+                    let stands_on_lost = m.slots().iter().any(|x| lost_slots.contains(x))
+                        || m.places().iter().any(|x| lost_inos.contains(x))
+                        || m.dirs().iter().any(|x| lost_inos.contains(x));
+                    !stands_on_lost && rng.chance(50)
+                };
+                if !keep {
+                    lost_slots.extend(m.slots());
+                    if let MetaOp::Link { ino, .. } = m {
+                        lost_inos.insert(*ino);
                     }
-                    seen_meta += 1;
                 }
-                LogOp::Data { ino, op } => {
-                    let i = seen_data.entry(ino).or_default();
-                    let (keep, torn) = keep_data.get(&ino).copied().unwrap_or((0, false));
-                    if *i < keep {
-                        apply_data(&mut v, ino, &op);
-                        kept.1 += 1;
-                    } else if *i == keep && torn {
-                        apply_data(&mut v, ino, &tear(&op, rng));
-                        kept.2 += 1;
-                    }
-                    *i += 1;
+                keep
+            } else {
+                let ino = p.file().unwrap_or_default();
+                let i = seen_file.entry(ino).or_default();
+                *i += 1;
+                if journal {
+                    *i <= keep_file.get(&ino).copied().unwrap_or(0)
+                } else {
+                    rng.chance(50)
+                }
+            };
+            match (&p.op, keep) {
+                (LogOp::Meta(m), true) => apply_meta(&mut v, m),
+                (LogOp::Data { ino, op }, true) => apply_data(&mut v, *ino, op),
+                // A lost write may have landed in part.
+                (LogOp::Data { ino, op }, false) if rng.chance(30) => {
+                    apply_data(&mut v, *ino, &tear(op, rng));
+                    torn += 1;
+                }
+                _ => {}
+            }
+            if !p.durable {
+                if keep {
+                    kept += 1;
+                } else {
+                    lost += 1;
                 }
             }
         }
@@ -383,8 +684,8 @@ impl SimDisk {
         self.cur = v.clone();
         self.durable = v;
         format!(
-            "power cut: kept {} of {metas} name changes, {} writes whole, {} torn",
-            kept.0, kept.1, kept.2
+            "power cut ({}): of the unflushed changes {kept} kept, {lost} lost, {torn} of the lost torn",
+            if journal { "as a journal" } else { "scattered" }
         )
     }
 
@@ -400,7 +701,7 @@ impl SimDisk {
                     path: p.clone(),
                     hash: Hash::of(b),
                     file_id: FileId {
-                        volume: self.volume_id,
+                        volume: self.volume_now(),
                         id: u128::from(ino),
                     },
                     size: b.len() as u64,
@@ -501,7 +802,11 @@ impl SimDisk {
         mtime_shift_ns: i64,
     ) -> FsResult<()> {
         self.person_check()?;
+        let mark = self.log.len();
         let mtime = self.clock.now_ns().saturating_add(mtime_shift_ns);
+        if let Some(old) = self.content(path) {
+            self.replaced.insert(Hash::of(&old));
+        }
         if self.lookup(path).is_none() {
             self.do_create(path, Body::File(Vec::new()))?;
         }
@@ -529,7 +834,7 @@ impl SimDisk {
                 ctime_ns: self.clock.now_ns(),
             },
         });
-        self.commit_all();
+        self.person_done(mark);
         Ok(())
     }
 
@@ -537,6 +842,7 @@ impl SimDisk {
     /// unchanged.
     pub fn person_set_mtime(&mut self, path: &LocalPath, mtime_ns: i64) -> FsResult<()> {
         self.person_check()?;
+        let mark = self.log.len();
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         let exec = self.cur.inodes.get(&ino).is_some_and(|n| n.exec);
         let ctime_ns = self.clock.now_ns();
@@ -546,29 +852,31 @@ impl SimDisk {
             ctime_ns,
             exec,
         }));
-        self.commit_all();
+        self.person_done(mark);
         Ok(())
     }
 
     /// A person makes a folder.
     pub fn person_mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.person_check()?;
+        let mark = self.log.len();
         if self.lookup(path).is_some() {
             return Err(FsError::Exists);
         }
         self.do_create(path, Body::Dir(BTreeMap::new()))?;
-        self.commit_all();
+        self.person_done(mark);
         Ok(())
     }
 
     /// A person makes a symbolic link.
     pub fn person_symlink(&mut self, path: &LocalPath, target: &str) -> FsResult<()> {
         self.person_check()?;
+        let mark = self.log.len();
         if self.lookup(path).is_some() {
             return Err(FsError::Exists);
         }
         self.do_create(path, Body::Link(target.to_owned()))?;
-        self.commit_all();
+        self.person_done(mark);
         Ok(())
     }
 
@@ -576,14 +884,16 @@ impl SimDisk {
     /// by another item; a case-only rename of one item is allowed).
     pub fn person_rename(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.person_check()?;
+        let mark = self.log.len();
         let r = self.do_rename(from, to);
-        self.commit_all();
+        self.person_done(mark);
         r
     }
 
     /// A person deletes a file or a folder with all it holds.
     pub fn person_delete(&mut self, path: &LocalPath) -> FsResult<()> {
         self.person_check()?;
+        let mark = self.log.len();
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         if ino == self.cur.root {
             return Err(FsError::PermissionDenied);
@@ -598,7 +908,7 @@ impl SimDisk {
         let dir = self.lookup(&parent).ok_or(FsError::NotFound)?;
         let key = self.key_of(path)?;
         self.push(LogOp::Meta(MetaOp::Unlink { dir, key }));
-        self.commit_all();
+        self.person_done(mark);
         Ok(())
     }
 
@@ -617,7 +927,9 @@ impl SimDisk {
             .key(&path.file_name().ok_or(FsError::PermissionDenied)?.0))
     }
 
-    /// Logs a change and applies it to the present state.
+    /// Logs a change and applies it to the present state. A change of
+    /// names waits for the flush of every folder it touches; a change of
+    /// one file's bytes or times for that file's flush.
     fn push(&mut self, op: LogOp) {
         match &op {
             LogOp::Meta(m) => apply_meta(&mut self.cur, m),
@@ -632,28 +944,92 @@ impl SimDisk {
                 }
             }
         }
-        self.log.push(op);
+        let waits = match &op {
+            LogOp::Meta(m) => m.dirs().into_iter().collect(),
+            LogOp::Data { .. } => BTreeSet::new(),
+        };
+        self.log.push(Pending {
+            op,
+            waits,
+            durable: false,
+        });
     }
 
-    /// Makes the journal durable, and the data of `file` if given.
-    fn commit(&mut self, file: Option<u64>) {
-        let mut rest = Vec::new();
-        for o in std::mem::take(&mut self.log) {
-            match &o {
+    /// Makes the pending changes at `seeds` durable, with every earlier
+    /// pending change of names they depend on (the item they act on, the
+    /// name they act at, the folders they are in): a file system commits a
+    /// change only with what it stands on. Then folds what is durable at
+    /// the front of the log into `durable`.
+    fn harden(&mut self, seeds: &BTreeSet<usize>) {
+        let mut slots: BTreeSet<(u64, Vec<u8>)> = BTreeSet::new();
+        let mut inos: BTreeSet<u64> = BTreeSet::new();
+        for i in (0..self.log.len()).rev() {
+            let p = &self.log[i];
+            let (p_slots, p_places, p_needs) = match &p.op {
+                LogOp::Meta(m) => (m.slots(), m.places(), m.dirs()),
+                LogOp::Data { ino, .. } => (Vec::new(), Vec::new(), vec![*ino]),
+            };
+            let wanted = seeds.contains(&i)
+                || (p.is_names()
+                    && !p.durable
+                    && (p_slots.iter().any(|x| slots.contains(x))
+                        || p_places.iter().any(|x| inos.contains(x))));
+            if !wanted {
+                continue;
+            }
+            slots.extend(p_slots);
+            inos.extend(p_places);
+            inos.extend(p_needs);
+            if let LogOp::Meta(MetaOp::SetMeta { ino, .. }) = &self.log[i].op {
+                inos.insert(*ino);
+            }
+            self.log[i].durable = true;
+            self.log[i].waits.clear();
+        }
+        let done = self.log.iter().take_while(|p| p.durable).count();
+        for p in self.log.drain(..done) {
+            match &p.op {
                 LogOp::Meta(m) => apply_meta(&mut self.durable, m),
-                LogOp::Data { ino, op } if Some(*ino) == file => {
-                    apply_data(&mut self.durable, *ino, op);
-                }
-                LogOp::Data { .. } => rest.push(o),
+                LogOp::Data { ino, op } => apply_data(&mut self.durable, *ino, op),
             }
         }
-        gc(&mut self.durable);
-        self.log = rest;
+        if done > 0 {
+            gc(&mut self.durable);
+        }
     }
 
-    fn commit_all(&mut self) {
-        self.durable = self.cur.clone();
-        self.log.clear();
+    /// `sync_dir`: the pending changes of names in this folder no longer
+    /// wait for it; those that wait for no other folder are durable.
+    fn flush_dir(&mut self, dir: u64) {
+        let mut seeds = BTreeSet::new();
+        for (i, p) in self.log.iter_mut().enumerate() {
+            if p.is_names() && !p.durable && p.waits.remove(&dir) && p.waits.is_empty() {
+                seeds.insert(i);
+            }
+        }
+        self.harden(&seeds);
+    }
+
+    /// `sync_file`: this file's pending bytes, times and execute bit are
+    /// durable. Its name is not (the invariants above).
+    fn flush_file(&mut self, file: u64) {
+        let mut any = false;
+        for p in &mut self.log {
+            if !p.durable && p.file() == Some(file) {
+                p.durable = true;
+                any = true;
+            }
+        }
+        if any {
+            self.harden(&BTreeSet::new());
+        }
+    }
+
+    /// A person's act is done: its own changes (the log from `mark` on)
+    /// are durable, with the folders leading to them.
+    fn person_done(&mut self, mark: usize) {
+        let seeds: BTreeSet<usize> = (mark..self.log.len()).collect();
+        self.harden(&seeds);
     }
 
     fn new_ino(&mut self) -> u64 {
@@ -688,6 +1064,7 @@ impl SimDisk {
                 mtime_ns: now,
                 ctime_ns: now,
                 exec: false,
+                was_real: !crate::judge::engine_path(path),
             },
         }));
         Ok(())
@@ -726,6 +1103,9 @@ impl SimDisk {
             to_dir,
             to_key,
             to_name: self.kind.stored(&to_name.0),
+            ino: src,
+            to_real: !crate::judge::engine_path(to),
+            ctime_ns: self.clock.now_ns(),
         }));
         Ok(())
     }
@@ -749,14 +1129,17 @@ impl SimDisk {
             return Err(FsError::Io(KILLED.into()));
         }
         self.calls += 1;
-        if self.faults.kill_at == Some(self.calls) {
-            self.faults.kill_at = None;
+        if let Some(death) = self.faults.kill_at.remove(&self.calls) {
             self.dead.set(true);
+            self.death = Some(death);
+            self.fired.push(match death {
+                Death::Kill => "crash",
+                Death::PowerCut => "power-cut",
+            });
             return Err(FsError::Io(KILLED.into()));
         }
-        match self.root_state {
-            RootState::Missing => return Err(FsError::RootUnavailable),
-            RootState::Replaced | RootState::Present => {}
+        if self.root_state == RootState::Missing {
+            return Err(FsError::RootUnavailable);
         }
         if let Some(p) = path {
             let keys: Vec<Vec<u8>> = p.0.iter().map(|c| self.kind.key(&c.0)).collect();
@@ -769,8 +1152,11 @@ impl SimDisk {
         }
         if writes {
             self.writes += 1;
-            if self.faults.full_at.is_some_and(|n| self.writes >= n) {
+            let due: Vec<u64> = self.faults.full_at.range(..=self.writes).copied().collect();
+            for n in due {
+                self.faults.full_at.remove(&n);
                 self.faults.full = true;
+                self.fired.push("disk-full");
             }
             // A full disk refuses what needs space; renames and removals
             // still work, as on the file systems the engine runs on.
@@ -791,7 +1177,7 @@ impl SimDisk {
         Some(Meta {
             kind,
             file_id: FileId {
-                volume: self.volume_id,
+                volume: self.volume_now(),
                 id: u128::from(ino),
             },
             size,
@@ -820,7 +1206,7 @@ impl SimDisk {
 impl Fs for SimDisk {
     fn volume(&mut self) -> FsResult<u64> {
         self.enter(None, Access::Read)?;
-        Ok(self.volume_id)
+        Ok(self.volume_now())
     }
 
     fn read_marker(&mut self) -> FsResult<Option<String>> {
@@ -860,7 +1246,12 @@ impl Fs for SimDisk {
                 ctime_ns: now,
             },
         });
-        self.commit(Some(ino));
+        // The marker is written as a careful program writes: the file
+        // and the folders leading to it flushed.
+        self.flush_file(ino);
+        let engine_dir = self.lookup(&dir).ok_or(FsError::NotFound)?;
+        self.flush_dir(engine_dir);
+        self.flush_dir(self.cur.root);
         Ok(())
     }
 
@@ -892,6 +1283,7 @@ impl Fs for SimDisk {
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
         self.enter(Some(path), Access::Read)?;
         self.reads += 1;
+        self.change_between_reads(path);
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         let Some(Body::File(b)) = self.cur.inodes.get(&ino).map(|n| &n.body) else {
             return Err(FsError::Io("not a file".into()));
@@ -899,9 +1291,11 @@ impl Fs for SimDisk {
         let start = (offset as usize).min(b.len());
         let end = (offset.saturating_add(len) as usize).min(b.len());
         let mut out = b[start..end].to_vec();
-        if self.faults.bitrot_at == Some(self.reads) && !out.is_empty() {
-            self.faults.bitrot_at = None;
-            out[0] ^= 0x5a;
+        if self.faults.bitrot_at.remove(&self.reads) {
+            self.fired.push("bitrot");
+            if let Some(b) = out.first_mut() {
+                *b ^= 0x5a;
+            }
         }
         Ok(out)
     }
@@ -913,7 +1307,12 @@ impl Fs for SimDisk {
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
         self.enter(Some(path), Access::Grow)?;
-        if self.used().saturating_add(data.len() as u64) > self.capacity {
+        // Also a write far beyond the end: the volume has no room for the
+        // file it would make, and the simulator's memory is not the
+        // engine's to take.
+        if self.used().saturating_add(data.len() as u64) > self.capacity
+            || offset.saturating_add(data.len() as u64) > self.capacity
+        {
             self.faults.full = true;
             return Err(FsError::NoSpace);
         }
@@ -939,6 +1338,9 @@ impl Fs for SimDisk {
 
     fn truncate(&mut self, path: &LocalPath, len: u64) -> FsResult<()> {
         self.enter(Some(path), Access::Grow)?;
+        if len > self.capacity {
+            return Err(FsError::NoSpace);
+        }
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         let now = self.clock.now_ns();
         self.push(LogOp::Data {
@@ -968,14 +1370,14 @@ impl Fs for SimDisk {
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()> {
         self.enter(Some(path), Access::Read)?;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
-        self.commit(Some(ino));
+        self.flush_file(ino);
         Ok(())
     }
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.enter(Some(path), Access::Read)?;
-        self.dir_ino(path)?;
-        self.commit(None);
+        let dir = self.dir_ino(path)?;
+        self.flush_dir(dir);
         Ok(())
     }
 
@@ -1002,6 +1404,11 @@ impl Fs for SimDisk {
             a_key: self.key_of(a)?,
             b_dir,
             b_key: self.key_of(b)?,
+            a_ino: ia,
+            b_ino: ib,
+            a_real: !crate::judge::engine_path(a),
+            b_real: !crate::judge::engine_path(b),
+            ctime_ns: self.clock.now_ns(),
         }));
         Ok(())
     }
@@ -1077,6 +1484,29 @@ impl SimDisk {
         Ok(())
     }
 
+    /// The armed "file changes while it is read" fault: the first read of
+    /// the named file passes; before the second, another program saves new
+    /// bytes over it (durably, as a person's program does).
+    fn change_between_reads(&mut self, path: &LocalPath) {
+        let Some((keys, _)) = &self.faults.change_during_read else {
+            return;
+        };
+        let mine: Vec<Vec<u8>> = path.0.iter().map(|c| self.kind.key(&c.0)).collect();
+        if *keys != mine {
+            return;
+        }
+        if !self.read_once {
+            self.read_once = true;
+            return;
+        }
+        self.read_once = false;
+        if let Some((_, bytes)) = self.faults.change_during_read.take()
+            && self.person_write(path, &bytes, 0).is_ok()
+        {
+            self.fired.push("change-during-read");
+        }
+    }
+
     fn unlink_file(&mut self, path: &LocalPath) -> FsResult<()> {
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         if matches!(
@@ -1117,6 +1547,9 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
             to_dir,
             to_key,
             to_name,
+            ino: _,
+            to_real,
+            ctime_ns,
         } => {
             let taken = match v.inodes.get_mut(from_dir) {
                 Some(Inode {
@@ -1130,6 +1563,7 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
                         body: Body::Dir(d), ..
                     }) => {
                         d.insert(to_key.clone(), (to_name.clone(), ino));
+                        touch_moved(v, ino, *to_real, *ctime_ns);
                     }
                     // The target folder is not there in this state: the
                     // item stays where it was.
@@ -1142,12 +1576,18 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
             a_key,
             b_dir,
             b_key,
+            a_real,
+            b_real,
+            ctime_ns,
+            ..
         } => {
             let a = dir_get(v, *a_dir, a_key);
             let b = dir_get(v, *b_dir, b_key);
             if let (Some((an, ai)), Some((bn, bi))) = (a, b) {
                 dir_put(v, *a_dir, a_key, an, bi);
                 dir_put(v, *b_dir, b_key, bn, ai);
+                touch_moved(v, bi, *a_real, *ctime_ns);
+                touch_moved(v, ai, *b_real, *ctime_ns);
             }
         }
         MetaOp::Unlink { dir, key } => {
@@ -1170,6 +1610,15 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
                 n.exec = *exec;
             }
         }
+    }
+}
+
+/// An item arrived at a new name: its change time moves (as on Linux,
+/// macOS and Windows), and it has been at a real name if this one is.
+fn touch_moved(v: &mut Volume, ino: u64, real: bool, ctime_ns: i64) {
+    if let Some(n) = v.inodes.get_mut(&ino) {
+        n.ctime_ns = ctime_ns;
+        n.was_real |= real;
     }
 }
 
@@ -1276,28 +1725,160 @@ mod tests {
         LocalPath::from_strs(&s.split('/').collect::<Vec<_>>())
     }
 
+    /// What every volume promises: a name is certain only after its
+    /// folder was flushed, a file's bytes only after the file was.
     #[test]
-    fn unflushed_rename_and_data_can_be_lost_flushed_cannot() {
-        let mut lost_some = false;
-        for seed in 0..40 {
+    fn only_what_was_flushed_is_certain_to_survive_a_power_cut() {
+        let (mut lost_name, mut lost_bytes) = (false, false);
+        for seed in 0..60 {
             let mut d = disk(VolumeKind::Ext4);
             d.person_write(&p("a"), b"old", 0).unwrap();
-            d.create(&p("t")).unwrap();
-            d.write_at(&p("t"), 0, b"new bytes").unwrap();
-            d.rename_noreplace(&p("t"), &p("b")).unwrap();
+            // Flushed in full: bytes, then the folder.
             d.create(&p("c")).unwrap();
             d.write_at(&p("c"), 0, b"kept").unwrap();
             d.sync_file(&p("c")).unwrap();
+            d.sync_dir(&LocalPath::root()).unwrap();
+            // Bytes flushed, the folder not: the name may go (finding 16,
+            // point 1: flushing a file flushes no name).
+            d.create(&p("n")).unwrap();
+            d.write_at(&p("n"), 0, b"named?").unwrap();
+            d.sync_file(&p("n")).unwrap();
+            // Nothing flushed.
+            d.create(&p("t")).unwrap();
+            d.write_at(&p("t"), 0, b"new bytes").unwrap();
+            d.rename_noreplace(&p("t"), &p("b")).unwrap();
             d.power_cut(&mut SimRng::new(seed));
-            // Flushed: the journal (every name so far) and c's bytes.
             assert_eq!(d.content(&p("c")).as_deref(), Some(&b"kept"[..]));
-            assert!(d.exists(&p("b")));
             assert_eq!(d.content(&p("a")).as_deref(), Some(&b"old"[..]));
-            let b = d.content(&p("b")).unwrap();
-            assert!(b"new bytes".starts_with(&b) || b.is_empty());
-            lost_some |= b != b"new bytes";
+            match d.content(&p("n")) {
+                Some(bytes) => assert_eq!(bytes, b"named?", "a name that survives has its flushed bytes"),
+                None => lost_name = true,
+            }
+            if let Some(bytes) = d.content(&p("b")) {
+                assert!(b"new bytes".starts_with(&bytes));
+                lost_bytes |= bytes != b"new bytes";
+            }
         }
-        assert!(lost_some, "some power cut loses unflushed bytes");
+        assert!(lost_name, "some cut loses a name whose folder was not flushed");
+        assert!(lost_bytes, "some cut loses unflushed bytes");
+    }
+
+    /// Finding 16, point 1 again, for a rename: both folders must be
+    /// flushed before the rename is certain.
+    #[test]
+    fn a_rename_across_folders_needs_both_folders_flushed() {
+        let mut undone = false;
+        for seed in 0..60 {
+            let mut d = disk(VolumeKind::Apfs);
+            d.person_mkdir(&p("x")).unwrap();
+            d.person_mkdir(&p("y")).unwrap();
+            d.person_write(&p("x/f"), b"content", 0).unwrap();
+            d.rename_noreplace(&p("x/f"), &p("y/f")).unwrap();
+            d.sync_dir(&p("y")).unwrap();
+            d.power_cut(&mut SimRng::new(seed));
+            // Never lost, never in both places: at one name or the other.
+            assert_ne!(d.exists(&p("x/f")), d.exists(&p("y/f")));
+            undone |= d.exists(&p("x/f"));
+            let mut d = disk(VolumeKind::Apfs);
+            d.person_mkdir(&p("x")).unwrap();
+            d.person_mkdir(&p("y")).unwrap();
+            d.person_write(&p("x/f"), b"content", 0).unwrap();
+            d.rename_noreplace(&p("x/f"), &p("y/f")).unwrap();
+            d.sync_dir(&p("y")).unwrap();
+            d.sync_dir(&p("x")).unwrap();
+            d.power_cut(&mut SimRng::new(seed));
+            assert!(d.exists(&p("y/f")) && !d.exists(&p("x/f")));
+        }
+        assert!(undone, "some cut undoes a rename flushed in one folder only");
+    }
+
+    /// Finding 16, point 2: a person saving a file flushes that file and
+    /// the way to it, not what the engine left unflushed.
+    #[test]
+    fn a_persons_save_does_not_flush_the_engines_changes() {
+        let mut lost = false;
+        for seed in 0..60 {
+            let mut d = disk(VolumeKind::Ntfs);
+            d.mkdir(&p("made-by-engine")).unwrap();
+            d.create(&p("t")).unwrap();
+            d.write_at(&p("t"), 0, b"unflushed").unwrap();
+            // The person saves into the folder the engine has not flushed:
+            // their file is durable, and so the folder must be.
+            d.person_write(&p("made-by-engine/mine"), b"saved", 0).unwrap();
+            d.power_cut(&mut SimRng::new(seed));
+            assert_eq!(
+                d.content(&p("made-by-engine/mine")).as_deref(),
+                Some(&b"saved"[..])
+            );
+            lost |= d.content(&p("t")).as_deref() != Some(&b"unflushed"[..]);
+        }
+        assert!(lost, "some cut loses what the engine had not flushed");
+    }
+
+    /// Finding 16, point 3: a root that vanishes is cut off, not kept
+    /// whole for its return.
+    #[test]
+    fn a_vanishing_root_is_a_power_cut_for_that_disk() {
+        let mut lost = false;
+        for seed in 0..60 {
+            let mut d = disk(VolumeKind::Ext4);
+            d.create(&p("t")).unwrap();
+            d.write_at(&p("t"), 0, b"unflushed").unwrap();
+            d.root_vanish(&mut SimRng::new(seed));
+            assert_eq!(d.root_state(), RootState::Missing);
+            d.root_back();
+            lost |= d.content(&p("t")).as_deref() != Some(&b"unflushed"[..]);
+        }
+        assert!(lost, "some unplugging loses what was not flushed");
+    }
+
+    /// Finding 16, point 4: a later change can survive an earlier,
+    /// unrelated one, and a lost write under a kept later one leaves
+    /// zeros; a change never survives one it stands on.
+    #[test]
+    fn unflushed_changes_are_lost_one_by_one_but_never_out_of_order() {
+        let (mut later_only, mut hole) = (false, false);
+        for seed in 0..200 {
+            let mut d = disk(VolumeKind::Ext4);
+            d.person_write(&p("one"), b"1", 0).unwrap();
+            d.person_write(&p("two"), b"2", 0).unwrap();
+            d.rename_noreplace(&p("one"), &p("uno")).unwrap();
+            d.rename_noreplace(&p("two"), &p("dos")).unwrap();
+            // A chain: each step stands on the one before.
+            d.create(&p("c")).unwrap();
+            d.rename_noreplace(&p("c"), &p("c2")).unwrap();
+            d.rename_noreplace(&p("c2"), &p("c3")).unwrap();
+            // Two writes to one durable file.
+            d.person_write(&p("data"), b"", 0).unwrap();
+            d.write_at(&p("data"), 0, b"AAAA").unwrap();
+            d.write_at(&p("data"), 4, b"BBBB").unwrap();
+            d.power_cut(&mut SimRng::new(seed));
+            later_only |= d.exists(&p("one")) && d.exists(&p("dos"));
+            let names = [p("c"), p("c2"), p("c3")];
+            assert!(names.iter().filter(|n| d.exists(n)).count() <= 1);
+            hole |= d.content(&p("data")).as_deref() == Some(&b"\0\0\0\0BBBB"[..]);
+        }
+        assert!(later_only, "some cut keeps a later rename and loses an earlier one");
+        assert!(hole, "some cut loses a write under a kept later one");
+    }
+
+    #[test]
+    fn a_rename_moves_the_change_time_and_marks_a_real_name() {
+        let world = WorldTime::new();
+        let clock = Rc::new(SimClock::new(world.clone(), 0));
+        let mut d = SimDisk::new(VolumeKind::Ext4, 9, clock, Rc::new(Cell::new(false)));
+        d.mkdir(&p(".hearthsync")).unwrap();
+        d.mkdir(&p(".hearthsync/tmp")).unwrap();
+        d.create(&p(".hearthsync/tmp/1")).unwrap();
+        let id = d.files()[0].file_id.id;
+        assert!(!d.was_at_real_name(id), "made by the engine for itself");
+        let before = d.ctime(&p(".hearthsync/tmp/1")).unwrap();
+        world.advance(5);
+        d.rename_noreplace(&p(".hearthsync/tmp/1"), &p("doc")).unwrap();
+        assert!(d.ctime(&p("doc")).unwrap() > before);
+        assert!(d.was_at_real_name(id));
+        d.rename_noreplace(&p("doc"), &p(".hearthsync/tmp/2")).unwrap();
+        assert!(d.was_at_real_name(id), "once a person's, always");
     }
 
     #[test]

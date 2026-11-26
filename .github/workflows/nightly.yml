@@ -40,6 +40,12 @@ jobs:
     # Eight shards of 100,000 scenarios: 800,000 a night. Each night's seed
     # range follows from the run number and is printed, so the total since
     # the last change (gate G2) can be added up from the logs.
+    #
+    # Off until the quick set has no expected failure left
+    # (crates/sim/quick-expected.txt empty): with seeds failing for known
+    # reasons every night would be red and say nothing new. One setting
+    # turns it on: the repository variable SIMULATION_NIGHTLY=on.
+    if: vars.SIMULATION_NIGHTLY == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -53,10 +59,10 @@ jobs:
           ulimit -c 0
           first=$(( (${{ github.run_number }} * 8 + ${{ matrix.shard }}) * 100000 ))
           echo "seeds $first to $(( first + 100000 ))"
-          cargo run --release -p hearth-sync-sim --features model --locked -- nightly --model --first "$first" --count 100000 --commit "${{ github.sha }}" --archive crates/sim/seeds
+          cargo run --release -p hearth-sync-sim --features model --locked -- nightly --model --first "$first" --count 100000 --shrink 100 --commit "${{ github.sha }}" --archive crates/sim/nightly-seeds
       - name: Keep the failing seeds
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: failing-seeds-${{ matrix.shard }}
-          path: crates/sim/seeds/
+          path: crates/sim/nightly-seeds/

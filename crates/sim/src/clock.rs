@@ -7,6 +7,13 @@
 //! time zone. Hearth reads the world time without skew. No rule of the
 //! contract compares times (sync-api.md 1.6), so skew may only ever change
 //! names of conflict copies and the holding area's days, never what syncs.
+//!
+//! Invariants:
+//!
+//! - The world's time never goes back and moves only through `advance`
+//!   and `advance_to`; nothing reads a real clock.
+//! - A device's time is the world's time plus that device's skew, which
+//!   only `skew` changes (either way: a device's clock may jump back).
 
 use std::cell::Cell;
 use std::rc::Rc;

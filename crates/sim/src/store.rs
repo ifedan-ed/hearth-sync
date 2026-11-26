@@ -7,6 +7,17 @@
 //! link refuse their calls, and this refuses the database's writes, so the
 //! committed state is exactly what was committed before the death (I11).
 //! A power cut inside a commit is the core's own `fail_writes_after`.
+//!
+//! Invariants:
+//!
+//! - Every read goes to the wrapped store unchanged; the wrapper keeps no
+//!   state of its own but the count of commits.
+//! - Once the device's `dead` flag is set no batch is applied, so what
+//!   the store holds is exactly what was committed before the death.
+//! - This is the core's in-memory store, not `crates/store`: its commits
+//!   are durable at once and never behind the disk, as the real store's
+//!   settings promise (WAL, `synchronous=FULL`); the real store is not
+//!   what runs here (docs/sim.md, "Not simulated").
 
 use std::cell::Cell;
 use std::rc::Rc;

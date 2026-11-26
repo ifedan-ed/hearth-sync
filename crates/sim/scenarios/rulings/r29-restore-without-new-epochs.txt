@@ -1,0 +1,15 @@
+# R29 and R22 parts 3 and 4: the database is put back by hand under a running
+# server. The device's cursor is ahead and an entry it made is answered 404
+# with no marker: nothing is deleted on either side.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "old.txt" c1
+settle
+"Lap" create "since.txt" c2
+"Lap" edit "old.txt" c3
+run 60
+admin restore-by-hand
+"Lap" edit "since.txt" c4
+settle

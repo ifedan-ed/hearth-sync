@@ -3,16 +3,30 @@
 //! words for (power cuts, torn writes, store failures inside a commit,
 //! killed requests, throttling, duplicated requests, server errors, bit
 //! rot, files in use, watcher overflows and misses, a rebuilt instance,
-//! quota, files changed behind Hearth's back), mixed with people's changes
-//! on every side, the nasty names of docs/sync.md 7.7 and several mounts.
+//! quota, files changed behind Hearth's back, time passing, a device
+//! signed out, a restore without new epochs, a share moved, a file
+//! changing while it is read), mixed with people's changes on every side,
+//! the nasty names of docs/sync.md 7.7 and several mounts.
 //!
 //! The model's generator (crates/model, `generate`) is the other source of
 //! scenarios; both write the same text format.
+//!
+//! Invariants:
+//!
+//! - The scenario for a seed depends on the seed and the settings alone:
+//!   the same seed gives the same scenario on every machine (I13).
+//! - A generated scenario ends every round with `settle`, confirms every
+//!   pause it provokes on purpose, and lifts every standing condition
+//!   that only a person or the operator can lift before that `settle`.
+//! - Acts on paths that turn out not to exist are harmless: the runner
+//!   skips them and logs `applied false`.
 
 use std::collections::BTreeSet;
 
 use crate::rng::SimRng;
-use crate::scenario::{Act, Admin, DeviceSpec, Fault, MountSpec, Op, Scenario, Side};
+use crate::scenario::{
+    Act, Admin, DeviceSpec, Fault, MountSpec, Op, RefuseCode, Scenario, Side,
+};
 use crate::volume::VolumeKind;
 
 /// The corpus file every layer reads (docs/sync.md 7.7).
@@ -491,7 +505,7 @@ impl Gen {
             return;
         };
         let n = self.rng.range(1, 12) as u32;
-        let fault = match self.rng.below(26) {
+        let fault = match self.rng.below(31) {
             0 | 1 => Fault::Drop(n),
             2 => Fault::Stall(n),
             3 | 4 => Fault::LoseAnswer(n),
@@ -532,24 +546,72 @@ impl Gen {
                 Some(p) => Fault::InUse(p),
                 None => Fault::Drop(n),
             },
+            25 => Fault::Draining(n),
+            26 => Fault::CorruptUpload(self.rng.range(1, 3) as u32),
+            27 => match self.any_file() {
+                Some(p) => {
+                    let c = self.content();
+                    Fault::ChangeDuringRead(p, c)
+                }
+                None => Fault::Drop(n),
+            },
+            28 => {
+                // Hearth stops serving the device; then serves it again
+                // and the person connects again.
+                let how = self
+                    .rng
+                    .pick(&[
+                        Fault::SignedOut,
+                        Fault::Revoked,
+                        Fault::ClientRefused,
+                        Fault::AccountDisabled,
+                        Fault::ApiUnsupported,
+                    ])
+                    .cloned()
+                    .unwrap_or(Fault::SignedOut);
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: how,
+                });
+                self.ops.push(Op::Run(self.rng.range(5, 40) as u32));
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::Served,
+                });
+                self.ops.push(Op::Confirm { device: d });
+                return;
+            }
+            29 => {
+                // Another volume answers at the root's path for a while.
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::VolumeChanged,
+                });
+                self.ops.push(Op::Run(self.rng.range(0, 20) as u32));
+                Fault::RootBack
+            }
             _ => return self.admin(),
         };
         self.ops.push(Op::Fault { device: d, fault });
     }
 
     fn admin(&mut self) {
-        let a = match self.rng.below(9) {
+        let a = match self.rng.below(15) {
             0 => Admin::Restart,
             1 => Admin::CursorExpire,
             2 => Admin::EmptyTrash,
             3 => match self.any_item() {
                 Some(p) => Admin::Refuse(
                     p,
-                    (*self
+                    *self
                         .rng
-                        .pick(&["locked", "quota", "virus", "forbidden"])
-                        .unwrap_or(&"locked"))
-                    .to_owned(),
+                        .pick(&[
+                            RefuseCode::Locked,
+                            RefuseCode::Quota,
+                            RefuseCode::Virus,
+                            RefuseCode::Forbidden,
+                        ])
+                        .unwrap_or(&RefuseCode::Locked),
                 ),
                 None => Admin::Restart,
             },
@@ -574,6 +636,48 @@ impl Gen {
                 None => Admin::CursorExpire,
             },
             7 => Admin::Restore,
+            8 => Admin::RestoreByHand,
+            // Days pass: the holding time, an upload session's life, the
+            // slow timers (finding 22 of the review).
+            9 => Admin::Wait(*self.rng.pick(&[3_700, 22_000, 90_000, 700_000, 2_700_000]).unwrap_or(&3_700)),
+            10 => match self.any_item() {
+                Some(p) => {
+                    self.files.remove(&p);
+                    self.folders.remove(&p);
+                    self.ops.push(Op::Person {
+                        side: Side::Web,
+                        act: Act::Delete { path: p.clone() },
+                    });
+                    self.ops.push(Op::Run(self.rng.range(0, 30) as u32));
+                    self.ops.push(Op::Person {
+                        side: Side::Web,
+                        act: Act::Restore { path: p },
+                    });
+                    return;
+                }
+                None => Admin::Restart,
+            },
+            11 => match self.mounts.first().cloned() {
+                Some(m) => Admin::SharePerms(m, *self.rng.pick(&[1u32, 7, 15, 31]).unwrap_or(&1)),
+                None => Admin::Restart,
+            },
+            12 => {
+                self.ops.push(Op::Admin(Admin::Maintenance(true)));
+                self.ops.push(Op::Run(self.rng.range(1, 30) as u32));
+                Admin::Maintenance(false)
+            }
+            13 => {
+                // A rebuilt, empty instance: every device pauses and asks.
+                self.ops.push(Op::Admin(Admin::NewInstanceEmpty));
+                for d in self.devices.clone() {
+                    self.ops.push(Op::Run(40));
+                    self.ops.push(Op::Confirm { device: d });
+                }
+                self.files.clear();
+                let keep: BTreeSet<String> = self.mounts.iter().cloned().collect();
+                self.folders.retain(|f| keep.contains(f));
+                return;
+            }
             _ => {
                 // A rebuilt instance: every device pauses and asks.
                 self.ops.push(Op::Admin(Admin::NewInstance));

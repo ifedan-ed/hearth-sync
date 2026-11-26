@@ -14,6 +14,26 @@
 //! | NTFS | insensitive (upper-case table), preserving | different code points are different names | as given | Windows' characters, trailing dot or space, device names, over 255 UTF-16 units |
 //! | FAT, exFAT | as NTFS | as NTFS | as given | as NTFS |
 //!
+//! Invariants:
+//!
+//! - `key` is a pure function of the kind and the name: two names are one
+//!   name on a volume exactly when their keys are equal, and a name's key
+//!   is the same whatever form it was given in.
+//! - `holds(name)` is false exactly for names the volume refuses to
+//!   create; a name it holds can always be created where its key is free.
+//! - Nothing here is taken from the engine's name code, so a wrong idea
+//!   of a volume in the engine shows as a disagreement in a run.
+//!
+//! Case on APFS and HFS+ is folded, not lowered: `Σ`, `σ` and the final
+//! `ς` are one letter there, as are `S`, `s` and the long `ſ`. The fold
+//! is Unicode's simple case folding (one letter to one letter: `ß` stays
+//! `ß`, the dotless `ı` and the dotted `İ` stay themselves), which is
+//! what Apple documents for both. It is computed here as "the lower case
+//! of the upper case, where both are one letter", which gives the same
+//! classes as CaseFolding.txt's C and S lines for every letter but the
+//! dotless `ı`, kept by an exception (finding 20 of the review). Not
+//! checked against a real volume: that is layer 5.
+//!
 //! Not modelled: ext4's per-folder casefold attribute, NTFS's per-folder
 //! case sensitivity, 8.3 short names, path length limits of 260 and
 //! 32,767 (the engine works below one root; docs/sim.md lists this).
@@ -92,7 +112,7 @@ impl VolumeKind {
             // fold case, compose again (so the key is stable whatever form
             // came in).
             VolumeKind::Apfs | VolumeKind::HfsPlus => {
-                let folded: String = s.nfd().flat_map(char::to_lowercase).collect();
+                let folded: String = s.nfd().map(fold_case).collect();
                 folded.nfc().collect::<String>().into_bytes()
             }
             // NTFS compares UTF-16 units through its upper-case table: one
@@ -130,6 +150,24 @@ impl VolumeKind {
             VolumeKind::Ntfs | VolumeKind::Fat => windows_holds(s),
             VolumeKind::Ext4 => true,
         }
+    }
+}
+
+/// Unicode's simple case folding of one letter (see the module comment
+/// for how it is computed and its one exception).
+fn fold_case(c: char) -> char {
+    if c == '\u{131}' {
+        return c;
+    }
+    let mut up = c.to_uppercase();
+    let upper = match (up.next(), up.next()) {
+        (Some(u), None) => u,
+        _ => c,
+    };
+    let mut low = upper.to_lowercase();
+    match (low.next(), low.next()) {
+        (Some(l), None) => l,
+        _ => c,
     }
 }
 
@@ -183,6 +221,21 @@ mod tests {
             VolumeKind::Ntfs.key(b"README")
         );
         assert_eq!(VolumeKind::HfsPlus.stored(nfc), nfd.to_vec());
+        // Folding, not lowering (finding 20): the three sigmas are one
+        // letter on APFS; sharp s is not "ss"; the dotless i is itself.
+        let apfs = |s: &str| VolumeKind::Apfs.key(s.as_bytes());
+        assert_eq!(apfs("\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}"), apfs("\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}"));
+        assert_eq!(apfs("Mi\u{17f}t"), apfs("MIST"));
+        assert_eq!(apfs("STRA\u{1e9e}E"), apfs("stra\u{df}e"));
+        assert_ne!(apfs("stra\u{df}e"), apfs("strasse"));
+        assert_ne!(apfs("\u{131}"), apfs("i"));
+        assert_ne!(apfs("\u{130}"), apfs("i"));
+        assert_eq!(apfs("I"), apfs("i"));
+        // NTFS compares by its upper-case table, one unit to one unit.
+        assert_ne!(
+            VolumeKind::Ntfs.key("Stra\u{df}e".as_bytes()),
+            VolumeKind::Ntfs.key("STRA\u{1e9e}E".as_bytes())
+        );
         assert!(!VolumeKind::Ntfs.holds(b"con.txt"));
         assert!(!VolumeKind::Ntfs.holds(b"COM1"));
         assert!(VolumeKind::Ntfs.holds(b"COM10"));

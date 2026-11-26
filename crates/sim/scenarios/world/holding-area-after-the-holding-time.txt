@@ -1,0 +1,19 @@
+# R12 and finding 22 of the review: eight days pass. A held file whose bytes
+# Hearth's trash still has may be emptied; one whose bytes are nowhere else
+# (the trash was emptied) stays.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "kept-in-trash.txt" c1
+web create "only-in-holding.txt" c2
+settle
+web delete "only-in-holding.txt"
+settle
+admin empty-trash
+web delete "kept-in-trash.txt"
+settle
+admin wait 700000
+settle
+admin wait 700000
+settle

@@ -6,6 +6,14 @@
 //! positions to the first call. Each change is kept only while the
 //! scenario still fails, and only within a budget of runs. "Still fails"
 //! is the caller's question: usually "fails with the same guarantee".
+//!
+//! Invariants:
+//!
+//! - The result is `sc` itself or a scenario for which `fails` returned
+//!   true: shrinking never returns something that does not fail.
+//! - `fails` is called at most `budget` times.
+//! - Every candidate is a well-formed scenario: ops are only removed or
+//!   simplified, devices and mounts only dropped when no op names them.
 
 use crate::scenario::{Act, Fault, Op, Scenario, Side};
 

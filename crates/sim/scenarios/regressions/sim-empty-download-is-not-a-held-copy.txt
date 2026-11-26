@@ -1,0 +1,15 @@
+# The simulator's own fault 17a (docs/reviews/2026-11-25-sim.md): a download
+# just begun is an empty temp file; it was taken for a held copy of the
+# empty file c0, and the first bytes written into it for its removal.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+web create "empty.txt" c0
+web create "big.bin" c8
+web create "small.txt" c1
+settle
+web edit "small.txt" c2
+web create "other.bin" c16
+settle

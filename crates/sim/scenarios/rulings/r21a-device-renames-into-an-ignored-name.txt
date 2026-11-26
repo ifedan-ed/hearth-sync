@@ -1,0 +1,11 @@
+# R21 test (a): the device renames synced report.txt to report.tmp: for sync
+# it is deleted there; Hearth's trash holds the entry, the device keeps
+# report.tmp byte for byte, nothing is listed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "report.txt" c1
+settle
+"Lap" rename "report.txt" "report.tmp"
+settle

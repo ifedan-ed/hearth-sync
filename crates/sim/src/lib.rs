@@ -29,17 +29,27 @@
 //! - [`link`]: the network and its faults (the engine's `Remote`).
 //! - [`store`]: the state database with a kill switch.
 //! - [`scenario`], [`generate`]: scenarios as text, and random ones.
-//! - [`run`], [`judge`]: the runner and the world checks.
+//! - [`run`], [`judge`]: the runner and the world's judge.
+//! - [`finding`], [`expected`]: what a judge reports, how a run's outcome
+//!   is written, and the lists of expected failures that can only shrink.
 //! - [`record`]: the seam a second judge plugs into; [`model`] is the
 //!   reference model's adapter (feature `model`).
 //! - [`shrink`], [`archive`], [`campaign`]: shrinking a failure, the seed
 //!   archive, and the sets of runs (quick, merge, nightly).
+//!
+//! Invariants of the crate: no `unsafe`; no real clock, thread, file of a
+//! person or network; no map or set with a random order (every one is a
+//! `BTreeMap` or `BTreeSet`); nothing of `crates/core` is changed or
+//! reached around: the engine runs as a client would run it.
 #![forbid(unsafe_code)]
 
 pub mod archive;
 pub mod campaign;
 pub mod clock;
+pub mod corpus;
 pub mod disk;
+pub mod expected;
+pub mod finding;
 pub mod generate;
 pub mod hearth;
 pub mod judge;

@@ -8,6 +8,14 @@
 //! model's trace with a snapshot. Nothing of the engine's internals passes
 //! this seam: only the disk, Hearth, the requests and the engine's
 //! documented observation (docs/observation.md).
+//!
+//! Invariants:
+//!
+//! - A recorder sees every event of a run, in the order it happened, each
+//!   with the world as it is after it; it can change nothing (the view is
+//!   read-only).
+//! - What the runner does never depends on the recorder: a run with one
+//!   and a run without give the same log.
 
 use std::cell::RefCell;
 use std::rc::Rc;

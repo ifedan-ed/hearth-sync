@@ -1,6 +1,20 @@
 //! The reading half of the contract: the change feed (sync-api.md 6.3),
 //! listings (6.4), waiting (6.7), cursors and their expiry (6.8), file
 //! contents (7) and the hash check (12).
+//!
+//! Invariants:
+//!
+//! - Nothing here changes an entry, a number or a marker: reading the
+//!   feed twice from one cursor gives the same changes (F2), and the only
+//!   state a read touches is the world's time while a wait is open.
+//! - A page of changes is in ascending `seq`, a marker before an entry of
+//!   the same number, and never ends between two changes of equal number
+//!   (6.3).
+//! - F1: every change of the storage with a number at or below a cursor
+//!   handed out was in that answer or an earlier one; so every cursor
+//!   handed out is at most the storage's head.
+//! - A cursor is sealed: one the client altered, or of another mount or
+//!   instance, is `cursor_invalid`, never read on (6.8).
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
@@ -78,25 +92,31 @@ impl Hearth {
         Ok(f)
     }
 
-    fn cursor_error(
-        &self,
-        fault: CursorFault,
-        storage: &str,
-    ) -> hearth_sync_core::remote::RemoteError {
+    /// The refusal of a cursor (6.8, 14.3). `details.epoch` is not sent:
+    /// the engine's `Details` has no place for it, and no rule of the
+    /// contract reads it (the client lists again and takes the listing's
+    /// epoch).
+    fn cursor_error(fault: &CursorFault) -> hearth_sync_core::remote::RemoteError {
         match fault {
             CursorFault::Invalid => refuse0(400, "cursor_invalid"),
-            CursorFault::Expired(reason) => {
-                let _ = &self.state.storages.get(storage);
-                refuse(
-                    410,
-                    "cursor_expired",
-                    Details {
-                        reason: Some(reason.to_owned()),
-                        ..Details::default()
-                    },
-                )
-            }
+            CursorFault::Expired(reason) => refuse(
+                410,
+                "cursor_expired",
+                Details {
+                    reason: Some((*reason).to_owned()),
+                    ..Details::default()
+                },
+            ),
         }
+    }
+
+    /// A page size as the contract allows it (6.3, 6.4: 1 to `pageMax`);
+    /// anything else is 422 `invalid` (14.1, "a field is wrong").
+    fn page_limit(limit: u32) -> RemoteResult<usize> {
+        if limit == 0 || limit > super::sim_limits().page_max {
+            return Err(refuse0(422, "invalid"));
+        }
+        Ok(limit as usize)
     }
 
     /// Adds a marker in a storage: an entry left it (`inner` false), or
@@ -134,9 +154,10 @@ impl Hearth {
             .mount(&mount.0)
             .ok_or_else(|| refuse0(404, "not_found"))?
             .clone();
+        let limit = Hearth::page_limit(limit)?;
         let facts = self
             .check_cursor(&m.id, cursor)
-            .map_err(|f| self.cursor_error(f, &m.storage))?;
+            .map_err(|f| Hearth::cursor_error(&f))?;
         let s = &self.state.storages[&m.storage];
         // (seq, marker first, change)
         let mut all: Vec<(u64, u8, Change)> = Vec::new();
@@ -170,7 +191,6 @@ impl Hearth {
             all.push((e.seq, 1, Change::Upsert(w)));
         }
         all.sort_by_key(|a| (a.0, a.1));
-        let limit = limit.clamp(1, super::sim_limits().page_max) as usize;
         let mut take = all.len().min(limit);
         // A page never ends between two changes of equal number.
         while take > 0 && take < all.len() && all[take].0 == all[take - 1].0 {
@@ -213,16 +233,22 @@ impl Hearth {
                 e.id
             }
         };
+        let limit = Hearth::page_limit(limit)?;
         let now = self.time.now_us();
         let (after, cursor_seq) = match page {
             None => (0, self.state.storages[&m.storage].head),
             Some(p) => {
-                let (issued, after, seq, epoch) =
-                    parse_page(p).ok_or_else(|| refuse0(400, "page_invalid"))?;
-                if now - issued > 3_600_000_000 || epoch != self.state.storages[&m.storage].epoch {
+                let token = parse_page(p).ok_or_else(|| refuse0(400, "page_invalid"))?;
+                // A page value belongs to the listing it came from: the
+                // same mount and root, within the hour, in the same epoch.
+                if now - token.issued > 3_600_000_000
+                    || token.epoch != self.state.storages[&m.storage].epoch
+                    || token.mount != m.id
+                    || token.root != root_id
+                {
                     return Err(refuse0(400, "page_invalid"));
                 }
-                (after, seq)
+                (token.after, token.seq)
             }
         };
         let mut ids = self.subtree(root_id);
@@ -233,14 +259,14 @@ impl Hearth {
             .iter()
             .map(|i| self.state.entries[i].bytes.len() as u64)
             .sum();
-        let limit = limit.clamp(1, super::sim_limits().page_max) as usize;
         let rest: Vec<u64> = ids.into_iter().filter(|i| *i > after).collect();
         let this: Vec<u64> = rest.iter().take(limit).copied().collect();
         let epoch = self.state.storages[&m.storage].epoch.clone();
         let next = (rest.len() > this.len()).then(|| {
             format!(
-                "p1.{now}.{}.{cursor_seq}.{epoch}",
-                this.last().copied().unwrap_or(after)
+                "p1.{now}.{}.{cursor_seq}.{root_id}.{epoch}.{}",
+                this.last().copied().unwrap_or(after),
+                m.id
             )
         });
         Ok(TreePage {
@@ -264,7 +290,11 @@ impl Hearth {
         cursors: &[(MountId, Cursor)],
         tag: &str,
         wait_s: u32,
-    ) -> WaitAnswer {
+    ) -> RemoteResult<WaitAnswer> {
+        // 6.7: 1 to 200 cursors, a wait of at most `waitMax` seconds.
+        if cursors.is_empty() || cursors.len() > 200 || wait_s > super::sim_limits().wait_max {
+            return Err(refuse0(422, "invalid"));
+        }
         let mut changed = Vec::new();
         for (m, c) in cursors {
             let news = match (self.mount(&m.0), self.check_cursor(&m.0, c)) {
@@ -282,11 +312,11 @@ impl Hearth {
         if changed.is_empty() && !mounts_changed {
             self.time.advance(i64::from(wait_s) * 1_000_000_000);
         }
-        WaitAnswer {
+        Ok(WaitAnswer {
             changed,
             mounts_changed,
             mounts_tag: self.tag(),
-        }
+        })
     }
 
     /// `GET /sync/files/{id}/content` (7).
@@ -369,13 +399,30 @@ fn parse_cursor(s: &str) -> Option<CursorFacts> {
     p.next().is_none().then_some(f)
 }
 
-/// (issued, after id, cursor number, epoch).
-fn parse_page(s: &str) -> Option<(i64, u64, u64, String)> {
-    let mut p = s.strip_prefix("p1.")?.splitn(4, '.');
-    Some((
-        p.next()?.parse().ok()?,
-        p.next()?.parse().ok()?,
-        p.next()?.parse().ok()?,
-        p.next()?.to_owned(),
-    ))
+/// What a listing's page value holds.
+struct PageToken {
+    /// When the listing began (world microseconds).
+    issued: i64,
+    /// The last id of the page before.
+    after: u64,
+    /// The mount's number when the listing began (the cursor it gives).
+    seq: u64,
+    /// The folder listed.
+    root: u64,
+    /// The storage's epoch then.
+    epoch: String,
+    /// The mount listed.
+    mount: String,
+}
+
+fn parse_page(s: &str) -> Option<PageToken> {
+    let mut p = s.strip_prefix("p1.")?.splitn(6, '.');
+    Some(PageToken {
+        issued: p.next()?.parse().ok()?,
+        after: p.next()?.parse().ok()?,
+        seq: p.next()?.parse().ok()?,
+        root: p.next()?.parse().ok()?,
+        epoch: p.next()?.to_owned(),
+        mount: p.next()?.to_owned(),
+    })
 }

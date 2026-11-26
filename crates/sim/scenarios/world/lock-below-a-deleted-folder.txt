@@ -1,0 +1,17 @@
+# Contract 9.7: a lock on a file stops the delete of the folder above it
+# (423). Nothing is deleted while it stands; when it is lifted the delete
+# goes through.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "d"
+web create "d/locked.txt" c1
+web create "d/free.txt" c2
+settle
+admin refuse "d/locked.txt" locked
+"Lap" delete "d"
+run 80
+admin unrefuse "d/locked.txt"
+admin wait 4000
+settle

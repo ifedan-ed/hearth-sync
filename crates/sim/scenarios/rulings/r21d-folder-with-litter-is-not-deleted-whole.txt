@@ -1,0 +1,13 @@
+# R21 test (d): a folder on Hearth holds a.txt and a web-made Thumbs.db; the
+# device deletes its folder: no folder delete is sent, a.txt goes to the
+# trash, the folder and Thumbs.db stay on Hearth.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "photos"
+web create "photos/a.txt" c1
+web create "photos/Thumbs.db" c2
+settle
+"Lap" delete "photos"
+settle

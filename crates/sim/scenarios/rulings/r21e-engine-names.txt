@@ -1,0 +1,9 @@
+# R21 test (e): a web-made x.hearthtmp is listed engine_name and never
+# downloaded; a device-made one is not listed and never uploaded.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "x.hearthtmp" c1
+"Lap" create "y.hearthtmp" c2
+settle

@@ -3,12 +3,27 @@
 //! the finish, a finish that may answer 202 and can be asked again with
 //! the same answer, expiry from the last activity, and a restart that puts
 //! a finishing session back to open with its chunks.
+//!
+//! Invariants:
+//!
+//! - A session's file becomes visible in one commit step, the same one a
+//!   one-request write uses, and only after every chunk is there, the
+//!   whole hash equals the announced one and the target's conditions hold
+//!   at that moment (10.5, 8.2).
+//! - A join answered 202 does not depend on the client asking again: it
+//!   is carried out when the server next does anything, after the number
+//!   of requests its generator drew (10.5: "the join does not depend on
+//!   the request staying open").
+//! - Only success is remembered: a finished session answers the same
+//!   entry again. After a refused finish the session is open (removed
+//!   after `infected`) and the next finish is judged afresh (R26).
+//! - A chunk is stored whole or not at all (10.2).
 
 use std::collections::BTreeMap;
 
-use hearth_sync_core::ids::{Hash, RemoteId};
+use hearth_sync_core::ids::{Hash, Kind, RemoteId};
 use hearth_sync_core::remote::{
-    Details, Entry, FinishAnswer, RemoteResult, UploadSession, UploadStart, UploadState,
+    Details, Entry, ErrorCode, FinishAnswer, RemoteResult, UploadSession, UploadStart, UploadState,
     UploadTarget,
 };
 
@@ -20,7 +35,7 @@ use super::{Hearth, refuse, refuse0};
 enum Stage {
     /// Accepting chunks.
     Open,
-    /// Joining: answers 202 this many more times.
+    /// Joining: done after this many more requests reach the server.
     Finishing(u32),
     /// Done: the same answer again for `uploadTtl`.
     Finished(Entry),
@@ -33,6 +48,24 @@ pub struct Upload {
     chunks: BTreeMap<u64, Vec<u8>>,
     stage: Stage,
     last_us: i64,
+}
+
+/// A join the server carried out while its client was away (after a
+/// 202): a write nobody was answered for yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinDone {
+    /// The session.
+    pub session: String,
+    /// The file's path in the person's tree.
+    pub path: Option<String>,
+    /// The content it now has.
+    pub content: Hash,
+    /// Whether it replaced a file (else it made one).
+    pub replaced: bool,
+    /// What the file held before, when it replaced one.
+    pub before: Option<Hash>,
+    /// Contents the join removed from Hearth for good.
+    pub gone: Vec<Hash>,
 }
 
 impl Upload {
@@ -63,7 +96,9 @@ impl Upload {
 impl Hearth {
     fn session(&mut self, id: &str) -> RemoteResult<&mut Upload> {
         let now = self.time.now_us();
-        let ttl = super::sim_limits().upload_ttl as i64 * 1_000_000;
+        let ttl = i64::try_from(super::sim_limits().upload_ttl)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000_000);
         let expired = self
             .state
             .uploads
@@ -161,25 +196,83 @@ impl Hearth {
         Ok(self.session(id)?.view())
     }
 
-    /// 10.5: joins, checks the whole hash and the conditions for good, then
-    /// commits through the same step as a one-request write.
+    /// 10.5, as the client sees it: 202 while the join goes on, the same
+    /// entry after success, the refusal otherwise.
     pub(crate) fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
         let now = self.time.now_us();
+        // How long the join takes is drawn before the session is looked
+        // at, so the server's stream of draws does not depend on what the
+        // client asks (I13).
         let slow = self.chance(20);
+        let more = u32::from(self.chance(50));
         let u = self.session(id)?;
         u.last_us = now;
         match &u.stage {
             Stage::Finished(e) => return Ok(FinishAnswer::Done(e.clone())),
-            Stage::Finishing(k) if *k > 0 => {
-                u.stage = Stage::Finishing(k - 1);
-                return Ok(FinishAnswer::Finishing(1));
-            }
-            Stage::Open if slow => {
-                u.stage = Stage::Finishing(1);
-                return Ok(FinishAnswer::Finishing(1));
-            }
-            Stage::Open | Stage::Finishing(_) => {}
+            Stage::Finishing(_) => return Ok(FinishAnswer::Finishing(1)),
+            Stage::Open => {}
         }
+        if slow {
+            u.stage = Stage::Finishing(1 + more);
+            return Ok(FinishAnswer::Finishing(1));
+        }
+        self.join(id).map(FinishAnswer::Done)
+    }
+
+    /// Joins that were answered 202 go on: each is one request nearer to
+    /// done, and one that is due is carried out now, whoever is asking
+    /// and for whatever.
+    pub(crate) fn joins_go_on(&mut self) {
+        let waiting: Vec<(String, u32)> = self
+            .state
+            .uploads
+            .iter()
+            .filter_map(|(id, u)| match u.stage {
+                Stage::Finishing(k) => Some((id.clone(), k)),
+                _ => None,
+            })
+            .collect();
+        for (id, k) in waiting {
+            if k > 0 {
+                if let Some(u) = self.state.uploads.get_mut(&id) {
+                    u.stage = Stage::Finishing(k - 1);
+                }
+            } else {
+                let Some(start) = self.session_start(&id).cloned() else {
+                    continue;
+                };
+                let before = match &start.target {
+                    UploadTarget::Replace { file, .. } => self
+                        .live(file)
+                        .map(|e| Hash::of(&e.bytes)),
+                    UploadTarget::Create { .. } => None,
+                };
+                let mark = self.gone_for_good.len();
+                // A refusal is kept in the session for the client's next
+                // finish; only a join that made a file is news.
+                if let Ok(entry) = self.join(&id) {
+                    let gone = self.gone_for_good.split_off(mark);
+                    let path = entry.id.0.parse().ok().and_then(|n| self.path_of(n));
+                    self.joins_done.push(JoinDone {
+                        session: id,
+                        path,
+                        content: start.hash,
+                        replaced: matches!(start.target, UploadTarget::Replace { .. }),
+                        before,
+                        gone,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The join itself: the whole hash, the conditions for good, then the
+    /// commit step every door shares. Leaves the session finished, or
+    /// refused as 10.5's table says.
+    pub(crate) fn join(&mut self, id: &str) -> RemoteResult<Entry> {
+        let Some(u) = self.state.uploads.get_mut(id) else {
+            return Err(refuse0(404, "upload_gone"));
+        };
         let missing: Vec<u64> = (1..=u.count())
             .filter(|n| !u.chunks.contains_key(n))
             .take(100)
@@ -197,18 +290,18 @@ impl Hearth {
         }
         let bytes: Vec<u8> = u.chunks.values().flatten().copied().collect();
         let start = u.start.clone();
-        if Hash::of(&bytes) != start.hash {
-            u.stage = Stage::Open;
-            return Err(refuse0(422, "hash_mismatch"));
-        }
-        if let Err(e) = self.target_checks(&start) {
-            let u = self.state.uploads.get_mut(id).expect("present above");
-            if matches!(
-                e.code(),
-                Some(hearth_sync_core::remote::ErrorCode::Infected)
-            ) {
+        let refusal = if Hash::of(&bytes) == start.hash {
+            self.target_checks(&start).err()
+        } else {
+            Some(refuse0(422, "hash_mismatch"))
+        };
+        if let Some(e) = refusal {
+            if matches!(e.code(), Some(ErrorCode::Infected)) {
+                // 10.5's table: removed.
                 self.state.uploads.remove(id);
-            } else {
+            } else if let Some(u) = self.state.uploads.get_mut(id) {
+                // R26: the table of 10.5 is right. The session is open
+                // and the next finish is judged afresh.
                 u.stage = Stage::Open;
             }
             return Err(e);
@@ -216,24 +309,20 @@ impl Hearth {
         let entry = match &start.target {
             UploadTarget::Create { parent, name } => {
                 let p = self.target_folder(parent)?;
-                self.commit_create(
-                    &p,
-                    name,
-                    hearth_sync_core::ids::Kind::File,
-                    bytes,
-                    start.mtime_us,
-                    start.exec,
-                )
+                self.commit_create(&p, name, Kind::File, bytes, start.mtime_us, start.exec)
             }
             UploadTarget::Replace { file, .. } => {
                 let fid = parse_id(file)?;
+                // The engine's `UploadStart::exec` is a plain value, so a
+                // session's replace sets the execute bit to it (10.1's
+                // "keep" default cannot be asked for through `Remote`).
                 self.commit_replace(fid, bytes, start.mtime_us, Some(start.exec))
             }
         };
         if let Some(u) = self.state.uploads.get_mut(id) {
             u.stage = Stage::Finished(entry.clone());
         }
-        Ok(FinishAnswer::Done(entry))
+        Ok(entry)
     }
 
     /// 10.6: 204 also when there is none.
@@ -250,15 +339,20 @@ impl Hearth {
             u.last_us = i64::MIN / 2;
         }
     }
+
+    /// The joins carried out while clients were away, since the last
+    /// call.
+    pub fn take_joins(&mut self) -> Vec<JoinDone> {
+        std::mem::take(&mut self.joins_done)
+    }
+
+    /// What a session was started with (for the request log).
+    #[must_use]
+    pub fn session_start(&self, id: &str) -> Option<&UploadStart> {
+        self.state.uploads.get(id).map(|u| &u.start)
+    }
 }
 
 fn parse_id(id: &RemoteId) -> RemoteResult<u64> {
     id.0.parse().map_err(|_| refuse0(404, "not_found"))
-}
-
-impl Hearth {
-    /// What a session was started with (for the request log).
-    pub fn session_start(&self, id: &str) -> Option<&UploadStart> {
-        self.state.uploads.get(id).map(|u| &u.start)
-    }
 }

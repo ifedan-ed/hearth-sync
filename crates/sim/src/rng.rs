@@ -10,6 +10,13 @@
 //! splitmix64: tiny, fast, statistically good enough for test choices, and
 //! written out here so no outside crate (whose output could change between
 //! versions) decides what a seed means.
+//!
+//! Invariants:
+//!
+//! - A generator's stream is a pure function of its seed (or of the seed
+//!   and label it was split from); cloning one gives the same stream.
+//! - `below(n)` is in `0..n` (0 for `n == 0`), `range(lo, hi)` in
+//!   `lo..=hi`, `pick` an element of the slice or none for an empty one.
 
 use hearth_sync_core::{Random, Scheduler};
 

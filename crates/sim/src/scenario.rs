@@ -5,15 +5,20 @@
 //! one op per line), read and written here independently of the model's
 //! own reader, so a scenario the model generates runs here and a scenario
 //! saved here can be read by the model. On top of the model's ops the
-//! simulator understands its own world-level faults, which the model has
-//! no words for; those lines are listed in docs/sim.md and marked `sim:`
-//! below. A scenario that uses them is still plain text and replays the
-//! same way.
+//! simulator understands its own world-level words, which the model has
+//! no words for; those are listed in docs/sim.md and marked `sim:` below.
 //!
-//! Content tokens (`c17`) stand for bytes: the same token is the same
-//! bytes everywhere; `c0` is the empty file. Most tokens are a few hundred
-//! bytes; some are larger than the simulated Hearth's one-request limit,
-//! so they travel through upload sessions and ranged downloads.
+//! Invariants:
+//!
+//! - `Scenario::parse(&sc.to_text())` gives `sc` back, for every scenario
+//!   and every name (the round-trip test).
+//! - The reader refuses what it does not know: an unknown word, a device
+//!   the header does not name, a refusal code, a number that is not one.
+//!   Nothing misspelt runs as something else or as nothing.
+//! - A content token (`c17`) stands for the same bytes everywhere; `c0` is
+//!   the empty file. Most tokens are a few hundred bytes; some are larger
+//!   than the simulated Hearth's one-request limit, so they travel through
+//!   upload sessions and ranged downloads.
 
 use std::fmt::Write as _;
 
@@ -121,6 +126,12 @@ pub enum Act {
         /// Its target text.
         target: String,
     },
+    /// sim: the web user restores from Hearth's trash what was deleted at
+    /// this path (sync-api.md 6.10: an upsert of the same id).
+    Restore {
+        /// Where it was.
+        path: String,
+    },
 }
 
 /// What the operator (or another person) does to Hearth.
@@ -139,13 +150,32 @@ pub enum Admin {
     /// The trash is emptied.
     EmptyTrash,
     /// Writes to a path are refused with a code (`locked`, `quota`,
-    /// `virus`, `forbidden`).
-    Refuse(String, String),
+    /// `virus`), or (`forbidden`) the rights of the share holding it are
+    /// taken back to reading only.
+    Refuse(String, RefuseCode),
     /// sim: a refusal set by `refuse` is lifted (the lock released, the
     /// right given back).
     Unrefuse(String),
-    /// sim: the instance is rebuilt (a new instance id).
+    /// sim: the instance is rebuilt (a new instance id) with the same
+    /// files.
     NewInstance,
+    /// sim: the instance is rebuilt empty: the mounts are there, no file
+    /// is.
+    NewInstanceEmpty,
+    /// sim: the database is put back from the last backup by hand,
+    /// without new epochs (sync-api.md 6.8: cursors are `ahead`).
+    RestoreByHand,
+    /// sim: the person moves or renames a share in their tree.
+    ShareMove(String, String),
+    /// sim: a share's rights are set (bits of sync-api.md 5.2).
+    SharePerms(String, u32),
+    /// sim: the operator takes the instance out of service (503
+    /// `maintenance`), or puts it back.
+    Maintenance(bool),
+    /// sim: this many seconds of world time pass (days, for what waits
+    /// for days: the holding area, an upload session's life, the slow
+    /// timers).
+    Wait(u64),
     /// sim: the account's quota, in bytes.
     Quota(u64),
     /// sim: a file changed on the storage behind Hearth's back (hash
@@ -153,6 +183,44 @@ pub enum Admin {
     BackendChange(String, String),
     /// sim: the hashing job runs.
     HashAll,
+}
+
+/// Why Hearth refuses writes at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefuseCode {
+    /// 423 `locked`.
+    Locked,
+    /// 507 `quota`.
+    Quota,
+    /// 422 `infected`.
+    Virus,
+    /// The share's rights are taken back (403 `no_permission` by the
+    /// mount's `perms`, with a changed `mountsTag`).
+    Forbidden,
+}
+
+impl RefuseCode {
+    /// The word in a scenario.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            RefuseCode::Locked => "locked",
+            RefuseCode::Quota => "quota",
+            RefuseCode::Virus => "virus",
+            RefuseCode::Forbidden => "forbidden",
+        }
+    }
+
+    fn from_word(w: &str) -> Option<RefuseCode> {
+        [
+            RefuseCode::Locked,
+            RefuseCode::Quota,
+            RefuseCode::Virus,
+            RefuseCode::Forbidden,
+        ]
+        .into_iter()
+        .find(|c| c.word() == w)
+    }
 }
 
 /// A fault on one device.
@@ -210,6 +278,62 @@ pub enum Fault {
     WatcherOverflow,
     /// sim: the watcher misses the next change (found by the next scan).
     WatcherMiss,
+    /// sim: the host reports that the network changed, and nothing else
+    /// did.
+    NetworkChange,
+    /// sim: Hearth answers every request of this device 401
+    /// `unauthorized` (signed out), until `served`.
+    SignedOut,
+    /// sim: 401 `device_revoked`, until `served`.
+    Revoked,
+    /// sim: 403 `client_refused`, until `served`.
+    ClientRefused,
+    /// sim: 403 `account_disabled`, until `served`.
+    AccountDisabled,
+    /// sim: 400 `sync_api_unsupported`, until `served`.
+    ApiUnsupported,
+    /// sim: Hearth serves this device again.
+    Served,
+    /// sim: 503 `draining` at the n-th request.
+    Draining(u32),
+    /// sim: the n-th upload is altered in flight.
+    CorruptUpload(u32),
+    /// sim: another program saves this content over a file between two
+    /// reads of it by the engine.
+    ChangeDuringRead(String, String),
+    /// sim: another volume with the same files answers at the root's
+    /// path, until `root-back`.
+    VolumeChanged,
+}
+
+impl Fault {
+    /// The word of a fault that happens once, at a numbered point, and
+    /// must have happened by the end of a run that requires its faults
+    /// (`RunConfig::require_faults`); none for a standing condition.
+    #[must_use]
+    pub fn once(&self) -> Option<&'static str> {
+        Some(match self {
+            Fault::Drop(_) => "drop",
+            Fault::Stall(_) => "stall",
+            Fault::LoseAnswer(_) => "lose-answer",
+            Fault::Crash(_) => "crash",
+            Fault::DiskFull(_) => "disk-full",
+            Fault::Corrupt(_) => "corrupt",
+            Fault::PowerCut(_) => "power-cut",
+            Fault::StoreCut(_) => "store-cut",
+            Fault::KillAtRequest(_) => "kill-at-request",
+            Fault::Throttle(_) => "throttle",
+            Fault::ServerError(_) => "server-error",
+            Fault::Unavailable(_) => "unavailable",
+            Fault::Duplicate(_) => "duplicate",
+            Fault::Bitrot(_) => "bitrot",
+            Fault::WatcherMiss => "watcher-miss",
+            Fault::Draining(_) => "draining",
+            Fault::CorruptUpload(_) => "corrupt-upload",
+            Fault::ChangeDuringRead(..) => "change-during-read",
+            _ => return None,
+        })
+    }
 }
 
 /// One step of a scenario.
@@ -273,6 +397,23 @@ pub fn quote(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Reads one quoted name back (the reverse of `quote`).
+///
+/// # Errors
+///
+/// When the text is not exactly one quoted word.
+pub fn unquote(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    if !s.starts_with('"') {
+        return Err(format!("not quoted: {s:?}"));
+    }
+    let mut ws = words(s)?;
+    match (ws.pop(), ws.is_empty()) {
+        (Some(w), true) => Ok(w),
+        _ => Err(format!("more than one word: {s:?}")),
+    }
 }
 
 /// Splits a line into words; quoted words are unquoted.
@@ -468,9 +609,22 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["restart"] => Admin::Restart,
             ["cursor-expire"] => Admin::CursorExpire,
             ["empty-trash"] => Admin::EmptyTrash,
-            ["refuse", p, code] => Admin::Refuse((*p).to_owned(), (*code).to_owned()),
+            ["refuse", p, code] => Admin::Refuse(
+                (*p).to_owned(),
+                RefuseCode::from_word(code).ok_or(format!("unknown refusal {code:?}"))?,
+            ),
             ["unrefuse", p] => Admin::Unrefuse((*p).to_owned()),
             ["new-instance"] => Admin::NewInstance,
+            ["new-instance", "empty"] => Admin::NewInstanceEmpty,
+            ["restore-by-hand"] => Admin::RestoreByHand,
+            ["share-move", a, b] => Admin::ShareMove((*a).to_owned(), (*b).to_owned()),
+            ["share-perms", p, n] => Admin::SharePerms(
+                (*p).to_owned(),
+                n.parse().map_err(|_| format!("bad perms {n:?}"))?,
+            ),
+            ["maintenance", "on"] => Admin::Maintenance(true),
+            ["maintenance", "off"] => Admin::Maintenance(false),
+            ["wait", n] => Admin::Wait(n.parse().map_err(|_| format!("bad seconds {n:?}"))?),
             ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
             ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), (*c).to_owned()),
             ["hash-all"] => Admin::HashAll,
@@ -504,6 +658,19 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["in-use", p] => Fault::InUse((*p).to_owned()),
                 ["watcher-overflow"] => Fault::WatcherOverflow,
                 ["watcher-miss"] => Fault::WatcherMiss,
+                ["network-change"] => Fault::NetworkChange,
+                ["signed-out"] => Fault::SignedOut,
+                ["revoked"] => Fault::Revoked,
+                ["client-refused"] => Fault::ClientRefused,
+                ["account-disabled"] => Fault::AccountDisabled,
+                ["api-unsupported"] => Fault::ApiUnsupported,
+                ["served"] => Fault::Served,
+                ["draining", n] => Fault::Draining(num(n)?),
+                ["corrupt-upload", n] => Fault::CorruptUpload(num(n)?),
+                ["change-during-read", p, c] => {
+                    Fault::ChangeDuringRead((*p).to_owned(), (*c).to_owned())
+                }
+                ["volume-changed"] => Fault::VolumeChanged,
                 _ => return Err(format!("unknown fault {rest:?}")),
             },
         },
@@ -545,6 +712,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                     path: s(p),
                     when: s(w),
                 },
+                ("restore", [p]) if side == Side::Web => Act::Restore { path: s(p) },
                 _ => return Err(format!("unknown act {verb:?} {args:?}")),
             };
             Op::Person { side, act }
@@ -573,6 +741,7 @@ pub fn op_text(op: &Op) -> String {
                     format!("{who} symlink {} {}", quote(path), quote(target))
                 }
                 Act::Touch { path, when } => format!("{who} touch {} {when}", quote(path)),
+                Act::Restore { path } => format!("{who} restore {}", quote(path)),
             }
         }
         Op::Admin(a) => match a {
@@ -582,9 +751,17 @@ pub fn op_text(op: &Op) -> String {
             Admin::Restart => "admin restart".into(),
             Admin::CursorExpire => "admin cursor-expire".into(),
             Admin::EmptyTrash => "admin empty-trash".into(),
-            Admin::Refuse(p, c) => format!("admin refuse {} {c}", quote(p)),
+            Admin::Refuse(p, c) => format!("admin refuse {} {}", quote(p), c.word()),
             Admin::Unrefuse(p) => format!("admin unrefuse {}", quote(p)),
             Admin::NewInstance => "admin new-instance".into(),
+            Admin::NewInstanceEmpty => "admin new-instance empty".into(),
+            Admin::RestoreByHand => "admin restore-by-hand".into(),
+            Admin::ShareMove(a, b) => format!("admin share-move {} {}", quote(a), quote(b)),
+            Admin::SharePerms(p, n) => format!("admin share-perms {} {n}", quote(p)),
+            Admin::Maintenance(on) => {
+                format!("admin maintenance {}", if *on { "on" } else { "off" })
+            }
+            Admin::Wait(n) => format!("admin wait {n}"),
             Admin::Quota(n) => format!("admin quota {n}"),
             Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
             Admin::HashAll => "admin hash-all".into(),
@@ -617,6 +794,19 @@ pub fn op_text(op: &Op) -> String {
                 Fault::InUse(p) => format!("fault {d} in-use {}", quote(p)),
                 Fault::WatcherOverflow => format!("fault {d} watcher-overflow"),
                 Fault::WatcherMiss => format!("fault {d} watcher-miss"),
+                Fault::NetworkChange => format!("fault {d} network-change"),
+                Fault::SignedOut => format!("fault {d} signed-out"),
+                Fault::Revoked => format!("fault {d} revoked"),
+                Fault::ClientRefused => format!("fault {d} client-refused"),
+                Fault::AccountDisabled => format!("fault {d} account-disabled"),
+                Fault::ApiUnsupported => format!("fault {d} api-unsupported"),
+                Fault::Served => format!("fault {d} served"),
+                Fault::Draining(n) => format!("fault {d} draining {n}"),
+                Fault::CorruptUpload(n) => format!("fault {d} corrupt-upload {n}"),
+                Fault::ChangeDuringRead(p, c) => {
+                    format!("fault {d} change-during-read {} {c}", quote(p))
+                }
+                Fault::VolumeChanged => format!("fault {d} volume-changed"),
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
@@ -661,7 +851,11 @@ mod tests {
     fn text_round_trips_with_nasty_names() {
         let text = format!(
             "{HEADER}\nseed 9\ndevice \"Lap\" ntfs +3600\nmount \"Team\" trash=no versions=yes perms=1 at-start=yes\n---\n\
-             \"Lap\" create {} c1\nweb rename \"a\" \"b\"\nfault \"Lap\" power-cut 3\nadmin quota 100\nrun 4\nsettle\n",
+             \"Lap\" create {} c1\nweb rename \"a\" \"b\"\nfault \"Lap\" power-cut 3\nadmin quota 100\nrun 4\n\
+             web restore \"a\"\nadmin refuse \"Team/x\" forbidden\nadmin new-instance empty\nadmin restore-by-hand\n\
+             admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nadmin wait 604800\n\
+             fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
+             fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nsettle\n",
             quote("Cafe\u{301} \"x\"\\.txt")
         );
         let sc = Scenario::parse(&text).unwrap();
@@ -676,6 +870,29 @@ mod tests {
                 }
             }
         );
+    }
+
+    /// Finding 24: nothing misspelt runs as something else.
+    #[test]
+    fn the_reader_refuses_what_it_does_not_know() {
+        let head = format!("{HEADER}\ndevice \"Lap\" ext4 +0\n---\n");
+        for line in [
+            "admin refuse \"a\" forbiden",
+            "fault \"Desk\" offline",
+            "\"Desk\" create \"a\" c1",
+            "fault \"Lap\" power-cut many",
+            "\"Lap\" restore \"a\"",
+            "admin maintenance perhaps",
+            "fault \"Lap\" sleep",
+        ] {
+            assert!(
+                Scenario::parse(&format!("{head}{line}\n")).is_err(),
+                "{line} must be refused"
+            );
+        }
+        assert_eq!(unquote("\"a\\u{e9} b\"").unwrap(), "a\u{e9} b");
+        assert!(unquote("plain").is_err());
+        assert!(unquote("\"a\" \"b\"").is_err());
     }
 
     #[test]
