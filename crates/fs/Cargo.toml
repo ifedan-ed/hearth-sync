@@ -7,5 +7,20 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# The `Fs` interface, paths, names and the volume rules this crate probes.
+hearth-sync-core = { path = "../core" }
+
+# Linux: the system calls the engine needs that std does not offer
+# (openat2 with RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS, renameat2 with
+# RENAME_EXCHANGE and RENAME_NOREPLACE, statx, inotify), through rustix's
+# safe wrappers, so this crate needs no `unsafe` of its own.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs", "event", "std"] }
+
+[dev-dependencies]
+# Scratch folders for the tests, made under the build directory.
+tempfile = "3"
+
 [lints]
 workspace = true
