@@ -27,9 +27,10 @@ file system or HTTP code yet, so it does not sync real folders yet.
   correctly.
 - Work with large trees (a million files) within stated limits of memory
   and time.
-- Planned, not built: send only the changed parts of large files, cut by
-  content into chunks of about 2 MiB, in both directions (the contract's
-  section 21; a crate of its own, `crates/chunk`).
+- Planned: send only the changed parts of large files, cut by content
+  into chunks of about 2 MiB, in both directions (the contract's section
+  21). The chunker and the manifest exist (`crates/chunk`); the transfers
+  that use them are not built yet.
 
 ## How it is put together
 
@@ -37,6 +38,7 @@ A Cargo workspace, one job per crate:
 
 | Crate | What it owns |
 | --- | --- |
+| `crates/chunk` | Block transfer's chunker `cdc1` and its manifest: where a file is cut, each chunk's SHA-256, and the manifest's rules. A pure function of bytes. |
 | `crates/core` | The three trees (remote, local, last synced), the planner, the executor. No I/O of its own. |
 | `crates/store` | The state database (SQLite). |
 | `crates/fs` | The real file system on each operating system: scanning, watching, atomic replace, names. |
@@ -71,6 +73,14 @@ kept with the server. `CONTRACT` names the version this code implements.
   behind, unknown hashes are not differences, ignored items are counted
   rather than listed, and a replaced root or a returning share is synced
   again by content.
+- `crates/chunk`: the chunker `cdc1` of the contract's section 21.3 (a
+  gear hash with normalised chunking, 512 KiB to 8 MiB, about 2.4 MiB on
+  average), streaming over any reader in one pass with the SHA-256 of
+  every chunk and of the whole file, in bounded memory; and the manifest
+  of 21.4, built from a file's chunks or checked from the wire against
+  every rule and the server's limits. It reproduces every vector and all
+  70 cross-check cases of the contract (copied into
+  `crates/chunk/tests/data`). Not yet used by the engine.
 - `crates/store`: the state database on SQLite (WAL, full fsync), with
   the same contract as the in-memory store the simulator uses.
 - `crates/model`: the reference model and one checker per guarantee,
@@ -127,6 +137,10 @@ The random tests take their size from the environment:
 | `STORE_SEEDS` | 200 | Random batches compared between the SQLite store and the in-memory one |
 | `MODEL_SEEDS` | 100 | Seeds the model's property run tries |
 | `MODEL_FIRST_SEED` | 0 | The first of them, to spread long runs |
+
+The chunker's speed, against the plan's budget (docs/performance.md):
+
+    ci/cargo.sh run -p hearth-sync-chunk --release --example throughput
 
 For `PROPTEST_CASES`, the CI on every push uses 2,048 and the nightly
 run 200,000; a failing case prints its seed and shrunk input, and is kept

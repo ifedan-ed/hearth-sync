@@ -6,6 +6,47 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-27: the chunker `cdc1` (crates/chunk)
+
+Budget (docs/sync.md 3.18, added to 7.9): cutting and hashing chunks
+while the whole file is hashed, at least 400 MB/s a core with SHA
+extensions; memory under 32 MiB.
+
+How: `HS_CPUS=1 ci/cargo.sh run -p hearth-sync-chunk --release --example
+throughput` (crates/chunk/examples/throughput.rs): one thread, a
+container capped at one CPU, on the shared build server (AMD EPYC 9645,
+20 virtual CPUs with SHA extensions) while its load average was between
+54 and 68, so every figure is pessimistic and noisy. 256 MiB of
+pseudo-random bytes in memory, passed over 8 times; and a 4 GiB stream
+made as it is read, through `chunk_reader`.
+
+| | Plain cutter | Phased cutter | Phased, 64 KiB blocks |
+| --- | --- | --- | --- |
+| SHA-256 alone (the floor; the pass hashes every byte twice) | 1,091 MB/s | 1,154 MB/s | 1,021 MB/s |
+| cutter alone | 732 MB/s | 1,352 MB/s | 1,452 MB/s |
+| whole pass, in memory | 290 MB/s | 330 MB/s | 399 MB/s |
+| whole pass, 4 GiB through `chunk_reader` | 317 MB/s | 365 MB/s | 333 MB/s |
+| peak memory of that run (VmHWM) | 3.0 MB | 3.0 MB | 3.0 MB |
+
+- Met for memory (3 MB against 32 MiB: one 1 MiB read buffer, two
+  SHA-256 states, 40 bytes per chunk found). The whole of a 4 GiB file
+  never sits in memory.
+- Speed: at the budget, 399 MB/s, on a machine whose cores were shared
+  three times over; not yet proven on a quiet one. The `chunk_reader`
+  figure includes generating the bytes (a SplitMix64 per 8 bytes), which
+  the in-memory figure does not. The pass is SHA-256 twice over each
+  byte plus the cutter: with SHA-256 at the 2 GB/s a quiet core of this
+  kind gives, the same code would be near 750 MB/s. The release
+  benchmarks on GitHub's runners (step 3) are the measurement that
+  counts; until then this is "met, on a loaded machine, by a hair".
+- What would bring more if it is missed there: hashing the whole file
+  and the chunks on two cores (the budget is per core, so that does not
+  count against it); nothing in the cutter, which is already well above
+  SHA-256's rate.
+
+Tests' speed (the test profile builds this crate and sha2 optimised):
+the vectors 4 s, the fuzz cases 5 s, the 5 properties at 256 cases 32 s.
+
 ## 2026-11-24: step 1, the store and the planner at a million entries
 
 How: `cargo test --release -p hearth-sync-store --test budgets -- --ignored

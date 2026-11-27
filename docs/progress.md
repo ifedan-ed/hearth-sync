@@ -2,6 +2,42 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27: the chunker `cdc1` and the manifest (chunk)
+
+Built against the contract at Hearth commit f821cf63 (changelog (h));
+`CONTRACT` is not moved (it moves when the engine and the simulated
+server implement section 21). New crate `crates/chunk`
+(hearth-sync-chunk), depending on sha2 only and on no crate here:
+
+- `cdc1::Cutter`: the cut points of 21.3, streaming, two words of
+  state; the gear table derived from its stated rule at first use.
+- `Chunker` and `chunk_reader`: one pass that cuts, hashes every chunk
+  and hashes the whole file, over pieces of any size or any reader, with
+  one 1 MiB buffer (peak memory 3 MB for a 4 GiB stream).
+- `Manifest`: built from a cut file (`build`) or checked from the wire
+  form (`validate`, `ManifestParts`) against the seven rules of 21.4
+  with the server's `Limits` (21.2), among them one hash with two sizes
+  (changelog (h)). The first rule broken is the answer, with a stable
+  `reason`. No JSON here: that is the HTTP crate's.
+- Tests (31): vectors.json (all 11 vectors, the gear table and the
+  parameters, and the table in 21.3's text) and fuzz.json (all 70
+  cases, the six "hex" edge recipes among them), both copied byte for
+  byte and held to their SHA-256 from `git show`; 5 properties (read
+  sizes, exact cover and hashes, the bounds and the cuts against a plain
+  transcription of 21.3, edits keep the chunks away from them, built
+  manifests validate and round-trip); 12 manifest rule tests; 10 unit
+  tests. A deliberate off-by-one at NORMAL fails fuzz-68, in both forms
+  the cutter had (see docs/decisions.md).
+- Speed: about 400 MB/s a core for the whole pass on the shared server
+  under load, the budget's figure; details and what is unproven in
+  docs/performance.md.
+
+Not reviewed yet; not merged. Next: the review; then the engine's use
+(the local chunk index, upload and download by manifest in crates/core,
+the requests in crates/remote, the simulated Hearth's section 21), and
+the measurements P1 and the rest of docs/sync.md 3.18 when both halves
+exist.
+
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
 Docs only; nothing built here. The questions of

@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: the chunker and the manifest (chunk)
+
+- The gear table is derived at first use (`LazyLock`) from the rule
+  21.3 states, not written as 256 literals: the source says what the
+  contract says, and the vectors' `tableSha256` checks it.
+- The cutter is four short loops, one per phase of a chunk's length,
+  rather than one loop that tests the length at every byte: the plain
+  form ran at 732 MB/s alone and 290 MB/s for the whole pass, under the
+  budget of 400; the phased form 1,450 and about 400. A property test
+  holds it to a plain transcription of 21.3 on every run.
+- `Chunker::update` works in 64 KiB blocks so the three passes over each
+  byte (whole hash, cut, chunk hash) read it from cache: 330 MB/s to
+  about 400 for large slices.
+- The manifest has two forms: `ManifestParts`, as the wire carries it,
+  unchecked; and `Manifest`, made only by `build` or `validate`, which
+  share one set of checks. JSON stays in the HTTP crate, so this crate
+  needs nothing but sha2. The limits are a `Limits` value from the
+  server's hello; there are no defaults.
+- The `reason` strings of `ManifestError` are this engine's own; the
+  contract fixes none (21.5 writes `"..."`).
+- The crate and sha2 are built optimised in the test profile
+  (`[profile.dev.package]` in the workspace manifest): unoptimised, the
+  vectors and properties (a few hundred MiB) take minutes instead of
+  about 40 s. Other crates' tests are unchanged, except that sha2 is
+  faster for them too.
+
 ## 2026-11-24: the core follows the rulings R1 to R19 (sync.md 3.17)
 
 - Case folding (R7): Unicode simple case folding, statuses C and S of
