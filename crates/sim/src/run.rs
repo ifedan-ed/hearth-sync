@@ -2484,10 +2484,8 @@ impl<'r> World<'r> {
                 dev.disk.faults.full = false;
                 dev.quiet = false;
             }
-            if matches!(
-                dev.paused,
-                Some(PauseReason::RootUnavailable | PauseReason::DiskFull)
-            ) && let Some(e) = dev.engine.as_mut()
+            if matches!(dev.paused, Some(PauseReason::RootUnavailable))
+                && let Some(e) = dev.engine.as_mut()
             {
                 e.resume();
                 dev.paused = None;
@@ -2725,7 +2723,6 @@ pub fn pause_word(p: &PauseReason) -> &'static str {
         PauseReason::SignedOut(_) => "signed_out",
         PauseReason::ClientRefused(_) => "client_refused",
         PauseReason::ApiVersion => "api_version",
-        PauseReason::DiskFull => "disk_full",
     }
 }
 

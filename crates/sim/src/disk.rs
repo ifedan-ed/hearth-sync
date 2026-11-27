@@ -581,7 +581,11 @@ impl SimDisk {
         let dir = LocalPath::from_strs(&[ENGINE_DIR]);
         let held = LocalPath::from_strs(&[ENGINE_DIR, "held"]);
         for p in [&dir, &held] {
-            if self.lookup(p).is_none() && self.do_create(p, Body::Dir(BTreeMap::new()), By::Engine).is_err() {
+            if self.lookup(p).is_none()
+                && self
+                    .do_create(p, Body::Dir(BTreeMap::new()), By::Engine)
+                    .is_err()
+            {
                 return false;
             }
         }
@@ -1339,6 +1343,18 @@ impl SimDisk {
         })
     }
 
+    /// The bytes free now as the judges see them, without counting a
+    /// call: none while the disk is full by a fault, else what the
+    /// capacity leaves (`Fs::free_space` answers the engine the same).
+    #[must_use]
+    pub fn free_now(&self) -> u64 {
+        if self.faults.full {
+            0
+        } else {
+            self.capacity.saturating_sub(self.used())
+        }
+    }
+
     fn used(&self) -> u64 {
         self.cur
             .inodes
@@ -2075,14 +2091,28 @@ mod tests {
         d.person_mkdir(&p("f")).unwrap();
         d.person_write(&p("f/x"), b"3", 0).unwrap();
         d.person_rename(&p("f"), &p("f.hearthtmp")).unwrap();
-        assert!(d.persons_at_engine_name(&p("f.hearthtmp/x")), "below a person's engine name");
+        assert!(
+            d.persons_at_engine_name(&p("f.hearthtmp/x")),
+            "below a person's engine name"
+        );
         d.create(&p(".c.7.hearthtmp")).unwrap();
-        assert!(!d.persons_at_engine_name(&p(".c.7.hearthtmp")), "the engine's own");
-        d.rename_noreplace(&p("a.hearthtmp"), &p(".a.8.hearthtmp")).unwrap();
-        assert!(!d.persons_at_engine_name(&p(".a.8.hearthtmp")), "the engine moved it");
+        assert!(
+            !d.persons_at_engine_name(&p(".c.7.hearthtmp")),
+            "the engine's own"
+        );
+        d.rename_noreplace(&p("a.hearthtmp"), &p(".a.8.hearthtmp"))
+            .unwrap();
+        assert!(
+            !d.persons_at_engine_name(&p(".a.8.hearthtmp")),
+            "the engine moved it"
+        );
         d.person_mkdir(&p(".hearthsync")).unwrap();
-        d.person_write(&p(".hearthsync/z.hearthtmp"), b"4", 0).unwrap();
-        assert!(!d.persons_at_engine_name(&p(".hearthsync/z.hearthtmp")), "the engine's folder");
+        d.person_write(&p(".hearthsync/z.hearthtmp"), b"4", 0)
+            .unwrap();
+        assert!(
+            !d.persons_at_engine_name(&p(".hearthsync/z.hearthtmp")),
+            "the engine's folder"
+        );
     }
 
     #[test]
