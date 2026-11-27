@@ -1,8 +1,8 @@
 # found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 158), as E20 in docs/sim-findings.md:
 # the engine stops (a dirty mark on a node it no longer has) at the upload of a folder the person made a file, inside a folder the web deleted.
-# outcome: run[Run]
-# detail: the engine stopped: Store(Constraint("dirty mark on missing n3"))
-# status: open
+# fixed: passes every judge on core-fix 3082fbc (sim-fix 9236714).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 1
 seed 158
 device "Desk" hfsplus +19800

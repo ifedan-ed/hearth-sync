@@ -1,8 +1,8 @@
 # found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 27), as E20 in docs/sim-findings.md:
 # the engine stops (a dirty mark on a node it no longer has) reading the feed, after a case clash on APFS and the web's delete of the folder one of the pair was moved into.
-# outcome: run[Run]
-# detail: the engine stopped: Store(Constraint("dirty mark on missing n7"))
-# status: open
+# fixed: passes every judge on core-fix 3082fbc (sim-fix 9236714).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 1
 seed 27
 device "Lap" apfs +19800
