@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hearth_sync_remote::{
-    FileTokenStore, GrantError, HttpRemote, Origin, Poll, SignIn, TokenStore,
+    Approval, FileTokenStore, Grant, GrantError, HttpRemote, Origin, Poll, SignIn, TokenStore,
 };
 
 use crate::error::{CliError, CliResult, context};
@@ -29,6 +29,8 @@ pub(crate) struct ConnectArgs<'a> {
     pub(crate) server: &'a str,
     pub(crate) folder: &'a Path,
     pub(crate) name: Option<&'a str>,
+    /// Approve with a typed code instead of in this machine's browser.
+    pub(crate) typed_code: bool,
     pub(crate) exclude: &'a [String],
 }
 
@@ -82,18 +84,18 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
 
     let sign_in = SignIn::new(origin.clone(), &agent_name())
         .map_err(context("cannot reach Hearth at that address"))?;
+    let approval = if args.typed_code {
+        Approval::Code
+    } else if sign_in.offers_browser_approval() {
+        Approval::Browser
+    } else {
+        println!("This Hearth has no approval in the browser yet; a code is used instead.");
+        Approval::Code
+    };
     let grant = sign_in
-        .start(&name, "linux", &format!("hearth-sync/{VERSION}"))
+        .start(&name, "linux", &format!("hearth-sync/{VERSION}"), approval)
         .map_err(context("Hearth did not start the sign-in"))?;
-    println!("To connect this device, open this page in a browser and sign in:");
-    println!();
-    println!("    {}", grant.verify_url);
-    println!();
-    println!("and type this code there:");
-    println!();
-    println!("    {}", grant.code);
-    println!();
-    println!("Waiting for you to confirm ...");
+    ask_the_person(&grant)?;
     let deadline = Instant::now() + Duration::from_secs(grant.expires_in_s);
     let connected = loop {
         std::thread::sleep(grant.interval());
@@ -141,6 +143,48 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
         root.display()
     );
     println!("Start syncing with: hearth-sync run");
+    Ok(())
+}
+
+/// Tells the person what to do for a grant: for a browser grant, opens
+/// Hearth's page in this machine's browser; for a code grant, shows the
+/// page's address and the code.
+fn ask_the_person(grant: &Grant) -> CliResult<()> {
+    match &grant.code {
+        Some(code) => {
+            println!("To connect this device, open this page in a browser and sign in:");
+            println!();
+            println!("    {}", grant.verify_url);
+            println!();
+            println!("and type this code there:");
+            println!();
+            println!("    {code}");
+        }
+        None => {
+            // The page is for this machine's browser only: it is never
+            // offered as something to carry to another machine (3.1).
+            let opened = std::process::Command::new("xdg-open")
+                .arg(&grant.verify_url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !opened {
+                return Err(CliError::new(
+                    "no browser could be opened on this machine. Run connect again with --code \
+                     to approve with a short code from another machine",
+                ));
+            }
+            println!("Hearth's page was opened in your browser: sign in there and press Allow.");
+            println!(
+                "(You have {} seconds. If no page appeared, run connect again with --code.)",
+                grant.expires_in_s
+            );
+        }
+    }
+    println!();
+    println!("Waiting for you to confirm ...");
     Ok(())
 }
 

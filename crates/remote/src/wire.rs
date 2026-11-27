@@ -674,7 +674,8 @@ impl WProblem {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WGrant {
     pub(crate) grant: String,
-    pub(crate) code: String,
+    /// Absent for a grant approved in the browser.
+    pub(crate) code: Option<String>,
     pub(crate) verify_url: String,
     pub(crate) expires_in: u64,
     pub(crate) interval: u64,

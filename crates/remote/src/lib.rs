@@ -47,7 +47,7 @@ mod wire;
 mod tests;
 
 pub use client::{Device, HttpRemote, WaitGate, user_agent};
-pub use grant::{Connected, Grant, GrantError, Poll, SignIn};
+pub use grant::{Approval, Connected, Grant, GrantError, Poll, SignIn};
 pub use http::{AddressError, Origin};
 pub use token::{StoredToken, TokenStore, TokenStoreError, is_sync_token};
 #[cfg(unix)]

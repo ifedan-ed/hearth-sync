@@ -73,6 +73,12 @@ enum Command {
         /// and it is yours to choose: a file only you can read.
         #[arg(long, value_enum, value_name = "WHERE")]
         token_store: TokenStoreChoice,
+        /// Approve by typing a short code into Hearth's page, which can be
+        /// opened on any machine: for a machine without a browser.
+        /// Without this, Hearth's page is opened in this machine's
+        /// browser and you press Allow there.
+        #[arg(long)]
+        code: bool,
         /// A folder not to sync, as a path from the synced folder; may be
         /// given several times. More can be chosen later with `folders`.
         #[arg(long, value_name = "PATH")]
@@ -167,6 +173,7 @@ mod linux {
                 folder,
                 name,
                 token_store: _,
+                code,
                 exclude,
             } => connect::connect(
                 &home,
@@ -174,6 +181,7 @@ mod linux {
                     server: &server,
                     folder: &folder,
                     name: name.as_deref(),
+                    typed_code: code,
                     exclude: &exclude,
                 },
             ),

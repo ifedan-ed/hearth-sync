@@ -1,8 +1,13 @@
-//! Signing in a device (sync-api.md 3): the grant, the code the person
-//! types, and the one collection of the token.
+//! Signing in a device (sync-api.md 3): the grant, its approval in the
+//! browser (or by a typed code, for a device without a browser), and the
+//! one collection of the token.
 //!
 //! Invariants:
 //!
+//! - `approval` is sent only to a server whose hello lists
+//!   `grant-browser` (a server without it refuses the unknown field); a
+//!   grant's answer must be of the kind asked for: a code grant has a
+//!   code, a browser grant has none.
 //! - The verifier is 32 bytes from the operating system's random source,
 //!   lives only in memory, and travels only in the poll (3.1): what is
 //!   sent first is its SHA-256.
@@ -27,12 +32,25 @@ use crate::http::{self, Call, Origin};
 use crate::token::{StoredToken, is_sync_token};
 use crate::wire;
 
+/// How the person approves a device (3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    /// Allow on Hearth's page, opened in the browser of the machine the
+    /// client runs on. Nothing is typed.
+    Browser,
+    /// A short code the device shows, typed into the page on any machine:
+    /// for a device with no browser of its own.
+    Code,
+}
+
 /// A grant waiting for the person (3.1).
 pub struct Grant {
-    /// The code the person types into Hearth's page.
-    pub code: String,
-    /// The page to open in the system's browser. It names the grant and
-    /// never carries the code.
+    /// The code the person types into Hearth's page; none for a grant
+    /// approved in the browser.
+    pub code: Option<String>,
+    /// Hearth's page for this grant. For a browser grant it is opened on
+    /// this machine and never handed on; for a code grant it is shown
+    /// with the code. It never carries the code.
     pub verify_url: String,
     /// Seconds until the grant ends undecided.
     pub expires_in_s: u64,
@@ -122,6 +140,8 @@ pub struct SignIn {
     agent: Agent,
     origin: Origin,
     instance: String,
+    /// Whether hello listed `grant-browser`.
+    browser_approval: bool,
 }
 
 /// Seconds since 1970 by the system's clock.
@@ -154,6 +174,7 @@ impl SignIn {
         Ok(SignIn {
             agent,
             origin,
+            browser_approval: read.hello.has("grant-browser"),
             instance: read.hello.instance_id,
         })
     }
@@ -164,28 +185,61 @@ impl SignIn {
         &self.instance
     }
 
+    /// Whether this server offers approval in the browser (the feature
+    /// `grant-browser`). Without it only [`Approval::Code`] can be asked.
+    #[must_use]
+    pub fn offers_browser_approval(&self) -> bool {
+        self.browser_approval
+    }
+
     /// Starts a grant for a device called `name` (3.1). `client` is the
     /// program and version for the person's device list.
     ///
     /// # Errors
     ///
-    /// As any request; and `Lost` when the system has no randomness to
-    /// give.
-    pub fn start(&self, name: &str, platform: &str, client: &str) -> Result<Grant, RemoteError> {
+    /// As any request; `Lost` when the system has no randomness to give,
+    /// when browser approval is asked of a server that does not offer
+    /// it, or when the answer is not a grant of the kind asked for.
+    pub fn start(
+        &self,
+        name: &str,
+        platform: &str,
+        client: &str,
+        approval: Approval,
+    ) -> Result<Grant, RemoteError> {
+        if approval == Approval::Browser && !self.browser_approval {
+            return Err(RemoteError::Lost(
+                "this Hearth does not offer approval in the browser".into(),
+            ));
+        }
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret)
             .map_err(|e| RemoteError::Lost(format!("no randomness from the system: {e}")))?;
         let verifier = URL_SAFE_NO_PAD.encode(secret);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let call = Call::new(Method::POST, "/api/v1/sync/device/grants".into()).json(&json!({
+        let mut body = json!({
             "name": name,
             "platform": platform,
             "client": client,
             "challenge": challenge,
-        }));
+        });
+        // The field is unknown to a server without the feature, which
+        // would refuse the request; there a grant is a code grant anyway.
+        if self.browser_approval {
+            body["approval"] = json!(match approval {
+                Approval::Browser => "browser",
+                Approval::Code => "code",
+            });
+        }
+        let call = Call::new(Method::POST, "/api/v1/sync/device/grants".into()).json(&body);
         let raw = http::execute(&self.agent, &self.origin, &call).map_err(RemoteError::Lost)?;
         let raw = http::expect(http::judge(raw, Some(&self.instance))?, &[201])?;
         let g: wire::WGrant = wire::parse(&raw.body).map_err(|e| http::unreadable(&e))?;
+        if g.code.is_some() != (approval == Approval::Code) {
+            return Err(RemoteError::Lost(
+                "a grant of another kind than the one asked for".into(),
+            ));
+        }
         Ok(Grant {
             code: g.code,
             verify_url: g.verify_url,

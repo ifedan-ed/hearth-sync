@@ -287,7 +287,7 @@ class Device:
         os.makedirs(self.root, exist_ok=True)
         p = subprocess.Popen(
             [self.binary, "--home", self.home, "connect", self.url, self.root,
-             "--name", "e2e-" + self.name, "--token-store", "file"],
+             "--name", "e2e-" + self.name, "--token-store", "file", "--code"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=dict(self.env, **(env or {})),
         )
         seen, verify, code = [], None, None

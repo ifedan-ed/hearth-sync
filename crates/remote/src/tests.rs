@@ -21,7 +21,7 @@ use hearth_sync_core::remote::{
 use sha2::Digest;
 
 use crate::token::{MemTokenStore, StoredToken};
-use crate::{GrantError, HttpRemote, Origin, Poll, SignIn};
+use crate::{Approval, GrantError, HttpRemote, Origin, Poll, SignIn};
 
 const INSTANCE: &str = "0b6f6a0e-3f0e-4c57-9a55-0e3c2f6d1b7a";
 const TOKEN: &str = "hsd_Q0x0b0mVZ1o1mKf2y8cQ3n9s0W7t5u4e2r1a6d8f0gH";
@@ -807,7 +807,7 @@ fn a_grant_pending_denied_and_expired() {
         _ => Reply::json(202, r#"{"state":"pending"}"#),
     });
     let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
-    let grant = sign_in.start("Laptop", "linux", "c").unwrap();
+    let grant = sign_in.start("Laptop", "linux", "c", Approval::Code).unwrap();
     assert!(matches!(sign_in.poll(&grant), Ok(Poll::Pending)));
     for (status, code, want) in [
         (403, "grant_denied", GrantError::Denied),
@@ -826,7 +826,36 @@ fn a_grant_pending_denied_and_expired() {
             ),
         });
         let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
-        let grant = sign_in.start("Laptop", "linux", "c").unwrap();
+        let grant = sign_in.start("Laptop", "linux", "c", Approval::Code).unwrap();
         assert_eq!(sign_in.poll(&grant).unwrap_err(), want);
     }
+}
+
+#[test]
+fn a_grant_approved_in_the_browser_has_no_code_and_its_own_interval() {
+    let server = Server::start(|s| match s.target.as_str() {
+        "/api/v1/sync/hello" => Reply::json(
+            200,
+            &hello_body(None).replace(r#""hashes"]"#, r#""hashes","grant-browser"]"#),
+        ),
+        _ if s.json()["approval"] == "browser" => Reply::json(
+            201,
+            r#"{"grant":"g_1","verifyUrl":"https://h/connect/g_1","expiresIn":120,"interval":2}"#,
+        ),
+        // A code grant where a browser grant was asked, and the reverse.
+        _ => Reply::json(
+            201,
+            r#"{"grant":"g_2","verifyUrl":"https://h/connect/g_2","expiresIn":600,"interval":5}"#,
+        ),
+    });
+    let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
+    assert!(sign_in.offers_browser_approval());
+    let grant = sign_in.start("Laptop", "linux", "c", Approval::Browser).unwrap();
+    assert_eq!(grant.code, None);
+    assert_eq!(grant.expires_in_s, 120);
+    assert_eq!(grant.interval(), Duration::from_secs(2));
+    assert_eq!(server.seen()[1].json()["approval"], "browser");
+    // An answer of the other kind is not taken for the grant asked for.
+    assert!(sign_in.start("Laptop", "linux", "c", Approval::Code).is_err());
+    assert_eq!(server.seen()[2].json()["approval"], "code");
 }
