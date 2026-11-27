@@ -69,10 +69,18 @@ kept with the server. `CONTRACT` names the version this code implements.
   It follows the rulings of the plan's section 3.17: moves the rights
   refuse are undone, a name the device cannot hold leaves only the name
   behind, unknown hashes are not differences, ignored items are counted
-  rather than listed, and a replaced root or a returning share is synced
-  again by content.
+  rather than listed and left out of both sides before anything is
+  compared, and a replaced root or a returning share is synced again by
+  content. After a restored server (a new epoch, or an answer that
+  cannot be true) a mount is synced again without anything the engine
+  held of it, keeping both contents wherever they differ; a "not found"
+  never deletes anything; a folder is never deleted on the server over
+  files the device does not sync; an upload that is given up is aborted
+  on the server before anything else is tried for that file; a storage
+  that is down holds back its own mount only.
 - `crates/store`: the state database on SQLite (WAL, full fsync), with
-  the same contract as the in-memory store the simulator uses.
+  the same contract as the in-memory store the simulator uses, and
+  forward-only migrations (schema version 2).
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
@@ -105,7 +113,9 @@ kept with the server. `CONTRACT` names the version this code implements.
   any other result, a pass included. `docs/sim.md` says what is and is
   not simulated.
 - `docs/observation.md`: what checkers and the simulator can observe.
-- `docs/core-design.md`: how the core is arranged and why.
+- `docs/core-design.md`: how the core is arranged and why; what a host
+  must do (the step loop, events, waits, and the duties of the disk and
+  server interfaces); what the engine does about each ruling.
 - `docs/performance.md`: measured figures against the budgets.
 - `docs/contract-questions.md`: open questions about the sync API.
 - `docs/decisions.md` and `docs/progress.md`: choices made and why; what

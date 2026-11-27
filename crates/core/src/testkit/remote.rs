@@ -1,12 +1,22 @@
 //! A small Hearth in memory, written from docs/sync-api.md alone, enough
-//! for the core's own tests: one home mount on one storage, the feed with
-//! sequence numbers and markers, listings, conditional writes, upload
+//! for the core's own tests: a home mount and any number of further mounts
+//! (shares, team folders), each on a storage with its own sequence
+//! numbers; the feed with markers, listings, conditional writes, upload
 //! sessions, the hash check, a trash and versions. The simulator's Hearth
-//! (hearth-sync-sim) is the full one, with several mounts and every fault.
+//! (hearth-sync-sim) is the full one, with every fault.
 //!
 //! It also plays "another device": the `client_*` methods change files the
 //! way the web app or a second computer would, through the same commit
-//! step, so the engine meets them in the feed.
+//! step, so the engine meets them in the feed. The `backend_*` and
+//! `dishonest_*` methods do what only a storage changed behind Hearth's
+//! back, or a server whose past is not the device's, can do (sync-api.md
+//! 6.6 rules 8 and 9, 6.10).
+//!
+//! What it keeps true (the contract's rules its tests of the engine rest
+//! on): an id is never given out twice unless a test forces it; numbers
+//! are per storage and never cross storages (6.2); an entry belongs to
+//! the mount whose root is nearest above it; a marker's reason is the
+//! truth about that removal (6.10).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -40,6 +50,59 @@ struct Session {
     finished: Option<Entry>,
 }
 
+/// A removal marker: its number, the entry, why, and the mount whose view
+/// the entry left.
+#[derive(Clone, Debug)]
+struct Marker {
+    seq: u64,
+    id: u64,
+    reason: GoneReason,
+    mount: String,
+}
+
+/// One storage's feed state: its counter, its markers, and the moves
+/// inside a mount (their markers are delivered when the entry is no
+/// longer in the mount at reading time: 6.3, Q6).
+#[derive(Clone, Debug, Default)]
+struct Storage {
+    seq: u64,
+    markers: Vec<Marker>,
+    moves: Vec<Marker>,
+    oldest_kept: u64,
+}
+
+/// One mount of the person as the fake Hearth keeps it. The first is the
+/// home mount. Tests change the public fields to play a share whose
+/// rights change, that leaves (`listed`), or whose storage is down.
+#[derive(Clone, Debug)]
+pub struct FakeMount {
+    /// The mount's id.
+    pub id: String,
+    /// `home`, `share`, `team`...
+    pub kind: String,
+    /// The storage key; numbers are per storage.
+    pub storage: String,
+    /// The root entry's id.
+    pub root: u64,
+    /// Where it sits in the person's tree; empty for home.
+    pub path: String,
+    /// Rights bits.
+    pub perms: u32,
+    /// The quota key (R35).
+    pub owner: String,
+    /// The name shown for the owner.
+    pub owner_name: String,
+    /// Deletes go to the trash.
+    pub trash: bool,
+    /// Replaced content is kept as a version.
+    pub versions: bool,
+    /// Whether the mounts answer lists it (false: the share was withdrawn).
+    pub listed: bool,
+    /// Its storage is down: reading and writing contents answer 503
+    /// `unavailable` naming the mount (section 4, R31).
+    pub down: bool,
+}
+
 /// One injected fault for the next request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -52,6 +115,8 @@ pub enum Fault {
     /// The next request of this name (as in the log) is refused so; other
     /// requests pass until it comes.
     RefuseRequest(String, u16, String),
+    /// As `RefuseRequest`, with the refusal's `details`.
+    RefuseWith(String, u16, String, Box<Details>),
 }
 
 /// The fake Hearth.
@@ -59,18 +124,20 @@ pub enum Fault {
 pub struct FakeRemote {
     /// The instance id it answers with.
     pub instance: String,
-    /// The storage's restore epoch.
+    /// The restore epoch of every storage (a restore renews all: 6.8).
     pub epoch: String,
     entries: BTreeMap<u64, FEntry>,
-    markers: Vec<(u64, u64, GoneReason)>,
-    /// Moves inside the mount, (seq, id): their markers are delivered when
-    /// the entry is no longer in the mount at reading time (6.3, Q6).
-    moves: Vec<(u64, u64)>,
-    root: u64,
+    /// Hearth's trash: what each trashed entry took with it, by its id.
+    bin: BTreeMap<u64, Vec<FEntry>>,
+    /// Folders put where they are by a move or a restore, with the number
+    /// of that change: their upsert carries `list` for a cursor below it
+    /// (6.3).
+    placed: BTreeMap<u64, u64>,
+    storages: BTreeMap<String, Storage>,
+    /// Every mount; the first is home.
+    pub mounts: Vec<FakeMount>,
     next_id: u64,
     next_etag: u64,
-    seq: u64,
-    oldest_kept: u64,
     uploads: BTreeMap<String, Session>,
     /// Every content that was ever a version or went to the trash.
     pub kept: BTreeSet<Hash>,
@@ -78,13 +145,23 @@ pub struct FakeRemote {
     pub faults: VecDeque<Fault>,
     /// Every request, by name, in order (for quiescence checks).
     pub log: Vec<String>,
-    /// The mount's rights bits.
-    pub perms: u32,
     /// How many of the next reads return damaged bytes (a fault in the
     /// network or a proxy; I5 must keep them off the disk).
     pub corrupt_reads: u32,
     /// The limits it announces.
     pub limits: Limits,
+    /// The mounts answer leaves the home mount out (a faulty server:
+    /// section 4 says a client does not act on such an answer).
+    pub omit_home: bool,
+    /// Owners whose quota is used up: a write that counts against one is
+    /// answered 507 `quota` with `details.owner` (14.2).
+    pub quota_full: BTreeSet<String>,
+    /// The next entry made takes this id instead of a new one (a server
+    /// whose past is not the device's gives an id out twice: 6.6 rule 9).
+    pub force_next_id: Option<u64>,
+    /// How many of the next finishes answer 202 before the join is done
+    /// (10.5: a slow join, or a finish whose predecessor died).
+    pub slow_finishes: u32,
 }
 
 fn api(status: u16, code: &str, details: Details) -> RemoteError {
@@ -97,6 +174,10 @@ fn api(status: u16, code: &str, details: Details) -> RemoteError {
     }))
 }
 
+fn not_found() -> RemoteError {
+    api(404, "not_found", Details::default())
+}
+
 impl Default for FakeRemote {
     fn default() -> Self {
         Self::new()
@@ -106,38 +187,20 @@ impl Default for FakeRemote {
 impl FakeRemote {
     /// An empty home folder.
     pub fn new() -> FakeRemote {
-        let mut entries = BTreeMap::new();
-        entries.insert(
-            100,
-            FEntry {
-                id: 100,
-                parent: None,
-                name: "home".into(),
-                kind: Kind::Folder,
-                content: Vec::new(),
-                hash: None,
-                etag: 0,
-                seq: 1,
-                mtime_us: 1,
-                exec: false,
-            },
-        );
-        FakeRemote {
+        let mut r = FakeRemote {
             instance: "instance-1".into(),
             epoch: "e1".into(),
-            entries,
-            markers: Vec::new(),
-            moves: Vec::new(),
-            root: 100,
-            next_id: 101,
+            entries: BTreeMap::new(),
+            bin: BTreeMap::new(),
+            placed: BTreeMap::new(),
+            storages: BTreeMap::new(),
+            mounts: Vec::new(),
+            next_id: 100,
             next_etag: 1,
-            seq: 1,
-            oldest_kept: 0,
             uploads: BTreeMap::new(),
             kept: BTreeSet::new(),
             faults: VecDeque::new(),
             log: Vec::new(),
-            perms: 31,
             corrupt_reads: 0,
             limits: Limits {
                 page_max: 1000,
@@ -151,7 +214,99 @@ impl FakeRemote {
                 hashes_max: 1000,
                 gone_days: 90,
             },
-        }
+            omit_home: false,
+            quota_full: BTreeSet::new(),
+            force_next_id: None,
+            slow_finishes: 0,
+        };
+        r.add_mount("home", "home", "home:1", "", "Maintainer");
+        r
+    }
+
+    /// Adds a mount with an empty root folder on a storage (made if new),
+    /// at a path in the person's tree, with every right, a trash and
+    /// versions. Returns its place in `mounts`.
+    pub fn add_mount(
+        &mut self,
+        id: &str,
+        kind: &str,
+        storage: &str,
+        path: &str,
+        owner: &str,
+    ) -> usize {
+        let root = self.next_id;
+        self.next_id += 1;
+        let seq = self.bump(storage);
+        self.entries.insert(
+            root,
+            FEntry {
+                id: root,
+                parent: None,
+                name: id.to_owned(),
+                kind: Kind::Folder,
+                content: Vec::new(),
+                hash: None,
+                etag: 0,
+                seq,
+                mtime_us: 1,
+                exec: false,
+            },
+        );
+        self.mounts.push(FakeMount {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            storage: storage.to_owned(),
+            root,
+            path: path.to_owned(),
+            perms: 31,
+            owner: owner.to_owned(),
+            owner_name: format!("{owner} (shown)"),
+            trash: true,
+            versions: true,
+            listed: true,
+            down: false,
+        });
+        self.mounts.len() - 1
+    }
+
+    /// Gives a mount another root entry (a new, empty folder) under the
+    /// same id: for the client it is then another mount (section 4: the
+    /// same mount only if `id`, `storage` and `root` are all the ones
+    /// held). Only a server whose past is not the device's does this.
+    pub fn dishonest_new_root(&mut self, id: &str) {
+        let storage = self.mount_mut(id).storage.clone();
+        let root = self.next_id;
+        self.next_id += 1;
+        let seq = self.bump(&storage);
+        self.entries.insert(
+            root,
+            FEntry {
+                id: root,
+                parent: None,
+                name: id.to_owned(),
+                kind: Kind::Folder,
+                content: Vec::new(),
+                hash: None,
+                etag: 0,
+                seq,
+                mtime_us: 1,
+                exec: false,
+            },
+        );
+        self.mount_mut(id).root = root;
+    }
+
+    /// The home mount, to change its rights.
+    pub fn home_mut(&mut self) -> &mut FakeMount {
+        &mut self.mounts[0]
+    }
+
+    /// A mount by id, to change it.
+    pub fn mount_mut(&mut self, id: &str) -> &mut FakeMount {
+        self.mounts
+            .iter_mut()
+            .find(|m| m.id == id)
+            .expect("a mount of that id")
     }
 
     fn rid(id: u64) -> RemoteId {
@@ -166,14 +321,77 @@ impl FakeRemote {
         self.entries.contains_key(&id)
     }
 
+    /// The mount an entry is in: the one whose root is at the top of its
+    /// parents (none for an entry whose top is no mount's root).
+    fn mount_of(&self, id: u64) -> Option<usize> {
+        let mut cur = id;
+        for _ in 0..10_000 {
+            match self.entries.get(&cur)?.parent {
+                Some(p) => cur = p,
+                None => return self.mounts.iter().position(|m| m.root == cur),
+            }
+        }
+        None
+    }
+
+    /// The listed mount of that id, as a request names it.
+    fn mount_named(&self, id: &MountId) -> RemoteResult<usize> {
+        self.mounts
+            .iter()
+            .position(|m| m.id == id.as_str() && m.listed)
+            .ok_or_else(not_found)
+    }
+
+    fn storage_of(&self, id: u64) -> String {
+        self.mount_of(id)
+            .map(|m| self.mounts[m].storage.clone())
+            .unwrap_or_default()
+    }
+
+    fn head(&self, storage: &str) -> u64 {
+        self.storages.get(storage).map_or(0, |s| s.seq)
+    }
+
+    fn perms_of(&self, id: u64) -> u32 {
+        self.mount_of(id).map_or(0, |m| self.mounts[m].perms)
+    }
+
+    /// 503 `unavailable` naming the mount, when the storage of the mount
+    /// that holds `id` is down (R31).
+    fn check_up(&self, id: u64) -> RemoteResult<()> {
+        match self.mount_of(id).map(|m| &self.mounts[m]) {
+            Some(m) if m.down => Err(api(
+                503,
+                "unavailable",
+                Details {
+                    mount: Some(MountId(m.id.clone())),
+                    ..Details::default()
+                },
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// 507 `quota` with the owner's key, when a write into the mount that
+    /// holds `id` counts against a full quota (R35).
+    fn check_quota(&self, id: u64) -> RemoteResult<()> {
+        match self.mount_of(id).map(|m| &self.mounts[m]) {
+            Some(m) if self.quota_full.contains(&m.owner) => Err(api(
+                507,
+                "quota",
+                Details {
+                    owner: Some(m.owner.clone()),
+                    ..Details::default()
+                },
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn entry_of(&self, e: &FEntry) -> Entry {
         Entry {
             id: Self::rid(e.id),
-            parent: if e.id == self.root {
-                None
-            } else {
-                e.parent.map(Self::rid)
-            },
+            parent: e.parent.map(Self::rid),
             name: e.name.clone(),
             kind: e.kind,
             size: (e.kind == Kind::File).then_some(e.content.len() as u64),
@@ -195,9 +413,10 @@ impl FakeRemote {
         }
     }
 
-    fn bump(&mut self) -> u64 {
-        self.seq += 1;
-        self.seq
+    fn bump(&mut self, storage: &str) -> u64 {
+        let s = self.storages.entry(storage.to_owned()).or_default();
+        s.seq += 1;
+        s.seq
     }
 
     fn new_etag(&mut self) -> u64 {
@@ -208,7 +427,8 @@ impl FakeRemote {
     /// Runs the fault queue for one request: Some(answer) to give instead.
     fn fault(&mut self, name: &str) -> Option<Result<(), RemoteError>> {
         self.log.push(name.to_owned());
-        if let Some(Fault::RefuseRequest(target, _, _)) = self.faults.front()
+        if let Some(Fault::RefuseRequest(target, _, _) | Fault::RefuseWith(target, _, _, _)) =
+            self.faults.front()
             && target != name
         {
             return None;
@@ -217,6 +437,9 @@ impl FakeRemote {
             None => None,
             Some(Fault::RefuseRequest(_, status, code)) => {
                 Some(Err(api(status, &code, Details::default())))
+            }
+            Some(Fault::RefuseWith(_, status, code, details)) => {
+                Some(Err(api(status, &code, *details)))
             }
             Some(Fault::LostBefore) => Some(Err(RemoteError::Lost("cut before".into()))),
             Some(Fault::LostAfter) => Some(Ok(())),
@@ -243,7 +466,7 @@ impl FakeRemote {
     fn child_named(&self, parent: u64, name: &str) -> Option<u64> {
         self.entries
             .values()
-            .find(|e| e.parent == Some(parent) && e.name == name && e.id != self.root)
+            .find(|e| e.parent == Some(parent) && e.name == name)
             .map(|e| e.id)
     }
 
@@ -273,21 +496,18 @@ impl FakeRemote {
 
     fn check_folder(&self, id: u64) -> RemoteResult<()> {
         match self.entries.get(&id) {
-            None => Err(api(404, "not_found", Details::default())),
+            None => Err(not_found()),
             Some(e) if e.kind != Kind::Folder => Err(api(409, "not_folder", Details::default())),
             Some(_) => Ok(()),
         }
     }
 
     fn check_file_condition(&self, id: u64, c: &FileCondition) -> RemoteResult<()> {
-        let e = self
-            .entries
-            .get(&id)
-            .ok_or_else(|| api(404, "not_found", Details::default()))?;
-        let ok = match c {
-            FileCondition::IfMatch(t) => t.0 == format!("t{}", e.etag),
+        let e = self.entries.get(&id).ok_or_else(not_found)?;
+        let (ok, failed) = match c {
+            FileCondition::IfMatch(t) => (t.0 == format!("t{}", e.etag), "ifMatch"),
             FileCondition::IfHash(h) => match e.hash {
-                Some(x) => x == *h,
+                Some(x) => (x == *h, "ifHash"),
                 None => return Err(api(409, "hash_unknown", self.details_entry(id))),
             },
         };
@@ -295,7 +515,7 @@ impl FakeRemote {
             Ok(())
         } else {
             let mut d = self.details_entry(id);
-            d.failed = Some("ifMatch".into());
+            d.failed = Some(failed.into());
             Err(api(412, "precondition", d))
         }
     }
@@ -314,9 +534,15 @@ impl FakeRemote {
         if let Some(o) = self.child_named(parent, name) {
             return Err(api(409, "exists", self.details_entry(o)));
         }
-        let id = self.next_id;
-        self.next_id += 1;
-        let seq = self.bump();
+        let id = match self.force_next_id.take() {
+            Some(forced) => forced,
+            None => {
+                self.next_id += 1;
+                self.next_id - 1
+            }
+        };
+        let storage = self.storage_of(parent);
+        let seq = self.bump(&storage);
         let etag = self.new_etag();
         let e = FEntry {
             id,
@@ -342,11 +568,14 @@ impl FakeRemote {
             .get(&id)
             .is_some_and(|e| e.hash == Some(h) && e.mtime_us == mtime_us);
         if !same {
-            let seq = self.bump();
+            let storage = self.storage_of(id);
+            let versions = self.mount_of(id).is_some_and(|m| self.mounts[m].versions);
+            let seq = self.bump(&storage);
             let etag = self.new_etag();
             if let Some(e) = self.entries.get_mut(&id) {
                 if let Some(old) = e.hash
                     && old != h
+                    && versions
                 {
                     self.kept.insert(old);
                 }
@@ -368,7 +597,7 @@ impl FakeRemote {
             out.extend(
                 self.entries
                     .values()
-                    .filter(|e| e.parent == Some(cur) && e.id != self.root)
+                    .filter(|e| e.parent == Some(cur))
                     .map(|e| e.id),
             );
             i += 1;
@@ -376,81 +605,144 @@ impl FakeRemote {
         out
     }
 
-    fn trash(&mut self, id: u64) {
-        let seq = self.bump();
+    /// Removes an entry and everything below it, leaving one marker. With
+    /// `to_trash` the contents are kept (Hearth's trash) and the reason is
+    /// `trashed`; without, they are gone and the reason is `deleted`.
+    fn remove(&mut self, id: u64, to_trash: bool) -> GoneReason {
+        let Some(m) = self.mount_of(id) else {
+            return GoneReason::Deleted;
+        };
+        let (storage, mount) = (self.mounts[m].storage.clone(), self.mounts[m].id.clone());
+        let seq = self.bump(&storage);
+        let mut taken = Vec::new();
         for x in self.below(id) {
-            if let Some(e) = self.entries.remove(&x)
-                && let Some(h) = e.hash
-            {
-                self.kept.insert(h);
+            if let Some(e) = self.entries.remove(&x) {
+                if let Some(h) = e.hash
+                    && to_trash
+                {
+                    self.kept.insert(h);
+                }
+                taken.push(e);
             }
         }
-        self.markers.push((seq, id, GoneReason::Trashed));
+        if to_trash {
+            self.bin.insert(id, taken);
+        }
+        let reason = if to_trash {
+            GoneReason::Trashed
+        } else {
+            GoneReason::Deleted
+        };
+        if let Some(s) = self.storages.get_mut(&storage) {
+            s.markers.push(Marker {
+                seq,
+                id,
+                reason,
+                mount,
+            });
+        }
+        reason
     }
 
-    fn cursor_seq(&self, c: &Cursor) -> RemoteResult<u64> {
-        let Some((epoch, seq)) = c.0.strip_prefix('c').and_then(|r| r.split_once('.')) else {
-            return Err(api(400, "cursor_invalid", Details::default()));
+    /// A delete through one of Hearth's own doors: to the trash where the
+    /// mount has one.
+    fn trash(&mut self, id: u64) -> GoneReason {
+        let to_trash = self.mount_of(id).is_some_and(|m| self.mounts[m].trash);
+        self.remove(id, to_trash)
+    }
+
+    /// The number a cursor of this mount stands at, or why it is no good
+    /// (6.8).
+    fn cursor_seq(&self, mount: usize, c: &Cursor) -> RemoteResult<u64> {
+        let invalid = || api(400, "cursor_invalid", Details::default());
+        let expired = |reason: &str| {
+            api(
+                410,
+                "cursor_expired",
+                Details {
+                    reason: Some(reason.into()),
+                    ..Details::default()
+                },
+            )
         };
-        let seq: u64 = seq
-            .parse()
-            .map_err(|_| api(400, "cursor_invalid", Details::default()))?;
+        let mut parts = c.0.strip_prefix('c').ok_or_else(invalid)?.split('|');
+        let (Some(epoch), Some(id), Some(seq), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(invalid());
+        };
+        let seq: u64 = seq.parse().map_err(|_| invalid())?;
+        let m = &self.mounts[mount];
+        if id != m.id {
+            return Err(invalid());
+        }
         if epoch != self.epoch {
-            return Err(api(
-                410,
-                "cursor_expired",
-                Details {
-                    reason: Some("epoch".into()),
-                    ..Details::default()
-                },
-            ));
+            return Err(expired("epoch"));
         }
-        if seq > self.seq {
-            return Err(api(
-                410,
-                "cursor_expired",
-                Details {
-                    reason: Some("ahead".into()),
-                    ..Details::default()
-                },
-            ));
+        let st = self.storages.get(&m.storage).cloned().unwrap_or_default();
+        if seq > st.seq {
+            return Err(expired("ahead"));
         }
-        if seq < self.oldest_kept {
-            return Err(api(
-                410,
-                "cursor_expired",
-                Details {
-                    reason: Some("retention".into()),
-                    ..Details::default()
-                },
-            ));
+        if seq < st.oldest_kept {
+            return Err(expired("retention"));
         }
         Ok(seq)
     }
 
-    /// The mounts tag: changes when the rights or the epoch change (4).
+    /// The mounts tag: derived from the answer (section 4), so it changes
+    /// whenever a mount appears, leaves, moves, or changes rights or epoch.
     fn tag(&self) -> String {
-        format!("m-{}-{}", self.perms, self.epoch)
+        let mut t = format!("m-{}", self.epoch);
+        for m in self.mounts.iter().filter(|m| m.listed) {
+            t.push_str(&format!(
+                "-{}:{}:{}:{}:{}",
+                m.id, m.storage, m.root, m.path, m.perms
+            ));
+        }
+        t
     }
 
-    fn cursor(&self, seq: u64) -> Cursor {
-        Cursor(format!("c{}.{seq}", self.epoch))
+    fn cursor(&self, mount: usize, seq: u64) -> Cursor {
+        Cursor(format!("c{}|{}|{seq}", self.epoch, self.mounts[mount].id))
     }
 
     // ----- what another device or the web app does -----
 
-    /// The id at a path of names under home, if any.
-    pub fn id_at(&self, path: &[&str]) -> Option<RemoteId> {
-        let mut cur = self.root;
-        for p in path {
-            cur = self.child_named(cur, p)?;
+    /// The entry at a path of names in the person's tree: under home, or
+    /// inside a listed mount where the path reaches its place.
+    fn locate(&self, path: &[&str]) -> Option<u64> {
+        let mut cur = self.mounts[0].root;
+        for (i, p) in path.iter().enumerate() {
+            let walked = path[..=i].join("/");
+            cur = match self
+                .mounts
+                .iter()
+                .find(|m| m.listed && !m.path.is_empty() && m.path == walked)
+            {
+                Some(m) => m.root,
+                None => self.child_named(cur, p)?,
+            };
         }
-        Some(Self::rid(cur))
+        Some(cur)
+    }
+
+    /// The id at a path of names in the person's tree, if any.
+    pub fn id_at(&self, path: &[&str]) -> Option<RemoteId> {
+        self.locate(path).map(Self::rid)
     }
 
     fn folder_at(&mut self, path: &[&str]) -> u64 {
-        let mut cur = self.root;
-        for p in path {
+        let mut cur = self.mounts[0].root;
+        for (i, p) in path.iter().enumerate() {
+            let walked = path[..=i].join("/");
+            if let Some(m) = self
+                .mounts
+                .iter()
+                .find(|m| m.listed && !m.path.is_empty() && m.path == walked)
+            {
+                cur = m.root;
+                continue;
+            }
             cur = match self.child_named(cur, p) {
                 Some(c) => c,
                 None => match self.create(cur, p, Kind::Folder, &[], 1, false) {
@@ -468,7 +760,7 @@ impl FakeRemote {
         let parent = self.folder_at(dirs);
         match self.child_named(parent, name) {
             Some(id) => {
-                let t = self.seq as i64 * 1_000_000;
+                let t = i64::try_from(self.head(&self.storage_of(id))).unwrap_or(0) * 1_000_000;
                 self.set_content(id, body, t);
             }
             None => {
@@ -482,9 +774,13 @@ impl FakeRemote {
         self.folder_at(path);
     }
 
-    /// Moves or renames an entry by path.
+    /// Moves or renames an entry by path, also from one mount into
+    /// another. Inside one storage the entry takes one number and what is
+    /// below it keeps its numbers; into another storage it and everything
+    /// below it take new, consecutive numbers there, and the old mount
+    /// gets a `moved` marker (6.2, R23).
     pub fn client_move(&mut self, from: &[&str], to: &[&str]) {
-        let Some(id) = self.id_at(from).and_then(|r| Self::parse_id(&r)) else {
+        let Some(id) = self.locate(from) else {
             return;
         };
         let (name, dirs) = to.split_last().expect("a path");
@@ -492,23 +788,128 @@ impl FakeRemote {
         if self.child_named(parent, name).is_some() {
             return;
         }
-        let seq = self.bump();
+        let (Some(src), Some(dst)) = (self.mount_of(id), self.mount_of(parent)) else {
+            return;
+        };
+        let (src_storage, dst_storage) = (
+            self.mounts[src].storage.clone(),
+            self.mounts[dst].storage.clone(),
+        );
+        let src_mount = self.mounts[src].id.clone();
+        let moved: Vec<u64> = self.below(id);
         let etag = self.new_etag();
-        self.moves.push((seq, id));
+        if src_storage == dst_storage {
+            let seq = self.bump(&dst_storage);
+            let marker = Marker {
+                seq,
+                id,
+                reason: GoneReason::Moved,
+                mount: src_mount,
+            };
+            if let Some(s) = self.storages.get_mut(&src_storage) {
+                if src == dst {
+                    s.moves.push(marker);
+                } else {
+                    s.markers.push(marker);
+                }
+            }
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.seq = seq;
+            }
+        } else {
+            let old_seq = self.bump(&src_storage);
+            if let Some(s) = self.storages.get_mut(&src_storage) {
+                s.markers.push(Marker {
+                    seq: old_seq,
+                    id,
+                    reason: GoneReason::Moved,
+                    mount: src_mount,
+                });
+            }
+            for x in moved {
+                let seq = self.bump(&dst_storage);
+                if let Some(e) = self.entries.get_mut(&x) {
+                    e.seq = seq;
+                }
+            }
+        }
         if let Some(e) = self.entries.get_mut(&id) {
             e.parent = Some(parent);
             e.name = (*name).to_owned();
-            e.seq = seq;
             if e.kind == Kind::File {
                 e.etag = etag;
+            } else {
+                self.placed.insert(id, e.seq);
             }
         }
     }
 
-    /// Deletes an entry by path (to the trash).
+    /// Deletes an entry by path (to the trash, where the mount has one).
     pub fn client_delete(&mut self, path: &[&str]) {
-        if let Some(id) = self.id_at(path).and_then(|r| Self::parse_id(&r)) {
+        if let Some(id) = self.locate(path) {
             self.trash(id);
+        }
+    }
+
+    /// Restores a trashed entry, with everything it took with it, to where
+    /// it was: the same ids, one new number for the entry itself (6.2,
+    /// 6.10).
+    pub fn client_restore(&mut self, id: &RemoteId) {
+        let Some(top) = Self::parse_id(id) else {
+            return;
+        };
+        let Some(taken) = self.bin.remove(&top) else {
+            return;
+        };
+        for e in taken {
+            self.entries.insert(e.id, e);
+        }
+        let storage = self.storage_of(top);
+        let seq = self.bump(&storage);
+        if let Some(e) = self.entries.get_mut(&top) {
+            e.seq = seq;
+            if e.kind == Kind::Folder {
+                self.placed.insert(top, seq);
+            }
+        }
+    }
+
+    /// Removes a file on the backend behind Hearth's back: it is not in
+    /// the trash, and its marker says `deleted` whatever the mount's
+    /// `trash` flag says (6.10, R37).
+    pub fn backend_delete(&mut self, path: &[&str]) {
+        if let Some(id) = self.locate(path) {
+            self.remove(id, false);
+        }
+    }
+
+    /// A server whose past is not the device's: the entry at a path is
+    /// gone with no marker (6.6 rules 8 and 9).
+    pub fn dishonest_vanish(&mut self, path: &[&str]) {
+        if let Some(id) = self.locate(path) {
+            for x in self.below(id) {
+                self.entries.remove(&x);
+            }
+        }
+    }
+
+    /// A server whose past is not the device's: the id at a path now names
+    /// an entry of the other kind, with a new number (6.6 rule 9; an
+    /// honest server never does this: 6.10).
+    pub fn dishonest_retype(&mut self, path: &[&str]) {
+        let Some(id) = self.locate(path) else {
+            return;
+        };
+        let storage = self.storage_of(id);
+        let seq = self.bump(&storage);
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.kind = match e.kind {
+                Kind::File => Kind::Folder,
+                Kind::Folder => Kind::File,
+            };
+            e.content = Vec::new();
+            e.hash = (e.kind == Kind::File).then(|| Hash::of(&[]));
+            e.seq = seq;
         }
     }
 
@@ -518,10 +919,11 @@ impl FakeRemote {
     /// `wrong` sets a hash that is not the content's, to stand for bytes
     /// damaged on one side (R19).
     pub fn client_set_hash(&mut self, path: &[&str], known: bool, wrong: bool) {
-        let Some(id) = self.id_at(path).and_then(|r| Self::parse_id(&r)) else {
+        let Some(id) = self.locate(path) else {
             return;
         };
-        let seq = self.bump();
+        let storage = self.storage_of(id);
+        let seq = self.bump(&storage);
         if let Some(e) = self.entries.get_mut(&id) {
             e.hash = match (known, wrong) {
                 (false, _) => None,
@@ -534,27 +936,37 @@ impl FakeRemote {
 
     /// The bytes of the file at a path.
     pub fn read_path(&self, path: &[&str]) -> Option<Vec<u8>> {
-        let id = self.id_at(path).and_then(|r| Self::parse_id(&r))?;
+        let id = self.locate(path)?;
         let e = &self.entries[&id];
         (e.kind == Kind::File).then(|| e.content.clone())
     }
 
-    /// Every current file, by path (`a/b/c`) and content.
+    /// Every current file of the listed mounts, by its path in the
+    /// person's tree (`a/b/c`) and content.
     pub fn files(&self) -> BTreeMap<String, Vec<u8>> {
         let mut out = BTreeMap::new();
         for e in self.entries.values() {
             if e.kind != Kind::File {
                 continue;
             }
+            let Some(m) = self.mount_of(e.id).map(|m| &self.mounts[m]) else {
+                continue;
+            };
+            if !m.listed {
+                continue;
+            }
             let mut parts = vec![e.name.clone()];
             let mut cur = e.parent;
             while let Some(p) = cur {
-                if p == self.root {
+                let pe = &self.entries[&p];
+                if pe.parent.is_none() {
                     break;
                 }
-                let pe = &self.entries[&p];
                 parts.push(pe.name.clone());
                 cur = pe.parent;
+            }
+            if !m.path.is_empty() {
+                parts.push(m.path.clone());
             }
             parts.reverse();
             out.insert(parts.join("/"), e.content.clone());
@@ -577,9 +989,11 @@ impl FakeRemote {
 
     /// Drops markers older than now, so older cursors expire (`retention`).
     pub fn expire_markers(&mut self) {
-        self.oldest_kept = self.seq;
-        self.markers.clear();
-        self.moves.clear();
+        for s in self.storages.values_mut() {
+            s.oldest_kept = s.seq;
+            s.markers.clear();
+            s.moves.clear();
+        }
     }
 
     /// Requests that change something or ask for something other than
@@ -589,6 +1003,15 @@ impl FakeRemote {
             .iter()
             .filter(|r| r.as_str() != "wait")
             .cloned()
+            .collect()
+    }
+
+    /// The open upload sessions' ids (for tests of the abort, R26).
+    pub fn open_uploads(&self) -> Vec<String> {
+        self.uploads
+            .iter()
+            .filter(|(_, s)| s.finished.is_none())
+            .map(|(k, _)| k.clone())
             .collect()
     }
 }
@@ -614,66 +1037,73 @@ impl Remote for FakeRemote {
         if let Some(Err(e)) = self.fault("mounts") {
             return Err(e);
         }
+        let mounts = self
+            .mounts
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| m.listed && !(*i == 0 && self.omit_home))
+            .map(|(_, m)| MountInfo {
+                id: MountId(m.id.clone()),
+                kind: m.kind.clone(),
+                storage: m.storage.clone(),
+                epoch: self.epoch.clone(),
+                root: Self::rid(m.root),
+                root_type: "folder".into(),
+                path: m.path.clone(),
+                perms: m.perms,
+                owner: m.owner.clone(),
+                owner_name: m.owner_name.clone(),
+                trash: m.trash,
+                versions: m.versions,
+                prompt: "always".into(),
+            })
+            .collect();
         Ok(Mounts {
             tag: self.tag(),
-            mounts: vec![MountInfo {
-                id: MountId("home".into()),
-                kind: "home".into(),
-                storage: "home:1".into(),
-                epoch: self.epoch.clone(),
-                root: Self::rid(self.root),
-                root_type: "folder".into(),
-                path: String::new(),
-                perms: self.perms,
-                trash: true,
-                versions: true,
-                prompt: "always".into(),
-            }],
+            mounts,
         })
     }
 
     fn changes(
         &mut self,
-        _mount: &MountId,
+        mount: &MountId,
         cursor: &Cursor,
         limit: u32,
     ) -> RemoteResult<ChangesPage> {
         if let Some(Err(e)) = self.fault("changes") {
             return Err(e);
         }
-        let from = self.cursor_seq(cursor)?;
+        let m = self.mount_named(mount)?;
+        let from = self.cursor_seq(m, cursor)?;
+        let st = self
+            .storages
+            .get(&self.mounts[m].storage)
+            .cloned()
+            .unwrap_or_default();
         let mut items: Vec<(u64, u8, Change)> = Vec::new();
-        for (seq, id, reason) in &self.markers {
-            if *seq > from {
-                items.push((
-                    *seq,
-                    0,
-                    Change::Gone {
-                        id: Self::rid(*id),
-                        seq: *seq,
-                        reason: *reason,
-                    },
-                ));
+        let gone = |k: &Marker| Change::Gone {
+            id: Self::rid(k.id),
+            seq: k.seq,
+            reason: k.reason,
+        };
+        for k in &st.markers {
+            if k.seq > from && k.mount == self.mounts[m].id {
+                items.push((k.seq, 0, gone(k)));
             }
         }
         for e in self.entries.values() {
-            if e.seq > from {
-                items.push((e.seq, 1, Change::Upsert(self.entry_of(e))));
+            if e.seq > from && self.mount_of(e.id) == Some(m) {
+                let mut entry = self.entry_of(e);
+                entry.list = self.placed.get(&e.id).is_some_and(|s| *s > from);
+                items.push((e.seq, 1, Change::Upsert(entry)));
             }
         }
         // 6.3, decided at reading time: a move inside the mount whose entry
-        // has left the mount since (with a folder it was moved into).
-        for (seq, id) in &self.moves {
-            if *seq > from && !self.entries.contains_key(id) {
-                items.push((
-                    *seq,
-                    0,
-                    Change::Gone {
-                        id: Self::rid(*id),
-                        seq: *seq,
-                        reason: GoneReason::Moved,
-                    },
-                ));
+        // is no longer in the mount (it left with a folder it was moved
+        // into).
+        for k in &st.moves {
+            if k.seq > from && k.mount == self.mounts[m].id && self.mount_of(k.id) != Some(m) {
+                items.push((k.seq, 0, gone(k)));
             }
         }
         items.sort_by_key(|a| (a.0, a.1));
@@ -689,11 +1119,12 @@ impl Remote for FakeRemote {
             out.push(c.clone());
             last = *seq;
         }
-        let cursor_seq = if more { last } else { self.seq };
+        // F11: with `more: false` the cursor stands at the storage's head.
+        let cursor_seq = if more { last } else { st.seq };
         Ok(ChangesPage {
             epoch: self.epoch.clone(),
             changes: out,
-            cursor: self.cursor(cursor_seq),
+            cursor: self.cursor(m, cursor_seq),
             more,
             mounts_tag: self.tag(),
         })
@@ -701,7 +1132,7 @@ impl Remote for FakeRemote {
 
     fn tree(
         &mut self,
-        _mount: &MountId,
+        mount: &MountId,
         root: Option<&RemoteId>,
         page: Option<&str>,
         limit: u32,
@@ -709,15 +1140,15 @@ impl Remote for FakeRemote {
         if let Some(Err(e)) = self.fault("tree") {
             return Err(e);
         }
+        let m = self.mount_named(mount)?;
         let top = match root {
-            Some(r) => {
-                Self::parse_id(r).ok_or_else(|| api(404, "not_found", Details::default()))?
-            }
-            None => self.root,
+            Some(r) => Self::parse_id(r).ok_or_else(not_found)?,
+            None => self.mounts[m].root,
         };
-        if !self.alive(top) {
-            return Err(api(404, "not_found", Details::default()));
+        if !self.alive(top) || self.mount_of(top) != Some(m) {
+            return Err(not_found());
         }
+        let head = self.head(&self.mounts[m].storage);
         let (offset, cur) = match page {
             Some(p) => {
                 let (o, c) = p
@@ -729,7 +1160,7 @@ impl Remote for FakeRemote {
                     c.parse::<u64>().unwrap_or(0),
                 )
             }
-            None => (0, self.seq),
+            None => (0, head),
         };
         let mut ids = self.below(top);
         ids.sort_unstable();
@@ -750,7 +1181,7 @@ impl Remote for FakeRemote {
             root_size: Some(root_size),
             entries: slice,
             page: next,
-            cursor: self.cursor(cur),
+            cursor: self.cursor(m, cur),
             mounts_tag: self.tag(),
         })
     }
@@ -759,13 +1190,14 @@ impl Remote for FakeRemote {
         if let Some(Err(e)) = self.fault("entry") {
             return Err(e);
         }
-        let i = Self::parse_id(id).ok_or_else(|| api(404, "not_found", Details::default()))?;
-        let e = self
-            .entries
-            .get(&i)
-            .ok_or_else(|| api(404, "not_found", Details::default()))?;
+        let i = Self::parse_id(id).ok_or_else(not_found)?;
+        let e = self.entries.get(&i).ok_or_else(not_found)?;
+        let m = self
+            .mount_of(i)
+            .filter(|m| self.mounts[*m].listed)
+            .ok_or_else(not_found)?;
         Ok(EntryInfo {
-            mount: MountId("home".into()),
+            mount: MountId(self.mounts[m].id.clone()),
             entry: self.entry_of(e),
             lock: None,
         })
@@ -781,10 +1213,15 @@ impl Remote for FakeRemote {
             return Err(e);
         }
         let mut changed = Vec::new();
-        for (m, c) in cursors {
-            match self.cursor_seq(c) {
-                Ok(s) if s >= self.seq => {}
-                _ => changed.push(m.clone()),
+        for (id, c) in cursors {
+            // A mount that left, or a cursor that is no good, is named:
+            // the client learns why from `/sync/changes` (6.7).
+            let quiet = self.mount_named(id).is_ok_and(|m| {
+                self.cursor_seq(m, c)
+                    .is_ok_and(|s| s >= self.head(&self.mounts[m].storage))
+            });
+            if !quiet {
+                changed.push(id.clone());
             }
         }
         Ok(WaitAnswer {
@@ -804,8 +1241,9 @@ impl Remote for FakeRemote {
         if let Some(Err(e)) = self.fault("read") {
             return Err(e);
         }
-        let i = Self::parse_id(id).ok_or_else(|| api(404, "not_found", Details::default()))?;
+        let i = Self::parse_id(id).ok_or_else(not_found)?;
         self.check_file_condition(i, &FileCondition::IfMatch(etag.clone()))?;
+        self.check_up(i)?;
         let e = &self.entries[&i];
         let total = e.content.len() as u64;
         if offset > 0 && offset >= total {
@@ -837,16 +1275,17 @@ impl Remote for FakeRemote {
         mtime_us: i64,
         exec: bool,
     ) -> RemoteResult<Entry> {
-        let perms = self.perms;
         self.guarded("create_file", |s| {
-            if perms & 4 == 0 {
+            let p = Self::parse_id(parent).ok_or_else(not_found)?;
+            s.check_folder(p)?;
+            if s.perms_of(p) & 4 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
+            s.check_up(p)?;
             if Hash::of(body) != hash {
                 return Err(api(422, "hash_mismatch", Details::default()));
             }
-            let p =
-                Self::parse_id(parent).ok_or_else(|| api(404, "not_found", Details::default()))?;
+            s.check_quota(p)?;
             s.create(p, name, Kind::File, body, mtime_us, exec)
         })
     }
@@ -859,46 +1298,40 @@ impl Remote for FakeRemote {
         hash: Hash,
         mtime_us: i64,
     ) -> RemoteResult<Entry> {
-        let perms = self.perms;
         self.guarded("replace_content", |s| {
-            let i = Self::parse_id(id).ok_or_else(|| api(404, "not_found", Details::default()))?;
+            let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, condition)?;
-            if perms & 2 == 0 {
+            if s.perms_of(i) & 2 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
+            s.check_up(i)?;
             if Hash::of(body) != hash {
                 return Err(api(422, "hash_mismatch", Details::default()));
             }
+            s.check_quota(i)?;
             Ok(s.set_content(i, body, mtime_us))
         })
     }
 
     fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
-        let perms = self.perms;
         self.guarded("make_folder", |s| {
-            if perms & 4 == 0 {
+            let p = Self::parse_id(parent).ok_or_else(not_found)?;
+            s.check_folder(p)?;
+            if s.perms_of(p) & 4 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
-            let p =
-                Self::parse_id(parent).ok_or_else(|| api(404, "not_found", Details::default()))?;
             s.create(p, name, Kind::Folder, &[], 1, false)
         })
     }
 
     fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
-        let perms = self.perms;
         self.guarded("move", |s| {
-            let i = Self::parse_id(id).ok_or_else(|| api(404, "not_found", Details::default()))?;
-            if i == s.root {
+            let i = Self::parse_id(id).ok_or_else(not_found)?;
+            let e = s.entries.get(&i).cloned().ok_or_else(not_found)?;
+            if e.parent.is_none() {
                 return Err(api(403, "mount_root", Details::default()));
             }
-            let e = s
-                .entries
-                .get(&i)
-                .cloned()
-                .ok_or_else(|| api(404, "not_found", Details::default()))?;
-            let p = Self::parse_id(&req.parent)
-                .ok_or_else(|| api(404, "not_found", Details::default()))?;
+            let p = Self::parse_id(&req.parent).ok_or_else(not_found)?;
             if e.parent == Some(p) && e.name == req.name {
                 return Ok(s.entry_of(&e));
             }
@@ -912,10 +1345,16 @@ impl Remote for FakeRemote {
                     }
                 }
             }
-            if perms & 12 != 12 {
+            s.check_folder(p)?;
+            if s.perms_of(i) & 8 == 0 || s.perms_of(p) & 4 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
-            s.check_folder(p)?;
+            let (Some(src), Some(dst)) = (s.mount_of(i), s.mount_of(p)) else {
+                return Err(not_found());
+            };
+            if s.mounts[src].storage != s.mounts[dst].storage {
+                return Err(api(409, "cross_storage", Details::default()));
+            }
             Self::check_name(&req.name)?;
             if s.below(i).contains(&p) {
                 return Err(api(409, "into_itself", Details::default()));
@@ -923,13 +1362,23 @@ impl Remote for FakeRemote {
             if let Some(o) = s.child_named(p, &req.name) {
                 return Err(api(409, "exists", s.details_entry(o)));
             }
-            let seq = s.bump();
+            let storage = s.mounts[src].storage.clone();
+            let seq = s.bump(&storage);
             let etag = s.new_etag();
-            s.moves.push((seq, i));
-            let x = s
-                .entries
-                .get_mut(&i)
-                .ok_or_else(|| api(404, "not_found", Details::default()))?;
+            let marker = Marker {
+                seq,
+                id: i,
+                reason: GoneReason::Moved,
+                mount: s.mounts[src].id.clone(),
+            };
+            if let Some(st) = s.storages.get_mut(&storage) {
+                if src == dst {
+                    st.moves.push(marker);
+                } else {
+                    st.markers.push(marker);
+                }
+            }
+            let x = s.entries.get_mut(&i).ok_or_else(not_found)?;
             x.parent = Some(p);
             x.name = req.name.clone();
             x.seq = seq;
@@ -937,6 +1386,9 @@ impl Remote for FakeRemote {
                 x.etag = etag;
             }
             let out = x.clone();
+            if out.kind == Kind::Folder {
+                s.placed.insert(i, seq);
+            }
             Ok(s.entry_of(&out))
         })
     }
@@ -949,11 +1401,11 @@ impl Remote for FakeRemote {
         if_hash: Hash,
     ) -> RemoteResult<Entry> {
         self.guarded("copy", |s| {
-            let i = Self::parse_id(id).ok_or_else(|| api(404, "not_found", Details::default()))?;
+            let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, &FileCondition::IfHash(if_hash))?;
             let src = s.entries[&i].clone();
-            let p =
-                Self::parse_id(parent).ok_or_else(|| api(404, "not_found", Details::default()))?;
+            let p = Self::parse_id(parent).ok_or_else(not_found)?;
+            s.check_quota(p)?;
             s.create(p, name, Kind::File, &src.content, src.mtime_us, src.exec)
         })
     }
@@ -963,15 +1415,13 @@ impl Remote for FakeRemote {
         id: &RemoteId,
         condition: &FileCondition,
     ) -> RemoteResult<GoneReason> {
-        let perms = self.perms;
         self.guarded("delete_file", |s| {
-            let i = Self::parse_id(id).ok_or_else(|| api(404, "not_found", Details::default()))?;
+            let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, condition)?;
-            if perms & 8 == 0 {
+            if s.perms_of(i) & 8 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
-            s.trash(i);
-            Ok(GoneReason::Trashed)
+            Ok(s.trash(i))
         })
     }
 
@@ -980,24 +1430,28 @@ impl Remote for FakeRemote {
         id: &RemoteId,
         unchanged_since: &Cursor,
     ) -> RemoteResult<GoneReason> {
-        let perms = self.perms;
         self.guarded("delete_folder", |s| {
-            let i = Self::parse_id(id).ok_or_else(|| api(404, "not_found", Details::default()))?;
-            if !s.alive(i) {
-                return Err(api(404, "not_found", Details::default()));
+            let i = Self::parse_id(id).ok_or_else(not_found)?;
+            let Some(m) = s.mount_of(i).filter(|_| s.alive(i)) else {
+                return Err(not_found());
+            };
+            if s.entries[&i].parent.is_none() {
+                return Err(api(403, "mount_root", Details::default()));
             }
-            if perms & 8 == 0 {
+            if s.perms_of(i) & 8 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
             }
-            let since = s.cursor_seq(unchanged_since).unwrap_or_default();
-            let changed = s.below(i).iter().any(|x| s.entries[x].seq > since);
+            // An expired or foreign cursor is 412 as well, never 410 (9.7).
+            let changed = match s.cursor_seq(m, unchanged_since) {
+                Ok(since) => s.below(i).iter().any(|x| s.entries[x].seq > since),
+                Err(_) => true,
+            };
             if changed {
                 let mut d = s.details_entry(i);
                 d.failed = Some("unchangedSince".into());
                 return Err(api(412, "precondition", d));
             }
-            s.trash(i);
-            Ok(GoneReason::Trashed)
+            Ok(s.trash(i))
         })
     }
 
@@ -1015,17 +1469,19 @@ impl Remote for FakeRemote {
             }
             match &start.target {
                 UploadTarget::Create { parent, name } => {
-                    let p = Self::parse_id(parent)
-                        .ok_or_else(|| api(404, "not_found", Details::default()))?;
+                    let p = Self::parse_id(parent).ok_or_else(not_found)?;
                     s.check_folder(p)?;
                     if let Some(o) = s.child_named(p, name) {
                         return Err(api(409, "exists", s.details_entry(o)));
                     }
+                    s.check_up(p)?;
+                    s.check_quota(p)?;
                 }
                 UploadTarget::Replace { file, condition } => {
-                    let i = Self::parse_id(file)
-                        .ok_or_else(|| api(404, "not_found", Details::default()))?;
+                    let i = Self::parse_id(file).ok_or_else(not_found)?;
                     s.check_file_condition(i, condition)?;
+                    s.check_up(i)?;
+                    s.check_quota(i)?;
                 }
             }
             s.uploads.insert(
@@ -1050,6 +1506,9 @@ impl Remote for FakeRemote {
                 .uploads
                 .get_mut(id)
                 .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
+            if sess.finished.is_some() {
+                return Err(api(409, "upload_finished", Details::default()));
+            }
             let cs = sess.start.chunk_size;
             let count = sess.start.size.div_ceil(cs);
             if n < 1 || n > count {
@@ -1090,7 +1549,6 @@ impl Remote for FakeRemote {
     }
 
     fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
-        let perms = self.perms;
         self.guarded("upload_finish", |s| {
             let sess = s
                 .uploads
@@ -1099,6 +1557,12 @@ impl Remote for FakeRemote {
                 .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
             if let Some(e) = sess.finished {
                 return Ok(FinishAnswer::Done(e));
+            }
+            if s.slow_finishes > 0 {
+                // A slow join, or one whose predecessor died (10.5): 202,
+                // ask again.
+                s.slow_finishes -= 1;
+                return Ok(FinishAnswer::Finishing(1));
             }
             let count = sess.start.size.div_ceil(sess.start.chunk_size);
             let missing: Vec<u64> = (1..=count)
@@ -1118,13 +1582,17 @@ impl Remote for FakeRemote {
             if Hash::of(&body) != sess.start.hash {
                 return Err(api(422, "hash_mismatch", Details::default()));
             }
+            // A refused finish leaves the session open (10.5's table, R26):
+            // nothing below removes it.
             let entry = match &sess.start.target {
                 UploadTarget::Create { parent, name } => {
-                    if perms & 4 == 0 {
+                    let p = Self::parse_id(parent).ok_or_else(not_found)?;
+                    s.check_folder(p)?;
+                    if s.perms_of(p) & 4 == 0 {
                         return Err(api(403, "no_permission", Details::default()));
                     }
-                    let p = Self::parse_id(parent)
-                        .ok_or_else(|| api(404, "not_found", Details::default()))?;
+                    s.check_up(p)?;
+                    s.check_quota(p)?;
                     s.create(
                         p,
                         name,
@@ -1135,9 +1603,10 @@ impl Remote for FakeRemote {
                     )?
                 }
                 UploadTarget::Replace { file, condition } => {
-                    let i = Self::parse_id(file)
-                        .ok_or_else(|| api(404, "not_found", Details::default()))?;
+                    let i = Self::parse_id(file).ok_or_else(not_found)?;
                     s.check_file_condition(i, condition)?;
+                    s.check_up(i)?;
+                    s.check_quota(i)?;
                     s.set_content(i, &body, sess.start.mtime_us)
                 }
             };
@@ -1150,18 +1619,26 @@ impl Remote for FakeRemote {
 
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
         self.guarded("upload_abort", |s| {
+            // 204 also when there is none; a finished session is only
+            // forgotten, the file it made stays (10.6).
             s.uploads.remove(id);
             Ok(())
         })
     }
 
-    fn hashes_have(&mut self, _mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
+    fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
         if let Some(Err(e)) = self.fault("hashes_have") {
             return Err(e);
         }
+        // Within the mount named, current files only (section 12, R20).
+        let m = self.mount_named(mount)?;
         let mut out = Vec::new();
         for h in hashes {
-            if let Some(e) = self.entries.values().find(|e| e.hash == Some(*h)) {
+            if let Some(e) = self
+                .entries
+                .values()
+                .find(|e| e.hash == Some(*h) && self.mount_of(e.id) == Some(m))
+            {
                 out.push(HaveHash {
                     hash: *h,
                     id: Self::rid(e.id),

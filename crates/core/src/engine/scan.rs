@@ -10,6 +10,10 @@
 //! Hearth and uploaded again. The planner does not run while a scan is
 //! half done.
 //!
+//! What a hint's sender may rely on: whatever changed at or below the
+//! path it names is read, also when the tree does not yet know that path
+//! (the folder was just made, renamed or moved): see `hint_folder`.
+//!
 //! Matching, in the plan's order: same folder and name key is the same
 //! node, whatever its file id (rule 1 and 2: editors save by rename); a
 //! known file id elsewhere whose old place is empty, with equal size and
@@ -39,6 +43,13 @@ impl<S: Store> Engine<S> {
     }
 
     /// Queues the folder a watcher named (or its nearest known ancestor).
+    ///
+    /// A hint is never lost because the tree is behind the disk. Where the
+    /// path cannot be followed to its end, the deepest folder the tree
+    /// does know on it is read, and that read finds the first unknown
+    /// name either as a new item or as a known folder at a new place; both
+    /// are then read with everything below them (`scan_folder`), which
+    /// covers the place the hint was about.
     pub(super) fn hint_folder(&mut self, path: &LocalPath) {
         let Some(root) = self.root else {
             self.full_scan_wanted = true;
@@ -138,10 +149,24 @@ impl<S: Store> Engine<S> {
             }
             LocalPath::root()
         } else {
-            match view::local_path(&self.store, dir)? {
-                Some(p) => p,
-                None => return Ok(()),
+            let Some(p) = view::local_path(&self.store, dir)? else {
+                return Ok(());
+            };
+            // Is the folder at this path still the one the tree has here?
+            // If another folder took the name (the two were swapped, or
+            // this one was moved away and another put in its place), what
+            // is in it belongs to another node: reading it as this node's
+            // would take this node's own children for deleted. The folder
+            // above says which folder is where; it reads both through.
+            if let (Some(l), Ok(Some(m))) = (&dir_rec.local, env.fs.stat(&p))
+                && (m.kind != EntryKind::Folder || m.file_id != l.file_id)
+            {
+                if let Some(up) = l.parent {
+                    self.scan_queue.entry(up).or_insert(false);
+                }
+                return Ok(());
             }
+            p
         };
         let entries = match env.fs.list_dir(&path) {
             Ok(e) => e,
@@ -219,12 +244,23 @@ impl<S: Store> Engine<S> {
         let mut ignored_here = 0u64;
         for e in entries {
             let child_path = path.join(&e.name);
-            // The engine's own names are left alone, except a parking name
-            // a node of this folder holds (a circle of moves being undone).
+            // The engine's own names are left alone, whatever the ignore
+            // list says (R14, R21 part 1): counted among the ignored, never
+            // listed. The exception is a parking name a node of this
+            // folder holds (a circle of moves being undone).
             if let Some(s) = e.name.as_str()
                 && is_engine_name(s, dir == root, &self.cfg.volume)
                 && !parked_here.contains(&e.name)
             {
+                // The engine's own folder at the root is its place, not an
+                // item of the person's: only stray `*.hearthtmp` names
+                // are counted.
+                let own_folder = dir == root
+                    && crate::names::key_of_str(s, &self.cfg.volume)
+                        == crate::names::key_of_str(crate::names::ENGINE_DIR, &self.cfg.volume);
+                if !own_folder {
+                    ignored_here += 1;
+                }
                 continue;
             }
             let Some(key) = name_key(&e.name, &self.cfg.volume) else {
@@ -271,11 +307,13 @@ impl<S: Store> Engine<S> {
                 && self.ignore.is_ignored(&parts, kind == Kind::Folder)
             {
                 // Ignored: never uploaded, never deleted, not a problem
-                // (3.14, R16): counted for the client's view. A node
-                // already held under this name is kept as it is.
-                if let Some(n) = by_key.get(&key) {
-                    seen.insert(*n);
-                }
+                // (3.14, R16): counted for the client's view, and left out
+                // of the disk's picture (R21 part 2). So a synced item
+                // renamed to an ignored name is, for sync, gone from here
+                // (its node is not found under any name and its delete
+                // goes to Hearth by the ordinary rows), and a node held
+                // under a name that a new rule ignores loses its picture
+                // without the file being touched.
                 ignored_here += 1;
                 continue;
             }
@@ -355,6 +393,13 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             let row = local_row(n, Some(dir), &e.name, key, kind, &e.meta, &l);
+            // A folder found under another name, in another folder or as
+            // another folder than the tree had is read through and
+            // through: a hint for something inside it may have been told
+            // while the tree still had it at its old place, and then fell
+            // on the folder above (`hint_folder`), which is this scan.
+            // Nothing else would look inside it before the next full scan.
+            let folder_changed_place = kind == Kind::Folder && row != l;
             if row != l {
                 if row.hash.is_none() && kind == Kind::File {
                     self.hash_queue.insert(n);
@@ -374,7 +419,7 @@ impl<S: Store> Engine<S> {
             } else if kind == Kind::File && l.hash.is_none() {
                 self.hash_queue.insert(n);
             }
-            if kind == Kind::Folder && recursive {
+            if kind == Kind::Folder && (recursive || folder_changed_place) {
                 self.scan_queue.insert(n, true);
             }
         }

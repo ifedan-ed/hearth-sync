@@ -13,8 +13,20 @@
 //! arrived: back to the planner); a remote write carries the condition the
 //! planner gave it (I3). A step never guesses: when the world is not what
 //! it expects, it hands the node back to the planner.
+//!
+//! What this module keeps true beyond that:
+//!
+//! - Between a download's swap and the check of what it replaced nothing
+//!   else happens: the check is the same step's next action (R24).
+//! - An upload whose session was started never leaves the journal before
+//!   the session is aborted on Hearth, unless it succeeded (R26).
+//! - No entry leaves the remote picture because of a 404 (R22 part 4), and
+//!   an answer that cannot be true is not applied (part 3).
+//! - "Hearth's trash has it" is recorded for a held file only when a
+//!   `trashed` marker took its entry (R37).
 
 use super::overlay::Overlay;
+use super::remote_sync::Upserted;
 use super::scan::read_hash;
 use super::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
@@ -29,7 +41,7 @@ use crate::remote::{
 use crate::store::{Batch, Store, Write};
 use crate::tree::{
     Condition, ConflictRow, HeldReason, HeldRow, LocalRow, NodeRecord, OpKind, OpRow, OpState,
-    PurgeBasis, RemoteRow, Subject, SyncedRow, TransferRow,
+    ProblemKind, PurgeBasis, RemoteRow, Subject, SyncedRow, TransferRow,
 };
 use crate::view;
 
@@ -42,6 +54,11 @@ enum Outcome {
     /// It failed (boxed: the failure carries an entry, the other variants
     /// only a list).
     Fail(Box<Fail>),
+    /// Hearth's answer cannot be true (sync-api.md 6.6 rule 9): it is not
+    /// applied, the operation is dropped without being sent again, and
+    /// its mount is resynced, with the mount that holds the id the answer
+    /// gave, when that is another.
+    Impossible(Option<crate::ids::MountId>),
 }
 
 /// A failure with what the engine should take in from it.
@@ -53,6 +70,14 @@ struct Fail {
     rescan: Vec<NodeId>,
     /// The local file's hash is to be computed again.
     rehash: bool,
+    /// Hearth answered 404 `not_found`: the feed must explain it before
+    /// anything is planned again (rule 8).
+    not_found: bool,
+    /// Hearth named a mount whose storage is down (R31), with its
+    /// `Retry-After`.
+    mount_down: Option<(crate::ids::MountId, Option<u64>)>,
+    /// Whose quota a 507 said is used up (R35).
+    quota_owner: Option<String>,
 }
 
 impl Fail {
@@ -62,6 +87,9 @@ impl Fail {
             entry: None,
             rescan: Vec::new(),
             rehash: false,
+            not_found: false,
+            mount_down: None,
+            quota_owner: None,
         }
     }
 
@@ -70,12 +98,16 @@ impl Fail {
     }
 
     fn remote(e: &RemoteError) -> Fail {
-        Fail {
-            failure: classify_remote(e),
-            entry: e.entry().cloned(),
-            rescan: Vec::new(),
-            rehash: false,
+        let mut f = Fail::new(classify_remote(e));
+        f.entry = e.entry().cloned();
+        f.not_found = e.code() == Some(&ErrorCode::NotFound);
+        f.mount_down = super::remote_sync::mount_named_down(e);
+        if let RemoteError::Api(a) = e
+            && a.code == ErrorCode::Quota
+        {
+            f.quota_owner = a.details.owner.clone();
         }
+        f
     }
 
     fn fs(e: &FsError) -> Fail {
@@ -92,6 +124,13 @@ fn fail(f: Fail) -> EngineResult<Outcome> {
     Ok(Outcome::Fail(Box::new(f)))
 }
 
+/// Whether an upload's session exists on Hearth, as far as the journal
+/// says: from the durable point after its start until it is done.
+pub(super) fn has_session(op: &OpRow) -> bool {
+    matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+        && matches!(op.state, OpState::Transferring | OpState::Finishing)
+}
+
 /// The contract's file condition from the planner's condition.
 fn file_condition(c: &Option<Condition>) -> Option<FileCondition> {
     match c {
@@ -103,14 +142,30 @@ fn file_condition(c: &Option<Condition>) -> Option<FileCondition> {
 
 impl<S: Store> Engine<S> {
     /// One step of one runnable operation, chosen by the scheduler. False
-    /// when none is runnable now.
+    /// when none is runnable now. Operations of a mount whose storage
+    /// Hearth said is down wait together (R31); an abort does not, since
+    /// it needs nothing of the storage.
     pub(super) fn op_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
-        let ready: Vec<OpRow> = self
+        let mut ready: Vec<OpRow> = self
             .store
             .ops()?
             .into_iter()
             .filter(|o| o.next_try_ns.is_none_or(|t| t <= now))
             .collect();
+        if !self.mount_holds.is_empty() {
+            let mut free = Vec::with_capacity(ready.len());
+            for op in ready {
+                let held = op.state != OpState::Aborting
+                    && self
+                        .store
+                        .node(op.node)?
+                        .is_some_and(|rec| self.held_back(&rec.mount, now));
+                if !held {
+                    free.push(op);
+                }
+            }
+            ready = free;
+        }
         if ready.is_empty() {
             return Ok(false);
         }
@@ -120,6 +175,16 @@ impl<S: Store> Engine<S> {
             0
         };
         let op = ready[i].clone();
+        self.run_op(env, op)?;
+        Ok(true)
+    }
+
+    /// One step of one operation, and what its outcome means for the
+    /// journal and the pictures.
+    pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
+        if op.state == OpState::Aborting {
+            return self.step_abort(env, op);
+        }
         let outcome = match op.kind {
             OpKind::Download => self.op_download(env, op.clone())?,
             OpKind::MkdirLocal => self.op_mkdir_local(env, &op)?,
@@ -142,9 +207,17 @@ impl<S: Store> Engine<S> {
                     .iter()
                     .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
                 b.extend(w);
+                self.served(&op)?;
                 if !gone {
                     b.push(Write::MarkDirty(op.node));
-                    self.clear_problem(op.node, &mut b);
+                    // A folder made again because Hearth keeps in it what
+                    // this device does not sync stays listed (R21): the
+                    // planner takes the listing away when its cause goes.
+                    let stays_listed = op.kind == OpKind::MkdirLocal
+                        && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored);
+                    if !stays_listed {
+                        self.clear_problem(op.node, &mut b);
+                    }
                 } else {
                     self.with_problem.remove(&op.node);
                 }
@@ -154,9 +227,76 @@ impl<S: Store> Engine<S> {
                 }
                 self.commit(b)?;
             }
-            Outcome::Fail(f) => self.fail_op(env, op, *f)?,
+            Outcome::Fail(f) => {
+                // The journal's row, not the one this step began with: a
+                // step may have reached and recorded a further durable
+                // point before it failed (a swap done, a rename begun, a
+                // finish sent), and what is done about the failure must
+                // start from there. Writing the older row back would put
+                // a download that has swapped back before its swap, and
+                // its next try would take the replaced file for a
+                // download's leftover.
+                let journalled = self.store.ops()?.into_iter().find(|o| o.id == op.id);
+                if let Some(current) = journalled {
+                    self.fail_op(env, current, *f)?;
+                }
+            }
+            Outcome::Impossible(other) => {
+                // Rule 9: the answer is not applied and the request is not
+                // sent again; the resync drops this operation with every
+                // other one of the mount.
+                self.runtime.remove(&op.id);
+                let mut mounts: std::collections::BTreeSet<crate::ids::MountId> =
+                    other.into_iter().collect();
+                if let Some(rec) = self.rec(op.node)? {
+                    mounts.insert(rec.mount);
+                }
+                self.cannot_be_true(env, &mounts)?;
+            }
         }
-        Ok(true)
+        Ok(())
+    }
+
+    /// Hearth served an operation of this mount: its storage is up again
+    /// (R31), and an upload that went through shows its owner has room
+    /// again (R35).
+    fn served(&mut self, op: &OpRow) -> EngineResult<()> {
+        if self.mount_holds.is_empty() && self.quota_full.is_empty() {
+            return Ok(());
+        }
+        let Some(rec) = self.rec(op.node)? else {
+            return Ok(());
+        };
+        let writes_to_hearth = !matches!(
+            op.kind,
+            OpKind::MoveLocal
+                | OpKind::DeleteLocal
+                | OpKind::RemoveLocalFolder
+                | OpKind::MkdirLocal
+                | OpKind::ConflictAsideLocal
+        );
+        if writes_to_hearth {
+            self.mount_holds.remove(&rec.mount);
+        }
+        if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+            && let Some(m) = self.mount_of(&rec)?
+        {
+            self.quota_full.remove(&m.owner);
+        }
+        Ok(())
+    }
+
+    /// The kind of problem a node is listed with, if any.
+    fn problem_kind(&self, n: NodeId) -> EngineResult<Option<ProblemKind>> {
+        if !self.with_problem.contains(&n) {
+            return Ok(None);
+        }
+        Ok(self
+            .store
+            .problems()?
+            .into_iter()
+            .find(|p| p.subject == Subject::Node(n))
+            .map(|p| p.kind))
     }
 
     /// Acts on a failed step (3.10's four classes).
@@ -165,8 +305,45 @@ impl<S: Store> Engine<S> {
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
+        // R24 (c): between its swap and its check a download does not
+        // leave the journal while anything is under its temporary name. If
+        // that name cannot be cleared now, the operation stays and is
+        // tried again, listed so the person sees what sync waits for.
+        if super::startup::is_in_window(&op)
+            && matches!(f.failure, Failure::WaitForChange(..) | Failure::Replan)
+            && !self.clear_window_temp(env, &op)?
+        {
+            let why = match &f.failure {
+                Failure::WaitForChange(_, why) => why.clone(),
+                _ => "its place is not as expected".into(),
+            };
+            op.attempt = op.attempt.saturating_add(1);
+            let ms = backoff_ms(
+                op.attempt,
+                self.cfg.backoff_base_ms,
+                self.cfg.backoff_cap_ms,
+                env.random.next_u64(),
+                None,
+            );
+            let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
+            op.next_try_ns = Some(now.saturating_add(ms * 1_000_000));
+            let w = self.problem_write(
+                Subject::Node(op.node),
+                ProblemKind::Refused,
+                format!("the file this download replaced cannot be put in its place yet: {why}"),
+                now,
+            )?;
+            return self.commit(vec![Write::PutOp(op), w]);
+        }
         match f.failure {
             Failure::Retry { after_s } => {
+                if let Some((mount, after)) = &f.mount_down {
+                    // R31: the whole mount waits, not this operation alone;
+                    // its own count of tries is not raised by it.
+                    self.hold_mount(env, mount, after.or(after_s), false);
+                    op.next_try_ns = None;
+                    return self.commit(vec![Write::PutOp(op)]);
+                }
                 op.attempt = op.attempt.saturating_add(1);
                 let ms = backoff_ms(
                     op.attempt,
@@ -180,12 +357,23 @@ impl<S: Store> Engine<S> {
                 self.commit(vec![Write::PutOp(op)])?;
             }
             Failure::WaitForChange(kind, why) => {
+                if kind == ProblemKind::Quota {
+                    self.note_quota_full(&op, f.quota_owner)?;
+                }
                 self.runtime.remove(&op.id);
                 // A temp file is removed only while it holds downloaded
                 // bytes; from the swap on it holds the replaced file, which
                 // is never unlinked before it is examined (R17).
                 if op.kind == OpKind::Download && op.state < OpState::Swapping {
                     let _ = env.fs.remove_temp(&layout::temp_for(op.id));
+                }
+                if has_session(&op) {
+                    // R26: the session is aborted before the operation is
+                    // given up; the listing follows the abort.
+                    self.after_abort.insert(op.id, (kind, why));
+                    op.state = OpState::Aborting;
+                    op.next_try_ns = None;
+                    return self.commit(vec![Write::PutOp(op)]);
                 }
                 let w = self.problem_write(Subject::Node(op.node), kind, why, now)?;
                 self.commit(vec![Write::DelOp(op.id), w, Write::ClearDirty(op.node)])?;
@@ -195,7 +383,26 @@ impl<S: Store> Engine<S> {
                 if op.kind == OpKind::Download && op.state < OpState::Swapping {
                     let _ = env.fs.remove_temp(&layout::temp_for(op.id));
                 }
-                let mut b = vec![Write::DelOp(op.id), Write::MarkDirty(op.node)];
+                if f.not_found {
+                    // Rule 8: a 404 removes nothing. The feed is read first
+                    // and must explain it.
+                    let named: Vec<NodeId> = [Some(op.node), op.target_parent]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    self.note_not_found(&named)?;
+                }
+                let mut b = Vec::new();
+                if has_session(&op) {
+                    // R26: abort before the node is planned again.
+                    let mut op2 = op.clone();
+                    op2.state = OpState::Aborting;
+                    op2.next_try_ns = None;
+                    b.push(Write::PutOp(op2));
+                } else {
+                    b.push(Write::DelOp(op.id));
+                    b.push(Write::MarkDirty(op.node));
+                }
                 if f.rehash
                     && let Some(mut l) = self.store.node(op.node)?.and_then(|r| r.local)
                 {
@@ -205,7 +412,7 @@ impl<S: Store> Engine<S> {
                 }
                 self.commit(b)?;
                 if let Some(e) = f.entry {
-                    self.take_in_entry(op.node, &e)?;
+                    self.take_in_entry(env, op.node, &e)?;
                 }
             }
             Failure::Stop(r) => self.stop(r),
@@ -213,9 +420,114 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// A 507 says whose quota is used up: uploads that count against that
+    /// owner wait together (14.2, R35). The owner is a key, compared for
+    /// equality only; where the refusal names none, the mount's is taken.
+    fn note_quota_full(&mut self, op: &OpRow, named: Option<String>) -> EngineResult<()> {
+        let owner = match named {
+            Some(o) => Some(o),
+            None => match self.rec(op.node)? {
+                Some(rec) => self.mount_of(&rec)?.map(|m| m.owner),
+                None => None,
+            },
+        };
+        if let Some(o) = owner.filter(|o| !o.is_empty()) {
+            self.quota_full.insert(o);
+        }
+        Ok(())
+    }
+
+    /// One try at aborting the upload session of an operation that was
+    /// given up (sync-api.md 10.6; R26). Only when Hearth has answered the
+    /// abort does the operation leave the journal and its node go back to
+    /// the planner: after that answer no file of this session can still
+    /// appear. An abort that meets a finish already making the file may
+    /// be answered 503 (10.6): it is asked again after a backoff, like any
+    /// lost answer. If the finish won that race, the file it made arrives
+    /// through the feed like anyone's write.
+    fn step_abort(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<()> {
+        let session = self.session_id(&op)?;
+        if let Err(e) = env.remote.upload_abort(&session) {
+            match classify_remote(&e) {
+                Failure::Retry { after_s } => {
+                    op.attempt = op.attempt.saturating_add(1);
+                    let ms = backoff_ms(
+                        op.attempt,
+                        self.cfg.backoff_base_ms,
+                        self.cfg.backoff_cap_ms,
+                        env.random.next_u64(),
+                        after_s,
+                    );
+                    let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
+                    op.next_try_ns = Some(env.clock.now_ns().saturating_add(ms * 1_000_000));
+                    return self.commit(vec![Write::PutOp(op)]);
+                }
+                Failure::Stop(r) => {
+                    self.stop(r);
+                    return Ok(());
+                }
+                // Hearth refuses the abort itself and will not take it
+                // later either: nothing more can be done for the session,
+                // which ends by its own time limit (10.1).
+                Failure::Replan | Failure::WaitForChange(..) => {}
+            }
+        }
+        self.runtime.remove(&op.id);
+        let mut b = vec![Write::DelOp(op.id)];
+        match self.after_abort.remove(&op.id) {
+            Some((kind, why)) => {
+                b.push(self.problem_write(
+                    Subject::Node(op.node),
+                    kind,
+                    why,
+                    env.clock.now_ns(),
+                )?);
+                b.push(Write::ClearDirty(op.node));
+            }
+            // Also after a restart, which forgets why the operation was
+            // given up: the node is planned again, and if the cause still
+            // stands it is refused and listed again.
+            None => b.push(Write::MarkDirty(op.node)),
+        }
+        self.commit(b)
+    }
+
+    /// R24 (c): a download between its swap and its check leaves the
+    /// journal only once nothing is under its temporary name. This clears
+    /// that name for an operation that cannot go on, and says whether it
+    /// is clear. What is there is told apart by its identity: the file the
+    /// download wrote holds bytes Hearth has, and is removed; anything
+    /// else is the replaced file, which is never unlinked and, with no
+    /// place left to examine it into, goes to the holding area listed
+    /// `recovered` and is never emptied without proof (R24 (e)).
+    fn clear_window_temp(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<bool> {
+        let temp = layout::temp_for(op.id);
+        let meta = match env.fs.stat(&temp) {
+            Ok(None) => return Ok(true),
+            Ok(Some(m)) => m,
+            Err(_) => return Ok(false),
+        };
+        let downloaded = self.store.transfer(op.id)?.and_then(|t| t.new_file_id);
+        if downloaded == Some(meta.file_id) {
+            return Ok(env.fs.remove_temp(&temp).is_ok());
+        }
+        let Some(rec) = self.rec(op.node)? else {
+            return Ok(false);
+        };
+        let original = self.path(op.node)?.unwrap_or_else(|| temp.clone());
+        self.hold_recovered(
+            env,
+            &temp,
+            original,
+            rec.mount,
+            "a replaced file whose check could not finish; kept in the holding area",
+        )
+    }
+
     /// A present entry from a refusal goes into the remote picture by the
-    /// feed's own rules (8.4: "apply entry, plan again").
-    fn take_in_entry(&mut self, n: NodeId, e: &Entry) -> EngineResult<()> {
+    /// feed's own rules (8.4: "apply entry, plan again"). It is news like
+    /// the feed's, so it is held to the same rule 9.
+    fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
         let mount_id = match self.store.node(n)? {
             Some(rec) => rec.remote.map(|r| r.mount).unwrap_or(rec.mount),
             None => return Ok(()),
@@ -225,10 +537,13 @@ impl<S: Store> Engine<S> {
         };
         let mut lists = Vec::new();
         let mut ov = Overlay::new(&self.store);
-        Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut lists)?;
+        let done = Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut lists)?;
         let w = std::mem::take(&mut ov.writes);
         drop(ov);
-        self.commit(w)
+        match done {
+            Upserted::Applied => self.commit(w),
+            Upserted::KindChanged(holder) => self.cannot_be_true(env, &[m.id, holder].into()),
+        }
     }
 
     // ----- small helpers -----
@@ -257,6 +572,23 @@ impl<S: Store> Engine<S> {
         Ok(self
             .path(p)?
             .map(|pp| pp.join(&LocalName::from_str_nfc(name))))
+    }
+
+    /// Whether the name an operation would give on disk is, by this
+    /// volume's rules, the name of another item the engine holds in that
+    /// folder (two names on Hearth that fold to one here: R7). The
+    /// planner sees such a clash for names held when it plans; this is
+    /// the same check at the moment of the write, so that two pictures
+    /// never take one key whatever the disk itself would allow.
+    fn name_taken_locally(&self, op: &OpRow) -> EngineResult<bool> {
+        let (Some(parent), Some(name)) = (op.target_parent, &op.target_name) else {
+            return Ok(false);
+        };
+        let key = key_of_str(name, &self.cfg.volume);
+        Ok(self
+            .store
+            .local_child_by_key(parent, &key)?
+            .is_some_and(|o| o != op.node))
     }
 
     fn mount_of(&self, rec: &NodeRecord) -> EngineResult<Option<crate::tree::MountRow>> {
@@ -306,6 +638,7 @@ impl<S: Store> Engine<S> {
             local_file_id: l.file_id,
             local_mtime_ns: l.mtime_ns,
             exec: l.exec,
+            trashed: None,
         }
     }
 
@@ -586,7 +919,7 @@ impl<S: Store> Engine<S> {
                 }
             }
             OpState::Swapped => self.download_examine(env, op, &rec),
-            OpState::Finishing => fail(Fail::replan()),
+            OpState::Finishing | OpState::Aborting => fail(Fail::replan()),
         }
     }
 
@@ -613,7 +946,7 @@ impl<S: Store> Engine<S> {
             Err(e) => return fail(Fail::fs(&e)),
         };
         if creating {
-            if now.is_some() {
+            if now.is_some() || self.name_taken_locally(&op)? {
                 return fail(Fail::replan().rescan(op.target_parent));
             }
         } else {
@@ -637,8 +970,12 @@ impl<S: Store> Engine<S> {
         } else {
             match env.fs.exchange(&temp, &target) {
                 Ok(()) => {
+                    // R24 (b): the replaced file is examined in the same
+                    // step, waiting for nothing: no request, no timer, no
+                    // other operation comes between the swap and step 5.
                     op.state = OpState::Swapped;
-                    Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+                    self.commit(vec![Write::PutOp(op.clone())])?;
+                    self.download_examine(env, op, rec)
                 }
                 Err(e) => fail(Fail::fs(&e).rescan(rec.local.as_ref().and_then(|l| l.parent))),
             }
@@ -724,7 +1061,17 @@ impl<S: Store> Engine<S> {
                         Err(e) => return fail(Fail::fs(&e)),
                     }
                 };
-                let aside = if synced_old || old_hash == new_hash {
+                // The replaced file is compared with the synced tree by
+                // content (I2): what the base holds for this file, or what
+                // just replaced it, goes to the holding area; anything
+                // else is a version nobody else has. A synced content
+                // under another file identity (an editor that saves by
+                // rename, a volume whose swap gives new identities) is
+                // still the synced content.
+                let is_synced = synced_old
+                    || (old_hash.is_some()
+                        && rec.synced.as_ref().is_some_and(|s| s.hash == old_hash));
+                let aside = if is_synced || old_hash == new_hash {
                     let (id, place) = match self.held_place(env, &l.name) {
                         Ok(x) => x,
                         Err(e) => return fail(Fail::fs(&e)),
@@ -858,6 +1205,9 @@ impl<S: Store> Engine<S> {
         let Some(path) = self.target_path(op)? else {
             return fail(Fail::replan());
         };
+        if self.name_taken_locally(op)? {
+            return fail(Fail::replan().rescan(op.target_parent));
+        }
         match env.fs.mkdir(&path) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::replan().rescan(op.target_parent)),
@@ -899,14 +1249,39 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         if l.hash.is_none() || l.hash != op.expect_hash {
+            // The file changed since this was planned. If the write may
+            // already have reached Hearth (its answer was lost, or the
+            // process stopped), what Hearth then holds is this device's
+            // own earlier content, not somebody else's: settle that
+            // first, or the newer edit would be taken for one of two
+            // unrelated versions and end as a conflict copy.
+            if op.state == OpState::Planned && op.attempt > 0 {
+                return self.settle_own_upload(&op, &rec, &l);
+            }
             return fail(Fail::replan());
         }
+        self.awaiting_echo.remove(&op.id);
         let Some(expect) = op.expect_hash else {
             return fail(Fail::replan());
         };
         let Some(path) = self.path(op.node)? else {
             return fail(Fail::replan());
         };
+        if op.state == OpState::Planned
+            && !self.quota_full.is_empty()
+            && let Some(m) = self.mount_of(&rec)?
+            && self.quota_full.contains(&m.owner)
+        {
+            // R35: Hearth said this owner's quota is used up. Uploads that
+            // count against it wait, listed, without being sent.
+            return fail(Fail::new(Failure::WaitForChange(
+                ProblemKind::Quota,
+                format!(
+                    "waiting for space: the quota of {} is used up",
+                    m.owner_name
+                ),
+            )));
+        }
         let body_max = self
             .hello
             .as_ref()
@@ -975,7 +1350,7 @@ impl<S: Store> Engine<S> {
                             Write::PutTransfer(t),
                         ]))
                     }
-                    Err(e) => self.upload_refused(env, &op, &rec, &e, expect, Some(&session)),
+                    Err(e) => self.upload_refused(&op, &rec, &e, expect),
                 }
             }
             OpState::Transferring => {
@@ -989,7 +1364,7 @@ impl<S: Store> Engine<S> {
                     match env.remote.upload_status(&session) {
                         Ok(s) => match s.state {
                             UploadState::Finished(entry) => {
-                                return self.upload_done(&rec, &l, &entry, expect);
+                                return self.upload_answered(&op, &rec, &l, &entry, expect, true);
                             }
                             UploadState::Finishing => {
                                 op.state = OpState::Finishing;
@@ -1026,8 +1401,9 @@ impl<S: Store> Engine<S> {
                         Err(e) => return fail(Fail::fs(&e)),
                     };
                     if bytes.len() as u64 != len {
-                        // The file shrank under the upload (10.4).
-                        let _ = env.remote.upload_abort(&session);
+                        // The file shrank under the upload (10.4): the
+                        // session is aborted before the node is planned
+                        // again (`fail_op`).
                         let mut f = Fail::replan();
                         f.rehash = true;
                         return fail(f);
@@ -1058,7 +1434,6 @@ impl<S: Store> Engine<S> {
                 // finished.
                 let whole = rt.hasher.map(|h| h.finish());
                 if whole != Some(expect) {
-                    let _ = env.remote.upload_abort(&session);
                     self.runtime.remove(&op.id);
                     let mut f = Fail::replan();
                     f.rehash = true;
@@ -1069,6 +1444,102 @@ impl<S: Store> Engine<S> {
                 self.upload_finish(env, op, &rec, &l, &session, expect)
             }
             OpState::Finishing => self.upload_finish(env, op, &rec, &l, &session, expect),
+            _ => fail(Fail::replan()),
+        }
+    }
+
+    /// An upload in one request may have reached Hearth without this
+    /// device hearing of it, and the file was changed since. The feed
+    /// says what happened (the device's own writes come back through it
+    /// like anyone's): once it has been read to `more: false`, an entry
+    /// at the place with exactly the hash that was sent is this device's
+    /// own upload (contract 8.5: "if the entry's hash is the one it sent:
+    /// done, adopt the id"). It becomes the base, which both the device's
+    /// file and Hearth's entry had (R27), and the change made since is
+    /// then a plain edit. Anything else: the node goes back to the
+    /// planner as it is.
+    fn settle_own_upload(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: &LocalRow,
+    ) -> EngineResult<Outcome> {
+        let Some(expect) = op.expect_hash else {
+            return fail(Fail::replan());
+        };
+        let Some(m) = self.mount_of(rec)? else {
+            return fail(Fail::replan());
+        };
+        let asked_at = *self.awaiting_echo.entry(op.id).or_insert(self.ids.round);
+        if !(m.caught_up && m.listing.is_none() && m.caught_up_round > asked_at) {
+            self.wake.insert(m.id.clone());
+            return fail(Fail::new(Failure::Retry { after_s: None }));
+        }
+        self.awaiting_echo.remove(&op.id);
+        match op.kind {
+            OpKind::Upload => {
+                let (Some(r), Some(s)) = (&rec.remote, &rec.synced) else {
+                    return fail(Fail::replan());
+                };
+                if r.hash != Some(expect) || r.etag == s.remote_etag {
+                    return fail(Fail::replan());
+                }
+                let mut base = s.clone();
+                base.hash = Some(expect);
+                base.size = r.size;
+                base.remote_etag = r.etag.clone();
+                Ok(Outcome::Done(vec![Write::PutSynced(base)]))
+            }
+            OpKind::UploadNew => {
+                let (Some(parent), Some(name)) =
+                    (self.remote_id(op.target_parent)?, op.target_name.clone())
+                else {
+                    return fail(Fail::replan());
+                };
+                if rec.remote.is_some() {
+                    return fail(Fail::replan());
+                }
+                let busy: std::collections::BTreeSet<NodeId> =
+                    self.store.ops()?.iter().map(|o| o.node).collect();
+                for c in self.store.remote_children(&parent)? {
+                    let Some(crec) = self.store.node(c)? else {
+                        continue;
+                    };
+                    let Some(r) = &crec.remote else { continue };
+                    let own = c != op.node
+                        && r.name == name
+                        && r.kind == Kind::File
+                        && r.hash == Some(expect)
+                        && crec.local.is_none()
+                        && crec.synced.is_none()
+                        && !busy.contains(&c);
+                    if !own {
+                        continue;
+                    }
+                    let mut row = r.clone();
+                    row.node = op.node;
+                    let base = SyncedRow {
+                        node: op.node,
+                        parent: op.target_parent,
+                        name,
+                        kind: Kind::File,
+                        size: r.size,
+                        hash: Some(expect),
+                        remote_etag: r.etag.clone(),
+                        local_file_id: l.file_id,
+                        local_mtime_ns: l.mtime_ns,
+                        exec: r.exec,
+                        trashed: None,
+                    };
+                    return Ok(Outcome::Done(vec![
+                        Write::DelRemote(c),
+                        Write::DelNode(c),
+                        Write::PutRemote(row),
+                        Write::PutSynced(base),
+                    ]));
+                }
+                fail(Fail::replan())
+            }
             _ => fail(Fail::replan()),
         }
     }
@@ -1115,10 +1586,13 @@ impl<S: Store> Engine<S> {
                 else {
                     return fail(Fail::replan());
                 };
-                let copied = self.try_copy(env, rec, &parent, &name, l.size, expect)?;
-                match copied {
-                    Some(r) => r,
-                    None => env
+                // A copy that was refused falls back to the upload: the
+                // hash check is a hint, true when it was made (12), and its
+                // refusal says nothing about this file's place.
+                match self.try_copy(env, rec, &parent, &name, l.size, expect)? {
+                    Some(Ok(entry)) => Ok(entry),
+                    Some(Err(e)) if matches!(classify_remote(&e), Failure::Stop(_)) => Err(e),
+                    Some(Err(_)) | None => env
                         .remote
                         .create_file(&parent, &name, &body, expect, mtime_us, l.exec),
                 }
@@ -1132,8 +1606,8 @@ impl<S: Store> Engine<S> {
             }
         };
         match res {
-            Ok(entry) => self.upload_done(rec, l, &entry, expect),
-            Err(e) => self.upload_refused(env, op, rec, &e, expect, None),
+            Ok(entry) => self.upload_answered(op, rec, l, &entry, expect, false),
+            Err(e) => self.upload_refused(op, rec, &e, expect),
         }
     }
 
@@ -1176,7 +1650,12 @@ impl<S: Store> Engine<S> {
         expect: Hash,
     ) -> EngineResult<Outcome> {
         match env.remote.upload_finish(session) {
-            Ok(FinishAnswer::Done(entry)) => self.upload_done(rec, l, &entry, expect),
+            // A finish may be the repeat of one that had succeeded (8.5:
+            // "the first answer again"), so the feed may already have
+            // brought the file it made.
+            Ok(FinishAnswer::Done(entry)) => {
+                self.upload_answered(&op, rec, l, &entry, expect, true)
+            }
             Ok(FinishAnswer::Finishing(after)) => {
                 op.state = OpState::Finishing;
                 let wait = i64::try_from(after.max(1)).unwrap_or(60);
@@ -1195,6 +1674,7 @@ impl<S: Store> Engine<S> {
                 if let Some(r) = &rec.remote
                     && let Ok(info) = env.remote.entry(&r.id)
                     && info.entry.hash == Some(expect)
+                    && info.entry.kind == Kind::File
                 {
                     return self.upload_done(rec, l, &info.entry, expect);
                 }
@@ -1202,14 +1682,10 @@ impl<S: Store> Engine<S> {
                 op.state = OpState::Planned;
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
             }
-            Err(e) => {
-                let r = self.upload_refused(env, &op, rec, &e, expect, Some(session));
-                if matches!(r, Ok(Outcome::Fail(_))) {
-                    let _ = env.remote.upload_abort(session);
-                    self.runtime.remove(&op.id);
-                }
-                r
-            }
+            // Refused (10.5's table): the session stays open on Hearth.
+            // When the operation is given up for it, `fail_op` aborts the
+            // session before the node is planned again (R26).
+            Err(e) => self.upload_refused(&op, rec, &e, expect),
         }
     }
 
@@ -1217,12 +1693,10 @@ impl<S: Store> Engine<S> {
     /// succeeded), then the ordinary classes.
     fn upload_refused(
         &mut self,
-        _env: &mut Env<'_>,
         op: &OpRow,
         rec: &NodeRecord,
         e: &RemoteError,
         expect: Hash,
-        _session: Option<&str>,
     ) -> EngineResult<Outcome> {
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
@@ -1246,6 +1720,72 @@ impl<S: Store> Engine<S> {
             }
             _ => fail(Fail::remote(e)),
         }
+    }
+
+    /// The answer to an upload that Hearth did (200 or 201). For a new
+    /// file it is a creation's answer, which is held to rule 9 first.
+    fn upload_answered(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: &LocalRow,
+        entry: &Entry,
+        expect: Hash,
+        may_be_repeat: bool,
+    ) -> EngineResult<Outcome> {
+        let impossible = match op.kind {
+            OpKind::UploadNew => {
+                self.creation_cannot_be_true(rec, entry, Kind::File, may_be_repeat)?
+            }
+            _ => Self::answer_changed_kind(rec, entry),
+        };
+        match impossible {
+            Some(out) => Ok(out),
+            None => self.upload_done(rec, l, entry, expect),
+        }
+    }
+
+    /// Rule 9 for a creation's answer (201): an entry id the engine
+    /// already holds, in any mount, or an entry of another kind than the
+    /// one made, shows a server whose past is not this device's. One
+    /// exception, where the request may be the repeat of one that had
+    /// succeeded (a session's finish, 8.5): the id is then held, by a node
+    /// with nothing but Hearth's picture, because the feed brought this
+    /// very creation first; that is true, and the planner makes the two
+    /// nodes one.
+    fn creation_cannot_be_true(
+        &self,
+        rec: &NodeRecord,
+        e: &Entry,
+        made: Kind,
+        may_be_repeat: bool,
+    ) -> EngineResult<Option<Outcome>> {
+        if e.kind != made {
+            return Ok(Some(Outcome::Impossible(None)));
+        }
+        let Some(holder) = self.store.node_by_remote(&e.id)? else {
+            return Ok(None);
+        };
+        if holder == rec.node {
+            return Ok(None);
+        }
+        let Some(hrec) = self.store.node(holder)? else {
+            return Ok(None);
+        };
+        let echo = may_be_repeat && hrec.local.is_none() && hrec.synced.is_none();
+        if echo {
+            return Ok(None);
+        }
+        Ok(Some(Outcome::Impossible(hrec.remote.map(|r| r.mount))))
+    }
+
+    /// Rule 9 for any other answer: an entry whose `type` is not the one
+    /// held for its id.
+    fn answer_changed_kind(rec: &NodeRecord, e: &Entry) -> Option<Outcome> {
+        rec.remote
+            .as_ref()
+            .filter(|r| r.id == e.id && r.kind != e.kind)
+            .map(|_| Outcome::Impossible(None))
     }
 
     /// An upload is committed on Hearth: the remote picture and the base
@@ -1310,6 +1850,11 @@ impl<S: Store> Engine<S> {
         };
         match env.remote.make_folder(&parent, &name) {
             Ok(entry) => {
+                if let Some(out) =
+                    self.creation_cannot_be_true(&rec, &entry, Kind::Folder, false)?
+                {
+                    return Ok(out);
+                }
                 let mut b = Vec::new();
                 if !self.remote_answer_writes(&rec, &entry, &mut b)? {
                     return fail(Fail::replan());
@@ -1415,6 +1960,9 @@ impl<S: Store> Engine<S> {
                 Err(e) => fail(Fail::fs(&e)),
             };
         }
+        if self.name_taken_locally(&op)? {
+            return fail(Fail::replan().rescan(op.target_parent));
+        }
         match env.fs.rename_noreplace(&from, &to) {
             Ok(()) => finish(self, env),
             Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
@@ -1448,6 +1996,9 @@ impl<S: Store> Engine<S> {
         };
         match env.remote.move_entry(&r.id, &req) {
             Ok(entry) => {
+                if let Some(out) = Self::answer_changed_kind(&rec, &entry) {
+                    return Ok(out);
+                }
                 let mut b = Vec::new();
                 if !self.remote_answer_writes(&rec, &entry, &mut b)? {
                     return fail(Fail::replan());
@@ -1490,9 +2041,14 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         let done = |me: &mut Self, env: &mut Env<'_>, held: LocalPath| -> EngineResult<Outcome> {
+            // R37: "Hearth's trash has it" only when a `trashed` marker
+            // took the entry, never from the mount's `trash` flag: what
+            // left any other way (removed behind Hearth's back, a name
+            // this device ignores, a listing that lacked it) is not known
+            // to be anywhere but here.
             let (reason, basis) = if rec.remote.is_some() {
                 (HeldReason::Unselected, PurgeBasis::RemoteFile)
-            } else if mount.trash {
+            } else if rec.synced.as_ref().is_some_and(|s| s.trashed.is_some()) {
                 (HeldReason::RemoteDelete, PurgeBasis::RemoteTrash)
             } else {
                 (HeldReason::RemoteDelete, PurgeBasis::Unproven)
@@ -1540,6 +2096,11 @@ impl<S: Store> Engine<S> {
             Err(e) => return fail(Fail::fs(&e)),
         }
         if l.hash.is_none() || l.hash != op.expect_hash {
+            return fail(Fail::replan());
+        }
+        // And the base must still be there: after a resync without the
+        // base (R22) nothing is taken off the disk on an older plan.
+        if rec.synced.as_ref().is_none_or(|s| s.hash != l.hash) {
             return fail(Fail::replan());
         }
         let (_, held) = match self.held_place(env, &l.name) {
@@ -1626,11 +2187,12 @@ impl<S: Store> Engine<S> {
         let Some(cond) = file_condition(&op.condition) else {
             return fail(Fail::replan());
         };
-        match env.remote.delete_file(&r.id, &cond) {
-            Ok(_) => {}
-            // Already gone: a repeat after a lost answer (8.5).
-            Err(e) if e.code() == Some(&ErrorCode::NotFound) => {}
-            Err(e) => return fail(Fail::remote(&e)),
+        // A 404 here may be the repeat of a delete that had succeeded
+        // (8.5), but it removes nothing by itself (6.6 rule 8): the feed's
+        // marker does, and `fail_op` has the feed read before anything is
+        // planned again.
+        if let Err(e) = env.remote.delete_file(&r.id, &cond) {
+            return fail(Fail::remote(&e));
         }
         let mut b = vec![Write::DelRemote(op.node), Write::DelSynced(op.node)];
         if rec.local.is_none()
@@ -1659,10 +2221,17 @@ impl<S: Store> Engine<S> {
         };
         match env.remote.delete_folder(&r.id, &cursor) {
             Ok(_) => {}
-            Err(e) if e.code() == Some(&ErrorCode::NotFound) => {}
             Err(e) if e.code() == Some(&ErrorCode::Precondition) => {
                 // Something below changed since the cursor: child by child.
+                // The condition compares numbers with the mount's cursor,
+                // and the device's own writes (a folder it has just made
+                // or renamed) are above that cursor until the feed is
+                // read. So the feed is read, and the delete planned again
+                // from what it shows: in one request if nothing below
+                // changed after all, child by child if something did.
+                // Until that read, the folder is not asked for again.
                 self.split_deletes.insert(op.node);
+                self.wake.insert(rec.mount.clone());
                 return fail(Fail::remote(&e));
             }
             Err(e) => return fail(Fail::remote(&e)),
@@ -1811,6 +2380,9 @@ impl<S: Store> Engine<S> {
         };
         match env.remote.move_entry(&r.id, &req) {
             Ok(entry) => {
+                if let Some(out) = Self::answer_changed_kind(&rec, &entry) {
+                    return Ok(out);
+                }
                 let mut b = Vec::new();
                 if !self.remote_answer_writes(&rec, &entry, &mut b)? {
                     return fail(Fail::replan());

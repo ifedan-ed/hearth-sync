@@ -11,6 +11,7 @@ mod guards;
 mod props;
 mod recovery;
 mod rulings;
+mod rulings_r20_r41;
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -223,6 +223,129 @@ database (the general checks judge them); a trace has no entry ids
 Waiting: the reviewer's reading before merge. The simulator adapts to
 the public changes listed in the hand-over.
 
+## 2026-11-27: the engine follows R20 to R41 and contract (f), (g) (core-rulings)
+
+Built against the contract's working text in the Hearth repository with
+changelog entries 2026-11-25 (f) and 2026-11-26 (g). `CONTRACT` is not
+moved (it moves when the engine and the simulator both follow (g)).
+Branch core-rulings; not merged; waits for its review.
+
+Done, in `crates/core` and `crates/store`:
+
+- R21: the engine's own names are checked before the ignore list (listed
+  `engine_name` on Hearth, counted on the device); ignored names are left
+  out of both pictures, so a rename into one is a delete for the other
+  side and a rename out of one a creation; a folder is deleted on Hearth
+  in one request only when everything held below it is synced and
+  unchanged, and a folder kept on Hearth for what the device does not
+  sync comes back on the device, listed `kept_for_ignored`.
+- R22: after `epoch`, `ahead`, `invalid` the mount's remote pictures,
+  bases, ids and operations are dropped before the listing, and recorded
+  proofs resting on that storage are void; an unknown hash is downloaded
+  and compared before anything is decided; a creation answered with a
+  held id, an entry of another kind than held and a 404 the feed does
+  not explain are not applied and resync the mount; no 404 removes an
+  entry; a mount is the same only by id, storage and root.
+- R23: tested (the feed client already took the arriving number).
+- R24: the swap and the check are one step; a refused check is retried
+  before anything else; after a crash the check precedes the hello; an
+  operation in the window stays in the journal until its temporary name
+  is clear.
+- R25: a network change reads nothing; the wait is not sent while
+  backing off; `Engine::wait_remote` answers a `WaitOutcome`.
+- R26 and contract (g): `OpState::Aborting`; the session is aborted
+  before the node is planned again, across a 503 to the abort and a
+  restart; a 202 to the finish is asked again.
+- R31: a mounts answer without the home mount is not acted on
+  (`PauseReason::NoHomeMount` is removed); a 503 naming a mount holds
+  that mount back alone (`MountView::held_back`).
+- R32: tested. R35: `owner` and `ownerName` on `MountInfo` and the mount
+  row; uploads held by owner key after a 507. R37: the trash basis from
+  a `trashed` marker only, kept on the base (`SyncedRow::trashed`), and
+  a restore gives the entry back to its node. Schema version 2, with its
+  migration test.
+- The simulator's findings (docs/sim-findings.md on branch sim-2), each
+  fixed at the root with a regression in the core's own test kit: E1 (a
+  clash that ends), E5 (a move on Hearth between mounts read as a local
+  one), E6 (a share that leaves is listed once and syncs again when it
+  returns), E7 (two names one volume folds together), E8 (a clock set
+  back stranding a retry), E9 (the same as R22's impossible answer).
+- Found by the first runs of the real client and fixed: a watcher hint
+  for a folder just renamed or moved was lost (the folder was found at
+  its new place and not read through). A folder found at another place
+  is now read with everything below it, and a hinted path that holds
+  another folder than the tree has there sends the scan to the folder
+  above. Three regressions.
+- Found by the kill stage of the real client's end-to-end runs and
+  fixed, each with regressions named for it: a folder made and removed
+  before the device read the feed stayed on Hearth, listed as stuck (its
+  one-request delete was refused for the device's own writes above its
+  cursor, and the refusal was remembered for good; the feed is now read
+  and the delete planned again); a file only this device wrote ended as
+  a conflict copy of itself (its upload reached Hearth, the answer was
+  lost or the process killed, and the file was edited before the device
+  heard of its own upload; an entry with exactly the hash that was sent
+  is now taken as the device's own and becomes the base). A folder is
+  listed `kept_for_ignored` only for what the device cannot take, no
+  longer for an item that merely waits.
+- Found by a 20,000-case run of the case-insensitive property (case
+  9,911) and fixed with a named regression: three folders waiting for
+  each other in a circle that goes through a folder sitting inside the
+  one that should go into it ended listed as stuck. The circle is now
+  followed through that, and broken where a name is held. (The first
+  form of that fix was itself caught by the next 20,000 cases: a folder
+  waited for one folder where a third frees it. Corrected, with the two
+  shrunk cases as a regression.)
+- Proof on the last code change (4a608cf): 182 tests of the core, the
+  store's 9 and its crash test; fmt; clippy as CI runs it; the three
+  random-run properties at 20,000 cases each, twice, clean.
+- Found while following R24 and fixed: a step that failed after it had
+  recorded a further durable point was written back at the point it
+  began with (a download put back before its swap; a case-only rename
+  left under its temp name). Regression named for it.
+- A third random-run property (crates/core/src/tests/props.rs): an
+  ignored name and a share on a storage of its own, so random changes
+  rename into and out of ignored names and move files and folders
+  between mounts on both sides. Its 20,000 cases found two faults, each
+  fixed with a named regression: a folder kept for ignored files that
+  meets a new folder of its name, and an item only on the device that
+  kept the mount of a folder it is no longer in.
+- The test kit's Hearth has several mounts on storages of their own, a
+  trash with restore, the `list` flag, storages that are down, full
+  quotas, slow finishes, and the three answers that cannot be true.
+- docs/core-design.md: "What a host must do" (the loop, the events, each
+  interface's duties) and the table of every ruling.
+
+Asked: docs/contract-questions.md Q7 (the versions basis for a held
+file, the question R37 answered for the trash) and Q8 (two names swapped
+on the device are not swapped on Hearth: it needs a third name there).
+
+Not done: clippy's pedantic group. The workspace's lints do not turn it
+on for these crates, and with `-W clippy::pedantic` the core and the
+store give 456 warnings, nearly all in code this branch did not touch
+(missing `# Errors` sections, `must_use`). Turning it on is a change of
+its own. Clippy as CI runs it (`-D warnings`) is clean.
+
+Changed public types, for the owners of the other crates:
+
+- `crates/remote` fills: `MountInfo::owner`, `MountInfo::owner_name`
+  (both required), `Details::mount`, `Details::owner`.
+- `crates/cli`: `Engine::wait_remote` returns `WaitOutcome`;
+  `StepOutcome::Idle::wake_at` names only times ahead;
+  `PauseReason::NoHomeMount` is gone.
+- `crates/fs`: `Fs::exchange` must leave each file its identity.
+- `crates/sim`: all of the above, and `MountView::owner_name`,
+  `MountView::held_back`, `OpState::Aborting` (an operation's state
+  string), `Store::synced_trashed` (for a `Store` of its own),
+  `SyncedRow::trashed`, `MountRow::owner` and `owner_name`,
+  `Planner::new` (two more arguments), `observe::observe` (one more).
+  The listings' words: `engine_name`, `kept_for_ignored`.
+
+Next: the review of this branch; then the simulator's failing seeds
+once branch sim-2 is merged. The simulator must follow the changed
+public types (the list is in the review's hand-over): it does not
+build against this branch until it does.
+
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
 Docs only; nothing built here. The questions of

@@ -114,6 +114,309 @@ conformance suite checks on random batches against each other.
 `Store::fail_writes_after` makes the next batch fail at its n-th write,
 for crash tests and for the simulator's power cuts of the database.
 
+## What a host must do
+
+A host is whatever owns an engine: the command-line client, the desktop
+service, the phone app, the simulator. The engine is one deterministic
+state machine with no thread, timer or socket of its own. This section is
+the whole agreement between it and a host. The traits are synchronous on
+purpose: one call, one answer, nothing running between two calls, so a
+simulated crash is "stop calling" and a simulated run replays from a seed.
+
+### The engine and its loop
+
+One engine per sync root, owned by one thread; every call below is made
+from that thread, one at a time.
+
+    let mut engine = Engine::new(store, config)?;
+    loop {
+        // between two steps: hand over what happened outside
+        for e in watcher_events() { engine.notify(e); }
+        match engine.step(&mut env)? {
+            StepOutcome::Worked => continue,
+            StepOutcome::Paused(reason) => {
+                show(reason);
+                wait_for_the_person();   // then the matching call below
+            }
+            StepOutcome::Idle { wake_at } => {
+                match engine.wait_remote(&mut env, wait_s)? {
+                    WaitOutcome::Answered { .. } => continue,
+                    WaitOutcome::NotAsked => sleep_until(wake_at),
+                    WaitOutcome::BackingOff { until_ns } =>
+                        sleep_until(min(wake_at, until_ns)),
+                    WaitOutcome::Unreachable { retry_at_ns } =>
+                        sleep_until(min(wake_at, retry_at_ns)),
+                    WaitOutcome::Paused(reason) => { show(reason); ... }
+                }
+            }
+        }
+    }
+
+- `step` does one unit of work and has committed what it learnt when it
+  returns. `Worked`: call again. Between two steps the host may do
+  anything: hand over events, read `observe()`, stop for good.
+- `Idle { wake_at }`: nothing to do until an event, a change on Hearth,
+  or the time `wake_at` (nanoseconds on the `Clock`; none when no timer
+  runs). The host then calls `wait_remote`, the one request an idle
+  engine makes (`POST /sync/wait`), which blocks for up to `wait_s`
+  seconds (`Config::wait_s` is the recommended value; the engine caps it
+  at the server's `waitMax`).
+- `sleep_until(t)` above means: sleep until the time `t`, or until an
+  event arrives (a watcher event, a network change, a hint from the
+  event stream, the person's action, shutdown), whichever is first; with
+  no time given, until an event. Then step again. A host must never call
+  `step` or `wait_remote` in a loop without one of the two having
+  blocked or the engine having answered `Worked`: `NotAsked`,
+  `BackingOff` and `Unreachable` all mean "no request can be made now",
+  and the next `step` would answer `Idle` again.
+- `WaitOutcome`, exactly: `Answered { news }`: Hearth answered, or the
+  host ended the wait early (below); step again. `NotAsked`: nothing was
+  sent because the engine is not at the point of waiting (it has not
+  reached Hearth yet and its hello backs off, it follows no mount yet,
+  or a replaced file's check waits for its retry, R24). `BackingOff`:
+  nothing was sent because an earlier request failed and its retry time
+  has not come. `Unreachable`: the request was sent and failed; the
+  engine now backs off. `Paused`: as from `step`.
+- The wait must be endable. When the host has local news (a watcher
+  event), learns that the network changed, or wants to stop, it ends
+  the open request; the `Remote` then answers as Hearth does when the
+  time runs out: `WaitAnswer { changed: [], mounts_changed: false,
+  mounts_tag: <the tag sent> }`. The engine treats that as "nothing
+  new": no row is written and nothing is read. (It does count as "Hearth
+  was reachable" for the backoff of the next failure, which is
+  harmless: nothing is sent sooner because of it.)
+- An error from `step` or `wait_remote` (`EngineError::Store`) means the
+  state database failed; its last committed state stands. The host
+  drops the engine, opens the store again and builds a new engine, as
+  after a crash. If that fails again it stops and tells the person.
+
+### Telling the engine what happened
+
+`Engine::notify(Event)`, between two steps. Events are hints, never
+facts: the engine looks for itself.
+
+| Event | When | What the engine does |
+| --- | --- | --- |
+| `FolderChanged(path)` | the watcher names a folder, or an item in it (a path under the sync root, as name components) | reads that folder again (or the nearest folder it knows above it) |
+| `WatcherOverflow` | the watcher lost events, was restarted without a resume point, or the host was not watching for a while | scans everything |
+| `RemoteHint` | the event stream sent `files` or `mounts`, or a push arrived (their data is not read: R36) | reads `/sync/changes` of every mount |
+| `NetworkChanged` | the network came back or changed | tries now what was backing off; a settled engine then sends its wait and nothing else (R25) |
+
+- A hint for a path the engine does not know yet is never lost. The
+  engine's tree can be behind the disk when a hint arrives (the folder
+  it names was just made, renamed or moved). The engine then reads the
+  deepest folder it does know on that path, finds the first unknown name
+  there as a new item or as a known folder at a new place, and reads
+  either with everything below it. So a host may tell a hint by the
+  path as it is on disk when told, in any order with other hints, and
+  need not hold it back until the folders above are known. What a host
+  must still do: tell a hint for every folder in which something
+  changed (or `WatcherOverflow` when it cannot), and compute the path
+  when the hint is told, not when the change was seen.
+- The host should drop watcher events whose path begins with
+  `.hearthsync`: that is the engine's own folder, and its temp files
+  would otherwise have the root read again for nothing.
+- The engine's own writes cause watcher events like anyone's. They are
+  harmless: the folder is read, and equals what the engine recorded.
+- Without a watcher the engine still scans everything every
+  `Config::rescan_interval_s` (its timer shows in `wake_at`).
+- On a network change: end the open wait, `notify(NetworkChanged)`,
+  step. The engine's next `Idle` leads to a new wait.
+
+### Pauses, the person's choices, stopping
+
+- `Paused(reason)`: nothing changes anywhere until the host calls the
+  matching method: `resume()` after the cause is gone (`RootUnavailable`:
+  the disk is back; `DiskFull`; `SignedOut`, also for a removed device,
+  R32: connected again; `ClientRefused`; `ApiVersion`),
+  `approve_mass_change(token)`, `confirm_new_instance()`,
+  `confirm_replaced_root(env)`. A paused engine answers `Paused` to
+  every `step` and sends nothing.
+- "Pause sync" by the person is the host's: stop calling `step` and end
+  the open wait. To go on: if the watcher was stopped meanwhile,
+  `notify(WatcherOverflow)`; then step.
+- Selective sync and mounts: `unselect(node)`, `reselect(node)`,
+  `select_mount(id, bool)`, `keep_in_my_files(mount)`; between steps.
+- Shutdown: stop between two steps and drop the engine. There is nothing
+  to flush. Being killed inside a step is covered by recovery.
+- A start is always the same: `Engine::new` on the store, then steps. The
+  engine checks the root, recovers its journal, finishes the check of any
+  replaced file before its first request (R24), says hello, reads the
+  mounts and scans everything. The host queues nothing.
+- One writer per sync root: the host makes sure no second process runs
+  an engine on the same root and database (a lock file of its own).
+- `observe()` is for status screens and tests; it reads the whole
+  store, so not after every step of a large tree.
+
+### The other three interfaces
+
+- `Clock`: the system's real-time clock in nanoseconds since 1970, and
+  the local zone's offset for a moment. The engine reads it for timers,
+  the holding area's days and conflict copies' names only. If it moves
+  back, the engine brings every retry time forward to now.
+- `Random`: the system's random source (the root marker, backoff jitter).
+- `Scheduler`: `FirstReady`.
+
+### `Fs`: the disk under the sync root
+
+Every path is a `LocalPath`: name components under the sync root, as
+bytes. An implementation joins them to the root itself, never interprets
+`.` or `..`, and never follows a symbolic link (the engine asks about
+links, never through them).
+
+| Method | Must |
+| --- | --- |
+| `volume` | A stable id of the volume the root is on. `RootUnavailable` when the root is missing or is not a folder. |
+| `read_marker`, `write_marker` | Read and write `.hearthsync/root`. None when the root is there and the marker is not. The write is durable before it returns (file and folder flushed) and makes `.hearthsync` if needed. |
+| `list_dir` | Every entry but `.` and `..`, with metadata as `lstat` gives it, names as the disk holds them (also names that are not UTF-8). `NotFound` when the folder is gone, `NotAFolder`, `PermissionDenied`. |
+| `stat` | `Ok(None)` when nothing is at the path (also when a component above it is missing or is a file); links reported as links. |
+| `read` | Up to `len` bytes at `offset`; fewer only at the end of the file. `InUse` when the file is locked against reading. |
+| `create` | A new empty file, never replacing: `Exists` otherwise. Used for the engine's temp files only. |
+| `write_at`, `truncate` | On an existing regular file. |
+| `set_meta` | The modification time (as finely as the volume keeps it) and the execute bit (no-op where the system has none). |
+| `sync_file` | The file's content and metadata on stable storage when it returns: `fsync`, `F_FULLFSYNC` on Apple systems, `FlushFileBuffers`. A failure is reported, never swallowed. |
+| `sync_dir` | The folder's entries on stable storage (nothing to do where the system has no such call). |
+| `rename_noreplace` | Atomic. `Exists` when the target name is taken, under whatever the volume holds as the same name. Works for files and folders, between any two folders under the root (the holding area included). `NotFound` when the source or the target's folder is missing. The engine never asks it to rename an item onto another spelling of its own name; it goes through a temp name for that. |
+| `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
+| `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. |
+| `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path. |
+| `remove_held` | Unlinks one file under `.hearthsync/held`. An implementation refuses any other path. |
+| `free_space` | Bytes this user may still write on the root's volume. |
+
+`Meta`: `file_id` is the volume's own identity of the item (volume and
+inode, NTFS file id), the same before and after a rename; `size`,
+`mtime_ns` and `ctime_ns` as the system reports them (`ctime_ns` 0 where
+there is none); `exec` false where there is no such bit.
+
+Errors by class, which is what the engine acts on:
+
+| `FsError` | From | The engine |
+| --- | --- | --- |
+| `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
+| `PermissionDenied` | access refused, a read-only volume | lists the item |
+| `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
+| `InUse`, `Io(text)` | a sharing violation; anything else, with the system's words | tries again with backoff |
+| `NoSpace` | disk or quota full | pauses the root (`DiskFull`) |
+| `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
+
+What the test kit's fake disk does silently and a real one must do
+itself: flush for real (the fake's `sync_*` only check the path);
+answer `RootUnavailable`, not `NotFound`, whenever the root is gone;
+report links and special files as such; compare names as the volume
+does in `rename_noreplace`, `create` and `mkdir`; keep identities across
+`exchange`; refuse `remove_temp` and `remove_held` outside their
+places. The fake's file ids are never reused; a real volume reuses
+inode numbers after a delete, which the engine's move detection already
+allows for (it also compares size and time, or a folder's known child).
+
+### `Remote`: Hearth's sync API
+
+One method per request of the contract; one request at a time; each call
+blocks until it has an answer or gives up. An implementation:
+
+- sends `X-Hearth-Sync-Api: 1` on every request but `hello`, the device's
+  token and `X-Hearth-Device`;
+- compares `X-Hearth-Instance` on every answer with the latest `hello`'s
+  and answers `RemoteError::InstanceChanged` before giving any body;
+- never repeats a write on its own, and need not repeat a read: the
+  engine decides, from the contract's 8.5, and has its own backoff;
+- gives up after a timeout of its own with `RemoteError::Lost` (the
+  wait: after `wait_s` plus a margin). `Lost` means "no usable answer":
+  no connection, a cut body, a timeout, and also a 2xx whose body it
+  cannot read as the contract's shape or that lacks a required field
+  (a mount without `owner`, say). It never invents a missing value. The
+  engine treats `Lost` as a lost answer: it may have happened;
+- turns every refusal into `ApiError`: the status, `ErrorCode::parse(code,
+  status)`, the message, `Retry-After`, and `details` as given: `entry`,
+  `failed` (as text; the engine plans again for any 412 whatever it
+  names, so `replace.ifHash` and names not yet invented need no code:
+  R38), `reason`, `lock`, `missing`, `mount` (503 `unavailable`: R31),
+  `owner` (507 `quota`: R35). An answer of a proxy without a body is
+  parsed with an empty code;
+- rotates the device's token itself (contract 3.4, R28): every request
+  built after the new token is stored carries the new one, a retry
+  included. The engine knows nothing of tokens, and `Limits` carries no
+  rotation period: the implementation reads `tokenRotateDays` from its
+  own parse of the hello. A token that ended shows as 401 on whatever
+  request meets it, and the engine pauses (`SignedOut`);
+- reads no event's data (R36); a `files` or a `mounts` event is
+  `Event::RemoteHint` for the host to hand over.
+
+| Method | Notes for an implementation |
+| --- | --- |
+| `hello` | The limits come from here; the engine has none of its own. |
+| `mounts` | Every field of section 4, `owner` and `ownerName` included. The engine itself refuses to act on a list without the home mount (R31). |
+| `changes`, `tree`, `entry` | Entries as section 5, unknown fields ignored, `list` where present. 400 `cursor_invalid` is `ErrorCode::CursorExpired`. |
+| `wait` | Blocks up to `wait_s` seconds; endable by the host (above). |
+| `read` | `If-Match` with the etag given, one range. `bytes` is what arrived, `total` the whole file's size. The engine checks the length and the hash. |
+| `create_file`, `replace_content` | The whole body in one request (the engine sends only files up to `bodyMax` this way), `X-Hearth-Hash`, the condition in its header form. |
+| `make_folder`, `move_entry`, `copy` | Conditions in the body. The engine sends no `replace` on a move. |
+| `delete_file`, `delete_folder` | The marker's `reason` from the answer. |
+| `upload_start` ... `upload_abort` | 200 or 201 to a finish is `Done(entry)`; 202 is `Finishing(Retry-After)`. An abort answered 503 is an ordinary refusal: the engine asks again (contract 10.6). |
+| `hashes_have` | Within the mount named. |
+
+What the test kit's fake Hearth does silently and a real client must do
+itself: the headers above; the instance check; conditions in the right
+place, never in both; NFC names in requests (the engine sends NFC);
+timeouts; and telling a lost answer from a refusal.
+
+## The rulings of 2026-11-25 in the engine
+
+docs/sync.md 3.17, R20 to R41, and the contract's changelog (f) and (g),
+one by one: what the engine does, or why it has nothing to do. "HTTP"
+is `crates/remote`. The tests are in crates/core/src/tests/
+rulings_r20_r41.rs, named after the ruling.
+
+| Ruling | What the engine does |
+| --- | --- |
+| R20 the hash check answers for current files only | Nothing new: a held file without a recorded proof is emptied only when `hashes/have` finds its bytes in a current file of its mount; otherwise it stays. |
+| R21 the engine's names, ignored names, folder deletes | Part 1: an engine name on Hearth is listed (`engine_name: ...`) and never downloaded, checked before the ignore list so no list can switch it off; on the device it is counted among the ignored. Part 2: the planner's input leaves out Hearth's side of an entry under an ignored name (it gets a node of its own that is never planned), and the scanner makes no picture for an ignored name on disk; a rename into or out of such a name is then a delete or a creation by the ordinary rows. Part 3: a folder goes from Hearth in one request only when everything the remote picture holds below it is in the base unchanged; otherwise child by child, and a folder kept on Hearth for what the device does not sync is made again on the device and listed `kept_for_ignored` while that lasts. |
+| R22 ids and a restored server | Part 2: after `epoch`, `ahead`, `invalid` (and when the mounts answer shows a new epoch) the mount's remote pictures, bases, held ids and operations are dropped before the listing; the listing is paired with the disk by path and content; where Hearth's hash is unknown the file is downloaded to its temp place and compared before anything is decided; recorded proofs resting on that storage become unproven. Part 3: a creation's answer with a held id, an entry of another kind than held (in any answer), and a 404 the feed does not explain are not applied, the operation is dropped, and the mount (and the mount holding the id) is resynced the same way. Part 4: no 404 removes an entry; the feed is read first and nothing is planned meanwhile. Part 5: a mount is the one held only with the same id, storage and root; otherwise the held one leaves (R6) and the listed one is new. For the home mount the sync root is then synced with the new one as after a lost database. |
+| R23 numbers never cross storages | A node arriving from another mount takes the arriving state and number whatever it held (rule 4); a folder arriving so is listed. |
+| R24 the replaced file's window | The swap and the check of what it replaced are one step. A check the disk refuses is retried before anything else, a request and the wait included. After a crash the check is finished before the hello. An operation in the window leaves the journal only when nothing is under its temporary name. |
+| R25 what a settled device sends | A network change reads nothing; it only brings retries forward. The wait is not sent while a retry time has not come. |
+| R26, (g) 10.5, 10.6 a refused finish | An upload given up after its session was started (a refused finish, a file that changed, a resync) stays in the journal as `Aborting` until Hearth has answered the abort; only then is its node planned again. A 503 to the abort is asked again; a 202 to the finish is asked again after `Retry-After`. |
+| R27 I3 for a judge | Nothing to change: a refusal's entry is applied to the remote picture and the node planned again from the three pictures; an upload is planned only where the base's content is what Hearth holds. |
+| R28 the token switch | HTTP. The engine knows nothing of tokens. |
+| R29 finding a restore, R30 one answer one instant | The server's. The engine's own net is R22 parts 3 and 4. |
+| R31 a mount gone, a mount down | A mounts answer without the home mount changes nothing and is asked again after a backoff. A 503 naming a mount holds that mount's operations and reads back together, shown as `MountView::held_back`; the others go on; the mount is not read as gone. |
+| R32 `device_revoked` | One handling for both 401 codes: `Paused(SignedOut(message))`. |
+| R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` is listed as a refusal by the engine like any request it got wrong; the host that signs in sees it first. |
+| R35 `owner` | `MountInfo::owner` is kept on the mount row and compared for equality only: after a 507, uploads to mounts with that owner are listed as waiting without being sent, until the slow timer tries one or an upload for that owner succeeds. `owner_name` is only shown (`MountView::owner_name`). |
+| R36 events | `Event::RemoteHint` carries nothing. |
+| R37 a change of kind; the trash basis | "Hearth's trash has it" is recorded for a held file only when a `trashed` marker took its entry (the base keeps that id until the entry is back). A changed `type` is R22 part 3. |
+| R38 `replace.ifHash` | HTTP passes `failed` through as text; the engine plans again for any 412. It sends no `replace`. |
+| R39 times on S3 | Nothing: the engine records the answer's `mtime`. |
+| R40 a create whose folder moved | Nothing: the answer's entry says where the file is, and the feed says where the folder is. |
+| R41 between the backend and the rows | The server's. A 503 `unavailable` for an entry being put right is retried with backoff like any other. |
+
+The same by the contract's changelog, entry by entry, for whoever reads
+from that side:
+
+| Contract (f) and (g) | In the engine |
+| --- | --- |
+| 1.4 an id is never given out twice | Relied on; when it is broken all the same, R22 part 3. |
+| 3.1, 3.2, 3.6, 14.4 the typed code; 3.2, 3.5 guests | The host's sign-in; nothing in the core. |
+| 3.3, 6.7 events without data; streams end with the device | `Event::RemoteHint` has no data. Ending a stream is HTTP's. |
+| 3.4 the replaced token's 60 seconds | HTTP (R28). |
+| 3.6, 14.1 `unauthorized` and `device_revoked` | One handling (R32). |
+| 4 `owner`, `ownerName`; no mount left out; the same mount; one instant | R35; R31; R22 part 5; the last is the server's. |
+| 5, 6.10 a change of kind is a removal and a new id; a marker's reason is the truth | R22 part 3 when it is broken; R37. |
+| 6.2, 6.3, 6.6 rule 4, 6.10, 9.5, 9.7 numbers never cross storages | R23. A folder's delete sends the cursor of the folder's own mount. |
+| 6.3, 6.7, 6.9 F10, F11; what a settled client sends | R25. The engine keeps the cursor of every `more: false` answer and gives it to the wait. |
+| 6.6 rules 8 and 9, 6.8 | R22. |
+| 6.8, 18.6 the restore guard | The server's. |
+| 8.2, 14.5 between the backend and the rows; an id means the entry where it is | R41, R40: nothing. |
+| 8.4 `replace.ifHash`; an etag learnt from a refusal | R38 (HTTP passes it through); R27 (a refusal's entry is applied and the node planned again). |
+| 1.6, 9.2, 9.3 `mtime` | R39: nothing. |
+| 9.7, 13 what a device does not hold as synced; the engine's names | R21. |
+| 10.5 a refused finish leaves the session open | R26. |
+| 12 the hash check | R20: nothing. |
+| 17 rows I1, I2, I3, I6, I7 | R37 and R22 (the proofs); R24; R27; R22; R25. |
+| (g) 10.5 a finish whose predecessor died answers 202 for up to 30 s | Asked again after `Retry-After`; no state of the engine depends on why it was 202. |
+| (g) 10.5 the target and conditions checked before the join | Nothing: a refusal is a refusal, sooner. |
+| (g) 10.6 an abort may answer 503 | Asked again with backoff; the node waits for the abort's answer. |
+
 ## Decisions taken here
 
 See docs/decisions.md.

@@ -51,7 +51,7 @@ pub mod view;
 mod tests;
 
 pub use config::Config;
-pub use engine::{Engine, EngineError, Event, PauseReason, StepOutcome};
+pub use engine::{Engine, EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 pub use env::{Clock, Env, FirstReady, Random, Scheduler};
 pub use memstore::MemStore;
 pub use store::Store;

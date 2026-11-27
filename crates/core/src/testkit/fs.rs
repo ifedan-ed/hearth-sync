@@ -41,6 +41,11 @@ pub struct FakeFs {
     pub free: u64,
     /// The next call fails with this error, once.
     pub fail_next: Option<FsError>,
+    /// Every call the engine made, by name, in order (for tests that
+    /// fail or crash at one exact call).
+    pub calls: Vec<&'static str>,
+    /// The call with this index in `calls` fails with this error, once.
+    pub fail_at: Option<(usize, FsError)>,
 }
 
 impl FakeFs {
@@ -66,6 +71,8 @@ impl FakeFs {
             volume: 7,
             free: 1 << 40,
             fail_next: None,
+            calls: Vec::new(),
+            fail_at: None,
         }
     }
 
@@ -78,7 +85,14 @@ impl FakeFs {
         name_key(&LocalName(name.to_vec()), &self.rules)
     }
 
-    fn check_fault(&mut self) -> FsResult<()> {
+    fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
+        self.calls.push(name);
+        if let Some((at, _)) = &self.fail_at
+            && *at + 1 == self.calls.len()
+            && let Some((_, e)) = self.fail_at.take()
+        {
+            return Err(e);
+        }
         match self.fail_next.take() {
             Some(e) => Err(e),
             None => Ok(()),
@@ -325,7 +339,7 @@ impl FakeFs {
 
 impl Fs for FakeFs {
     fn volume(&mut self) -> FsResult<u64> {
-        self.check_fault()?;
+        self.check_fault("volume")?;
         if !self.root_present {
             return Err(FsError::RootUnavailable);
         }
@@ -333,7 +347,7 @@ impl Fs for FakeFs {
     }
 
     fn read_marker(&mut self) -> FsResult<Option<String>> {
-        self.check_fault()?;
+        self.check_fault("read_marker")?;
         let p = LocalPath::from_strs(&[crate::names::ENGINE_DIR, "root"]);
         match self.resolve(&p)? {
             Some(i) => match &self.inodes[&i].content {
@@ -345,14 +359,14 @@ impl Fs for FakeFs {
     }
 
     fn write_marker(&mut self, marker: &str) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("write_marker")?;
         self.mkdir_all(&[crate::names::ENGINE_DIR]);
         self.write(&[crate::names::ENGINE_DIR, "root"], marker.as_bytes());
         Ok(())
     }
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
-        self.check_fault()?;
+        self.check_fault("list_dir")?;
         let i = self.resolve(dir)?.ok_or(FsError::NotFound)?;
         let Content::Dir(m) = &self.inodes[&i].content else {
             return Err(FsError::NotAFolder);
@@ -366,7 +380,7 @@ impl Fs for FakeFs {
     }
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
-        self.check_fault()?;
+        self.check_fault("stat")?;
         match self.resolve(path) {
             Ok(Some(i)) => Ok(Some(self.meta_of(i))),
             Ok(None) | Err(FsError::NotAFolder) => Ok(None),
@@ -375,7 +389,7 @@ impl Fs for FakeFs {
     }
 
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
-        self.check_fault()?;
+        self.check_fault("read")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         match &self.inodes[&i].content {
             Content::File(b) => {
@@ -390,12 +404,12 @@ impl Fs for FakeFs {
     }
 
     fn create(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("create")?;
         self.insert(path, Content::File(Vec::new())).map(|_| ())
     }
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("write_at")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let t = self.now();
         let n = self.inodes.get_mut(&i).ok_or(FsError::NotFound)?;
@@ -413,7 +427,7 @@ impl Fs for FakeFs {
     }
 
     fn truncate(&mut self, path: &LocalPath, len: u64) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("truncate")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let t = self.now();
         let n = self.inodes.get_mut(&i).ok_or(FsError::NotFound)?;
@@ -425,7 +439,7 @@ impl Fs for FakeFs {
     }
 
     fn set_meta(&mut self, path: &LocalPath, mtime_ns: i64, exec: bool) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("set_meta")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let t = self.now();
         let n = self.inodes.get_mut(&i).ok_or(FsError::NotFound)?;
@@ -436,17 +450,17 @@ impl Fs for FakeFs {
     }
 
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("sync_file")?;
         self.resolve(path)?.ok_or(FsError::NotFound).map(|_| ())
     }
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("sync_dir")?;
         self.resolve(path)?.ok_or(FsError::NotFound).map(|_| ())
     }
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("rename_noreplace")?;
         let (fp, fname) = self.parent_of(from)?;
         let (real, i) = self.lookup(fp, &fname).ok_or(FsError::NotFound)?;
         let (tp, tname) = self.parent_of(to)?;
@@ -478,7 +492,7 @@ impl Fs for FakeFs {
     }
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("exchange")?;
         let (ap, an) = self.parent_of(a)?;
         let (bp, bn) = self.parent_of(b)?;
         let (ar, ai) = self.lookup(ap, &an).ok_or(FsError::NotFound)?;
@@ -495,12 +509,12 @@ impl Fs for FakeFs {
     }
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("mkdir")?;
         self.insert(path, Content::Dir(BTreeMap::new())).map(|_| ())
     }
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("remove_empty_dir")?;
         let (p, name) = self.parent_of(path)?;
         let (real, i) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
         match &self.inodes[&i].content {
@@ -514,7 +528,7 @@ impl Fs for FakeFs {
     }
 
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("remove_temp")?;
         let engine_temp = path.0.first().is_some_and(|n| n.0 == b".hearthsync")
             || path
                 .file_name()
@@ -530,7 +544,7 @@ impl Fs for FakeFs {
     }
 
     fn remove_held(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault()?;
+        self.check_fault("remove_held")?;
         assert!(
             path.0.len() > 2 && path.0[0].0 == b".hearthsync" && path.0[1].0 == b"held",
             "remove_held outside the holding area: {path:?}"
@@ -542,7 +556,7 @@ impl Fs for FakeFs {
     }
 
     fn free_space(&mut self) -> FsResult<u64> {
-        self.check_fault()?;
+        self.check_fault("free_space")?;
         Ok(self.free)
     }
 }

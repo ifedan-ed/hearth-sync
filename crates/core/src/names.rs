@@ -401,10 +401,50 @@ fn is_windows_device_name(name: &str) -> bool {
 /// `.hearthtmp` in any folder, compared as the volume compares names.
 /// Never synced in either direction (sync-api.md 13).
 pub fn is_engine_name(name: &str, at_root: bool, rules: &VolumeRules) -> bool {
-    let key = key_of_str(name, rules).0;
-    let dir = key_of_str(ENGINE_DIR, rules).0;
-    let suffix = key_of_str(TEMP_SUFFIX, rules).0;
-    (at_root && key == dir) || key.ends_with(&suffix)
+    EngineNames::new(rules).matches(name, at_root)
+}
+
+/// The engine's own names as one volume compares them, worked out once:
+/// for code that asks about many names (a planning pass asks for every
+/// entry Hearth holds).
+#[derive(Clone, Debug)]
+pub struct EngineNames {
+    rules: VolumeRules,
+    dir: String,
+    suffix: String,
+}
+
+impl EngineNames {
+    /// The two names' keys under a volume's rules.
+    pub fn new(rules: &VolumeRules) -> EngineNames {
+        EngineNames {
+            rules: *rules,
+            dir: key_of_str(ENGINE_DIR, rules).0,
+            suffix: key_of_str(TEMP_SUFFIX, rules).0,
+        }
+    }
+
+    /// Whether a name is one of the engine's own (`is_engine_name`).
+    pub fn matches(&self, name: &str, at_root: bool) -> bool {
+        // Nearly every name is ASCII, and an ASCII name's key is the name
+        // itself, lower-cased where the volume folds case: compared in
+        // place, without building the key (a planning pass asks this for
+        // every entry of a first sync; docs/performance.md).
+        if name.is_ascii() {
+            let same = |a: &str, b: &str| {
+                if self.rules.case_insensitive {
+                    a.eq_ignore_ascii_case(b)
+                } else {
+                    a == b
+                }
+            };
+            let ends_temp = name.len() >= TEMP_SUFFIX.len()
+                && same(&name[name.len() - TEMP_SUFFIX.len()..], TEMP_SUFFIX);
+            return ends_temp || (at_root && same(name, ENGINE_DIR));
+        }
+        let key = key_of_str(name, &self.rules).0;
+        (at_root && key == self.dir) || key.ends_with(&self.suffix)
+    }
 }
 
 /// The engine's folder at the sync root (docs/sync.md 3.7).

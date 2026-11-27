@@ -1,5 +1,11 @@
-//! Start-up: Hearth's hello and the instance check, the root guard, and
-//! recovery of operations a crash interrupted (docs/sync.md 3.10, 3.11).
+//! Start-up: the root guard, recovery of operations a crash interrupted,
+//! the downloads caught between their swap and its check, then Hearth's
+//! hello and the instance check (docs/sync.md 3.10, 3.11).
+//!
+//! The order is an invariant: nothing before the hello makes a request,
+//! so a replaced file that waited under its temporary name when the
+//! device stopped is at a real name (its conflict copy's) or in the
+//! holding area before the device asks Hearth anything (R24 (d)).
 //!
 //! Recovery looks at the world, never trusts the journal alone. The rule
 //! that keeps it small: an operation is kept across a restart only where
@@ -20,7 +26,11 @@ use crate::tree::{OpKind, OpState};
 impl<S: Store> Engine<S> {
     /// Hearth's hello: the contract version and the instance.
     pub(super) fn start_hello(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        self.load_counters()?;
+        // Offline at start: the hello waits for its backoff like any other
+        // request, instead of being sent again at every step.
+        if self.remote_retry_at.is_some_and(|t| t > env.clock.now_ns()) {
+            return Ok(false);
+        }
         let hello = match env.remote.hello() {
             Ok(h) => h,
             Err(e) => {
@@ -53,7 +63,7 @@ impl<S: Store> Engine<S> {
         self.hello = Some(hello);
         self.remote_retry_at = None;
         self.remote_attempt = 0;
-        self.stage = Stage::Root;
+        self.stage = Stage::Running;
         Ok(true)
     }
 
@@ -61,6 +71,7 @@ impl<S: Store> Engine<S> {
     /// set up. A first start writes them; a start with a lost database
     /// adopts the marker it finds (I12).
     pub(super) fn start_root(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
+        self.load_counters()?;
         if !self.root_is_ours(env)? {
             return Ok(true);
         }
@@ -145,6 +156,15 @@ impl<S: Store> Engine<S> {
                 // An upload session is asked for its status and resumed.
                 (OpKind::Upload | OpKind::UploadNew, OpState::Transferring)
                 | (OpKind::Upload | OpKind::UploadNew, OpState::Finishing) => true,
+                // An upload in one request may have reached Hearth before
+                // the stop. It is kept, marked as possibly sent: if the
+                // file is as it was, the request is simply made again
+                // (8.5 says what its answer means); if it changed since,
+                // what Hearth holds is settled first (`settle_own_upload`).
+                (OpKind::Upload | OpKind::UploadNew, OpState::Planned) => true,
+                // An upload being given up: its session is aborted before
+                // its node is planned again (R26).
+                (OpKind::Upload | OpKind::UploadNew, OpState::Aborting) => true,
                 // A rename into the holding area or a two-step rename may
                 // be half done: their steps look before acting.
                 (OpKind::DeleteLocal | OpKind::MoveLocal, _) => true,
@@ -154,6 +174,11 @@ impl<S: Store> Engine<S> {
                 // Retry at once after a restart.
                 let mut op = op;
                 op.next_try_ns = None;
+                if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+                    && op.state == OpState::Planned
+                {
+                    op.attempt = op.attempt.max(1);
+                }
                 batch.push(Write::PutOp(op));
             } else {
                 if op.kind == OpKind::Download {
@@ -164,21 +189,103 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::MarkDirty(op.node));
             }
         }
+        // Every listed item is planned again at a start: what the engine
+        // kept in memory about why it waits (the node holding its name, an
+        // owner's full quota) is gone, and the plan finds it again.
+        for p in self.store.problems()? {
+            if let crate::tree::Subject::Node(n) = p.subject {
+                self.with_problem.insert(n);
+                if self.store.node(n)?.is_some() {
+                    batch.push(Write::MarkDirty(n));
+                }
+            }
+        }
         self.commit(batch)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
         self.orphan_temps_pending = true;
-        for p in self.store.problems()? {
-            if let crate::tree::Subject::Node(n) = p.subject {
-                self.with_problem.insert(n);
-            }
-        }
-        self.stage = Stage::Running;
+        self.stage = Stage::Window;
         self.mounts_stale = true;
         self.queue_full_scan();
         let now = env.clock.now_ns();
         self.next_rescan_ns = Some(now + super::secs(self.cfg.rescan_interval_s));
         self.next_problem_retry_ns = Some(now + super::secs(self.cfg.problem_retry_s));
+        Ok(true)
+    }
+
+    /// R24 (d): every download caught between its swap and its check is
+    /// finished, one durable step per call, before the first request. True
+    /// while there was one to step; when one waits for its backoff (the
+    /// disk refused a step), the engine is idle until then.
+    pub(super) fn start_window(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
+        let now = env.clock.now_ns();
+        if let Some(op) = self.window_op(now)? {
+            self.run_op(env, op)?;
+            return Ok(true);
+        }
+        if self.store.ops()?.iter().any(is_in_window) {
+            return Ok(false);
+        }
+        self.stage = Stage::Hello;
+        Ok(true)
+    }
+
+    /// The first runnable download caught between its swap and its check
+    /// (R24): the replaced file may be under the operation's temporary
+    /// name. The engine steps such an operation before anything else.
+    pub(super) fn window_op(&self, now: i64) -> EngineResult<Option<crate::tree::OpRow>> {
+        Ok(self
+            .store
+            .ops()?
+            .into_iter()
+            .find(|o| is_in_window(o) && o.next_try_ns.is_none_or(|t| t <= now)))
+    }
+
+    /// Moves a file the engine will not examine further into the holding
+    /// area, never unlinking it (R14, R17, R24 (e)), lists it `recovered`,
+    /// and records it as unproven: it is never emptied without proof that
+    /// Hearth has its bytes. False when it could not be moved (it stays
+    /// where it is, and is found again at the next start).
+    pub(super) fn hold_recovered(
+        &mut self,
+        env: &mut Env<'_>,
+        place: &crate::names::LocalPath,
+        original: crate::names::LocalPath,
+        mount: crate::ids::MountId,
+        why: &str,
+    ) -> EngineResult<bool> {
+        let Ok(Some(meta)) = env.fs.stat(place) else {
+            return Ok(false);
+        };
+        let Some(name) = place.file_name().cloned() else {
+            return Ok(false);
+        };
+        let Ok((id, held)) = self.held_place(env, &name) else {
+            return Ok(false);
+        };
+        if env.fs.rename_noreplace(place, &held).is_err() {
+            return Ok(false);
+        }
+        let now = env.clock.now_ns();
+        let hash = super::scan::read_hash(env, &held, meta.size, self.cfg.range_size).ok();
+        let mut b = vec![Write::PutHeld(crate::tree::HeldRow {
+            id,
+            original,
+            held: held.clone(),
+            hash,
+            size: meta.size,
+            reason: crate::tree::HeldReason::Retired,
+            basis: crate::tree::PurgeBasis::Unproven,
+            mount,
+            at_ns: now,
+        })];
+        b.push(self.problem_write(
+            crate::tree::Subject::Path(held),
+            crate::tree::ProblemKind::Recovered,
+            why.into(),
+            now,
+        )?);
+        self.commit(b)?;
         Ok(true)
     }
 
@@ -207,41 +314,26 @@ impl<S: Store> Engine<S> {
         let Ok(entries) = env.fs.list_dir(&layout::tmp_dir()) else {
             return Ok(());
         };
-        let now = env.clock.now_ns();
         for e in entries {
             let p = layout::tmp_dir().join(&e.name);
             if tied.contains(&p) || e.meta.kind != crate::fs::EntryKind::File {
                 continue;
             }
-            let Ok((id, held)) = self.held_place(env, &e.name) else {
-                continue;
-            };
-            if env.fs.rename_noreplace(&p, &held).is_err() {
-                continue;
-            }
-            let hash = super::scan::read_hash(env, &held, e.meta.size, self.cfg.range_size).ok();
-            let mut b = vec![Write::PutHeld(crate::tree::HeldRow {
-                id,
-                original: p.clone(),
-                held: held.clone(),
-                hash,
-                size: e.meta.size,
-                reason: crate::tree::HeldReason::Retired,
-                basis: crate::tree::PurgeBasis::Unproven,
-                mount: mount.id.clone(),
-                at_ns: now,
-            })];
-            b.push(
-                self.problem_write(
-                    crate::tree::Subject::Path(held),
-                    crate::tree::ProblemKind::Recovered,
-                    "found in the engine's temp folder after a restart; kept in the holding area"
-                        .into(),
-                    now,
-                )?,
-            );
-            self.commit(b)?;
+            self.hold_recovered(
+                env,
+                &p,
+                p.clone(),
+                mount.id.clone(),
+                "found in the engine's temp folder after a restart; kept in the holding area",
+            )?;
         }
         Ok(())
     }
+}
+
+/// Whether an operation is a download between its swap and its check: from
+/// `Swapping` the replaced file may be under the operation's temporary
+/// name (3.7, steps 4 and 5).
+pub(super) fn is_in_window(op: &crate::tree::OpRow) -> bool {
+    op.kind == OpKind::Download && matches!(op.state, OpState::Swapping | OpState::Swapped)
 }

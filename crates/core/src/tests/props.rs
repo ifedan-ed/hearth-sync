@@ -86,6 +86,193 @@ fn apply_remote(w: &mut World, c: &Change, saved: &mut Vec<Vec<u8>>) {
     }
 }
 
+/// The places of the second kind of random run: two folders of the home
+/// mount and a share on a storage of its own, and among the names one the
+/// default rules ignore. So random changes also rename into and out of
+/// an ignored name on either side (R21), delete folders that hold what
+/// the device does not sync, and move files and folders between two
+/// mounts on the device (a copy and a delete) and on Hearth (the same
+/// ids, new numbers: R23).
+const PLACES: [&str; 3] = ["a", "b", "Team"];
+const MIXED_NAMES: [&str; 4] = ["f.txt", "g.txt", "x.tmp", "h"];
+/// The share's folder is the mount itself: sync neither deletes nor moves
+/// it, and a person who does so pauses that mount (I6 for mounts), which
+/// is not what these runs are about.
+const SHARE: usize = 2;
+
+fn apply_local_mixed(w: &mut World, c: &Change) {
+    match c {
+        Change::Write(d, n, b) => {
+            w.fs.write(&[PLACES[*d], MIXED_NAMES[*n]], &content(*b, "local"));
+        }
+        Change::Delete(d, n) => w.fs.remove(&[PLACES[*d], MIXED_NAMES[*n]]),
+        Change::Move(a, b, c, d) => {
+            if w.fs.exists(&[PLACES[*a], MIXED_NAMES[*b]]) && w.fs.exists(&[PLACES[*c]]) {
+                w.fs.rename(
+                    &[PLACES[*a], MIXED_NAMES[*b]],
+                    &[PLACES[*c], MIXED_NAMES[*d]],
+                );
+            }
+        }
+        Change::DeleteFolder(d) if *d != SHARE => w.fs.remove(&[PLACES[*d]]),
+        Change::MoveFolder(a, b)
+            if a != b
+                && *a != SHARE
+                && w.fs.exists(&[PLACES[*a]])
+                && w.fs.exists(&[PLACES[*b]]) =>
+        {
+            w.fs.rename(&[PLACES[*a]], &[PLACES[*b], "moved"]);
+        }
+        Change::DeleteFolder(_) | Change::MoveFolder(..) => {}
+    }
+}
+
+fn apply_remote_mixed(w: &mut World, c: &Change, saved: &mut Vec<Vec<u8>>) {
+    match c {
+        Change::Write(d, n, b) => {
+            let body = content(*b, "remote");
+            saved.push(body.clone());
+            w.remote.client_write(&[PLACES[*d], MIXED_NAMES[*n]], &body);
+        }
+        Change::Delete(d, n) => w.remote.client_delete(&[PLACES[*d], MIXED_NAMES[*n]]),
+        Change::Move(a, b, c, d) => {
+            if w.remote.id_at(&[PLACES[*c]]).is_some() {
+                w.remote.client_move(
+                    &[PLACES[*a], MIXED_NAMES[*b]],
+                    &[PLACES[*c], MIXED_NAMES[*d]],
+                );
+            }
+        }
+        Change::DeleteFolder(d) if *d != SHARE => w.remote.client_delete(&[PLACES[*d]]),
+        Change::MoveFolder(a, b)
+            if a != b && *a != SHARE && w.remote.id_at(&[PLACES[*b]]).is_some() =>
+        {
+            w.remote.client_move(&[PLACES[*a]], &[PLACES[*b], "moved"]);
+        }
+        Change::DeleteFolder(_) | Change::MoveFolder(..) => {}
+    }
+}
+
+/// A side's files without the names the default rules ignore: those are
+/// outside sync in both directions (R16).
+fn synced_names(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+    files
+        .into_iter()
+        .filter(|(path, _)| !path.split('/').any(|part| part.ends_with(".tmp")))
+        .collect()
+}
+
+/// One random case with an ignored name and a share (see `PLACES`): the
+/// two sides converge on everything that is not ignored; what is under an
+/// ignored name is never touched, uploaded or downloaded; nothing is
+/// lost; the only listing allowed is a folder kept for what one side does
+/// not sync (`kept_for_ignored`).
+fn mixed_case(
+    seed: u64,
+    locals: &[Change],
+    remotes: &[Change],
+    crash: Option<usize>,
+) -> Result<(), TestCaseError> {
+    let rules = VolumeRules::LINUX;
+    let mut w = World::new(seed, rules);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    let mut saved = Vec::new();
+    for (i, d) in PLACES.iter().enumerate() {
+        let body = format!("initial {i}").into_bytes();
+        w.remote.client_write(&[d, "f.txt"], &body);
+        saved.push(body);
+    }
+    let e = Engine::new(MemStore::new(), World::config(rules)).expect("ok");
+    let mut e = run_checked(&mut w, e, None, rules)?;
+    prop_assert_eq!(w.fs.user_files(), w.remote.files());
+    for c in locals {
+        apply_local_mixed(&mut w, c);
+    }
+    // What is under an ignored name on the device now must be there,
+    // byte for byte, at the end; what Hearth holds under one must never
+    // arrive.
+    let ignored_local: BTreeMap<String, Vec<u8>> =
+        w.fs.user_files()
+            .into_iter()
+            .filter(|(p, _)| p.ends_with(".tmp"))
+            .collect();
+    saved.extend(w.fs.user_files().into_values());
+    for c in remotes {
+        apply_remote_mixed(&mut w, c, &mut saved);
+    }
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    let e = run_checked(&mut w, e, crash, rules)?;
+    let obs = e.observe().expect("ok");
+    let problems: Vec<_> = obs
+        .problems
+        .iter()
+        .filter(|p| p.kind != crate::tree::ProblemKind::KeptForIgnored)
+        .map(|p| (p.kind, p.path.clone(), p.reason.clone()))
+        .collect();
+    prop_assert!(problems.is_empty(), "problems: {:?}", problems);
+    prop_assert_eq!(
+        synced_names(w.fs.user_files()),
+        synced_names(w.remote.files()),
+        "seed {}",
+        seed
+    );
+    let v = guarantees::i8_converged(&obs);
+    prop_assert!(v.is_empty(), "I8: {:?}", v);
+    // R16, R21: an ignored file on the device is where and what it was,
+    // unless the person's own later change (a folder they deleted or
+    // moved) took it; sync itself never removes, moves or rewrites one.
+    // A whole folder may be moved by sync with what is in it (Hearth
+    // moved the folder), so the content is looked for by name.
+    for (path, body) in &ignored_local {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let still =
+            w.fs.user_files()
+                .iter()
+                .any(|(p, b)| p.ends_with(name) && b == body);
+        prop_assert!(still, "an ignored file was touched: {}", path);
+    }
+    // Nothing under an ignored name is ever read from Hearth or sent to
+    // it. The changes on Hearth are made before the device syncs any of
+    // its own, so a content written on one side under such a name can be
+    // on the other only if sync carried it.
+    for (path, body) in w.fs.user_files() {
+        if path.ends_with(".tmp") {
+            prop_assert!(
+                !body.starts_with(b"remote"),
+                "an ignored name was downloaded: {}",
+                path
+            );
+        }
+    }
+    for (path, body) in w.remote.files() {
+        if path.ends_with(".tmp") {
+            prop_assert!(
+                !body.starts_with(b"local"),
+                "an ignored name was uploaded: {}",
+                path
+            );
+        }
+    }
+    let world = guarantees::WorldHashes {
+        device: w.fs.files().into_iter().map(|f| f.hash).collect(),
+        hearth: w.remote.all_hashes(),
+    };
+    let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
+    let v = guarantees::i1_saved_bytes_present(&saved, &world);
+    prop_assert!(v.is_empty(), "I1: {:?}", v);
+    // Quiescence (I7): one more round asks Hearth nothing but the wait.
+    let before = w.remote.log.len();
+    let mut e = e;
+    let _ = e.step(&mut w.env());
+    e.wait_remote(&mut w.env(), 0).expect("ok");
+    let _ = e.step(&mut w.env());
+    let busy = w.remote.busy_requests_since(before);
+    prop_assert!(busy.is_empty(), "requests after convergence: {:?}", busy);
+    Ok(())
+}
+
 /// The kinds that write to Hearth: each must carry a condition (I3).
 fn writes_remotely(k: OpKind) -> bool {
     matches!(
@@ -265,6 +452,18 @@ proptest! {
         random_case(VolumeRules::WINDOWS, seed, &locals, &remotes, crash)?;
     }
 
+    /// Random changes with a name the rules ignore and a share on another
+    /// storage (the rulings R21 and R23, and moves between mounts).
+    #[test]
+    fn random_changes_with_an_ignored_name_and_a_share(
+        seed in any::<u64>(),
+        locals in proptest::collection::vec(change(), 0..6),
+        remotes in proptest::collection::vec(change(), 0..6),
+        crash in proptest::option::of(1usize..200),
+    ) {
+        mixed_case(seed, &locals, &remotes, crash)?;
+    }
+
     /// Applying the same feed twice changes nothing (F2): a converged
     /// engine whose cursor is set back reads the same changes again and
     /// stays converged without a request beyond the reads.
@@ -277,7 +476,7 @@ proptest! {
         let before_dump = crate::store::conformance::dump(e.store());
         let mounts = e.store().mounts().expect("ok");
         let mut m = mounts[0].clone();
-        m.cursor = Some(crate::ids::Cursor(format!("c{}.1", w.remote.epoch)));
+        m.cursor = Some(crate::ids::Cursor(format!("c{}|home|1", w.remote.epoch)));
         m.caught_up = false;
         e.store_mut().apply(vec![crate::store::Write::PutMount(m)]).expect("ok");
         let before = w.remote.log.len();
@@ -412,4 +611,109 @@ fn regression_a_folder_kept_by_the_base_of_a_listed_move() {
         None,
     );
     assert!(r.is_ok(), "{r:?}");
+}
+
+/// Regression, from the first run of the property with an ignored name
+/// (2026-11-27): the device holds an ignored file in a folder that Hearth
+/// deletes and makes again. The old folder stays on the device for the
+/// ignored file (listed `kept_for_ignored`); the new folder of the same
+/// name then waited for ever for a name the kept folder never gives up,
+/// with everything in it. The kept folder is that folder from then on.
+#[test]
+fn regression_a_folder_kept_for_ignored_files_meets_a_new_folder_of_its_name() {
+    mixed_case(
+        0,
+        &[Change::Write(0, 2, 0)],
+        &[Change::DeleteFolder(0), Change::Write(0, 0, 0)],
+        None,
+    )
+    .expect("converges");
+}
+
+/// Regression, from the first 20,000 cases of the property with a share
+/// (2026-11-27): a folder moved on the device into a folder that is then
+/// moved into a share, and a new folder made under the first one's old
+/// name. The folder found anew inside the share kept the home mount it
+/// was first given, so a file below it was sent to Hearth as a move
+/// between two storages, refused 409 `cross_storage`, and listed. An item
+/// that is only on the device now takes the mount of its folder.
+#[test]
+fn regression_a_folder_moved_twice_into_a_share() {
+    mixed_case(
+        0,
+        &[
+            Change::MoveFolder(0, 1),
+            Change::MoveFolder(1, 2),
+            Change::Write(0, 1, 0),
+        ],
+        &[],
+        None,
+    )
+    .expect("converges");
+}
+
+/// Regression, from a 20,000-case run (2026-11-27, case 9,911 of the
+/// case-insensitive property): the device moves folder `a` into `c`;
+/// meanwhile Hearth moves `c` into `a`, a new `c` is made there with a
+/// file, and `a` (with the old `c` in it) is moved into the new `c`.
+/// Three items then waited for each other in a circle that was not seen
+/// as one (the old `c` cannot go into `a` while `a` is inside it on
+/// disk; `a` cannot go into the new `c` before that is on disk; the new
+/// `c` cannot be made while the old one holds its name), and all three
+/// ended listed as stuck. The circle is now followed through a folder
+/// that sits inside the one that should go into it, and broken where a
+/// name is held: the old `c` steps aside.
+#[test]
+fn regression_two_folders_moved_into_each_other_and_a_new_one_of_the_name() {
+    for rules in [VolumeRules::WINDOWS, VolumeRules::LINUX] {
+        random_case(
+            rules,
+            0,
+            &[Change::MoveFolder(0, 2)],
+            &[
+                Change::MoveFolder(2, 0),
+                Change::Write(2, 0, 0),
+                Change::MoveFolder(0, 2),
+            ],
+            None,
+        )
+        .expect("settles with nothing stuck");
+    }
+}
+
+/// Regressions, from the 20,000-case run that followed the fix above
+/// (2026-11-27): that fix had a folder which cannot yet enter another
+/// (the other sits inside it on disk) wait for that folder alone, where
+/// what frees it may be a third folder moving away; it waited for ever
+/// and was listed as stuck. It waits for any operation to end again,
+/// unless it is the one that steps aside. The two shrunk cases, one from
+/// each of the two properties, on both kinds of volume.
+#[test]
+fn regression_a_folder_waiting_to_enter_one_inside_it_is_freed_by_a_third() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        random_case(
+            rules,
+            3_001_125_816_335_170_200,
+            &[Change::MoveFolder(1, 2), Change::MoveFolder(2, 0)],
+            &[Change::MoveFolder(0, 1)],
+            None,
+        )
+        .expect("settles with nothing stuck");
+        random_case(
+            rules,
+            641_596_828_713_991_269,
+            &[
+                Change::MoveFolder(1, 0),
+                Change::Write(2, 0, 0),
+                Change::MoveFolder(0, 2),
+            ],
+            &[
+                Change::Write(0, 1, 0),
+                Change::MoveFolder(2, 1),
+                Change::Write(1, 0, 0),
+            ],
+            None,
+        )
+        .expect("settles with nothing stuck");
+    }
 }
