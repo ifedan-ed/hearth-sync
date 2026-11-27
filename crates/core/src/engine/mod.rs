@@ -296,6 +296,11 @@ pub struct Engine<S: Store> {
     /// In memory: after a restart the count starts again, which costs at
     /// most a few more transfers before the item is listed.
     mismatches: BTreeMap<NodeId, exec::Mismatch>,
+    /// The last request of a node that Hearth refused for the state it
+    /// assumed (412, 404, 409: E23). The same request is not sent again
+    /// before the entry is read. In memory: a start reads every mount's
+    /// feed before it plans, which a refusal asks for too.
+    refused: BTreeMap<NodeId, exec::Refused>,
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
@@ -372,6 +377,7 @@ impl<S: Store> Engine<S> {
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
+            refused: BTreeMap::new(),
             ignored: BTreeMap::new(),
             with_problem: BTreeSet::new(),
             blocked_on: BTreeMap::new(),
@@ -727,6 +733,7 @@ impl<S: Store> Engine<S> {
         self.refused_moves.remove(&n);
         self.split_deletes.remove(&n);
         self.mismatches.remove(&n);
+        self.refused.remove(&n);
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes

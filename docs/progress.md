@@ -2,6 +2,58 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: a folder Hearth deleted waits for the child it cannot judge yet (core-fix)
+
+- Found by the 20,000-case run after E23, older than it (fails on
+  3082fbc): the person edits `b/f.txt` while Hearth deletes `b`, then
+  deletes the file before the engine hashed it. The folder was decided
+  "not ready" while its child's content was unknown, which nothing
+  wakes; the file went unhashed, and the empty folder stayed on the
+  device with its base and no entry on Hearth (I8). The folder now waits
+  on the first child whose content is unknown (`Decision::Wait`), whose
+  hash or going wakes it. Regression: `props::regression_an_edit_in_a_
+  folder_hearth_deleted_then_deleted_here`.
+
+## 2026-11-27, night: E23 and E26, no refused request is sent again unchanged (core-fix)
+
+
+
+- E23's cause (quick seed 177; the same fault as seed 20 and E26, seed
+  73): a request Hearth refused for the state it assumed (412, 404, 409
+  and their kin) was replanned at once from an unchanged picture. After
+  an admin restore the 412's entry looked older than the one held and
+  changed nothing, and an engine that is always working never goes idle,
+  so it never waited or read the feed: the same read went out a thousand
+  times (a move with the old etag, E26, likewise). Now such a refusal
+  (`Fail::refusal`, `refuses_the_assumed_state`):
+  - makes the node's mount be read to the end of its feed before the
+    next plan (`feed_round_before_planning`: `caught_up` false in the
+    same batch; for an upload with a session, once R26's abort is
+    answered);
+  - is kept per node (`Engine::refused`), and an operation about to send
+    the same request (`same_request`) reads the entry by id first
+    (`read_before_repeating`, contract 6.5). A changed picture: planned
+    again from it. An unchanged one: sent once more; refused again, the
+    answer cannot be true (rule 9) and the mount is resynced. For a
+    create with no entry, the feed round is the news; refused again, it
+    is listed.
+  The hold ends when a request of the node goes through or the node
+  goes. Every request kind with a condition goes through it.
+- A property-level guard: the test kit's Hearth is watched
+  (`testkit::Watched`, `World::remote` now `Watched<FakeRemote>`, which
+  dereferences to the fake): a conditioned request sent again with the
+  same target and condition after such a refusal, with no read of
+  Hearth's state answered in between, is recorded in `repeated`, and
+  every random-run property asserts there is none.
+- Regression: `faults::e23_a_refused_request_is_never_sent_again_
+  unchanged` (a download's read, a replace, a delete and a move, each
+  refused 412 without an entry three times). Fails on the old engine
+  (the read sent again three times in a row).
+
+For the owners of crates/sim and crates/store's tests: `testkit::World::
+remote` is a `Watched<FakeRemote>`; `Watched::new(FakeRemote::new())`
+where a test replaces it.
+
 ## 2026-11-27, night: E22, a file the engine may not read is listed and read again (core-fix)
 
 - E22's cause (quick seed 125): with the system refusing the engine
