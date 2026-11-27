@@ -158,6 +158,10 @@ impl<S: Store> Engine<S> {
         let unselected: BTreeSet<NodeId> = self.store.unselected()?.into_iter().collect();
         let name_max = self.hello.as_ref().map_or(250, |h| h.limits.name_bytes_max);
         let next_node = Cell::new(self.ids.node);
+        // The time in a transient name on Hearth (R53), in local time.
+        let planned_at = env.clock.now_ns();
+        let planned_local_s =
+            planned_at.div_euclid(1_000_000_000) + i64::from(env.clock.utc_offset_s(planned_at));
         let mut planned: Vec<(NodeId, PlannedOp)> = Vec::new();
         let mut writes = Vec::new();
         let mut record: Option<Vec<Write>> = None;
@@ -179,6 +183,7 @@ impl<S: Store> Engine<S> {
                 root,
                 &next_node,
                 claimed,
+                planned_local_s,
             );
             let mut after = None;
             'pages: loop {

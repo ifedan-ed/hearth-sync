@@ -606,6 +606,7 @@ fn one_file_share_decision(
         NodeId(1),
         &next,
         BTreeMap::new(),
+        0,
     );
     let rec = store.node(NodeId(2)).expect("ok").expect("there");
     assert!(rec.synced.is_none());
@@ -1233,4 +1234,62 @@ fn nested_folder_moves_with_steps_between_them_are_sent() {
         settle(&mut w, &mut e);
         assert_f2_end(&w, &e);
     }
+}
+
+/// The open circle of 389cfcf (`props::regression_folders_moved_into_new_
+/// folders_of_their_old_names`), driven without counting steps: the
+/// person moves `b` into `a`, makes a new `b`, moves `a` into it and makes
+/// a new `a`. Read by name first (3.4, rule 2), the new folders keep the
+/// old nodes' names, so the old `b` (now `b/moved/moved`) waits for
+/// `b/moved` to be made on Hearth, that for the new `b`, and the new `b`
+/// for the old one to leave its name on Hearth: a circle across Hearth's
+/// side, which ended every member `Stuck`. The old `b` now steps aside on
+/// Hearth under R53's transient name, and moves on once its folder exists.
+/// The later moves come after 0 to 7 steps of the engine; every run must
+/// converge, and at least one must have met the circle.
+#[test]
+fn folders_moved_into_new_folders_of_their_old_names_step_aside_on_hearth() {
+    let mut asides = Vec::new();
+    for steps in 0..8 {
+        let (mut w, mut e) = synced(
+            9160,
+            VolumeRules::LINUX,
+            &[(&["a", "f.txt"], b"a1"), (&["b", "f.txt"], b"b1")],
+        );
+        rename_on_device(&mut w, &mut e, &["b"], &["a", "moved"]);
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "a",
+        ])));
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("ok");
+        }
+        w.fs.write(&["b", "f.txt"], b"b2");
+        w.fs.rename(&["a"], &["b", "moved"]);
+        w.fs.write(&["a", "f.txt"], b"a2");
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        let mut aside_seen = false;
+        for _ in 0..400 {
+            let _ = e.step(&mut w.env()).expect("ok");
+            aside_seen |= w
+                .remote
+                .files()
+                .keys()
+                .any(|p| p.starts_with("b (swap ") && p.ends_with("/f.txt"));
+        }
+        settle(&mut w, &mut e);
+        let obs = e.observe().expect("ok");
+        assert!(obs.problems.is_empty(), "steps {steps}: {:?}", obs.problems);
+        assert_eq!(w.fs.user_files(), w.remote.files(), "steps {steps}");
+        assert_eq!(
+            w.remote.files().keys().cloned().collect::<Vec<_>>(),
+            ["a/f.txt", "b/f.txt", "b/moved/f.txt", "b/moved/moved/f.txt"],
+            "steps {steps}"
+        );
+        if aside_seen {
+            asides.push(steps);
+        }
+    }
+    // The circle forms when the first move is planned but not yet sent
+    // (two or three steps in); the scene must meet it.
+    assert!(!asides.is_empty(), "the circle was met and broken");
 }

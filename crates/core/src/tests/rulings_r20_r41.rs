@@ -1771,11 +1771,9 @@ fn regression_a_hint_below_a_folder_just_moved_is_not_lost() {
 /// the folder above is read and finds both where they are. Without that,
 /// the files of the one were taken for deleted and deleted on Hearth.
 ///
-/// What this does not show is the two names swapped on Hearth: a swap
-/// needs a third name there for a moment, and the plan gives the engine
-/// none it may invent on Hearth (R15). The two folders are listed and
-/// everything in them goes on syncing by identity
-/// (docs/contract-questions.md, Q8).
+/// The two names are then swapped on Hearth too (R53): one folder steps
+/// aside under a transient name there, the other takes its name, and the
+/// first moves on. Before R53 the two were listed and left swapped.
 #[test]
 fn regression_a_hint_in_one_of_two_folders_that_swapped_names_is_not_lost() {
     let (mut w, mut e) = synced(
@@ -1794,26 +1792,20 @@ fn regression_a_hint_in_one_of_two_folders_that_swapped_names_is_not_lost() {
         0,
         "nothing is taken for deleted"
     );
-    // The new file is with the folder it was made in, by identity.
-    let remote = w.remote.files();
-    assert_eq!(remote.len(), 3, "{:?}", remote.keys());
-    let with_new = remote
-        .keys()
-        .find(|k| k.ends_with("/new"))
-        .and_then(|k| k.split('/').next())
-        .expect("the new file is uploaded")
-        .to_owned();
-    assert!(
-        remote.contains_key(&format!("{with_new}/in-x")),
-        "{:?}",
-        remote.keys()
-    );
-    // The disk is as the person left it.
+    // The disk is as the person left it, and Hearth is the same.
     assert_eq!(
         local_names(&w),
         vec!["x/in-y".to_owned(), "y/in-x".to_owned(), "y/new".to_owned()]
     );
-    assert_eq!(obs(&e).problems.len(), 2, "the two folders are listed");
+    assert_eq!(w.fs.user_files(), w.remote.files());
+    // Moved by identity: the entries are the ones they were.
+    assert_eq!(
+        count(&w, before, "create_file"),
+        1,
+        "only the new file is sent"
+    );
+    assert_eq!(count(&w, before, "move"), 3, "aside, across, back");
+    assert!(obs(&e).problems.is_empty(), "{:?}", obs(&e).problems);
     assert!(obs(&e).held.is_empty());
 }
 

@@ -79,6 +79,30 @@ When the step completes, the base records what both sides now agree on
 finds it in a simpler cell. "Move, then download" is two passes; the
 second never acts on a plan made before the first.
 
+Circles of waits. Nodes can wait for each other in a circle, which no
+operation in flight will open. On the disk's side (Hearth swapped names,
+or moved folders into each other) one member steps to a parking name of
+the engine's own in its folder on disk (R15). On Hearth's side (the
+person swapped names, rotated them, or moved folders into new folders of
+their old names, so a new folder waits for an old one to leave its name
+there and the old one waits, through folders not yet made there, for the
+new one) one member steps aside on Hearth, by an ordinary conditioned
+move by id, to R53's transient name in its own folder
+(`Planner::wait_or_break_remote_cycle`, `names::swap_name`:
+`Photos (swap Daniels-Laptop, 2026-11-27 14.03.22)`). The member is the
+lowest node that holds a name another member wants, is on Hearth where
+the base has it, and whose own move will be sent; the name is checked
+against the folder's names on Hearth, Hearth's rules, this device's
+rules, the ignore rules and the engine's own names, and it is the
+operation's journalled target before the request. The answer is
+recorded as any move's (the base at the transient place), so the next
+pass sends the person's move from there; a stop that loses the answer is
+settled as any move is. What R53 asks beyond this (one journalled
+operation naming every member, the way back after a refusal in the
+middle, a circle through external storage left as it is) is not built
+yet; until it is, a refusal in the middle leaves the member under the
+transient name and the rest is planned again from the three trees.
+
 A node that cannot go yet is parked with the node it waits for (its
 folder, a name's holder). The batch that changes that node wakes it, in
 the same transaction. Parked nodes are not read by later passes, so a

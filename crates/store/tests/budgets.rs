@@ -173,6 +173,7 @@ fn planner_pass(store: &SqliteStore, nodes: &[NodeId]) -> (f64, BTreeMap<String,
         NodeId(1),
         &next,
         BTreeMap::new(),
+        0,
     );
     let t = Instant::now();
     let mut kinds: BTreeMap<String, u64> = BTreeMap::new();
