@@ -585,14 +585,23 @@ impl Removal<'_> {
         before: &Snapshot,
     ) -> Option<EntryId> {
         let listings = Listings::of(a);
+        let hearth_after = &self.trace.steps[self.step].after.server.tree;
         entries.iter().find_map(|(id, row)| {
             let versions = before.server.mount_of(row).is_some_and(|(_, m)| m.versions);
+            // Where the entry's file is: at its synced row, or where
+            // Hearth has the entry now, when the device moved it there in
+            // the same round before its row was written (seed 3342).
+            let place = hearth_after.path_of(*id);
+            let at_entry = |q: &str| {
+                let q = nfc_path(q);
+                q == **row || listings.to_hearth(&q) == **row || place.is_some_and(|p| *p == q)
+            };
             let written = self.backend.get(id)?.iter().any(|(old, _)| {
                 old == h
-                    && a.tree.entries.iter().any(|(q, k)| {
-                        k.hash().is_some_and(|now| now != h)
-                            && (nfc_path(q) == **row || listings.to_hearth(q) == **row)
-                    })
+                    && a.tree
+                        .entries
+                        .iter()
+                        .any(|(q, k)| k.hash().is_some_and(|now| now != h) && at_entry(q))
             });
             (versions && written).then_some(*id)
         })
