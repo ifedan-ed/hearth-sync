@@ -2,6 +2,56 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, late night: MQ5 in the simulator, the U- seeds classed, three faults of its own (sim-fix)
+
+Continues sim-fix from 2a6c3ae. Merged: model-fix 3945bdd (MQ5, MQ6,
+MQ7) and core-fix through 14d1f06 (F4, E21, E22, E23 with E26). Built
+against the contract at Hearth main through (k); `CONTRACT` is not
+moved (review N20).
+
+Done, each with its test:
+
+- MQ5 (2fb5549): the disk records whether a person or the engine put an
+  item at its name (`SimDisk::persons_at_engine_name`); the model's tree
+  shows a person's own file at an engine name unless a journal operation
+  names it; a world judge finds the engine removing such a file (I1) or
+  changing or moving it anywhere but `recovered/` (I10)
+  (`disk::tests::a_persons_item_at_an_engine_name_is_told_from_the_engines`,
+  judges: `a_persons_own_file_at_an_engine_name_is_never_removed`).
+- F4 taken in: no full-disk pause; a `NoSpace` listing is true while the
+  item's bytes do not fit.
+- The simulator's own: a root that comes back is told to the engine as
+  `WatcherOverflow` (quick 165); a person's act ends R25's quiet watch
+  after a network change (quick 115,
+  `regressions/sim-person-acts-after-a-network-change`); a finish whose
+  own join went on at it writes nothing (`rulings/r26-refused-finish-is-
+  aborted` on core-fix 14d1f06); a mass-change count above the mount's
+  files is `pause[World]` (E31's judge hole); archive names without
+  spaces; N14 (`run n` is up to n), N21 (time zones refused out of
+  range, a failed read of conflict copies is a finding).
+- Conflict markers that earlier merges had committed in
+  docs/decisions.md and README.md removed (nothing lost: checked against
+  core-fix's copy).
+- Classed, shrunk, archived and sent to the lead: E25 (27), E26 (73,
+  fixed by E23), E27 (187), E28 (165; ruled: the engine flushes the
+  arrival folder), E29 (13, 147; was MQ8), E30 (166, 149; waits for the
+  contract's epoch on writes, changelog (l)), E31 (101, 85; passes on
+  14d1f06), E32 (43), MQ9 (23; ruled: an empty orphan is removed, a
+  non-empty one kept and listed). Marked fixed: E21, E22, E23, E26, E31.
+
+Figures (named, quick, determinism on core-fix 14d1f06): named 22 of
+388 (was 24 of 387 at 2a6c3ae: R52 16, MR16 4, R21 1, MQ3 1); quick 44
+of 200 (was 49): R52 27, E10 5, R51 2, E29 2, E30 2, E24, E25, E27,
+E28, E32 and R42 1 each, no `U-` left; determinism 30 seeds, none
+differed.
+
+Next: (l) in the simulated server when the lead sends its commit (a
+restore between the device's plan and its write; E30's seeds must
+pass); E10's seeds shrunk on the latest core-fix; R52 in the simulated
+disk once core-fix puts the trash on `Fs` (not there at 14d1f06); the
+review's notes N6, N8 and N11 to N32 not yet done (done: N14, N21);
+tools/mutants.py run once in full.
+
 ## 2026-11-27, late night: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Done on this branch
