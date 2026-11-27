@@ -296,9 +296,6 @@ fn stop_words(reason: &PauseReason) -> String {
             "this Hearth speaks no version of the sync API this client speaks; update one of them"
                 .into()
         }
-        PauseReason::DiskFull => {
-            "the disk is too full for the next download; it is tried again every minute".into()
-        }
     }
 }
 
@@ -690,15 +687,14 @@ impl<S: Store> Host<S> {
                     self.logged_stop = Some(reason.clone());
                 }
                 self.stopped = Some(reason.clone());
-                if self.sleep(Some(STOPPED_RETRY)) == Slept::TimedOut {
-                    match reason {
-                        PauseReason::RootUnavailable => self.resume_root()?,
-                        PauseReason::DiskFull => {
-                            self.engine_mut()?.resume();
-                            self.stopped = None;
-                        }
-                        _ => {}
-                    }
+                // Only a missing root is looked for again by the host. A
+                // full disk is no stop at all: the engine lists the
+                // downloads that do not fit (`NoSpace`) and goes on with
+                // everything else (I10).
+                if self.sleep(Some(STOPPED_RETRY)) == Slept::TimedOut
+                    && reason == PauseReason::RootUnavailable
+                {
+                    self.resume_root()?;
                 }
             }
         }

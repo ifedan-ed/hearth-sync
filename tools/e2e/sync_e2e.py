@@ -996,25 +996,32 @@ class Run:
             % (free >> 20, room >> 20, count))
         for i in range(count):
             self.write(a, os.path.join("too-much", "part-%03d.bin" % i), size=chunk, in_place=False)
+        # A full disk stops nothing (I10): the downloads that do not fit
+        # are listed as waiting for space, and everything else goes on.
         deadline = time.time() + max(self.args.settle_timeout, 1800)
-        stopped = None
+        listed = None
         while time.time() < deadline:
             s = c.status()
-            if s and (s["state"] == "stopped" or s["problems"]):
-                stopped = s
+            if s and s["state"] == "stopped":
+                raise Failure("c stopped for a full volume: %s" % (s.get("stopped") or "")[:200])
+            if s and s["problems"]:
+                listed = s
                 break
             if s and s["state"] == "up_to_date" and s["in_flight"] == 0:
                 raise Failure("c says it is up to date with more than fits on its volume")
             time.sleep(2)
-        if not stopped:
-            raise Failure("c neither stopped nor listed anything with its volume full")
-        log("diskfull: c says: %s %s" % (stopped["state"], (stopped.get("stopped") or "")[:90]))
+        if not listed:
+            raise Failure("c listed nothing with its volume full")
+        kinds = {p["kind"] for p in listed["problems"]}
+        if kinds != {"NoSpace"}:
+            raise Failure("c lists other than waiting for space: %s" % json.dumps(listed["problems"])[:600])
+        log("diskfull: c lists %d downloads waiting for space, and is not stopped" % len(listed["problems"]))
         self.check_received(c, [])
         if c.proc.poll() is not None:
             raise Failure("c ended when its volume filled")
-        # Room is made on Hearth's side: the files are deleted on a.
+        # Room is made on Hearth's side: the files are deleted on a. c must
+        # take the deletes and settle with no act of the person's.
         self.rmtree(a, "too-much")
-        c.cmd("resume")
         self.settle([a, c], timeout=max(self.args.settle_timeout, 1800))
         log("diskfull: nothing damaged, and in step again after room was made; passed")
         c.disconnect()

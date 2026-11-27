@@ -1123,19 +1123,38 @@ fn a_command_that_meets_a_failing_database_is_refused_and_the_loop_starts_afresh
 // ----- stops -----
 
 #[test]
-fn a_full_disk_is_tried_again_every_minute_without_a_look_at_the_root() {
+fn a_full_disk_lists_the_download_and_stops_nothing() {
+    // A download that does not fit is listed and waits for space; the
+    // client is never stopped for it, and once room is made it comes
+    // with no act of the person's (I10; core's F4).
     let mut remote = FakeRemote::new();
     remote.client_write(&["big.bin"], &[7u8; 4096]);
     let mut fs = FakeFs::new(VolumeRules::LINUX);
-    fs.free = 0;
+    // No room beyond what the files already hold.
+    fs.capacity = 0;
     let mut rig = Rig::with(fs, remote, |_| {});
-    assert_eq!(rig.until_stopped(), PauseReason::DiskFull);
-    rig.fs().free = 1 << 40;
-    rig.waits();
-    rig.turn();
-    assert_eq!(rig.waits(), vec![Some(Duration::from_secs(60))]);
-    rig.settle();
-    assert!(rig.fs().exists(&["big.bin"]));
+    let mut listed = false;
+    for _ in 0..300 {
+        rig.turn_with_news_in_its_sleep();
+        assert!(rig.host.stopped.is_none(), "stopped for a full disk");
+        if rig.report().problems.iter().any(|p| p.path == "big.bin") {
+            listed = true;
+            break;
+        }
+    }
+    assert!(listed, "not listed: {}", rig.report().render());
+    rig.fs().capacity = 1 << 40;
+    let mut came = false;
+    for _ in 0..300 {
+        // Plain turns: the loop sleeps to the engine's next measure of
+        // free space, as a real host does.
+        assert!(!rig.turn());
+        if rig.fs().exists(&["big.bin"]) {
+            came = true;
+            break;
+        }
+    }
+    assert!(came, "never downloaded: {}", rig.report().render());
     assert_eq!(LOOKS.get(), 0);
 }
 
