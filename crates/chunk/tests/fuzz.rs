@@ -128,7 +128,12 @@ fn edges_in_tiny_pieces() {
     for case in &cases[64..70] {
         let name = text(&case["name"]);
         let data = recipe_bytes(case);
-        let lengths: Vec<u64> = case["lengths"].as_array().unwrap().iter().map(num).collect();
+        let lengths: Vec<u64> = case["lengths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(num)
+            .collect();
         assert_eq!(cut_byte_at_a_time(&data), lengths, "{name}: byte at a time");
         assert_matches(name, case, &chunk_in_tiny_pieces(&data));
     }
