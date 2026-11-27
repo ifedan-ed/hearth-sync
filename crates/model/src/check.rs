@@ -888,17 +888,9 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     // order, and every (path, content) its disk held (the lead's rulings
     // MR27 and its sequel).
     let mut windows: BTreeMap<&str, ItemWindow> = BTreeMap::new();
-    let note_disks = |windows: &mut BTreeMap<&str, ItemWindow>, s: &'_ Snapshot| {
-        for (name, d) in &s.devices {
-            if let Some(w) = windows.get_mut(name.as_str()) {
-                w.note(&d.tree);
-            }
-        }
-    };
     for name in trace.start.devices.keys() {
         windows.insert(name.as_str(), ItemWindow::default());
     }
-    note_disks(&mut windows, &trace.start);
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
         match &step.event {
@@ -916,9 +908,27 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
                     w.renames.push((nfc_path(from), nfc_path(to)));
                 }
             }
+            Event::Engine {
+                device,
+                action:
+                    EngineAction::Request(Request {
+                        kind,
+                        outcome: Outcome::Done | Outcome::AnswerLost,
+                    }),
+            } => {
+                let read = match kind {
+                    RequestKind::Upload { path, entry, hash }
+                    | RequestKind::Download { path, entry, hash } => {
+                        Some((nfc_path(path), *entry, hash.clone()))
+                    }
+                    _ => None,
+                };
+                if let (Some(read), Some(w)) = (read, windows.get_mut(device.as_str())) {
+                    w.reads.push(read);
+                }
+            }
             _ => {}
         }
-        note_disks(&mut windows, &step.after);
         let Some(dev) = engine_device(&step.event) else {
             continue;
         };
@@ -973,31 +983,27 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     out
 }
 
-/// What a device's disk did since the last settled point, for judging a
-/// synced row by its item (R27; the lead's ruling MR27): the person's
-/// renames in order, and every (path in NFC, content) the disk held.
+/// What a device did since the last settled point, for judging a synced
+/// row by its item (R27; the lead's ruling MR27 and its sequel): the
+/// person's renames in order, and the contents its requests read or
+/// fetched (an upload's hash, a download's), each with the item's path on
+/// Hearth and entry. The window of a row runs from the latest such read
+/// of its item to the step that records it.
 #[derive(Default)]
 struct ItemWindow {
     renames: Vec<(String, String)>,
-    seen: BTreeSet<(String, Hash)>,
-    last: Option<Shared>,
+    reads: Vec<(String, Option<EntryId>, Hash)>,
 }
 
 impl ItemWindow {
-    fn note(&mut self, tree: &Shared) {
-        if self
-            .last
-            .as_ref()
-            .is_some_and(|t| std::sync::Arc::ptr_eq(t, tree))
-        {
-            return;
-        }
-        for (p, k) in &tree.entries {
-            if let Some(h) = k.hash() {
-                self.seen.insert((nfc_path(p), h.clone()));
-            }
-        }
-        self.last = Some(tree.clone());
+    /// The content of the latest read of the item that stands at one of
+    /// `places` or is entry `id`.
+    fn last_read(&self, places: &[String], id: EntryId) -> Option<&Hash> {
+        self.reads
+            .iter()
+            .rev()
+            .find(|(p, entry, _)| *entry == Some(id) || places.contains(p))
+            .map(|(_, _, h)| h)
     }
 }
 
@@ -1232,15 +1238,12 @@ fn synced_without_both(
                 }
             })
         };
-        // Or at any moment of the window up to this step (the sequel to
-        // MR27, races/upload-edit-12 and upload-delete-12): the item held
-        // the content when the upload read it; a later edit or delete is
-        // the person's new change, judged at the next settled point.
-        let in_window = window.is_some_and(|w| {
-            places
-                .iter()
-                .any(|p| w.seen.contains(&(p.clone(), hash.clone())))
-        });
+        // Or the item held it when its latest read in the window took it,
+        // the read being what Hearth then confirmed (the sequel to MR27,
+        // races/upload-edit-12 and upload-delete-12): a later edit or
+        // delete is the person's new change, judged at the next settled
+        // point; an older content of the file is no such read.
+        let in_window = window.is_some_and(|w| w.last_read(&places, id) == Some(hash));
         let file_has = holds(&a.tree)
             || holds(&b.tree)
             || in_window

@@ -683,3 +683,21 @@ fn exact_outcome_base_at_current_place_after_a_lost_answer() {
         &sc,
     );
 }
+
+/// The lead's sequel to MR27: an engine that records the content a file
+/// held before its person's last edit, not the one the upload read and
+/// Hearth confirmed, is caught by R27.
+#[test]
+fn i3_records_the_content_before_the_last_edit() {
+    let sc = scenario(
+        ONE,
+        "",
+        "web create \"f\" c1\nsettle\nfault \"A\" offline\n\"A\" edit \"f\" c2\n\"A\" edit \"f\" c3\nfault \"A\" online\nsettle",
+    );
+    bites(
+        Mutant::RecordsStaleContent,
+        Guarantee::I3,
+        "both had it",
+        &sc,
+    );
+}
