@@ -577,13 +577,27 @@ proptest! {
 /// case-insensitive volume, the second onto a name the first one left
 /// (`b/F.txt` is `b/f.txt` there). Both nodes changed names in one read
 /// of the folder, and the store refused the batch (a name key held twice).
-/// Shrunk from `random_changes_during_a_sync_converge_and_lose_nothing`:
+#[test]
+fn regression_two_moves_pass_a_name_in_one_read() {
+    let r = random_case(
+        VolumeRules::WINDOWS,
+        0,
+        &[Change::Move(0, 0, 0, 1), Change::Move(1, 2, 0, 2)],
+        &[],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// Regression, shrunk from
+/// `random_changes_during_a_sync_converge_and_lose_nothing`:
 /// the person deletes folder `b`, and makes `b/f.txt` again two steps into
-/// the sync. The folder's delete was sent although the scan had found the
-/// folder on the device again, and the new file never reached Hearth.
-/// OPEN: the check before the delete is made (`op_delete_remote_folder`),
-/// and the case still fails: the nodes the scan made for the remade
-/// folder and its file are gone from the store when the run settles.
+/// the sync. The first read of the root marked `b` missing; the next read
+/// found the new `b` by its name (rule 2) but left the node marked
+/// missing, so the settle removed its picture and its file's, the folder's
+/// delete went to Hearth, and the new file never reached it. A node a read
+/// finds is no longer missing (`scan_folder`); see also
+/// `faults::a_folder_deleted_and_made_again_before_the_settle_is_kept`.
 #[test]
 fn regression_a_folder_made_again_before_its_delete_is_sent() {
     midway_case(
@@ -595,18 +609,6 @@ fn regression_a_folder_made_again_before_its_delete_is_sent() {
         2,
     )
     .expect("converges and loses nothing");
-}
-
-#[test]
-fn regression_two_moves_pass_a_name_in_one_read() {
-    let r = random_case(
-        VolumeRules::WINDOWS,
-        0,
-        &[Change::Move(0, 0, 0, 1), Change::Move(1, 2, 0, 2)],
-        &[],
-        None,
-    );
-    assert!(r.is_ok(), "{r:?}");
 }
 
 /// Regression, from the build copy's CI (2026-11-24): on a
@@ -814,3 +816,4 @@ fn regression_a_folder_waiting_to_enter_one_inside_it_is_freed_by_a_third() {
         .expect("settles with nothing stuck");
     }
 }
+

@@ -900,3 +900,46 @@ fn a_rename_between_planning_and_a_download_is_kept() {
         Some(&b"from Hearth"[..])
     );
 }
+
+/// The open fault of 8fabad3, found by the property that changes the disk
+/// during a sync: the person deletes the folder `b`, the engine's read of
+/// the root marks it missing, and the person makes `b/f.txt` again before
+/// the missing items are settled. The next read found the new `b` by its
+/// name (the scan's rule 2) but left the node marked missing, so the
+/// settle removed its picture and its file's, the folder's delete went to
+/// Hearth, and the new file stayed on the device alone. A node a read
+/// finds is no longer missing.
+#[test]
+fn a_folder_deleted_and_made_again_before_the_settle_is_kept() {
+    let (mut w, mut e) = synced(
+        9130,
+        VolumeRules::LINUX,
+        &[(&["b", "f.txt"], b"first"), (&["k.txt"], b"k")],
+    );
+    w.fs.remove(&["b"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    // One step: the root is read and `b` is marked missing, not settled.
+    let _ = e.step(&mut w.env()).expect("ok");
+    let b = e
+        .observe()
+        .expect("ok")
+        .nodes
+        .iter()
+        .find(|n| n.local_path == Some(crate::names::LocalPath::from_strs(&["b"])))
+        .map(|n| n.node);
+    assert!(b.is_some(), "the read only marks `b` missing");
+    w.fs.write(&["b", "f.txt"], b"second");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["b", "f.txt"]).as_deref(),
+        Some(&b"second"[..])
+    );
+    assert!(
+        !w.remote.log.iter().any(|r| r == "delete_folder"),
+        "no delete of the folder the person made again: {:?}",
+        w.remote.log
+    );
+    assert_nothing_lost(&w, &[b"second", b"k"]);
+}

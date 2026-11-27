@@ -2,6 +2,25 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, later: the open fault, then R52 (core-fix, continued)
+
+Continues core-fix from 8fabad3. Same contract text; `CONTRACT` is not
+moved. Not merged; waits for its review.
+
+- The open fault of 8fabad3 (`props::regression_a_folder_made_again_
+  before_its_delete_is_sent`) is found and fixed. The cause was in the
+  scanner, not in the folder's delete: the first read of the root marked
+  the deleted `b` missing; the read after the person made `b` again
+  matched the new folder to the old node by its name (the scan's rule 2)
+  but left the node in `missing`, so the settle removed the pictures of
+  `b` and of the file read inside it, and the planner then sent the
+  folder's delete for a node with no local picture. Only a move (rule 3)
+  took a node out of `missing`. Now every node a read matches, by any
+  rule, is no longer missing (`scan_folder`; the module header says so).
+  Regressions: the property's shrunk case, and
+  `faults::a_folder_deleted_and_made_again_before_the_settle_is_kept`,
+  which drives the same scene without counting steps.
+
 ## 2026-11-27: the review's blocking faults and the lost file of the kill stage (core-fix)
 
 Branch core-fix from core-rulings at a6e7a02 (f6d546f, the uncompiled
