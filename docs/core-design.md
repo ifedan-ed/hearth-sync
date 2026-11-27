@@ -229,7 +229,9 @@ every listed node planned again): the scan and hash queues, the missing
 items, a name clash's listed nodes by the node holding the name, the
 refused moves, the folders deleted child by child, mount roots absent
 on disk, the folders whose read the disk refused and the files the
-system refused the engine reading (both read again on the slow timer), when free space is measured next for what waits for space.
+system refused the engine reading (both read again on the slow timer),
+the last request of each node that Hearth refused for the state it
+assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space.
 None outlives its node: the batch that removes a node from the
 store is followed, once committed, by `Engine::forget_node`, which
 drops it from every one of them. Otherwise a later batch would write for

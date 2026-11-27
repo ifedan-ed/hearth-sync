@@ -24,6 +24,10 @@
 //!   before, or a finish sent) is settled from Hearth's side before the
 //!   item's present state decides anything: its own echo is paired with
 //!   its node (8.5), never downloaded as somebody else's.
+//! - No request Hearth refused for the state it assumed (412, 404, 409)
+//!   is sent again unchanged: the refusal makes the mount's feed be read
+//!   before the next plan, and an operation about to repeat it reads the
+//!   entry instead (E23).
 //! - No entry leaves the remote picture because of a 404 (R22 part 4), and
 //!   an answer that cannot be true is not applied (part 3).
 //! - "Hearth's trash has it" is recorded for a held file only when a
@@ -96,6 +100,11 @@ struct Fail {
     mount_down: Option<(crate::ids::MountId, Option<u64>)>,
     /// Whose quota a 507 said is used up (R35).
     quota_owner: Option<String>,
+    /// Hearth refused the request because the entry, its condition or
+    /// its place is not what was assumed (412, 404, 409 and their kin):
+    /// the same request is not sent again before Hearth's present state
+    /// is read (E23, `Engine::refused`).
+    refusal: bool,
 }
 
 impl Fail {
@@ -108,6 +117,7 @@ impl Fail {
             not_found: false,
             mount_down: None,
             quota_owner: None,
+            refusal: false,
         }
     }
 
@@ -119,6 +129,7 @@ impl Fail {
         let mut f = Fail::new(classify_remote(e));
         f.entry = e.entry().cloned();
         f.not_found = e.code() == Some(&ErrorCode::NotFound);
+        f.refusal = e.code().is_some_and(refuses_the_assumed_state);
         f.mount_down = super::remote_sync::mount_named_down(e);
         if let RemoteError::Api(a) = e
             && a.code == ErrorCode::Quota
@@ -136,6 +147,50 @@ impl Fail {
         self.rescan.extend(n);
         self
     }
+}
+
+/// Whether an error code says that the entry, the condition or the place
+/// a request named is not as the engine assumed: a refusal that the same
+/// request would meet again until Hearth's state is read anew (E23). Not
+/// the codes of a transfer's own life (a session gone, a range, a cursor),
+/// whose repeat is a new session or read and not the same request.
+fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::Precondition
+            | ErrorCode::NotFound
+            | ErrorCode::Exists
+            | ErrorCode::IsFolder
+            | ErrorCode::NotFolder
+            | ErrorCode::IntoItself
+            | ErrorCode::HashUnknown
+    )
+}
+
+/// Whether two operations would send the same request: the same kind,
+/// node, condition, target and content. The journal's own fields (id,
+/// state, tries, times) do not count.
+fn same_request(a: &OpRow, b: &OpRow) -> bool {
+    a.kind == b.kind
+        && a.node == b.node
+        && a.condition == b.condition
+        && a.target_parent == b.target_parent
+        && a.target_name == b.target_name
+        && a.expect_hash == b.expect_hash
+}
+
+/// A request Hearth refused for the state it assumed (E23): the
+/// operation as it was planned and the node's entry id at that moment.
+#[derive(Clone, Debug)]
+pub(super) struct Refused {
+    /// The refused operation.
+    op: OpRow,
+    /// The node's entry on Hearth when it was refused.
+    remote: Option<RemoteId>,
+    /// The entry, read after the refusal, left Hearth's picture as it
+    /// was: the request was sent once more, and a second refusal of it
+    /// cannot be true.
+    confirmed: bool,
 }
 
 fn fail(f: Fail) -> EngineResult<Outcome> {
@@ -312,6 +367,15 @@ impl<S: Store> Engine<S> {
         if super::plan_pass::needs_root_check(op.kind) && !self.root_is_ours(env)? {
             return Ok(());
         }
+        if op.state == OpState::Planned
+            && self
+                .refused
+                .get(&op.node)
+                .is_some_and(|r| !r.confirmed && same_request(&r.op, &op))
+            && !self.read_before_repeating(env, &op)?
+        {
+            return Ok(());
+        }
         let outcome = match op.kind {
             OpKind::Download => self.op_download(env, op.clone())?,
             OpKind::MkdirLocal => self.op_mkdir_local(env, &op)?,
@@ -329,8 +393,10 @@ impl<S: Store> Engine<S> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
             Outcome::Done(w) => {
-                // A transfer that verified ends the count of failed ones.
+                // A transfer that verified ends the count of failed ones;
+                // a request that went through ends a refusal's hold.
                 self.mismatches.remove(&op.node);
+                self.refused.remove(&op.node);
                 let mut b = vec![Write::DelOp(op.id)];
                 let gone = w
                     .iter()
@@ -526,6 +592,51 @@ impl<S: Store> Engine<S> {
                     self.note_not_found(&named)?;
                 }
                 let mut b = Vec::new();
+                let mut confirmed_twice = None;
+                let mut list_instead = false;
+                if f.refusal {
+                    // E23: Hearth is not as the plan assumed. Its state is
+                    // read again before anything is planned (a feed round
+                    // of the mount; for an upload with a session, once
+                    // R26's abort is answered), and the same request is
+                    // not sent again before the entry is read
+                    // (`read_before_repeating`).
+                    let rec = self.rec(op.node)?;
+                    let remote = rec
+                        .as_ref()
+                        .and_then(|r| r.remote.as_ref())
+                        .map(|r| r.id.clone());
+                    let again = self
+                        .refused
+                        .remove(&op.node)
+                        .filter(|r| r.confirmed && same_request(&r.op, &op));
+                    if let Some(r) = again {
+                        // Refused again after Hearth's state was read and
+                        // explained nothing. With an entry that says the
+                        // condition holds, an answer that cannot be true
+                        // (6.6 rule 9): the mount is resynced. Without one
+                        // (a create), the item is listed and waits for a
+                        // change.
+                        let mount = rec.map(|x| x.remote.map_or(x.mount, |y| y.mount));
+                        if r.remote.is_some() {
+                            confirmed_twice = mount;
+                        } else {
+                            list_instead = true;
+                        }
+                    } else {
+                        self.refused.insert(
+                            op.node,
+                            Refused {
+                                op: op.clone(),
+                                remote,
+                                confirmed: false,
+                            },
+                        );
+                        if !has_session(&op) {
+                            self.feed_round_before_planning(op.node, &mut b)?;
+                        }
+                    }
+                }
                 if has_session(&op) {
                     // R26: abort before the node is planned again.
                     let mut op2 = op.clone();
@@ -547,10 +658,75 @@ impl<S: Store> Engine<S> {
                 if let Some(e) = f.entry {
                     self.take_in_entry(env, op.node, &e)?;
                 }
+                if let Some(mount) = confirmed_twice {
+                    self.cannot_be_true(env, &[mount].into())?;
+                }
+                if list_instead {
+                    let why = "Hearth refused this request again, and nothing it said explains why";
+                    if has_session(&op) {
+                        // Listed once R26's abort is answered.
+                        self.after_abort
+                            .insert(op.id, (ProblemKind::Refused, why.into()));
+                    } else {
+                        let w = self.problem_write(
+                            Subject::Node(op.node),
+                            ProblemKind::Refused,
+                            why.into(),
+                            now,
+                        )?;
+                        self.commit(vec![w, Write::ClearDirty(op.node)])?;
+                    }
+                }
             }
             Failure::Stop(r) => self.stop(r),
         }
         Ok(())
+    }
+
+    /// An operation about to send the very request Hearth refused for the
+    /// state it assumed (E23). Before it goes out again the entry is read
+    /// by its id (sync-api.md 6.5, "for refreshing one entry after a
+    /// 412"). If the answer changes Hearth's picture, the operation is
+    /// dropped and the node planned again from it. If the picture stands
+    /// as it was, the answer is true and the request is sent once more;
+    /// a second refusal of it cannot be true (6.6 rule 9), and `fail_op`
+    /// resyncs the mount. For a node with no entry (a create refused for
+    /// its place) the feed round read since is the news; a second refusal
+    /// lists it, to wait for a change. True when the operation is to be
+    /// sent now.
+    fn read_before_repeating(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<bool> {
+        let id = self.refused.get(&op.node).and_then(|r| r.remote.clone());
+        let Some(id) = id else {
+            // No entry to read (a create refused for its place): the feed
+            // round the refusal asked for was Hearth's news, and the
+            // request goes once more.
+            if let Some(r) = self.refused.get_mut(&op.node) {
+                r.confirmed = true;
+            }
+            return Ok(true);
+        };
+        let info = match env.remote.entry(&id) {
+            Ok(i) => i,
+            Err(e) => {
+                // A 404 is the feed's to explain (rule 8); the hold stays.
+                let mut f = Fail::remote(&e);
+                f.refusal = false;
+                self.fail_op(env, op.clone(), f)?;
+                return Ok(false);
+            }
+        };
+        let before = self.rec(op.node)?.and_then(|r| r.remote);
+        self.take_in_entry(env, op.node, &info.entry)?;
+        let after = self.rec(op.node)?.and_then(|r| r.remote);
+        if before == after {
+            if let Some(r) = self.refused.get_mut(&op.node) {
+                r.confirmed = true;
+            }
+            return Ok(true);
+        }
+        self.runtime.remove(&op.id);
+        self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)])?;
+        Ok(false)
     }
 
     /// A transfer of `what` whose bytes failed their hash check (I5 holds:
@@ -670,7 +846,29 @@ impl<S: Store> Engine<S> {
             // stands it is refused and listed again.
             None => b.push(Write::MarkDirty(op.node)),
         }
+        if self.refused.contains_key(&op.node) {
+            // E23: a refusal gave the session up; Hearth's state is read
+            // before the node is planned again.
+            self.feed_round_before_planning(op.node, &mut b)?;
+        }
         self.commit(b)
+    }
+
+    /// E23: the node's mount is read to the end of its feed before the
+    /// next plan (planning waits for every mount to be caught up), so a
+    /// refusal's news, an edit, a removal or a restore's new epoch, is
+    /// known before the node is planned again. Durable with `batch`.
+    fn feed_round_before_planning(&mut self, n: NodeId, batch: &mut Batch) -> EngineResult<()> {
+        let Some(rec) = self.rec(n)? else {
+            return Ok(());
+        };
+        let mount = rec.remote.map_or(rec.mount, |r| r.mount);
+        if let Some(mut m) = self.store.mounts()?.into_iter().find(|m| m.id == mount) {
+            m.caught_up = false;
+            self.wake.insert(m.id.clone());
+            batch.push(Write::PutMount(m));
+        }
+        Ok(())
     }
 
     /// R24 (c): a download between its swap and its check leaves the
