@@ -1,8 +1,11 @@
 //! The control socket: how `status`, `pause`, `folders` and the other
 //! commands reach the client that is running.
 //!
-//! A Unix socket in the home folder (which only its owner can enter).
-//! One request and one reply per connection, each one line of JSON.
+//! A Unix socket in the home folder. One request and one reply per
+//! connection, each one line of JSON. Whoever can connect can pause,
+//! approve and confirm, so only the owner can: `run` refuses a home that
+//! is not its owner's alone (mode 0700), and the socket itself is made
+//! 0600.
 //!
 //! Invariants:
 //!
@@ -13,6 +16,7 @@
 //!   loop always finds it.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -98,6 +102,10 @@ pub(crate) fn serve(path: &Path, deliver: impl Fn(Asked) + Send + 'static) -> Cl
         Err(e) => return Err(context("cannot remove the old control socket")(e)),
     }
     let listener = UnixListener::bind(path).map_err(context("cannot open the control socket"))?;
+    // Between the two calls the socket has the mode the process's mask
+    // gives it; the home, which nobody else can enter, covers that moment.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(context("cannot set the control socket's mode"))?;
     std::thread::Builder::new()
         .name("hearth-sync-control".into())
         .spawn(move || {
@@ -162,4 +170,82 @@ pub(crate) fn ask(path: &Path, request: &Request) -> CliResult<Option<Reply>> {
     serde_json::from_str(&line)
         .map(Some)
         .map_err(|e| CliError::new(format!("the running client's answer cannot be read: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn a_request_is_delivered_and_its_reply_comes_back() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("control.sock");
+        // No client running: nothing to ask.
+        assert!(ask(&path, &Request::Status).unwrap().is_none());
+        // A socket file left by a client that was killed is replaced.
+        std::fs::write(&path, "").unwrap();
+        serve(&path, |(request, reply): Asked| {
+            let text = match request {
+                Request::Exclude { path } => format!("left out: {path}"),
+                Request::Pause => "paused".into(),
+                other => format!("{other:?}"),
+            };
+            let answer = if text == "paused" {
+                Reply::Refused { text }
+            } else {
+                Reply::Done { text }
+            };
+            let _ = reply.send(answer);
+        })
+        .unwrap();
+        // Note 32: the socket is its owner's alone.
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        let asked = Request::Exclude {
+            path: "Photos/Raw".into(),
+        };
+        match ask(&path, &asked).unwrap() {
+            Some(Reply::Done { text }) => assert_eq!(text, "left out: Photos/Raw"),
+            other => panic!("{other:?}"),
+        }
+        // One connection after another, each with its own reply.
+        match ask(&path, &Request::Pause).unwrap() {
+            Some(Reply::Refused { text }) => assert_eq!(text, "paused"),
+            other => panic!("{other:?}"),
+        }
+        // What is not a request is refused without reaching the loop.
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream
+            .write_all(b"{\"ask\":\"format-the-disk\"}\n")
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        match serde_json::from_str::<Reply>(&line).unwrap() {
+            Reply::Refused { text } => assert!(text.starts_with("not a request"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_loop_that_drops_the_request_is_told_as_no_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("control.sock");
+        // The sender of the reply is dropped without a word, as when the
+        // loop ended between taking the request and answering it.
+        serve(&path, |(_, reply): Asked| drop(reply)).unwrap();
+        match ask(&path, &Request::Stop).unwrap() {
+            Some(Reply::Refused { text }) => assert!(text.contains("did not answer"), "{text}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn requests_and_replies_are_one_line_of_json() {
+        let asked = Request::Include { path: "a/b".into() };
+        let line = serde_json::to_string(&asked).unwrap();
+        assert_eq!(line, r#"{"ask":"include","path":"a/b"}"#);
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), asked);
+        let reply = serde_json::to_string(&Reply::Done { text: "ok".into() }).unwrap();
+        assert_eq!(reply, r#"{"reply":"done","text":"ok"}"#);
+    }
 }

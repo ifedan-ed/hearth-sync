@@ -13,12 +13,22 @@
 //!   token after a rotation (sync-api.md 3.4), and two engines on one
 //!   database would undo each other.
 //! - The settings file is replaced whole (written beside itself, flushed,
-//!   renamed, the folder flushed), and the home is readable by its owner
-//!   only.
+//!   renamed, the folder flushed).
+//! - The home is its owner's alone: mode 0700 and owned by whoever runs
+//!   the client, or `connect` and `run` refuse to use it. The settings,
+//!   the token, the lock, the state database (every name and hash) and
+//!   the control socket are made 0600 as well, so nothing here leans on
+//!   the process's mask.
+//! - "Connected" is the settings file, written last at `connect` and
+//!   removed last at `disconnect`: the state database never outlives it.
+//!   A database found without settings is what a `disconnect` cut short
+//!   left behind, and `connect` removes it before it does anything else,
+//!   so a new device never runs on another one's state (I12: the database
+//!   is a cache, and removing it is always safe).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -39,22 +49,17 @@ pub(crate) struct VolumeSettings {
 pub(crate) struct Settings {
     /// The server's origin (`https://hearth.example`).
     pub(crate) server: String,
-    /// The instance connected to, for showing; the engine keeps its own
-    /// record and is the one that checks it.
-    pub(crate) instance_id: String,
     /// The synced folder, absolute.
     pub(crate) root: PathBuf,
     /// The device's name as given at sign-in (conflict copies carry it).
     pub(crate) device_name: String,
-    /// The device's id on the server.
-    pub(crate) device_id: String,
-    /// Whose files these are.
+    /// Whose files these are, for showing.
     pub(crate) username: String,
     /// What the root's volume does with names.
     pub(crate) volume: VolumeSettings,
     /// Folders the person chose not to sync that the engine has not been
-    /// told of yet (they are not on Hearth's listing so far), as paths
-    /// from the root with `/` between names.
+    /// told of yet (they are on neither side so far), as paths from the
+    /// root with `/` between names.
     pub(crate) exclude_pending: Vec<String>,
     /// The person paused syncing; kept across restarts.
     pub(crate) paused: bool,
@@ -120,13 +125,73 @@ impl Home {
         self.dir.join("control.sock")
     }
 
-    /// Makes the folder, readable by its owner only.
+    /// Makes the folder if it is not there, for its owner only, and
+    /// checks that it is (`check_private`).
     pub(crate) fn create(&self) -> CliResult<()> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.dir)
-            .map_err(|e| io("cannot make", &self.dir, &e))
+            .map_err(|e| io("cannot make", &self.dir, &e))?;
+        self.check_private()
+    }
+
+    /// Refuses a home that others can enter or that is someone else's: a
+    /// folder made earlier and named with `--home` is used with the mode
+    /// it has, and everything in it would be open to whoever can enter.
+    pub(crate) fn check_private(&self) -> CliResult<()> {
+        let meta = match fs::metadata(&self.dir) {
+            Ok(m) => m,
+            // Not there: nothing is connected here, and whoever needs the
+            // settings says so.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io("cannot look at", &self.dir, &e)),
+        };
+        if !meta.is_dir() {
+            return Err(CliError::new(format!(
+                "{} is not a folder",
+                self.dir.display()
+            )));
+        }
+        if meta.uid() != rustix::process::getuid().as_raw() {
+            return Err(CliError::new(format!(
+                "{} belongs to another user; the client's own folder must be yours",
+                self.dir.display()
+            )));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(CliError::new(format!(
+                "{} can be entered by others (mode {:o}); make it yours alone: chmod 700 {}",
+                self.dir.display(),
+                meta.mode() & 0o777,
+                self.dir.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Makes sure the state database is a file only its owner can read
+    /// before the store opens it: an empty file with mode 0600 if there
+    /// is none (the store then fills it, and gives its journal files the
+    /// same mode), and the mode set right on files that are there.
+    pub(crate) fn prepare_state(&self) -> CliResult<()> {
+        let path = self.state_path();
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| io("cannot open", &path, &e))?;
+        for name in STATE_FILES {
+            let p = self.dir.join(name);
+            match fs::set_permissions(&p, fs::Permissions::from_mode(0o600)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io("cannot set the mode of", &p, &e)),
+            }
+        }
+        Ok(())
     }
 
     /// Whether a device is connected here.
@@ -198,16 +263,11 @@ impl Home {
             .map_err(|e| io("cannot flush", &self.dir, &e))
     }
 
-    /// Removes the settings and the state database (after a disconnect).
-    /// The synced folder is not touched.
-    pub(crate) fn forget(&self) -> CliResult<()> {
-        for name in [
-            "settings.json",
-            "state.db",
-            "state.db-wal",
-            "state.db-shm",
-            "control.sock",
-        ] {
+    /// Removes the state database and whatever else a running client
+    /// left (never the settings or the token). The synced folder is not
+    /// touched.
+    pub(crate) fn remove_state(&self) -> CliResult<()> {
+        for name in STATE_FILES.iter().chain(&["control.sock"]) {
             let p = self.dir.join(name);
             match fs::remove_file(&p) {
                 Ok(()) => {}
@@ -217,7 +277,29 @@ impl Home {
         }
         Ok(())
     }
+
+    /// Forgets the device here (after a disconnect): the state database
+    /// first, the settings last, so that whatever cuts this short leaves
+    /// either a connected device with a database to rebuild or nothing
+    /// that says "connected", never a database without its device. The
+    /// synced folder is not touched.
+    pub(crate) fn forget(&self) -> CliResult<()> {
+        self.remove_state()?;
+        let p = self.settings_path();
+        match fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io("cannot remove", &p, &e)),
+        }
+        File::open(&self.dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| io("cannot flush", &self.dir, &e))
+    }
 }
+
+/// The state database's files: the database and SQLite's two journal
+/// files beside it.
+const STATE_FILES: [&str; 3] = ["state.db", "state.db-wal", "state.db-shm"];
 
 /// Refuses a home inside the root or a root inside the home (both as the
 /// system resolves them).
@@ -232,4 +314,172 @@ pub(crate) fn check_apart(home: &Path, root: &Path) -> CliResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(root: &Path) -> Settings {
+        Settings {
+            server: "https://hearth.example".into(),
+            root: root.to_path_buf(),
+            device_name: "Laptop".into(),
+            username: "ada".into(),
+            volume: VolumeSettings {
+                case_insensitive: false,
+                windows_names: false,
+                max_name_bytes: Some(255),
+            },
+            exclude_pending: vec!["Photos/Raw".into()],
+            paused: true,
+        }
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().mode() & 0o777
+    }
+
+    #[test]
+    fn settings_are_saved_whole_and_loaded_as_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let home = Home::locate(Some(&d.path().join("home"))).unwrap();
+        assert!(
+            home.load()
+                .unwrap_err()
+                .to_string()
+                .contains("no device is connected")
+        );
+        assert!(!home.is_connected());
+        home.create().unwrap();
+        let first = settings(Path::new("/srv/files"));
+        // A leftover of a save that died half way does not stand in the way.
+        fs::write(home.dir().join("settings.json.new"), "half").unwrap();
+        home.save(&first).unwrap();
+        assert!(home.is_connected());
+        assert_eq!(home.load().unwrap(), first);
+        assert!(!home.dir().join("settings.json.new").exists());
+        assert_eq!(mode(&home.dir().join("settings.json")), 0o600);
+        let mut second = first.clone();
+        second.paused = false;
+        second.exclude_pending.clear();
+        home.save(&second).unwrap();
+        assert_eq!(home.load().unwrap(), second);
+        // A key of an older version (the device's id, the instance's) is
+        // ignored.
+        let mut json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.dir().join("settings.json")).unwrap())
+                .unwrap();
+        json["device_id"] = "d_81".into();
+        fs::write(home.dir().join("settings.json"), json.to_string()).unwrap();
+        assert_eq!(home.load().unwrap(), second);
+        fs::write(home.dir().join("settings.json"), "{").unwrap();
+        assert!(
+            home.load()
+                .unwrap_err()
+                .to_string()
+                .contains("cannot be read")
+        );
+    }
+
+    #[test]
+    fn the_lock_is_held_by_one_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let home = Home::locate(Some(&d.path().join("home"))).unwrap();
+        home.create().unwrap();
+        let held = home.lock().unwrap();
+        let second = home.lock().unwrap_err().to_string();
+        assert!(second.contains("is running"), "{second}");
+        drop(held);
+        home.lock().unwrap();
+        assert_eq!(mode(&home.dir().join("lock")), 0o600);
+    }
+
+    #[test]
+    fn the_home_and_the_root_must_not_contain_each_other() {
+        let d = tempfile::tempdir().unwrap();
+        let (home, root) = (d.path().join("home"), d.path().join("root"));
+        fs::create_dir_all(home.join("inner")).unwrap();
+        fs::create_dir_all(root.join("inner")).unwrap();
+        check_apart(&home, &root).unwrap();
+        assert!(check_apart(&home, &home).is_err());
+        assert!(check_apart(&home.join("inner"), &home).is_err());
+        assert!(check_apart(&root, &root.join("inner")).is_err());
+        // Through a link, too: both are compared as the system resolves them.
+        std::os::unix::fs::symlink(&root, d.path().join("link")).unwrap();
+        assert!(check_apart(&d.path().join("link/inner"), &root).is_err());
+        assert!(check_apart(&d.path().join("missing"), &root).is_err());
+        // A name that only begins like the other is another folder.
+        fs::create_dir_all(d.path().join("root-2")).unwrap();
+        check_apart(&d.path().join("root-2"), &root).unwrap();
+    }
+
+    /// Finding 12 of the review of 2026-11-27: `forget` removed the
+    /// settings first and stopped at the first error, so a `disconnect`
+    /// cut short left a state database that the next `connect` (perhaps
+    /// to another account) ran on.
+    #[test]
+    fn finding_12_forgetting_removes_the_database_first_and_the_settings_last() {
+        let d = tempfile::tempdir().unwrap();
+        let home = Home::locate(Some(&d.path().join("home"))).unwrap();
+        home.create().unwrap();
+        home.save(&settings(Path::new("/srv/files"))).unwrap();
+        fs::write(home.state_path(), "db").unwrap();
+        fs::write(home.dir().join("state.db-shm"), "shm").unwrap();
+        // Something that cannot be removed where a journal file would be:
+        // the removal fails part way.
+        fs::create_dir(home.dir().join("state.db-wal")).unwrap();
+        assert!(home.forget().is_err());
+        // Cut short, the device is still connected: nothing claims
+        // otherwise, and `disconnect` can be run again.
+        assert!(home.is_connected());
+        assert!(!home.state_path().exists());
+        fs::remove_dir(home.dir().join("state.db-wal")).unwrap();
+        home.forget().unwrap();
+        assert!(!home.is_connected());
+        assert!(!home.dir().join("state.db-shm").exists());
+        // What `connect` does first with a database it finds and no
+        // settings (a `forget` of an older version, cut short).
+        fs::write(home.state_path(), "another device's").unwrap();
+        fs::write(home.dir().join("state.db-wal"), "wal").unwrap();
+        home.remove_state().unwrap();
+        assert!(!home.state_path().exists());
+        assert!(!home.dir().join("state.db-wal").exists());
+        home.forget().unwrap();
+    }
+
+    /// Note 32 of the review of 2026-11-27: a home that already existed
+    /// was used with the mode it had, and the state database took the
+    /// process's mask.
+    #[test]
+    fn note_32_the_home_must_be_its_owners_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("home");
+        let home = Home::locate(Some(&dir)).unwrap();
+        // Not there yet: nothing to refuse.
+        home.check_private().unwrap();
+        home.create().unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        for loose in [0o750, 0o705, 0o701, 0o777] {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(loose)).unwrap();
+            let e = home.check_private().unwrap_err().to_string();
+            assert!(e.contains("chmod 700"), "{e}");
+            assert!(home.create().is_err());
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        home.check_private().unwrap();
+        // The database: made 0600, and put right if it was looser.
+        home.prepare_state().unwrap();
+        assert_eq!(mode(&home.state_path()), 0o600);
+        fs::set_permissions(home.state_path(), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(dir.join("state.db-wal"), "").unwrap();
+        fs::set_permissions(dir.join("state.db-wal"), fs::Permissions::from_mode(0o644)).unwrap();
+        home.prepare_state().unwrap();
+        assert_eq!(mode(&home.state_path()), 0o600);
+        assert_eq!(mode(&dir.join("state.db-wal")), 0o600);
+        // A file where the home should be.
+        let file = d.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(Home::locate(Some(&file)).unwrap().check_private().is_err());
+    }
 }

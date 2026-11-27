@@ -29,6 +29,14 @@ signal-hook = { version = "0.3", default-features = false, features = ["iterator
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Randomness for the root marker and the backoff's jitter.
 getrandom = "0.3"
+# Who runs the program, to check that the client's own folder is theirs.
+rustix = { version = "1.1", features = ["process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The core's fake disk, fake Hearth and clock, to drive the host's loop.
+hearth-sync-core = { path = "../core", features = ["testkit"] }
+# Scratch folders for the tests, made under the build directory.
+tempfile = "3"
 
 [lints]
 workspace = true

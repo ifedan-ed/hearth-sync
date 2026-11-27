@@ -25,7 +25,9 @@
 //!
 //! - A request is sent once; no write is ever repeated here.
 //! - The token goes only to the origin given at sign-in, over HTTPS (or
-//!   to a loopback address), and never into a log or an error text.
+//!   to a loopback address), and never into a log, an error text or a
+//!   `Debug` output: no type that holds a token, the grant's verifier or
+//!   an answer's body derives `Debug` (the tests format each of them).
 //! - Nothing of an answer is passed on unchecked, and nothing is passed
 //!   on from an answer that is not Hearth's or not this instance's.
 //!
@@ -46,7 +48,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-pub use client::{Device, HttpRemote, WaitGate, user_agent};
+pub use client::{HttpRemote, WaitGate, user_agent};
 pub use grant::{Approval, Connected, Grant, GrantError, Poll, SignIn};
 pub use http::{AddressError, Origin};
 pub use token::{StoredToken, TokenStore, TokenStoreError, is_sync_token};

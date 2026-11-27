@@ -5,9 +5,14 @@
 //! Invariants:
 //!
 //! - `approval` is sent only to a server whose hello lists
-//!   `grant-browser` (a server without it refuses the unknown field); a
+//!   `grant-browser` (a server without it refuses the unknown field, and
+//!   gets exactly the request of the contract before that feature); a
 //!   grant's answer must be of the kind asked for: a code grant has a
 //!   code, a browser grant has none.
+//! - A browser grant's page is given to the caller only if it is an
+//!   address of the origin signed in to (scheme, host and port, parsed):
+//!   the caller hands it to a program on the person's machine, and the
+//!   server's answer must not choose what that program is given.
 //! - The verifier is 32 bytes from the operating system's random source,
 //!   lives only in memory, and travels only in the poll (3.1): what is
 //!   sent first is its SHA-256.
@@ -27,7 +32,6 @@ use sha2::{Digest, Sha256};
 use ureq::Agent;
 use ureq::http::Method;
 
-use crate::client::Device;
 use crate::http::{self, Call, Origin};
 use crate::token::{StoredToken, is_sync_token};
 use crate::wire;
@@ -49,8 +53,10 @@ pub struct Grant {
     /// approved in the browser.
     pub code: Option<String>,
     /// Hearth's page for this grant. For a browser grant it is opened on
-    /// this machine and never handed on; for a code grant it is shown
-    /// with the code. It never carries the code.
+    /// this machine and never handed on, and it is an address of the
+    /// origin signed in to (checked when the grant was started); for a
+    /// code grant it is shown with the code, for the person to read. It
+    /// never carries the code.
     pub verify_url: String,
     /// Seconds until the grant ends undecided.
     pub expires_in_s: u64,
@@ -75,8 +81,8 @@ impl fmt::Debug for Grant {
 pub struct Connected {
     /// The token, to be stored durably before anything else is done.
     pub token: StoredToken,
-    /// The device as the server made it.
-    pub device: Device,
+    /// The device's name as the server keeps it.
+    pub device_name: String,
     /// The person's username.
     pub username: String,
     /// The person's name for showing.
@@ -179,12 +185,6 @@ impl SignIn {
         })
     }
 
-    /// The instance signed in to.
-    #[must_use]
-    pub fn instance_id(&self) -> &str {
-        &self.instance
-    }
-
     /// Whether this server offers approval in the browser (the feature
     /// `grant-browser`). Without it only [`Approval::Code`] can be asked.
     #[must_use]
@@ -199,7 +199,8 @@ impl SignIn {
     ///
     /// As any request; `Lost` when the system has no randomness to give,
     /// when browser approval is asked of a server that does not offer
-    /// it, or when the answer is not a grant of the kind asked for.
+    /// it, when the answer is not a grant of the kind asked for, or when
+    /// a browser grant's page is not an address of this server.
     pub fn start(
         &self,
         name: &str,
@@ -240,6 +241,11 @@ impl SignIn {
                 "a grant of another kind than the one asked for".into(),
             ));
         }
+        if approval == Approval::Browser && !self.origin.holds(&g.verify_url) {
+            return Err(RemoteError::Lost(
+                "a page to open that is not an address of this Hearth".into(),
+            ));
+        }
         Ok(Grant {
             code: g.code,
             verify_url: g.verify_url,
@@ -275,7 +281,10 @@ impl SignIn {
                 token: t.token,
                 since_s: now_s(),
             },
-            device: Device::read(t.device),
+            device_name: t
+                .device
+                .name()
+                .map_err(|e| GrantError::Remote(http::unreadable(&e)))?,
             username: t.user.username,
             display_name: t.user.display_name,
             instance_id: t.instance_id,

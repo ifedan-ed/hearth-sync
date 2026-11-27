@@ -4,7 +4,10 @@
 //!
 //! Invariant: a report is read from one observation of the engine and
 //! changes nothing. It says what is not synced and why (I10), never more
-//! than the engine itself holds.
+//! than the engine itself holds. "Up to date" is said only when the host
+//! knows of nothing to the contrary (crates/cli/src/host.rs has the
+//! conditions), and it is "as of the last look": a change younger than
+//! the watcher's quiet half second is known to nobody yet.
 
 use std::fmt::Write as _;
 
@@ -18,11 +21,11 @@ pub(crate) enum State {
     Starting,
     /// Changes are being read or made.
     Syncing,
-    /// Nothing left to do; waiting for changes.
+    /// Nothing left to do as far as anyone knows; waiting for changes.
     UpToDate,
     /// The person paused it.
     PausedByYou,
-    /// Hearth cannot be reached; trying again.
+    /// Hearth cannot be reached, or answers "later"; trying again.
     Offline,
     /// A guard stopped it; `stopped` says which and what to do.
     Stopped,
@@ -51,8 +54,8 @@ pub(crate) struct MountLine {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FolderLine {
     pub(crate) path: String,
-    /// `synced`, `not synced`, or `waiting` (chosen, not on Hearth's
-    /// listing yet).
+    /// `synced`, `not synced`, or `waiting` (chosen as not synced, and on
+    /// neither side yet).
     pub(crate) state: String,
 }
 
@@ -74,9 +77,14 @@ pub(crate) struct StatusReport {
     pub(crate) state: State,
     /// Why it stopped and what to do, when `state` is `stopped`.
     pub(crate) stopped: Option<String>,
+    /// Whether the synced folder is being watched. When it is not,
+    /// changes in it are found by the periodic scan only.
+    pub(crate) watching: bool,
     pub(crate) server: String,
     pub(crate) root: String,
     pub(crate) device: String,
+    /// Whose files these are (the username the device was connected as).
+    pub(crate) user: String,
     pub(crate) files: u64,
     pub(crate) folders: u64,
     /// Operations in flight.
@@ -90,7 +98,7 @@ pub(crate) struct StatusReport {
     /// Items the ignore rules keep out.
     pub(crate) ignored: u64,
     pub(crate) mass_change: Vec<MassChangeLine>,
-    /// Folders chosen as not synced that Hearth has not listed yet.
+    /// Folders chosen as not synced that neither side has yet.
     pub(crate) exclude_pending: Vec<String>,
 }
 
@@ -101,9 +109,9 @@ impl StatusReport {
         let state = match self.state {
             State::Starting => "starting",
             State::Syncing => "syncing",
-            State::UpToDate => "up to date",
+            State::UpToDate => "up to date, as of the last look",
             State::PausedByYou => "paused (hearth-sync resume to go on)",
-            State::Offline => "Hearth cannot be reached; trying again",
+            State::Offline => "Hearth cannot be reached or refuses; trying again",
             State::Stopped => "stopped",
         };
         // Writing into a String cannot fail.
@@ -111,10 +119,17 @@ impl StatusReport {
         if let Some(why) = &self.stopped {
             let _ = writeln!(out, "  {why}");
         }
+        if !self.watching {
+            let _ = writeln!(
+                out,
+                "  the synced folder is not being watched: changes in it are found by the \
+                 periodic scan only"
+            );
+        }
         let _ = writeln!(
             out,
-            "{} <-> {}  (device {})",
-            self.root, self.server, self.device
+            "{} <-> {}  (device {}, of {})",
+            self.root, self.server, self.device, self.user
         );
         let _ = writeln!(
             out,
@@ -143,7 +158,7 @@ impl StatusReport {
         if !self.exclude_pending.is_empty() {
             let _ = writeln!(
                 out,
-                "not synced once Hearth lists them: {}",
+                "not synced once they appear: {}",
                 self.exclude_pending.join(", ")
             );
         }
@@ -175,4 +190,146 @@ pub(crate) fn render_folders(folders: &[FolderLine]) -> String {
         out.push_str("no folders yet (Hearth's listing has not been read)\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(state: State) -> StatusReport {
+        StatusReport {
+            state,
+            stopped: None,
+            watching: true,
+            server: "https://hearth.example".into(),
+            root: "/home/ada/Hearth".into(),
+            device: "Laptop".into(),
+            user: "ada".into(),
+            files: 12,
+            folders: 3,
+            in_flight: 0,
+            mounts: vec![
+                MountLine {
+                    id: "home".into(),
+                    path: String::new(),
+                    selected: true,
+                    settled: true,
+                },
+                MountLine {
+                    id: "share:7".into(),
+                    path: "Shared/Plans".into(),
+                    selected: true,
+                    settled: false,
+                },
+                MountLine {
+                    id: "share:8".into(),
+                    path: "Shared/Old".into(),
+                    selected: false,
+                    settled: false,
+                },
+            ],
+            problems: Vec::new(),
+            conflicts: Vec::new(),
+            held: 2,
+            ignored: 5,
+            mass_change: Vec::new(),
+            exclude_pending: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_settled_report_is_rendered_line_by_line() {
+        assert_eq!(
+            report(State::UpToDate).render(),
+            "up to date, as of the last look\n\
+             /home/ada/Hearth <-> https://hearth.example  (device Laptop, of ada)\n\
+             12 files, 3 folders; 0 in flight; 2 removed by sync kept; 5 ignored\n\
+             mount Shared/Plans: reading\n\
+             mount Shared/Old: not synced\n\
+             nothing is left out\n"
+        );
+    }
+
+    #[test]
+    fn every_state_has_its_words() {
+        for (state, words) in [
+            (State::Starting, "starting"),
+            (State::Syncing, "syncing"),
+            (State::PausedByYou, "paused (hearth-sync resume to go on)"),
+            (
+                State::Offline,
+                "Hearth cannot be reached or refuses; trying again",
+            ),
+            (State::Stopped, "stopped"),
+        ] {
+            assert_eq!(report(state).render().lines().next(), Some(words));
+        }
+    }
+
+    #[test]
+    fn what_waits_and_what_is_left_out_is_listed() {
+        let mut r = report(State::Stopped);
+        r.stopped = Some("a large number of files would be removed; see below".into());
+        r.watching = false;
+        r.mass_change = vec![MassChangeLine {
+            mount: "home".into(),
+            side: "Hearth".into(),
+            count: 80,
+            total: 200,
+            examples: vec!["Docs/a.txt".into()],
+        }];
+        r.exclude_pending = vec!["Photos/Raw".into()];
+        r.conflicts = vec!["Docs/a (conflict, Laptop).txt".into()];
+        r.problems = vec![ProblemLine {
+            path: "Docs/link".into(),
+            kind: "Symlink".into(),
+            reason: "symbolic links are not synced".into(),
+        }];
+        let text = r.render();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "stopped");
+        assert_eq!(
+            lines[1],
+            "  a large number of files would be removed; see below"
+        );
+        assert!(lines[2].starts_with("  the synced folder is not being watched"));
+        assert!(lines.contains(
+            &"waiting for you: 80 of 200 files in home would be removed or overwritten on Hearth"
+        ));
+        assert!(lines.contains(&"    Docs/a.txt"));
+        assert!(lines.contains(&"  hearth-sync approve    lets it go on"));
+        assert!(lines.contains(&"not synced once they appear: Photos/Raw"));
+        assert!(lines.contains(&"1 conflict copies:"));
+        assert!(lines.contains(&"1 not synced:"));
+        assert!(lines.contains(&"    Docs/link  (Symlink: symbolic links are not synced)"));
+        assert!(!text.contains("nothing is left out"));
+    }
+
+    #[test]
+    fn a_report_survives_its_json() {
+        let r = report(State::UpToDate);
+        let json = serde_json::to_string(&r).unwrap();
+        assert!(json.contains(r#""state":"up_to_date""#));
+        assert!(json.contains(r#""watching":true"#));
+        assert_eq!(serde_json::from_str::<StatusReport>(&json).unwrap(), r);
+    }
+
+    #[test]
+    fn folders_are_rendered_with_their_state() {
+        let lines = [
+            FolderLine {
+                path: "Docs".into(),
+                state: "synced".into(),
+            },
+            FolderLine {
+                path: "Photos/Raw".into(),
+                state: "not synced".into(),
+            },
+        ];
+        assert_eq!(
+            render_folders(&lines),
+            "synced      Docs\nnot synced  Photos/Raw\n"
+        );
+        assert!(render_folders(&[]).starts_with("no folders yet"));
+    }
 }

@@ -7,6 +7,13 @@
 //!   device is connected" are written: a crash between the two leaves a
 //!   token without settings, which `connect` replaces, never settings
 //!   without a token.
+//! - A device is forgotten in the reverse order: the state database, the
+//!   token, the settings last. `connect` removes a state database it
+//!   finds without settings before anything else, so no device ever runs
+//!   on the state of another.
+//! - Hearth's page for a browser approval is handed to this machine's
+//!   browser only if it is an address of the server signed in to; what a
+//!   server answers never chooses what a program here is started with.
 //! - Nothing in the synced folder is touched by either command. What is
 //!   synced there stays where it is after a disconnect.
 //! - The token is kept in a file only when the person said so
@@ -62,8 +69,9 @@ fn absolute_folder(folder: &Path) -> CliResult<PathBuf> {
     Ok(abs)
 }
 
-/// Connects this device: starts a grant, shows the code, waits for the
-/// person, stores the token and the settings.
+/// Connects this device: starts a grant, has the person approve it (in
+/// this machine's browser, or by a typed code), stores the token and the
+/// settings.
 pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
     home.create()?;
     let _lock = home.lock()?;
@@ -73,6 +81,9 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
             home.dir().display()
         )));
     }
+    // A database without settings is what a disconnect cut short left: it
+    // is another device's state, and it goes before anything else is done.
+    home.remove_state()?;
     let origin = Origin::parse(args.server).map_err(context("the server's address"))?;
     let root = absolute_folder(args.folder)?;
     check_apart(home.dir(), &root)?;
@@ -94,15 +105,25 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
     };
     let grant = sign_in
         .start(&name, "linux", &format!("hearth-sync/{VERSION}"), approval)
-        .map_err(context("Hearth did not start the sign-in"))?;
-    ask_the_person(&grant)?;
+        .map_err(|e| {
+            CliError::new(match approval {
+                Approval::Browser => format!(
+                    "Hearth did not start the sign-in: {e}. To approve with a short code \
+                     instead, run connect again with --code"
+                ),
+                Approval::Code => format!("Hearth did not start the sign-in: {e}"),
+            })
+        })?;
+    ask_the_person(&origin, &grant)?;
     let deadline = Instant::now() + Duration::from_secs(grant.expires_in_s);
     let connected = loop {
         std::thread::sleep(grant.interval());
         match sign_in.poll(&grant) {
             Ok(Poll::Connected(c)) => break c,
             Ok(Poll::Pending) if Instant::now() < deadline => {}
-            Ok(Poll::Pending) => return Err(CliError::new(GrantError::Expired.to_string())),
+            Ok(Poll::Pending) | Err(GrantError::Expired) => {
+                return Err(CliError::new(ran_out(approval)));
+            }
             // A poll that got no answer is asked again: the grant is
             // spent only by an answer that carried the token.
             Err(GrantError::Remote(e)) if e.code().is_none() && Instant::now() < deadline => {
@@ -117,10 +138,8 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
         .map_err(context("the token could not be stored"))?;
     home.save(&Settings {
         server: origin.as_str().to_owned(),
-        instance_id: connected.instance_id.clone(),
         root: root.clone(),
-        device_name: connected.device.name.clone(),
-        device_id: connected.device.id.clone(),
+        device_name: connected.device_name.clone(),
         username: connected.username.clone(),
         volume: volume_settings(&rules),
         exclude_pending: args
@@ -146,10 +165,37 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
     Ok(())
 }
 
+/// The words when nobody approved in time. A browser grant's page is
+/// good for that grant alone: the sign-in ends here, and a new `connect`
+/// opens a new page.
+fn ran_out(approval: Approval) -> String {
+    match approval {
+        Approval::Browser => "nobody pressed Allow in time. The page that was opened is no \
+            longer good and is not used again: run connect once more, and a new page is opened"
+            .into(),
+        Approval::Code => GrantError::Expired.to_string(),
+    }
+}
+
+/// The page to open in this machine's browser for a browser grant: the
+/// grant's page, if it is an address of the server signed in to (the same
+/// scheme, host and port, parsed). Anything else is refused: it would be
+/// the server's answer choosing what a program on this machine is given.
+fn browser_page<'a>(origin: &Origin, page: &'a str) -> CliResult<&'a str> {
+    if origin.holds(page) {
+        Ok(page)
+    } else {
+        Err(CliError::new(
+            "Hearth named a page to open that is not at its own address; nothing was opened. \
+             To approve with a short code instead, run connect again with --code",
+        ))
+    }
+}
+
 /// Tells the person what to do for a grant: for a browser grant, opens
 /// Hearth's page in this machine's browser; for a code grant, shows the
 /// page's address and the code.
-fn ask_the_person(grant: &Grant) -> CliResult<()> {
+fn ask_the_person(origin: &Origin, grant: &Grant) -> CliResult<()> {
     if let Some(code) = &grant.code {
         println!("To connect this device, open this page in a browser and sign in:");
         println!();
@@ -161,8 +207,9 @@ fn ask_the_person(grant: &Grant) -> CliResult<()> {
     } else {
         // The page is for this machine's browser only: it is never
         // offered as something to carry to another machine (3.1).
+        let page = browser_page(origin, &grant.verify_url)?;
         let opened = std::process::Command::new("xdg-open")
-            .arg(&grant.verify_url)
+            .arg(page)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -218,8 +265,7 @@ pub(crate) fn disconnect(home: &Home) -> CliResult<()> {
         Err(hearth_sync_remote::TokenStoreError::Missing) => {}
         Err(e) => return Err(CliError::new(e.to_string())),
     }
-    tokens.clear().map_err(context("the token"))?;
-    home.forget()?;
+    forget_here(home, &mut tokens)?;
     println!(
         "This device is disconnected. {} was not touched.",
         settings.root.display()
@@ -227,19 +273,72 @@ pub(crate) fn disconnect(home: &Home) -> CliResult<()> {
     Ok(())
 }
 
+/// Forgets the device on this machine, in the order that leaves nothing
+/// half: the state database, then the token, the settings last. Cut
+/// short at any point, the device still reads as connected and the
+/// command can be run again; a database is never left without it.
+fn forget_here(home: &Home, tokens: &mut FileTokenStore) -> CliResult<()> {
+    home.remove_state()?;
+    tokens.clear().map_err(context("the token"))?;
+    home.forget()
+}
+
 /// Forgets the token, the settings and the state without asking Hearth:
 /// for a device already removed there, or a server that is gone.
 pub(crate) fn forget(home: &Home) -> CliResult<()> {
     let _lock = home.lock()?;
     let settings = home.load()?;
-    FileTokenStore::new(&home.token_path())
-        .clear()
-        .map_err(context("the token"))?;
-    home.forget()?;
+    forget_here(home, &mut FileTokenStore::new(&home.token_path()))?;
     println!(
         "Forgotten here. If the device is still listed in Hearth under Security, remove it \
          there. {} was not touched.",
         settings.root.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The review of 2026-11-27, on the browser approval: `verifyUrl` from
+    /// the server's answer was handed to `xdg-open` unchecked.
+    #[test]
+    fn only_a_page_of_the_server_signed_in_to_is_opened() {
+        let origin = Origin::parse("https://hearth.example").unwrap();
+        let page = "https://hearth.example/connect/g_5Yb2r0yG3dZx1mQ8t7Kc9A";
+        assert_eq!(browser_page(&origin, page).unwrap(), page);
+        for other in [
+            "https://hearth.example.evil.test/connect/g_1",
+            "https://evil.test/connect/g_1",
+            "http://hearth.example/connect/g_1",
+            "https://hearth.example:8443/connect/g_1",
+            "file:///home/ada/.ssh/id_ed25519",
+            "--help",
+            "/connect/g_1",
+        ] {
+            let e = browser_page(&origin, other).unwrap_err().to_string();
+            assert!(e.contains("--code"), "{other}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_browser_grant_that_ran_out_says_that_its_page_is_not_used_again() {
+        let words = ran_out(Approval::Browser);
+        assert!(words.contains("no longer good"), "{words}");
+        assert!(words.contains("run connect once more"), "{words}");
+        assert_eq!(ran_out(Approval::Code), GrantError::Expired.to_string());
+    }
+
+    #[test]
+    fn the_folder_to_sync_must_be_there() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(
+            absolute_folder(d.path()).unwrap(),
+            std::fs::canonicalize(d.path()).unwrap()
+        );
+        assert!(absolute_folder(&d.path().join("missing")).is_err());
+        std::fs::write(d.path().join("file"), "").unwrap();
+        assert!(absolute_folder(&d.path().join("file")).is_err());
+    }
 }

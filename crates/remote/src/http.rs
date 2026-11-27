@@ -21,6 +21,15 @@
 //!   network unencrypted.
 //! - File contents are never compressed (1.1): this client offers no
 //!   content encoding, and an answer that carries one is refused.
+//! - Every part of a request has its own time limit, taken from what is
+//!   expected and never from the largest thing that would be accepted: an
+//!   answer's first byte by the operation, a JSON body a fixed two
+//!   minutes, file content by its length at the slowest speed still
+//!   waited for. A connection that dies without a word holds the one
+//!   thread for that long and no longer.
+//! - Nothing here that holds a token, a verifier or an answer's body
+//!   derives `Debug`: what `{:?}` shows of them is written out by hand
+//!   and names sizes only.
 
 use std::time::Duration;
 
@@ -40,14 +49,19 @@ const JSON_LIMIT: u64 = 64 << 20;
 /// Time allowed to reach the server and set up TLS.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A body is given at least this long, and longer by its size at
+/// File content is given at least this long, and longer by its size at
 /// `SLOWEST_BYTES_PER_S`: a slow line is waited for, a dead one is not.
 const BODY_TIMEOUT_BASE: Duration = Duration::from_secs(60);
+
+/// The time a JSON answer's body may take, whatever its size: the largest
+/// page of entries is a few megabytes, and a body that has not arrived
+/// after two minutes is not coming.
+pub(crate) const JSON_BODY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The slowest transfer still waited for (16 KiB per second).
 const SLOWEST_BYTES_PER_S: u64 = 16 << 10;
 
-/// The time a body of `len` bytes may take in one direction.
+/// The time file content of `len` bytes may take in one direction.
 pub(crate) fn body_timeout(len: u64) -> Duration {
     BODY_TIMEOUT_BASE + Duration::from_secs(len / SLOWEST_BYTES_PER_S)
 }
@@ -69,6 +83,81 @@ impl std::error::Error for AddressError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin(String);
 
+/// The host of an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Host {
+    /// A name or an IPv4 address, in lower case.
+    Name(String),
+    /// An IPv6 address (written in brackets).
+    V6(std::net::Ipv6Addr),
+}
+
+/// The three parts that make two addresses the same origin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Parts {
+    scheme: String,
+    host: Host,
+    /// The port, the scheme's own when none is written.
+    port: u16,
+}
+
+/// A port as written: digits only, 1 to 65535.
+fn port(text: &str) -> Option<u16> {
+    if text.is_empty() || text.len() > 5 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|p| *p != 0)
+}
+
+/// An authority as `host`, `host:port`, `[v6]` or `[v6]:port`, and
+/// nothing else: no sign-in details, no stray characters after a bracket.
+fn authority(text: &str) -> Option<(Host, Option<u16>)> {
+    if let Some(rest) = text.strip_prefix('[') {
+        let (v6, after) = rest.split_once(']')?;
+        let host = Host::V6(v6.parse().ok()?);
+        return match after.strip_prefix(':') {
+            Some(p) => Some((host, Some(port(p)?))),
+            None if after.is_empty() => Some((host, None)),
+            None => None,
+        };
+    }
+    let (name, p) = match text.rsplit_once(':') {
+        Some((name, p)) => (name, Some(port(p)?)),
+        None => (text, None),
+    };
+    let plain = |label: &str| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if !name.split('.').all(plain) {
+        return None;
+    }
+    Some((Host::Name(name.to_ascii_lowercase()), p))
+}
+
+/// The origin of an address and what follows it (a path, a query), if the
+/// address is `scheme://authority` with an authority of the forms above.
+fn origin_parts(address: &str) -> Option<(Parts, &str)> {
+    let (scheme, rest) = address.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, port) = authority(&rest[..end])?;
+    let default = match scheme {
+        "https" => 443,
+        "http" => 80,
+        _ => return None,
+    };
+    Some((
+        Parts {
+            scheme: scheme.to_owned(),
+            host,
+            port: port.unwrap_or(default),
+        },
+        &rest[end..],
+    ))
+}
+
 impl Origin {
     /// Reads an address as a person types it. A trailing slash is
     /// dropped; a path, a query or sign-in details in it are refused.
@@ -78,38 +167,31 @@ impl Origin {
     /// `AddressError` saying what is wrong with the address.
     pub fn parse(address: &str) -> Result<Origin, AddressError> {
         let a = address.trim().trim_end_matches('/');
-        let (scheme, rest) = a
-            .split_once("://")
-            .ok_or_else(|| AddressError(format!("{address}: an address starts with https://")))?;
-        if rest.is_empty()
-            || !rest
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
-        {
+        if !a.contains("://") {
+            return Err(AddressError(format!(
+                "{address}: an address starts with https://"
+            )));
+        }
+        let Some((parts, after)) = origin_parts(a) else {
+            return Err(AddressError(format!(
+                "{address}: an address is https://, the server's name and, if it has one, its port"
+            )));
+        };
+        if !after.is_empty() {
             return Err(AddressError(format!(
                 "{address}: only the server's name and port, nothing after it"
             )));
         }
-        let host = match rest.strip_prefix('[') {
-            // An IPv6 address in brackets, with or without a port.
-            Some(v6) => v6.split_once(']').map_or(rest, |(h, _)| h),
-            None => rest.rsplit_once(':').map_or(rest, |(h, _)| h),
+        let loopback = match &parts.host {
+            Host::Name(n) => n == "localhost" || n == "127.0.0.1",
+            Host::V6(a) => a.is_loopback(),
         };
-        match scheme {
-            "https" => {}
-            "http" if matches!(host, "localhost" | "127.0.0.1" | "::1") => {}
-            "http" => {
-                return Err(AddressError(format!(
-                    "{address}: Hearth is reached over https only"
-                )));
-            }
-            _ => {
-                return Err(AddressError(format!(
-                    "{address}: an address starts with https://"
-                )));
-            }
+        if parts.scheme == "http" && !loopback {
+            return Err(AddressError(format!(
+                "{address}: Hearth is reached over https only"
+            )));
         }
-        Ok(Origin(format!("{scheme}://{rest}")))
+        Ok(Origin(a.to_owned()))
     }
 
     /// The origin as text, without a trailing slash.
@@ -117,10 +199,28 @@ impl Origin {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether `url` is an address of this origin: the same scheme, host
+    /// and port (parsed and compared part by part, never by how the text
+    /// begins), followed by nothing or a path of visible characters. What
+    /// a server names as its own page is checked with this before it is
+    /// opened anywhere.
+    #[must_use]
+    pub fn holds(&self, url: &str) -> bool {
+        let Some((ours, _)) = origin_parts(&self.0) else {
+            return false;
+        };
+        let Some((theirs, after)) = origin_parts(url) else {
+            return false;
+        };
+        ours == theirs
+            && (after.is_empty() || after.starts_with('/'))
+            && url.bytes().all(|b| b.is_ascii_graphic())
+    }
 }
 
 /// What a request sends as its body.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) enum Payload<'a> {
     /// No body (GET, DELETE).
     None,
@@ -133,9 +233,21 @@ pub(crate) enum Payload<'a> {
     Bytes(&'a [u8]),
 }
 
+impl std::fmt::Debug for Payload<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the bytes: a sign-in's body holds the verifier.
+        match self {
+            Payload::None => f.write_str("None"),
+            Payload::Empty => f.write_str("Empty"),
+            Payload::Json(b) => write!(f, "Json({} bytes)", b.len()),
+            Payload::Bytes(b) => write!(f, "Bytes({} bytes)", b.len()),
+        }
+    }
+}
+
 /// One request. Without file content it borrows nothing (`Call<'static>`)
 /// and can be handed to another thread, as the wait is.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Call<'a> {
     pub(crate) method: Method,
     /// The address below the origin, starting with `/api/v1/sync/`, its
@@ -154,6 +266,21 @@ pub(crate) struct Call<'a> {
     pub(crate) answer_limit: u64,
     /// The time the server may take before its answer begins.
     pub(crate) answer_timeout: Duration,
+    /// The time the answer's body may take once it has begun.
+    pub(crate) answer_body_timeout: Duration,
+}
+
+impl std::fmt::Debug for Call<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the token, and no header or query value (a condition is
+        // no secret, but nothing is gained by showing them).
+        f.debug_struct("Call")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("token", &self.token.as_ref().map(|_| "hsd_..."))
+            .field("payload", &self.payload)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Call<'static> {
@@ -170,6 +297,7 @@ impl Call<'static> {
             payload: Payload::None,
             answer_limit: JSON_LIMIT,
             answer_timeout: Duration::from_secs(90),
+            answer_body_timeout: JSON_BODY_TIMEOUT,
         }
     }
 }
@@ -214,9 +342,18 @@ impl<'a> Call<'a> {
         self
     }
 
-    /// The longest answer body read.
-    pub(crate) fn answer_up_to(mut self, bytes: u64) -> Call<'a> {
+    /// The answer is file content of at most `bytes`: no more is read,
+    /// and its time is the time that much content may take.
+    pub(crate) fn content_answer(mut self, bytes: u64) -> Call<'a> {
         self.answer_limit = bytes;
+        self.answer_body_timeout = body_timeout(bytes);
+        self
+    }
+
+    /// The time the answer's body may take once it has begun.
+    #[cfg(test)]
+    pub(crate) fn body_within(mut self, t: Duration) -> Call<'a> {
+        self.answer_body_timeout = t;
         self
     }
 
@@ -228,11 +365,21 @@ impl<'a> Call<'a> {
 }
 
 /// An answer as it came, before anything is concluded from it.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Raw {
     pub(crate) status: u16,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Raw {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the body: a sign-in's and a rotation's answer hold a token.
+        f.debug_struct("Raw")
+            .field("status", &self.status)
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Raw {
@@ -248,6 +395,10 @@ impl Raw {
 }
 
 /// The HTTP client every request goes through.
+///
+/// The certificates trusted are the ones built into the HTTP library's
+/// TLS (the usual public authorities). There is no setting yet for an
+/// operator's own authority (docs/client.md, "Not built").
 pub(crate) fn agent(user_agent: &str) -> Agent {
     Agent::config_builder()
         // The status is read here, not turned into an error by the library.
@@ -294,7 +445,7 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
             b.config()
                 .timeout_send_body(Some(body_timeout(sent)))
                 .timeout_recv_response(Some(call.answer_timeout))
-                .timeout_recv_body(Some(body_timeout(call.answer_limit)))
+                .timeout_recv_body(Some(call.answer_body_timeout))
                 .build()
         }};
     }
@@ -303,9 +454,6 @@ pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result
         (&Method::DELETE, Payload::None) => prepared!(agent.delete(&url)).call(),
         (&Method::POST, Payload::Empty) => prepared!(agent.post(&url)).send_empty(),
         (&Method::POST, Payload::Json(b)) => prepared!(agent.post(&url))
-            .content_type("application/json; charset=utf-8")
-            .send(b.as_slice()),
-        (&Method::PATCH, Payload::Json(b)) => prepared!(agent.patch(&url))
             .content_type("application/json; charset=utf-8")
             .send(b.as_slice()),
         (&Method::PUT, Payload::Bytes(b)) => prepared!(agent.put(&url))
@@ -396,7 +544,9 @@ fn refusal(raw: &Raw) -> RemoteError {
             details,
             retry_after_s,
         })),
-        // The code stands; facts that cannot be read are not passed on.
+        // The code stands, whatever is wrong with the facts beside it (a
+        // key of another type, an id not in its written form): facts that
+        // cannot be read are not passed on, none of them.
         Err(e) => RemoteError::Api(Box::new(ApiError {
             status: raw.status,
             code,
@@ -452,12 +602,87 @@ mod tests {
         assert!(Origin::parse("http://127.0.0.1:18930").is_ok());
         assert!(Origin::parse("http://localhost:1").is_ok());
         assert!(Origin::parse("http://[::1]:8080").is_ok());
+        assert!(Origin::parse("https://[2001:db8::7]").is_ok());
+        assert!(Origin::parse("https://hearth.example:8443").is_ok());
         assert!(Origin::parse("http://hearth.example").is_err());
+        assert!(Origin::parse("http://[2001:db8::7]").is_err());
         assert!(Origin::parse("http://127.0.0.1.evil.example").is_err());
         assert!(Origin::parse("https://user@hearth.example").is_err());
         assert!(Origin::parse("https://hearth.example/path").is_err());
         assert!(Origin::parse("hearth.example").is_err());
         assert!(Origin::parse("ftp://hearth.example").is_err());
+    }
+
+    /// Note 31 of the review of 2026-11-27: `http://[::1]evil.example`
+    /// passed as a loopback address, the host read up to the bracket and
+    /// the rest kept.
+    #[test]
+    fn note_31_an_authority_is_a_host_and_a_port_and_nothing_else() {
+        for bad in [
+            "http://[::1]evil.example",
+            "http://[::1]evil.example:80",
+            "http://[::1]:80evil",
+            "http://[::1",
+            "http://[localhost]",
+            "http://localhost:",
+            "http://localhost:80a",
+            "http://localhost:0",
+            "http://localhost:65536",
+            "http://localhost:000080",
+            "http://local:host:80",
+            "https://",
+            "https://.example",
+            "https://hearth..example",
+            "https://hearth.example:443:443",
+            "https://[::1]]",
+            "https://hearth.example?x",
+            "https://hearth.example#x",
+            "https://hearth example",
+        ] {
+            assert!(Origin::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_of_the_origin_only_by_scheme_host_and_port() {
+        let o = Origin::parse("https://hearth.example").unwrap();
+        assert!(o.holds("https://hearth.example/connect/g_5Yb2r0yG3dZx1mQ8t7Kc9A"));
+        assert!(o.holds("https://hearth.example:443/connect/g_1"));
+        assert!(o.holds("https://HEARTH.example/connect/g_1"));
+        assert!(o.holds("https://hearth.example"));
+        for other in [
+            "https://hearth.example.evil.test/connect/g_1",
+            "https://hearth.example@evil.test/connect/g_1",
+            "https://hearth.example:8443/connect/g_1",
+            "http://hearth.example/connect/g_1",
+            "https://evil.test/https://hearth.example/",
+            "https://hearth.example/connect/g 1",
+            "https://hearth.example/connect/g_1\n--help",
+            "file:///etc/passwd",
+            "/connect/g_1",
+            "--version",
+            "",
+        ] {
+            assert!(!o.holds(other), "{other}");
+        }
+        let local = Origin::parse("http://127.0.0.1:18930").unwrap();
+        assert!(local.holds("http://127.0.0.1:18930/connect/g_1"));
+        assert!(!local.holds("http://127.0.0.1:18931/connect/g_1"));
+        assert!(!local.holds("http://localhost:18930/connect/g_1"));
+    }
+
+    /// Finding 7 of the review of 2026-11-27: the time for an answer's
+    /// body was computed from the largest body accepted (64 MiB for every
+    /// JSON answer: 69 minutes).
+    #[test]
+    fn finding_7_a_body_is_given_the_time_of_what_is_expected() {
+        let json = Call::new(Method::GET, "/api/v1/sync/mounts".into());
+        assert_eq!(json.answer_body_timeout, Duration::from_secs(120));
+        let content =
+            Call::new(Method::GET, "/api/v1/sync/files/1/content".into()).content_answer(8 << 20);
+        assert_eq!(content.answer_limit, 8 << 20);
+        // 60 s and 8 MiB at 16 KiB/s.
+        assert_eq!(content.answer_body_timeout, Duration::from_secs(60 + 512));
     }
 
     #[test]
@@ -500,5 +725,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(e.code(), Some(ErrorCode::Unknown(_))));
+    }
+
+    /// Note 28 of the review of 2026-11-27: a refusal whose details had a
+    /// key of another type lost its code with them.
+    #[test]
+    fn note_28_a_refusal_keeps_its_code_when_its_details_cannot_be_read() {
+        for details in [
+            r#"{"missing":"three"}"#,
+            r#"{"entry":{"id":"not an id"}}"#,
+            r#"{"lock":7}"#,
+            "[1,2]",
+        ] {
+            let body = format!(
+                r#"{{"status":409,"code":"upload_incomplete","message":"m","details":{details}}}"#
+            );
+            let RemoteError::Api(a) = judge(raw(409, Some("a"), &body), Some("a")).unwrap_err()
+            else {
+                panic!("not a refusal");
+            };
+            assert_eq!(
+                a.code,
+                ErrorCode::parse("upload_incomplete", 409),
+                "{details}"
+            );
+            assert_eq!(a.details, Details::default(), "{details}");
+        }
     }
 }

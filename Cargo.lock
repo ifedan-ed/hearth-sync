@@ -393,9 +393,11 @@ dependencies = [
  "hearth-sync-fs",
  "hearth-sync-remote",
  "hearth-sync-store",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",
+ "tempfile",
 ]
 
 [[package]]

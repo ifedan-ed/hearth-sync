@@ -2,6 +2,72 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: after the review of the real clients
+
+The review is docs/reviews/2026-11-27-client.md; what was done about
+each finding is docs/reviews/2026-11-27-client-answers.md.
+
+- The root is a held descriptor, not a remembered number. `LinuxFs`
+  keeps the root folder open for its whole life and compares what the
+  path leads to with it on every call; an inode number cannot be given
+  out again while it is open, so a folder removed and made again is
+  another folder. The price: the system refuses to unmount the root's
+  volume while the client runs, and the kernel sends no "deleted" event
+  for a folder that is held open, so the watcher looks at the root
+  every five seconds itself.
+- Only two things adopt the folder at the root's path: writing the
+  marker, and `LinuxFs::look_again`, which the host calls only with
+  `Engine::resume()` after a `RootUnavailable` stop. The engine's
+  start-up guard (marker and volume against the database) then decides.
+  The host never decides whether a folder is the root.
+- The watcher reaches folders beneath the root's descriptor like
+  `LinuxFs`, and watches each through its open descriptor
+  (`/proc/self/fd/N`). It needs `/proc`; in exchange no name outside
+  the root is ever read through a link swapped into the tree.
+- After lost events the watches are placed before `Overflow` is told,
+  and existing watches stay where they are while the tree is walked.
+- The watcher ends by telling `Stopped`; the host starts a new one and
+  has everything scanned, also at every resume after the root was
+  unavailable. A host without a watcher says so in `status` and does
+  not say "up to date".
+- A key the contract always writes must be in the answer even when its
+  value may be null. Checked against the server's JSON types on
+  2026-11-27: none of these keys is written with `omitempty`, so
+  nothing had to stay lenient.
+- Time limits come from what is expected: two minutes for any JSON
+  body, the length's time for file content. An open wait is taken up
+  again only until its own time and 15 seconds are over.
+- A second SIGINT or SIGTERM ends the process at once. The first stops
+  between two steps as before; a step that hangs no longer holds the
+  stop, and a kill inside a step is what the engine's recovery is for.
+- `status` shows "Hearth cannot be reached or refuses" from the outcome
+  of the engine's wait. While the engine is still starting (it has not
+  reached Hearth once), its wait is not asked, so there the HTTP
+  client's own word is shown (`HttpRemote::failing`, kept for this one
+  use): without it a client started with no network would say
+  "starting" for ever.
+- One fresh start after a failure of the state database; a second
+  failure within a minute ends `run`. "In a row" is measured in time,
+  not in steps: a database that fails every write must not make the
+  loop spin through fresh starts, and one that hiccups twice in a long
+  first sync should not end it.
+- A folder to leave out is looked for on both sides. One that is only
+  on the device is unselected at once and stays where it is.
+- `disconnect` removes the state database first and the settings last;
+  `connect` removes a database it finds without settings.
+- The home must be mode 0700 and the caller's own, or `connect` and
+  `run` refuse. The database and the socket are made 0600.
+- The volume's probe writes, so `run` probes only a folder whose marker
+  is the database's (or on the first start after `connect`). The host
+  reads the marker for that; it concludes nothing else from it.
+- Approval in the browser: kept as built against the contract's
+  changelog (i). The page a server names is opened only if it is an
+  address of the origin signed in to, compared as scheme, host and
+  port; otherwise `connect` refuses and names `--code`.
+- The end-to-end script holds every device to the tree its own actions
+  must give, and approves a mass change only up to the number of files
+  it removed or overwrote itself.
+
 ## 2026-11-27: the real clients (crates/fs, crates/remote, crates/cli)
 
 - HTTP: `ureq` 3 with rustls, blocking, HTTP/1.1 with keep-alive. The

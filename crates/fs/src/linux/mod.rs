@@ -2,31 +2,58 @@
 //! inotify watcher.
 //!
 //! How a path is reached. The root folder is opened by its path (the one
-//! place a symbolic link is followed: the person chose that path). Every
-//! path below it is resolved with `openat2` and `RESOLVE_BENEATH |
-//! RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV` from the
-//! root's descriptor, and the last name is then acted on relative to its
-//! folder's descriptor with "do not follow" flags. So a link or a mount
-//! that appears inside the root, even in the middle of a call, can never
-//! lead a read, write, rename or removal outside it: the kernel refuses
+//! place a symbolic link is followed: the person chose that path) and
+//! then held open. Every folder below it is resolved with `openat2` and
+//! `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS |
+//! RESOLVE_NO_XDEV` from the root's descriptor (module `resolve`). The
+//! last name is then acted on relative to its folder's descriptor: a file
+//! is opened with `openat2` and the same flags, everything else (create,
+//! rename, remove, stat) names the entry in that folder and follows
+//! nothing. So a link or a mount that appears inside the root can never
+//! lead a read, write, rename or removal through it: the kernel refuses
 //! the path instead (docs/sync.md 3.9).
+//!
+//! What no kernel flag closes, said plainly:
+//!
+//! - A folder's descriptor is held from its resolution to the act. If the
+//!   person moves that very folder out of the root in that instant, the
+//!   act (a create, a rename) lands in the folder where it now is.
+//! - A file is looked at (`statx`) before it is opened, and a name that is
+//!   not a regular file is not opened. A device node or FIFO swapped in
+//!   between the look and the open is opened (without blocking) and then
+//!   refused by a second look at the open descriptor; it is never read or
+//!   written.
 //!
 //! Invariants:
 //!
-//! - `identity` is the device and inode of the root folder found at the
-//!   first call (or at the last `write_marker`). A different folder at the
-//!   root's path, or none, answers `RootUnavailable` to every call (I6).
+//! - `held` is the root folder itself, open for as long as this value
+//!   lives (from the first call, or the last `write_marker` or
+//!   `look_again`). An inode number is not given out again while a
+//!   descriptor of it is open, so "the path leads to the same device and
+//!   inode as `held`, and `held` is still linked" is true of the root
+//!   folder alone: a folder removed and made again, another folder moved
+//!   there, an empty mount point or nothing at all answer
+//!   `RootUnavailable` to every call (I6). Only `write_marker` (set-up,
+//!   or the person's `confirm-root`) and `look_again` (the host, together
+//!   with `Engine::resume`, whose start-up guard then compares the marker
+//!   and the volume with the database) make whatever stands at the path
+//!   the root.
 //! - Nothing is unlinked except by `remove_temp` (only `.hearthsync/tmp/*`
-//!   or a `*.hearthtmp` name) and `remove_held` (only below
-//!   `.hearthsync/held/`); both refuse anything else without touching it.
+//!   or a `*.hearthtmp` name; a folder only when empty) and `remove_held`
+//!   (only below `.hearthsync/held/`: the entry named and everything
+//!   below it, since whole folders are held); both refuse anything else
+//!   without touching it.
 //! - `exchange` and `rename_noreplace` are single `renameat2` calls: the
 //!   kernel makes them atomic, and neither ever replaces what is at the
 //!   target.
 //! - Entries on another mounted file system (a mount point inside the
-//!   root) are reported as `Special`, so the engine skips them (3.9).
+//!   root) are reported as `Special`, so the engine skips them (3.9). The
+//!   root itself is a folder also when it is a mount point: a disk
+//!   mounted as the synced folder is the usual case on a server.
 
 mod errno;
 pub mod probe;
+mod resolve;
 pub mod watch;
 
 use std::ffi::{CStr, OsStr};
@@ -38,8 +65,8 @@ use hearth_sync_core::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta};
 use hearth_sync_core::ids::FileId;
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath, TEMP_SUFFIX};
 use rustix::fs::{
-    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Statx, StatxAttributes,
-    StatxFlags, Timespec, Timestamps,
+    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Statx, StatxAttributes, StatxFlags,
+    Timespec, Timestamps,
 };
 use rustix::io::Errno;
 
@@ -47,16 +74,37 @@ pub use probe::{ProbeError, VolumeProbe, probe};
 pub use watch::{WatchEvent, Watcher};
 
 use errno::{map_errno, map_resolve_errno};
+use resolve::{beneath, component, components};
 
 /// The name of the root marker inside `.hearthsync` (docs/sync.md 3.11).
 const MARKER: &str = "root";
 
-/// The root folder's identity: which folder the engine is syncing.
+/// Which folder a descriptor is: its device and inode, and whether it
+/// is still linked into the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RootIdentity {
-    dev_major: u32,
-    dev_minor: u32,
+struct Identity {
+    dev: (u32, u32),
     ino: u64,
+    linked: bool,
+}
+
+impl Identity {
+    /// The identity of an open folder; none if it cannot be read (its
+    /// disk is gone).
+    fn of(fd: &OwnedFd) -> Option<Identity> {
+        let st = rustix::fs::statx(
+            fd,
+            "",
+            AtFlags::EMPTY_PATH,
+            StatxFlags::INO | StatxFlags::NLINK,
+        )
+        .ok()?;
+        Some(Identity {
+            dev: (st.stx_dev_major, st.stx_dev_minor),
+            ino: st.stx_ino,
+            linked: st.stx_nlink > 0,
+        })
+    }
 }
 
 /// The sync root on a Linux file system, as the core's `Fs`.
@@ -64,16 +112,8 @@ struct RootIdentity {
 pub struct LinuxFs {
     /// The root's path as the person gave it (absolute).
     root: PathBuf,
-    /// The folder found at `root` first; see the module's invariants.
-    identity: Option<RootIdentity>,
-}
-
-/// The flags every path below the root is resolved with.
-fn beneath() -> ResolveFlags {
-    ResolveFlags::BENEATH
-        | ResolveFlags::NO_SYMLINKS
-        | ResolveFlags::NO_MAGICLINKS
-        | ResolveFlags::NO_XDEV
+    /// The root folder, held open; see the module's invariants.
+    held: Option<OwnedFd>,
 }
 
 /// The statx fields the engine reads: type, mode, inode, size and times.
@@ -92,34 +132,6 @@ fn ns(t: rustix::fs::StatxTimestamp) -> i64 {
     t.tv_sec
         .saturating_mul(1_000_000_000)
         .saturating_add(i64::from(t.tv_nsec))
-}
-
-/// One path component as the bytes the kernel takes, refusing what is not
-/// a single name (empty, `.`, `..`, or holding `/` or NUL). Such a
-/// component cannot come from a disk listing, and Hearth refuses such
-/// names (sync-api.md 13); a path holding one is a fault upstream, and it
-/// is refused here rather than misread as two components.
-fn component(name: &LocalName) -> FsResult<&[u8]> {
-    let b = name.0.as_slice();
-    if b.is_empty() || b == b"." || b == b".." || b.contains(&b'/') || b.contains(&0) {
-        return Err(FsError::NameNotHoldable);
-    }
-    Ok(b)
-}
-
-/// The relative path of components, joined with `/`, or `.` for none.
-fn relative(parts: &[LocalName]) -> FsResult<Vec<u8>> {
-    if parts.is_empty() {
-        return Ok(b".".to_vec());
-    }
-    let mut out = Vec::new();
-    for (i, p) in parts.iter().enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(component(p)?);
-    }
-    Ok(out)
 }
 
 /// A path's folder components and its last name. The root itself has no
@@ -141,7 +153,8 @@ fn is_engine_temp(path: &LocalPath) -> bool {
     in_tmp || beside
 }
 
-/// Whether a path is below the holding area `.hearthsync/held/`.
+/// Whether a path is below the holding area `.hearthsync/held/`: an entry
+/// of any depth there, a day's folder included, never the area itself.
 fn is_held(path: &LocalPath) -> bool {
     path.0.len() > 2 && path.0[0].0 == ENGINE_DIR.as_bytes() && path.0[1].0 == b"held"
 }
@@ -164,7 +177,7 @@ impl LinuxFs {
         }
         Ok(LinuxFs {
             root: root.to_path_buf(),
-            identity: None,
+            held: None,
         })
     }
 
@@ -174,65 +187,94 @@ impl LinuxFs {
         &self.root
     }
 
-    /// Opens the root folder and checks that it is the one first found.
-    fn open_root(&mut self) -> FsResult<OwnedFd> {
-        let fd = rustix::fs::open(
+    /// Forgets which folder was the root, so that the next call takes
+    /// whatever folder stands at the root's path now.
+    ///
+    /// This decides nothing by itself and must not be called alone: the
+    /// host calls it only together with `Engine::resume()` after the
+    /// engine stopped with `RootUnavailable` (a disk plugged in again
+    /// comes back as another device; a folder restored comes back as
+    /// another inode). The engine's start-up guard then reads the marker
+    /// and the volume through this value and compares them with its
+    /// database, and stops again unless the folder is the root that was
+    /// set up.
+    pub fn look_again(&mut self) {
+        self.held = None;
+    }
+
+    /// The root folder, checked to be the one held (see the module's
+    /// invariants); held from here on if none was.
+    fn open_root(&mut self) -> FsResult<&OwnedFd> {
+        let now = rustix::fs::open(
             &self.root,
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(|_| FsError::RootUnavailable)?;
-        let st = rustix::fs::statx(&fd, "", AtFlags::EMPTY_PATH, StatxFlags::INO)
-            .map_err(|_| FsError::RootUnavailable)?;
-        let now = RootIdentity {
-            dev_major: st.stx_dev_major,
-            dev_minor: st.stx_dev_minor,
-            ino: st.stx_ino,
-        };
-        match self.identity {
-            None => self.identity = Some(now),
-            Some(was) if was != now => return Err(FsError::RootUnavailable),
-            Some(_) => {}
+        let at_path = Identity::of(&now).ok_or(FsError::RootUnavailable)?;
+        match &self.held {
+            Some(held) => {
+                // A held folder that cannot be read is on a disk that
+                // left; one that is no longer linked was removed.
+                let ours = Identity::of(held).ok_or(FsError::RootUnavailable)?;
+                if !ours.linked || ours.dev != at_path.dev || ours.ino != at_path.ino {
+                    return Err(FsError::RootUnavailable);
+                }
+            }
+            None => self.held = Some(now),
         }
-        Ok(fd)
+        self.held.as_ref().ok_or(FsError::RootUnavailable)
     }
 
     /// Opens a folder below the root (none: the root itself) with `flags`,
     /// resolved beneath the root without links or mount crossings.
     fn open_dir(root: &OwnedFd, parts: &[LocalName], flags: OFlags) -> FsResult<OwnedFd> {
-        let rel = relative(parts)?;
-        rustix::fs::openat2(
-            root,
-            OsStr::from_bytes(&rel),
-            flags | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            beneath(),
-        )
-        .map_err(map_resolve_errno)
+        let names = components(parts)?;
+        resolve::open_dir(root, &names, flags).map_err(map_resolve_errno)
     }
 
-    /// The root and the folder holding a path's last name, opened for
-    /// `*at` calls.
+    /// The folder holding a path's last name, opened for `*at` calls, and
+    /// that name.
     fn parent_of(&mut self, path: &LocalPath) -> FsResult<(OwnedFd, Vec<u8>)> {
         let (dir, name) = split(path)?;
         let name = name.to_vec();
         let root = self.open_root()?;
-        let parent = Self::open_dir(&root, dir, OFlags::PATH)?;
+        let parent = Self::open_dir(root, dir, OFlags::PATH)?;
         Ok((parent, name))
     }
 
-    /// Opens a regular file below the root, never following a link at its
-    /// name and never blocking on a FIFO put there meanwhile.
+    /// Opens a regular file below the root. Its name is resolved like the
+    /// folders above it (no link, no other file system, nothing outside),
+    /// and only a regular file is opened: see the module's text for the
+    /// one instant this cannot close.
     fn open_file(&mut self, path: &LocalPath, flags: OFlags) -> FsResult<OwnedFd> {
         let (parent, name) = self.parent_of(path)?;
-        let fd = rustix::fs::openat(
+        let name = OsStr::from_bytes(&name);
+        let seen = rustix::fs::statx(
             &parent,
-            OsStr::from_bytes(&name),
+            name,
+            AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+            StatxFlags::TYPE,
+        )
+        .map_err(map_errno)?;
+        match FileType::from_raw_mode(u32::from(seen.stx_mode)) {
+            FileType::RegularFile => {}
+            FileType::Symlink => {
+                return Err(FsError::Io("a symbolic link stands at this name".into()));
+            }
+            _ => return Err(FsError::Io("not a regular file".into())),
+        }
+        // Never blocking, should a FIFO have taken the name since the look.
+        let fd = rustix::fs::openat2(
+            &parent,
+            name,
             flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
+            beneath(),
         )
         .map_err(|e| match e {
             Errno::LOOP => FsError::Io("a symbolic link stands at this name".into()),
+            Errno::XDEV => FsError::Io("another file system is mounted at this name".into()),
             e => map_errno(e),
         })?;
         let st = rustix::fs::fstat(&fd).map_err(map_errno)?;
@@ -242,22 +284,26 @@ impl LinuxFs {
         Ok(fd)
     }
 
-    /// The metadata of one entry, from its statx, relative to the root's
-    /// device (another device, or a mount's root, is `Special`).
-    fn meta(st: &Statx, root_dev: (u32, u32), link_target: Option<String>) -> Meta {
-        let mode = u32::from(st.stx_mode);
-        let kind = match FileType::from_raw_mode(mode) {
-            _ if (st.stx_dev_major, st.stx_dev_minor) != root_dev => EntryKind::Special,
-            _ if st.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT)
-                && st.stx_attributes.contains(StatxAttributes::MOUNT_ROOT) =>
-            {
-                EntryKind::Special
-            }
+    /// What kind of entry a statx describes, relative to the root's
+    /// device: anything on another device, or the root of a mount, is
+    /// `Special`.
+    fn entry_kind(st: &Statx, root_dev: (u32, u32), link_target: Option<String>) -> EntryKind {
+        let mount_root = st.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT)
+            && st.stx_attributes.contains(StatxAttributes::MOUNT_ROOT);
+        if (st.stx_dev_major, st.stx_dev_minor) != root_dev || mount_root {
+            return EntryKind::Special;
+        }
+        match FileType::from_raw_mode(u32::from(st.stx_mode)) {
             FileType::RegularFile => EntryKind::File,
             FileType::Directory => EntryKind::Folder,
             FileType::Symlink => EntryKind::Symlink(link_target.unwrap_or_default()),
             _ => EntryKind::Special,
-        };
+        }
+    }
+
+    /// The metadata of one entry of the given kind, from its statx.
+    fn meta(st: &Statx, kind: EntryKind) -> Meta {
+        let mode = u32::from(st.stx_mode);
         let size = if kind == EntryKind::File {
             st.stx_size
         } else {
@@ -305,33 +351,80 @@ impl LinuxFs {
         } else {
             None
         };
-        Ok(Some(Self::meta(&st, root_dev, target)))
+        let kind = Self::entry_kind(&st, root_dev, target);
+        Ok(Some(Self::meta(&st, kind)))
     }
 
     /// Removes an entry of the holding area and everything below it,
     /// without following links (a link inside is unlinked, never its
-    /// target).
-    fn remove_tree(dir: &OwnedFd, name: &[u8]) -> FsResult<()> {
-        let os = OsStr::from_bytes(name);
-        match rustix::fs::unlinkat(dir, os, AtFlags::empty()) {
-            // Gone already is removed.
-            Ok(()) | Err(Errno::NOENT) => return Ok(()),
-            Err(Errno::ISDIR | Errno::PERM) => {}
-            Err(e) => return Err(map_errno(e)),
+    /// target). `top` is the folder holding the entry `name`.
+    ///
+    /// No descriptor is held per level: the walk keeps the names still to
+    /// remove on the way down and opens one folder at a time from `top`,
+    /// so a held tree of any depth can be emptied.
+    fn remove_tree(top: &OwnedFd, name: &[u8]) -> FsResult<()> {
+        /// What became of one entry.
+        enum Gone {
+            Yes,
+            /// A folder that holds something.
+            Full,
         }
-        let sub = rustix::fs::openat2(
-            dir,
-            os,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            beneath(),
-        )
-        .map_err(map_resolve_errno)?;
-        let names = Self::names(&sub)?;
-        for n in names {
-            Self::remove_tree(&sub, &n)?;
+        fn remove_entry(dir: &OwnedFd, name: &[u8]) -> FsResult<Gone> {
+            let os = OsStr::from_bytes(name);
+            match rustix::fs::unlinkat(dir, os, AtFlags::empty()) {
+                // Gone already is removed.
+                Ok(()) | Err(Errno::NOENT) => return Ok(Gone::Yes),
+                Err(Errno::ISDIR | Errno::PERM) => {}
+                Err(e) => return Err(map_errno(e)),
+            }
+            match rustix::fs::unlinkat(dir, os, AtFlags::REMOVEDIR) {
+                Ok(()) | Err(Errno::NOENT) => Ok(Gone::Yes),
+                Err(Errno::NOTEMPTY | Errno::EXIST) => Ok(Gone::Full),
+                Err(e) => Err(map_errno(e)),
+            }
         }
-        rustix::fs::unlinkat(dir, os, AtFlags::REMOVEDIR).map_err(map_errno)
+        if matches!(remove_entry(top, name)?, Gone::Yes) {
+            return Ok(());
+        }
+        // The folders being emptied, outermost first: each with its name
+        // and the names in it not yet removed.
+        let mut path: Vec<Vec<u8>> = vec![name.to_vec()];
+        let mut left: Vec<Vec<Vec<u8>>> = Vec::new();
+        loop {
+            let names: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+            let dir = resolve::open_dir(top, &names, OFlags::RDONLY).map_err(map_resolve_errno)?;
+            if left.len() < path.len() {
+                left.push(Self::names(&dir)?);
+            }
+            let mut went_down = false;
+            while let Some(n) = left.last_mut().and_then(Vec::pop) {
+                if matches!(remove_entry(&dir, &n)?, Gone::Full) {
+                    path.push(n);
+                    went_down = true;
+                    break;
+                }
+            }
+            if went_down {
+                continue;
+            }
+            // Empty now: removed from the folder that holds it.
+            drop(dir);
+            left.pop();
+            let Some(last) = path.pop() else {
+                return Ok(());
+            };
+            let names: Vec<&[u8]> = path.iter().map(Vec::as_slice).collect();
+            let parent = resolve::open_dir(top, &names, OFlags::PATH).map_err(map_resolve_errno)?;
+            match remove_entry(&parent, &last)? {
+                Gone::Yes => {}
+                // Something was put into it since it was emptied: it is
+                // listed and emptied again.
+                Gone::Full => path.push(last),
+            }
+            if path.is_empty() {
+                return Ok(());
+            }
+        }
     }
 
     /// The names in an open folder, without `.` and `..`.
@@ -365,10 +458,13 @@ impl LinuxFs {
 impl Fs for LinuxFs {
     fn volume(&mut self) -> FsResult<u64> {
         let root = self.open_root()?;
-        // The file system's id (from its UUID on ext4, btrfs, xfs), which
-        // stays the same when a disk comes back under another device
-        // number; st_dev does not.
-        let vfs = rustix::fs::fstatvfs(&root).map_err(map_errno)?;
+        // The file system's id. ext4 and btrfs derive it from the volume's
+        // UUID, so it stays the same when a disk comes back under another
+        // device number. xfs and some others derive it from the device
+        // number: there a disk that comes back under another number is
+        // another volume to the engine, which then stops and waits for
+        // the person (the safe side).
+        let vfs = rustix::fs::fstatvfs(root).map_err(map_errno)?;
         Ok(vfs.f_fsid)
     }
 
@@ -388,14 +484,14 @@ impl Fs for LinuxFs {
     fn write_marker(&mut self, marker: &str) -> FsResult<()> {
         // A new marker names whatever folder now stands at the root's path
         // as the root (set-up, or `confirm_replaced_root`).
-        self.identity = None;
+        self.held = None;
         let root = self.open_root()?;
-        match rustix::fs::mkdirat(&root, ENGINE_DIR, Mode::from_raw_mode(0o700)) {
+        match rustix::fs::mkdirat(root, ENGINE_DIR, Mode::from_raw_mode(0o700)) {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(e) => return Err(map_errno(e)),
         }
         let dir = Self::open_dir(
-            &root,
+            root,
             &[LocalName(ENGINE_DIR.as_bytes().to_vec())],
             OFlags::RDONLY,
         )?;
@@ -414,14 +510,14 @@ impl Fs for LinuxFs {
         // the one rename here allowed to replace.
         rustix::fs::renameat(&dir, fresh.as_str(), &dir, MARKER).map_err(map_errno)?;
         rustix::fs::fsync(&dir).map_err(map_errno)?;
-        let root_rd = Self::open_dir(&root, &[], OFlags::RDONLY)?;
+        let root_rd = Self::open_dir(root, &[], OFlags::RDONLY)?;
         rustix::fs::fsync(&root_rd).map_err(map_errno)
     }
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
         let root = self.open_root()?;
-        let root_dev = Self::root_dev(&root)?;
-        let fd = Self::open_dir(&root, &dir.0, OFlags::RDONLY)?;
+        let root_dev = Self::root_dev(root)?;
+        let fd = Self::open_dir(root, &dir.0, OFlags::RDONLY)?;
         let mut out = Vec::new();
         for name in Self::names(&fd)? {
             // An entry removed between the listing and its statx is gone:
@@ -438,14 +534,17 @@ impl Fs for LinuxFs {
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
         let root = self.open_root()?;
-        let root_dev = Self::root_dev(&root)?;
+        let root_dev = Self::root_dev(root)?;
         let Some((last, dir)) = path.0.split_last() else {
-            let st = rustix::fs::statx(&root, "", AtFlags::EMPTY_PATH, statx_mask())
+            let st = rustix::fs::statx(root, "", AtFlags::EMPTY_PATH, statx_mask())
                 .map_err(|_| FsError::RootUnavailable)?;
-            return Ok(Some(Self::meta(&st, root_dev, None)));
+            // The root is the folder the person named, whatever it is
+            // mounted as: only entries inside it are told apart by their
+            // device or by being a mount's root.
+            return Ok(Some(Self::meta(&st, EntryKind::Folder)));
         };
         let name = component(last)?;
-        let parent = match Self::open_dir(&root, dir, OFlags::PATH) {
+        let parent = match Self::open_dir(root, dir, OFlags::PATH) {
             Ok(p) => p,
             // Nothing there, or no folder on the way: nothing at the path.
             Err(FsError::NotFound | FsError::NotAFolder) => return Ok(None),
@@ -521,7 +620,7 @@ impl Fs for LinuxFs {
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         let root = self.open_root()?;
-        let fd = Self::open_dir(&root, &path.0, OFlags::RDONLY)?;
+        let fd = Self::open_dir(root, &path.0, OFlags::RDONLY)?;
         rustix::fs::fsync(&fd).map_err(map_errno)
     }
 
@@ -625,7 +724,7 @@ impl Fs for LinuxFs {
 
     fn free_space(&mut self) -> FsResult<u64> {
         let root = self.open_root()?;
-        let vfs = rustix::fs::fstatvfs(&root).map_err(map_errno)?;
+        let vfs = rustix::fs::fstatvfs(root).map_err(map_errno)?;
         Ok(vfs.f_bavail.saturating_mul(vfs.f_frsize))
     }
 }

@@ -1,5 +1,5 @@
 //! The host: the loop that owns one engine and steps it against the real
-//! disk and the real Hearth (docs/observation.md 1).
+//! disk and the real Hearth (docs/core-design.md, "What a host must do").
 //!
 //! One thread owns the engine, the store, the file system and the HTTP
 //! client, and is the only one that touches them. Three helpers only
@@ -8,31 +8,54 @@
 //! its news in the channel first and then ends the open wait, so news is
 //! never slept through.
 //!
+//! Everything outside the loop is reached through a small interface (the
+//! disk, Hearth, the clock, the source of news, the maker of the store
+//! and of the watcher), so the loop itself is driven in tests with the
+//! core's test kit and no thread, socket or real time.
+//!
 //! Invariants:
 //!
 //! - The engine is stepped by this thread alone, one step at a time, and
 //!   a stop or a command is acted on only between two steps: a step is
-//!   never cut in the middle by this program (a kill from outside is the
-//!   engine's own crash recovery to handle).
+//!   never cut in the middle by this program's own doing. (A second stop
+//!   signal ends the process at once, as a kill from outside does; that
+//!   is the engine's crash recovery to handle.)
 //! - The loop decides nothing about sync. It passes on what happened,
 //!   steps the engine, and waits where the engine says there is nothing
 //!   to do.
 //! - While the person has paused it, the engine is not stepped at all.
 //! - An idle turn of the loop lasts at least `IDLE_FLOOR` unless news
-//!   arrived, so nothing a server or a timer does can make this loop spin.
+//!   arrived, whatever a server answers and whatever timer the engine
+//!   names: a timer nearer than the floor is met at the floor.
+//! - `status` says "up to date" only when the host knows of nothing to
+//!   the contrary: no news was handed to the engine since its last step,
+//!   that step found nothing to do, the journal is empty, every chosen
+//!   mount is settled, the last wait was answered by Hearth, and the
+//!   folder is being watched.
+//! - A setting is saved before the loop acts on it (a pause, a resume, a
+//!   choice of folders): a save that fails changes nothing.
+//! - The host never believes in a watcher that is gone: when one stops,
+//!   and whenever the engine is resumed after its root was unavailable, a
+//!   new one is started and the engine is told to scan everything.
+//! - Nothing is written into the synced folder by the host before the
+//!   folder is known to be the root that was set up: the volume's probe
+//!   (which writes) runs only when the marker there is the database's.
 
+use std::any::Any;
 use std::collections::{BTreeSet, VecDeque};
-use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::Config;
-use hearth_sync_core::engine::{Engine, Event, PauseReason, StepOutcome, WaitOutcome};
+use hearth_sync_core::engine::{Engine, EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::env::{Clock, Env, FirstReady, Random};
+use hearth_sync_core::fs::Fs;
 use hearth_sync_core::ids::{Kind, MountId, NodeId};
 use hearth_sync_core::names::{LocalPath, VolumeRules};
 use hearth_sync_core::observe::{Observation, Phase, Side};
-use hearth_sync_core::store::Store;
+use hearth_sync_core::remote::Remote;
+use hearth_sync_core::store::{MetaKey, Store, StoreError};
+use hearth_sync_core::view::local_node_at;
 use hearth_sync_fs::linux::watch::Timing;
 use hearth_sync_fs::linux::{LinuxFs, WatchEvent, Watcher, probe};
 use hearth_sync_remote::{FileTokenStore, HttpRemote, Origin, WaitGate, user_agent};
@@ -47,8 +70,15 @@ use crate::status::{FolderLine, MassChangeLine, MountLine, ProblemLine, State, S
 const IDLE_FLOOR: Duration = Duration::from_secs(1);
 
 /// How often a stop that may end by itself (the root's disk plugged in
-/// again, space freed) is tried again.
+/// again, space freed) is tried again, and how often a watcher that could
+/// not be started is.
 const STOPPED_RETRY: Duration = Duration::from_secs(60);
+
+/// A failure of the state database is answered with one fresh start. A
+/// second failure within this time of the first ends `run`: the database
+/// is then failing, not hiccuping, and starting afresh again and again
+/// would only spin.
+const FRESH_START_APART: Duration = Duration::from_secs(60);
 
 /// The program's version, for the `User-Agent` and the device list.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -59,7 +89,7 @@ pub(crate) fn agent_name() -> String {
 }
 
 /// News for the loop.
-enum News {
+pub(crate) enum News {
     /// The watcher's hint.
     Watch(WatchEvent),
     /// SIGTERM or SIGINT.
@@ -67,6 +97,105 @@ enum News {
     /// A command from the control socket.
     Asked(Asked),
 }
+
+/// What a wait for news came to.
+pub(crate) enum Waited {
+    /// News arrived.
+    News(News),
+    /// The time ran out.
+    TimedOut,
+    /// No news can ever arrive: everything that could send it is gone.
+    Closed,
+}
+
+/// Where the loop's news comes from, and its only way to sleep: every
+/// sleep is a wait for news, so news that arrives is never slept through.
+pub(crate) trait Inbox {
+    /// News that is there now.
+    fn take(&mut self) -> Option<News>;
+    /// Waits for news, for `at_most` if given.
+    fn wait(&mut self, at_most: Option<Duration>) -> Waited;
+    /// Time since some fixed moment, by a clock that never goes back (the
+    /// floor of an idle turn is measured with it, not with the wall
+    /// clock, which a person or the network may set).
+    fn monotonic(&self) -> Duration;
+}
+
+/// The loop's news from the channel the three helpers send into.
+struct ChannelInbox {
+    news: Receiver<News>,
+    started: Instant,
+}
+
+impl Inbox for ChannelInbox {
+    fn take(&mut self) -> Option<News> {
+        self.news.try_recv().ok()
+    }
+
+    fn wait(&mut self, at_most: Option<Duration>) -> Waited {
+        match at_most {
+            Some(d) => match self.news.recv_timeout(d) {
+                Ok(news) => Waited::News(news),
+                Err(RecvTimeoutError::Timeout) => Waited::TimedOut,
+                Err(RecvTimeoutError::Disconnected) => Waited::Closed,
+            },
+            None => self.news.recv().map_or(Waited::Closed, Waited::News),
+        }
+    }
+
+    fn monotonic(&self) -> Duration {
+        self.started.elapsed()
+    }
+}
+
+/// The disk as the host uses it: the core's `Fs`, and the two things only
+/// the host asks of it. (`Any` lets the tests reach their fake behind the
+/// interface; nothing else uses it.)
+pub(crate) trait HostDisk: Fs + Any {
+    /// Has the next call take whatever folder stands at the root's path
+    /// (`LinuxFs::look_again`). Called only together with
+    /// `Engine::resume()` after a `RootUnavailable` stop.
+    fn look_again(&mut self);
+    /// Probes the root's volume. This writes a folder of its own into the
+    /// root and removes it, so it is called only for a folder known to be
+    /// the root (`Host::check_volume`).
+    fn probe(&mut self) -> Result<VolumeRules, String>;
+}
+
+impl HostDisk for LinuxFs {
+    fn look_again(&mut self) {
+        LinuxFs::look_again(self);
+    }
+
+    fn probe(&mut self) -> Result<VolumeRules, String> {
+        probe(self.root())
+            .map(|p| p.rules)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Hearth as the host uses it: the core's `Remote`, and one thing for
+/// showing.
+pub(crate) trait HostRemote: Remote + Any {
+    /// Whether the latest request got no answer, or one that says
+    /// "later". Shown only while the engine is still starting: once it
+    /// runs, the outcome of its wait says the same more exactly.
+    fn failing(&self) -> bool;
+}
+
+impl HostRemote for HttpRemote<FileTokenStore> {
+    fn failing(&self) -> bool {
+        HttpRemote::failing(self)
+    }
+}
+
+/// A running watcher: kept to keep it running, dropped to stop it.
+pub(crate) trait Watching {}
+
+impl Watching for Watcher {}
+
+/// Starts a watcher whose hints go into the loop's news.
+pub(crate) type StartWatcher = Box<dyn FnMut() -> CliResult<Box<dyn Watching>>>;
 
 /// The system's clock and time zone.
 struct SystemClock;
@@ -116,8 +245,18 @@ pub(crate) fn volume_settings(rules: &VolumeRules) -> VolumeSettings {
     }
 }
 
-/// Probes the root's volume (docs/sync.md 3.8).
-pub(crate) fn probe_root(root: &Path) -> CliResult<VolumeRules> {
+/// The rules the engine is given, from what the settings keep.
+fn volume_rules(volume: &VolumeSettings) -> VolumeRules {
+    VolumeRules {
+        case_insensitive: volume.case_insensitive,
+        windows_names: volume.windows_names,
+        max_name_bytes: volume.max_name_bytes,
+        max_name_utf16: None,
+    }
+}
+
+/// Probes a folder's volume at set-up (docs/sync.md 3.8).
+pub(crate) fn probe_root(root: &std::path::Path) -> CliResult<VolumeRules> {
     probe(root)
         .map(|p| p.rules)
         .map_err(|e| CliError::new(format!("{} cannot be a synced folder: {e}", root.display())))
@@ -136,8 +275,10 @@ fn log(text: &str) {
 fn stop_words(reason: &PauseReason) -> String {
     match reason {
         PauseReason::RootUnavailable => "the synced folder is missing or is not the folder that \
-            was set up (a disk not plugged in, a folder replaced). Nothing was changed. If the \
-            folder there now is the one to sync: hearth-sync confirm-root"
+            was set up (a disk not plugged in, a folder moved, replaced or made again). Nothing \
+            was changed, and nothing is until that folder is back; it is looked for again every \
+            minute. Only if you mean to sync the folder that is there now in its place, as a new \
+            one compared with Hearth by content: hearth-sync confirm-root"
             .into(),
         PauseReason::InstanceChanged { was, now } => format!(
             "the server now answers as another Hearth ({now}, was {was}). Nothing was changed. \
@@ -173,40 +314,165 @@ fn path_names(path: &str) -> Vec<String> {
 enum Chosen {
     /// A mount's own folder.
     Mount(MountId),
-    /// A folder inside a mount.
+    /// A folder inside a mount that Hearth lists.
     Folder(NodeId),
+    /// A folder that is only on this device.
+    OnlyHere(NodeId),
+}
+
+/// How a sleep of the loop ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slept {
+    /// News arrived (it is in the backlog) or was there already.
+    News,
+    /// The time ran out.
+    TimedOut,
+    /// No news can ever arrive.
+    Closed,
+}
+
+/// What the last wait for Hearth came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitSeen {
+    /// No wait since the engine last worked.
+    None,
+    /// Hearth answered (or the host ended the wait early).
+    Answered,
+    /// Nothing was sent: the engine is not at the point of waiting.
+    NotAsked,
+    /// Nothing can be sent now, or what was sent got no answer.
+    Failing,
+}
+
+/// Why a command was not carried out.
+enum Fault {
+    /// Refused, with words for the person.
+    Refused(CliError),
+    /// The state database failed: the loop makes its fresh start.
+    Store(StoreError),
+    /// The client cannot go on: `run` ends with these words.
+    Fatal(CliError),
+}
+
+impl From<CliError> for Fault {
+    fn from(e: CliError) -> Self {
+        Fault::Refused(e)
+    }
+}
+
+impl From<StoreError> for Fault {
+    fn from(e: StoreError) -> Self {
+        Fault::Store(e)
+    }
+}
+
+impl From<EngineError> for Fault {
+    fn from(e: EngineError) -> Self {
+        match e {
+            EngineError::Store(e) => Fault::Store(e),
+            EngineError::Config(_) => Fault::Refused(CliError::new(e.to_string())),
+        }
+    }
+}
+
+/// How long to sleep after a wait, given what it came to: the time to the
+/// engine's own timer (`timer`), the time to the moment Hearth may be
+/// asked again, and what is left of the floor. None: only news can change
+/// anything, so the caller sleeps its long retry time.
+fn idle_sleep(
+    outcome: &WaitOutcome,
+    timer: Option<Duration>,
+    until: impl Fn(i64) -> Duration,
+    floor_left: Duration,
+) -> Option<Duration> {
+    let wanted = match outcome {
+        // An answer that came at once must not turn the loop into a spin.
+        WaitOutcome::Answered { .. } | WaitOutcome::Paused(_) => Some(Duration::ZERO),
+        WaitOutcome::NotAsked => timer,
+        WaitOutcome::BackingOff { until_ns: t } | WaitOutcome::Unreachable { retry_at_ns: t } => {
+            Some(timer.map_or(until(*t), |d| d.min(until(*t))))
+        }
+    };
+    wanted.map(|d| d.max(floor_left))
+}
+
+/// What the stop signals do: the first asks the loop to stop between two
+/// steps, a second ends the process at once (a step that hangs on a dead
+/// connection would otherwise hold the stop for as long as it hangs).
+fn on_signals(
+    mut signals: impl Iterator<Item = i32>,
+    stop: impl FnOnce(),
+    end_now: impl FnOnce(i32),
+) {
+    if signals.next().is_none() {
+        return;
+    }
+    stop();
+    if let Some(signal) = signals.next() {
+        end_now(signal);
+    }
+}
+
+/// Everything a host is made of.
+pub(crate) struct Parts<S: Store> {
+    pub(crate) home: Home,
+    pub(crate) settings: Settings,
+    /// Opens the state database: at the start, and again for the fresh
+    /// start after a failure.
+    pub(crate) open_store: Box<dyn FnMut() -> CliResult<S>>,
+    pub(crate) disk: Box<dyn HostDisk>,
+    pub(crate) remote: Box<dyn HostRemote>,
+    pub(crate) clock: Box<dyn Clock>,
+    pub(crate) random: Box<dyn Random>,
+    pub(crate) inbox: Box<dyn Inbox>,
+    pub(crate) start_watcher: StartWatcher,
 }
 
 /// The running client.
-struct Host {
+pub(crate) struct Host<S: Store> {
     home: Home,
     settings: Settings,
-    engine: Engine<SqliteStore>,
-    fs: LinuxFs,
-    remote: HttpRemote<FileTokenStore>,
-    news: Receiver<News>,
-    /// News taken from the channel while sleeping, not yet acted on.
+    config: Config,
+    /// The engine. None only inside `fresh_start`, between the failed
+    /// engine's end and the next one's making.
+    engine: Option<Engine<S>>,
+    open_store: Box<dyn FnMut() -> CliResult<S>>,
+    disk: Box<dyn HostDisk>,
+    remote: Box<dyn HostRemote>,
+    clock: Box<dyn Clock>,
+    random: Box<dyn Random>,
+    inbox: Box<dyn Inbox>,
+    start_watcher: StartWatcher,
+    /// The watcher, when one runs.
+    watcher: Option<Box<dyn Watching>>,
+    /// When to try again to start one (on the inbox's clock).
+    watcher_retry_at: Option<Duration>,
+    /// News taken from the inbox while sleeping, not yet acted on.
     backlog: VecDeque<News>,
-    /// The last stop that was logged, so it is said once.
+    /// The stop the engine is in, as its last step answered; none once
+    /// the host has resumed it, until a step says it stopped again.
+    stopped: Option<PauseReason>,
+    /// The stop last written to the log, so that one that lasts (and is
+    /// tried again every minute) is said once.
     logged_stop: Option<PauseReason>,
     /// Whether the last step found nothing to do.
     idle: bool,
+    /// Whether the engine was handed news it has not been stepped for.
+    news_since_step: bool,
+    last_wait: WaitSeen,
+    /// When the last fresh start after a database failure was made (on
+    /// the inbox's clock).
+    fresh_started_at: Option<Duration>,
+    /// Whether the volume was probed and found as it was set up.
+    volume_checked: bool,
 }
 
 /// Runs the client in the foreground until it is stopped.
 pub(crate) fn run(home: &Home) -> CliResult<()> {
+    home.check_private()?;
     let _lock = home.lock()?;
     let settings = home.load()?;
     check_apart(home.dir(), &settings.root)?;
-    let rules = probe_root(&settings.root)?;
-    if volume_settings(&rules) != settings.volume {
-        return Err(CliError::new(format!(
-            "{} is on another kind of volume than when it was set up (it treats names \
-             differently). Nothing was changed. If the folder was moved on purpose, disconnect \
-             and connect again.",
-            settings.root.display()
-        )));
-    }
     let origin = Origin::parse(&settings.server).map_err(context("the server's address"))?;
     let remote = HttpRemote::new(
         origin,
@@ -215,13 +481,9 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
     )
     .map_err(context("the device's token"))?;
     let gate = remote.wait_gate();
-    let store = SqliteStore::open(&home.state_path()).map_err(context("the state database"))?;
-    let engine = Engine::new(store, Config::recommended(&settings.device_name, rules))
-        .map_err(context("the engine's settings"))?;
-    let fs = LinuxFs::new(&settings.root).map_err(context("the synced folder"))?;
+    let disk = LinuxFs::new(&settings.root).map_err(context("the synced folder"))?;
 
     let (tx, news) = channel::<News>();
-    let _watcher = start_watcher(&settings.root, &tx, &gate)?;
     start_signals(&tx, &gate)?;
     {
         let (tx, gate) = (tx.clone(), gate.clone());
@@ -237,39 +499,46 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
         settings.server,
         settings.device_name
     ));
-    let mut host = Host {
+    let state = home.clone();
+    let root = settings.root.clone();
+    let result = Host::new(Parts {
         home: home.clone(),
         settings,
-        engine,
-        fs,
-        remote,
-        news,
-        backlog: VecDeque::new(),
-        logged_stop: None,
-        idle: false,
-    };
-    let result = host.run();
+        open_store: Box::new(move || {
+            state.prepare_state()?;
+            SqliteStore::open(&state.state_path()).map_err(context("the state database"))
+        }),
+        disk: Box::new(disk),
+        remote: Box::new(remote),
+        clock: Box::new(SystemClock),
+        random: Box::new(SystemRandom),
+        inbox: Box::new(ChannelInbox {
+            news,
+            started: Instant::now(),
+        }),
+        start_watcher: Box::new(move || {
+            let (tx, gate) = (tx.clone(), gate.clone());
+            Watcher::start(
+                &root,
+                Timing::PLAN,
+                Box::new(move |event| {
+                    if tx.send(News::Watch(event)).is_ok() {
+                        gate.interrupt();
+                    }
+                }),
+            )
+            .map(|w| Box::new(w) as Box<dyn Watching>)
+            .map_err(|e| CliError::new(e.to_string()))
+        }),
+    })
+    .and_then(|mut host| host.run());
     let _ = std::fs::remove_file(home.socket_path());
     log("stopped");
     result
 }
 
-/// Starts the watcher; its hints go to the loop.
-fn start_watcher(root: &Path, tx: &Sender<News>, gate: &WaitGate) -> CliResult<Watcher> {
-    let (tx, gate) = (tx.clone(), gate.clone());
-    Watcher::start(
-        root,
-        Timing::PLAN,
-        Box::new(move |event| {
-            if tx.send(News::Watch(event)).is_ok() {
-                gate.interrupt();
-            }
-        }),
-    )
-    .map_err(context("cannot watch the synced folder"))
-}
-
-/// Turns SIGTERM and SIGINT into a stop between two steps.
+/// Turns SIGTERM and SIGINT into a stop between two steps, and a second
+/// one into the end of the process.
 fn start_signals(tx: &Sender<News>, gate: &WaitGate) -> CliResult<()> {
     use signal_hook::consts::{SIGINT, SIGTERM};
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT])
@@ -278,191 +547,463 @@ fn start_signals(tx: &Sender<News>, gate: &WaitGate) -> CliResult<()> {
     std::thread::Builder::new()
         .name("hearth-sync-signals".into())
         .spawn(move || {
-            if signals.forever().next().is_some() && tx.send(News::Stop).is_ok() {
-                gate.interrupt();
-            }
+            on_signals(
+                signals.forever(),
+                || {
+                    if tx.send(News::Stop).is_ok() {
+                        gate.interrupt();
+                    }
+                },
+                |signal| {
+                    log("told to stop a second time: ending at once");
+                    // As a shell reports a process ended by this signal.
+                    std::process::exit(128 + signal);
+                },
+            );
         })
         .map(drop)
         .map_err(context("cannot start the signal thread"))
 }
 
-impl Host {
+/// The words when the engine is absent (inside a fresh start that failed).
+fn no_engine() -> CliError {
+    CliError::new("the engine is not running")
+}
+
+impl<S: Store> Host<S> {
+    /// A host from its parts: opens the store, builds the engine, checks
+    /// the volume where the folder is known to be the root, and starts
+    /// the watcher.
+    pub(crate) fn new(mut parts: Parts<S>) -> CliResult<Host<S>> {
+        let config = Config::recommended(
+            &parts.settings.device_name,
+            volume_rules(&parts.settings.volume),
+        );
+        let store = (parts.open_store)()?;
+        let engine =
+            Engine::new(store, config.clone()).map_err(context("the engine's settings"))?;
+        let mut host = Host {
+            home: parts.home,
+            settings: parts.settings,
+            config,
+            engine: Some(engine),
+            open_store: parts.open_store,
+            disk: parts.disk,
+            remote: parts.remote,
+            clock: parts.clock,
+            random: parts.random,
+            inbox: parts.inbox,
+            start_watcher: parts.start_watcher,
+            watcher: None,
+            watcher_retry_at: None,
+            backlog: VecDeque::new(),
+            stopped: None,
+            logged_stop: None,
+            idle: false,
+            news_since_step: false,
+            last_wait: WaitSeen::None,
+            fresh_started_at: None,
+            volume_checked: false,
+        };
+        host.check_volume()
+            .map_err(|e| CliError::new(host.fault_words(e)))?;
+        host.restart_watcher();
+        Ok(host)
+    }
+
     /// The loop. Ends when the client is told to stop.
-    fn run(&mut self) -> CliResult<()> {
-        loop {
-            // Everything that arrived, before the next step.
-            while let Some(news) = self.next_news() {
-                if self.take(news) {
-                    return Ok(());
-                }
+    pub(crate) fn run(&mut self) -> CliResult<()> {
+        while !self.turn()? {}
+        Ok(())
+    }
+
+    /// One turn of the loop: all news, then one step and what follows
+    /// from its outcome. True when the client is to stop.
+    pub(crate) fn turn(&mut self) -> CliResult<bool> {
+        // Everything that arrived, before the next step.
+        while let Some(news) = self.next_news() {
+            if self.take(news)? {
+                return Ok(true);
             }
-            if self.settings.paused {
-                // Not stepped at all; only news is waited for.
-                match self.news.recv() {
-                    Ok(news) => self.backlog.push_back(news),
-                    Err(_) => return Ok(()),
-                }
-                continue;
+        }
+        if self.watcher.is_none()
+            && self
+                .watcher_retry_at
+                .is_some_and(|t| self.inbox.monotonic() >= t)
+        {
+            self.restart_watcher();
+        }
+        if self.settings.paused {
+            // Not stepped at all; only news is waited for.
+            return Ok(self.sleep(None) == Slept::Closed);
+        }
+        let outcome = match self.step() {
+            Ok(outcome) => outcome,
+            Err(EngineError::Store(e)) => {
+                self.fresh_start(&e)?;
+                return Ok(false);
             }
-            let outcome = self.step()?;
-            self.idle = matches!(outcome, StepOutcome::Idle { .. });
-            match outcome {
-                StepOutcome::Worked => {
-                    self.logged_stop = None;
-                    if !self.settings.exclude_pending.is_empty() {
-                        self.apply_pending_excludes()?;
+            Err(e) => return Err(CliError::new(e.to_string())),
+        };
+        self.idle = matches!(outcome, StepOutcome::Idle { .. });
+        match outcome {
+            StepOutcome::Worked => {
+                self.stopped = None;
+                self.logged_stop = None;
+                // What the last wait said is no longer the latest word.
+                self.last_wait = WaitSeen::None;
+                if !self.settings.exclude_pending.is_empty() {
+                    match self.apply_pending_excludes() {
+                        Ok(()) => {}
+                        Err(Fault::Store(e)) => self.fresh_start(&e)?,
+                        Err(Fault::Refused(e) | Fault::Fatal(e)) => return Err(e),
                     }
                 }
-                StepOutcome::Idle { wake_at } => {
-                    self.logged_stop = None;
-                    self.idle_turn(wake_at)?;
-                }
-                StepOutcome::Paused(reason) => {
-                    if self.logged_stop.as_ref() != Some(&reason) {
-                        log(&format!("stopped: {}", stop_words(&reason)));
-                        self.logged_stop = Some(reason.clone());
+            }
+            StepOutcome::Idle { wake_at } => {
+                self.stopped = None;
+                self.logged_stop = None;
+                if let Err(e) = self.idle_turn(wake_at) {
+                    match e {
+                        EngineError::Store(e) => self.fresh_start(&e)?,
+                        EngineError::Config(_) => return Err(CliError::new(e.to_string())),
                     }
-                    let timed_out = self.wait_for_news(STOPPED_RETRY);
-                    if timed_out
-                        && matches!(reason, PauseReason::RootUnavailable | PauseReason::DiskFull)
-                    {
-                        self.engine.resume();
+                }
+            }
+            StepOutcome::Paused(reason) => {
+                if self.logged_stop.as_ref() != Some(&reason) {
+                    log(&format!("stopped: {}", stop_words(&reason)));
+                    self.logged_stop = Some(reason.clone());
+                }
+                self.stopped = Some(reason.clone());
+                if self.sleep(Some(STOPPED_RETRY)) == Slept::TimedOut {
+                    match reason {
+                        PauseReason::RootUnavailable => self.resume_root()?,
+                        PauseReason::DiskFull => {
+                            self.engine_mut()?.resume();
+                            self.stopped = None;
+                        }
+                        _ => {}
                     }
                 }
             }
         }
+        Ok(false)
+    }
+
+    /// The engine.
+    fn engine(&self) -> CliResult<&Engine<S>> {
+        self.engine.as_ref().ok_or_else(no_engine)
+    }
+
+    /// The engine, to change it.
+    fn engine_mut(&mut self) -> CliResult<&mut Engine<S>> {
+        self.engine.as_mut().ok_or_else(no_engine)
+    }
+
+    /// Hands the engine an event and remembers that it has not been
+    /// stepped since.
+    fn notify(&mut self, event: Event) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.notify(event);
+        }
+        self.news_since_step = true;
     }
 
     /// The next news not yet acted on, if any is there now.
     fn next_news(&mut self) -> Option<News> {
-        self.backlog
-            .pop_front()
-            .or_else(|| self.news.try_recv().ok())
+        self.backlog.pop_front().or_else(|| self.inbox.take())
     }
 
-    /// Sleeps until news arrives or the time is over. True if the time
-    /// ran out. News is kept for the loop's next turn.
-    fn wait_for_news(&mut self, at_most: Duration) -> bool {
+    /// Sleeps until news arrives or the time is over (none: until news),
+    /// and never past the moment a missing watcher is to be tried again
+    /// (that, too, ends as `TimedOut`: the loop's next turn tries it).
+    /// News is kept for the loop's next turn.
+    fn sleep(&mut self, at_most: Option<Duration>) -> Slept {
         if !self.backlog.is_empty() {
-            return false;
+            return Slept::News;
         }
-        match self.news.recv_timeout(at_most) {
-            Ok(news) => {
+        let retry = self
+            .watcher_retry_at
+            .filter(|_| self.watcher.is_none())
+            .map(|t| t.saturating_sub(self.inbox.monotonic()));
+        let at_most = match (at_most, retry) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match self.inbox.wait(at_most) {
+            Waited::News(news) => {
                 self.backlog.push_back(news);
-                false
+                Slept::News
             }
-            Err(RecvTimeoutError::Timeout) => true,
-            // The senders live as long as the process.
-            Err(RecvTimeoutError::Disconnected) => false,
+            Waited::TimedOut => Slept::TimedOut,
+            Waited::Closed => Slept::Closed,
         }
+    }
+
+    /// Starts a new watcher in place of the one there was, and has the
+    /// engine scan everything: the host was not watching for a while.
+    fn restart_watcher(&mut self) {
+        // The old one first: its thread has ended or is told to here.
+        self.watcher = None;
+        match (self.start_watcher)() {
+            Ok(watcher) => {
+                if self.watcher_retry_at.take().is_some() {
+                    log("the synced folder is watched again");
+                }
+                self.watcher = Some(watcher);
+            }
+            Err(e) => {
+                if self.watcher_retry_at.is_none() {
+                    log(&format!(
+                        "the synced folder cannot be watched ({e}); until it can, changes in \
+                         it are found by the periodic scan only. Tried again every minute"
+                    ));
+                }
+                self.watcher_retry_at = Some(self.inbox.monotonic() + STOPPED_RETRY);
+            }
+        }
+        self.notify(Event::WatcherOverflow);
+    }
+
+    /// Tries again after the engine stopped because its root was not
+    /// there: the disk looks at the root's path anew, the engine's
+    /// start-up guard decides whether what stands there is the root, and
+    /// a new watcher is started.
+    fn resume_root(&mut self) -> CliResult<()> {
+        self.disk.look_again();
+        self.check_volume()
+            .map_err(|e| CliError::new(self.fault_words(e)))?;
+        self.engine_mut()?.resume();
+        self.stopped = None;
+        self.restart_watcher();
+        Ok(())
+    }
+
+    /// Probes the root's volume and holds it against what was set up
+    /// (docs/sync.md 3.8), once, and only when the folder at the root is
+    /// known to be ours: the probe writes into it. "Ours" is what the
+    /// engine's own guard asks: the marker there is the database's. On a
+    /// first start (no marker in the database yet) the folder is the one
+    /// `connect` was given and the engine is about to write its marker
+    /// into. Where the marker is missing or another, nothing is written
+    /// and nothing is concluded: the engine stops for the person, and
+    /// this runs again when it is resumed.
+    fn check_volume(&mut self) -> Result<(), Fault> {
+        if self.volume_checked {
+            return Ok(());
+        }
+        let expected = self.engine()?.store().meta(MetaKey::RootMarker)?;
+        let ours = match expected {
+            None => true,
+            Some(marker) => self.disk.read_marker().ok().flatten() == Some(marker),
+        };
+        if !ours {
+            return Ok(());
+        }
+        let root = self.settings.root.display().to_string();
+        let rules = self.disk.probe().map_err(|e| {
+            Fault::Fatal(CliError::new(format!(
+                "{root} cannot be a synced folder: {e}"
+            )))
+        })?;
+        if volume_settings(&rules) != self.settings.volume {
+            return Err(Fault::Fatal(CliError::new(format!(
+                "{root} is on another kind of volume than when it was set up (it treats names \
+                 differently). Nothing was changed. If the folder was moved on purpose, \
+                 disconnect and connect again."
+            ))));
+        }
+        self.volume_checked = true;
+        Ok(())
+    }
+
+    /// The words of a fault, for an error that ends `run`.
+    fn fault_words(&self, fault: Fault) -> String {
+        match fault {
+            Fault::Refused(e) | Fault::Fatal(e) => e.to_string(),
+            Fault::Store(e) => format!(
+                "the state database in {} failed: {e}",
+                self.home.dir().display()
+            ),
+        }
+    }
+
+    /// After a failure of the state database: the engine is dropped, the
+    /// store opened again and a new engine built, as after a crash (the
+    /// last committed state stands). A second failure soon after the
+    /// first ends `run` with words for the person.
+    fn fresh_start(&mut self, why: &StoreError) -> CliResult<()> {
+        let now = self.inbox.monotonic();
+        let again = self
+            .fresh_started_at
+            .is_some_and(|t| now.saturating_sub(t) < FRESH_START_APART);
+        let failing = |more: &str| {
+            CliError::new(format!(
+                "the state database in {} keeps failing ({more}). Syncing has stopped; nothing \
+                 in the synced folder or on Hearth was changed by this. Check the disk that \
+                 holds it (space, rights, errors). The database is only a cache: if it is \
+                 damaged, `hearth-sync disconnect --forget` and connecting again builds a new \
+                 one, comparing everything by content.",
+                self.home.dir().display()
+            ))
+        };
+        if again {
+            return Err(failing(&why.to_string()));
+        }
+        log(&format!(
+            "the state database failed ({why}); starting afresh from its last committed state"
+        ));
+        self.fresh_started_at = Some(now);
+        // The failed engine and its store end before the store is opened
+        // again.
+        self.engine = None;
+        let store = (self.open_store)().map_err(|e| failing(&e.to_string()))?;
+        let engine =
+            Engine::new(store, self.config.clone()).map_err(|e| failing(&e.to_string()))?;
+        self.engine = Some(engine);
+        self.idle = false;
+        self.stopped = None;
+        self.logged_stop = None;
+        self.last_wait = WaitSeen::None;
+        // The new engine starts as every engine does: it checks the root,
+        // recovers its journal and scans everything. What the old one had
+        // been told and not yet read is covered by that scan.
+        self.news_since_step = true;
+        Ok(())
     }
 
     /// Acts on one piece of news. True when the client is to stop.
-    fn take(&mut self, news: News) -> bool {
+    fn take(&mut self, news: News) -> CliResult<bool> {
         match news {
-            News::Stop => return true,
-            News::Watch(WatchEvent::Folder(path)) => {
-                self.engine.notify(Event::FolderChanged(path));
-            }
-            News::Watch(WatchEvent::Overflow) => self.engine.notify(Event::WatcherOverflow),
+            News::Stop => return Ok(true),
+            News::Watch(WatchEvent::Folder(path)) => self.notify(Event::FolderChanged(path)),
+            News::Watch(WatchEvent::Overflow) => self.notify(Event::WatcherOverflow),
             News::Watch(WatchEvent::Limit) => {
                 log("the system's limit of watched folders is reached \
                  (fs.inotify.max_user_watches); changes in the folders beyond it are found \
                  by the periodic scan only");
             }
+            News::Watch(WatchEvent::Unwatched(path)) => {
+                log(&format!(
+                    "{} cannot be watched; changes in it and below it are found by the \
+                     periodic scan only",
+                    path.display()
+                ));
+            }
+            News::Watch(WatchEvent::Stopped) => {
+                log(
+                    "the watcher stopped (the synced folder went away, or the system failed \
+                     it); starting a new one",
+                );
+                self.restart_watcher();
+            }
             News::Asked((request, reply)) => {
                 let stop = request == Request::Stop;
-                let answer = self.answer(&request).unwrap_or_else(|e| Reply::Refused {
-                    text: e.to_string(),
-                });
+                let (answer, then) = match self.answer(&request) {
+                    Ok(answer) => (answer, Ok(())),
+                    Err(Fault::Refused(e)) => (
+                        Reply::Refused {
+                            text: e.to_string(),
+                        },
+                        Ok(()),
+                    ),
+                    Err(Fault::Store(e)) => (
+                        Reply::Refused {
+                            text: format!(
+                                "the state database failed ({e}); the client starts afresh \
+                                 from its last committed state. Ask again"
+                            ),
+                        },
+                        self.fresh_start(&e),
+                    ),
+                    Err(Fault::Fatal(e)) => (
+                        Reply::Refused {
+                            text: e.to_string(),
+                        },
+                        Err(e),
+                    ),
+                };
                 // The asker may have gone away; that changes nothing.
                 let _ = reply.send(answer);
-                return stop;
+                then?;
+                return Ok(stop);
             }
         }
-        false
+        Ok(false)
     }
 
     /// One step of the engine.
-    fn step(&mut self) -> CliResult<StepOutcome> {
+    fn step(&mut self) -> Result<StepOutcome, EngineError> {
+        let Some(engine) = self.engine.as_mut() else {
+            return Ok(StepOutcome::Idle { wake_at: None });
+        };
+        // What was handed over so far is what this step works from; news
+        // that arrives while it runs is taken up by the next turn.
+        self.news_since_step = false;
         let mut env = Env {
-            fs: &mut self.fs,
-            remote: &mut self.remote,
-            clock: &SystemClock,
-            random: &mut SystemRandom,
+            fs: &mut *self.disk,
+            remote: &mut *self.remote,
+            clock: &*self.clock,
+            random: &mut *self.random,
             scheduler: &mut FirstReady,
         };
-        self.engine
-            .step(&mut env)
-            .map_err(context("the engine stopped on its state database"))
+        engine.step(&mut env)
+    }
+
+    /// How long until a moment of the engine's clock.
+    fn until(&self, at_ns: i64) -> Duration {
+        let ns = at_ns.saturating_sub(self.clock.now_ns()).max(0);
+        Duration::from_nanos(ns.unsigned_abs())
     }
 
     /// Nothing to do: wait for Hearth, a timer or news, whichever is
-    /// first (docs/core-design.md, "What a host must do").
-    fn idle_turn(&mut self, wake_at: Option<i64>) -> CliResult<()> {
-        let started = Instant::now();
-        let until = |t: i64| {
-            let ns = t.saturating_sub(SystemClock.now_ns()).max(0);
-            Duration::from_nanos(ns.unsigned_abs())
-        };
-        let until_timer = wake_at.map(until);
-        // A timer within the floor: sleep to it rather than open a wait
-        // that would be ended at once.
-        if let Some(d) = until_timer
-            && d < IDLE_FLOOR
-        {
-            self.wait_for_news(d);
+    /// first (docs/core-design.md, "What a host must do"), and never for
+    /// less than the floor unless news arrives.
+    fn idle_turn(&mut self, wake_at: Option<i64>) -> Result<(), EngineError> {
+        let started = self.inbox.monotonic();
+        let timer = wake_at.map(|t| self.until(t));
+        // A timer within the floor: sleep the floor rather than open a
+        // wait that would be ended at once.
+        if timer.is_some_and(|d| d < IDLE_FLOOR) {
+            self.sleep(Some(IDLE_FLOOR));
             return Ok(());
         }
-        let wait_s = self.engine.config().wait_s;
-        let wait_s = until_timer.map_or(wait_s, |d| {
+        let Some(engine) = self.engine.as_mut() else {
+            return Ok(());
+        };
+        let wait_s = engine.config().wait_s;
+        let wait_s = timer.map_or(wait_s, |d| {
             wait_s.min(u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
         });
         let mut env = Env {
-            fs: &mut self.fs,
-            remote: &mut self.remote,
-            clock: &SystemClock,
-            random: &mut SystemRandom,
+            fs: &mut *self.disk,
+            remote: &mut *self.remote,
+            clock: &*self.clock,
+            random: &mut *self.random,
             scheduler: &mut FirstReady,
         };
-        let outcome = self
-            .engine
-            .wait_remote(&mut env, wait_s.max(1))
-            .map_err(context("the engine stopped on its state database"))?;
-        // No request can be made before this time: sleep to it, or to the
-        // engine's own timer, or until news.
-        let sleep_to = match outcome {
-            WaitOutcome::Answered { .. } | WaitOutcome::Paused(_) => None,
-            WaitOutcome::NotAsked => Some(until_timer),
-            WaitOutcome::BackingOff { until_ns: t }
-            | WaitOutcome::Unreachable { retry_at_ns: t } => {
-                Some(Some(until_timer.map_or(until(t), |d| d.min(until(t)))))
-            }
+        let outcome = engine.wait_remote(&mut env, wait_s.max(1))?;
+        self.last_wait = match outcome {
+            WaitOutcome::Answered { .. } => WaitSeen::Answered,
+            WaitOutcome::NotAsked => WaitSeen::NotAsked,
+            WaitOutcome::BackingOff { .. } | WaitOutcome::Unreachable { .. } => WaitSeen::Failing,
+            // The stop itself is shown; the next step answers it.
+            WaitOutcome::Paused(_) => WaitSeen::None,
         };
-        match sleep_to {
-            Some(Some(d)) => {
-                self.wait_for_news(d.max(IDLE_FLOOR.saturating_sub(started.elapsed())));
-            }
-            // No time at all to wait for: only news can change anything.
-            Some(None) => {
-                self.wait_for_news(STOPPED_RETRY);
-            }
-            // The floor: an answer that came at once must not turn this
-            // loop into a spin.
-            None => {
-                let spent = started.elapsed();
-                if spent < IDLE_FLOOR {
-                    self.wait_for_news(IDLE_FLOOR.saturating_sub(spent));
-                }
-            }
-        }
+        // The timer is nearer by the time the wait took.
+        let timer = wake_at.map(|t| self.until(t));
+        let floor_left = IDLE_FLOOR.saturating_sub(self.inbox.monotonic().saturating_sub(started));
+        let sleep = idle_sleep(&outcome, timer, |t| self.until(t), floor_left);
+        // No time at all to wait for: only news can change anything.
+        self.sleep(Some(sleep.unwrap_or(STOPPED_RETRY)));
         Ok(())
     }
 
     // ----- commands -----
 
     /// The reply to one request.
-    fn answer(&mut self, request: &Request) -> CliResult<Reply> {
+    fn answer(&mut self, request: &Request) -> Result<Reply, Fault> {
         let done = |text: &str| Ok(Reply::Done { text: text.into() });
         match request {
             Request::Status => Ok(Reply::Status(Box::new(self.report()?))),
@@ -470,16 +1011,19 @@ impl Host {
                 folders: self.folders()?,
             }),
             Request::Pause => {
-                self.settings.paused = true;
-                self.home.save(&self.settings)?;
+                self.save_settings(|s| s.paused = true)?;
                 log("paused");
                 done("paused")
             }
             Request::Resume => {
-                self.settings.paused = false;
-                self.home.save(&self.settings)?;
+                self.save_settings(|s| s.paused = false)?;
                 // Also "try again" after a stop whose cause was fixed.
-                self.engine.resume();
+                if self.stopped == Some(PauseReason::RootUnavailable) {
+                    self.resume_root().map_err(Fault::Fatal)?;
+                } else {
+                    self.engine_mut()?.resume();
+                }
+                self.news_since_step = true;
                 log("resumed");
                 done("syncing")
             }
@@ -489,7 +1033,8 @@ impl Host {
                 let observed = self.observe()?;
                 match observed.mass_change {
                     Some(m) => {
-                        self.engine.approve_mass_change(m.token);
+                        self.engine_mut()?.approve_mass_change(m.token);
+                        self.news_since_step = true;
                         log("the waiting changes were approved");
                         done("going on")
                     }
@@ -497,23 +1042,53 @@ impl Host {
                 }
             }
             Request::ConfirmInstance => {
-                self.engine
-                    .confirm_new_instance()
-                    .map_err(context("the state database"))?;
+                self.engine_mut()?.confirm_new_instance()?;
+                self.news_since_step = true;
                 log("the new Hearth instance was confirmed");
                 done("everything is compared again by content; nothing is deleted")
             }
             Request::ConfirmRoot => {
+                // The engine is the judge of whether there is anything to
+                // confirm, and of whether it was done: it acts only when
+                // it stopped because the root is not the one set up, and
+                // then writes a new marker into the folder that is there.
+                // (Its state is read whole twice here; the command is
+                // rare and deliberate.)
+                let stopped_for_root =
+                    |o: &Observation| o.phase == Phase::Paused(PauseReason::RootUnavailable);
+                if !stopped_for_root(&self.observe()?) {
+                    return done(
+                        "the client has not stopped over the synced folder; there is nothing \
+                         to confirm",
+                    );
+                }
+                let Some(engine) = self.engine.as_mut() else {
+                    return Err(Fault::Refused(no_engine()));
+                };
                 let mut env = Env {
-                    fs: &mut self.fs,
-                    remote: &mut self.remote,
-                    clock: &SystemClock,
-                    random: &mut SystemRandom,
+                    fs: &mut *self.disk,
+                    remote: &mut *self.remote,
+                    clock: &*self.clock,
+                    random: &mut *self.random,
                     scheduler: &mut FirstReady,
                 };
-                self.engine
-                    .confirm_replaced_root(&mut env)
-                    .map_err(context("the state database"))?;
+                engine.confirm_replaced_root(&mut env)?;
+                if stopped_for_root(&self.observe()?) {
+                    return Err(Fault::Refused(CliError::new(
+                        "the folder could not be confirmed: nothing is at the synced folder's \
+                         place, or it cannot be written",
+                    )));
+                }
+                // The person's word made the folder there the root.
+                self.stopped = None;
+                self.news_since_step = true;
+                self.volume_checked = false;
+                match self.check_volume() {
+                    Ok(()) => {}
+                    Err(Fault::Refused(e) | Fault::Fatal(e)) => return Err(Fault::Fatal(e)),
+                    Err(e @ Fault::Store(_)) => return Err(e),
+                }
+                self.restart_watcher();
                 log("the folder at the root was confirmed as the one to sync");
                 done("the folder is synced as a new one: compared by content, nothing deleted")
             }
@@ -521,33 +1096,58 @@ impl Host {
         }
     }
 
+    /// Changes the settings: the changed copy is saved first, and only a
+    /// save that worked changes what the loop acts on.
+    fn save_settings(&mut self, change: impl FnOnce(&mut Settings)) -> CliResult<()> {
+        let mut changed = self.settings.clone();
+        change(&mut changed);
+        if changed != self.settings {
+            self.home.save(&changed)?;
+            self.settings = changed;
+        }
+        Ok(())
+    }
+
     /// The engine's observation.
-    fn observe(&self) -> CliResult<Observation> {
-        self.engine.observe().map_err(context("the state database"))
+    fn observe(&self) -> Result<Observation, Fault> {
+        Ok(self.engine()?.observe()?)
+    }
+
+    /// What the client is doing, from one observation and the host's own
+    /// knowledge (see the module's invariant on "up to date").
+    fn state(&self, o: &Observation) -> (State, Option<String>) {
+        if self.settings.paused {
+            return (State::PausedByYou, None);
+        }
+        match &o.phase {
+            Phase::Paused(reason) => (State::Stopped, Some(stop_words(reason))),
+            Phase::Starting if self.remote.failing() => (State::Offline, None),
+            Phase::Starting => (State::Starting, None),
+            Phase::Running if self.last_wait == WaitSeen::Failing => (State::Offline, None),
+            Phase::Running => {
+                let settled = o.mounts.iter().all(|m| m.settled || !m.selected);
+                let quiet = !self.news_since_step
+                    && self.idle
+                    && o.ops.is_empty()
+                    && settled
+                    && self.last_wait == WaitSeen::Answered
+                    && self.watcher.is_some();
+                (
+                    if quiet {
+                        State::UpToDate
+                    } else {
+                        State::Syncing
+                    },
+                    None,
+                )
+            }
+        }
     }
 
     /// The status report.
-    fn report(&self) -> CliResult<StatusReport> {
+    fn report(&self) -> Result<StatusReport, Fault> {
         let o = self.observe()?;
-        let (state, stopped) = if self.settings.paused {
-            (State::PausedByYou, None)
-        } else {
-            match &o.phase {
-                Phase::Paused(reason) => (State::Stopped, Some(stop_words(reason))),
-                Phase::Starting | Phase::Running if self.remote.unreachable() => {
-                    (State::Offline, None)
-                }
-                Phase::Starting => (State::Starting, None),
-                Phase::Running => {
-                    let settled = o.mounts.iter().all(|m| m.settled || !m.selected);
-                    if self.idle && o.ops.is_empty() && settled {
-                        (State::UpToDate, None)
-                    } else {
-                        (State::Syncing, None)
-                    }
-                }
-            }
-        };
+        let (state, stopped) = self.state(&o);
         let count = |kind: Kind| {
             o.nodes
                 .iter()
@@ -555,9 +1155,8 @@ impl Host {
                 .count() as u64
         };
         let conflicts = self
-            .engine
-            .conflict_copies()
-            .map_err(context("the state database"))?
+            .engine()?
+            .conflict_copies()?
             .into_iter()
             .map(|c| {
                 o.node(c.copy)
@@ -568,9 +1167,11 @@ impl Host {
         Ok(StatusReport {
             state,
             stopped,
+            watching: self.watcher.is_some(),
             server: self.settings.server.clone(),
             root: self.settings.root.display().to_string(),
             device: self.settings.device_name.clone(),
+            user: self.settings.username.clone(),
             files: count(Kind::File),
             // The mounts' own roots are not folders the person made.
             folders: count(Kind::Folder).saturating_sub(o.mounts.len() as u64),
@@ -617,16 +1218,12 @@ impl Host {
     }
 
     /// The folders that can be chosen: the top folders of every mount,
-    /// the mounts themselves, and whatever is not synced at any depth.
-    fn folders(&self) -> CliResult<Vec<FolderLine>> {
+    /// the mounts themselves, and whatever is not synced at any depth,
+    /// on Hearth or only on this device.
+    fn folders(&self) -> Result<Vec<FolderLine>, Fault> {
         let o = self.observe()?;
-        let unselected: BTreeSet<NodeId> = self
-            .engine
-            .store()
-            .unselected()
-            .map_err(context("the state database"))?
-            .into_iter()
-            .collect();
+        let unselected: BTreeSet<NodeId> =
+            self.engine()?.store().unselected()?.into_iter().collect();
         let mut lines = Vec::new();
         for m in o.mounts.iter().filter(|m| !m.local_path.is_empty()) {
             lines.push(FolderLine {
@@ -636,18 +1233,28 @@ impl Host {
         }
         let mount_roots: BTreeSet<NodeId> = o.mounts.iter().map(|m| m.root_node).collect();
         for n in &o.nodes {
-            let Some(remote) = &n.remote else { continue };
-            let Some(path) = &n.remote_path else { continue };
-            if remote.kind != Kind::Folder || mount_roots.contains(&n.node) {
+            if mount_roots.contains(&n.node) {
                 continue;
             }
             let chosen_out = unselected.contains(&n.node);
-            if path.len() == 1 || chosen_out {
-                lines.push(FolderLine {
-                    path: path.join("/"),
-                    state: if chosen_out { "not synced" } else { "synced" }.into(),
-                });
-            }
+            let on_hearth = n
+                .remote
+                .as_ref()
+                .filter(|r| r.kind == Kind::Folder)
+                .and(n.remote_path.as_ref());
+            let path = match on_hearth {
+                Some(path) if path.len() == 1 || chosen_out => path.join("/"),
+                Some(_) => continue,
+                // Only on this device: listed when it was left out.
+                None => match (&n.local, &n.local_path) {
+                    (Some(l), Some(path)) if l.kind == Kind::Folder && chosen_out => path.display(),
+                    _ => continue,
+                },
+            };
+            lines.push(FolderLine {
+                path,
+                state: if chosen_out { "not synced" } else { "synced" }.into(),
+            });
         }
         for p in &self.settings.exclude_pending {
             lines.push(FolderLine {
@@ -659,12 +1266,17 @@ impl Host {
         Ok(lines)
     }
 
-    /// What a path names on Hearth's side of the trees, if it is listed.
-    /// Read from the store directly: this runs after every step while a
-    /// choice is pending, and must not cost a pass over every node.
-    fn chosen(&self, names: &[String]) -> CliResult<Option<Chosen>> {
-        let store = self.engine.store();
-        let mounts = store.mounts().map_err(context("the state database"))?;
+    /// What a path names on Hearth's side of the trees, if it is listed
+    /// there.
+    ///
+    /// Read from the store directly: this runs after every step that
+    /// worked while a choice is pending, and must not cost a pass over
+    /// every node. It costs one read for each folder Hearth lists beside
+    /// the path's own folders (the store has no lookup of Hearth's
+    /// children by name); docs/client.md has the figure.
+    fn on_hearth(&self, names: &[String]) -> Result<Option<Chosen>, Fault> {
+        let store = self.engine()?.store();
+        let mounts = store.mounts()?;
         // The mount whose folder is the longest beginning of the path.
         let Some(mount) = mounts
             .iter()
@@ -682,12 +1294,8 @@ impl Host {
         let mut node = None;
         for name in below {
             let mut found = None;
-            for child in store
-                .remote_children(&folder)
-                .map_err(context("the state database"))?
-            {
-                let record = store.node(child).map_err(context("the state database"))?;
-                if let Some(r) = record.and_then(|r| r.remote)
+            for child in store.remote_children(&folder)? {
+                if let Some(r) = store.node(child)?.and_then(|r| r.remote)
                     && r.kind == Kind::Folder
                     && &r.name == name
                 {
@@ -704,103 +1312,150 @@ impl Host {
         Ok(node.map(Chosen::Folder))
     }
 
+    /// What a path names on this device's side of the trees: a folder the
+    /// engine has seen on disk. One indexed lookup for each name.
+    fn on_device(&self, names: &[String]) -> Result<Option<Chosen>, Fault> {
+        let store = self.engine()?.store();
+        let Some(root) = store
+            .meta(MetaKey::RootNode)?
+            .and_then(|n| n.parse().ok())
+            .map(NodeId)
+        else {
+            return Ok(None);
+        };
+        let Some(node) = local_node_at(store, root, names, &self.config.volume)? else {
+            return Ok(None);
+        };
+        let Some(record) = store.node(node)? else {
+            return Ok(None);
+        };
+        let is_folder = record
+            .local
+            .as_ref()
+            .is_some_and(|l| l.kind == Kind::Folder);
+        let only_here = record.remote.is_none() && record.synced.is_none();
+        Ok(match (is_folder, only_here) {
+            (false, _) => None,
+            (true, true) => Some(Chosen::OnlyHere(node)),
+            (true, false) => Some(Chosen::Folder(node)),
+        })
+    }
+
+    /// What a folder's path names: on Hearth's listing, else on this
+    /// device.
+    fn chosen(&self, names: &[String]) -> Result<Option<Chosen>, Fault> {
+        match self.on_hearth(names)? {
+            Some(found) => Ok(Some(found)),
+            None => self.on_device(names),
+        }
+    }
+
+    /// Tells the engine that a folder is not to be synced. True when the
+    /// folder is only on this device (it then stays where it is).
+    fn leave_out(&mut self, chosen: &Chosen) -> Result<bool, Fault> {
+        let engine = self.engine_mut()?;
+        let only_here = match chosen {
+            Chosen::Mount(id) => {
+                engine.select_mount(id, false)?;
+                false
+            }
+            Chosen::Folder(node) => {
+                engine.unselect(*node)?;
+                false
+            }
+            Chosen::OnlyHere(node) => {
+                engine.unselect(*node)?;
+                true
+            }
+        };
+        self.news_since_step = true;
+        Ok(only_here)
+    }
+
     /// Stops syncing a folder.
-    fn exclude(&mut self, path: &str) -> CliResult<Reply> {
+    fn exclude(&mut self, path: &str) -> Result<Reply, Fault> {
         let names = path_names(path);
         if names.is_empty() {
-            return Err(CliError::new("the synced folder itself cannot be left out"));
+            return Err(CliError::new("the synced folder itself cannot be left out").into());
         }
         let shown = names.join("/");
-        match self.chosen(&names)? {
-            Some(Chosen::Mount(id)) => {
-                self.engine
-                    .select_mount(&id, false)
-                    .map_err(context("the state database"))?;
-            }
-            Some(Chosen::Folder(node)) => {
-                self.engine
-                    .unselect(node)
-                    .map_err(context("the state database"))?;
-            }
-            None => {
-                if !self.settings.exclude_pending.contains(&shown) {
-                    self.settings.exclude_pending.push(shown.clone());
-                    self.home.save(&self.settings)?;
+        let Some(chosen) = self.chosen(&names)? else {
+            self.save_settings(|s| {
+                if !s.exclude_pending.contains(&shown) {
+                    s.exclude_pending.push(shown.clone());
                 }
-                return Ok(Reply::Done {
-                    text: format!(
-                        "{shown} is not on Hearth's listing (yet); it will not be synced when it appears"
-                    ),
-                });
-            }
-        }
+            })?;
+            return Ok(Reply::Done {
+                text: format!(
+                    "{shown} is neither on Hearth's listing nor on this device (yet); it will \
+                     not be synced when it appears"
+                ),
+            });
+        };
+        let only_here = self.leave_out(&chosen)?;
         log(&format!("not synced any more: {shown}"));
         Ok(Reply::Done {
-            text: format!(
-                "{shown} is no longer synced; what was synced of it on this device is moved to \
-                 the holding area, and nothing is deleted on Hearth"
-            ),
+            text: if only_here {
+                format!(
+                    "{shown} is not synced: it stays where it is on this device and is not \
+                     sent to Hearth"
+                )
+            } else {
+                format!(
+                    "{shown} is no longer synced; what was synced of it on this device is \
+                     moved to the holding area, and nothing is deleted on Hearth"
+                )
+            },
         })
     }
 
     /// Syncs a folder again.
-    fn include(&mut self, path: &str) -> CliResult<Reply> {
+    fn include(&mut self, path: &str) -> Result<Reply, Fault> {
         let names = path_names(path);
         let shown = names.join("/");
         let was_pending = self.settings.exclude_pending.contains(&shown);
-        if was_pending {
-            self.settings.exclude_pending.retain(|p| p != &shown);
-            self.home.save(&self.settings)?;
-        }
+        self.save_settings(|s| s.exclude_pending.retain(|p| p != &shown))?;
         match self.chosen(&names)? {
-            Some(Chosen::Mount(id)) => {
-                self.engine
-                    .select_mount(&id, true)
-                    .map_err(context("the state database"))?;
-            }
-            Some(Chosen::Folder(node)) => {
-                self.engine
-                    .reselect(node)
-                    .map_err(context("the state database"))?;
+            Some(Chosen::Mount(id)) => self.engine_mut()?.select_mount(&id, true)?,
+            Some(Chosen::Folder(node) | Chosen::OnlyHere(node)) => {
+                self.engine_mut()?.reselect(node)?;
             }
             None if was_pending => {}
             None => {
-                return Err(CliError::new(format!("{shown} is not a folder on Hearth")));
+                return Err(CliError::new(format!(
+                    "{shown} is not a folder on Hearth or on this device"
+                ))
+                .into());
             }
         }
+        self.news_since_step = true;
         log(&format!("synced again: {shown}"));
         Ok(Reply::Done {
             text: format!("{shown} is synced"),
         })
     }
 
-    /// Tells the engine of folders chosen as not synced as soon as
-    /// Hearth's listing has them: before the plan that would fetch them,
-    /// since the engine plans only after the listing is complete and this
-    /// runs after every step until then.
-    fn apply_pending_excludes(&mut self) -> CliResult<()> {
+    /// Tells the engine of folders chosen as not synced as soon as either
+    /// side has them: a folder on Hearth's listing before the plan that
+    /// would fetch it, a folder found on this device before the plan
+    /// that would send it. The engine plans only after its listings and
+    /// scans are complete, and this runs after every step that worked
+    /// until then.
+    fn apply_pending_excludes(&mut self) -> Result<(), Fault> {
         let mut left = Vec::new();
         for path in self.settings.exclude_pending.clone() {
             match self.chosen(&path_names(&path))? {
-                Some(Chosen::Mount(id)) => {
-                    self.engine
-                        .select_mount(&id, false)
-                        .map_err(context("the state database"))?;
-                    log(&format!("not synced: {path}"));
-                }
-                Some(Chosen::Folder(node)) => {
-                    self.engine
-                        .unselect(node)
-                        .map_err(context("the state database"))?;
+                Some(chosen) => {
+                    self.leave_out(&chosen)?;
                     log(&format!("not synced: {path}"));
                 }
                 None => left.push(path),
             }
         }
-        if left != self.settings.exclude_pending {
-            self.settings.exclude_pending = left;
-            self.home.save(&self.settings)?;
-        }
+        self.save_settings(|s| s.exclude_pending = left)?;
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

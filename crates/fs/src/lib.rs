@@ -13,17 +13,20 @@
 //!
 //! Invariants every implementation keeps:
 //!
-//! - Nothing outside the sync root is ever read, written, renamed or
-//!   removed, whatever links or mounts appear inside it while the engine
-//!   runs: every path is resolved below the root without following a
-//!   symbolic link and without crossing into another mounted file system.
+//! - No path leads outside the sync root through a link or a mount that
+//!   appears inside it while the engine runs: every folder is resolved
+//!   below the root's own descriptor without following a symbolic link
+//!   and without crossing into another mounted file system, by the file
+//!   system calls and by the watcher alike. (What the kernel cannot close
+//!   is said where it applies: `linux`, "What no kernel flag closes".)
 //! - A synced file is never unlinked. The only removals are of the
 //!   engine's own temporary files and of holding-area entries, and each
 //!   of those calls refuses a path outside its place.
-//! - The root is the folder that was found there first: if another folder
-//!   comes to stand at the root's path (an unmounted disk, a folder
-//!   replaced) every call answers `RootUnavailable` until the marker is
-//!   written again (I6).
+//! - The root is one folder, held open: if another folder comes to stand
+//!   at the root's path (an unmounted disk, a folder replaced, a folder
+//!   removed and made again) every call answers `RootUnavailable` (I6)
+//!   until the marker is written again or the host has the engine check
+//!   the folder that is there (`look_again` with `Engine::resume`).
 //! - A watcher event is a hint that a folder needs looking at, never a
 //!   fact: the engine reads the folder again.
 //!

@@ -5,8 +5,11 @@
 //!
 //! - The file is replaced whole (written beside itself, flushed, renamed,
 //!   the folder flushed): a reader finds the old token or the new one,
-//!   never part of either, and `save` returns only after the new one
-//!   would survive a power cut.
+//!   never part of either, and `save` returns without an error only after
+//!   the new one would survive a power cut. A `save` that fails before
+//!   the rename leaves the old token in the file; one that fails after it
+//!   (the folder's flush) leaves the new one there, not yet safe: which
+//!   of the two it was is not told apart, and the interface says so.
 //! - The file is made with mode 0600, and a file that others can read is
 //!   refused when loaded, not read.
 

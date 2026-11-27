@@ -11,6 +11,19 @@
 //! - Fields the contract does not name are ignored (0.3: "clients must
 //!   ignore fields they do not know"); a field it names with another type
 //!   is an unreadable answer.
+//! - A key the contract always writes must be there, also when its value
+//!   may be null: an entry's `parent`, `size`, `etag`, `hash`, `perms` and
+//!   `crypt`, a listing's `page` and `rootSize`, an entry's `lock` (and a
+//!   lock's `until`), an upload's `chunks`. A missing key is an unreadable answer, never read
+//!   as null: "no parent" would be a mount's root, "no hash" a file whose
+//!   hash the server does not know yet, "no page" the end of a listing.
+//!   Each such field says so with `required`. (The server's own JSON
+//!   types write every one of them without `omitempty`; checked against
+//!   the Hearth repository on 2026-11-27.) Optional by the contract, and
+//!   read so: an entry's `list`, `limits.tokenRotateDays`, an upload's
+//!   `entry`, a grant's `code`, and every key of a refusal's `details`
+//!   (each code has its own).
+//! - No shape that holds a token derives `Debug`.
 //! - Nothing here decides anything about sync: the shapes are turned into
 //!   the core's types one for one.
 
@@ -41,6 +54,17 @@ fn bad<T>(what: &str, value: &str) -> WireResult<T> {
     // The value is cut: an unreadable answer may be of any size.
     let shown: String = value.chars().take(80).collect();
     Err(WireError(format!("{what}: {shown:?}")))
+}
+
+/// For a key that must be written even when its value is null: read as
+/// the option it holds. A field read with this has no default, so a body
+/// without the key is refused as lacking a field.
+fn required<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer)
 }
 
 /// Reads a JSON body as one of the shapes below.
@@ -113,18 +137,25 @@ pub(crate) fn hash(s: &str) -> WireResult<Hash> {
 #[derive(Debug, Deserialize)]
 pub(crate) struct WEntry {
     id: String,
+    #[serde(deserialize_with = "required")]
     parent: Option<String>,
     name: String,
     #[serde(rename = "type")]
     kind: String,
+    #[serde(deserialize_with = "required")]
     size: Option<u64>,
     mtime: i64,
+    #[serde(deserialize_with = "required")]
     etag: Option<String>,
+    #[serde(deserialize_with = "required")]
     hash: Option<String>,
     exec: bool,
+    #[serde(deserialize_with = "required")]
     perms: Option<u32>,
+    #[serde(deserialize_with = "required")]
     crypt: Option<WCrypt>,
     seq: u64,
+    /// Written only when true (6.3).
     #[serde(default)]
     list: bool,
 }
@@ -423,9 +454,10 @@ impl WChanges {
 #[derive(Debug, Deserialize)]
 pub(crate) struct WTree {
     epoch: String,
-    #[serde(rename = "rootSize")]
+    #[serde(rename = "rootSize", deserialize_with = "required")]
     root_size: Option<u64>,
     entries: Vec<WEntry>,
+    #[serde(deserialize_with = "required")]
     page: Option<String>,
     cursor: String,
     #[serde(rename = "mountsTag")]
@@ -460,6 +492,7 @@ impl WTree {
 pub(crate) struct WLock {
     kind: String,
     by: String,
+    #[serde(deserialize_with = "required")]
     until: Option<i64>,
 }
 
@@ -478,6 +511,7 @@ impl WLock {
 pub(crate) struct WEntryInfo {
     mount: String,
     entry: WEntry,
+    #[serde(deserialize_with = "required")]
     lock: Option<WLock>,
 }
 
@@ -531,23 +565,34 @@ pub(crate) struct WUploadAnswer {
 struct WUpload {
     id: String,
     state: String,
-    #[serde(default)]
-    chunks: Vec<WChunkRef>,
+    chunks: Vec<WChunk>,
     entry: Option<WEntry>,
 }
 
-/// A stored chunk: its number alone, or `{n, size, hash}` (10.3).
+/// A stored chunk, `{n, size, hash}` (10.3). Only its number is used:
+/// the engine sends what is missing and the finish checks the whole.
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum WChunkRef {
-    Number(u64),
-    Stored { n: u64 },
+struct WChunk {
+    n: u64,
+}
+
+/// An upload session's id as the contract writes it: 8 to 64 characters
+/// of `[A-Za-z0-9_-]` (10.1).
+pub(crate) fn is_upload_id(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 impl WUploadAnswer {
-    /// The core's session.
-    pub(crate) fn read(self) -> WireResult<UploadSession> {
+    /// The core's session, which must be the one asked for: `id` is the
+    /// id the request named.
+    pub(crate) fn read(self, id: &str) -> WireResult<UploadSession> {
         let u = self.upload;
+        if u.id != id {
+            return bad("another upload than the one asked for", &u.id);
+        }
         let state = match u.state.as_str() {
             "open" => UploadState::Open,
             "finishing" => UploadState::Finishing,
@@ -557,13 +602,7 @@ impl WUploadAnswer {
             },
             other => return bad("not an upload state", other),
         };
-        let mut chunks: Vec<u64> = u
-            .chunks
-            .into_iter()
-            .map(|c| match c {
-                WChunkRef::Number(n) | WChunkRef::Stored { n } => n,
-            })
-            .collect();
+        let mut chunks: Vec<u64> = u.chunks.into_iter().map(|c| c.n).collect();
         chunks.sort_unstable();
         chunks.dedup();
         Ok(UploadSession {
@@ -633,10 +672,14 @@ pub(crate) struct WProblem {
     pub(crate) code: String,
     #[serde(default)]
     pub(crate) message: String,
+    /// Kept as it came: the facts are read apart from the code (see
+    /// `details`), so facts that cannot be read never cost the code.
     #[serde(default)]
-    details: Option<WDetails>,
+    details: Option<serde_json::Value>,
 }
 
+/// The facts of a refusal. Each code has its own keys (14.2), so every
+/// key is optional here.
 #[derive(Debug, Default, Deserialize)]
 struct WDetails {
     entry: Option<WEntry>,
@@ -654,7 +697,11 @@ struct WDetails {
 impl WProblem {
     /// The facts the refusal carries, as the core takes them.
     pub(crate) fn details(self) -> WireResult<Details> {
-        let d = self.details.unwrap_or_default();
+        let d: WDetails = match self.details {
+            None | Some(serde_json::Value::Null) => WDetails::default(),
+            Some(value) => serde_json::from_value(value)
+                .map_err(|e| WireError(format!("not the contract's shape: {e}")))?,
+        };
         Ok(Details {
             entry: d.entry.map(WEntry::read).transpose()?,
             failed: d.failed,
@@ -681,12 +728,22 @@ pub(crate) struct WGrant {
     pub(crate) interval: u64,
 }
 
-/// A device as the server describes it (3.3, 3.6).
+/// A device as the server describes it (3.3).
 #[derive(Debug, Deserialize)]
 pub(crate) struct WDevice {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) platform: String,
+    id: String,
+    name: String,
+}
+
+impl WDevice {
+    /// The device's name as the server keeps it; the device must have an
+    /// id for the answer to be one of the contract's.
+    pub(crate) fn name(self) -> WireResult<String> {
+        if !token_text(&self.id, 128) {
+            return bad("not a device id", &self.id);
+        }
+        Ok(self.name)
+    }
 }
 
 /// The person a token belongs to (3.3).
@@ -697,8 +754,9 @@ pub(crate) struct WUser {
     pub(crate) display_name: String,
 }
 
-/// The 200 of `POST /sync/device/token` (3.3).
-#[derive(Debug, Deserialize)]
+/// The 200 of `POST /sync/device/token` (3.3). No `Debug`: it holds the
+/// token.
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WTokenAnswer {
     pub(crate) token: String,
@@ -707,16 +765,30 @@ pub(crate) struct WTokenAnswer {
     pub(crate) instance_id: String,
 }
 
-/// `{"token": "hsd_..."}`: the answer of a rotation (3.4).
-#[derive(Debug, Deserialize)]
+impl fmt::Debug for WTokenAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WTokenAnswer")
+            .field("token", &"hsd_...")
+            .field("device", &self.device)
+            .field("user", &self.user)
+            .field("instance_id", &self.instance_id)
+            .finish()
+    }
+}
+
+/// `{"token": "hsd_..."}`: the answer of a rotation (3.4). No `Debug`
+/// but the one below: it holds the token.
+#[derive(Deserialize)]
 pub(crate) struct WRotated {
     pub(crate) token: String,
 }
 
-/// `{"device": {...}}` (3.6).
-#[derive(Debug, Deserialize)]
-pub(crate) struct WDeviceAnswer {
-    pub(crate) device: WDevice,
+impl fmt::Debug for WRotated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WRotated")
+            .field("token", &"hsd_...")
+            .finish()
+    }
 }
 
 /// The cursors of a wait as the contract's object (6.7). A map with a
@@ -780,13 +852,99 @@ mod tests {
         assert!(parse::<WChanges>(body).unwrap().read().is_err());
     }
 
+    /// Note 28 of the review of 2026-11-27: a stored chunk written as a
+    /// bare number, a form the contract does not have, was accepted, and
+    /// the session's id was passed on unchecked.
     #[test]
-    fn stored_chunks_are_read_in_both_forms() {
+    fn note_28_stored_chunks_are_read_in_the_contracts_form_only() {
         let body = br#"{"upload":{"id":"u_12345678","state":"open",
-            "chunks":[{"n":2,"size":1,"hash":"sha256:x"},1]}}"#;
-        let s = parse::<WUploadAnswer>(body).unwrap().read().unwrap();
+            "chunks":[{"n":2,"size":1,"hash":"sha256:x"},{"n":1,"size":1,"hash":"sha256:y"}]}}"#;
+        let s = parse::<WUploadAnswer>(body)
+            .unwrap()
+            .read("u_12345678")
+            .unwrap();
         assert_eq!(s.chunks, vec![1, 2]);
         assert_eq!(s.state, UploadState::Open);
+        let bare = br#"{"upload":{"id":"u_12345678","state":"open","chunks":[1]}}"#;
+        assert!(parse::<WUploadAnswer>(bare).is_err());
+        // Another session than the one asked for.
+        assert!(
+            parse::<WUploadAnswer>(body)
+                .unwrap()
+                .read("u_87654321")
+                .is_err()
+        );
+    }
+
+    /// Finding 8 of the review of 2026-11-27: a key missing from an answer
+    /// was read as null, so an entry without `parent` was a mount's root,
+    /// one without `hash` a file of unknown hash, a page without `page`
+    /// the last one.
+    #[test]
+    fn finding_8_a_key_the_contract_always_writes_must_be_there() {
+        // The review's probe: `parent`, `hash`, `perms`, `crypt` left out.
+        let probe = br#"{"id":"812","name":"x","type":"file","size":1,"mtime":1,"etag":"e","exec":false,"seq":1}"#;
+        assert!(parse::<WEntry>(probe).is_err());
+        let whole: serde_json::Value = serde_json::from_str(FILE).unwrap();
+        for key in ["parent", "size", "etag", "hash", "perms", "crypt"] {
+            let mut entry = whole.clone();
+            entry.as_object_mut().unwrap().remove(key);
+            let body = entry.to_string();
+            assert!(parse::<WEntry>(body.as_bytes()).is_err(), "without {key}");
+            // Null where the contract allows it is read as before.
+            entry[key] = serde_json::Value::Null;
+            let body = entry.to_string();
+            assert!(parse::<WEntry>(body.as_bytes()).is_ok(), "{key}: null");
+        }
+        // `list` is written only when true.
+        assert!(parse::<WEntry>(FILE.as_bytes()).is_ok());
+
+        let tree = serde_json::json!({"epoch":"e","rootSize":5,"entries":[],"page":null,
+            "cursor":"c1.x","mountsTag":"m"});
+        assert!(parse::<WTree>(tree.to_string().as_bytes()).is_ok());
+        for key in ["page", "rootSize"] {
+            let mut t = tree.clone();
+            t.as_object_mut().unwrap().remove(key);
+            assert!(
+                parse::<WTree>(t.to_string().as_bytes()).is_err(),
+                "without {key}"
+            );
+        }
+
+        let info = serde_json::json!({"mount":"home","entry":whole,"lock":null});
+        assert!(parse::<WEntryInfo>(info.to_string().as_bytes()).is_ok());
+        let mut i = info.clone();
+        i.as_object_mut().unwrap().remove("lock");
+        assert!(parse::<WEntryInfo>(i.to_string().as_bytes()).is_err());
+        let locked = serde_json::json!({"mount":"home","entry":whole,
+            "lock":{"kind":"office","by":"ada"}});
+        assert!(
+            parse::<WEntryInfo>(locked.to_string().as_bytes()).is_err(),
+            "a lock without `until`"
+        );
+
+        let no_chunks = br#"{"upload":{"id":"u_12345678","state":"open"}}"#;
+        assert!(parse::<WUploadAnswer>(no_chunks).is_err());
+    }
+
+    /// Finding 6 of the review of 2026-11-27: the shapes that hold a token
+    /// printed it with `{:?}`.
+    #[test]
+    fn finding_6_no_shape_shows_a_token() {
+        const TOKEN: &str = "hsd_Q0x0b0mVZ1o1mKf2y8cQ3n9s0W7t5u4e2r1a6d8f0gH";
+        let rotated: WRotated = parse(format!(r#"{{"token":"{TOKEN}"}}"#).as_bytes()).unwrap();
+        assert!(!format!("{rotated:?}").contains("Q0x0"));
+        let answer: WTokenAnswer = parse(
+            format!(
+                r#"{{"token":"{TOKEN}","device":{{"id":"d_81","name":"Laptop","platform":"linux"}},
+                "user":{{"username":"ada","displayName":"Ada"}},"instanceId":"i"}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let shown = format!("{answer:?}");
+        assert!(!shown.contains("Q0x0"), "{shown}");
+        assert!(shown.contains("Laptop"));
     }
 
     #[test]

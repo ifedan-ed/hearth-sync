@@ -9,11 +9,15 @@
 //!
 //! Invariants:
 //!
-//! - `save` returns only after the token would survive a power cut: a new
-//!   token is used for a request only after `save` returned without an
-//!   error, so a crash at any point leaves the device with a token the
-//!   server still accepts (3.4: the old one works until the new one is
-//!   first used).
+//! - `save` returns without an error only after the token would survive
+//!   a power cut: a new token is used for a request only then, so a crash
+//!   at any point leaves the device with a token the server still accepts
+//!   (3.4: the old one works until the new one is first used).
+//! - After a `save` that failed, the store holds the old token or the new
+//!   one, and which is not known (a file that was put in place but could
+//!   not be flushed). The caller goes on with the old token, and stores
+//!   it again before it asks the server for anything that would end the
+//!   new one (`HttpRemote::rotate`).
 //! - A token is never written to a log or an error text.
 
 use std::fmt;
@@ -97,8 +101,8 @@ pub trait TokenStore {
     ///
     /// # Errors
     ///
-    /// `Io` when it could not be made durable; the old token is then
-    /// still the stored one.
+    /// `Io` when it could not be made durable. The store then holds the
+    /// old token or the new one; the caller must not take it for either.
     fn save(&mut self, token: &StoredToken) -> Result<(), TokenStoreError>;
 
     /// Forgets the token (disconnect). Nothing stored is not an error.
@@ -115,6 +119,9 @@ pub trait TokenStore {
 pub(crate) struct MemTokenStore {
     pub(crate) token: Option<StoredToken>,
     pub(crate) fail_saves: bool,
+    /// The next save puts the token in place and then fails (a file
+    /// renamed whose folder could not be flushed).
+    pub(crate) fail_next_save_after_writing: bool,
     pub(crate) saves: u32,
 }
 
@@ -127,6 +134,12 @@ impl TokenStore for MemTokenStore {
     fn save(&mut self, token: &StoredToken) -> Result<(), TokenStoreError> {
         if self.fail_saves {
             return Err(TokenStoreError::Io("disk full".into()));
+        }
+        if std::mem::take(&mut self.fail_next_save_after_writing) {
+            self.token = Some(token.clone());
+            return Err(TokenStoreError::Io(
+                "the folder could not be flushed".into(),
+            ));
         }
         self.saves += 1;
         self.token = Some(token.clone());

@@ -88,18 +88,21 @@ kept with the server. `CONTRACT` names the version this code implements.
   shrinker (see Checking it). It depends on no other crate here.
 - `crates/fs`: the real file system on Linux. Every path is resolved
   beneath the sync root without following a link or crossing a mount;
-  files are put in place by one atomic rename that never replaces
-  unseen; the volume is probed for what it does with names; inotify
-  gives hints of what changed.
+  the root folder is held open, so a folder removed and made again is
+  never taken for it; files are put in place by one atomic rename that
+  never replaces unseen; the volume is probed for what it does with
+  names; inotify gives hints of what changed, and says when it cannot.
 - `crates/remote`: Hearth's sync API over HTTP: every request of the
   contract with its condition, answers checked before they are passed
-  on, the device's sign-in, and its token with rotation.
+  on (a missing key is never read as null), the device's sign-in in the
+  browser or by a typed code, and its token with rotation.
 - `crates/cli`: `hearth-sync`, the client for servers (see Using it).
 - `crates/sim`, `crates/ffi` and `crates/desktop` are placeholders so
   far.
 - `docs/client.md`: how the three fit together and what each keeps.
 - `tools/e2e`: runs of the built program against a real Hearth with two
-  devices, with kills, cut connections, a full disk and wrong clocks.
+  devices, with kills, cut connections, a full disk and wrong clocks,
+  each device held to the exact tree the script's own writes must give.
 - `docs/model.md`: the model's rules, the scenario format, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.
 - `docs/observation.md`: what checkers and the simulator can observe.
@@ -120,24 +123,30 @@ own files (settings, the device's token, its state) in
     hearth-sync connect https://hearth.example ~/Hearth --token-store file
     hearth-sync run
 
-`connect` prints a page of your Hearth to open and a code to type
-there; the client never sees your password. `run` syncs until stopped.
+`connect` opens a page of your Hearth in this machine's browser, where
+you sign in and press Allow; on a machine without a browser, `connect
+--code` prints the page's address and a short code to type there
+instead. The client never sees your password. `run` syncs until stopped.
 
 | Command | What it does |
 | --- | --- |
-| `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--exclude PATH` for folders not to sync) |
-| `run` | Syncs in the foreground until Ctrl-C or `stop` |
+| `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--code` to approve with a typed code, `--exclude PATH` for folders not to sync) |
+| `run` | Syncs in the foreground until Ctrl-C or `stop` (a second Ctrl-C ends it at once) |
 | `status [--json]` | What it is doing; what is not synced and why; conflict copies |
-| `folders`, `folders exclude PATH`, `folders include PATH` | Chooses what is synced |
+| `folders`, `folders exclude PATH`, `folders include PATH` | Chooses what is synced; a folder that is only on this device stays where it is |
 | `pause`, `resume` | Stops and starts syncing; kept across restarts |
 | `approve` | Lets a large removal or overwrite that waits for you go on |
-| `confirm-instance`, `confirm-root` | Says a changed server or a replaced folder is the right one |
+| `confirm-instance` | Says a changed server is the right one |
+| `confirm-root` | Says the folder now at the synced folder's place is to be synced instead of the one that was set up |
 | `stop` | Ends the running client |
 | `disconnect [--forget]` | Removes the device from Hearth and forgets it here; the folder stays |
 
 The token is kept in a file only you can read, in the client's own
-folder. Symbolic links and special files are not synced and are listed
-by `status`. See `docs/client.md`.
+folder, which must be yours alone (mode 0700). Symbolic links and
+special files are not synced and are listed by `status`. If the synced
+folder goes away (a disk not plugged in), nothing is deleted anywhere:
+the client waits and looks for it again every minute. Stop the client
+before unmounting the disk the folder is on. See `docs/client.md`.
 
 ## Checking it
 

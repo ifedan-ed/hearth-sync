@@ -9,7 +9,11 @@
 //!   then use, so a crash at any point leaves a token the server accepts.
 //! - A failed rotation changes nothing: the token in use stays, and the
 //!   rotation is tried again later. It never fails the request it ran
-//!   before.
+//!   before. No rotation is asked of the server while the store may hold
+//!   another token than the one in use (a store that failed part way):
+//!   the token in use is stored again first.
+//! - A rotation period of 0 days means "no rotation", as a hello without
+//!   the limit does: a settled device stays quiet.
 //! - Every write carries its condition, taken from the typed arguments
 //!   (the core cannot express a write without one); none is added,
 //!   dropped or guessed here.
@@ -19,7 +23,13 @@
 //!   [`WaitGate::interrupt`], and it then answers what the server answers
 //!   when the time runs out: nothing new. The request left open is taken
 //!   up again by the next wait with the same cursors, so an idle device
-//!   still costs one open request.
+//!   still costs one open request. It is taken up only while its answer
+//!   can still be on its way: the seconds it asked for and `WAIT_GRACE`.
+//!   After that the request is given up (its late answer, if any, is
+//!   dropped) and the wait answers `Lost`, so a connection that stalled
+//!   is slept through for that long at most and the engine backs off and
+//!   asks anew.
+//! - Nothing that holds the token derives `Debug`.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -38,6 +48,9 @@ use ureq::http::Method;
 use crate::http::{self, Call, Origin, Raw};
 use crate::token::{StoredToken, TokenStore, TokenStoreError, is_sync_token};
 use crate::wire::{self, WireResult};
+
+/// Seconds in a day, for the rotation period.
+const DAY_S: u64 = 86_400;
 
 /// The root of every address of the API (1.1).
 const API: &str = "/api/v1/sync";
@@ -66,27 +79,6 @@ const SLOW_ANSWER: Duration = Duration::from_secs(90);
 #[must_use]
 pub fn user_agent(version: &str, host: &str) -> String {
     format!("hearth-sync/{version} ({}; {host})", std::env::consts::OS)
-}
-
-/// The device as the server knows it (3.6).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    /// Its id (`d_81`).
-    pub id: String,
-    /// The name the person sees.
-    pub name: String,
-    /// `linux`, `macos`, ...
-    pub platform: String,
-}
-
-impl Device {
-    pub(crate) fn read(d: wire::WDevice) -> Device {
-        Device {
-            id: d.id,
-            name: d.name,
-            platform: d.platform,
-        }
-    }
 }
 
 /// The handle that ends an open wait early. Cloned to whatever learns of
@@ -132,13 +124,24 @@ impl Gate {
     }
 }
 
-/// A wait request in flight, and what it asked.
-#[derive(Debug)]
+/// A wait request in flight, and what it asked. No `Debug` but the one
+/// below: it holds the token.
 struct OpenWait {
     /// The body and token it was sent with: a later wait takes it up only
     /// if it would send the same.
     body: Vec<u8>,
     token: String,
+    /// When its answer is overdue: sent, the seconds it asked the server
+    /// to wait, and the grace.
+    overdue_at: Instant,
+}
+
+impl std::fmt::Debug for OpenWait {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenWait")
+            .field("overdue_at", &self.overdue_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Seconds since 1970 by the system's clock.
@@ -160,10 +163,20 @@ pub struct HttpRemote<T: TokenStore> {
     rotate_days: Option<u32>,
     /// No rotation is tried before this (after a failed one).
     rotate_not_before: Option<Instant>,
+    /// How long after a failed rotation the next one is tried
+    /// (`ROTATE_RETRY`; none in tests).
+    rotate_retry: Duration,
+    /// A store of a new token failed, so the store may hold either token:
+    /// the one in use is stored again before anything else is asked.
+    store_unsure: bool,
     gate: Arc<Gate>,
     open_wait: Option<OpenWait>,
-    /// Whether the latest request got no answer from Hearth.
-    unreachable: bool,
+    /// How much longer than the wait asked for an open wait's answer is
+    /// taken (`WAIT_GRACE`; shorter in tests).
+    wait_grace: Duration,
+    /// Whether the latest request got no answer from Hearth, or one that
+    /// says "later".
+    failing: bool,
     now_s: Box<dyn Fn() -> i64 + Send>,
 }
 
@@ -198,9 +211,12 @@ impl<T: TokenStore> HttpRemote<T> {
             instance: None,
             rotate_days: None,
             rotate_not_before: None,
+            rotate_retry: ROTATE_RETRY,
+            store_unsure: false,
             gate: Arc::new(Gate::default()),
             open_wait: None,
-            unreachable: false,
+            wait_grace: WAIT_GRACE,
+            failing: false,
             now_s: Box::new(system_now_s),
         })
     }
@@ -218,17 +234,32 @@ impl<T: TokenStore> HttpRemote<T> {
         WaitGate(Arc::clone(&self.gate))
     }
 
-    /// Whether the latest request got no answer from Hearth (the network
-    /// is down, or something else answered). For showing only: what to
-    /// do about it is the engine's decision, from each request's result.
-    #[must_use]
-    pub fn unreachable(&self) -> bool {
-        self.unreachable
+    /// The same with a shorter grace for an open wait, for the tests of a
+    /// wait that is never answered.
+    #[cfg(test)]
+    pub(crate) fn with_wait_grace(mut self, grace: Duration) -> Self {
+        self.wait_grace = grace;
+        self
     }
 
-    /// Records whether a request's result was an answer from Hearth.
+    /// Whether the latest request got no answer from Hearth (the network
+    /// is down, or something else answered) or one that says "later" (429
+    /// or a 5xx). For showing only, and only while the engine has not
+    /// reached Hearth for the first time: what to do about it is the
+    /// engine's decision, from each request's result.
+    #[must_use]
+    pub fn failing(&self) -> bool {
+        self.failing
+    }
+
+    /// Records whether a request's result was an answer Hearth stands by.
     fn note<R>(&mut self, result: RemoteResult<R>) -> RemoteResult<R> {
-        self.unreachable = matches!(result, Err(RemoteError::Lost(_)));
+        self.failing = match &result {
+            Err(RemoteError::Lost(_)) => true,
+            Err(RemoteError::Api(a)) => a.status == 429 || a.status >= 500,
+            // An answer, or another instance answering: Hearth is there.
+            Ok(_) | Err(RemoteError::InstanceChanged(_)) => false,
+        };
         result
     }
 
@@ -238,27 +269,18 @@ impl<T: TokenStore> HttpRemote<T> {
         &self.tokens
     }
 
-    /// `GET /sync/device`: this device as the server knows it.
-    ///
-    /// # Errors
-    ///
-    /// As any request (`RemoteError`).
-    pub fn device(&mut self) -> RemoteResult<Device> {
-        let raw = self.send(Call::new(Method::GET, format!("{API}/device")), &[200])?;
-        let d: wire::WDeviceAnswer = wire::parse(&raw.body).map_err(|e| http::unreadable(&e))?;
-        Ok(Device::read(d.device))
+    /// The token store, for the tests to make it fail.
+    #[cfg(test)]
+    pub(crate) fn tokens_mut(&mut self) -> &mut T {
+        &mut self.tokens
     }
 
-    /// `PATCH /sync/device`: gives the device another name.
-    ///
-    /// # Errors
-    ///
-    /// As any request (`RemoteError`).
-    pub fn rename_device(&mut self, name: &str) -> RemoteResult<Device> {
-        let call = Call::new(Method::PATCH, format!("{API}/device")).json(&json!({ "name": name }));
-        let raw = self.send(call, &[200])?;
-        let d: wire::WDeviceAnswer = wire::parse(&raw.body).map_err(|e| http::unreadable(&e))?;
-        Ok(Device::read(d.device))
+    /// The same with another time between a failed rotation and the next,
+    /// for the tests of what the next one does.
+    #[cfg(test)]
+    pub(crate) fn with_rotate_retry(mut self, retry: Duration) -> Self {
+        self.rotate_retry = retry;
+        self
     }
 
     /// `DELETE /sync/device`: disconnects this device. The server ends
@@ -306,16 +328,21 @@ impl<T: TokenStore> HttpRemote<T> {
     /// Rotates the token when its days are over (3.4). Failure of any
     /// kind leaves the present token in use and is tried again later.
     fn rotate_if_due(&mut self) {
-        let Some(days) = self.rotate_days else { return };
+        // No period, or a period of no days: no rotation. (Read as "every
+        // request", 0 would put a rotation before each wait and a settled
+        // device would never be quiet.)
+        let Some(days) = self.rotate_days.filter(|d| *d > 0) else {
+            return;
+        };
         let age_s = ((self.now_s)() - self.token.since_s).unsigned_abs();
-        if age_s < u64::from(days) * 86_400 {
+        if age_s < u64::from(days) * DAY_S {
             return;
         }
         if self.rotate_not_before.is_some_and(|t| Instant::now() < t) {
             return;
         }
         if self.rotate().is_none() {
-            self.rotate_not_before = Some(Instant::now() + ROTATE_RETRY);
+            self.rotate_not_before = Some(Instant::now() + self.rotate_retry);
         }
     }
 
@@ -323,6 +350,13 @@ impl<T: TokenStore> HttpRemote<T> {
     /// failed (the old token is then still the one in use, and the server
     /// still accepts it: a new token unused never ends the old one).
     fn rotate(&mut self) -> Option<()> {
+        if self.store_unsure {
+            // An earlier store of a new token failed part way: the store
+            // may hold that token, which this rotation would end on the
+            // server. The token in use goes back into the store first.
+            self.tokens.save(&self.token).ok()?;
+            self.store_unsure = false;
+        }
         let call = Call::new(Method::POST, format!("{API}/device/token/rotate"))
             .empty()
             .token(&self.token.token);
@@ -336,17 +370,23 @@ impl<T: TokenStore> HttpRemote<T> {
             token: rotated.token,
             since_s: (self.now_s)(),
         };
-        self.tokens.save(&fresh).ok()?;
+        if self.tokens.save(&fresh).is_err() {
+            // Which of the two the store holds now is not known (see
+            // `TokenStore::save`). The old one stays in use, which keeps
+            // both good on the server.
+            self.store_unsure = true;
+            return None;
+        }
         self.token = fresh;
         Some(())
     }
 
-    /// The headers of a file's condition (8.1).
-    fn condition_header(condition: &FileCondition) -> (&'static str, String) {
-        match condition {
-            FileCondition::IfMatch(etag) => ("If-Match", quoted(etag)),
+    /// The header of a file's condition (8.1).
+    fn condition_header(condition: &FileCondition) -> RemoteResult<(&'static str, String)> {
+        Ok(match condition {
+            FileCondition::IfMatch(etag) => ("If-Match", quoted(etag)?),
             FileCondition::IfHash(hash) => ("X-Hearth-If-Hash", hash.to_string()),
-        }
+        })
     }
 
     /// The body field of a file's condition (8.1).
@@ -380,10 +420,13 @@ impl<T: TokenStore> HttpRemote<T> {
     }
 }
 
-/// An etag as a quoted strong validator (1.7). The etag was checked when
-/// it was read from an answer (`wire::etag`), so it cannot hold a quote.
-fn quoted(etag: &Etag) -> String {
-    format!("\"{}\"", etag.as_str())
+/// An etag as a quoted strong validator (1.7), on its way into a header:
+/// checked again here, as a cursor is, since it may come from a database
+/// written by an older version. One that is not in the written form is
+/// not sent.
+fn quoted(etag: &Etag) -> RemoteResult<String> {
+    wire::etag(etag.as_str()).map_err(|e| faulty(&e.to_string()))?;
+    Ok(format!("\"{}\"", etag.as_str()))
 }
 
 /// The address of an entry, or an error if the id is not one an answer
@@ -397,11 +440,7 @@ fn entry_path(id: &RemoteId, rest: &str) -> RemoteResult<String> {
 /// The address of an upload session: its id is the engine's own, 8 to 64
 /// characters of `[A-Za-z0-9_-]` (10.1).
 fn upload_path(id: &str, rest: &str) -> RemoteResult<String> {
-    let ok = (8..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
-    if !ok {
+    if !wire::is_upload_id(id) {
         return Err(faulty("not an upload id"));
     }
     Ok(format!("{API}/uploads/{id}{rest}"))
@@ -421,7 +460,7 @@ fn faulty(why: &str) -> RemoteError {
 }
 
 /// A cursor on its way into a header: checked again, since it may come
-/// from an older database.
+/// from a database written by an older version.
 fn cursor_text(c: &Cursor) -> RemoteResult<&str> {
     if wire::token_text(c.as_str(), 512) {
         Ok(c.as_str())
@@ -439,7 +478,7 @@ fn content_range(v: &str) -> Option<(u64, u64, u64)> {
 
 /// What a content answer says, checked against what was asked (7).
 fn read_answer(raw: Raw, etag: &Etag, offset: u64, len: u64) -> Result<ReadAnswer, String> {
-    if raw.header("etag") != Some(quoted(etag).as_str()) {
+    if raw.header("etag") != Some(format!("\"{}\"", etag.as_str()).as_str()) {
         return Err("the bytes are of another version than the one asked for".into());
     }
     let total: u64 = raw
@@ -468,7 +507,10 @@ fn read_answer(raw: Raw, etag: &Etag, offset: u64, len: u64) -> Result<ReadAnswe
         .header("content-range")
         .and_then(content_range)
         .ok_or("no Content-Range on a partial answer")?;
-    if a != offset || of != total || b < a || b - a + 1 != got || got > len {
+    // Checked arithmetic: the numbers are the server's, and a range like
+    // `0-18446744073709551615` must be refused, not overflow.
+    let said = b.checked_sub(a).and_then(|d| d.checked_add(1));
+    if a != offset || of != total || said != Some(got) || got > len {
         return Err("the range answered is not the range asked for".into());
     }
     Ok(ReadAnswer {
@@ -559,11 +601,31 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         // the request it left open.
         let asked = json!({ "cursors": wire::cursors_object(cursors), "mountsTag": mounts_tag });
         let key = asked.to_string().into_bytes();
-        let taken_up = self
+        let same = self
             .open_wait
             .as_ref()
             .is_some_and(|w| w.body == key && w.token == self.token.token);
-        if !taken_up {
+        if same
+            && self
+                .open_wait
+                .as_ref()
+                .is_some_and(|w| Instant::now() >= w.overdue_at)
+            && self.gate.lock().finished.is_none()
+        {
+            // The open request should have been answered long ago: its
+            // connection is dead or stalled. It is given up, whatever it
+            // may still answer goes nowhere, and the engine is told that
+            // no answer came, so it backs off and asks anew.
+            let mut state = self.gate.lock();
+            state.current += 1;
+            state.finished = None;
+            drop(state);
+            self.open_wait = None;
+            return self.note(Err(RemoteError::Lost(
+                "the open wait was not answered in its time".into(),
+            )));
+        }
+        if !same {
             let serial = {
                 let mut state = self.gate.lock();
                 state.current += 1;
@@ -578,12 +640,15 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
             let call = Call::new(Method::POST, format!("{API}/wait"))
                 .json(&body)
                 .token(&self.token.token)
-                .answer_within(Duration::from_secs(u64::from(wait_s)) + WAIT_GRACE);
+                .answer_within(Duration::from_secs(u64::from(wait_s)) + self.wait_grace);
             self.open_wait = None;
             self.spawn_wait(call, serial).map_err(RemoteError::Lost)?;
             self.open_wait = Some(OpenWait {
                 body: key,
                 token: self.token.token.clone(),
+                overdue_at: Instant::now()
+                    + Duration::from_secs(u64::from(wait_s))
+                    + self.wait_grace,
             });
         }
         let deadline = Instant::now() + Duration::from_secs(u64::from(wait_s)) + WAIT_LINGER;
@@ -638,11 +703,11 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
             .checked_add(len - 1)
             .ok_or_else(|| faulty("a range beyond any file"))?;
         let call = Call::new(Method::GET, entry_path(id, "/content")?)
-            .header("If-Match", quoted(etag))
+            .header("If-Match", quoted(etag)?)
             .header("Range", format!("bytes={offset}-{last}"))
             // A server may answer the whole file to a range (200); that
             // is read only when it is not much more than was asked.
-            .answer_up_to(len.saturating_add(1 << 20));
+            .content_answer(len.saturating_add(1 << 20));
         let raw = self.send(call, &[200, 206])?;
         read_answer(raw, etag, offset, len)
             .map_err(|why| RemoteError::Lost(format!("a content answer not to be used: {why}")))
@@ -676,7 +741,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         hash: Hash,
         mtime_us: i64,
     ) -> RemoteResult<Entry> {
-        let (name, value) = Self::condition_header(condition);
+        let (name, value) = Self::condition_header(condition)?;
         let call = Call::new(Method::PUT, entry_path(id, "/content")?)
             .header(name, value)
             .header("X-Hearth-Hash", hash.to_string())
@@ -722,7 +787,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         id: &RemoteId,
         condition: &FileCondition,
     ) -> RemoteResult<GoneReason> {
-        let (name, value) = Self::condition_header(condition);
+        let (name, value) = Self::condition_header(condition)?;
         let call = Call::new(Method::DELETE, entry_path(id, "")?).header(name, value);
         self.ask(call, &[200], wire::WGoneAnswer::read)
     }
@@ -761,7 +826,9 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
             }
         }
         let call = Call::new(Method::POST, format!("{API}/uploads")).json(&body);
-        self.ask(call, &[200, 201], wire::WUploadAnswer::read)
+        self.ask(call, &[200, 201], |a: wire::WUploadAnswer| {
+            a.read(&start.id)
+        })
     }
 
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
@@ -773,7 +840,7 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
 
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession> {
         let call = Call::new(Method::GET, upload_path(id, "")?);
-        self.ask(call, &[200], wire::WUploadAnswer::read)
+        self.ask(call, &[200], |a: wire::WUploadAnswer| a.read(id))
     }
 
     fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
@@ -797,5 +864,22 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         let call = Call::new(Method::POST, format!("{API}/hashes/have"))
             .json(&json!({ "mount": mount.as_str(), "hashes": list }));
         self.ask(call, &[200], wire::WHave::read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Finding 6 of the review of 2026-11-27: `OpenWait` printed the token
+    /// it was sent with.
+    #[test]
+    fn finding_6_an_open_wait_never_shows_its_token() {
+        let open = OpenWait {
+            body: br#"{"cursors":{"home":"c1.abc"}}"#.to_vec(),
+            token: "hsd_Q0x0b0mVZ1o1mKf2y8cQ3n9s0W7t5u4e2r1a6d8f0gH".into(),
+            overdue_at: Instant::now(),
+        };
+        assert!(!format!("{open:?}").contains("Q0x0"));
     }
 }
