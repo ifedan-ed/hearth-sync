@@ -5,8 +5,8 @@
 mod common;
 
 use common::{assert_matches, len, num, read_data, sha, text};
-use hearth_sync_chunk::cdc1::NAME;
-use hearth_sync_chunk::chunk_reader;
+use hearth_sync_chunk::cdc1::{MAX, NAME};
+use hearth_sync_chunk::{Chunker, Cutter, chunk_reader};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -71,6 +71,77 @@ fn stream(n: usize, s: u64) -> Vec<u8> {
 
 /// Every case: its bytes from the recipe, then size, whole hash, every
 /// length and the manifest digest as the reference made them.
+/// A case's bytes, built from its recipe.
+fn recipe_bytes(case: &Value) -> Vec<u8> {
+    let mut data = Vec::new();
+    for p in case["parts"].as_array().unwrap() {
+        data.extend(part(p.as_array().unwrap()));
+    }
+    data
+}
+
+/// The cut lengths a bare [`Cutter`] finds when fed one byte at a time.
+fn cut_byte_at_a_time(data: &[u8]) -> Vec<u64> {
+    let mut cutter = Cutter::new();
+    let mut lengths = Vec::new();
+    // Bytes fed since the last cut.
+    let mut since: u64 = 0;
+    for byte in data {
+        since += 1;
+        if cutter.push(std::slice::from_ref(byte)).is_some() {
+            lengths.push(since);
+            since = 0;
+        }
+    }
+    assert_eq!(since, u64::try_from(cutter.pending()).unwrap());
+    if since > 0 {
+        lengths.push(since);
+    }
+    lengths
+}
+
+/// A [`Chunker`] fed in pieces of 1, 2, ... 7 bytes, over and over.
+fn chunk_in_tiny_pieces(data: &[u8]) -> hearth_sync_chunk::ChunkedFile {
+    let mut chunker = Chunker::new();
+    let mut rest = data;
+    let mut piece = 0;
+    while !rest.is_empty() {
+        let n = (piece % 7 + 1).min(rest.len());
+        chunker.update(&rest[..n]);
+        rest = &rest[n..];
+        piece += 1;
+    }
+    chunker.finish()
+}
+
+/// The cutter's four phases end at HASH_START, MIN - 1, NORMAL - 1 and
+/// MAX; a piece that ends exactly on one of them is where a fault in
+/// working out a phase's length would show. The six edge cases (cuts at
+/// MIN, NORMAL - 1, NORMAL and MAX - 1, and none at MIN - 1) and a run
+/// of zeros (cuts at MAX only, 21.3's table) are cut a byte at a time by
+/// a bare cutter and in pieces of 1 to 7 bytes by the chunker: every
+/// boundary is then met at the end of a piece.
+#[test]
+fn edges_in_tiny_pieces() {
+    let f = read_data("fuzz.json", FUZZ_SHA256);
+    let cases = f["cases"].as_array().unwrap();
+    for case in &cases[64..70] {
+        let name = text(&case["name"]);
+        let data = recipe_bytes(case);
+        let lengths: Vec<u64> = case["lengths"].as_array().unwrap().iter().map(num).collect();
+        assert_eq!(cut_byte_at_a_time(&data), lengths, "{name}: byte at a time");
+        assert_matches(name, case, &chunk_in_tiny_pieces(&data));
+    }
+    let max = u64::try_from(MAX).unwrap();
+    let zeros = vec![0u8; 20 * 1024 * 1024];
+    let lengths = [max, max, 4 * 1024 * 1024];
+    assert_eq!(cut_byte_at_a_time(&zeros), lengths, "zeros-20m");
+    let file = chunk_in_tiny_pieces(&zeros);
+    assert_eq!(file, chunk_reader(&zeros[..]).unwrap(), "zeros-20m");
+    let sizes: Vec<u64> = file.chunks.iter().map(|c| c.size).collect();
+    assert_eq!(sizes, lengths, "zeros-20m");
+}
+
 #[test]
 fn every_fuzz_case() {
     let f = read_data("fuzz.json", FUZZ_SHA256);
@@ -81,14 +152,12 @@ fn every_fuzz_case() {
     for (i, case) in cases.iter().enumerate() {
         let name = text(&case["name"]);
         assert_eq!(name, format!("fuzz-{i:02}"));
-        let mut data = Vec::new();
         for p in case["parts"].as_array().unwrap() {
-            let p = p.as_array().unwrap();
             if text(&p[0]) == "hex" {
                 hex_parts += 1;
             }
-            data.extend(part(p));
         }
+        let data = recipe_bytes(case);
         assert_eq!(data.len(), len(&case["size"]), "{name}: recipe size");
         assert_eq!(
             sha(&data).to_string(),
