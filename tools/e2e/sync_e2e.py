@@ -372,6 +372,7 @@ class Run:
         self.devices = []
         self.transient_partials = 0
         self.approvals = 0
+        self.conflicts_seen = {}
         self.serial = 0
 
     def device(self, name, url=None, env=None):
@@ -508,8 +509,12 @@ class Run:
                             self.check_contents(d, settled=True)
                             if s["problems"] and not expect_problems:
                                 raise Failure("%s lists as not synced: %s" % (d.name, s["problems"][:5]))
-                            if s["conflicts"] and not expect_conflicts:
-                                raise Failure("%s made conflict copies: %s" % (d.name, s["conflicts"][:5]))
+                            # Conflict copies stay listed; only new
+                            # ones since the last settle count.
+                            known = self.conflicts_seen.get(d.name, 0)
+                            if len(s["conflicts"]) > known and not expect_conflicts:
+                                raise Failure("%s made conflict copies: %s" % (d.name, s["conflicts"][known:][:5]))
+                            self.conflicts_seen[d.name] = len(s["conflicts"])
                         return snaps[0]
                 calm = 0
             time.sleep(2)
@@ -576,6 +581,7 @@ class Run:
         for i in range(6):
             self.write(os.path.join(top_a, "doc-%d.txt" % i), size=2000 + i, in_place=False)
         self.settle([a, b])
+        before = sum(self.conflicts_seen.get(d.name, 0) for d in (a, b))
         top_b = os.path.join(b.root, "conflicts")
         a.cmd("pause")
         b.cmd("pause")
@@ -610,7 +616,7 @@ class Run:
                 raise Failure("%s is gone" % what)
         if any(p.startswith(os.path.join("conflicts", "doc-5")) for p in here):
             raise Failure("a file deleted on both sides came back")
-        total = sum(len((d.status() or {}).get("conflicts", [])) for d in (a, b))
+        total = sum(len((d.status() or {}).get("conflicts", [])) for d in (a, b)) - before
         if total != 2:
             raise Failure("expected 2 conflict copies made in all, the devices report %d" % total)
         log("conflict: both versions kept everywhere (%d files in the folder); passed" % len(here))
