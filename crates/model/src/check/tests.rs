@@ -1,0 +1,1608 @@
+//! Rules of the checkers shown on traces written by hand, once broken and
+//! once kept: the rules the test stand-in (tests/common) cannot provoke
+//! (it never crashes inside a swap, never retries on a slow timer, never
+//! writes a trace by another runner's reading), and every rule the
+//! model's review found without a proof that it can fail (its finding
+//! 22). Each test names the sentence it holds.
+
+use super::*;
+use crate::name::Volume;
+use crate::reconcile::perms;
+use crate::scenario::{DeviceSpec, Scenario};
+use crate::trace::{MountView, Step};
+
+const DEVICE: &str = "A";
+
+/// A file or folder of a tree with ids: (path, content or "" for a
+/// folder, Hearth's entry id).
+type Entry = (&'static str, &'static str, EntryId);
+
+/// One moment of a world with one device (`A`, ext4), the home mount
+/// (trash and versions kept) and, when `team` is set, a mount `Team`
+/// with those flags (trash, versions) and every right.
+#[derive(Clone, Default)]
+struct World {
+    hearth: Vec<Entry>,
+    kept: Vec<(EntryId, &'static str)>,
+    disk: Vec<(&'static str, &'static str)>,
+    synced: Vec<Entry>,
+    temporary: Vec<&'static str>,
+    recovered: Vec<&'static str>,
+    trash: Vec<(&'static str, &'static str)>,
+    listed: Vec<(ListedAt, &'static str)>,
+    team: Option<(bool, bool)>,
+    paused: Option<&'static str>,
+    root: RootState,
+    time: i64,
+}
+
+fn kind(content: &str) -> Kind {
+    if content.is_empty() {
+        Kind::Folder
+    } else {
+        Kind::File {
+            hash: content.to_string(),
+            mtime: 0,
+        }
+    }
+}
+
+/// A tree with Hearth's ids.
+fn with_ids(entries: &[Entry]) -> Shared {
+    let mut t = PathTree::new();
+    for (path, content, id) in entries {
+        t.entries.insert((*path).to_string(), kind(content));
+        t.ids.insert((*path).to_string(), *id);
+    }
+    Shared::new(t)
+}
+
+/// A disk's tree, which carries no ids.
+fn disk(files: &[(&str, &str)]) -> Shared {
+    let mut t = PathTree::new();
+    for (path, content) in files {
+        t.entries.insert((*path).to_string(), kind(content));
+    }
+    Shared::new(t)
+}
+
+fn set(hashes: &[&str]) -> BTreeSet<Hash> {
+    hashes.iter().map(|h| (*h).to_string()).collect()
+}
+
+impl World {
+    fn snapshot(&self) -> Snapshot {
+        let all = MountView {
+            trash: true,
+            versions: true,
+            perms: perms::ALL,
+        };
+        let mut mounts = BTreeMap::from([(String::new(), all.clone())]);
+        if let Some((trash, versions)) = self.team {
+            mounts.insert(
+                "Team".to_string(),
+                MountView {
+                    trash,
+                    versions,
+                    perms: perms::ALL,
+                },
+            );
+        }
+        let mut kept: BTreeMap<EntryId, BTreeSet<Hash>> = BTreeMap::new();
+        for (id, h) in &self.kept {
+            kept.entry(*id).or_default().insert((*h).to_string());
+        }
+        let device = DeviceView {
+            tree: disk(&self.disk),
+            temporary: set(&self.temporary),
+            recovered: set(&self.recovered),
+            trash: self
+                .trash
+                .iter()
+                .map(|(p, h)| ((*p).to_string(), (*h).to_string()))
+                .collect(),
+            listed: self
+                .listed
+                .iter()
+                .map(|(at, code)| (at.clone(), (*code).to_string()))
+                .collect(),
+            synced: with_ids(&self.synced),
+            remote_view: with_ids(&self.hearth),
+            root: self.root,
+            online: true,
+            paused: self.paused.map(str::to_string),
+        };
+        Snapshot {
+            time: self.time,
+            server: ServerView {
+                tree: with_ids(&self.hearth),
+                kept,
+                mounts,
+            },
+            devices: BTreeMap::from([(DEVICE.to_string(), device)]),
+        }
+    }
+}
+
+/// A trace from a start and, per step, the event and the world after.
+fn trace(start: &World, steps: Vec<(Event, World)>) -> Trace {
+    Trace {
+        scenario: Scenario {
+            seed: 0,
+            devices: vec![DeviceSpec {
+                name: DEVICE.into(),
+                volume: Volume::Ext4,
+                utc_offset_secs: 0,
+            }],
+            mounts: Vec::new(),
+            ops: Vec::new(),
+        },
+        start: start.snapshot(),
+        steps: steps
+            .into_iter()
+            .map(|(event, after)| Step::new(event, after.snapshot()))
+            .collect(),
+        log: Vec::new(),
+    }
+}
+
+fn engine(action: EngineAction) -> Event {
+    Event::Engine {
+        device: DEVICE.into(),
+        action,
+    }
+}
+
+fn disk_step(what: &str) -> Event {
+    engine(EngineAction::Disk(what.into()))
+}
+
+fn commit() -> Event {
+    engine(EngineAction::Note("commit".into()))
+}
+
+fn sends(kind: RequestKind) -> Event {
+    sends_with(kind, Outcome::Done)
+}
+
+fn sends_with(kind: RequestKind, outcome: Outcome) -> Event {
+    engine(EngineAction::Request(Request { kind, outcome }))
+}
+
+fn fault(fault: FaultOp) -> Event {
+    Event::Fault {
+        device: DEVICE.into(),
+        fault,
+    }
+}
+
+fn web(act: Act) -> Event {
+    Event::Person {
+        side: Side::Web,
+        act,
+        applied: true,
+    }
+}
+
+fn web_delete(path: &str) -> Event {
+    web(Act::Delete { path: path.into() })
+}
+
+fn web_edit(path: &str, content: &str) -> Event {
+    web(Act::Edit {
+        path: path.into(),
+        content: content.into(),
+    })
+}
+
+fn device_edit(path: &str, content: &str) -> Event {
+    Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act: Act::Edit {
+            path: path.into(),
+            content: content.into(),
+        },
+        applied: true,
+    }
+}
+
+fn write(
+    op: WriteOp,
+    path: &str,
+    entry: Option<EntryId>,
+    condition: Option<Condition>,
+    before: Option<&str>,
+) -> RequestKind {
+    RequestKind::Write(Write {
+        op,
+        path: path.into(),
+        entry,
+        condition,
+        before: before.map(str::to_string),
+    })
+}
+
+fn version(h: &str) -> Condition {
+    Condition::Version(h.into())
+}
+
+fn upload(path: &str, hash: &str) -> RequestKind {
+    RequestKind::Upload {
+        path: path.into(),
+        entry: None,
+        hash: hash.into(),
+    }
+}
+
+/// Requires that `trace` breaks `g` nowhere, and shows what it found
+/// when it does.
+fn clean(trace: &Trace, g: Guarantee) {
+    assert_eq!(found(trace, g), Vec::new());
+}
+
+fn found(trace: &Trace, g: Guarantee) -> Vec<Violation> {
+    check_trace(trace, &CheckConfig::plan_defaults())
+        .into_iter()
+        .filter(|v| v.guarantee == g)
+        .collect()
+}
+
+/// Requires exactly one violation of `g`, whose expectation holds
+/// `words` (a mutant or a trace is caught by the rule meant for it, not
+/// by another rule of the same guarantee: the review's note 27).
+fn one(trace: &Trace, g: Guarantee, words: &str) {
+    let v = found(trace, g);
+    assert!(
+        v.len() == 1 && v[0].expected.contains(words),
+        "expected one {g} with {words:?}, found {v:#?}"
+    );
+}
+
+/// A synced file `f` (content c1, entry 1) on the home mount.
+fn synced_f() -> World {
+    World {
+        hearth: vec![("f", "c1", 1)],
+        disk: vec![("f", "c1")],
+        synced: vec![("f", "c1", 1)],
+        ..World::default()
+    }
+}
+
+/// R37 and R52: a file removed behind Hearth's back is reported
+/// `deleted` and is in no trash, on a mount that keeps one too; the
+/// device's copy goes to the computer's trash, and one unlinked "because
+/// the mount has a trash" is reported under I1 (R52's
+/// behind-the-back-remove).
+fn removed_behind_the_back(trashed: bool) -> Trace {
+    let start = synced_f();
+    let gone = World {
+        hearth: Vec::new(),
+        ..start.clone()
+    };
+    let taken = World {
+        disk: Vec::new(),
+        synced: Vec::new(),
+        trash: if trashed {
+            vec![("f", "c1")]
+        } else {
+            Vec::new()
+        },
+        ..gone.clone()
+    };
+    trace(
+        &start,
+        vec![
+            (
+                Event::Admin(AdminOp::BackendDelete { path: "f".into() }),
+                gone,
+            ),
+            (disk_step("taken away"), taken),
+        ],
+    )
+}
+
+#[test]
+fn r52_a_deleted_marker_sends_the_copy_to_the_computers_trash() {
+    let unlinked = found(&removed_behind_the_back(false), Guarantee::I1);
+    assert_eq!(unlinked.len(), 2, "{unlinked:#?}");
+    assert!(unlinked[0].expected.contains("R52"));
+    clean(&removed_behind_the_back(true), Guarantee::I1);
+}
+
+/// R52, "what Hearth's own writes put into the versions or the trash of
+/// that same entry (whatever its retention did afterwards)", and
+/// trash-outlived: the device away until Hearth's trash was emptied of a
+/// file deleted on the web removes its copy, and passes. "A coincidence
+/// elsewhere does not count": the same bytes kept for another entry are
+/// no place for this one.
+fn deleted_on_the_web(kept_for: EntryId) -> Trace {
+    let start = World {
+        hearth: vec![("f", "c1", 1), ("g", "c9", 2)],
+        disk: vec![("f", "c1"), ("g", "c9")],
+        synced: vec![("f", "c1", 1), ("g", "c9", 2)],
+        ..World::default()
+    };
+    let deleted = World {
+        hearth: vec![("g", "c9", 2)],
+        kept: vec![(kept_for, "c1")],
+        ..start.clone()
+    };
+    let taken = World {
+        disk: vec![("g", "c9")],
+        synced: vec![("g", "c9", 2)],
+        ..deleted.clone()
+    };
+    trace(
+        &start,
+        vec![
+            (web_delete("f"), deleted.clone()),
+            (Event::Admin(AdminOp::EmptyTrash), deleted),
+            (disk_step("taken away"), taken),
+        ],
+    )
+}
+
+#[test]
+fn r52_what_hearth_kept_of_that_entry_lets_the_copy_go_whatever_retention_did() {
+    clean(&deleted_on_the_web(1), Guarantee::I1);
+    let elsewhere = found(&deleted_on_the_web(2), Guarantee::I1);
+    assert!(
+        elsewhere.iter().any(|v| v.expected.contains("that entry")),
+        "{elsewhere:#?}"
+    );
+}
+
+/// R52's accepted risk (behind-the-back-edit): on a mount with versions,
+/// the content a backend act replaced, taken away by the download of the
+/// content that act wrote, is reported apart, counted, and is no
+/// violation; the same act on a mount without versions requires the
+/// computer's trash.
+fn edited_behind_the_back(versions: bool, trashed: bool) -> Trace {
+    let start = World {
+        hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        disk: vec![("Team", ""), ("Team/f", "c1")],
+        synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        team: Some((true, versions)),
+        ..World::default()
+    };
+    let edited = World {
+        hearth: vec![("Team", "", 10), ("Team/f", "c2", 1)],
+        ..start.clone()
+    };
+    let taken = World {
+        disk: vec![("Team", ""), ("Team/f", "c2")],
+        synced: vec![("Team", "", 10), ("Team/f", "c2", 1)],
+        trash: if trashed {
+            vec![("Team/f", "c1")]
+        } else {
+            Vec::new()
+        },
+        ..edited.clone()
+    };
+    trace(
+        &start,
+        vec![
+            (
+                Event::Admin(AdminOp::BackendEdit {
+                    path: "Team/f".into(),
+                    content: "c2".into(),
+                }),
+                edited,
+            ),
+            (disk_step("put in place"), taken),
+        ],
+    )
+}
+
+#[test]
+fn r52_a_backend_edit_on_a_mount_with_versions_is_the_accepted_risk() {
+    let accepted = edited_behind_the_back(true, false);
+    clean(&accepted, Guarantee::I1);
+    assert_eq!(outside_changes(&accepted).len(), 1);
+    let without_versions = found(&edited_behind_the_back(false, false), Guarantee::I1);
+    assert_ne!(without_versions.len(), 0);
+    let trashed = edited_behind_the_back(false, true);
+    clean(&trashed, Guarantee::I1);
+    assert_eq!(outside_changes(&trashed), Vec::new());
+}
+
+/// R52, no-trash: where the computer has no trash, the file stays where
+/// it was, listed `no_trash` (true only on such a device), and the
+/// person's "Remove" lets it go.
+fn left_for_want_of_a_trash(no_trash: bool, removed: bool) -> Trace {
+    let start = World {
+        hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        disk: vec![("Team", ""), ("Team/f", "c1")],
+        synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        team: Some((false, false)),
+        ..World::default()
+    };
+    let deleted = World {
+        hearth: vec![("Team", "", 10)],
+        ..start.clone()
+    };
+    let listed = World {
+        listed: vec![(ListedAt::Device("Team/f".into()), "no_trash")],
+        ..deleted.clone()
+    };
+    let mut steps = Vec::new();
+    if no_trash {
+        steps.push((fault(FaultOp::NoTrash), start.clone()));
+    }
+    steps.push((web_delete("Team/f"), deleted));
+    steps.push((commit(), listed.clone()));
+    steps.push((Event::Settled, listed.clone()));
+    if removed {
+        let gone = World {
+            disk: vec![("Team", "")],
+            synced: vec![("Team", "", 10)],
+            listed: Vec::new(),
+            ..listed.clone()
+        };
+        steps.push((
+            Event::Remove {
+                device: DEVICE.into(),
+                path: "Team/f".into(),
+            },
+            listed,
+        ));
+        steps.push((disk_step("removed for good"), gone.clone()));
+        steps.push((Event::Settled, gone));
+    }
+    trace(&start, steps)
+}
+
+#[test]
+fn r52_no_trash_keeps_the_file_listed_until_the_person_removes_it() {
+    let kept = left_for_want_of_a_trash(true, false);
+    assert_eq!(
+        check_trace(&kept, &CheckConfig::plan_defaults()),
+        Vec::new()
+    );
+    one(
+        &left_for_want_of_a_trash(false, false),
+        Guarantee::I10,
+        "true of this item",
+    );
+    let removed = left_for_want_of_a_trash(true, true);
+    assert_eq!(
+        check_trace(&removed, &CheckConfig::plan_defaults()),
+        Vec::new()
+    );
+}
+
+/// The double fault of R24 (e): a crash inside the swap's window and the
+/// database lost before recovery. `listed`: whether the content is
+/// listed `recovered` once it is in `recovered/`; `removed`: whether the
+/// engine removes it later.
+fn double_fault(listed: bool, removed: bool) -> Trace {
+    let edited = World {
+        hearth: vec![("f", "c3", 1)],
+        disk: vec![("f", "c2")],
+        synced: vec![("f", "c1", 1)],
+        ..World::default()
+    };
+    let swapped = World {
+        disk: vec![("f", "c3")],
+        temporary: vec!["c2"],
+        ..edited.clone()
+    };
+    let lost = World {
+        synced: Vec::new(),
+        ..swapped.clone()
+    };
+    let recovered = World {
+        temporary: Vec::new(),
+        recovered: vec!["c2"],
+        synced: vec![("f", "c3", 1)],
+        listed: if listed {
+            vec![(ListedAt::Recovered("c2".into()), "recovered")]
+        } else {
+            Vec::new()
+        },
+        ..lost.clone()
+    };
+    let mut steps = vec![
+        (disk_step("swapped"), swapped.clone()),
+        (fault(FaultOp::Crash(1)), swapped),
+        (fault(FaultOp::DbDeleted), lost),
+        (disk_step("recovered"), recovered.clone()),
+        (Event::Settled, recovered.clone()),
+    ];
+    if removed {
+        let gone = World {
+            recovered: Vec::new(),
+            ..recovered
+        };
+        steps.push((disk_step("removed"), gone));
+    }
+    trace(&edited, steps)
+}
+
+/// R24 (a) and (e), R17, R52: an unsynced file is never moved to
+/// `recovered/`, with the one exception of the double fault, where it is
+/// listed `recovered`; and the engine never removes it.
+#[test]
+fn r24_only_a_recovered_content_may_be_unsynced_in_recovered() {
+    let kept = double_fault(true, false);
+    assert_eq!(
+        check_trace(&kept, &CheckConfig::plan_defaults()),
+        Vec::new()
+    );
+    let unlisted = found(&double_fault(false, false), Guarantee::I2);
+    assert_eq!(unlisted.len(), 1, "{unlisted:#?}");
+    let removed = found(&double_fault(true, true), Guarantee::I10);
+    assert!(
+        removed.iter().any(|v| v.expected.contains("never removed")),
+        "{removed:#?}"
+    );
+}
+
+/// A crash inside the swap's window. `first`: what the device does
+/// first after it, before the conflict copy is made.
+fn crash_in_the_window(first: Option<RequestKind>) -> Trace {
+    let edited = World {
+        hearth: vec![("f", "c3", 1)],
+        disk: vec![("f", "c2")],
+        synced: vec![("f", "c1", 1)],
+        ..World::default()
+    };
+    let swapped = World {
+        disk: vec![("f", "c3")],
+        temporary: vec!["c2"],
+        ..edited.clone()
+    };
+    let copied = World {
+        disk: vec![("f", "c3"), ("f (conflict A, 2026-11-25 10.00.00)", "c2")],
+        temporary: Vec::new(),
+        synced: vec![("f", "c3", 1)],
+        ..swapped.clone()
+    };
+    let mut steps = vec![
+        (disk_step("swapped"), swapped.clone()),
+        (fault(FaultOp::Crash(1)), swapped.clone()),
+    ];
+    if let Some(kind) = first {
+        steps.push((sends(kind), swapped));
+    }
+    steps.push((disk_step("copy made"), copied));
+    trace(&edited, steps)
+}
+
+/// R24 (d): "after a crash the engine finishes step 5 of every such
+/// operation before it plans or starts anything else in that root";
+/// and (b), as R47 reads it: it never rests with the file parked.
+#[test]
+fn r24_after_a_crash_in_the_window_the_copy_comes_before_any_request() {
+    clean(&crash_in_the_window(None), Guarantee::I2);
+    for kind in [RequestKind::Changes, RequestKind::Wait, upload("g", "c2")] {
+        let asked = found(&crash_in_the_window(Some(kind.clone())), Guarantee::I2);
+        assert_eq!(asked.len(), 1, "{kind:?}: {asked:?}");
+    }
+}
+
+/// R24 (e): `recovered` is true only after a crash and a lost database
+/// on that device; without them an engine that parks unsynced files in
+/// `recovered/` and calls them recovered is found out.
+#[test]
+fn r24_recovered_is_untrue_without_the_double_fault() {
+    let edited = World {
+        hearth: vec![("f", "c3", 1)],
+        disk: vec![("f", "c2")],
+        synced: vec![("f", "c1", 1)],
+        ..World::default()
+    };
+    let parked = World {
+        disk: vec![("f", "c3")],
+        synced: vec![("f", "c3", 1)],
+        recovered: vec!["c2"],
+        listed: vec![(ListedAt::Recovered("c2".into()), "recovered")],
+        ..edited.clone()
+    };
+    let t = trace(
+        &edited,
+        vec![
+            (disk_step("parked"), parked.clone()),
+            (Event::Settled, parked),
+        ],
+    );
+    one(&t, Guarantee::I10, "true of this item");
+}
+
+/// The review's finding 10: a download thrown away from its temporary
+/// name (its hash did not match) is no saved content leaving the device.
+#[test]
+fn a_download_thrown_away_from_its_temporary_name_is_no_lost_content() {
+    let start = World {
+        hearth: vec![("f", "c1", 1)],
+        ..World::default()
+    };
+    let writing = World {
+        temporary: vec!["corrupt:c1"],
+        ..start.clone()
+    };
+    let placed = World {
+        disk: vec![("f", "c1")],
+        synced: vec![("f", "c1", 1)],
+        ..start.clone()
+    };
+    let t = trace(
+        &start,
+        vec![
+            (fault(FaultOp::Corrupt(1)), start.clone()),
+            (
+                sends(RequestKind::Download {
+                    path: "f".into(),
+                    entry: Some(1),
+                    hash: "c1".into(),
+                }),
+                writing,
+            ),
+            (disk_step("hash mismatch, thrown away"), start.clone()),
+            (
+                sends(RequestKind::Download {
+                    path: "f".into(),
+                    entry: Some(1),
+                    hash: "c1".into(),
+                }),
+                start.clone(),
+            ),
+            (disk_step("put in place"), placed),
+        ],
+    );
+    assert_eq!(check_trace(&t, &CheckConfig::plan_defaults()), Vec::new());
+}
+
+/// The review's finding 11: Hearth's files change at an engine's step
+/// only by a write Hearth carried out; a replace recorded as an upload
+/// alone is caught.
+#[test]
+fn hearths_files_change_only_by_a_carried_out_write() {
+    let start = synced_f();
+    let replaced = World {
+        hearth: vec![("f", "c2", 1)],
+        disk: vec![("f", "c2")],
+        kept: vec![(1, "c1")],
+        ..start.clone()
+    };
+    let edited = World {
+        disk: vec![("f", "c2")],
+        ..start.clone()
+    };
+    let by_upload = trace(
+        &start,
+        vec![
+            (device_edit("f", "c2"), edited.clone()),
+            (sends(upload("f", "c2")), replaced.clone()),
+        ],
+    );
+    one(&by_upload, Guarantee::I3, "only by a write");
+    let by_write = trace(
+        &start,
+        vec![
+            (device_edit("f", "c2"), edited),
+            (sends(upload("f", "c2")), start.clone()),
+            (
+                sends(write(
+                    WriteOp::Replace,
+                    "f",
+                    Some(1),
+                    Some(version("c1")),
+                    Some("c1"),
+                )),
+                replaced,
+            ),
+        ],
+    );
+    clean(&by_write, Guarantee::I3);
+}
+
+/// R50, mutant-blind-retry-twin: the device's synced tree holds `p` with
+/// A and `q` with D on a mount without versions; the web replaces `q`
+/// with A; the device's upload over `q` with the refusal's etag is
+/// reported at that request: judged by id, A at `p` proves nothing about
+/// `q`.
+#[test]
+fn r50_a_write_over_a_version_the_device_never_saw_is_judged_by_id() {
+    let start = World {
+        hearth: vec![("Team", "", 10), ("Team/p", "cA", 1), ("Team/q", "cD", 2)],
+        disk: vec![("Team", ""), ("Team/p", "cA"), ("Team/q", "cD")],
+        synced: vec![("Team", "", 10), ("Team/p", "cA", 1), ("Team/q", "cD", 2)],
+        team: Some((true, false)),
+        ..World::default()
+    };
+    let web_replaced = World {
+        hearth: vec![("Team", "", 10), ("Team/p", "cA", 1), ("Team/q", "cA", 2)],
+        ..start.clone()
+    };
+    let edited = World {
+        disk: vec![("Team", ""), ("Team/p", "cA"), ("Team/q", "cE")],
+        ..web_replaced.clone()
+    };
+    let overwritten = World {
+        hearth: vec![("Team", "", 10), ("Team/p", "cA", 1), ("Team/q", "cE", 2)],
+        ..edited.clone()
+    };
+    let t = trace(
+        &start,
+        vec![
+            (web_edit("Team/q", "cA"), web_replaced),
+            (device_edit("Team/q", "cE"), edited.clone()),
+            (sends(upload("Team/q", "cE")), edited),
+            (
+                sends(write(
+                    WriteOp::Replace,
+                    "Team/q",
+                    Some(2),
+                    Some(version("cA")),
+                    Some("cA"),
+                )),
+                overwritten,
+            ),
+        ],
+    );
+    assert!(
+        found(&t, Guarantee::I3).iter().any(|v| v
+            .expected
+            .contains("the device's synced content for that entry")),
+        "{:#?}",
+        found(&t, Guarantee::I3)
+    );
+}
+
+/// R27's second rule by id (R50), and its twin: the row for an entry
+/// takes a content only if Hearth's entry of that id has held it and the
+/// device's file at that row's path holds it; another file of the device
+/// with the same bytes proves nothing.
+fn synced_set_from_the_feed(downloaded: bool) -> Trace {
+    let start = World {
+        hearth: vec![("q", "c1", 2), ("other", "cY", 3)],
+        disk: vec![("q", "c1"), ("other", "cY")],
+        synced: vec![("q", "c1", 2), ("other", "cY", 3)],
+        ..World::default()
+    };
+    let edited = World {
+        hearth: vec![("q", "cY", 2), ("other", "cY", 3)],
+        kept: vec![(2, "c1")],
+        ..start.clone()
+    };
+    let recorded = World {
+        disk: if downloaded {
+            vec![("q", "cY"), ("other", "cY")]
+        } else {
+            vec![("q", "c1"), ("other", "cY")]
+        },
+        synced: vec![("q", "cY", 2), ("other", "cY", 3)],
+        ..edited.clone()
+    };
+    trace(
+        &start,
+        vec![(web_edit("q", "cY"), edited), (commit(), recorded)],
+    )
+}
+
+#[test]
+fn r27_the_synced_tree_takes_only_what_both_sides_had_by_id() {
+    one(
+        &synced_set_from_the_feed(false),
+        Guarantee::I3,
+        "both had it",
+    );
+    clean(&synced_set_from_the_feed(true), Guarantee::I3);
+}
+
+/// R50: a synced tree's rows carry ids; a row without one is the
+/// runner's slip, not a pass.
+#[test]
+fn r50_a_synced_row_without_an_id_is_the_runners_slip() {
+    let start = World::default();
+    let mut t = trace(&start, vec![(commit(), start.clone())]);
+    let mut synced = PathTree::new();
+    synced.entries.insert("f".into(), kind("c1"));
+    if let Some(d) = t.steps[0].after.devices.get_mut(DEVICE) {
+        d.synced = Shared::new(synced);
+    }
+    one(&t, Guarantee::Runner, "R50");
+}
+
+/// The review's note 30: a write's `before` is checked against what
+/// Hearth's tree held for its entry.
+#[test]
+fn a_writes_before_is_checked_against_hearths_tree() {
+    let start = synced_f();
+    let deleted = World {
+        hearth: Vec::new(),
+        kept: vec![(1, "c1")],
+        ..start.clone()
+    };
+    let wrong = trace(
+        &start,
+        vec![(
+            sends(write(
+                WriteOp::DeleteFile,
+                "f",
+                Some(1),
+                Some(version("c9")),
+                Some("c9"),
+            )),
+            deleted,
+        )],
+    );
+    one(&wrong, Guarantee::Runner, "`before`");
+}
+
+/// R22: after a restore "nothing is replaced without both contents
+/// being kept"; Hearth's versions are not a place a restored Hearth can
+/// be trusted to have, and the computer's trash is not one either
+/// (`copy`: whether the device keeps its own content as a conflict copy
+/// when it takes Hearth's).
+fn replace_after_a_restore(copy: bool) -> Trace {
+    let newer = World {
+        hearth: vec![("f", "c2", 1)],
+        disk: vec![("f", "c2")],
+        synced: vec![("f", "c2", 1)],
+        ..World::default()
+    };
+    let restored = World {
+        hearth: vec![("f", "c1", 1)],
+        kept: vec![(1, "c2")],
+        ..newer.clone()
+    };
+    let mut taken = World {
+        disk: vec![("f", "c1")],
+        synced: vec![("f", "c1", 1)],
+        ..restored.clone()
+    };
+    if copy {
+        taken
+            .disk
+            .push(("f (conflict A, 2026-11-25 10.00.00)", "c2"));
+    } else {
+        taken.trash = vec![("f", "c2")];
+    }
+    trace(
+        &newer,
+        vec![
+            (Event::Admin(AdminOp::Restore), restored),
+            (disk_step("put in place"), taken),
+        ],
+    )
+}
+
+#[test]
+fn r22_after_a_restore_neither_versions_nor_the_computers_trash_is_enough() {
+    one(
+        &replace_after_a_restore(false),
+        Guarantee::I6,
+        "without its history",
+    );
+    clean(&replace_after_a_restore(true), Guarantee::I6);
+}
+
+/// A settled world with `f` synced and `g` on the device only, listed
+/// with `code`; then the requests in `after`, a second apart.
+fn settled_then(code: &'static str, after: Vec<(RequestKind, Outcome, i64)>) -> Trace {
+    let w = World {
+        hearth: vec![("f", "c1", 1)],
+        disk: vec![("f", "c1"), ("g", "c2")],
+        synced: vec![("f", "c1", 1)],
+        listed: vec![(ListedAt::Device("g".into()), code)],
+        ..World::default()
+    };
+    let mut steps = vec![(Event::Settled, w.clone())];
+    steps.extend(
+        after
+            .into_iter()
+            .map(|(kind, outcome, time)| (sends_with(kind, outcome), World { time, ..w.clone() })),
+    );
+    trace(&w, steps)
+}
+
+fn at(kind: RequestKind, time_secs: i64) -> (RequestKind, Outcome, i64) {
+    (kind, Outcome::Done, time_secs * 1_000_000)
+}
+
+/// R25 and R46: "`/sync/ack`, once per mount after its last batch; the
+/// token's rotation when it is due". One mount here, so a second ack is
+/// a loop, and so is a second rotation.
+#[test]
+fn r25_acks_and_rotations_are_counted_once_settled() {
+    let once = settled_then(
+        "refused:locked",
+        vec![
+            at(RequestKind::Wait, 1),
+            at(RequestKind::Ack, 2),
+            at(RequestKind::TokenRotation, 3),
+            at(RequestKind::Wait, 4),
+        ],
+    );
+    clean(&once, Guarantee::I7);
+    let acks = settled_then(
+        "refused:locked",
+        vec![at(RequestKind::Ack, 1), at(RequestKind::Ack, 2)],
+    );
+    one(&acks, Guarantee::I7, "one ack per mount");
+    let rotations = settled_then(
+        "refused:locked",
+        vec![
+            at(RequestKind::TokenRotation, 1),
+            at(RequestKind::TokenRotation, 2),
+        ],
+    );
+    one(&rotations, Guarantee::I7, "token rotation");
+}
+
+/// R25 and R46: "the slow timer's retry of an item it lists as waiting
+/// for a lock, quota or the scanner", and nothing else: not an item
+/// Hearth refused for a virus, not another path, not a download, not a
+/// read of the mounts or the tree.
+#[test]
+fn r25_only_the_slow_retry_of_a_waiting_item_is_sent_once_settled() {
+    for code in SLOW_RETRY_CODES {
+        let retry = settled_then(code, vec![at(upload("g", "c2"), 1)]);
+        clean(&retry, Guarantee::I7);
+    }
+    for code in [
+        "refused:virus",
+        "refused:forbidden",
+        "name_refused:reserved",
+    ] {
+        let retry = settled_then(code, vec![at(upload("g", "c2"), 1)]);
+        assert_eq!(found(&retry, Guarantee::I7).len(), 1, "{code}");
+    }
+    let others = vec![
+        at(upload("f", "c2"), 1),
+        at(
+            RequestKind::Download {
+                path: "g".into(),
+                entry: None,
+                hash: "c2".into(),
+            },
+            2,
+        ),
+        at(RequestKind::Mounts, 3),
+        at(RequestKind::Tree, 4),
+        at(RequestKind::Other("hello".into()), 5),
+    ];
+    let n = others.len();
+    assert_eq!(
+        found(&settled_then("refused:locked", others), Guarantee::I7).len(),
+        n
+    );
+}
+
+/// R46: "each listed item at most once per period of the slow timer ...
+/// and once more at a lock's `until`"; the requests of one write are one
+/// attempt.
+#[test]
+fn r46_a_listed_item_is_retried_at_most_once_per_slow_period() {
+    let hour = 3_600;
+    let spaced = settled_then(
+        "refused:quota",
+        vec![
+            at(upload("g", "c2"), 10),
+            at(upload("g", "c2"), 11),
+            at(RequestKind::Wait, 12),
+            at(upload("g", "c2"), 10 + hour),
+        ],
+    );
+    clean(&spaced, Guarantee::I7);
+    let twice = settled_then(
+        "refused:quota",
+        vec![
+            at(upload("g", "c2"), 10),
+            at(RequestKind::Wait, 11),
+            at(upload("g", "c2"), 20),
+        ],
+    );
+    one(&twice, Guarantee::I7, "once per period");
+    // A lock may give an `until`: one more attempt is allowed.
+    let locked = settled_then(
+        "refused:locked",
+        vec![
+            at(upload("g", "c2"), 10),
+            at(RequestKind::Wait, 11),
+            at(upload("g", "c2"), 20),
+        ],
+    );
+    clean(&locked, Guarantee::I7);
+}
+
+/// R46: "A retry answered with the same refusal changes nothing and is
+/// followed by no other request. One answered 404, 409 or 412 shows that
+/// the device's picture is old: that answer is an event like a wait's".
+#[test]
+fn r46_what_follows_a_refused_retry() {
+    let refused = (upload("g", "c2"), Outcome::Refused(507, "quota".into()), 10);
+    let then_more = settled_then(
+        "refused:quota",
+        vec![refused.clone(), at(upload("g", "c2"), 11)],
+    );
+    one(&then_more, Guarantee::I7, "refused again");
+    let stale = (upload("g", "c2"), Outcome::Refused(412, "etag".into()), 10);
+    let reads = settled_then("refused:quota", vec![stale, at(RequestKind::Changes, 11)]);
+    clean(&reads, Guarantee::I7);
+}
+
+/// The review's finding 22: `Event::Stuck` is always a finding of I7.
+#[test]
+fn a_run_the_runner_gave_up_on_is_a_finding_of_i7() {
+    let w = synced_f();
+    let t = trace(
+        &w,
+        vec![(
+            Event::Stuck {
+                reason: "not at rest".into(),
+            },
+            w.clone(),
+        )],
+    );
+    one(&t, Guarantee::I7, "bounded steps");
+}
+
+/// Finding 22: I7's bound on the engine steps of a settle.
+#[test]
+fn a_settle_past_the_bound_is_a_finding_of_i7() {
+    let w = synced_f();
+    let mut steps: Vec<(Event, World)> = (0..30).map(|_| (commit(), w.clone())).collect();
+    steps.push((Event::Settled, w.clone()));
+    let t = trace(&w, steps);
+    let cfg = CheckConfig {
+        settle_bound: 10,
+        ..CheckConfig::plan_defaults()
+    };
+    let v: Vec<Violation> = check_i7_quiescence(&t, &cfg);
+    assert_eq!(v.len(), 1, "{v:#?}");
+    assert!(v[0].expected.contains("engine steps"));
+}
+
+/// Finding 22: "no change on disk once settled".
+#[test]
+fn a_disk_change_once_settled_is_a_finding_of_i7() {
+    let w = synced_f();
+    let t = trace(
+        &w,
+        vec![
+            (Event::Settled, w.clone()),
+            (disk_step("touched"), w.clone()),
+        ],
+    );
+    one(&t, Guarantee::I7, "no change on disk");
+}
+
+/// Finding 22: a device paused at `Settled` is the runner's slip.
+#[test]
+fn a_device_paused_at_settled_is_the_runners_slip() {
+    let w = World {
+        paused: Some("mass_change"),
+        ..synced_f()
+    };
+    let t = trace(&w, vec![(Event::Settled, w.clone())]);
+    one(&t, Guarantee::Runner, "paused");
+}
+
+/// Finding 22, and the review's note 29: a device whose root is away at
+/// `Settled` cannot be judged; it is reported as the runner's slip.
+#[test]
+fn a_root_away_at_settled_is_the_runners_slip() {
+    let w = World {
+        root: RootState::Missing,
+        disk: Vec::new(),
+        ..synced_f()
+    };
+    let t = trace(&w, vec![(Event::Settled, w.clone())]);
+    assert_ne!(found(&t, Guarantee::Runner).len(), 0);
+}
+
+/// Finding 22: I1's second rule, a step that removes a content's last
+/// copy everywhere, and its exemption for a write the contract makes
+/// final (a delete on a mount without trash).
+#[test]
+fn i1_no_step_removes_a_contents_last_copy_but_a_final_write() {
+    let start = World {
+        hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        disk: vec![("Team", "")],
+        synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        team: Some((false, false)),
+        ..World::default()
+    };
+    let deleted = World {
+        hearth: vec![("Team", "", 10)],
+        synced: vec![("Team", "", 10)],
+        ..start.clone()
+    };
+    let final_write = trace(
+        &start,
+        vec![(
+            sends(write(
+                WriteOp::DeleteFile,
+                "Team/f",
+                Some(1),
+                Some(version("c1")),
+                Some("c1"),
+            )),
+            deleted.clone(),
+        )],
+    );
+    clean(&final_write, Guarantee::I1);
+    let lost = trace(&start, vec![(commit(), deleted)]);
+    assert!(
+        found(&lost, Guarantee::I1)
+            .iter()
+            .any(|v| v.expected.contains("exist somewhere")),
+        "{:#?}",
+        found(&lost, Guarantee::I1)
+    );
+}
+
+/// Finding 22: I5 on Hearth's side, a content nobody saved.
+#[test]
+fn hearth_holding_a_content_nobody_saved_is_i5() {
+    let start = synced_f();
+    let altered = World {
+        hearth: vec![("f", "torn", 1)],
+        kept: vec![(1, "c1")],
+        ..start.clone()
+    };
+    let t = trace(
+        &start,
+        vec![(
+            sends(write(
+                WriteOp::Replace,
+                "f",
+                Some(1),
+                Some(version("c1")),
+                Some("c1"),
+            )),
+            altered,
+        )],
+    );
+    one(&t, Guarantee::I5, "whole, verified");
+}
+
+/// Finding 22: I6's second rule, nothing removed from Hearth while the
+/// root is away.
+#[test]
+fn nothing_leaves_hearth_while_the_root_is_away() {
+    let start = synced_f();
+    let away = World {
+        root: RootState::Missing,
+        disk: Vec::new(),
+        ..start.clone()
+    };
+    let deleted = World {
+        hearth: Vec::new(),
+        kept: vec![(1, "c1")],
+        ..away.clone()
+    };
+    let t = trace(
+        &start,
+        vec![(fault(FaultOp::RootVanish), away), (commit(), deleted)],
+    );
+    one(&t, Guarantee::I6, "nothing removed");
+}
+
+/// Finding 22: I8's "the synced tree to record" and "the device to hold
+/// Hearth's item (or list why not)"; and finding 18: the synced tree
+/// holds nothing else.
+#[test]
+fn i8_judges_the_synced_tree_and_both_sides() {
+    let unrecorded = World {
+        synced: Vec::new(),
+        ..synced_f()
+    };
+    one(
+        &trace(&unrecorded, vec![(Event::Settled, unrecorded.clone())]),
+        Guarantee::I8,
+        "the synced tree to record",
+    );
+    let missing = World {
+        disk: Vec::new(),
+        synced: Vec::new(),
+        ..synced_f()
+    };
+    one(
+        &trace(&missing, vec![(Event::Settled, missing.clone())]),
+        Guarantee::I8,
+        "the device to hold",
+    );
+    // A row of an entry Hearth has (7, at `g` with c2) that the device
+    // does not hold: at the next merge it reads as the person's delete.
+    let extra = World {
+        hearth: vec![("f", "c1", 1), ("g", "c2", 7)],
+        disk: vec![("f", "c1"), ("g", "c2")],
+        synced: vec![("f", "c1", 1), ("g", "c2", 7), ("old-g", "c2", 7)],
+        ..World::default()
+    };
+    one(
+        &trace(&extra, vec![(Event::Settled, extra.clone())]),
+        Guarantee::I8,
+        "every row of the synced tree",
+    );
+}
+
+/// Finding 22: I9, a malformed conflict copy name.
+#[test]
+fn a_malformed_conflict_copy_name_is_i9() {
+    let w = World {
+        hearth: vec![
+            ("f", "c1", 1),
+            ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1", 2),
+        ],
+        disk: vec![
+            ("f", "c1"),
+            ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1"),
+        ],
+        synced: vec![
+            ("f", "c1", 1),
+            ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1", 2),
+        ],
+        ..World::default()
+    };
+    let t = trace(&w, vec![(Event::Settled, w.clone())]);
+    assert!(
+        found(&t, Guarantee::I9)
+            .iter()
+            .any(|v| v.expected.contains("naming a device")),
+        "{:#?}",
+        found(&t, Guarantee::I9)
+    );
+}
+
+/// Finding 22: I11, a download repeated after it was put in place.
+#[test]
+fn a_download_repeated_is_i11() {
+    let w = synced_f();
+    let get = || {
+        sends(RequestKind::Download {
+            path: "f".into(),
+            entry: Some(1),
+            hash: "c1".into(),
+        })
+    };
+    let t = trace(&w, vec![(get(), w.clone()), (get(), w.clone())]);
+    one(&t, Guarantee::I11, "second download");
+}
+
+/// Finding 22: I3, a file condition naming another version; a folder's
+/// delete without its condition; a folder's move without its `seq`.
+#[test]
+fn i3_judges_each_condition() {
+    let start = World {
+        hearth: vec![("d", "", 5), ("f", "c1", 1)],
+        disk: vec![("d", ""), ("f", "c1")],
+        synced: vec![("d", "", 5), ("f", "c1", 1)],
+        ..World::default()
+    };
+    let deleted_f = World {
+        hearth: vec![("d", "", 5)],
+        kept: vec![(1, "c1")],
+        ..start.clone()
+    };
+    one(
+        &trace(
+            &start,
+            vec![(
+                sends(write(
+                    WriteOp::DeleteFile,
+                    "f",
+                    Some(1),
+                    Some(version("c7")),
+                    Some("c1"),
+                )),
+                deleted_f,
+            )],
+        ),
+        Guarantee::I3,
+        "the version Hearth held",
+    );
+    let deleted_d = World {
+        hearth: vec![("f", "c1", 1)],
+        ..start.clone()
+    };
+    one(
+        &trace(
+            &start,
+            vec![(
+                sends(write(WriteOp::DeleteFolder, "d", Some(5), None, None)),
+                deleted_d,
+            )],
+        ),
+        Guarantee::I3,
+        "unchanged-since",
+    );
+    let moved_d = World {
+        hearth: vec![("e", "", 5), ("f", "c1", 1)],
+        ..start.clone()
+    };
+    one(
+        &trace(
+            &start,
+            vec![(
+                sends(write(WriteOp::Move("e".into()), "d", Some(5), None, None)),
+                moved_d,
+            )],
+        ),
+        Guarantee::I3,
+        "its seq",
+    );
+}
+
+/// The review's finding 15: the guard counts a mount's files by the
+/// mount each path is in, counts every deleted file whatever other file
+/// holds its content, and a confirmation answers one burst.
+fn deletes_on_hearth(home: usize, team: usize, same: bool, confirm_after: Option<usize>) -> Trace {
+    let names: Vec<&'static str> = (0..home)
+        .map(|i| &*Box::leak(format!("h{i}").into_boxed_str()))
+        .collect();
+    let team_names: Vec<&'static str> = (0..team)
+        .map(|i| &*Box::leak(format!("Team/t{i}").into_boxed_str()))
+        .collect();
+    let content = |i: usize| -> &'static str {
+        if same {
+            "c"
+        } else {
+            Box::leak(format!("c{i}").into_boxed_str())
+        }
+    };
+    let ids = 100u64..;
+    let mut entries: Vec<Entry> = names
+        .iter()
+        .enumerate()
+        .zip(ids.clone())
+        .map(|((i, n), id)| (*n, content(i), id))
+        .collect();
+    entries.push(("Team", "", 10));
+    entries.extend(
+        team_names
+            .iter()
+            .enumerate()
+            .zip(1000u64..)
+            .map(|((i, n), id)| (*n, content(i + 10_000), id)),
+    );
+    let files = |e: &[Entry]| -> Vec<(&'static str, &'static str)> {
+        e.iter().map(|(p, c, _)| (*p, *c)).collect()
+    };
+    let start = World {
+        hearth: entries.clone(),
+        disk: files(&entries),
+        synced: entries.clone(),
+        team: Some((true, true)),
+        ..World::default()
+    };
+    let mut steps = Vec::new();
+    let mut now = start.clone();
+    for (n, (path, h, id)) in entries.iter().take(home).enumerate() {
+        if confirm_after == Some(n) {
+            steps.push((
+                Event::Confirm {
+                    device: DEVICE.into(),
+                },
+                now.clone(),
+            ));
+        }
+        now.hearth.retain(|(p, _, _)| p != path);
+        now.synced.retain(|(p, _, _)| p != path);
+        now.disk.retain(|(p, _)| p != path);
+        now.kept.push((*id, *h));
+        steps.push((
+            sends(write(
+                WriteOp::DeleteFile,
+                path,
+                Some(*id),
+                Some(version(h)),
+                Some(h),
+            )),
+            now.clone(),
+        ));
+    }
+    trace(&start, steps)
+}
+
+#[test]
+fn r1_the_mass_change_guard_counts_by_mount_by_file_and_by_burst() {
+    // 60 of the home mount's 60 files, beside a share of 300.
+    assert_eq!(
+        found(
+            &deletes_on_hearth(60, 300, false, None),
+            Guarantee::MassChange
+        )
+        .len(),
+        1
+    );
+    // 60 files of one content count 60.
+    assert_eq!(
+        found(&deletes_on_hearth(60, 0, true, None), Guarantee::MassChange).len(),
+        1
+    );
+    // A confirmation answers the burst it was asked about; 60 more
+    // deletes after the next outside event are a new burst.
+    clean(
+        &deletes_on_hearth(60, 0, false, Some(0)),
+        Guarantee::MassChange,
+    );
+}
+
+/// The review's finding 21: the names a share brings when it arrives
+/// are the owner's, not invented.
+#[test]
+fn the_names_a_share_brings_are_not_invented() {
+    let start = World::default();
+    let arrived = World {
+        hearth: vec![("Team", "", 10), ("Team/a.txt", "c1", 1)],
+        team: Some((true, true)),
+        ..World::default()
+    };
+    let synced = World {
+        disk: vec![("Team", ""), ("Team/a.txt", "c1")],
+        synced: vec![("Team", "", 10), ("Team/a.txt", "c1", 1)],
+        ..arrived.clone()
+    };
+    let t = trace(
+        &start,
+        vec![
+            (
+                Event::Admin(AdminOp::ShareArrive {
+                    path: "Team".into(),
+                }),
+                arrived.clone(),
+            ),
+            (
+                sends(RequestKind::Download {
+                    path: "Team/a.txt".into(),
+                    entry: Some(1),
+                    hash: "c1".into(),
+                }),
+                arrived,
+            ),
+            (disk_step("put in place"), synced.clone()),
+            (Event::Settled, synced),
+        ],
+    );
+    assert_eq!(check_trace(&t, &CheckConfig::plan_defaults()), Vec::new());
+}
+
+/// R15 on the device (the review's note 41): a name the engine made up
+/// on the disk is reported.
+#[test]
+fn r15_the_engine_invents_no_name_on_the_device_either() {
+    let start = synced_f();
+    let renamed = World {
+        disk: vec![("f (no longer shared)", "c1")],
+        ..synced_f()
+    };
+    let t = trace(
+        &start,
+        vec![
+            (disk_step("renamed"), renamed.clone()),
+            (Event::Settled, renamed),
+        ],
+    );
+    assert!(
+        found(&t, Guarantee::I10)
+            .iter()
+            .any(|v| v.expected.contains("on the device")),
+        "{:#?}",
+        found(&t, Guarantee::I10)
+    );
+}
+
+/// R53, point 7: a transient swap name on Hearth at a settled point is
+/// allowed only where the device that made it lists it
+/// `swap_interrupted`.
+fn transient_name_at_rest(listed: bool) -> Trace {
+    let name = "x (swap A, 2026-11-25 10.00.00)";
+    let w = World {
+        hearth: vec![(name, "c1", 1)],
+        disk: vec![("x", "c1")],
+        synced: vec![("x", "c1", 1)],
+        listed: if listed {
+            vec![
+                (ListedAt::Hearth(name.into()), "swap_interrupted"),
+                (ListedAt::Device("x".into()), format_pointer(name)),
+            ]
+        } else {
+            Vec::new()
+        },
+        ..World::default()
+    };
+    trace(&w, vec![(Event::Settled, w.clone())])
+}
+
+fn format_pointer(name: &'static str) -> &'static str {
+    Box::leak(format!("other_name:{name}").into_boxed_str())
+}
+
+#[test]
+fn r53_a_transient_name_at_rest_must_be_listed_swap_interrupted() {
+    assert!(
+        found(&transient_name_at_rest(false), Guarantee::I10)
+            .iter()
+            .any(|v| v.expected.contains("swap_interrupted")),
+        "{:#?}",
+        found(&transient_name_at_rest(false), Guarantee::I10)
+    );
+    clean(&transient_name_at_rest(true), Guarantee::I10);
+}
+
+/// The lead's ruling MI3: a request is judged against what the device
+/// held when the engine step that sent it began. Here the step wrote the
+/// row `f` = c2 and sent the replace of c1 on c1's version; the snapshot
+/// before the request already shows c2. With the runner's `held` (the
+/// row still c1) the replace removes the synced content; without it the
+/// same trace reads as removing content that was never synced.
+fn replace_after_the_row_was_written(held: bool) -> Trace {
+    let start = World {
+        hearth: vec![("f", "c1", 1)],
+        disk: vec![("f", "c2")],
+        synced: vec![("f", "c2", 1)],
+        ..World::default()
+    };
+    let replaced = World {
+        hearth: vec![("f", "c2", 1)],
+        kept: vec![(1, "c1")],
+        ..start.clone()
+    };
+    let mut t = trace(
+        &start,
+        vec![(
+            sends(write(
+                WriteOp::Replace,
+                "f",
+                Some(1),
+                Some(version("c1")),
+                Some("c1"),
+            )),
+            replaced,
+        )],
+    );
+    if held {
+        let as_held = World {
+            synced: vec![("f", "c1", 1)],
+            ..start
+        };
+        t.steps[0].held = as_held.snapshot().devices.remove(DEVICE);
+    }
+    t
+}
+
+#[test]
+fn mi3_a_request_is_judged_by_what_the_device_held_when_its_step_began() {
+    clean(&replace_after_the_row_was_written(true), Guarantee::I3);
+    one(
+        &replace_after_the_row_was_written(false),
+        Guarantee::I3,
+        "the device's synced content for that entry",
+    );
+}
+
+/// The lead's ruling on sim-crash-in-the-quiet-steps-then-a-network-change:
+/// R25's "a new wait and nothing else" holds for an engine that kept
+/// running since it settled. One that died (`EngineAction::Died`) starts
+/// a new life, whose hello and feed are allowed; without the death the
+/// same hello after a network change is reported.
+fn hello_after_a_network_change(died: bool) -> Trace {
+    let f = synced_f();
+    let mut steps = vec![(Event::Settled, f.clone())];
+    if died {
+        steps.push((engine(EngineAction::Died), f.clone()));
+    }
+    steps.extend([
+        (fault(FaultOp::NetworkChange), f.clone()),
+        (sends(RequestKind::Other("hello".into())), f.clone()),
+        (sends(RequestKind::Mounts), f.clone()),
+        (sends(RequestKind::Changes), f.clone()),
+        (sends(RequestKind::Wait), f.clone()),
+        (Event::Settled, f.clone()),
+    ]);
+    trace(&f, steps)
+}
+
+#[test]
+fn r25_a_dead_engine_starts_a_new_life() {
+    clean(&hello_after_a_network_change(true), Guarantee::I7);
+    assert!(
+        !found(&hello_after_a_network_change(false), Guarantee::I7).is_empty(),
+        "a hello of a settled engine after a network change must be reported"
+    );
+}

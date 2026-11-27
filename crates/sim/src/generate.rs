@@ -772,7 +772,7 @@ impl Gen {
             15 => match self.any_item() {
                 Some(p) => {
                     self.forget(&p);
-                    Admin::BackendRemove(p)
+                    Admin::BackendDelete(p)
                 }
                 None => Admin::Restart,
             },

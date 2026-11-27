@@ -7,7 +7,7 @@ device "Lap" ext4 +0
 ---
 web create "f.txt" c1
 settle
-admin backend-remove "f.txt"
+admin backend-delete "f.txt"
 settle
 expect no-trash c1
 expect device "Lap" "f.txt" absent

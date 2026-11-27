@@ -236,10 +236,25 @@ Recorded so it is a choice, not an oversight; no question for the contract.
 
 ## From the reference model (crates/model), 2026-11-24
 
-M1 to M16 are ruled (the first table above; sync.md 3.17, R1 to R19)
-and M17 is ruled by R21; the model follows all of them (docs/model.md,
-"The rulings R20 to R41, one by one"). The questions are kept below as
-asked. M18 and M19 are open: readings the model uses meanwhile.
+M1 to M16 are ruled (the first table above; sync.md 3.17, R1 to R19),
+M17 is ruled by R21, and M18 and M19 by R42 to R51 (2026-11-27); the
+model follows all of them (docs/model.md, "The rulings R20 to R41, one
+by one" and "The rulings R42 to R53, one by one"). The questions are
+kept below as asked. M20 and M21 are open: readings the model uses
+meanwhile.
+
+| Question | Ruling (sync.md 3.17, 2026-11-27) |
+| --- | --- |
+| M18 (a) a rename into a name another item holds | R42: the model's reading, with the move followed where the name is free (point 4) |
+| M18 (b) the kept folder and its name | R43: a folder of Hearth's joins it, a file waits |
+| M18 (c) a folder holding what cannot sync | R44: the model's reading, required of an engine |
+| M19 (a) the hash check once settled | R45: moot since R52; R25's list stands |
+| M19 (b) the slow retry | R46: the reading made exact (the period, a lock's `until`, a stale answer as an event) |
+| M19 (c) R24 (b) in a trace | R47: the reading |
+| M19 (d) a resync without history as time goes on | R48: the reading, two points made exact |
+| M19 (e) how long "listed once" lasts | R49: while the cause stands; for R21 part 3 to the folder's filling, a lost database or a resync |
+| M19 (f) ids in a trace | R50: yes, and both of R27's rules by id |
+| M19 (g) a waiting item and a rename onto its name | R51: the creation rows, but two entries of Hearth's never made one |
 
 M17. The engine's own names and the ignore rules. Ruled: R21. As
 asked: (a) whether an item on Hearth with an engine name is listed
@@ -479,3 +494,45 @@ a file on Hearth because one device cannot hold its name." Reading,
 checked: at a settled point every name on Hearth is one a person gave
 (on any side) or a conflict copy name of 3.5.1. A device's "(no longer
 shared)" folder stays local (M6).
+
+M20. A conflict copy's name when the extension and the marker alone
+pass Hearth's 250 bytes (the model's review, note 38: a name of 242
+bytes with a 240-byte extension). 3.5.1: "If the name would pass the
+length limit, the stem is shortened, never the extension or the
+marker." With the stem already empty there is no rule, and a copy
+named past the limit is one Hearth refuses (sync-api 13), so it could
+never sync, against I9 ("conflict copies themselves sync as ordinary
+files"). Reading: the extension is then cut from its end, after the
+whole stem, never below its dot; the marker is never cut. The other
+choice is to keep such a copy on the device, listed. Asked: which?
+(name.rs, `marked_name`; unit test `m20_a_conflict_name_always_fits`.)
+
+M21. A synced item the device moves into a folder whose name Hearth
+refuses (the model's review, finding 19: `d/x.txt` moved into a new
+`.htaccess/`). For a rename to a refused name the item "stays local and
+is listed" and Hearth keeps its entry (3.8; sync-api 13); for an item
+renamed to an ignored name R21 decided that it is a delete for the
+other side, and said the price. For a move into a refused folder
+nothing says which. The model deleted the entry on Hearth (the folder
+stays on the device, so did everything in it), so the file went to
+Hearth's trash and off every other device because of where it was
+moved to on one. Reading now: as for a rename to a refused name,
+Hearth's entry is kept as it is (Hearth's item points at the device's
+path, `other_name:<device path>`; the reason is the folder's
+`name_refused`), and what is inside a moved folder goes on syncing by
+identity. Asked: is this the intended behaviour? (reconcile.rs,
+`spread_device_only`; table test
+`m21_a_synced_file_moved_into_a_refused_folder_keeps_hearths_entry`.)
+
+
+M22. R52's accepted risk when the web edits the file again before the
+device reads the feed (seed 443: a backend edit replaces c4 with c9,
+then the web edits c9 to c12; the device, offline meanwhile, takes c12).
+R52's model sentence reports apart "the content a backend act replaced
+in that entry, taken away from the device by the download of the
+content that act wrote". The device here downloads a later content; c4
+was never a version either way, and an engine following 3.7 (a replace
+on a mount with versions is unlinked) cannot tell. Reading: the removal
+by the download of that content or of a later content of the same entry
+is the accepted risk; a removal by a delete is judged as usual. Asked:
+is that the meaning? (check.rs, `Removal::outside_change`.)

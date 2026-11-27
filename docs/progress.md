@@ -467,6 +467,75 @@ Not done, or not proven:
   reading.
 - Not simulated: see docs/sim.md.
 
+## 2026-11-27: the model answers its review and follows R42 to R53 (sync-model, branch model-fix, not merged)
+
+Built from `model-3` at c48af85; the uncompiled start of R51 on top of
+it (816ce08) was dropped and R51 done again from the text. Built against
+the plan and the contract in the Hearth repository at main 8102312a
+(docs/sync.md 3.17 with R1 to R53, R52 as Maintainer decided it and section
+12, answer 8, as he confirmed it; docs/sync-api.md with changelog (j)).
+`CONTRACT` is not moved here.
+
+The review (branch review-model, docs/reviews/2026-11-27-model.md at
+f5b561e), finding by finding, each fixed at the root with a test named
+after it:
+
+| Finding | Severity | Fixed in | Test |
+| --- | --- | --- | --- |
+| 1 seed 11305, exact outcome forgot what a disk holds outside sync | blocks | outcome.rs `Window::from`; the online-device skip narrowed to name listings | regressions `seed_11305_the_exact_outcome_knows_what_a_disk_holds_outside_sync` (with its companion) |
+| 2 seed 14340, one file retired twice under two spellings | blocks | outcome.rs `replaced_file` (by Hearth's entry id, R50) | `seed_14340_one_file_two_spellings_is_retired_once` (with companion) |
+| 3 seed 13692, a cancelled download kept its synced row | blocks | tests/common `hold_back` | `seed_13692_a_cancelled_download_leaves_no_synced_row` |
+| 4 seed 10593, a kept folder lost its synced row | blocks | tests/common `keep_folders_of_kept_back`; listing.rs `holds_listed` (a file of Hearth's at that name) | `seed_10593_a_folder_kept_for_a_denied_file_keeps_its_synced_row` (asserts no device write before the rename) |
+| 5 seed 15434, stand-in panic, a restored name taken | blocks | tests/common `newcomers_wait_on_hearth`; listing.rs `name_clash` by id | `seed_15434_a_kept_back_item_holds_its_name_on_hearth` |
+| 6 seed 10717, an edit under a name Hearth refuses taken for a sent replace | blocks | outcome.rs `Unsent::under_refused_names` | `seed_10717_an_edit_under_a_name_hearth_refuses_is_not_sent` (with companion) |
+| 7 a device-only file in neither tree | blocks | reconcile.rs `keep_folders_of_what_stays`, server-only spread stops at device-only nodes | table `finding_7_a_device_only_file_keeps_its_folder_when_hearth_moves_it_away`; regression `finding_7_a_file_that_stays_on_the_device_keeps_its_folder` |
+| 8 a deleted folder made again on Hearth for a device-only child | blocks | reconcile.rs stages 5 and 6 (R44) | table `r44_a_folder_hearth_deleted_stays_on_the_device_alone_for_what_cannot_go_up`; regression `finding_8_a_deleted_folder_is_not_made_again_for_what_stays_local` |
+| 9 R4 for two files only | blocks | reconcile.rs `resolve_server_clashes` | table `r4_two_local_items_of_one_name_whatever_their_kinds`; regression `finding_9_two_local_folders_of_one_name_are_not_merged` |
+| 10 a discarded download counted as lost bytes | must fix | check.rs `EverHeld::saved`, `device_places`, I2's temporary rule | unit `a_download_thrown_away_from_its_temporary_name_is_no_lost_content` |
+| 11 R27 skipped for an `Upload` | must fix | check.rs `check_i3` (Hearth changes only at a carried-out write) | unit `hearths_files_change_only_by_a_carried_out_write`; mutant `i3_replaces_by_an_upload_alone` |
+| 12 "content came back" unjudged after a resync | must fix | outcome.rs: allowances per window (`MayStay`), promoted at the settled point | covered by the version check's runs; seed 60 regression (the waiting kind) |
+| 13 I9's allowance only grew | must fix | outcome.rs: I9 counted with the versions (live + allowed) | seed 56 regression; property runs |
+| 14 R6 not judged | must fix | check.rs `DepartedShares` | mutant `i10_takes_a_departed_share_away` |
+| 15 mass-change guard: mount, per content, per burst | must fix | check.rs `check_mass_change`, `changed_files`; the stand-in's guard the same | unit `r1_the_mass_change_guard_counts_by_mount_by_file_and_by_burst`; ruling `r52_mass_delete_from_web` |
+| 16 case folding not C and S of CaseFolding.txt | must fix | name.rs (the file itself, data/CaseFolding-18.0.0.txt) | unit `r7_case_folding_is_every_c_and_s_line_of_the_file` |
+| 17 a restore while a root is away | must fix | outcome.rs `live_after_restore` | (by reading; property runs) |
+| 18 I8: extra synced rows | must fix | check.rs `synced_rows_unexplained` | unit `i8_judges_the_synced_tree_and_both_sides` |
+| 19 a move into a refused folder deleted on Hearth | must fix | reconcile.rs `spread_device_only` (contract-questions M21) | table `m21_a_synced_file_moved_into_a_refused_folder_keeps_hearths_entry`; regression `finding_19_a_move_into_a_refused_folder_deletes_nothing_on_hearth` |
+| 21 an arriving share's names called invented | must fix | check.rs `check_i10` (`given`) | unit `the_names_a_share_brings_are_not_invented` |
+| 22 rules with no proof they can fail | must fix | src/check/tests.rs | one unit test per rule named (see docs/model.md, "The proof that they bite") |
+| 35 cells reached not measured | must fix | tests/properties.rs, `run_with_cells`, `MODEL_REQUIRE_CELLS` | the property run's report |
+| 20 resync judged at a confirmed replaced root | note | check.rs `check_i6` | (via R5 runs) |
+| 25 R24 (b) rests on observation.md | note | check.rs comment | — |
+| 26 one event ended the quiet for all | note | check.rs `Quiet` per device | units `r46_*` |
+| 27 a mutant caught by any rule | note | tests/mutants.rs `bites` asks for the rule's words | all 42 mutants |
+| 28 `Note` steps with requests | note | model-needs.md: a `Note` never carries a request; session parts are `Upload` | — |
+| 29 devices skipped without a word | note | check.rs `check_i8` reports the runner | unit `a_root_away_at_settled_is_the_runners_slip` |
+| 30 `Write.before` believed | note | check.rs `before_problem` | unit `a_writes_before_is_checked_against_hearths_tree` |
+| 31 dead code; a blanket allow | note | `Listings::device_items`, `PathTree::nfc` removed; `#[allow(dead_code)]` at each `mod common` with its reason | — |
+| 32 limits not said | note | docs/model.md, the limits | — |
+| 33 the determinism test narrow | note | tests/properties.rs `MODEL_DIGESTS`; the in-process test compares steps and findings | the two-process run below |
+| 34 sentences saying more than the code | note | name.rs, docs/model.md, model-needs.md corrected | — |
+| 36 parts of 7.2 not generated | note, partly | generate.rs: mass overwrite, backend acts, no-trash and "Remove", swaps and rotations | left: a second mount, a rights change during a run |
+| 37 long names the corpus lacks | note, left | — | — |
+| 38 a copy name past 250 bytes | note | name.rs `marked_name` (contract-questions M20) | unit `m20_a_conflict_name_always_fits` |
+| 39 a device named `web` | note | scenario.rs quoted words | unit `devices_named_like_keywords_round_trip` |
+| 40 checker fixes held by `passes` only | note, partly | companions for 1, 2, 6 and 60 | left: the 17 older ones |
+| 41 R15 on devices | note | check.rs `invented_names` on each disk | unit `r15_the_engine_invents_no_name_on_the_device_either` |
+| 42 folder cells do not look at folders | note | tests/decision_table.rs `ends_with_tree` | the nine folder cells |
+| 23, 24 | note | R50 ends 23's widths; 24 needed nothing | — |
+
+Rulings: R42 to R53 as docs/model.md's table "The rulings R42 to R53,
+one by one" says. The holding area is gone from the trace, the
+stand-in and the checkers (R52): I1 is judged per entry against
+Hearth's current files, what Hearth's writes kept of that entry, the
+device under another name, `recovered/` and the computer's trash; R52's
+accepted risk is counted apart (`check::outside_changes`). Entry ids are
+in every trace (R50).
+
+Proof: in the closing commit of this branch (the seed runs are long on a shared machine).
+
+Not done, and why: in the closing commit of this branch.
+
 ## 2026-11-27: the model follows R1 to R41 (sync-model, branch model-3, not merged)
 
 Built against the plan and the contract as they stand in the Hearth

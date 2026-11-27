@@ -2,11 +2,14 @@
 //! read only this.
 //!
 //! It holds what can be seen from outside the engine's decisions: the
-//! trees on Hearth and on each disk, the holding areas, what each device
-//! lists as not syncable, the requests made and how they ended, and a few
-//! facts of the engine's state (its synced tree and its view of Hearth)
-//! that the contract makes observable. It never holds a plan or a reason
-//! for a decision. docs/model-needs.md says what a runner must fill in.
+//! trees on Hearth and on each disk, the places on a device where bytes
+//! may still exist (its temporary names, `.hearthsync/recovered/`, the
+//! computer's trash), what Hearth's own writes kept of each entry, what
+//! each device lists as not syncable, the requests made and how they
+//! ended, and a few facts of the engine's state (its synced tree and its
+//! view of Hearth, each with Hearth's entry ids) that the contract makes
+//! observable. It never holds a plan or a reason for a decision.
+//! docs/model-needs.md says what a runner must fill in.
 //!
 //! Invariants of this module:
 //!
@@ -23,12 +26,20 @@
 //! - [`Event::Stuck`] is always the last step of its trace.
 //! - A listing names its side ([`ListedAt`]); no reader of a trace has to
 //!   guess from a path whether the device's item or Hearth's is meant.
+//! - Entries are named by Hearth's ids where the contract names them so
+//!   (sync.md 3.17, R50): Hearth's tree, a device's synced tree and view
+//!   of Hearth, and every request about an entry. A disk's tree carries
+//!   none. Ids are only ever compared for equality.
+//! - There is no holding area (R52): a device keeps no copy of what sync
+//!   removes. The places a removed content may still be on a device are
+//!   its real names, its temporary names, `recovered/` and the
+//!   computer's trash, each its own field.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::scenario::{Act, AdminOp, FaultOp, Scenario, Side};
-use crate::tree::{Hash, PathTree};
+use crate::tree::{EntryId, Hash, PathTree};
 
 /// A tree of a snapshot, shared between the snapshots it is the same in.
 /// Read it as a [`PathTree`]; make one with `Shared::new(tree)`, and for
@@ -69,6 +80,29 @@ pub struct Step {
     pub event: Event,
     /// The state after it.
     pub after: Snapshot,
+    /// For a request: the device as its engine held it when the engine
+    /// step that sent the request began (its synced tree, and its local
+    /// and remote pictures), when that differs from the device in the
+    /// snapshot before this trace step. An engine step may write a new
+    /// synced row and send a request that depends on the old one; the
+    /// trace shows the new row first, but the request is judged against
+    /// what the device held when the step began, never a state that same
+    /// step wrote (the lead's ruling MI3: a replace of `c1` on `c1`'s
+    /// etag after the row already says `c0`). `None`: the snapshot before
+    /// this trace step is that state.
+    pub held: Option<DeviceView>,
+}
+
+impl Step {
+    /// A step whose requests are judged against the snapshot before it.
+    #[must_use]
+    pub fn new(event: Event, after: Snapshot) -> Step {
+        Step {
+            event,
+            after,
+            held: None,
+        }
+    }
 }
 
 /// The state of everything at one moment.
@@ -82,16 +116,21 @@ pub struct Snapshot {
     pub devices: BTreeMap<String, DeviceView>,
 }
 
-/// Hearth as the person's tree shows it, plus where displaced content
-/// went.
+/// Hearth as the person's tree shows it, plus what Hearth's own writes
+/// kept of each entry.
 #[derive(Debug, Clone, Default)]
 pub struct ServerView {
-    /// The person's tree: home with every present mount at its path.
+    /// The person's tree: home with every present mount at its path,
+    /// each entry with its id (sync.md 3.17, R50).
     pub tree: Shared,
-    /// Every content kept as an older version.
-    pub versions: BTreeSet<Hash>,
-    /// Every content held in the trash.
-    pub trash: BTreeSet<Hash>,
+    /// For each entry, every content Hearth's own writes put into that
+    /// entry's versions or its trash, as the server records it: a replace
+    /// on a mount with `versions`, a delete on a mount with `trash`
+    /// (sync-api 8.3). Retention does not take a content out of this
+    /// record (R52: "whatever its retention did afterwards"); a restore
+    /// puts back the record of the backup's day. What a backend act did
+    /// behind Hearth's back is never in it (R37, R52).
+    pub kept: BTreeMap<EntryId, BTreeSet<Hash>>,
     /// The mounts present now, by path ("" is home).
     pub mounts: BTreeMap<String, MountView>,
 }
@@ -123,24 +162,43 @@ pub enum RootState {
 #[derive(Debug, Clone, Default)]
 pub struct DeviceView {
     /// The synced folder as a person sees it: without the engine's own
-    /// `.hearthsync` folder and `*.hearthtmp` files. Names as on disk.
+    /// `.hearthsync` folder and `*.hearthtmp` files. Names as on disk. No
+    /// ids: a disk knows none of Hearth's.
     pub tree: Shared,
-    /// Every content in the holding area proper, `.hearthsync/held/`
-    /// ("Removed by sync", sync.md 3.7).
-    pub holding: BTreeSet<Hash>,
     /// Every content under a temporary name that an operation in the
     /// engine's journal names (`.hearthsync/tmp/<op id>`, or
     /// `.<name>.<op id>.hearthtmp` beside a target): a download being
-    /// written, or a replaced file waiting for its check between steps
-    /// 4 and 5 of 3.7. Held for I1 (R17), but told apart from `holding`,
-    /// because I2 lets an unsynced file wait only here (3.17, R24).
+    /// written, a file being deleted or replaced between its swap and its
+    /// check (sync.md 3.7 steps 4 and 5). A replaced file waiting there is
+    /// still on the device (R17), and an unsynced one may wait only here
+    /// (R24).
     pub temporary: BTreeSet<Hash>,
+    /// Every content under `.hearthsync/recovered/`: what a crash and a
+    /// lost database left in the temporary places that Hearth does not
+    /// have (R17, R24 (e)), listed `recovered` and never removed by the
+    /// engine (R52: the one place of the engine's own that keeps a
+    /// content).
+    pub recovered: BTreeSet<Hash>,
+    /// What entered the computer's own trash from this sync root, as
+    /// (the original path the trash records, the content): where the
+    /// engine puts a file when Hearth keeps nothing of what leaves (a
+    /// replace on a mount without `versions`, a delete on a mount without
+    /// `trash`, every removal Hearth reports as `deleted`; sync.md 3.7,
+    /// R52). The original path is the file's real path as on disk, or for
+    /// a replaced file trashed from the engine's own folder a path under
+    /// an engine name (3.7: "the trash shows it under its own name").
+    /// What the person or the system later empties from it is not taken
+    /// out of this record (the computer's trash has its own retention,
+    /// sync.md 2).
+    pub trash: BTreeSet<(String, Hash)>,
     /// What the device lists as not syncable: the item, by side and path,
     /// to its reason code (docs/model-needs.md has the codes).
     pub listed: BTreeMap<ListedAt, String>,
-    /// The engine's synced tree (its base, sync.md 1), by path.
+    /// The engine's synced tree (its base, sync.md 1), by path, each row
+    /// with the id of Hearth's entry it stands for (R50).
     pub synced: Shared,
-    /// The engine's view of Hearth (its remote tree, sync.md 1), by path.
+    /// The engine's view of Hearth (its remote tree, sync.md 1), by path,
+    /// with Hearth's entry ids (R50).
     pub remote_view: Shared,
     /// The root's state.
     pub root: RootState,
@@ -161,18 +219,18 @@ pub enum ListedAt {
     Device(String),
     /// The item on Hearth at this path (Hearth's own spelling, NFC).
     Hearth(String),
-    /// A content in the device's holding area that no path names any
-    /// more (3.17, R24 (e): listed `recovered`).
-    Held(Hash),
+    /// A content in `.hearthsync/recovered/` that no path names any more
+    /// (3.17, R17, R24 (e): listed `recovered`).
+    Recovered(Hash),
 }
 
 impl ListedAt {
-    /// The path, whichever side it is on (for a held content, which has
-    /// no path, the content's hash: it is what a report can show).
+    /// The path, whichever side it is on (for a recovered content, which
+    /// has no path, the content's hash: it is what a report can show).
     #[must_use]
     pub fn path(&self) -> &str {
         match self {
-            ListedAt::Device(p) | ListedAt::Hearth(p) | ListedAt::Held(p) => p,
+            ListedAt::Device(p) | ListedAt::Hearth(p) | ListedAt::Recovered(p) => p,
         }
     }
 }
@@ -204,6 +262,15 @@ pub enum Event {
         /// Which device.
         device: String,
     },
+    /// The person pressed "Remove" on an item the device lists
+    /// `no_trash` (sync.md 3.7, R52): it may be removed for good, and a
+    /// replace that waited for it may go on.
+    Remove {
+        /// Which device.
+        device: String,
+        /// The listed item's path, as on disk.
+        path: String,
+    },
     /// The engine of one device did one thing.
     Engine {
         /// Which device.
@@ -232,13 +299,22 @@ pub enum EngineAction {
     /// A request to Hearth and how it ended.
     Request(Request),
     /// A change on the device's disk (download put in place, a file
-    /// held, a rename, a folder made). The snapshot shows its effect; the
-    /// text is for people reading a counterexample.
+    /// swapped to a temporary name, taken away or put in the computer's
+    /// trash, a rename, a folder made). The snapshot shows its effect;
+    /// the text is for people reading a counterexample.
     Disk(String),
-    /// The holding area was emptied of old entries (sync.md 3.7).
-    Purge,
     /// Anything else the runner wants in the record (a scan, a commit).
+    /// Never a request: every request is [`EngineAction::Request`].
     Note(String),
+    /// The engine's process died here (a `crash` fault took effect). What
+    /// the device's engine does next is a new life: its start-up (hello,
+    /// mounts, the feed from its cursor) is no request of a settled
+    /// engine. R25's "a new wait and nothing else" holds only for an
+    /// engine that kept running since it settled; it ends at a death and
+    /// starts again at the next settled point, and the start-up's
+    /// requests count against I7's bound to that point (the lead's
+    /// ruling on sim-crash-in-the-quiet-steps-then-a-network-change).
+    Died,
 }
 
 /// One request.
@@ -265,13 +341,21 @@ pub enum RequestKind {
     Download {
         /// The path on Hearth.
         path: String,
+        /// The entry read (R50).
+        entry: Option<EntryId>,
         /// The content asked for.
         hash: Hash,
     },
-    /// Sending a file's content (one request or a session's finish).
+    /// Sending a file's bytes: a one-request body, or a part of an upload
+    /// session other than its finish (start, chunks, status, abort). It
+    /// commits nothing: the file is made or replaced on Hearth by the
+    /// [`RequestKind::Write`] that follows (a create, a replace, a
+    /// session's finish), and Hearth's tree never changes at an `Upload`.
     Upload {
         /// The path on Hearth.
         path: String,
+        /// The entry it will replace, when it replaces one (R50).
+        entry: Option<EntryId>,
         /// The hash announced.
         hash: Hash,
     },
@@ -295,10 +379,14 @@ pub struct Write {
     pub op: WriteOp,
     /// The entry's path on Hearth when the write was sent.
     pub path: String,
+    /// The entry written, moved or deleted (R50: every write of the
+    /// contract names its entry by id); `None` for a create, whose entry
+    /// does not exist yet.
+    pub entry: Option<EntryId>,
     /// The condition sent with it (sync-api 8.1).
     pub condition: Option<Condition>,
-    /// What Hearth held at `path` when the write arrived: a file's hash,
-    /// or `None` for a folder or nothing.
+    /// What Hearth held for that entry when the write arrived: a file's
+    /// hash, or `None` for a folder or nothing (R50).
     pub before: Option<Hash>,
 }
 
@@ -376,5 +464,17 @@ impl Trace {
         } else {
             self.steps.get(i - 1).map_or(&self.start, |s| &s.after)
         }
+    }
+
+    /// Device `dev` as its engine held it when the engine step that made
+    /// trace step `i` began: [`Step::held`] when the runner gave it, else
+    /// the device in the snapshot before step `i`. Every check that
+    /// judges a request reads the device through this (ruling MI3).
+    #[must_use]
+    pub fn held(&self, i: usize, dev: &str) -> Option<&DeviceView> {
+        self.steps
+            .get(i)
+            .and_then(|s| s.held.as_ref())
+            .or_else(|| self.before(i).device(dev))
     }
 }

@@ -355,7 +355,7 @@ words, which the model does not know:
     admin share-perms <path> <bits>
     admin maintenance on|off
     admin wait <seconds>                    world time passes
-    admin backend-remove <path>             removed behind Hearth's back (R37)
+    admin backend-delete <path>             removed behind Hearth's back (R37)
     admin backend-retype <path> <content>   a file found to be a folder, or the reverse
     admin storage-down <share path>         its storage is down ("" is home; R31)
     admin storage-up <share path>
@@ -568,8 +568,8 @@ should know:
   | Word | In the model's scenario | In the trace |
   | --- | --- | --- |
   | `admin restore-by-hand` | `admin restore` | `Event::Admin(Restore)` |
-  | `admin backend-remove <path>` | `web delete <path>` | `Event::Person` (web, delete); nothing goes to the trash |
-  | `admin backend-retype <path> <content>` | `web retype <path> <content>` | `Event::Person` (web, retype) |
+  | `admin backend-delete <path>` | the same | `Event::Admin(BackendDelete)`: nothing goes to the trash, nothing into `server.kept` |
+  | `admin backend-retype <path> <content>` | the same | `Event::Admin(BackendRetype)` |
   | `admin storage-down`, `storage-up`, `share-top-rename`, `wait` | left out | no event: nothing a snapshot shows changes (the time in the next snapshot has moved) |
   | `fault power-cut`, `store-cut`, `kill-at-request` | `fault crash` | `Event::Fault(Crash)` |
   | `fault crash-db-lost <n>` | `fault crash <n>`, `fault db-deleted` | `Event::Fault(Crash)` when armed, `Event::Fault(DbDeleted)` when the database is lost |
@@ -590,8 +590,37 @@ should know:
   device that is slow to follow, which it allows).
 - Steps. A request, a change on disk and a commit that only changes the
   engine's own state (`EngineAction::Note("commit")`) are each recorded
-  with the engine's state after that step. A run that passes a bound
-  ends with `Event::Stuck`.
+  with the engine's state after that step. A request is judged against
+  the device as its engine step found it: the recorder is told when a
+  step begins (`Recorder::step_begins`) and gives that view as
+  `Step::held` to each request of the step whose snapshot before no
+  longer shows it (a second request of the step, or one sent after the
+  step committed; the lead's ruling MI3). A death is
+  `EngineAction::Died`, after what the life that ended did in its last
+  step and before a database lost with it (`crash-db-lost`). A run that
+  passes a bound ends with `Event::Stuck`.
+- Entry ids (R50). Hearth's tree carries every entry's id (the server's
+  entry number), and so do the device's view of Hearth (its nodes'
+  remote ids) and its synced tree (the id its node last showed: the
+  engine drops a node's remote picture when Hearth's entry leaves, before
+  it settles the base; forgotten with a lost database). Every request
+  about an entry names it (`Logged::entry`).
+- What Hearth kept (`server.kept`). The simulated server records per
+  entry what its own writes put into versions (a replace on a mount
+  with them) and the trash (each file a delete put there):
+  `HearthState::kept`. Retention takes nothing out of the record, a
+  restore puts back the backup's, an act behind Hearth's back adds
+  nothing (`hearth::tests::what_hearths_writes_kept_is_recorded_per_entry`).
+- A device's places (R52). `recovered` is what is under
+  `.hearthsync/recovered/`, and what this engine still keeps in its
+  holding area and lists `recovered` (where it kept such a content
+  before R52; core-fix moves it). `trash` is empty: the engine has no
+  operation yet that puts a file in the computer's trash. When the
+  core's `Fs` gains it, the simulated disk gets a trash with the same
+  operation and a "no trash" switch, and this field reads it. What the
+  engine still puts in `held/` otherwise is reported nowhere, so the
+  model finds a removal that Hearth kept nothing of (R52 not yet
+  followed by the engine).
 - Listings. `ProblemKind` maps to the model's codes as
   docs/model-needs.md says, each on its side (`ListedAt`). Where the
   engine's reason begins with a documented word that is one of the
@@ -662,7 +691,7 @@ its `Remote` (sign-in, tokens, events), or the real server's inside.
 | R33, R34: typing the code, guests | nothing here | - |
 | R35: `owner` | waiting for the engine's `MountInfo` | - |
 | R36: events | nothing here: the runner wakes a quiet device when Hearth changed, as an open wait would | - |
-| R37: a change of kind, a removal behind Hearth's back | `admin backend-retype` (a `deleted` marker, then a new id, consecutive numbers); `admin backend-remove` (`deleted`, also where there is a trash) | `rulings/r37-removed-behind-hearths-back` (the held copy outlives the holding time), `rulings/r37-kind-changed-behind-hearths-back`; I1 |
+| R37: a change of kind, a removal behind Hearth's back | `admin backend-retype` (a `deleted` marker, then a new id, consecutive numbers); `admin backend-delete` (`deleted`, also where there is a trash) | `rulings/r37-removed-behind-hearths-back` (the held copy outlives the holding time), `rulings/r37-kind-changed-behind-hearths-back`; I1 |
 | R38: `replace.ifHash` | nothing here: neither the engine's `MoveRequest` nor this server has `replace` | - |
 | R39: times on an S3 primary store | `mtime` is the writer's on every write, and the no-change write holds (`hearth::tests::the_same_write_again_changes_nothing`) | - |
 | R40: a create whose folder moved meanwhile | a request names its folder by id and is carried out where that folder is; one thread, so nothing moves in between | - |

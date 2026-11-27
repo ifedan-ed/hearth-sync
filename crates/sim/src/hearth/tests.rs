@@ -5,6 +5,8 @@
 //! scripts exist (sync-api.md 17, 20.6; gate G3) these and a reader's eye
 //! are what keeps this server to the contract (finding 14 of the review).
 
+use std::collections::BTreeSet;
+
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
     Change, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest,
@@ -217,8 +219,8 @@ fn a_removal_behind_hearths_back_is_deleted_whatever_the_mount_says() {
     assert!(h.web_write("d/g", b"more".to_vec(), true));
     let c = cursor(&h, &home());
     let (f, d) = (id_at(&h, "f"), id_at(&h, "d"));
-    assert!(h.backend_remove("f"));
-    assert!(h.backend_remove("d"));
+    assert!(h.backend_delete("f"));
+    assert!(h.backend_delete("d"));
     let (changes, _) = feed(&h, &home(), &c);
     assert_eq!(
         changes,
@@ -230,7 +232,7 @@ fn a_removal_behind_hearths_back_is_deleted_whatever_the_mount_says() {
     );
     assert!(h.trash_hashes().is_empty(), "it is not in the trash");
     assert!(!h.web_restore("f"));
-    assert!(!h.backend_remove(""), "never a mount's root");
+    assert!(!h.backend_delete(""), "never a mount's root");
 }
 
 /// R37: an id never changes kind.
@@ -1360,4 +1362,57 @@ fn what_leaves_for_good_is_noted_and_only_that() {
         Kind::File,
         h.state.entries[&h.at_path("Bare/twice2").unwrap()].kind
     );
+}
+
+/// R52: `kept` records per entry what Hearth's own writes put into that
+/// entry's versions or its trash, and nothing else: not what a mount
+/// without versions or trash dropped, not what an act behind Hearth's back
+/// did; an emptied trash takes nothing out of the record, and a restore
+/// puts back the record of the backup's day.
+#[test]
+fn what_hearths_writes_kept_is_recorded_per_entry() {
+    let mut h = Hearth::new(
+        WorldTime::new(),
+        1,
+        &[("Bare".to_owned(), 31, false, false, true)],
+    );
+    let kept = |h: &Hearth, id: u64| h.state.kept.get(&id).cloned().unwrap_or_default();
+    assert!(h.web_write("f", b"one".to_vec(), true));
+    assert!(h.web_write("Bare/g", b"bare".to_vec(), true));
+    assert!(h.web_mkdir("d"));
+    assert!(h.web_write("d/x", b"inside".to_vec(), true));
+    let (f, g, x) = (
+        h.at_path("f").unwrap(),
+        h.at_path("Bare/g").unwrap(),
+        h.at_path("d/x").unwrap(),
+    );
+    assert!(h.web_write("f", b"two".to_vec(), false));
+    assert!(h.web_write("Bare/g", b"bare2".to_vec(), false));
+    assert_eq!(kept(&h, f), BTreeSet::from([Hash::of(b"one")]), "a version");
+    assert!(kept(&h, g).is_empty(), "no versions on Bare");
+    h.take_backup();
+    assert!(h.web_delete("d"));
+    assert_eq!(
+        kept(&h, x),
+        BTreeSet::from([Hash::of(b"inside")]),
+        "a file of a folder sent to the trash"
+    );
+    assert!(h.web_delete("Bare/g"));
+    assert!(kept(&h, g).is_empty(), "no trash on Bare");
+    assert!(h.backend_change("f", b"behind".to_vec()));
+    assert!(h.backend_delete("f"));
+    assert_eq!(
+        kept(&h, f),
+        BTreeSet::from([Hash::of(b"one")]),
+        "acts behind Hearth's back keep nothing"
+    );
+    h.empty_trash();
+    assert_eq!(
+        kept(&h, x),
+        BTreeSet::from([Hash::of(b"inside")]),
+        "retention takes nothing out of the record"
+    );
+    assert!(h.restore());
+    assert!(kept(&h, x).is_empty(), "the backup's day had kept nothing of x");
+    assert_eq!(kept(&h, f), BTreeSet::from([Hash::of(b"one")]));
 }

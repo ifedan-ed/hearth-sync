@@ -192,7 +192,7 @@ pub enum Admin {
     HashAll,
     /// sim: a file or folder is removed on the storage behind Hearth's
     /// back (a `deleted` marker, also where there is a trash: R37).
-    BackendRemove(String),
+    BackendDelete(String),
     /// sim: the storage is found to hold a folder where a file was, or a
     /// file with this content where a folder was (a new id: R37).
     BackendRetype(String, String),
@@ -827,7 +827,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
             ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), (*c).to_owned()),
             ["hash-all"] => Admin::HashAll,
-            ["backend-remove", p] => Admin::BackendRemove((*p).to_owned()),
+            ["backend-delete", p] => Admin::BackendDelete((*p).to_owned()),
             ["backend-retype", p, c] => Admin::BackendRetype((*p).to_owned(), (*c).to_owned()),
             ["storage-down", p] => Admin::StorageDown((*p).to_owned()),
             ["storage-up", p] => Admin::StorageUp((*p).to_owned()),
@@ -974,7 +974,7 @@ pub fn op_text(op: &Op) -> String {
             Admin::Quota(n) => format!("admin quota {n}"),
             Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
             Admin::HashAll => "admin hash-all".into(),
-            Admin::BackendRemove(p) => format!("admin backend-remove {}", quote(p)),
+            Admin::BackendDelete(p) => format!("admin backend-delete {}", quote(p)),
             Admin::BackendRetype(p, c) => format!("admin backend-retype {} {c}", quote(p)),
             Admin::StorageDown(p) => format!("admin storage-down {}", quote(p)),
             Admin::StorageUp(p) => format!("admin storage-up {}", quote(p)),
@@ -1103,7 +1103,7 @@ mod tests {
              admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nadmin wait 604800\n\
              fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
              fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\nfault \"Lap\" race remake 2\n\
-             admin backend-remove \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\
+             admin backend-delete \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\
              admin share-top-rename \"Crew\" \"Their name\"\nsettle\n\
              expect hearth \"a b\" file c7\nexpect hearth \"d\" folder\nexpect hearth \"x\" absent\nexpect trash c1\n\
              expect no-trash c2\nexpect device \"Lap\" \"a\" absent\nexpect held \"Lap\" c1\nexpect not-held \"Lap\" c2\n\

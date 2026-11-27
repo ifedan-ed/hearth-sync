@@ -234,6 +234,11 @@ pub struct Logged {
     pub name: &'static str,
     /// The path concerned on Hearth when it was sent.
     pub path: Option<String>,
+    /// The id of the Hearth entry the request names (sync.md 3.17, R50):
+    /// the file read, the entry replaced, moved or deleted, the file an
+    /// upload session will replace. None for a create, whose entry does
+    /// not exist yet, and for requests about no entry.
+    pub entry: Option<String>,
     /// The content asked for (a download) or announced (an upload).
     pub content: Option<Hash>,
     /// For writes: what kind.
@@ -275,6 +280,7 @@ impl Logged {
             n: 0,
             name: "upload-join",
             path: j.path.clone(),
+            entry: j.replaced_entry.clone(),
             content: Some(j.content),
             write: Some(if j.replaced {
                 WriteFacts::Replace
@@ -718,10 +724,12 @@ impl Link {
                 .collect(),
             _ => Vec::new(),
         };
+        let entry = Link::entry_of(&self.hearth.borrow(), req);
         let mut log = Logged {
             n,
             name: req.name(),
             path,
+            entry,
             content,
             write,
             condition,
@@ -785,6 +793,34 @@ impl Link {
             Err(e) => self.note_error(e),
         }
         r
+    }
+
+    /// The id of the entry a request names (R50: "a trace carries, for
+    /// every request that names an entry, that entry's id"), as the
+    /// request itself names it: a read's, a replace's, a move's or a
+    /// delete's id, and for the requests of an upload session the file
+    /// its start will replace. A create names no entry yet.
+    fn entry_of(h: &Hearth, req: &Request) -> Option<String> {
+        let replaced = |session: &str| match &h.session_start(session)?.target {
+            UploadTarget::Replace { file, .. } => Some(file.0.clone()),
+            UploadTarget::Create { .. } => None,
+        };
+        match req {
+            Request::Read { id, .. }
+            | Request::Replace { id, .. }
+            | Request::Move { id, .. }
+            | Request::DeleteFile { id, .. }
+            | Request::DeleteFolder { id, .. } => Some(id.0.clone()),
+            Request::UploadStart(s) => match &s.target {
+                UploadTarget::Replace { file, .. } => Some(file.0.clone()),
+                UploadTarget::Create { .. } => None,
+            },
+            Request::UploadChunk { id, .. }
+            | Request::UploadStatus(id)
+            | Request::UploadFinish(id)
+            | Request::UploadAbort(id) => replaced(id),
+            _ => None,
+        }
     }
 
     /// The id of the file a replace or a file's delete names (for a

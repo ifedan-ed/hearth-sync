@@ -7,6 +7,9 @@
 // (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
 #![warn(clippy::pedantic)]
 
+// Each test binary uses part of the stand-in (tests/common): what one
+// binary leaves unused another needs, so the allow is at this item.
+#[allow(dead_code)]
 mod common;
 
 use std::fmt::Write as _;
@@ -23,8 +26,11 @@ fn scenario(devices: &str, mounts: &str, ops: &str) -> Scenario {
 
 const ONE: &str = "device \"A\" ext4 +0";
 
-/// The unbroken sync passes `sc`; the mutant is caught by `g`.
-fn bites(mutant: Mutant, g: Guarantee, sc: &Scenario) {
+/// The unbroken sync passes `sc`; the mutant is caught by `g`, by the
+/// rule meant for it: a violation whose expectation holds `words` (the
+/// review's note 27: a guarantee has several rules, and a mutant caught
+/// by another rule than its own proves nothing about that rule).
+fn bites(mutant: Mutant, g: Guarantee, words: &str, sc: &Scenario) {
     let cfg = CheckConfig::plan_defaults();
     let clean = check_trace(&run(sc, Mutant::None), &cfg);
     assert!(
@@ -38,20 +44,15 @@ fn bites(mutant: Mutant, g: Guarantee, sc: &Scenario) {
     );
     let found = check_trace(&run(sc, mutant), &cfg);
     assert!(
-        found.iter().any(|v| v.guarantee == g),
-        "{mutant:?} not caught by {g}; found:\n{}",
+        found
+            .iter()
+            .any(|v| v.guarantee == g && v.expected.contains(words)),
+        "{mutant:?} not caught by the rule of {g} that says {words:?}; found:\n{}",
         found
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n")
-    );
-    eprintln!(
-        "{mutant:?} caught by {g}: {}",
-        found
-            .iter()
-            .find(|v| v.guarantee == g)
-            .map_or_default(ToString::to_string)
     );
 }
 
@@ -71,19 +72,74 @@ fn no_trash() -> Scenario {
     )
 }
 
+/// R52, outside-delete: on a mount without trash the device's copy goes
+/// to the computer's trash; one unlinked is reported under I1.
 #[test]
-fn i1_unlink_without_holding() {
-    bites(Mutant::UnlinkWithoutHolding, Guarantee::I1, &no_trash());
+fn i1_unlinks_where_hearth_keeps_nothing() {
+    bites(
+        Mutant::UnlinksWhereHearthKeepsNothing,
+        Guarantee::I1,
+        "R52",
+        &no_trash(),
+    );
 }
 
+/// R52, replace-synced: "A mutant that keeps a copy in `.hearthsync/` is
+/// reported".
 #[test]
-fn i1_purge_holding_early() {
-    bites(Mutant::PurgeHoldingEarly, Guarantee::I1, &no_trash());
+fn i10_keeps_a_copy_of_what_it_replaced() {
+    bites(
+        Mutant::KeepsCopies,
+        Guarantee::I10,
+        "recovered/",
+        &scenario(
+            ONE,
+            "",
+            "web create \"f.txt\" c1\nsettle\nweb edit \"f.txt\" c2\nsettle",
+        ),
+    );
+}
+
+/// R6 (the review's finding 14): a departed share's folder stays exactly
+/// as it is; a sync that takes it off the disk is reported.
+#[test]
+fn i10_takes_a_departed_share_away() {
+    bites(
+        Mutant::RemovesDepartedShare,
+        Guarantee::I10,
+        "departed share",
+        &scenario(
+            ONE,
+            "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+            "web create \"Team/a.txt\" c1\nsettle\nadmin share-leave \"Team\"\nsettle",
+        ),
+    );
+}
+
+/// The review's finding 11: a replace recorded as an upload alone, with
+/// no write, changes Hearth's files outside any write.
+#[test]
+fn i3_replaces_by_an_upload_alone() {
+    bites(
+        Mutant::ReplacesByUploadAlone,
+        Guarantee::I3,
+        "only by a write",
+        &scenario(
+            ONE,
+            "",
+            "web create \"f.txt\" c1\nsettle\n\"A\" edit \"f.txt\" c2\nsettle",
+        ),
+    );
 }
 
 #[test]
 fn i2_drop_conflict_copy() {
-    bites(Mutant::DropConflictCopy, Guarantee::I2, &conflict());
+    bites(
+        Mutant::DropConflictCopy,
+        Guarantee::I2,
+        "conflict copy",
+        &conflict(),
+    );
 }
 
 #[test]
@@ -91,6 +147,7 @@ fn i3_blind_writes() {
     bites(
         Mutant::BlindWrites,
         Guarantee::I3,
+        "If-None-Match",
         &scenario(ONE, "", "\"A\" create \"f.txt\" c1\nsettle"),
     );
 }
@@ -100,6 +157,7 @@ fn i4_partial_visible() {
     bites(
         Mutant::PartialVisible,
         Guarantee::I4,
+        "whole, verified",
         &scenario(ONE, "", "web create \"f.txt\" c1\nsettle"),
     );
 }
@@ -109,6 +167,7 @@ fn i5_trust_corrupt_download() {
     bites(
         Mutant::TrustCorruptDownload,
         Guarantee::I5,
+        "whole, verified",
         &scenario(
             ONE,
             "",
@@ -122,6 +181,7 @@ fn i6_delete_on_missing_root() {
     bites(
         Mutant::DeleteOnMissingRoot,
         Guarantee::I6,
+        "while the root is",
         &scenario(
             ONE,
             "",
@@ -135,6 +195,7 @@ fn i6_epoch_read_as_retention() {
     bites(
         Mutant::EpochAsRetention,
         Guarantee::I6,
+        "without its history",
         &scenario(
             ONE,
             "",
@@ -148,6 +209,7 @@ fn i7_sync_loop() {
     bites(
         Mutant::SyncLoop,
         Guarantee::I7,
+        "only the wait",
         &scenario(ONE, "", "web create \"f.txt\" c1\nsettle"),
     );
 }
@@ -157,6 +219,7 @@ fn i8_names_not_nfc() {
     bites(
         Mutant::NoNfc,
         Guarantee::I8,
+        "in NFC",
         &scenario(
             "device \"A\" hfsplus +0",
             "",
@@ -167,13 +230,18 @@ fn i8_names_not_nfc() {
 
 #[test]
 fn i9_duplicate_copy() {
-    bites(Mutant::DuplicateCopy, Guarantee::I9, &conflict());
+    bites(Mutant::DuplicateCopy, Guarantee::I9, "at most", &conflict());
 }
 
 #[test]
 fn i9_dropped_copy_loses_a_version() {
     // Dropping the copy is also caught as the losing version gone (I1).
-    bites(Mutant::DropConflictCopy, Guarantee::I1, &conflict());
+    bites(
+        Mutant::DropConflictCopy,
+        Guarantee::I1,
+        "which no person replaced or deleted",
+        &conflict(),
+    );
 }
 
 #[test]
@@ -181,6 +249,7 @@ fn i10_refused_name_touched() {
     bites(
         Mutant::SanitizeRefusedNames,
         Guarantee::I10,
+        "people gave",
         &scenario(
             ONE,
             "",
@@ -194,6 +263,7 @@ fn i11_reupload_after_crash() {
     bites(
         Mutant::ReuploadAfterCrash,
         Guarantee::I11,
+        "second upload",
         &scenario(
             ONE,
             "",
@@ -207,6 +277,7 @@ fn i12_redownload_after_db_loss() {
     bites(
         Mutant::RedownloadAfterDbLoss,
         Guarantee::I12,
+        "adopted without transfer",
         &scenario(
             ONE,
             "",
@@ -239,7 +310,12 @@ fn mass() -> Scenario {
 
 #[test]
 fn mass_change_without_pause() {
-    bites(Mutant::NoMassGuard, Guarantee::MassChange, &mass());
+    bites(
+        Mutant::NoMassGuard,
+        Guarantee::MassChange,
+        "a pause",
+        &mass(),
+    );
 }
 
 #[test]
@@ -249,7 +325,12 @@ fn trusting_mtimes_loses_a_version() {
         "",
         "web create \"f.txt\" c1\nsettle\nfault \"A\" offline\nfault \"A\" skew -94608000\n\"A\" edit \"f.txt\" c2\nweb edit \"f.txt\" c3\nfault \"A\" online\nsettle",
     );
-    bites(Mutant::TrustMtimes, Guarantee::I1, &sc);
+    bites(
+        Mutant::TrustMtimes,
+        Guarantee::I1,
+        "which no person replaced or deleted",
+        &sc,
+    );
 }
 
 /// A waiting item: two names an NTFS device holds as one.
@@ -276,6 +357,7 @@ fn i10_untrue_name_clash_listing() {
     bites(
         Mutant::ListsEditAsClash,
         Guarantee::I10,
+        "true of this item",
         &scenario(
             ONE,
             "",
@@ -289,6 +371,7 @@ fn i10_untrue_read_only_edit_listing() {
     bites(
         Mutant::KeepsRefusedEditInPlace,
         Guarantee::I10,
+        "true of this item",
         &read_only_edit(),
     );
 }
@@ -300,6 +383,7 @@ fn i8_kept_name_must_keep_syncing_content() {
     bites(
         Mutant::FreezesKeptName,
         Guarantee::I8,
+        "to hold",
         &scenario(
             "device \"A\" ntfs +0",
             "",
@@ -313,6 +397,7 @@ fn i10_listed_content_touched() {
     bites(
         Mutant::TouchesListedContent,
         Guarantee::I10,
+        "untouched",
         &scenario(
             ONE,
             "",
@@ -325,7 +410,12 @@ fn i10_listed_content_touched() {
 fn i10_waiting_item_renamed_on_hearth() {
     // 3.8: "The engine never renames a file on Hearth because one device
     // cannot hold its name."
-    bites(Mutant::RenamesWaitingItem, Guarantee::I10, &case_pair());
+    bites(
+        Mutant::RenamesWaitingItem,
+        Guarantee::I10,
+        "not written by this device",
+        &case_pair(),
+    );
 }
 
 #[test]
@@ -333,6 +423,7 @@ fn i10_departed_share_renamed_and_uploaded() {
     bites(
         Mutant::RenamesDepartedShare,
         Guarantee::I10,
+        "people gave",
         &scenario(
             ONE,
             "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
@@ -346,6 +437,7 @@ fn i7_deleted_file_uploaded_again() {
     bites(
         Mutant::ResurrectsDeleted,
         Guarantee::I7,
+        "gone: a person replaced",
         &scenario(
             ONE,
             "",
@@ -358,7 +450,12 @@ fn i7_deleted_file_uploaded_again() {
 fn i3_blind_retry_over_a_newer_version() {
     // R27: what a write removes from Hearth must be the device's synced
     // content for that entry; a condition on the newest etag is not it.
-    bites(Mutant::RetriesBlindly, Guarantee::I3, &conflict());
+    bites(
+        Mutant::RetriesBlindly,
+        Guarantee::I3,
+        "synced content for that entry",
+        &conflict(),
+    );
 }
 
 #[test]
@@ -366,6 +463,7 @@ fn i3_synced_tree_set_without_a_download() {
     bites(
         Mutant::RecordsUnverified,
         Guarantee::I3,
+        "both had it",
         &scenario(
             ONE,
             "",
@@ -381,6 +479,7 @@ fn i7_feed_read_when_settled() {
     bites(
         Mutant::ReadsFeedWhenSettled,
         Guarantee::I7,
+        "only the wait",
         &scenario(ONE, "", "web create \"f.txt\" c1\nsettle"),
     );
 }
@@ -391,6 +490,7 @@ fn i10_engine_name_on_hearth_must_be_listed() {
     bites(
         Mutant::HidesEngineName,
         Guarantee::I10,
+        "engine_name",
         &scenario(ONE, "", "web create \"x.hearthtmp\" c1\nsettle"),
     );
 }
@@ -402,6 +502,7 @@ fn i3_folder_deleted_over_what_the_device_never_synced() {
     bites(
         Mutant::DeletesFolderOverIgnored,
         Guarantee::I3,
+        "synced content for that entry",
         &scenario(
             ONE,
             "",
@@ -419,6 +520,7 @@ fn i3_folder_deleted_over_an_item_the_device_lists_as_kept_on_hearth() {
     bites(
         Mutant::DeletesFolderOverIgnored,
         Guarantee::I3,
+        "leave on Hearth what this device does not sync",
         &scenario(
             "device \"A\" ntfs +0",
             "",
@@ -431,7 +533,12 @@ fn i3_folder_deleted_over_an_item_the_device_lists_as_kept_on_hearth() {
 fn i2_unsynced_file_left_under_its_temporary_name() {
     // R24 (e): at a settled point no unsynced content is in the
     // temporary places.
-    bites(Mutant::LeavesUnsyncedInTemp, Guarantee::I2, &conflict());
+    bites(
+        Mutant::LeavesUnsyncedInTemp,
+        Guarantee::I2,
+        "settled point",
+        &conflict(),
+    );
 }
 
 #[test]
@@ -441,6 +548,7 @@ fn i7_feed_read_after_a_network_change() {
     bites(
         Mutant::ReadsFeedOnNetworkChange,
         Guarantee::I7,
+        "only the wait",
         &scenario(
             ONE,
             "",
@@ -455,6 +563,7 @@ fn i10_ignored_file_uploaded() {
     bites(
         Mutant::UploadsIgnored,
         Guarantee::I10,
+        "outside sync",
         &scenario(ONE, "", "\"A\" create \"x.tmp\" c1\nsettle"),
     );
 }
@@ -466,6 +575,7 @@ fn i10_ignored_file_removed_with_its_folder() {
     bites(
         Mutant::RemovesIgnoredWithFolder,
         Guarantee::I10,
+        "outside sync",
         &scenario(
             ONE,
             "",
@@ -480,6 +590,7 @@ fn i10_failed_request_read_as_a_mount_gone() {
     bites(
         Mutant::ListsFailedMountAsGone,
         Guarantee::I10,
+        "no longer shared",
         &scenario(
             ONE,
             "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
@@ -506,6 +617,7 @@ fn i6_unsent_delete_sent_after_a_restore() {
     bites(
         Mutant::EpochAsRetention,
         Guarantee::I6,
+        "without its history",
         &unsent_delete("admin restore"),
     );
 }
@@ -517,6 +629,7 @@ fn i12_delete_derived_after_a_lost_database() {
     bites(
         Mutant::DeletesAfterDbLoss,
         Guarantee::I12,
+        "without its history",
         &unsent_delete("fault \"A\" db-deleted"),
     );
 }
@@ -525,7 +638,12 @@ fn i12_delete_derived_after_a_lost_database() {
 fn i2_rest_while_the_replaced_file_waits() {
     // R24 (b): "the operation waits for nothing between the two steps:
     // no request, no timer, no other operation, no person."
-    bites(Mutant::RestsDuringSwapWindow, Guarantee::I2, &conflict());
+    bites(
+        Mutant::RestsDuringSwapWindow,
+        Guarantee::I2,
+        "not to go idle",
+        &conflict(),
+    );
 }
 
 #[test]
@@ -535,10 +653,33 @@ fn i10_folder_made_again_for_litter_must_be_listed() {
     bites(
         Mutant::HidesKeptFolder,
         Guarantee::I10,
+        "kept_for_ignored",
         &scenario(
             ONE,
             "",
             "web mkdir \"d\"\nweb create \"d/a.txt\" c1\nweb create \"d/Thumbs.db\" c2\nsettle\n\"A\" delete \"d\"\nsettle",
         ),
+    );
+}
+
+/// The lead's ruling on races/rename-before-finish-answer-lost (the
+/// simulator's mutant base-at-current-place, the kill stage's fault): a
+/// new file goes up, the answer is lost, the person renames it before the
+/// engine syncs again. An engine whose base is the file's present place
+/// takes Hearth's place for a move made on Hearth and undoes the rename
+/// everywhere. The model's outcome is read from the people's acts, never
+/// from the engine's base, so the exact outcome finds it.
+#[test]
+fn exact_outcome_base_at_current_place_after_a_lost_answer() {
+    let sc = scenario(
+        "device \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +3600",
+        "",
+        "web mkdir \"D\"\nsettle\nfault \"Lap\" lose-answer 1\n\"Lap\" create \"big.bin\" c28\n\"Lap\" rename \"big.bin\" \"D/big.bin\"\nsettle",
+    );
+    bites(
+        Mutant::BaseAtCurrentPlace,
+        Guarantee::I7,
+        "the model's settled outcome",
+        &sc,
     );
 }
