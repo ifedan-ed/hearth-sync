@@ -12,18 +12,45 @@
 //!   both run the same checks, so there is one statement of the rules.
 //!
 //! The rules (21.4, with the limits of 21.2 and the conditions of 21.5's
-//! `manifest_invalid`):
+//! `manifest_invalid`), each with the `reason` 21.5 gives it (changelog
+//! (k)):
 //!
-//! 1. `chunker` is `cdc1`.
-//! 2. `hashes` and `sizes` have the same number of entries, at most
-//!    `blocksChunksMax`.
-//! 3. `size` is at least `blocksMinFile`.
+//! 1. `chunker` is `cdc1` (`chunker`).
+//! 2. `hashes` and `sizes` have the same number of entries (`lengths`),
+//!    at most `blocksChunksMax` (`chunks`).
+//! 3. `size` is at least `blocksMinFile` (`small`).
 //! 4. Every size is from 1 to MAX; every size but the last is at least
-//!    MIN.
-//! 5. The sizes add up to `size`; chunk `i` begins at the sum of the
-//!    sizes before it, so the chunks are contiguous and cover the file.
-//! 6. `hash` and every entry of `hashes` are hashes in the form of 1.5.
-//! 7. The same hash may appear more than once only with the same size.
+//!    MIN (`size`).
+//! 5. The sizes add up to `size` (`total`); chunk `i` begins at the sum
+//!    of the sizes before it, so the chunks are contiguous and cover the
+//!    file.
+//! 6. `hash` and every entry of `hashes` are hashes in the form of 1.5
+//!    (`hash`).
+//! 7. The same hash may appear more than once only with the same size
+//!    (`size`).
+//!
+//! A manifest that breaks several rules gets one of their reasons;
+//! which one is not fixed (21.5), so no caller may rely on it.
+//!
+//! Not here, because the wire form here is already typed: a value of the
+//! wrong JSON type (a number among `hashes`, a string or a fraction in
+//! `sizes`) or a field the contract does not name is 422 `invalid`, not
+//! `manifest_invalid`, and `null` reads as missing (21.5, (k)). Those
+//! are the HTTP crate's checks when it decodes into [`ManifestParts`]: a
+//! missing or `null` string as empty (it then fails rule 1 or 6), a
+//! missing or `null` number as 0. A client decoding the server's
+//! manifest (21.8) ignores fields it does not know (0.3).
+//!
+//! A manifest the server gives out (21.8, step 0) must pass
+//! [`Manifest::validate`] and also match the feed entry that announced
+//! its etag (`size`, `hash`, `id`, `etag`); the engine checks the second
+//! part. If either fails, the file is downloaded whole and nothing of
+//! that manifest is used: no chunk is looked for or fetched by it, none
+//! of its hashes or lengths goes into the local chunk index or serves
+//! another file, it is not kept, and the manifest of that etag is not
+//! asked for again. An entry whose `hash` is `null` gets no manifest
+//! request at all. Keeping that state is the engine's job, not this
+//! crate's.
 //!
 //! Invariant of a [`Manifest`]: it obeys all seven under the [`Limits`]
 //! it was made with. What no manifest can show, and so is not checked
@@ -104,14 +131,10 @@ impl Manifest {
     /// Checks a manifest from the wire against every rule of 21.4 and
     /// gives it with each chunk's offset.
     ///
-    /// The checks run in the order of the module's list, and the first
-    /// rule broken is the answer.
-    ///
     /// # Errors
     ///
-    /// The first rule `parts` breaks, as a [`ManifestError`]; its
-    /// [`ManifestError::reason`] is a short stable name for logs and for
-    /// `details.reason`.
+    /// A rule `parts` breaks, as a [`ManifestError`]. Where several are
+    /// broken, which one is reported is not promised.
     pub fn validate(parts: &ManifestParts, limits: Limits) -> Result<Self, ManifestError> {
         if parts.chunker != NAME {
             return Err(ManifestError::OtherChunker(parts.chunker.clone()));
@@ -211,8 +234,8 @@ fn check_sizes(size: u64, sizes: &[u64], limits: Limits) -> Result<(), ManifestE
 }
 
 /// Rule 7: one hash, one size. A hash map is used for lookups only, so
-/// its order never reaches the answer: the first index at fault, in
-/// manifest order, is reported.
+/// its order never reaches the answer: the index reported is the first
+/// at fault in manifest order, the same on every run.
 fn check_one_size_per_hash(
     chunks: impl Iterator<Item = (Sha256Hash, u64)>,
 ) -> Result<(), ManifestError> {
@@ -233,7 +256,7 @@ fn check_one_size_per_hash(
 
 /// A rule of 21.4 a manifest breaks. On the server each is 422
 /// `manifest_invalid` (21.5); a client that meets one in a manifest the
-/// server gave downloads the file whole.
+/// server gave downloads the file whole (21.8, step 0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManifestError {
     /// The manifest names another chunker than `cdc1`.
@@ -290,7 +313,9 @@ pub enum ManifestError {
         size: u64,
     },
     /// A chunk does not begin where the one before it ends. Only
-    /// [`Manifest::build`] can meet this (the wire form has no offsets).
+    /// [`Manifest::build`] can meet this (the wire form has no offsets),
+    /// and only for a list that did not come from this crate's chunker:
+    /// a fault of this engine, with no reason of the contract.
     NotContiguous {
         /// The chunk's index.
         index: usize,
@@ -298,21 +323,26 @@ pub enum ManifestError {
 }
 
 impl ManifestError {
-    /// A short, stable name of the rule broken, for logs and for
-    /// `details.reason` of `manifest_invalid`. The contract fixes no
-    /// values for it (21.5 writes `"..."`), so these are this engine's.
+    /// The reason of `manifest_invalid` that names the rule broken,
+    /// exactly as 21.5 lists them (changelog (k)): `chunker`, `hash`,
+    /// `lengths`, `chunks`, `size`, `total`, `small`. `None` for
+    /// [`ManifestError::NotContiguous`], which is no rule of the wire
+    /// form.
+    ///
+    /// For logs, and for the simulated server, which writes it in
+    /// `details`. The client never sends it, and acts on a server's
+    /// `manifest_invalid` by its code alone (21.5).
     #[must_use]
-    pub fn reason(&self) -> &'static str {
+    pub fn reason(&self) -> Option<&'static str> {
         match self {
-            Self::OtherChunker(_) => "chunker",
-            Self::CountMismatch { .. } => "counts",
-            Self::TooManyChunks { .. } => "too_many_chunks",
-            Self::TooSmall { .. } => "small",
-            Self::ChunkSize { .. } => "chunk_size",
-            Self::SizeSum { .. } => "size_sum",
-            Self::BadHash { .. } => "hash_form",
-            Self::HashTwoSizes { .. } => "hash_two_sizes",
-            Self::NotContiguous { .. } => "not_contiguous",
+            Self::OtherChunker(_) => Some("chunker"),
+            Self::BadHash { .. } => Some("hash"),
+            Self::CountMismatch { .. } => Some("lengths"),
+            Self::TooManyChunks { .. } => Some("chunks"),
+            Self::ChunkSize { .. } | Self::HashTwoSizes { .. } => Some("size"),
+            Self::SizeSum { .. } => Some("total"),
+            Self::TooSmall { .. } => Some("small"),
+            Self::NotContiguous { .. } => None,
         }
     }
 }

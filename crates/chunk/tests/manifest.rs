@@ -38,7 +38,7 @@ fn valid() -> ManifestParts {
     }
 }
 
-fn reason(parts: &ManifestParts) -> &'static str {
+fn reason(parts: &ManifestParts) -> Option<&'static str> {
     Manifest::validate(parts, LIMITS).unwrap_err().reason()
 }
 
@@ -109,7 +109,7 @@ fn too_small() {
     p.sizes = vec![max()];
     p.hashes.truncate(1);
     p.size = max();
-    assert_eq!(reason(&p), "small");
+    assert_eq!(reason(&p), Some("small"));
 }
 
 /// Rule 4: no chunk of 0 bytes or above MAX; none but the last below MIN.
@@ -189,20 +189,63 @@ fn one_hash_two_sizes() {
             size: 1
         }
     );
-    assert_eq!(err.reason(), "hash_two_sizes");
+    assert_eq!(err.reason(), Some("size"));
 }
 
-/// The first rule broken is the answer, in the order of the module's
-/// list: a manifest that breaks several reports the earliest.
+/// A manifest that breaks several rules is refused with the reason of
+/// one of them; which one is not fixed (21.5, (k)).
 #[test]
-fn first_rule_broken_is_the_answer() {
+fn several_rules_broken() {
     let mut p = valid();
     p.chunker = "x".into();
     p.hashes.pop();
     p.hash = "nonsense".into();
-    assert_eq!(reason(&p), "chunker");
-    p.chunker = "cdc1".into();
-    assert_eq!(reason(&p), "counts");
+    let got = reason(&p).unwrap();
+    assert!(["chunker", "lengths", "hash"].contains(&got), "{got}");
+}
+
+/// Every error has the reason 21.5 lists for its rule (changelog (k)),
+/// and only the build-only fault has none.
+#[test]
+fn reasons_are_the_contracts() {
+    let h = Sha256Hash::from_bytes([0; 32]);
+    let cases = [
+        (ManifestError::OtherChunker("x".into()), Some("chunker")),
+        (ManifestError::BadHash { index: None }, Some("hash")),
+        (
+            ManifestError::CountMismatch {
+                hashes: 1,
+                sizes: 2,
+            },
+            Some("lengths"),
+        ),
+        (
+            ManifestError::TooManyChunks { count: 2, max: 1 },
+            Some("chunks"),
+        ),
+        (ManifestError::ChunkSize { index: 0, size: 0 }, Some("size")),
+        (
+            ManifestError::HashTwoSizes {
+                index: 1,
+                hash: h,
+                first: 1,
+                size: 2,
+            },
+            Some("size"),
+        ),
+        (ManifestError::SizeSum { sum: 1, size: 2 }, Some("total")),
+        (
+            ManifestError::TooSmall {
+                size: 1,
+                min_file: 2,
+            },
+            Some("small"),
+        ),
+        (ManifestError::NotContiguous { index: 1 }, None),
+    ];
+    for (err, reason) in cases {
+        assert_eq!(err.reason(), reason, "{err}");
+    }
 }
 
 /// Building from this engine's own cut: limits apply, and a list that
@@ -235,7 +278,7 @@ fn build_checks_the_same_rules() {
     };
     assert_eq!(
         Manifest::build(file.clone(), small).unwrap_err().reason(),
-        "small"
+        Some("small")
     );
     let few = Limits {
         chunks_max: 1,
@@ -243,7 +286,7 @@ fn build_checks_the_same_rules() {
     };
     assert_eq!(
         Manifest::build(file.clone(), few).unwrap_err().reason(),
-        "too_many_chunks"
+        Some("chunks")
     );
 
     let mut gap = file;
