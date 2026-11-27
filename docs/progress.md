@@ -2,6 +2,104 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27: the day's sync work, where each branch stands (coordinator)
+
+Merged today: `crates/chunk` (below), with its review. Nothing else of
+this day is on main yet; each branch is on the Forgejo remote, none
+reviewed again after its fixes.
+
+- The kill stage's "lost file" (docs/handoff-2026-11-27.md) was an
+  engine fault, found with the client's new trace (`HEARTH_SYNC_TRACE`,
+  branch `kill-trace`): an upload planned at one place ran after the
+  person renamed the file, and its base took the file's new place while
+  Hearth held the planned one; the next pass took that for Hearth's
+  move and renamed the file back. No content was lost; renames were
+  undone. Fixed on `core-fix` (a base records only what Hearth
+  confirmed), with tests that rename between planning and the step.
+  The strict kill stage then ran its whole churn; its settle found two
+  more engine faults, fixed on `core-fix` since: a write whose answer a
+  kill lost was not settled first (a file the person deleted came
+  back), and nested folder moves were taken for a cycle (Stuck).
+- Reviews finished: the model (docs/reviews/2026-11-27-model.md on
+  `review-model`: 9 blocking, 13 must fix, 20 notes), the engine
+  (2026-11-27-core.md on `review-core`: 8, 12, 22), the simulator
+  (2026-11-27-sim.md on `review-sim`: 4, 12, 21), the chunker
+  (2026-11-27-chunk.md, merged here).
+- `core-fix` (from a6e7a02): the engine review's blocking findings 1,
+  2, 3, 5, 8, the planning part of 9, 10 for downloads, must-fix 6, 11,
+  14, and the three faults of the end-to-end runs. Open: a property
+  case (a folder made again before its delete is sent), R52 as decided
+  at Hearth 4f31298d with findings 4, 7, 9, 12, 13, 16, 17, R42 to R53,
+  a guard for items a partial scan finds missing.
+- `model-fix` (from c48af85): the model review's findings, R42 to R53
+  and the new R52; in progress.
+- `sim-fix` (from `sim-3`): the review's N1 to N5, N7, N9, N25, N34 to
+  N37; a fault that changes an item between planning and carrying out
+  its step (N35, the class of the kill-stage fault). Open: proving the
+  race families catch that class, classing the quick set's failures.
+- `kill-int`: `client-int` with `kill-trace` and `core-fix`, for the
+  end-to-end runs; the client is to be rebased onto main and reviewed
+  again after the engine merges.
+- R52 (Hearth 4f31298d, changelog (j)): devices keep no "Removed by
+  sync" copies; the computer's trash only where Hearth keeps nothing;
+  `.hearthsync/recovered/` after a crash with a lost database. Built
+  nowhere yet; AGENTS.md's I1 and I2 change with the engine's commit.
+- `CONTRACT` still pins 5a7281a. It moves with the engine's merge, to a
+  Hearth commit holding (g), (h), (j) and (k) (ec0b0e5a or later).
+
+## 2026-11-27: the chunker `cdc1` and the manifest (chunk)
+
+Built against the contract at Hearth commit ec0b0e5a (changelog (h),
+and (k), which settled the five questions this work raised: the
+reasons of `manifest_invalid`, a malformed hash in a manifest, 21.8's
+step 0, the hex recipe part, fuzz.json's `about` text); `CONTRACT` is
+not moved (it moves when the engine and the simulated
+server implement section 21). New crate `crates/chunk`
+(hearth-sync-chunk), depending on sha2 only and on no crate here:
+
+- `cdc1::Cutter`: the cut points of 21.3, streaming, two words of
+  state; the gear table derived from its stated rule at first use.
+- `Chunker` and `chunk_reader`: one pass that cuts, hashes every chunk
+  and hashes the whole file, over pieces of any size or any reader, with
+  one 1 MiB buffer (peak memory 3 MB for a 4 GiB stream).
+- `Manifest`: built from a cut file (`build`) or checked from the wire
+  form (`validate`, `ManifestParts`) against the seven rules of 21.4
+  with the server's `Limits` (21.2), among them one hash with two sizes
+  (changelog (h)). Each error's `reason` is the one 21.5 lists
+  (`chunker`, `hash`, `lengths`, `chunks`, `size`, `total`, `small`);
+  which one comes back when several rules break is not promised. No
+  JSON here: that is the HTTP crate's.
+- Tests (33): vectors.json (all 11 vectors, the gear table and the
+  parameters, and the table in 21.3's text) and fuzz.json (all 70
+  cases, the six "hex" edge recipes among them), both copied byte for
+  byte and held to their SHA-256 from `git show`; 5 properties (read
+  sizes, exact cover and hashes, the bounds and the cuts against a plain
+  transcription of 21.3, edits keep the chunks away from them, built
+  manifests validate and round-trip); the six edge cases and 20 MiB of
+  zeros cut in pieces of 1 to 7 bytes; 13 manifest rule tests; 10 unit
+  tests. A deliberate off-by-one at NORMAL fails fuzz-68, in both forms
+  the cutter had (see docs/decisions.md).
+- Speed: the whole pass at 399 MB/s here and 370 in the review, on the
+  loaded shared server: under the 400 budget, within 7.9's tenth, not
+  met until measured on a quiet machine; memory 3 MB, met
+  (docs/performance.md).
+
+Reviewed: docs/reviews/2026-11-27-chunk.md (no blocking finding; the
+four must-fix findings answered, the second look at 96c05b02 found it
+ready). Merged to main. Next: the engine's use
+(the local chunk index, upload and download by manifest in crates/core,
+the requests in crates/remote, the simulated Hearth's section 21), and
+what (k) left to them: crates/remote decodes a manifest into
+`ManifestParts` with a wrong JSON type or unknown field as `invalid`
+on the server's side of the test and `null` read as missing, and
+ignores unknown fields in the server's answer; the engine keeps 21.8
+step 0's state (a manifest that fails `validate` or does not match the
+feed entry: download whole, use nothing of it, do not ask for that
+etag's manifest again; no manifest request for an entry whose hash is
+`null`); and
+the measurements P1 and the rest of docs/sync.md 3.18 when both halves
+exist.
+
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
 Docs only; nothing built here. The questions of

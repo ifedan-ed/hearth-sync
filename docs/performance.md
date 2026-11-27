@@ -6,6 +6,67 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-27: the chunker `cdc1` (crates/chunk)
+
+Budget (docs/sync.md 3.18, added to 7.9): cutting and hashing chunks
+while the whole file is hashed, at least 400 MB/s a core with SHA
+extensions; memory under 32 MiB.
+
+How: `HS_CPUS=1 ci/cargo.sh run -p hearth-sync-chunk --release --example
+throughput` (crates/chunk/examples/throughput.rs): one thread, a
+container capped at one CPU, on the shared build server (AMD EPYC 9645,
+20 virtual CPUs with SHA extensions) while its load average was between
+54 and 68, so every figure is pessimistic and noisy. 256 MiB of
+pseudo-random bytes in memory, passed over 8 times; and a 4 GiB stream
+made as it is read, through `chunk_reader`.
+
+Each column is one run, after one change, in this order: the plain
+cutter; the cutter in four phase loops; the same with `Chunker::update`
+in 64 KiB blocks (what the branch holds). Figures of one column are not
+comparable with another's beyond what the load allows.
+
+| | Plain cutter | Four loops | Four loops, 64 KiB blocks |
+| --- | --- | --- | --- |
+| SHA-256 alone (the floor; the pass hashes every byte twice) | 1,091 MB/s | 1,154 MB/s | 1,021 MB/s |
+| cutter alone | 732 MB/s | 1,352 MB/s | 1,452 MB/s |
+| whole pass, in memory | 290 MB/s | 330 MB/s | 399 MB/s |
+| whole pass, 4 GiB through `chunk_reader` | 317 MB/s | 365 MB/s | 333 MB/s |
+| peak memory of that run (VmHWM) | 3.0 MB | 3.0 MB | 3.0 MB |
+
+The review of the branch measured the last form again on the same
+machine (load average 44 to 57): SHA-256 alone 1,249 MB/s, cutter alone
+1,417, whole pass in memory 370, through `chunk_reader` 303, peak memory
+3.0 MB.
+
+- Memory: met. 3 MB against 32 MiB: one 1 MiB read buffer, two SHA-256
+  states, and 48 bytes per chunk found (a `Chunk`: offset, size, 32-byte
+  hash). The whole of a 4 GiB file never sits in memory. The chunk list
+  is the one part that grows with the file: a file that reaches
+  `blocksChunksMax` chunks is about 4.8 MB of list (see the note on
+  `chunk_reader`).
+- Speed: not met. The whole pass ran at 399 MB/s here and 370 in the
+  review, under the 400 budget by 0.25 % and 7.5 %: within 7.9's tenth,
+  so it would not fail a build, but not the budget. Through
+  `chunk_reader` it ran at 333 and 303 MB/s, which also counts making
+  the bytes (a SplitMix64 per 8 bytes) and misses by more than a tenth.
+  Both were on a machine whose cores were shared about three times
+  over. On this machine the pass has little room: with SHA-256 at
+  1,249 MB/s and the cutter at 1,417, one core doing two hashes and a
+  cut tops out near 1 / (2 / 1249 + 1 / 1417) = 434 MB/s. On a quiet
+  core of this kind (SHA-256 near 2 GB/s) it would be near 750 MB/s,
+  but that is not measured. Not met until measured on a quiet machine:
+  the release benchmarks on GitHub's runners (step 3) decide.
+- The 64 KiB blocks made the in-memory pass faster (330 to 399) and
+  the `chunk_reader` figure no faster (365, then 333): the reader's
+  1 MiB pieces were in cache already, so that change is noise there.
+- The remedy if it is missed there: hash the whole file and the chunks
+  on two cores (the budget is per core). Nothing more is to be had from
+  the cutter, which already runs faster than SHA-256.
+
+Tests' speed (the test profile builds this crate and sha2 optimised):
+the vectors 3 s, the fuzz cases with the tiny pieces 4 s, the 5
+properties at 256 cases 13 to 32 s (with the load), at 2,048 cases 91 s.
+
 ## 2026-11-24: step 1, the store and the planner at a million entries
 
 How: `cargo test --release -p hearth-sync-store --test budgets -- --ignored

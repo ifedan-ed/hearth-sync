@@ -2,6 +2,48 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: the chunker and the manifest (chunk)
+
+- Two pins for a while. `crates/chunk` is built against the contract
+  at Hearth ec0b0e5a (changelog (h) and (k)), and its test data is
+  copied from there; `CONTRACT` still names 5a7281a, which has no
+  section 21, because nothing that talks to a server implements
+  section 21 yet. The rule: no crate of the engine (crates/core,
+  crates/remote, crates/sim) uses `hearth-sync-chunk` until `CONTRACT`
+  names the crate's contract commit (ec0b0e5a or later), and the first
+  commit that adds such a use moves `CONTRACT` in the same commit. If
+  the contract moves on first, the crate's pin, its copied data and
+  this note move with it.
+
+- The gear table is derived at first use (`LazyLock`) from the rule
+  21.3 states, not written as 256 literals: the source says what the
+  contract says, and the vectors' `tableSha256` checks it.
+- The cutter is four short loops, one per phase of a chunk's length,
+  rather than one loop that tests the length at every byte: the plain
+  form ran at 732 MB/s alone and 290 MB/s for the whole pass, under the
+  budget of 400; the four loops ran at 1,352 and 330. A property test
+  holds them to a plain transcription of 21.3 on every run, and a test
+  feeds the edge cases in pieces of 1 to 7 bytes.
+- `Chunker::update` works in 64 KiB blocks so the three passes over each
+  byte (whole hash, cut, chunk hash) read it from cache: the whole pass
+  over large slices went from 330 to 399 MB/s (370 in the review's
+  run). The budget is still not met on this machine
+  (docs/performance.md).
+- The manifest has two forms: `ManifestParts`, as the wire carries it,
+  unchecked; and `Manifest`, made only by `build` or `validate`, which
+  share one set of checks. JSON stays in the HTTP crate, so this crate
+  needs nothing but sha2. The limits are a `Limits` value from the
+  server's hello; there are no defaults.
+- The `reason` strings of `ManifestError` are the ones 21.5 lists since
+  changelog (k). `NotContiguous`, which only `build` can meet (a chunk
+  list that did not come from this crate's chunker), has none: it is
+  this engine's fault, never a contract reason.
+- The crate and sha2 are built optimised in the test profile
+  (`[profile.dev.package]` in the workspace manifest): unoptimised, the
+  vectors and properties (a few hundred MiB) take minutes instead of
+  about 40 s. Other crates' tests are unchanged, except that sha2 is
+  faster for them too.
+
 ## 2026-11-24: the core follows the rulings R1 to R19 (sync.md 3.17)
 
 - Case folding (R7): Unicode simple case folding, statuses C and S of
