@@ -212,14 +212,8 @@ pub struct HeldView {
     pub basis: PurgeBasis,
 }
 
-/// Which side of a mount a mass change hits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Side {
-    /// The device.
-    Local,
-    /// Hearth.
-    Remote,
-}
+/// Which side of a mount a mass change hits (a row type of the store).
+pub use crate::tree::Side;
 
 /// One mount and side over the mass-change thresholds.
 #[derive(Clone, Debug, PartialEq, Eq)]

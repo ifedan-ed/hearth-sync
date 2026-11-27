@@ -25,7 +25,11 @@
 //!   removes its entry (R37), and the mark goes when the entry comes back.
 //! - A mounts answer without the home mount changes nothing (R31).
 //! - After `epoch`, `ahead`, `invalid` or an impossible answer, nothing
-//!   held of that mount from Hearth is used again (R22).
+//!   held of that mount from Hearth is used again (R22). An answer whose
+//!   epoch is not the mount's is never applied: it starts that resync.
+//! - A folder Hearth said to list is a row (`FolderListRow`) from the
+//!   batch that applies its upsert to the batch that applies its listing's
+//!   last page; planning, and every removal not yet begun, wait for it.
 
 use super::overlay::Overlay;
 use super::{Engine, EngineResult, PauseReason, WaitOutcome};
@@ -35,8 +39,8 @@ use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
-    Crypt, ListReason, Listing, MountKind, MountRow, OpKind, OpState, ProblemKind, PurgeBasis,
-    RemoteRow, Subject,
+    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpKind, OpState, ProblemKind,
+    PurgeBasis, RemoteRow, Subject,
 };
 
 /// The mount a refusal names as down, with its `Retry-After`, when it is
@@ -84,13 +88,13 @@ impl<S: Store> Engine<S> {
                 return Ok(true);
             }
         }
-        if let Some(((mount, folder), page)) = self
-            .folder_lists
-            .iter()
-            .find(|((m, _), _)| !self.held_back(m, now))
-            .map(|(k, v)| (k.clone(), v.clone()))
+        if let Some(f) = self
+            .store
+            .folder_lists()?
+            .into_iter()
+            .find(|f| !self.held_back(&f.mount, now))
         {
-            self.folder_list_page(env, &mount, &folder, page)?;
+            self.folder_list_page(env, f)?;
             return Ok(true);
         }
         for m in &mounts {
@@ -108,7 +112,7 @@ impl<S: Store> Engine<S> {
         if self.hello.is_none() {
             return Ok(false);
         }
-        if self.mounts_stale || !self.folder_lists.is_empty() {
+        if self.mounts_stale || !self.store.folder_lists()?.is_empty() {
             return Ok(true);
         }
         Ok(self.store.mounts()?.iter().any(|m| {
@@ -611,7 +615,14 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::PutHeld(h));
             }
         }
-        self.folder_lists.retain(|(mount, _), _| mount != &m.id);
+        // A folder listing of the mount is not needed any more: whatever
+        // follows (a whole listing, or nothing for a mount that left)
+        // brings or drops everything below it.
+        for f in self.store.folder_lists()? {
+            if f.mount == m.id {
+                batch.push(Write::DelFolderList(f.mount, f.folder));
+            }
+        }
         self.unexplained.retain(|u| u.mount != m.id);
         Ok(())
     }
@@ -665,6 +676,30 @@ impl<S: Store> Engine<S> {
         self.commit(batch)
     }
 
+    /// An answer of the feed or the tree whose epoch is not the mount's:
+    /// Hearth was restored after the epoch was last read (between the
+    /// mounts answer and a listing, or between two pages). The answer is
+    /// not applied, and the mount is resynced without what was held of it,
+    /// under the new epoch (6.8, R22 part 2). True when that happened.
+    fn restored_under(
+        &mut self,
+        env: &mut Env<'_>,
+        m: &MountRow,
+        epoch: &str,
+    ) -> EngineResult<bool> {
+        if m.epoch == epoch {
+            return Ok(false);
+        }
+        let mut m2 = m.clone();
+        let mut batch = Vec::new();
+        self.resync_untrusted(env, &mut m2, &mut batch)?;
+        m2.epoch = epoch.to_owned();
+        self.wake.insert(m2.id.clone());
+        batch.push(Write::PutMount(m2));
+        self.commit(batch)?;
+        Ok(true)
+    }
+
     /// One page of a whole-mount listing (sync-api.md 6.4).
     fn listing_page(&mut self, env: &mut Env<'_>, m: MountRow) -> EngineResult<()> {
         let Some(mut listing) = m.listing.clone() else {
@@ -696,6 +731,9 @@ impl<S: Store> Engine<S> {
             }
         };
         self.feed_ok(&m.id);
+        if self.restored_under(env, &m, &page.epoch)? {
+            return Ok(());
+        }
         let mut m = m;
         if page.mounts_tag != self.store.meta(MetaKey::MountsTag)?.unwrap_or_default() {
             self.mounts_stale = true;
@@ -748,7 +786,6 @@ impl<S: Store> Engine<S> {
                 m.cursor = listing.cursor.clone();
                 m.listing = None;
                 m.caught_up = false;
-                m.epoch = page.epoch.clone();
                 self.wake.insert(m.id.clone());
                 done.push(Write::PutMount(m));
                 self.commit(done)?;
@@ -796,38 +833,39 @@ impl<S: Store> Engine<S> {
 
     /// One page of a folder's listing, for a folder that came into view
     /// with `list: true` (sync-api.md 6.3, 6.4). The mount's own cursor is
-    /// kept.
-    fn folder_list_page(
-        &mut self,
-        env: &mut Env<'_>,
-        mount: &MountId,
-        folder: &RemoteId,
-        page: Option<String>,
-    ) -> EngineResult<()> {
-        let key = (mount.clone(), folder.clone());
-        let Some(m) = self.store.mounts()?.into_iter().find(|m| &m.id == mount) else {
-            self.folder_lists.remove(&key);
-            return Ok(());
+    /// kept. The page's entries, where the listing goes on (or its end),
+    /// and the folders inside it that must be listed in turn are one
+    /// batch: a stop at any point resumes from a durable row (I11).
+    fn folder_list_page(&mut self, env: &mut Env<'_>, f: FolderListRow) -> EngineResult<()> {
+        let done = Write::DelFolderList(f.mount.clone(), f.folder.clone());
+        let Some(m) = self.store.mounts()?.into_iter().find(|m| m.id == f.mount) else {
+            return self.commit(vec![done]);
         };
         let limit = self.page_limit();
-        let ans = match env.remote.tree(mount, Some(folder), page.as_deref(), limit) {
+        let ans = match env
+            .remote
+            .tree(&f.mount, Some(&f.folder), f.page.as_deref(), limit)
+        {
             Ok(a) => a,
             Err(e) => {
-                match e.code() {
-                    Some(ErrorCode::NotFound | ErrorCode::NotFolder) => {
-                        self.folder_lists.remove(&key);
-                    }
+                return match e.code() {
+                    // The folder left the mount or is a file now: the feed
+                    // says what became of it (6.4, rule 8).
+                    Some(ErrorCode::NotFound | ErrorCode::NotFolder) => self.commit(vec![done]),
                     Some(ErrorCode::PageInvalid) => {
-                        self.folder_lists.insert(key, None);
+                        self.commit(vec![Write::PutFolderList(FolderListRow {
+                            page: None,
+                            ..f
+                        })])
                     }
-                    _ => {
-                        self.remote_unreachable(env, &e)?;
-                    }
-                }
-                return Ok(());
+                    _ => self.remote_unreachable(env, &e).map(|_| ()),
+                };
             }
         };
-        self.feed_ok(mount);
+        self.feed_ok(&f.mount);
+        if self.restored_under(env, &m, &ans.epoch)? {
+            return Ok(());
+        }
         let mut ov = Overlay::new(&self.store);
         let mut list_folders = Vec::new();
         for e in &ans.entries {
@@ -838,19 +876,43 @@ impl<S: Store> Engine<S> {
                 return self.cannot_be_true(env, &[m.id.clone(), holder].into());
             }
         }
-        let writes = std::mem::take(&mut ov.writes);
+        let mut writes = std::mem::take(&mut ov.writes);
         drop(ov);
-        self.commit(writes)?;
         match ans.page {
-            Some(p) => {
-                self.folder_lists.insert(key, Some(p));
-            }
-            None => {
-                self.folder_lists.remove(&key);
-            }
+            Some(p) => writes.push(Write::PutFolderList(FolderListRow {
+                page: Some(p),
+                ..f.clone()
+            })),
+            None => writes.push(done),
         }
-        for f in list_folders {
-            self.folder_lists.entry((mount.clone(), f)).or_insert(None);
+        list_folders.retain(|x| x != &f.folder);
+        self.queue_folder_lists(&m.id, list_folders, &mut writes)?;
+        self.commit(writes)
+    }
+
+    /// Adds the rows of folders to list (contract 6.3) to a batch, leaving
+    /// a listing already under way where it is.
+    fn queue_folder_lists(
+        &self,
+        mount: &MountId,
+        folders: Vec<RemoteId>,
+        writes: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let pending = self.store.folder_lists()?;
+        for folder in folders {
+            let known = pending
+                .iter()
+                .any(|p| &p.mount == mount && p.folder == folder);
+            if !known {
+                writes.push(Write::PutFolderList(FolderListRow {
+                    mount: mount.clone(),
+                    folder,
+                    page: None,
+                }));
+            }
         }
         Ok(())
     }
@@ -900,6 +962,9 @@ impl<S: Store> Engine<S> {
             }
         };
         self.feed_ok(&m.id);
+        if self.restored_under(env, &m, &page.epoch)? {
+            return Ok(());
+        }
         if page.mounts_tag != self.store.meta(MetaKey::MountsTag)?.unwrap_or_default() {
             self.mounts_stale = true;
         }
@@ -934,10 +999,11 @@ impl<S: Store> Engine<S> {
             self.wake.remove(&m.id);
         }
         writes.push(Write::PutMount(m2));
+        // The folders to list go in the batch that moves the cursor past
+        // their upserts: the cursor alone would never bring their contents
+        // again (6.3), so the duty must be as durable as the cursor.
+        self.queue_folder_lists(&m.id, list_folders, &mut writes)?;
         self.commit(writes)?;
-        for f in list_folders {
-            self.folder_lists.entry((m.id.clone(), f)).or_insert(None);
-        }
         if !page.more {
             self.settle_unexplained(env, &m.id, round)?;
             self.replan_refused_folder_deletes(&m.id)?;
@@ -1045,6 +1111,14 @@ impl<S: Store> Engine<S> {
                     Some(r) if e.seq > r.seq || (r.departed.is_some() && e.seq >= r.seq) => {
                         ov.put_remote(row(n, r.listed))?;
                         ov.push(Write::MarkDirty(n));
+                        // A folder held only as departed left this mount's
+                        // view and is back (moved out and in again): what
+                        // is inside it is still marked departed and gets
+                        // no upsert of its own, so it is listed, as for a
+                        // folder the device does not hold (6.3).
+                        if r.departed.is_some() && e.kind == Kind::Folder && e.list {
+                            list_folders.push(e.id.clone());
+                        }
                     }
                     Some(r) => {
                         if let Some(g) = listed
@@ -1067,6 +1141,14 @@ impl<S: Store> Engine<S> {
                         }
                         ov.put_remote(row(n, 0))?;
                         ov.push(Write::MarkDirty(n));
+                        // The device does not hold this id in its remote
+                        // picture (a folder restored from the trash, whose
+                        // node was found by its trash mark): what is
+                        // inside it comes only through a listing (6.3,
+                        // 6.10 "Restored from the trash").
+                        if e.kind == Kind::Folder && e.list {
+                            list_folders.push(e.id.clone());
+                        }
                     }
                 }
             }
@@ -1292,9 +1374,12 @@ impl<S: Store> Engine<S> {
 
     /// Rule 7: a departed entry that no other mount picked up after a full
     /// round of requests left the person's view, and is removed.
+    ///
+    /// Not while a folder listing is pending: a folder that came back may
+    /// hold departed entries that only its listing brings back (6.3).
     pub(super) fn resolve_departed(&mut self) -> EngineResult<bool> {
         let departed = self.store.remote_departed()?;
-        if departed.is_empty() {
+        if departed.is_empty() || !self.store.folder_lists()?.is_empty() {
             return Ok(false);
         }
         let mounts = self.store.mounts()?;
@@ -1327,7 +1412,7 @@ impl<S: Store> Engine<S> {
             || self.root.is_none()
             || self.mounts_stale
             || self.awaiting_explanation()?
-            || !self.folder_lists.is_empty()
+            || !self.store.folder_lists()?.is_empty()
             || !self.scan_queue.is_empty()
             || !self.hash_queue.is_empty()
             || !self.missing.is_empty()
@@ -1425,6 +1510,9 @@ impl<S: Store> Engine<S> {
         }
         for m in self.store.mounts()? {
             w.push(Write::DelMount(m.id));
+        }
+        for f in self.store.folder_lists()? {
+            w.push(Write::DelFolderList(f.mount, f.folder));
         }
         match new_instance {
             Some(i) => w.push(Write::PutMeta(MetaKey::InstanceId, i)),

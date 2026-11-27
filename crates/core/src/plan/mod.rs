@@ -133,6 +133,17 @@ enum Side {
     Remote,
 }
 
+/// Why a node cannot take its place on disk yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocked {
+    /// Another node holds the name there.
+    Name,
+    /// The folder there is not on disk yet.
+    NoFolder,
+    /// The folder there is, on disk, inside the node itself.
+    Inside,
+}
+
 /// What a check of a target found.
 enum Target {
     /// Free: go ahead.
@@ -656,9 +667,17 @@ impl<'a> Planner<'a> {
                     }
                 } else if l.hash.is_none() {
                     Ok(Decision::NotReady)
-                } else if same_place && l.hash == s.hash && r.hash == s.hash {
+                } else if same_place
+                    && l.hash == s.hash
+                    && let Some(h) = r.hash.filter(|h| Some(*h) == s.hash)
+                {
+                    // The removal names the content Hearth holds, so the
+                    // step can tell that Hearth's side is still the one
+                    // this plan was made on (`op_delete_local`).
                     Ok(Decision::Op(
-                        PlannedOp::new(OpKind::DeleteLocal).expect(l.hash),
+                        PlannedOp::new(OpKind::DeleteLocal)
+                            .cond(Condition::IfHash(h))
+                            .expect(l.hash),
                     ))
                 } else {
                     // Not yet the same on both sides: sync it first.
@@ -1298,8 +1317,17 @@ impl<'a> Planner<'a> {
                 if self.local_place(rec) != self.remote_place(rec)? {
                     return self.move_local(rec);
                 }
+                // A file at a mount's root (a share of one file) with no
+                // base is adopted only on two known, equal hashes (R27's
+                // second rule): two unknown hashes are no proof both sides
+                // hold the same bytes. Not hashed here yet: decided once
+                // it is. Hashed here, unknown or different on Hearth: the
+                // download compares through the swap, and a different
+                // local file is kept as a conflict copy (I2).
                 match base {
-                    None if l.kind == Kind::Folder || l.hash == r.hash => Ok(self.adopt_new(rec)),
+                    None if l.kind == Kind::Folder => Ok(self.adopt_new(rec)),
+                    None if l.hash.is_none() => Ok(Decision::NotReady),
+                    None if l.hash == r.hash => Ok(self.adopt_new(rec)),
                     None => Ok(self.download(rec, None)),
                     Some(s) if s.kind == Kind::File => self.plan_file(rec, s, mount),
                     Some(_) => Ok(Decision::Clean),
@@ -1357,7 +1385,23 @@ impl<'a> Planner<'a> {
             return Ok(Decision::Wait(None));
         };
         if self.local_cycle(rec.node, place.parent)? {
-            return Ok(Decision::Wait(None));
+            // The folder it should go into is, on disk, inside it: that
+            // folder moves out first. It may itself be waiting, through
+            // others, for a name this node holds.
+            let Some(inside) = place.parent else {
+                return Ok(Decision::Wait(None));
+            };
+            // Unless this node is the one to step aside, it waits for any
+            // operation to end, not for that folder alone: what lets it
+            // go may be another folder further up moving away (the
+            // folder it should enter may be where it is for good, with
+            // the folders around it changing instead).
+            return Ok(
+                match self.wait_or_break_cycle(rec, inside, Blocked::Inside)? {
+                    Target::Instead(d) => d,
+                    Target::Free | Target::Wait(_) => Decision::Wait(None),
+                },
+            );
         }
         match self.check_local_target(rec, &place)? {
             Target::Free => Ok(Decision::Op(PlannedOp::new(OpKind::MoveLocal).to(&place))),
@@ -1481,7 +1525,7 @@ impl<'a> Planner<'a> {
             Some(pl) if pl.kind == Kind::Folder => {}
             // The folder is not on disk yet: its own step brings it (unless
             // it waits, through others, for this node).
-            _ => return self.wait_or_break_cycle(rec, parent),
+            _ => return self.wait_or_break_cycle(rec, parent, Blocked::NoFolder),
         }
         if let Some(why) = hold_refusal(&place.name, &self.cfg.volume, parent == self.root) {
             return Ok(Target::Instead(Decision::Problem(
@@ -1560,7 +1604,7 @@ impl<'a> Planner<'a> {
             // The holder has exactly this name: it leaves, steps aside or
             // pairs by its own decision; unless the two (or more) wait for
             // each other's places (Hearth swapped them).
-            return self.wait_or_break_cycle(rec, o);
+            return self.wait_or_break_cycle(rec, o, Blocked::Name);
         }
         // One name on this device, two on Hearth (case or normalisation).
         let o_stays = o_local_only || self.local_place(&orec) == self.remote_place(&orec)?;
@@ -1574,13 +1618,15 @@ impl<'a> Planner<'a> {
                 ),
             ));
         }
-        self.wait_or_break_cycle(rec, o)
+        self.wait_or_break_cycle(rec, o, Blocked::Name)
     }
 
     /// What a node waits for before it can take its place on disk (Hearth's
-    /// place): the folder, if that is not on disk yet, or the node holding
-    /// the name there. None when it does not want a new place on disk.
-    fn local_blocker(&self, n: NodeId) -> StoreResult<Option<NodeId>> {
+    /// place), and why: the folder there holds, on disk, the node itself
+    /// (so it must move out first); the folder is not on disk yet; or
+    /// another node holds the name there. None when it does not want a new
+    /// place on disk.
+    fn local_blocker(&self, n: NodeId) -> StoreResult<Option<(NodeId, Blocked)>> {
         let Some(rec) = self.store.node(n)? else {
             return Ok(None);
         };
@@ -1593,18 +1639,22 @@ impl<'a> Planner<'a> {
         let Some(parent) = rp.parent else {
             return Ok(None);
         };
+        if rec.local.is_some() && self.local_cycle(n, Some(parent))? {
+            return Ok(Some((parent, Blocked::Inside)));
+        }
         let on_disk = self
             .store
             .node(parent)?
             .is_some_and(|p| p.local.is_some_and(|l| l.kind == Kind::Folder));
         if !on_disk {
-            return Ok(Some(parent));
+            return Ok(Some((parent, Blocked::NoFolder)));
         }
         let key = key_of_str(&rp.name, &self.cfg.volume);
         Ok(self
             .store
             .local_child_by_key(parent, &key)?
-            .filter(|o| *o != n))
+            .filter(|o| *o != n)
+            .map(|o| (o, Blocked::Name)))
     }
 
     /// Whether a node is on disk somewhere else than Hearth's place for it,
@@ -1618,24 +1668,43 @@ impl<'a> Planner<'a> {
             && self.local_place(&rec) != self.remote_place(&rec)?)
     }
 
-    /// Waits for the holder of a name, unless the holders wait for each
-    /// other in a circle (Hearth swapped two names, or rotated several):
-    /// then the lowest node of the circle first moves to a parking name in
-    /// its own folder, which frees its place and breaks the circle. The
-    /// parking name is one of the engine's temp names, so it is never
-    /// uploaded; the next pass moves the node on to Hearth's place.
-    fn wait_or_break_cycle(&self, rec: &NodeRecord, o: NodeId) -> StoreResult<Target> {
+    /// Waits for what blocks a node (`o`, for the reason `why`), unless
+    /// the nodes wait for each other in a circle (Hearth swapped two
+    /// names, rotated several, or moved folders into each other while the
+    /// device did the opposite). A circle is broken where a name is held:
+    /// the lowest of its nodes that hold a name another one of the circle
+    /// wants, and that are on disk somewhere else than Hearth has them,
+    /// first moves to a parking name in its own folder, which frees the
+    /// name. (A node that is waited for only because it is not on disk
+    /// yet, or because it sits inside the folder that should go into it,
+    /// frees nothing by stepping aside.) The parking name is one of the
+    /// engine's temp names, so it is never uploaded; the next pass moves
+    /// the node on to Hearth's place.
+    fn wait_or_break_cycle(
+        &self,
+        rec: &NodeRecord,
+        o: NodeId,
+        why: Blocked,
+    ) -> StoreResult<Target> {
         let me = rec.node;
         let mut cycle = vec![me, o];
+        let mut holds_a_name = BTreeSet::new();
+        if why == Blocked::Name {
+            holds_a_name.insert(o);
+        }
         let mut cur = o;
         for _ in 0..64 {
             match self.local_blocker(cur)? {
-                Some(next) if next == me => {
-                    // The circle is broken by its lowest member that is on
-                    // disk and can step aside; the others wait for it.
+                Some((next, kind)) if next == me => {
+                    if kind == Blocked::Name {
+                        holds_a_name.insert(me);
+                    }
                     let mut parker: Option<NodeId> = None;
                     for m in &cycle {
-                        if self.can_park(*m)? && parker.is_none_or(|p: NodeId| *m < p) {
+                        if holds_a_name.contains(m)
+                            && self.can_park(*m)?
+                            && parker.is_none_or(|p: NodeId| *m < p)
+                        {
                             parker = Some(*m);
                         }
                     }
@@ -1656,8 +1725,11 @@ impl<'a> Planner<'a> {
                     }
                     return Ok(Target::Wait(Some(o)));
                 }
-                Some(next) if cycle.contains(&next) => break,
-                Some(next) => {
+                Some((next, _)) if cycle.contains(&next) => break,
+                Some((next, kind)) => {
+                    if kind == Blocked::Name {
+                        holds_a_name.insert(next);
+                    }
                     cycle.push(next);
                     cur = next;
                 }

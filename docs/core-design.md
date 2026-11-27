@@ -85,6 +85,37 @@ the same transaction. Parked nodes are not read by later passes, so a
 first sync of a million files does not plan the waiting ones again after
 every completed download.
 
+### The guards around a pass (3.11)
+
+- The root guard. The root marker and the volume are checked at every
+  start, at every read of the root folder, before a pass journals any
+  operation that removes or replaces something on either side or moves
+  something on Hearth, and again before each step of such an operation.
+  A missing or different marker pauses with `RootUnavailable` and
+  nothing is sent: a root emptied or unmounted under a running engine is
+  never read as "everything deleted" (I6). After `resume()` the start's
+  recovery drops those operations and the root is scanned again.
+- The mass-change guard (R1). Files planned for removal or a plain
+  overwrite are counted per mount and side across passes, in the store
+  (`MassCountRow`), from the last time the engine settled (nothing
+  planned left to do, nothing dirty) or the person approved that mount
+  and side. A pass is cut at `max_ops_in_flight` operations, so a count
+  of one pass would never reach a quarter of a mount four times that
+  size; the count of every pass since the counting began does. The
+  denominator is the mount's synced files when the count first passes
+  the absolute threshold, kept until the counting ends. An approval
+  covers exactly the counts shown; the counting of those mounts and
+  sides then starts again, so between two confirmations no more than the
+  thresholds is removed or replaced. An operation dropped at a restart
+  and planned again is counted twice: the guard can only ask sooner.
+- A folder Hearth said to list (`list: true`, or a folder that crossed
+  from another mount) is a row (`FolderListRow`) from the batch that
+  applies its upsert, with the cursor past it, to the batch that applies
+  its listing's last page. Planning waits for every such row, and so does
+  every removal not yet begun, on either side: until the listing ends,
+  Hearth's picture of that folder's contents is not whole, and a folder
+  delete judged from it could take files the device never had.
+
 ## Operations
 
 Each operation is a row written before its first effect and removed in
@@ -139,7 +170,9 @@ from that thread, one at a time.
                 wait_for_the_person();   // then the matching call below
             }
             StepOutcome::Idle { wake_at } => {
-                match engine.wait_remote(&mut env, wait_s)? {
+                // never past the engine's next timer
+                let secs = min(wait_s, seconds_until(wake_at));
+                match engine.wait_remote(&mut env, secs)? {
                     WaitOutcome::Answered { .. } => continue,
                     WaitOutcome::NotAsked => sleep_until(wake_at),
                     WaitOutcome::BackingOff { until_ns } =>
@@ -158,9 +191,13 @@ from that thread, one at a time.
 - `Idle { wake_at }`: nothing to do until an event, a change on Hearth,
   or the time `wake_at` (nanoseconds on the `Clock`; none when no timer
   runs). The host then calls `wait_remote`, the one request an idle
-  engine makes (`POST /sync/wait`), which blocks for up to `wait_s`
-  seconds (`Config::wait_s` is the recommended value; the engine caps it
-  at the server's `waitMax`).
+  engine makes (`POST /sync/wait`), which blocks for up to the seconds
+  it is given: `Config::wait_s` (the recommended value; the engine caps
+  it at the server's `waitMax`), and never past `wake_at`. A wait that
+  outlasted `wake_at` would hold back a retry the engine has timed (an
+  operation's backoff, the rescan) by up to the whole wait; so the host
+  passes the seconds until `wake_at` when they are fewer, rounded up,
+  or ends the open wait when `wake_at` comes, as for local news.
 - `sleep_until(t)` above means: sleep until the time `t`, or until an
   event arrives (a watcher event, a network change, a hint from the
   event stream, the person's action, shutdown), whichever is first; with
@@ -238,7 +275,9 @@ facts: the engine looks for itself.
 - Selective sync and mounts: `unselect(node)`, `reselect(node)`,
   `select_mount(id, bool)`, `keep_in_my_files(mount)`; between steps.
 - Shutdown: stop between two steps and drop the engine. There is nothing
-  to flush. Being killed inside a step is covered by recovery.
+  to flush: every duty the engine has taken on is a row by then (an
+  operation, a mount's listing, a folder's pending listing, the
+  mass-change count). Being killed inside a step is covered by recovery.
 - A start is always the same: `Engine::new` on the store, then steps. The
   engine checks the root, recovers its journal, finishes the check of any
   replaced file before its first request (R24), says hello, reads the

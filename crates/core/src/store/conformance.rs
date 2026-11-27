@@ -16,9 +16,9 @@ use crate::memstore::MemStore;
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use crate::tree::{
-    Condition, ConflictRow, Crypt, HeldReason, HeldRow, ListReason, Listing, LocalRow, MountKind,
-    MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, PurgeBasis, RemoteRow, Subject,
-    SyncedRow, TransferRow,
+    Condition, ConflictRow, Crypt, FolderListRow, HeldReason, HeldRow, ListReason, Listing,
+    LocalRow, MassCountRow, MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow,
+    PurgeBasis, RemoteRow, Side, Subject, SyncedRow, TransferRow,
 };
 
 /// A complete, deterministic text of everything a store holds, for
@@ -67,6 +67,8 @@ pub fn dump(store: &dyn Store) -> String {
         store.waiters_on(crate::store::WAIT_ANY)
     ));
     out.push_str(&format!("unselected {:?}\n", store.unselected()));
+    out.push_str(&format!("folder lists {:?}\n", store.folder_lists()));
+    out.push_str(&format!("mass counts {:?}\n", store.mass_counts()));
     out.push_str(&format!("departed {:?}\n", store.remote_departed()));
     out.push_str(&format!("trashed {:?}\n", store.synced_trashed()));
     out
@@ -179,6 +181,24 @@ fn op(id: u64, node: u64) -> OpRow {
 }
 
 /// The rows of a small tree: root folder 1, folder 2 inside, files 3 and 4.
+fn folder_list(mount: &str, folder: &str, page: Option<&str>) -> FolderListRow {
+    FolderListRow {
+        mount: MountId(mount.into()),
+        folder: RemoteId(folder.into()),
+        page: page.map(str::to_owned),
+    }
+}
+
+fn mass_count(mount: &str, side: Side, count: u64, total: Option<u64>) -> MassCountRow {
+    MassCountRow {
+        mount: MountId(mount.into()),
+        side,
+        count,
+        total,
+        examples: Vec::new(),
+    }
+}
+
 fn base_batch() -> Vec<Write> {
     let m = MountId("home".into());
     let mut b = vec![Write::PutMount(mount("home", 1))];
@@ -265,6 +285,23 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     b.push(Write::Wait(NodeId(3), NodeId(2)));
     b.push(Write::Wait(NodeId(1), crate::store::WAIT_ANY));
     b.push(Write::Unselect(NodeId(2)));
+    b.push(Write::PutFolderList(folder_list("share", "f2", None)));
+    b.push(Write::PutFolderList(folder_list(
+        "home",
+        "f9",
+        Some("p\u{e9}"),
+    )));
+    b.push(Write::PutFolderList(folder_list("home", "f1", None)));
+    b.push(Write::PutMassCount(mass_count(
+        "home",
+        Side::Remote,
+        7,
+        None,
+    )));
+    b.push(Write::PutMassCount(MassCountRow {
+        examples: vec![String::new(), "a/b\u{e9}.txt".into(), "x\ny".into()],
+        ..mass_count("home", Side::Local, u64::MAX >> 1, Some(40))
+    }));
     s.apply(b.clone()).expect("batch applies");
 
     let rec = s.node(NodeId(3)).unwrap().unwrap();
@@ -291,6 +328,28 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         vec![NodeId(1)]
     );
     assert_eq!(s.unselected().unwrap(), vec![NodeId(2)]);
+    assert_eq!(
+        s.folder_lists().unwrap(),
+        vec![
+            folder_list("home", "f1", None),
+            folder_list("home", "f9", Some("p\u{e9}")),
+            folder_list("share", "f2", None),
+        ]
+    );
+    let counts = s.mass_counts().unwrap();
+    assert_eq!(counts.len(), 2);
+    assert_eq!(counts[0].side, Side::Local);
+    assert_eq!(counts[0].count, u64::MAX >> 1);
+    assert_eq!(counts[0].total, Some(40));
+    assert_eq!(
+        counts[0].examples,
+        vec![
+            String::new(),
+            "a/b\u{e9}.txt".to_string(),
+            "x\ny".to_string()
+        ]
+    );
+    assert_eq!(counts[1], mass_count("home", Side::Remote, 7, None));
     assert_eq!(
         s.node_by_remote(&RemoteId("r4".into())).unwrap(),
         Some(NodeId(4))
@@ -478,7 +537,7 @@ fn random_write(rng: &mut Rng) -> Write {
     } else {
         Kind::File
     };
-    match rng.below(16) {
+    match rng.below(17) {
         0 | 1 => Write::PutNode(
             NodeId(n),
             MountId(["home", "share"][rng.below(2) as usize].into()),
@@ -499,6 +558,30 @@ fn random_write(rng: &mut Rng) -> Write {
         12 => Write::MarkDirty(NodeId(n)),
         13 => Write::Wait(NodeId(n), NodeId(rng.below(9))),
         14 => Write::ClearDirty(NodeId(n)),
+        15 => match rng.below(4) {
+            0 => Write::PutFolderList(folder_list(
+                ["home", "share"][rng.below(2) as usize],
+                ["f1", "f2"][rng.below(2) as usize],
+                [None, Some("p")][rng.below(2) as usize],
+            )),
+            1 => Write::DelFolderList(
+                MountId(["home", "share"][rng.below(2) as usize].into()),
+                RemoteId(["f1", "f2"][rng.below(2) as usize].into()),
+            ),
+            2 => Write::PutMassCount(MassCountRow {
+                examples: vec![name.into()],
+                ..mass_count(
+                    "home",
+                    [Side::Local, Side::Remote][rng.below(2) as usize],
+                    rng.below(100),
+                    [None, Some(rng.below(100))][rng.below(2) as usize],
+                )
+            }),
+            _ => Write::DelMassCount(
+                MountId("home".into()),
+                [Side::Local, Side::Remote][rng.below(2) as usize],
+            ),
+        },
         _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
     }
 }

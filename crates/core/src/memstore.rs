@@ -17,8 +17,8 @@ use crate::ids::{ConflictId, FileId, HeldId, Kind, MountId, NodeId, OpId, Remote
 use crate::names::NameKey;
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use crate::tree::{
-    ConflictRow, HeldRow, LocalRow, MountRow, NodeRecord, OpRow, ProblemRow, RemoteRow, Subject,
-    SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, HeldRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow,
+    ProblemRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
 };
 
 /// The state database in memory. Everything committed survives a dropped
@@ -44,6 +44,8 @@ pub struct MemStore {
     waits: BTreeMap<NodeId, NodeId>,
     waiters: BTreeMap<NodeId, BTreeSet<NodeId>>,
     unselected: BTreeSet<NodeId>,
+    folder_lists: BTreeMap<(MountId, RemoteId), FolderListRow>,
+    mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
     fail_after: Option<usize>,
 }
 
@@ -65,6 +67,8 @@ enum Undo {
     Dirty(NodeId, bool),
     Wait(NodeId, Option<NodeId>),
     Unselected(NodeId, bool),
+    FolderList((MountId, RemoteId), Option<FolderListRow>),
+    MassCount((MountId, Side), Option<MassCountRow>),
 }
 
 fn constraint<T>(msg: String) -> StoreResult<T> {
@@ -379,6 +383,24 @@ impl MemStore {
                 n,
                 Self::set_flag(&mut self.unselected, n, false),
             )),
+            Write::PutFolderList(f) => {
+                let k = (f.mount.clone(), f.folder.clone());
+                undo.push(Undo::FolderList(k.clone(), self.folder_lists.insert(k, f)));
+            }
+            Write::DelFolderList(m, f) => {
+                let k = (m, f);
+                let old = self.folder_lists.remove(&k);
+                undo.push(Undo::FolderList(k, old));
+            }
+            Write::PutMassCount(c) => {
+                let k = (c.mount.clone(), c.side);
+                undo.push(Undo::MassCount(k.clone(), self.mass_counts.insert(k, c)));
+            }
+            Write::DelMassCount(m, side) => {
+                let k = (m, side);
+                let old = self.mass_counts.remove(&k);
+                undo.push(Undo::MassCount(k, old));
+            }
         }
         Ok(())
     }
@@ -453,6 +475,18 @@ impl MemStore {
                 }
                 Undo::Unselected(n, was) => {
                     Self::set_flag(&mut self.unselected, n, was);
+                }
+                Undo::FolderList(k, v) => {
+                    match v {
+                        Some(v) => self.folder_lists.insert(k, v),
+                        None => self.folder_lists.remove(&k),
+                    };
+                }
+                Undo::MassCount(k, v) => {
+                    match v {
+                        Some(v) => self.mass_counts.insert(k, v),
+                        None => self.mass_counts.remove(&k),
+                    };
                 }
             }
         }
@@ -598,6 +632,14 @@ impl Store for MemStore {
 
     fn unselected(&self) -> StoreResult<Vec<NodeId>> {
         Ok(self.unselected.iter().copied().collect())
+    }
+
+    fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>> {
+        Ok(self.folder_lists.values().cloned().collect())
+    }
+
+    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
+        Ok(self.mass_counts.values().cloned().collect())
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 2;
+pub(crate) const CURRENT: i64 = 3;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -217,6 +217,30 @@ ALTER TABLE synced ADD COLUMN trashed TEXT;
 CREATE INDEX synced_trashed ON synced(node) WHERE trashed IS NOT NULL;
 ";
 
+/// Version 3: the folders whose listing Hearth asked for and that are not
+/// listed to the end yet (sync-api.md 6.3; before, kept in memory only and
+/// lost at a stop), and the mass-change guard's counts across planning
+/// passes (R1). A database of version 2 has neither: a folder listing that
+/// was pending when it was written is lost as it was before, and the
+/// counting starts from zero.
+const V3: &str = "
+CREATE TABLE folder_list(
+    mount TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    page TEXT,
+    PRIMARY KEY(mount, folder)
+) WITHOUT ROWID;
+
+CREATE TABLE mass_count(
+    mount TEXT NOT NULL,
+    side INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    total INTEGER,
+    examples BLOB NOT NULL,
+    PRIMARY KEY(mount, side)
+) WITHOUT ROWID;
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -236,6 +260,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 2 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V2} PRAGMA user_version = 2; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 3 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V3} PRAGMA user_version = 3; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

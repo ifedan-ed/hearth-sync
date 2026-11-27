@@ -168,6 +168,14 @@ impl<S: Store> Engine<S> {
             }
             p
         };
+        // Every read of the root checks that it is the root set up: an
+        // emptied, replaced or unmounted root is then a pause before its
+        // emptiness is taken into the local picture (I6, 3.11). The guards
+        // before planning and before every removal are the net; this is
+        // the earlier and cheaper look.
+        if dir == root && !self.root_is_ours(env)? {
+            return Ok(());
+        }
         let entries = match env.fs.list_dir(&path) {
             Ok(e) => e,
             Err(FsError::NotFound | FsError::NotAFolder) if dir != root => {

@@ -69,7 +69,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 2);
+        assert_eq!(s.schema_version().expect("ok"), 3);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -96,12 +96,13 @@ fn a_database_from_a_newer_engine_is_refused() {
     }
 }
 
-/// A database written by schema version 1 is brought to version 2 with its
-/// rows kept: a mount's owner is empty until the mounts are read again,
-/// and no base is marked as trashed on Hearth (the side that proves
-/// nothing, R37).
+/// A database written by schema version 1 is brought to the current
+/// version with its rows kept: a mount's owner is empty until the mounts
+/// are read again, no base is marked as trashed on Hearth (the side that
+/// proves nothing, R37), and there is no pending folder listing and no
+/// mass-change count (version 3).
 #[test]
-fn a_version_1_database_migrates_to_version_2() {
+fn a_version_1_database_migrates_to_the_current_version() {
     let dir = Scratch::new("migrate-1-2");
     let path = dir.0.join("state.db");
     {
@@ -118,7 +119,7 @@ fn a_version_1_database_migrates_to_version_2() {
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 2);
+    assert_eq!(s.schema_version().expect("ok"), 3);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -132,10 +133,12 @@ fn a_version_1_database_migrates_to_version_2() {
     assert_eq!(base.name, "a.txt");
     assert_eq!(base.trashed, None);
     assert!(s.synced_trashed().expect("ok").is_empty());
+    assert!(s.folder_lists().expect("ok").is_empty());
+    assert!(s.mass_counts().expect("ok").is_empty());
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 2);
+    assert_eq!(s.schema_version().expect("ok"), 3);
 }
 
 /// Sets `user_version` through a second connection (as a newer engine

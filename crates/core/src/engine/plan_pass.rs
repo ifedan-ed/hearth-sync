@@ -1,6 +1,16 @@
 //! A planning pass over the dirty nodes, the guards around it (the root
 //! marker before deletions, the mass-change pause), and the holding area's
 //! trimming (docs/sync.md 3.5, 3.7, 3.11).
+//!
+//! What this module keeps true:
+//!
+//! - The mass-change count of a mount and side covers every file planned
+//!   for removal or a plain overwrite since the engine last settled or
+//!   the person last approved that mount and side, across passes and
+//!   stops (R1); it is written in the batch that journals what it counts.
+//! - No operation that removes or replaces anything on either side, or
+//!   moves anything on Hearth, is journalled unless the root marker and
+//!   the volume were found to be the ones set up in the same pass (I6).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,8 +22,35 @@ use crate::ids::{MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
 use crate::store::{MetaKey, Store, Write};
-use crate::tree::{OpKind, OpRow, OpState, ProblemKind, PurgeBasis, Subject};
+use crate::tree::{MassCountRow, OpKind, OpRow, OpState, ProblemKind, PurgeBasis, Subject};
 use crate::view;
+
+/// Whether an operation may only run while the sync root is the one set
+/// up (3.11, I6): what removes or replaces something on either side, and
+/// a move on Hearth, which a tree that vanished from under the scan could
+/// cause as well as a person.
+pub(super) fn needs_root_check(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::DeleteLocal
+            | OpKind::RemoveLocalFolder
+            | OpKind::Download
+            | OpKind::DeleteRemote
+            | OpKind::DeleteRemoteFolder
+            | OpKind::MoveRemote
+    )
+}
+
+/// How many example paths a mass-change count keeps for the person.
+const MASS_EXAMPLES: usize = 10;
+
+/// What the mass-change guard counted in one pass: the counts with this
+/// pass added (to be written with the pass's operations), and the pause
+/// to ask for, if any count is over the thresholds.
+struct MassCounted {
+    view: Option<MassChangeView>,
+    rows: Vec<MassCountRow>,
+}
 
 /// How many dirty nodes are read from the store at a time.
 const DIRTY_PAGE: usize = 1024;
@@ -154,24 +191,39 @@ impl<S: Store> Engine<S> {
             self.commit(b)?;
             return Ok(true);
         }
-        // Guards before anything leaves the disk (3.11).
-        let local_destructive = planned.iter().any(|(_, op)| {
-            matches!(
-                op.kind,
-                OpKind::DeleteLocal | OpKind::RemoveLocalFolder | OpKind::Download
-            )
-        });
-        if local_destructive && !self.root_is_ours(env)? {
+        // The root guard before anything is removed or replaced on either
+        // side, or moved on Hearth (3.11, I6): an emptied or unmounted root
+        // looks to the scan like everything deleted or moved away, and the
+        // plan made from it must never be sent. The executor checks again
+        // before each such request (`run_op`).
+        if planned.iter().any(|(_, op)| needs_root_check(op.kind)) && !self.root_is_ours(env)? {
             return Ok(true);
         }
-        if let Some(view) = self.mass_change(&planned, &mounts)? {
+        let mut counted = self.mass_change(&planned, &mounts)?;
+        if let Some(view) = &counted.view {
             if self.mass_approved == Some(view.token) {
+                // The person approved exactly what is shown: it is not
+                // counted again, and the counting of those mounts and sides
+                // starts afresh against the same total (R1: between two
+                // confirmations, never more than the thresholds).
                 self.mass_approved = None;
+                for row in &mut counted.rows {
+                    if view
+                        .items
+                        .iter()
+                        .any(|i| i.mount == row.mount && i.side == row.side)
+                    {
+                        row.count = 0;
+                        row.examples.clear();
+                    }
+                }
             } else {
-                self.pause = Some(PauseReason::MassChange(view));
+                self.pause = Some(PauseReason::MassChange(view.clone()));
                 return Ok(true);
             }
         }
+        // The counts go in the batch that journals what they count.
+        writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
         let progressed = !writes.is_empty() || !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
@@ -223,14 +275,38 @@ impl<S: Store> Engine<S> {
         self.commit(b)
     }
 
-    /// The mass-change guard (3.11): files a plan would delete or
-    /// overwrite, per mount and side, against the thresholds.
+    /// The mass-change guard (3.11, R1): the files this pass would delete
+    /// or overwrite, per mount and side, added to what was counted since
+    /// the counting began (the last settle, or the person's last approval
+    /// for that mount and side), against the thresholds.
+    ///
+    /// Why the count spans passes: a pass plans at most the operations
+    /// budget, so a count of one pass never reaches a quarter of a mount
+    /// four times that size, and a large removal would go through pass by
+    /// pass without a question. The count is kept in the store, so a stop
+    /// does not reset it either; an operation dropped at a restart and
+    /// planned again is counted twice, which can only make the guard ask
+    /// sooner.
+    ///
+    /// The denominator is the mount's synced files when the count first
+    /// goes over the absolute threshold (R1: "when the plan is made"), and
+    /// it is kept until the counting ends, so that removals carried out
+    /// meanwhile do not shrink it. Removals of the same counting before
+    /// that moment (at most the absolute threshold) have already left the
+    /// synced tree, so the guard can only ask sooner than against the
+    /// count at the counting's start, never later.
     fn mass_change(
         &self,
         planned: &[(NodeId, PlannedOp)],
         mounts: &BTreeMap<MountId, crate::tree::MountRow>,
-    ) -> EngineResult<Option<MassChangeView>> {
-        let mut counts: BTreeMap<(MountId, Side), (u64, Vec<String>)> = BTreeMap::new();
+    ) -> EngineResult<MassCounted> {
+        let mut counts: BTreeMap<(MountId, Side), MassCountRow> = self
+            .store
+            .mass_counts()?
+            .into_iter()
+            .map(|r| ((r.mount.clone(), r.side), r))
+            .collect();
+        let mut touched: BTreeSet<(MountId, Side)> = BTreeSet::new();
         for (n, op) in planned {
             let Some(rec) = self.store.node(*n)? else {
                 continue;
@@ -250,38 +326,54 @@ impl<S: Store> Engine<S> {
                 OpKind::DeleteRemoteFolder => (Side::Remote, self.remote_files_below(*n)?),
                 _ => continue,
             };
-            let e = counts.entry((rec.mount.clone(), side)).or_default();
-            e.0 += weight;
-            if e.1.len() < 10 {
+            let key = (rec.mount.clone(), side);
+            let row = counts.entry(key.clone()).or_insert_with(|| MassCountRow {
+                mount: rec.mount.clone(),
+                side,
+                count: 0,
+                total: None,
+                examples: Vec::new(),
+            });
+            row.count = row.count.saturating_add(weight);
+            if row.examples.len() < MASS_EXAMPLES {
                 let p = view::local_path(&self.store, *n)?
                     .map(|p| p.display())
                     .or(view::remote_path(&self.store, mounts, *n)?.map(|v| v.join("/")))
                     .unwrap_or_default();
-                e.1.push(p);
+                row.examples.push(p);
             }
+            touched.insert(key);
         }
         let mut items = Vec::new();
-        for ((mount, side), (count, examples)) in counts {
-            if count <= self.cfg.mass_change_count {
+        let mut rows = Vec::new();
+        for key in touched {
+            let Some(mut row) = counts.remove(&key) else {
                 continue;
+            };
+            if row.count > self.cfg.mass_change_count {
+                let total = match row.total {
+                    Some(t) => t,
+                    None => self.synced_files(&row.mount)?,
+                };
+                row.total = Some(total);
+                if row.count.saturating_mul(1000)
+                    > self.cfg.mass_change_per_mille.saturating_mul(total)
+                {
+                    items.push(MassChangeItem {
+                        mount: row.mount.clone(),
+                        side: row.side,
+                        count: row.count,
+                        total,
+                        examples: row.examples.clone(),
+                    });
+                }
             }
-            let total = self.synced_files(&mount)?;
-            if count > self.cfg.mass_change_count
-                && count.saturating_mul(1000) > self.cfg.mass_change_per_mille.saturating_mul(total)
-            {
-                items.push(MassChangeItem {
-                    mount,
-                    side,
-                    count,
-                    total,
-                    examples,
-                });
-            }
+            rows.push(row);
         }
         if items.is_empty() {
-            return Ok(None);
+            return Ok(MassCounted { view: None, rows });
         }
-        // The token names exactly this plan's sizes, so an approval does not
+        // The token names exactly these counts, so an approval does not
         // carry over to a different plan.
         let mut token: u64 = 0xcbf2_9ce4_8422_2325;
         for i in &items {
@@ -296,7 +388,30 @@ impl<S: Store> Engine<S> {
                 token = token.wrapping_mul(0x0100_0000_01b3);
             }
         }
-        Ok(Some(MassChangeView { token, items }))
+        Ok(MassCounted {
+            view: Some(MassChangeView { token, items }),
+            rows,
+        })
+    }
+
+    /// The counting of the mass-change guard ends when the engine has
+    /// carried out everything it planned and nothing waits to be planned
+    /// (R1's "between two confirmations" taken from the last time the
+    /// engine settled, as docs/core-design.md says).
+    pub(super) fn end_mass_counting_if_settled(&mut self) -> EngineResult<()> {
+        let rows = self.store.mass_counts()?;
+        if rows.is_empty()
+            || !self.store.ops()?.is_empty()
+            || !self.store.dirty(None, 1)?.is_empty()
+            || !self.store.waiting(1)?.is_empty()
+        {
+            return Ok(());
+        }
+        self.commit(
+            rows.into_iter()
+                .map(|r| Write::DelMassCount(r.mount, r.side))
+                .collect(),
+        )
     }
 
     /// The files of a mount in the synced tree: the guard's denominator

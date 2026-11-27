@@ -43,7 +43,8 @@ use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
-    ConflictRow, HeldRow, MountRow, NodeRecord, OpRow, ProblemRow, TransferRow,
+    ConflictRow, FolderListRow, HeldRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    TransferRow,
 };
 
 use codec::*;
@@ -270,6 +271,18 @@ impl SqliteStore {
             Write::Reselect(n) => {
                 Self::exec(tx, "DELETE FROM unselected WHERE node = ?1", [n.0 as i64])
             }
+            Write::PutFolderList(f) => put_folder_list(tx, f),
+            Write::DelFolderList(m, f) => Self::exec(
+                tx,
+                "DELETE FROM folder_list WHERE mount = ?1 AND folder = ?2",
+                params![m.0, f.0],
+            ),
+            Write::PutMassCount(c) => put_mass_count(tx, c),
+            Write::DelMassCount(m, side) => Self::exec(
+                tx,
+                "DELETE FROM mass_count WHERE mount = ?1 AND side = ?2",
+                params![m.0, side_code(*side)],
+            ),
         }
     }
 }
@@ -513,6 +526,36 @@ impl Store for SqliteStore {
 
     fn unselected(&self) -> StoreResult<Vec<NodeId>> {
         self.ids("SELECT node FROM unselected ORDER BY node", [])
+    }
+
+    fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>> {
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {FOLDER_LIST_COLS} FROM folder_list ORDER BY mount, folder"
+            ))
+            .map_err(sql_err)?;
+        let rows = st.query_map([], read_folder_list).map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(r.map_err(sql_err)??);
+        }
+        Ok(v)
+    }
+
+    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {MASS_COUNT_COLS} FROM mass_count ORDER BY mount, side"
+            ))
+            .map_err(sql_err)?;
+        let rows = st.query_map([], read_mass_count).map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(r.map_err(sql_err)??);
+        }
+        Ok(v)
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

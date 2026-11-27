@@ -295,8 +295,15 @@ impl<S: Store> Engine<S> {
     /// check, so it is never unlinked (R14, R17). It goes to the holding
     /// area, emptied only when Hearth is shown to have its bytes, and is
     /// listed once. Run once after start, when the home mount is known.
+    ///
+    /// It stays pending until the temp folder was read and every orphan in
+    /// it was moved: until then no download starts (`op_work`), because
+    /// after a lost database the operation numbers start again and a new
+    /// download would meet, under its own temporary name, a file of the
+    /// earlier life that may be the person's replaced, unexamined file
+    /// (R17, R24 (e)). A failed attempt is tried again after a backoff.
     pub(super) fn adopt_orphan_temps(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
-        self.orphan_temps_pending = false;
+        let now = env.clock.now_ns();
         let Some(mount) = self
             .store
             .mounts()?
@@ -305,21 +312,31 @@ impl<S: Store> Engine<S> {
         else {
             return Ok(());
         };
+        // Only an operation that has begun owns a temp file of this life.
+        // One still `Planned` has made none (no download starts while this
+        // is pending), so a file under its number is an earlier life's,
+        // met because the numbers started again after a lost database.
         let tied: std::collections::BTreeSet<_> = self
             .store
             .ops()?
             .iter()
+            .filter(|o| o.state != OpState::Planned)
             .map(|o| layout::temp_for(o.id))
             .collect();
-        let Ok(entries) = env.fs.list_dir(&layout::tmp_dir()) else {
-            return Ok(());
+        let entries = match env.fs.list_dir(&layout::tmp_dir()) {
+            Ok(e) => e,
+            Err(_) => {
+                self.orphan_retry(env, now);
+                return Ok(());
+            }
         };
+        let mut all_moved = true;
         for e in entries {
             let p = layout::tmp_dir().join(&e.name);
             if tied.contains(&p) || e.meta.kind != crate::fs::EntryKind::File {
                 continue;
             }
-            self.hold_recovered(
+            all_moved &= self.hold_recovered(
                 env,
                 &p,
                 p.clone(),
@@ -327,7 +344,28 @@ impl<S: Store> Engine<S> {
                 "found in the engine's temp folder after a restart; kept in the holding area",
             )?;
         }
+        if all_moved {
+            self.orphan_temps_pending = false;
+            self.orphan_retry_ns = None;
+        } else {
+            self.orphan_retry(env, now);
+        }
         Ok(())
+    }
+
+    /// The adoption of orphan temps failed: it is tried again after the
+    /// backoff of its attempt, and stays pending meanwhile.
+    fn orphan_retry(&mut self, env: &mut Env<'_>, now: i64) {
+        self.orphan_attempt = self.orphan_attempt.saturating_add(1);
+        let ms = crate::failure::backoff_ms(
+            self.orphan_attempt,
+            self.cfg.backoff_base_ms,
+            self.cfg.backoff_cap_ms,
+            env.random.next_u64(),
+            None,
+        );
+        let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
+        self.orphan_retry_ns = Some(now.saturating_add(ms.saturating_mul(1_000_000)));
     }
 }
 
