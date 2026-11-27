@@ -2,6 +2,50 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: the real clients (crates/fs, crates/remote, crates/cli)
+
+- HTTP: `ureq` 3 with rustls, blocking, HTTP/1.1 with keep-alive. The
+  core's `Remote` is synchronous and the engine runs one operation step
+  at a time, so an async runtime would be carried for nothing. No gzip
+  feature (file contents are never compressed on this API), no redirect
+  followed, no proxy read from the environment, no request repeated by
+  the client. Looked at again when transfers run side by side (HTTP/2,
+  several chunks at once).
+- An answer without `X-Hearth-Instance` is a lost answer, never a
+  refusal: only Hearth's own answers may make the engine conclude
+  something (a proxy's 404 is not "the file is gone").
+- Plain HTTP is accepted for a loopback address only. That is how the
+  tests reach a server on the same machine; there is no switch that
+  allows it anywhere else.
+- The wait is ended early by answering what the server answers when the
+  time runs out, and the request left open is taken up again by the
+  next wait with the same cursors. The engine needs no notion of an
+  interrupted request, and an idle device still holds one request.
+- The token: the HTTP crate rotates it itself behind `TokenStore`,
+  which must store durably before the new token is first used. The
+  headless client's store is a file of mode 0600, chosen explicitly
+  with `--token-store file`; the system secret stores come with the
+  desktop clients. Only one process works in a home (a lock), because
+  two programs with one token look like a copied token after a
+  rotation.
+- Linux file system calls go through `rustix`'s safe wrappers
+  (`openat2`, `renameat2`, `statx`, inotify): crates/fs has no `unsafe`
+  of its own. Every path is resolved beneath the root's descriptor
+  without following links or crossing mounts.
+- The volume's id for the root guard is the file system's id
+  (`f_fsid`), not the device number, which changes when a disk comes
+  back under another number. A file system whose id changes between
+  mounts stops the client at the root guard (`confirm-root` goes on):
+  the safe direction.
+- The command line is one loop on one thread that owns the engine; the
+  watcher, signals and commands reach it through one channel. Commands
+  reach a running client over a Unix socket in its home.
+- One home is one synced folder and one device. Several folders are
+  several homes, not a list inside one client: each has its own
+  database, token and lock, and nothing is shared that could mix them.
+- The client's settings are a JSON file, read and written with the
+  serde the HTTP crate already needs; no further format.
+
 ## 2026-11-24: the core follows the rulings R1 to R19 (sync.md 3.17)
 
 - Case folding (R7): Unicode simple case folding, statuses C and S of

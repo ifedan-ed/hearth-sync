@@ -169,6 +169,7 @@ impl LinuxFs {
     }
 
     /// The root's path.
+    #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -198,7 +199,7 @@ impl LinuxFs {
 
     /// Opens a folder below the root (none: the root itself) with `flags`,
     /// resolved beneath the root without links or mount crossings.
-    fn open_dir(&self, root: &OwnedFd, parts: &[LocalName], flags: OFlags) -> FsResult<OwnedFd> {
+    fn open_dir(root: &OwnedFd, parts: &[LocalName], flags: OFlags) -> FsResult<OwnedFd> {
         let rel = relative(parts)?;
         rustix::fs::openat2(
             root,
@@ -216,7 +217,7 @@ impl LinuxFs {
         let (dir, name) = split(path)?;
         let name = name.to_vec();
         let root = self.open_root()?;
-        let parent = self.open_dir(&root, dir, OFlags::PATH)?;
+        let parent = Self::open_dir(&root, dir, OFlags::PATH)?;
         Ok((parent, name))
     }
 
@@ -247,9 +248,7 @@ impl LinuxFs {
         let mode = u32::from(st.stx_mode);
         let kind = match FileType::from_raw_mode(mode) {
             _ if (st.stx_dev_major, st.stx_dev_minor) != root_dev => EntryKind::Special,
-            _ if st
-                .stx_attributes_mask
-                .contains(StatxAttributes::MOUNT_ROOT)
+            _ if st.stx_attributes_mask.contains(StatxAttributes::MOUNT_ROOT)
                 && st.stx_attributes.contains(StatxAttributes::MOUNT_ROOT) =>
             {
                 EntryKind::Special
@@ -315,9 +314,9 @@ impl LinuxFs {
     fn remove_tree(dir: &OwnedFd, name: &[u8]) -> FsResult<()> {
         let os = OsStr::from_bytes(name);
         match rustix::fs::unlinkat(dir, os, AtFlags::empty()) {
-            Ok(()) => return Ok(()),
+            // Gone already is removed.
+            Ok(()) | Err(Errno::NOENT) => return Ok(()),
             Err(Errno::ISDIR | Errno::PERM) => {}
-            Err(Errno::NOENT) => return Ok(()),
             Err(e) => return Err(map_errno(e)),
         }
         let sub = rustix::fs::openat2(
@@ -395,7 +394,11 @@ impl Fs for LinuxFs {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(e) => return Err(map_errno(e)),
         }
-        let dir = self.open_dir(&root, &[LocalName(ENGINE_DIR.as_bytes().to_vec())], OFlags::RDONLY)?;
+        let dir = Self::open_dir(
+            &root,
+            &[LocalName(ENGINE_DIR.as_bytes().to_vec())],
+            OFlags::RDONLY,
+        )?;
         let fresh = format!("{MARKER}.new");
         let fd = rustix::fs::openat(
             &dir,
@@ -411,14 +414,14 @@ impl Fs for LinuxFs {
         // the one rename here allowed to replace.
         rustix::fs::renameat(&dir, fresh.as_str(), &dir, MARKER).map_err(map_errno)?;
         rustix::fs::fsync(&dir).map_err(map_errno)?;
-        let root_rd = self.open_dir(&root, &[], OFlags::RDONLY)?;
+        let root_rd = Self::open_dir(&root, &[], OFlags::RDONLY)?;
         rustix::fs::fsync(&root_rd).map_err(map_errno)
     }
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
         let root = self.open_root()?;
         let root_dev = Self::root_dev(&root)?;
-        let fd = self.open_dir(&root, &dir.0, OFlags::RDONLY)?;
+        let fd = Self::open_dir(&root, &dir.0, OFlags::RDONLY)?;
         let mut out = Vec::new();
         for name in Self::names(&fd)? {
             // An entry removed between the listing and its statx is gone:
@@ -442,7 +445,7 @@ impl Fs for LinuxFs {
             return Ok(Some(Self::meta(&st, root_dev, None)));
         };
         let name = component(last)?;
-        let parent = match self.open_dir(&root, dir, OFlags::PATH) {
+        let parent = match Self::open_dir(&root, dir, OFlags::PATH) {
             Ok(p) => p,
             // Nothing there, or no folder on the way: nothing at the path.
             Err(FsError::NotFound | FsError::NotAFolder) => return Ok(None),
@@ -518,7 +521,7 @@ impl Fs for LinuxFs {
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         let root = self.open_root()?;
-        let fd = self.open_dir(&root, &path.0, OFlags::RDONLY)?;
+        let fd = Self::open_dir(&root, &path.0, OFlags::RDONLY)?;
         rustix::fs::fsync(&fd).map_err(map_errno)
     }
 
@@ -560,18 +563,22 @@ impl Fs for LinuxFs {
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
         let (parent, name) = self.parent_of(path)?;
-        rustix::fs::mkdirat(&parent, OsStr::from_bytes(&name), Mode::from_raw_mode(0o777))
-            .map_err(map_errno)
+        rustix::fs::mkdirat(
+            &parent,
+            OsStr::from_bytes(&name),
+            Mode::from_raw_mode(0o777),
+        )
+        .map_err(map_errno)
     }
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         let (parent, name) = self.parent_of(path)?;
-        rustix::fs::unlinkat(&parent, OsStr::from_bytes(&name), AtFlags::REMOVEDIR).map_err(
-            |e| match e {
+        rustix::fs::unlinkat(&parent, OsStr::from_bytes(&name), AtFlags::REMOVEDIR).map_err(|e| {
+            match e {
                 Errno::NOTEMPTY | Errno::EXIST => FsError::NotEmpty,
                 e => map_errno(e),
-            },
-        )
+            }
+        })
     }
 
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()> {

@@ -1,0 +1,832 @@
+//! Tests of the HTTP client against a small scripted server on a loopback
+//! socket: what goes over the wire for each operation, what each kind of
+//! answer becomes, the rotation's order, and the wait that is ended early.
+//! The contract's own behaviour is the server's to prove; here the server
+//! answers what each test tells it to.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
+use hearth_sync_core::remote::{
+    ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest, Remote,
+    RemoteError, UploadStart, UploadTarget,
+};
+use sha2::Digest;
+
+use crate::token::{MemTokenStore, StoredToken};
+use crate::{GrantError, HttpRemote, Origin, Poll, SignIn};
+
+const INSTANCE: &str = "0b6f6a0e-3f0e-4c57-9a55-0e3c2f6d1b7a";
+const TOKEN: &str = "hsd_Q0x0b0mVZ1o1mKf2y8cQ3n9s0W7t5u4e2r1a6d8f0gH";
+const TOKEN_2: &str = "hsd_R0x0b0mVZ1o1mKf2y8cQ3n9s0W7t5u4e2r1a6d8f0gH";
+const UA: &str = "hearth-sync/0.0.0 (linux; test)";
+const HASH: &str = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+/// A request as the server saw it.
+#[derive(Clone, Debug)]
+struct Seen {
+    method: String,
+    /// Path and query as sent.
+    target: String,
+    /// Header names in lower case.
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+impl Seen {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
+
+    fn json(&self) -> serde_json::Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+/// What the server answers.
+#[derive(Clone, Debug)]
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    /// Held back this long before it is sent.
+    after: Duration,
+}
+
+impl Reply {
+    /// A JSON answer of this instance.
+    fn json(status: u16, body: &str) -> Reply {
+        Reply {
+            status,
+            headers: vec![("X-Hearth-Instance".into(), INSTANCE.into())],
+            body: body.as_bytes().to_vec(),
+            after: Duration::ZERO,
+        }
+    }
+
+    fn header(mut self, name: &str, value: &str) -> Reply {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    fn without_instance(mut self) -> Reply {
+        self.headers.retain(|(n, _)| n != "X-Hearth-Instance");
+        self
+    }
+
+    fn after(mut self, d: Duration) -> Reply {
+        self.after = d;
+        self
+    }
+}
+
+type Handler = dyn Fn(&Seen) -> Reply + Send + Sync;
+
+/// The scripted server. Its threads end with the test's process.
+struct Server {
+    origin: Origin,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Server {
+    fn start(handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = Origin::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let handler: Arc<Handler> = Arc::new(handler);
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let handler = Arc::clone(&handler);
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || connection(stream, &*handler, &log));
+            }
+        });
+        Server { origin, seen }
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    /// The requests to one path (without its query), in order.
+    fn to(&self, path: &str) -> Vec<Seen> {
+        self.seen()
+            .into_iter()
+            .filter(|s| s.target.split('?').next() == Some(path))
+            .collect()
+    }
+
+    fn remote(&self) -> HttpRemote<MemTokenStore> {
+        self.remote_with(MemTokenStore {
+            token: Some(StoredToken {
+                token: TOKEN.into(),
+                since_s: 1_000_000,
+            }),
+            ..MemTokenStore::default()
+        })
+    }
+
+    fn remote_with(&self, tokens: MemTokenStore) -> HttpRemote<MemTokenStore> {
+        HttpRemote::new(self.origin.clone(), UA, tokens).unwrap()
+    }
+}
+
+/// Serves one connection: requests one after another until it closes.
+fn connection(stream: TcpStream, handler: &Handler, log: &Mutex<Vec<Seen>>) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut stream = stream;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+            return;
+        };
+        let mut headers = BTreeMap::new();
+        loop {
+            let mut h = String::new();
+            if reader.read_line(&mut h).unwrap_or(0) == 0 {
+                return;
+            }
+            let h = h.trim_end();
+            if h.is_empty() {
+                break;
+            }
+            if let Some((n, v)) = h.split_once(':') {
+                headers.insert(n.trim().to_ascii_lowercase(), v.trim().to_owned());
+            }
+        }
+        let len: usize = headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let mut body = vec![0u8; len];
+        if reader.read_exact(&mut body).is_err() {
+            return;
+        }
+        let seen = Seen {
+            method: method.to_owned(),
+            target: target.to_owned(),
+            headers,
+            body,
+        };
+        log.lock().unwrap().push(seen.clone());
+        let reply = handler(&seen);
+        std::thread::sleep(reply.after);
+        let mut out = format!("HTTP/1.1 {} X\r\n", reply.status);
+        for (n, v) in &reply.headers {
+            let _ = write!(out, "{n}: {v}\r\n");
+        }
+        let _ = write!(out, "Content-Length: {}\r\n\r\n", reply.body.len());
+        if stream.write_all(out.as_bytes()).is_err() || stream.write_all(&reply.body).is_err() {
+            return;
+        }
+    }
+}
+
+fn hello_body(rotate_days: Option<u32>) -> String {
+    let rotate = rotate_days.map_or(String::new(), |d| format!(r#","tokenRotateDays":{d}"#));
+    format!(
+        r#"{{"instanceId":"{INSTANCE}","name":"Hearth","api":{{"min":1,"max":1}},
+        "features":["feed","wait","uploads","hashes"],
+        "limits":{{"pageMax":1000,"waitMax":55,"bodyMax":52428800,"chunkMin":1048576,
+        "chunkMax":52428800,"chunksMax":10000,"uploadTtl":86400,"nameBytesMax":250,
+        "hashesMax":1000,"goneDays":90{rotate}}},"time":1}}"#
+    )
+}
+
+fn entry_body(id: &str, etag: &str) -> String {
+    format!(
+        r#"{{"entry":{{"id":"{id}","parent":"77","name":"a.txt","type":"file","size":4,
+        "mtime":5,"etag":"{etag}","hash":"{HASH}","exec":false,"perms":null,"crypt":null,
+        "seq":9}}}}"#
+    )
+}
+
+fn hash() -> Hash {
+    Hash::parse(HASH).unwrap()
+}
+
+fn cursors() -> Vec<(MountId, Cursor)> {
+    vec![(MountId("home".into()), Cursor("c1.abc".into()))]
+}
+
+const QUIET_WAIT: &str = r#"{"changed":[],"mountsChanged":false,"mountsTag":"m_1"}"#;
+
+#[test]
+fn every_request_but_hello_carries_the_version_and_the_token() {
+    let server = Server::start(|s| match s.target.as_str() {
+        "/api/v1/sync/hello" => Reply::json(200, &hello_body(None)),
+        _ => Reply::json(200, r#"{"mountsTag":"m_1","mounts":[]}"#),
+    });
+    let mut r = server.remote();
+    let hello = r.hello().unwrap();
+    assert_eq!(hello.instance_id, INSTANCE);
+    assert_eq!(hello.limits.body_max, 52_428_800);
+    r.mounts().unwrap();
+    let seen = server.seen();
+    assert_eq!(seen[0].header("x-hearth-sync-api"), None);
+    assert_eq!(seen[0].header("authorization"), None);
+    assert_eq!(seen[0].header("user-agent"), Some(UA));
+    assert_eq!(seen[1].header("x-hearth-sync-api"), Some("1"));
+    assert_eq!(
+        seen[1].header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert_eq!(seen[1].header("user-agent"), Some(UA));
+    // No content encoding is offered: bytes are the file's own (1.1).
+    assert_eq!(seen[1].header("accept-encoding"), None);
+}
+
+#[test]
+fn a_create_carries_its_condition_hash_time_and_bit() {
+    let server = Server::start(|_| Reply::json(201, &entry_body("812", "e1")));
+    let mut r = server.remote();
+    let e = r
+        .create_file(
+            &RemoteId("77".into()),
+            "a b&c.txt",
+            b"test",
+            hash(),
+            5,
+            true,
+        )
+        .unwrap();
+    assert_eq!(e.id, RemoteId("812".into()));
+    let s = &server.seen()[0];
+    assert_eq!(s.method, "PUT");
+    assert_eq!(s.target, "/api/v1/sync/files?parent=77&name=a%20b%26c.txt");
+    assert_eq!(s.header("if-none-match"), Some("*"));
+    assert_eq!(s.header("x-hearth-hash"), Some(HASH));
+    assert_eq!(s.header("x-hearth-mtime"), Some("5"));
+    assert_eq!(s.header("x-hearth-exec"), Some("1"));
+    assert_eq!(s.header("content-length"), Some("4"));
+    assert_eq!(s.header("content-type"), Some("application/octet-stream"));
+    assert_eq!(s.body, b"test");
+}
+
+#[test]
+fn a_replace_and_a_delete_carry_the_condition_they_were_given() {
+    let server = Server::start(|s| match s.method.as_str() {
+        "DELETE" => Reply::json(200, r#"{"gone":{"id":"812","seq":10,"reason":"trashed"}}"#),
+        _ => Reply::json(200, &entry_body("812", "e2")),
+    });
+    let mut r = server.remote();
+    let id = RemoteId("812".into());
+    r.replace_content(
+        &id,
+        &FileCondition::IfMatch(Etag("e1".into())),
+        b"test",
+        hash(),
+        6,
+    )
+    .unwrap();
+    r.replace_content(&id, &FileCondition::IfHash(hash()), b"test", hash(), 6)
+        .unwrap();
+    let gone = r
+        .delete_file(&id, &FileCondition::IfMatch(Etag("e2".into())))
+        .unwrap();
+    assert_eq!(gone, GoneReason::Trashed);
+    r.delete_folder(&RemoteId("77".into()), &Cursor("c1.abc".into()))
+        .unwrap();
+    let seen = server.seen();
+    assert_eq!(seen[0].target, "/api/v1/sync/files/812/content");
+    assert_eq!(seen[0].header("if-match"), Some("\"e1\""));
+    assert_eq!(seen[0].header("x-hearth-if-hash"), None);
+    assert_eq!(seen[1].header("if-match"), None);
+    assert_eq!(seen[1].header("x-hearth-if-hash"), Some(HASH));
+    assert_eq!(seen[2].header("if-match"), Some("\"e2\""));
+    assert_eq!(seen[3].target, "/api/v1/sync/files/77");
+    assert_eq!(
+        seen[3].header("x-hearth-if-unchanged-since"),
+        Some("c1.abc")
+    );
+    assert_eq!(seen[3].header("if-match"), None);
+}
+
+#[test]
+fn a_move_names_its_condition_in_the_body() {
+    let server = Server::start(|_| Reply::json(200, &entry_body("812", "e3")));
+    let mut r = server.remote();
+    let id = RemoteId("812".into());
+    for condition in [
+        MoveCondition::File(FileCondition::IfMatch(Etag("e1".into()))),
+        MoveCondition::File(FileCondition::IfHash(hash())),
+        MoveCondition::Folder(41),
+    ] {
+        r.move_entry(
+            &id,
+            &MoveRequest {
+                parent: RemoteId("77".into()),
+                name: "b.txt".into(),
+                condition,
+            },
+        )
+        .unwrap();
+    }
+    let seen = server.seen();
+    assert_eq!(seen[0].target, "/api/v1/sync/files/812/move");
+    assert_eq!(
+        seen[0].json(),
+        serde_json::json!({"parent":"77","name":"b.txt","ifMatch":"e1"})
+    );
+    assert_eq!(
+        seen[1].json(),
+        serde_json::json!({"parent":"77","name":"b.txt","ifHash":HASH})
+    );
+    assert_eq!(
+        seen[2].json(),
+        serde_json::json!({"parent":"77","name":"b.txt","ifSeq":41})
+    );
+}
+
+#[test]
+fn an_upload_session_is_started_sent_and_finished() {
+    let server = Server::start(|s| {
+        let path = s.target.as_str();
+        match (s.method.as_str(), path) {
+            ("POST", "/api/v1/sync/uploads") => Reply::json(
+                201,
+                r#"{"upload":{"id":"u_12345678","state":"open","chunks":[]}}"#,
+            ),
+            ("PUT", _) => Reply::json(200, r#"{"chunk":{"n":1,"size":4}}"#),
+            ("GET", _) => Reply::json(
+                200,
+                r#"{"upload":{"id":"u_12345678","state":"open",
+                    "chunks":[{"n":1,"size":4,"hash":"x"}]}}"#,
+            ),
+            ("POST", _) => Reply::json(202, r#"{"state":"finishing"}"#).header("Retry-After", "3"),
+            _ => Reply::json(204, ""),
+        }
+    });
+    let mut r = server.remote();
+    let start = UploadStart {
+        id: "u_12345678".into(),
+        target: UploadTarget::Replace {
+            file: RemoteId("812".into()),
+            condition: FileCondition::IfMatch(Etag("e1".into())),
+        },
+        size: 4,
+        hash: hash(),
+        chunk_size: 1_048_576,
+        mtime_us: 5,
+        exec: false,
+    };
+    let session = r.upload_start(&start).unwrap();
+    assert_eq!(session.chunks, Vec::<u64>::new());
+    r.upload_chunk("u_12345678", 1, b"test", hash()).unwrap();
+    assert_eq!(r.upload_status("u_12345678").unwrap().chunks, vec![1]);
+    assert_eq!(
+        r.upload_finish("u_12345678").unwrap(),
+        FinishAnswer::Finishing(3)
+    );
+    r.upload_abort("u_12345678").unwrap();
+    let seen = server.seen();
+    assert_eq!(
+        seen[0].json(),
+        serde_json::json!({"id":"u_12345678","target":{"file":"812"},"size":4,"hash":HASH,
+            "chunkSize":1_048_576,"mtime":5,"exec":false,"ifMatch":"e1"})
+    );
+    assert_eq!(seen[1].target, "/api/v1/sync/uploads/u_12345678/1");
+    assert_eq!(seen[1].header("x-hearth-hash"), Some(HASH));
+    assert_eq!(seen[3].target, "/api/v1/sync/uploads/u_12345678/finish");
+    assert_eq!(seen[3].header("content-length"), Some("0"));
+    assert_eq!(seen[4].method, "DELETE");
+    // An id that could leave its place in the address is never sent.
+    assert!(r.upload_status("../../files/1").is_err());
+    assert_eq!(server.seen().len(), 5);
+}
+
+#[test]
+fn a_new_file_by_session_says_create_only() {
+    let server = Server::start(|_| {
+        Reply::json(
+            201,
+            r#"{"upload":{"id":"u_12345678","state":"open","chunks":[]}}"#,
+        )
+    });
+    let mut r = server.remote();
+    r.upload_start(&UploadStart {
+        id: "u_12345678".into(),
+        target: UploadTarget::Create {
+            parent: RemoteId("77".into()),
+            name: "big.bin".into(),
+        },
+        size: 4,
+        hash: hash(),
+        chunk_size: 1_048_576,
+        mtime_us: 5,
+        exec: true,
+    })
+    .unwrap();
+    let body = server.seen()[0].json();
+    assert_eq!(body["ifNoneMatch"], "*");
+    assert_eq!(
+        body["target"],
+        serde_json::json!({"parent":"77","name":"big.bin"})
+    );
+    assert!(body.get("ifMatch").is_none());
+}
+
+#[test]
+fn a_range_is_passed_on_only_if_it_is_the_one_asked_for() {
+    let server = Server::start(|s| {
+        let reply = Reply::json(206, "")
+            .header("X-Hearth-Size", "10")
+            .header("X-Hearth-Hash", HASH);
+        let mut reply = Reply {
+            body: b"2345".to_vec(),
+            ..reply
+        };
+        match s.target.as_str() {
+            "/api/v1/sync/files/1/content" => reply
+                .header("ETag", "\"e1\"")
+                .header("Content-Range", "bytes 2-5/10"),
+            // Another version's bytes.
+            "/api/v1/sync/files/2/content" => reply
+                .header("ETag", "\"e9\"")
+                .header("Content-Range", "bytes 2-5/10"),
+            // Another range.
+            "/api/v1/sync/files/3/content" => reply
+                .header("ETag", "\"e1\"")
+                .header("Content-Range", "bytes 0-3/10"),
+            // A compressed body.
+            _ => {
+                reply
+                    .headers
+                    .push(("Content-Encoding".into(), "gzip".into()));
+                reply
+                    .header("ETag", "\"e1\"")
+                    .header("Content-Range", "bytes 2-5/10")
+            }
+        }
+    });
+    let mut r = server.remote();
+    let etag = Etag("e1".into());
+    let a = r.read(&RemoteId("1".into()), &etag, 2, 4).unwrap();
+    assert_eq!(a.bytes, b"2345");
+    assert_eq!(a.total, 10);
+    assert_eq!(a.hash, Some(hash()));
+    let s = &server.seen()[0];
+    assert_eq!(s.header("if-match"), Some("\"e1\""));
+    assert_eq!(s.header("range"), Some("bytes=2-5"));
+    for id in ["2", "3", "4"] {
+        let e = r.read(&RemoteId(id.into()), &etag, 2, 4).unwrap_err();
+        assert!(matches!(e, RemoteError::Lost(_)), "{id}: {e}");
+    }
+}
+
+#[test]
+fn a_refusal_becomes_its_code_with_the_present_entry() {
+    let server = Server::start(|_| {
+        let entry = entry_body("812", "e7");
+        let entry = entry
+            .trim_start_matches(r#"{"entry":"#)
+            .trim_end_matches('}');
+        Reply::json(
+            412,
+            &format!(
+                r#"{{"status":412,"code":"precondition","message":"changed",
+                "details":{{"failed":"ifMatch","entry":{entry}}}}}}}"#
+            ),
+        )
+    });
+    let mut r = server.remote();
+    let e = r
+        .replace_content(
+            &RemoteId("812".into()),
+            &FileCondition::IfMatch(Etag("e1".into())),
+            b"test",
+            hash(),
+            6,
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), Some(&ErrorCode::Precondition));
+    assert_eq!(
+        e.entry().and_then(|e| e.etag.clone()),
+        Some(Etag("e7".into()))
+    );
+}
+
+#[test]
+fn another_instance_stops_everything_and_a_stranger_is_a_lost_answer() {
+    let server = Server::start(|s| match s.target.as_str() {
+        "/api/v1/sync/hello" => Reply::json(200, &hello_body(None)),
+        "/api/v1/sync/mounts" => Reply::json(200, r#"{"mountsTag":"m","mounts":[]}"#)
+            .without_instance()
+            .header("X-Hearth-Instance", "another"),
+        // A captive portal: a redirect, and a page.
+        "/api/v1/sync/files/1" => Reply::json(302, "")
+            .without_instance()
+            .header("Location", "/api/v1/sync/hello"),
+        _ => Reply::json(200, "<html>").without_instance(),
+    });
+    let mut r = server.remote();
+    r.hello().unwrap();
+    assert_eq!(
+        r.mounts().unwrap_err(),
+        RemoteError::InstanceChanged("another".into())
+    );
+    assert!(matches!(
+        r.entry(&RemoteId("1".into())).unwrap_err(),
+        RemoteError::Lost(_)
+    ));
+    assert!(matches!(
+        r.entry(&RemoteId("2".into())).unwrap_err(),
+        RemoteError::Lost(_)
+    ));
+    // The redirect was not followed.
+    assert_eq!(server.to("/api/v1/sync/hello").len(), 1);
+}
+
+#[test]
+fn a_server_that_does_not_answer_is_a_lost_answer() {
+    // A port nothing listens on.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let origin = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    let mut r = HttpRemote::new(
+        origin,
+        UA,
+        MemTokenStore {
+            token: Some(StoredToken {
+                token: TOKEN.into(),
+                since_s: 0,
+            }),
+            ..MemTokenStore::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(r.mounts().unwrap_err(), RemoteError::Lost(_)));
+}
+
+/// A server that rotates: hello with a period of 30 days, a rotation
+/// answering `rotate_status`, and mounts.
+fn rotating_server(rotate_status: u16) -> Server {
+    Server::start(move |s| match s.target.as_str() {
+        "/api/v1/sync/hello" => Reply::json(200, &hello_body(Some(30))),
+        "/api/v1/sync/device/token/rotate" if rotate_status == 200 => {
+            Reply::json(200, &format!(r#"{{"token":"{TOKEN_2}"}}"#))
+        }
+        "/api/v1/sync/device/token/rotate" => Reply::json(
+            rotate_status,
+            &format!(r#"{{"status":{rotate_status},"code":"error","message":"x"}}"#),
+        ),
+        _ => Reply::json(200, r#"{"mountsTag":"m_1","mounts":[]}"#),
+    })
+}
+
+fn bearer(s: &Seen) -> &str {
+    s.header("authorization")
+        .unwrap()
+        .trim_start_matches("Bearer ")
+}
+
+#[test]
+fn the_token_is_rotated_when_due_stored_and_only_then_used() {
+    let server = rotating_server(200);
+    let now = Arc::new(AtomicI64::new(1_000_000 + 29 * 86_400));
+    let clock = Arc::clone(&now);
+    let mut r = server
+        .remote()
+        .with_clock(Box::new(move || clock.load(Ordering::SeqCst)));
+    r.hello().unwrap();
+    r.mounts().unwrap();
+    assert!(server.to("/api/v1/sync/device/token/rotate").is_empty());
+    now.store(1_000_000 + 30 * 86_400, Ordering::SeqCst);
+    r.mounts().unwrap();
+    r.mounts().unwrap();
+    let rotations = server.to("/api/v1/sync/device/token/rotate");
+    assert_eq!(rotations.len(), 1);
+    assert_eq!(rotations[0].method, "POST");
+    // The rotation is asked with the old token; what follows uses the new.
+    assert_eq!(bearer(&rotations[0]), TOKEN);
+    let mounts = server.to("/api/v1/sync/mounts");
+    assert_eq!(bearer(&mounts[0]), TOKEN);
+    assert_eq!(bearer(&mounts[1]), TOKEN_2);
+    assert_eq!(bearer(&mounts[2]), TOKEN_2);
+    let stored = r.tokens().token.clone().unwrap();
+    assert_eq!(stored.token, TOKEN_2);
+    assert_eq!(stored.since_s, 1_000_000 + 30 * 86_400);
+}
+
+#[test]
+fn a_token_that_could_not_be_stored_is_not_used() {
+    let server = rotating_server(200);
+    let mut r = server
+        .remote_with(MemTokenStore {
+            token: Some(StoredToken {
+                token: TOKEN.into(),
+                since_s: 0,
+            }),
+            fail_saves: true,
+            ..MemTokenStore::default()
+        })
+        .with_clock(Box::new(|| 40 * 86_400));
+    r.hello().unwrap();
+    r.mounts().unwrap();
+    r.mounts().unwrap();
+    let mounts = server.to("/api/v1/sync/mounts");
+    assert_eq!(bearer(&mounts[0]), TOKEN);
+    assert_eq!(bearer(&mounts[1]), TOKEN);
+    // Tried once, then left for later: not before every request.
+    assert_eq!(server.to("/api/v1/sync/device/token/rotate").len(), 1);
+    assert_eq!(r.tokens().token.as_ref().unwrap().token, TOKEN);
+}
+
+#[test]
+fn a_failed_rotation_fails_nothing_else() {
+    let server = rotating_server(500);
+    let mut r = server
+        .remote()
+        .with_clock(Box::new(|| 1_000_000 + 31 * 86_400));
+    r.hello().unwrap();
+    r.mounts().unwrap();
+    r.mounts().unwrap();
+    assert_eq!(server.to("/api/v1/sync/device/token/rotate").len(), 1);
+    assert_eq!(r.tokens().saves, 0);
+    assert!(
+        server
+            .to("/api/v1/sync/mounts")
+            .iter()
+            .all(|s| bearer(s) == TOKEN)
+    );
+}
+
+#[test]
+fn a_wait_is_answered_and_names_what_changed() {
+    let server = Server::start(|_| {
+        Reply::json(
+            200,
+            r#"{"changed":["home"],"mountsChanged":true,"mountsTag":"m_2"}"#,
+        )
+    });
+    let mut r = server.remote();
+    let a = r.wait(&cursors(), "m_1", 5).unwrap();
+    assert_eq!(a.changed, vec![MountId("home".into())]);
+    assert!(a.mounts_changed);
+    assert_eq!(a.mounts_tag, "m_2");
+    assert_eq!(
+        server.seen()[0].json(),
+        serde_json::json!({"cursors":{"home":"c1.abc"},"mountsTag":"m_1","wait":5})
+    );
+}
+
+#[test]
+fn an_interrupted_wait_says_nothing_new_and_its_request_is_taken_up_again() {
+    let server = Server::start(|_| {
+        Reply::json(
+            200,
+            r#"{"changed":["home"],"mountsChanged":false,"mountsTag":"m_1"}"#,
+        )
+        .after(Duration::from_millis(1500))
+    });
+    let mut r = server.remote();
+    let gate = r.wait_gate();
+    let interrupter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        gate.interrupt();
+    });
+    let started = Instant::now();
+    let a = r.wait(&cursors(), "m_1", 30).unwrap();
+    interrupter.join().unwrap();
+    assert!(started.elapsed() < Duration::from_millis(1400));
+    assert_eq!(a.changed, Vec::<MountId>::new());
+    assert!(!a.mounts_changed);
+    assert_eq!(a.mounts_tag, "m_1");
+    // The same question again: no second request; the first one's answer.
+    let a = r.wait(&cursors(), "m_1", 30).unwrap();
+    assert_eq!(a.changed, vec![MountId("home".into())]);
+    assert_eq!(server.seen().len(), 1);
+    // Another question is a new request.
+    let other = vec![(MountId("home".into()), Cursor("c1.def".into()))];
+    r.wait(&other, "m_1", 30).unwrap();
+    assert_eq!(server.seen().len(), 2);
+}
+
+#[test]
+fn an_interrupt_before_the_wait_ends_the_next_wait_once() {
+    let server = Server::start(|_| Reply::json(200, QUIET_WAIT).after(Duration::from_millis(700)));
+    let mut r = server.remote();
+    r.wait_gate().interrupt();
+    let started = Instant::now();
+    let a = r.wait(&cursors(), "m_1", 30).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(600));
+    assert_eq!(a.changed, Vec::<MountId>::new());
+    // Taken once: the next wait stays for its answer.
+    let started = Instant::now();
+    r.wait(&cursors(), "m_1", 30).unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert_eq!(server.seen().len(), 1);
+}
+
+#[test]
+fn a_wait_ended_by_a_stopping_server_says_nothing_new() {
+    let server = Server::start(|_| Reply::json(200, ""));
+    let mut r = server.remote();
+    let a = r.wait(&cursors(), "m_1", 5).unwrap();
+    assert_eq!(a.changed, Vec::<MountId>::new());
+    assert_eq!(a.mounts_tag, "m_1");
+}
+
+#[test]
+fn a_wait_refused_because_the_token_ended_says_so() {
+    let server = Server::start(|_| {
+        Reply::json(
+            401,
+            r#"{"status":401,"code":"unauthorized","message":"signed out"}"#,
+        )
+    });
+    let mut r = server.remote();
+    let e = r.wait(&cursors(), "m_1", 5).unwrap_err();
+    assert_eq!(e.code(), Some(&ErrorCode::Unauthorized));
+}
+
+#[test]
+fn a_device_is_connected_by_grant_and_verifier() {
+    let server = Server::start(|s| match s.target.as_str() {
+        "/api/v1/sync/hello" => Reply::json(200, &hello_body(None)),
+        "/api/v1/sync/device/grants" => Reply::json(
+            201,
+            r#"{"grant":"g_1","code":"KXTR-4492","verifyUrl":"https://h/connect/g_1",
+                "expiresIn":600,"interval":5}"#,
+        ),
+        _ => Reply::json(
+            200,
+            &format!(
+                r#"{{"token":"{TOKEN}","device":{{"id":"d_81","name":"Laptop",
+                "platform":"linux","created":1}},"user":{{"id":"5","username":"ada",
+                "displayName":"Ada"}},"scopes":["sync"],"instanceId":"{INSTANCE}"}}"#
+            ),
+        ),
+    });
+    let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
+    let grant = sign_in
+        .start("Laptop", "linux", "hearth-sync/0.0.0")
+        .unwrap();
+    assert_eq!(grant.code, "KXTR-4492");
+    let Poll::Connected(c) = sign_in.poll(&grant).unwrap() else {
+        panic!("not connected");
+    };
+    assert_eq!(c.token.token, TOKEN);
+    assert_eq!(c.device.id, "d_81");
+    assert_eq!(c.username, "ada");
+    // The challenge sent first is the SHA-256 of the verifier sent last.
+    let start = &server.to("/api/v1/sync/device/grants")[0];
+    let poll = &server.to("/api/v1/sync/device/token")[0];
+    let verifier = poll.json()["verifier"].as_str().unwrap().to_owned();
+    assert_eq!(verifier.len(), 43);
+    let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(sha2::Sha256::digest(verifier.as_bytes()));
+    assert_eq!(start.json()["challenge"], expected.as_str());
+    assert_eq!(start.header("authorization"), None);
+    assert!(!format!("{grant:?}").contains(&verifier));
+}
+
+#[test]
+fn a_grant_pending_denied_and_expired() {
+    let server = Server::start(|s| match s.target.as_str() {
+        "/api/v1/sync/hello" => Reply::json(200, &hello_body(None)),
+        "/api/v1/sync/device/grants" => Reply::json(
+            201,
+            r#"{"grant":"g_1","code":"A","verifyUrl":"u","expiresIn":600,"interval":5}"#,
+        ),
+        _ => Reply::json(202, r#"{"state":"pending"}"#),
+    });
+    let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
+    let grant = sign_in.start("Laptop", "linux", "c").unwrap();
+    assert!(matches!(sign_in.poll(&grant), Ok(Poll::Pending)));
+    for (status, code, want) in [
+        (403, "grant_denied", GrantError::Denied),
+        (410, "grant_expired", GrantError::Expired),
+        (404, "not_found", GrantError::Gone),
+    ] {
+        let server = Server::start(move |s| match s.target.as_str() {
+            "/api/v1/sync/hello" => Reply::json(200, &hello_body(None)),
+            "/api/v1/sync/device/grants" => Reply::json(
+                201,
+                r#"{"grant":"g_1","code":"A","verifyUrl":"u","expiresIn":600,"interval":5}"#,
+            ),
+            _ => Reply::json(
+                status,
+                &format!(r#"{{"status":{status},"code":"{code}","message":"x"}}"#),
+            ),
+        });
+        let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
+        let grant = sign_in.start("Laptop", "linux", "c").unwrap();
+        assert_eq!(sign_in.poll(&grant).unwrap_err(), want);
+    }
+}

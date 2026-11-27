@@ -7,9 +7,11 @@ servers, and the phone app with its file providers.
 
 Status: early. The core (the engine's state machine, planner and
 executor), its state database and the reference model with its checkers
-exist. The core is tested against a fake disk and a fake Hearth; the
-simulator that runs it against the model is being built. There is no real
-file system or HTTP code yet, so it does not sync real folders yet.
+exist, and a first client for Linux: the real file system, Hearth's API
+over HTTP and the `hearth-sync` command. It is under test and is not
+ready for files that matter: it has synced generated files only, and
+must not be given anything without a backup until the checks of the
+plan are passed.
 
 ## What it is built to do
 
@@ -76,8 +78,20 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
-- `crates/fs`, `crates/remote`, `crates/sim`, `crates/cli`, `crates/ffi`
-  and `crates/desktop` are placeholders so far.
+- `crates/fs`: the real file system on Linux. Every path is resolved
+  beneath the sync root without following a link or crossing a mount;
+  files are put in place by one atomic rename that never replaces
+  unseen; the volume is probed for what it does with names; inotify
+  gives hints of what changed.
+- `crates/remote`: Hearth's sync API over HTTP: every request of the
+  contract with its condition, answers checked before they are passed
+  on, the device's sign-in, and its token with rotation.
+- `crates/cli`: `hearth-sync`, the client for servers (see Using it).
+- `crates/sim`, `crates/ffi` and `crates/desktop` are placeholders so
+  far.
+- `docs/client.md`: how the three fit together and what each keeps.
+- `tools/e2e`: runs of the built program against a real Hearth with two
+  devices, with kills, cut connections, a full disk and wrong clocks.
 - `docs/model.md`: the model's rules, the scenario format, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.
 - `docs/observation.md`: what checkers and the simulator can observe.
@@ -86,6 +100,34 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `docs/contract-questions.md`: open questions about the sync API.
 - `docs/decisions.md` and `docs/progress.md`: choices made and why; what
   was done last and what is next.
+
+## Using it
+
+Linux only so far. The folder to sync must exist; the client keeps its
+own files (settings, the device's token, its state) in
+`~/.local/share/hearth-sync`, or in the folder `--home` names.
+
+    hearth-sync connect https://hearth.example ~/Hearth --token-store file
+    hearth-sync run
+
+`connect` prints a page of your Hearth to open and a code to type
+there; the client never sees your password. `run` syncs until stopped.
+
+| Command | What it does |
+| --- | --- |
+| `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--exclude PATH` for folders not to sync) |
+| `run` | Syncs in the foreground until Ctrl-C or `stop` |
+| `status [--json]` | What it is doing; what is not synced and why; conflict copies |
+| `folders`, `folders exclude PATH`, `folders include PATH` | Chooses what is synced |
+| `pause`, `resume` | Stops and starts syncing; kept across restarts |
+| `approve` | Lets a large removal or overwrite that waits for you go on |
+| `confirm-instance`, `confirm-root` | Says a changed server or a replaced folder is the right one |
+| `stop` | Ends the running client |
+| `disconnect [--forget]` | Removes the device from Hearth and forgets it here; the folder stays |
+
+The token is kept in a file only you can read, in the client's own
+folder. Symbolic links and special files are not synced and are listed
+by `status`. See `docs/client.md`.
 
 ## Checking it
 

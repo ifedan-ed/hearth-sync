@@ -68,7 +68,10 @@ fn rename_never_replaces_and_exchange_keeps_both() {
     let (_d, mut fs) = scratch();
     write(&mut fs, &p(&["a"]), b"old");
     write(&mut fs, &p(&["b"]), b"new");
-    assert_eq!(fs.rename_noreplace(&p(&["a"]), &p(&["b"])), Err(FsError::Exists));
+    assert_eq!(
+        fs.rename_noreplace(&p(&["a"]), &p(&["b"])),
+        Err(FsError::Exists)
+    );
     assert_eq!(fs.read(&p(&["b"]), 0, 10).unwrap(), b"new");
     let id_a = fs.stat(&p(&["a"])).unwrap().unwrap().file_id;
     fs.exchange(&p(&["a"]), &p(&["b"])).unwrap();
@@ -134,11 +137,17 @@ fn another_folder_at_the_root_is_not_the_root() {
     assert_eq!(fs.read_marker().unwrap().as_deref(), Some("m1"));
     let root = d.path().join("root");
     std::fs::rename(&root, d.path().join("away")).unwrap();
-    assert_eq!(fs.list_dir(&LocalPath::root()), Err(FsError::RootUnavailable));
+    assert_eq!(
+        fs.list_dir(&LocalPath::root()),
+        Err(FsError::RootUnavailable)
+    );
     assert_eq!(fs.read_marker(), Err(FsError::RootUnavailable));
     // An empty folder where the root was (an unmounted disk's mount point).
     std::fs::create_dir(&root).unwrap();
-    assert_eq!(fs.list_dir(&LocalPath::root()), Err(FsError::RootUnavailable));
+    assert_eq!(
+        fs.list_dir(&LocalPath::root()),
+        Err(FsError::RootUnavailable)
+    );
     assert_eq!(fs.volume(), Err(FsError::RootUnavailable));
     // Writing a marker makes the folder there the root.
     fs.write_marker("m2").unwrap();
@@ -171,16 +180,27 @@ fn removals_keep_to_their_places() {
     let outside = d.path().join("outside");
     std::fs::write(outside.join("precious"), b"x").unwrap();
     fs.mkdir(&p(&[".hearthsync", "held"])).unwrap();
-    fs.mkdir(&p(&[".hearthsync", "held", "2026-11-27"])).unwrap();
-    fs.mkdir(&p(&[".hearthsync", "held", "2026-11-27", "3"])).unwrap();
-    write(&mut fs, &p(&[".hearthsync", "held", "2026-11-27", "3", "f"]), b"x");
+    fs.mkdir(&p(&[".hearthsync", "held", "2026-11-27"]))
+        .unwrap();
+    fs.mkdir(&p(&[".hearthsync", "held", "2026-11-27", "3"]))
+        .unwrap();
+    write(
+        &mut fs,
+        &p(&[".hearthsync", "held", "2026-11-27", "3", "f"]),
+        b"x",
+    );
     std::os::unix::fs::symlink(
         &outside,
         d.path().join("root/.hearthsync/held/2026-11-27/3/link"),
     )
     .unwrap();
-    fs.remove_held(&p(&[".hearthsync", "held", "2026-11-27", "3"])).unwrap();
-    assert!(fs.stat(&p(&[".hearthsync", "held", "2026-11-27", "3"])).unwrap().is_none());
+    fs.remove_held(&p(&[".hearthsync", "held", "2026-11-27", "3"]))
+        .unwrap();
+    assert!(
+        fs.stat(&p(&[".hearthsync", "held", "2026-11-27", "3"]))
+            .unwrap()
+            .is_none()
+    );
     assert!(outside.join("precious").exists());
 }
 
@@ -248,5 +268,73 @@ fn the_watcher_hints_folders_by_their_present_path() {
             "{e:?}"
         );
     }
+    drop(w);
+}
+
+#[test]
+fn names_are_bytes_and_what_cannot_be_a_name_is_refused() {
+    use hearth_sync_core::names::LocalName;
+    let (_d, mut fs) = scratch();
+    // Not UTF-8: Linux holds it, and it comes back byte for byte.
+    let odd = LocalPath(vec![LocalName(vec![b'a', 0xff, 0xfe, b'z'])]);
+    write(&mut fs, &odd, b"x");
+    let list = fs.list_dir(&LocalPath::root()).unwrap();
+    assert!(list.iter().any(|e| e.name.0 == [b'a', 0xff, 0xfe, b'z']));
+    assert_eq!(fs.read(&odd, 0, 10).unwrap(), b"x");
+    // Longer than the volume holds: said as such, never cut short.
+    let long = LocalPath(vec![LocalName(vec![b'n'; 300])]);
+    assert_eq!(fs.create(&long), Err(FsError::NameNotHoldable));
+    assert_eq!(fs.mkdir(&long), Err(FsError::NameNotHoldable));
+    // A component that is not one name never reaches the kernel.
+    for bad in [&b".."[..], b".", b"", b"a/b", b"a\0b"] {
+        let path = LocalPath(vec![LocalName(bad.to_vec())]);
+        assert_eq!(fs.create(&path), Err(FsError::NameNotHoldable), "{bad:?}");
+    }
+    let up = LocalPath(vec![
+        LocalName(b"..".to_vec()),
+        LocalName(b"outside".to_vec()),
+    ]);
+    assert!(fs.list_dir(&up).is_err());
+}
+
+#[test]
+fn a_folder_is_removed_only_when_empty_and_a_file_never_by_that_call() {
+    let (_d, mut fs) = scratch();
+    fs.mkdir(&p(&["d"])).unwrap();
+    write(&mut fs, &p(&["d", "f"]), b"x");
+    assert_eq!(fs.remove_empty_dir(&p(&["d"])), Err(FsError::NotEmpty));
+    assert!(fs.remove_empty_dir(&p(&["d", "f"])).is_err());
+    assert_eq!(fs.read(&p(&["d", "f"]), 0, 1).unwrap(), b"x");
+    assert_eq!(fs.remove_empty_dir(&p(&["none"])), Err(FsError::NotFound));
+}
+
+#[test]
+fn the_watcher_hints_a_tree_that_is_moved_in_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(d.path().join("coming/deep/er")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let timing = Timing {
+        quiet: Duration::from_millis(50),
+        max_delay: Duration::from_millis(500),
+    };
+    let w = Watcher::start(
+        &root,
+        timing,
+        Box::new(move |e| {
+            let _ = tx.send(e);
+        }),
+    )
+    .unwrap();
+    std::fs::rename(d.path().join("coming"), root.join("arrived")).unwrap();
+    assert!(hints(&rx, &WatchEvent::Folder(LocalPath::root())));
+    // The folders that came with it are watched too.
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::write(root.join("arrived/deep/er/f"), b"x").unwrap();
+    assert!(hints(
+        &rx,
+        &WatchEvent::Folder(p(&["arrived", "deep", "er"]))
+    ));
     drop(w);
 }

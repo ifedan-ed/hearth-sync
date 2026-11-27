@@ -1,0 +1,193 @@
+//! The token in a file only its owner can read: the headless client's
+//! store, chosen explicitly at sign-in (docs/sync.md 4.6). Unix only.
+//!
+//! Invariants:
+//!
+//! - The file is replaced whole (written beside itself, flushed, renamed,
+//!   the folder flushed): a reader finds the old token or the new one,
+//!   never part of either, and `save` returns only after the new one
+//!   would survive a power cut.
+//! - The file is made with mode 0600, and a file that others can read is
+//!   refused when loaded, not read.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use crate::token::{StoredToken, TokenStore, TokenStoreError, is_sync_token};
+
+/// The token in a file only its owner can read.
+#[derive(Clone, Debug)]
+pub struct FileTokenStore {
+    path: PathBuf,
+}
+
+fn io(e: &std::io::Error) -> TokenStoreError {
+    TokenStoreError::Io(e.to_string())
+}
+
+impl FileTokenStore {
+    /// The store at `path`. Nothing is read or made yet.
+    #[must_use]
+    pub fn new(path: &Path) -> FileTokenStore {
+        FileTokenStore {
+            path: path.to_path_buf(),
+        }
+    }
+
+    /// The name the new file is written under before it replaces the old.
+    fn fresh_path(&self) -> PathBuf {
+        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
+        name.push(".new");
+        self.path.with_file_name(name)
+    }
+
+    /// Flushes the folder holding the file, so a rename or removal in it
+    /// survives a power cut.
+    fn sync_folder(&self) -> Result<(), TokenStoreError> {
+        let folder = match self.path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        File::open(folder)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| io(&e))
+    }
+}
+
+impl TokenStore for FileTokenStore {
+    fn load(&mut self) -> Result<StoredToken, TokenStoreError> {
+        let mut file = match File::open(&self.path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(TokenStoreError::Missing);
+            }
+            Err(e) => return Err(io(&e)),
+        };
+        let meta = file.metadata().map_err(|e| io(&e))?;
+        if meta.mode() & 0o077 != 0 {
+            return Err(TokenStoreError::Exposed(self.path.display().to_string()));
+        }
+        let mut text = String::new();
+        file.read_to_string(&mut text).map_err(|e| io(&e))?;
+        let stored: StoredToken = serde_json::from_str(&text)
+            .map_err(|_| TokenStoreError::Unreadable("not a token file".into()))?;
+        if !is_sync_token(&stored.token) {
+            return Err(TokenStoreError::Unreadable("not a sync token".into()));
+        }
+        Ok(stored)
+    }
+
+    fn save(&mut self, token: &StoredToken) -> Result<(), TokenStoreError> {
+        let fresh = self.fresh_path();
+        // A leftover from a crash in the middle of an earlier save.
+        match fs::remove_file(&fresh) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&e)),
+        }
+        let text = serde_json::to_string(token).map_err(|e| TokenStoreError::Io(e.to_string()))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&fresh)
+            .map_err(|e| io(&e))?;
+        file.write_all(text.as_bytes()).map_err(|e| io(&e))?;
+        file.sync_all().map_err(|e| io(&e))?;
+        drop(file);
+        fs::rename(&fresh, &self.path).map_err(|e| io(&e))?;
+        self.sync_folder()
+    }
+
+    fn clear(&mut self) -> Result<(), TokenStoreError> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => self.sync_folder(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io(&e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    const TOKEN: &str = "hsd_Q0x0b0mVZ1o1mKf2y8cQ3n9s0W7t5u4e2r1a6d8f0gH";
+
+    /// A scratch folder under the build directory (never /tmp: scratch
+    /// stays on disk), removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let base = std::env::var_os("CARGO_TARGET_TMPDIR")
+                .or_else(|| std::env::var_os("TMPDIR"))
+                .map_or_else(std::env::temp_dir, PathBuf::from);
+            let dir = base.join(format!("token-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_token_is_kept_readable_by_its_owner_only_and_replaced_whole() {
+        let dir = Scratch::new("kept");
+        let mut store = FileTokenStore::new(&dir.0.join("token"));
+        assert_eq!(store.load(), Err(TokenStoreError::Missing));
+        let first = StoredToken {
+            token: TOKEN.into(),
+            since_s: 10,
+        };
+        store.save(&first).unwrap();
+        assert_eq!(store.load().unwrap(), first);
+        let mode = fs::metadata(dir.0.join("token")).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let second = StoredToken {
+            token: TOKEN.replace('Q', "R"),
+            since_s: 20,
+        };
+        // A leftover of a save that died half way does not stand in the way.
+        fs::write(dir.0.join("token.new"), "half").unwrap();
+        store.save(&second).unwrap();
+        assert_eq!(store.load().unwrap(), second);
+        assert!(!dir.0.join("token.new").exists());
+        store.clear().unwrap();
+        assert_eq!(store.load(), Err(TokenStoreError::Missing));
+        store.clear().unwrap();
+    }
+
+    #[test]
+    fn a_file_others_can_read_is_refused() {
+        let dir = Scratch::new("exposed");
+        let path = dir.0.join("token");
+        let mut store = FileTokenStore::new(&path);
+        store
+            .save(&StoredToken {
+                token: TOKEN.into(),
+                since_s: 1,
+            })
+            .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(store.load(), Err(TokenStoreError::Exposed(_))));
+    }
+
+    #[test]
+    fn what_is_not_a_token_is_not_loaded() {
+        let dir = Scratch::new("damaged");
+        let path = dir.0.join("token");
+        fs::write(&path, r#"{"token":"hello","since_s":1}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut store = FileTokenStore::new(&path);
+        assert!(matches!(store.load(), Err(TokenStoreError::Unreadable(_))));
+    }
+}

@@ -60,7 +60,9 @@ impl fmt::Display for ProbeError {
         match self {
             ProbeError::NotAFolder(p) => write!(f, "{p} is not a folder"),
             ProbeError::NotWritable(p) => write!(f, "{p} cannot be written"),
-            ProbeError::NoOpenat2 => write!(f, "this kernel is too old (Linux 5.6 or later is needed)"),
+            ProbeError::NoOpenat2 => {
+                write!(f, "this kernel is too old (Linux 5.6 or later is needed)")
+            }
             ProbeError::NoExchange => write!(
                 f,
                 "this file system cannot swap two files atomically, so a download could not keep what it replaces"

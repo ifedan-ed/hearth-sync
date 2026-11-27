@@ -33,9 +33,9 @@ pub(super) fn map_errno(e: Errno) -> FsError {
 pub(super) fn map_resolve_errno(e: Errno) -> FsError {
     match e {
         Errno::LOOP | Errno::XDEV => FsError::NotAFolder,
-        Errno::NOSYS => FsError::Io(
-            "this kernel has no openat2 (Linux 5.6 or later is required)".into(),
-        ),
+        Errno::NOSYS => {
+            FsError::Io("this kernel has no openat2 (Linux 5.6 or later is required)".into())
+        }
         e => map_errno(e),
     }
 }

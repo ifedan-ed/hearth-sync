@@ -178,10 +178,7 @@ impl State {
                     Ok(_) | Err(Errno::INTR) => {}
                     Err(_) => return,
                 }
-                (
-                    !fds[0].revents().is_empty(),
-                    !fds[1].revents().is_empty(),
-                )
+                (!fds[0].revents().is_empty(), !fds[1].revents().is_empty())
             };
             if stopped {
                 return;

@@ -7,5 +7,22 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# The `Remote` interface and the typed answers this crate fills.
+hearth-sync-core = { path = "../core" }
+# The HTTP client: blocking, like the core's interfaces, with rustls for
+# TLS. No gzip feature: file contents are never compressed on this API
+# (sync-api.md 1.1), and without the feature the client never offers it.
+ureq = { version = "3.1", default-features = false, features = ["rustls"] }
+# The contract's JSON shapes.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The device grant's challenge is the SHA-256 of its verifier (3.1).
+sha2 = "0.10"
+# The verifier's 32 random bytes, from the operating system.
+getrandom = "0.3"
+# base64url without padding, for the verifier and the challenge.
+base64 = "0.22"
+
 [lints]
 workspace = true
