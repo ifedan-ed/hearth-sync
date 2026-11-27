@@ -680,3 +680,40 @@ fn regression_two_folders_moved_into_each_other_and_a_new_one_of_the_name() {
         .expect("settles with nothing stuck");
     }
 }
+
+/// Regressions, from the 20,000-case run that followed the fix above
+/// (2026-11-27): that fix had a folder which cannot yet enter another
+/// (the other sits inside it on disk) wait for that folder alone, where
+/// what frees it may be a third folder moving away; it waited for ever
+/// and was listed as stuck. It waits for any operation to end again,
+/// unless it is the one that steps aside. The two shrunk cases, one from
+/// each of the two properties, on both kinds of volume.
+#[test]
+fn regression_a_folder_waiting_to_enter_one_inside_it_is_freed_by_a_third() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        random_case(
+            rules,
+            3_001_125_816_335_170_200,
+            &[Change::MoveFolder(1, 2), Change::MoveFolder(2, 0)],
+            &[Change::MoveFolder(0, 1)],
+            None,
+        )
+        .expect("settles with nothing stuck");
+        random_case(
+            rules,
+            641_596_828_713_991_269,
+            &[
+                Change::MoveFolder(1, 0),
+                Change::Write(2, 0, 0),
+                Change::MoveFolder(0, 2),
+            ],
+            &[
+                Change::Write(0, 1, 0),
+                Change::MoveFolder(2, 1),
+                Change::Write(1, 0, 0),
+            ],
+            None,
+        )
+        .expect("settles with nothing stuck");
+    }
+}

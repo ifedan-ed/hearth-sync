@@ -1374,11 +1374,15 @@ impl<'a> Planner<'a> {
             let Some(inside) = place.parent else {
                 return Ok(Decision::Wait(None));
             };
+            // Unless this node is the one to step aside, it waits for any
+            // operation to end, not for that folder alone: what lets it
+            // go may be another folder further up moving away (the
+            // folder it should enter may be where it is for good, with
+            // the folders around it changing instead).
             return Ok(
                 match self.wait_or_break_cycle(rec, inside, Blocked::Inside)? {
-                    Target::Free => Decision::Wait(Some(inside)),
-                    Target::Wait(t) => Decision::Wait(t),
                     Target::Instead(d) => d,
+                    Target::Free | Target::Wait(_) => Decision::Wait(None),
                 },
             );
         }
