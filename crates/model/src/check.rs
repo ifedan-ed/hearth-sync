@@ -666,10 +666,12 @@ fn removed_by_write(w: &Write, hearth: &PathTree) -> Vec<(String, Hash)> {
 /// synced content when it was sent; "for a folder's delete the rule
 /// applies to every file in it (R21, part 3)". And R21 part 3 itself,
 /// for what a path can show of it: a folder's delete takes along nothing
-/// that this device lists as kept on Hearth ("a name it cannot hold, the
-/// second of a name clash ... stays on Hearth, and so do the folders
-/// above it"). What is outside sync below the folder is I10's
-/// ([`outside_sync_touched`]).
+/// that this device lists as not synced here ("a name it cannot hold,
+/// the second of a name clash ... stays on Hearth, and so do the folders
+/// above it"; [`Listings::kept_on_hearth`]). A path the disk denies or
+/// Hearth refuses is not that: the person's delete of a folder is still
+/// theirs to send (seed 2621). What is outside sync below the folder is
+/// I10's ([`outside_sync_touched`]).
 ///
 /// "For that entry": a tree by path cannot follow an entry through a
 /// move that this run has not recorded at that path yet (the device
@@ -708,7 +710,7 @@ fn removed_unsynced(step: usize, dev: &str, w: &Write, before: &Snapshot) -> Vec
                 .entries
                 .keys()
                 .filter(|p| *p != &w.path && is_within(p, &w.path))
-                .filter(|p| listings.explains_hearth(p))
+                .filter(|p| listings.kept_on_hearth(p))
                 .map(|p| {
                     violation(
                         Guarantee::I3,
@@ -1070,7 +1072,11 @@ struct SinceLoss<'a> {
 /// The files an act on a device's disk takes out of what that device
 /// syncs: the ones it replaces or deletes ([`crate::outcome::superseded`])
 /// and the ones it renames to a name outside sync, which "is, for sync,
-/// deleted there" (3.17, R21 part 2).
+/// deleted there" (3.17, R21 part 2). Whether the new path is outside
+/// sync is read generously (any name on it that a folder or a file of
+/// that name would have ignored): this list only widens what the device
+/// may then delete on Hearth, and a name that is not ignored after all
+/// is a plain rename, which deletes nothing.
 fn taken_out_of_sync(trace: &Trace, device: &str, act: &Act, before: &Snapshot) -> Vec<Hash> {
     let side = Side::Device(device.to_string());
     let mut out: Vec<Hash> =
@@ -1975,7 +1981,10 @@ fn outside_sync_touched(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
 /// since the last settled point (`deleted`, paths in NFC) and did not
 /// make again, the ones that are back on the device, empty, while
 /// Hearth holds in them something outside sync or something this device
-/// lists as kept there, and that are not listed so. (The other half,
+/// lists as not synced here ([`Listings::kept_on_hearth`]), and that are
+/// not listed so. A folder that stays for an item Hearth refuses writes
+/// to, or the disk denies, is another matter (contract-questions M18
+/// (c); seed 1137). (The other half,
 /// 3.14's folder that stays on the device for its ignored files, needs
 /// no rule of its own: without its listing I8 reports the folder.)
 fn unlisted_kept_folders(
@@ -2003,7 +2012,7 @@ fn unlisted_kept_folders(
         let kept_there = hearth.entries.keys().any(|q| {
             *q != on_hearth
                 && is_within(q, &on_hearth)
-                && (outside_sync(hearth, q, facts.volume) || listings.explains_hearth(q))
+                && (outside_sync(hearth, q, facts.volume) || listings.kept_on_hearth(q))
         });
         let listed = facts
             .device
@@ -2213,6 +2222,21 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
         }
         match at {
             ListedAt::Device(path) => {
+                // A folder made again for what Hearth holds in it (R21
+                // part 3) is on both sides and syncs like any folder:
+                // Hearth may rename it, and the device follows (seed
+                // 408). Only the folder that stays on the device alone,
+                // for its ignored files, is left as it is (3.14).
+                if reason == Reason::KeptForIgnored
+                    && trace
+                        .before(i)
+                        .server
+                        .tree
+                        .get(&listings.to_hearth(path))
+                        .is_some_and(Kind::is_folder)
+                {
+                    continue;
+                }
                 for (touched, kind) in touched_device_item(was, now, &listings, path, reason) {
                     out.push(violation(
                         Guarantee::I10,

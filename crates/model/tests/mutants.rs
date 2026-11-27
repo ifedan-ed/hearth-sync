@@ -411,6 +411,23 @@ fn i3_folder_deleted_over_what_the_device_never_synced() {
 }
 
 #[test]
+fn i3_folder_deleted_over_an_item_the_device_lists_as_kept_on_hearth() {
+    // R21 part 3: "a name it cannot hold ... stays on Hearth, and so do
+    // the folders above it." The item's content is one the device holds
+    // as synced (a copy), so only the listing tells that the entry was
+    // never the device's.
+    bites(
+        Mutant::DeletesFolderOverIgnored,
+        Guarantee::I3,
+        &scenario(
+            "device \"A\" ntfs +0",
+            "",
+            "web mkdir \"d\"\nweb create \"d/a.txt\" c1\nweb copy \"d/a.txt\" \"d/a:b\"\nsettle\n\"A\" delete \"d\"\nsettle",
+        ),
+    );
+}
+
+#[test]
 fn i2_unsynced_file_left_under_its_temporary_name() {
     // R24 (e): at a settled point no unsynced content is in the
     // temporary places.

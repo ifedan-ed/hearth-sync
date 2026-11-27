@@ -373,6 +373,21 @@ impl<'a> Listings<'a> {
         })
     }
 
+    /// Whether the Hearth item at `path` is one this device lists as not
+    /// synced here and kept on Hearth: a name it cannot hold, or the
+    /// second of a name clash, the item itself or a folder above it
+    /// (3.17, R21 part 3 names these; what is outside sync is told by
+    /// its name, not by a listing). An item the device holds under
+    /// another name is not one: it syncs (R10).
+    #[must_use]
+    pub fn kept_on_hearth(&self, path: &str) -> bool {
+        self.hearth.iter().any(|(listed, reason)| {
+            matches!(reason, Reason::DeviceRefused(_) | Reason::NameClash)
+                && is_within(path, listed)
+                && !self.hearth_end_of_pair(listed)
+        })
+    }
+
     /// The listings of device items, for the checks that walk them.
     #[must_use]
     pub fn device_items(&self) -> &[(&'a str, Reason<'a>)] {

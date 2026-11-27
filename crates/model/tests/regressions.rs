@@ -1203,3 +1203,290 @@ fn seed_1311_a_listing_of_hearths_item_is_not_one_of_the_devices_file_there() {
          settle",
     );
 }
+
+/// Seed 219 (I1 reported wrongly: "content c1 ... in neither place"). A
+/// checker fault, in `outcome::check_versions`. A device made a copy of
+/// a file while offline and its root was then replaced: the copy went
+/// with the disk. The check kept the content live because another
+/// device still held it, but that was the other device's synced copy of
+/// a file the web had already edited, only waiting to be replaced.
+/// Fixed: after a replaced root a content stays live as often as
+/// Hearth's files hold it, or another device holds it as a file of its
+/// own; a synced copy stands for Hearth's file and nothing more. Seed
+/// 3588 is the same.
+#[test]
+fn seed_219_a_stale_copy_elsewhere_does_not_keep_a_lost_file_alive() {
+    passes(
+        "device \"Lap\" ext4 +0\n\
+         device \"Desk\" ntfs +19800",
+        "web mkdir \"d1\"\n\
+         web create \"n2\" c1\n\
+         fault \"Lap\" offline\n\
+         fault \"Desk\" offline\n\
+         \"Desk\" copy \"n2\" \"d1/n3\"\n\
+         web edit \"n2\" c6\n\
+         fault \"Desk\" root-replaced\n\
+         confirm \"Desk\"\n\
+         settle",
+    );
+}
+
+/// Seed 3588: see seed 219. Here the files went outside sync first (the
+/// person renamed their folder to an ignored name, which deletes them
+/// on Hearth, R21 part 2) and then went with the replaced root, while
+/// another device, paused for a mass change, still held its copies.
+#[test]
+fn seed_3588_files_renamed_out_of_sync_and_then_lost_with_their_root() {
+    let mut ops = String::from(
+        "web mkdir \"d2\"\n\
+         web create \"d2/n2\" c3\n\
+         web mkdir \"d9\"\n\
+         web create \"d9/n4\" c9\n\
+         web create \"d9/n5\" c10\n",
+    );
+    for i in 6..=54 {
+        let _ = writeln!(ops, "web create \"d9/n{i}\" c{}", i + 14);
+    }
+    ops.push_str(
+        "\"Desk\" delete \"d9\"\n\
+         \"Lap\" rename \"d2\" \"~$lock.docx\"\n\
+         fault \"Lap\" root-replaced\n\
+         confirm \"Lap\"\n\
+         confirm \"Desk\"\n\
+         settle",
+    );
+    passes(
+        "device \"Lap\" hfsplus +0\n\
+         device \"Desk\" ntfs +0",
+        &ops,
+    );
+}
+
+/// Seed 408 (I10 reported: a listed folder "left untouched ... found
+/// None"). A checker fault and a stand-in fault, both from the listing
+/// R21 part 3 adds. A folder the device deleted stays on Hearth for a
+/// file this device cannot hold, and is made again on the device,
+/// listed `kept_for_ignored`. Another device then renames the folder,
+/// in case only. `check_i10` held the folder to "left untouched" like
+/// 3.14's folder that stays on the device alone; but this one is on
+/// both sides and syncs like any folder. And the stand-in kept the
+/// listing under the folder's old path. Fixed in `touched_listed_items`
+/// and in tests/common (the listing follows the folder).
+#[test]
+fn seed_408_a_folder_kept_for_hearths_sake_is_renamed_like_any_folder() {
+    passes(
+        "device \"Lap\" ntfs -18000\n\
+         device \"Phone-1\" ext4 -18000",
+        "web mkdir \"d1\"\n\
+         web create \"d1/Nul.tar.gz\" c9\n\
+         \"Lap\" retype \"d1\" c11\n\
+         \"Phone-1\" rename \"d1\" \"D1\"\n\
+         settle",
+    );
+}
+
+/// Seed 1662 (I1: a version lost). A stand-in fault. Its trees share
+/// node ids between the devices and Hearth. A file the web deleted came
+/// back from a device that had lost its database (R13), and the
+/// stand-in uploaded it under the id of the deleted entry; another
+/// device, which had edited the deleted file, took the file that came
+/// back for the entry it knew and sent its edit over it. On Hearth the
+/// file that comes back is a new entry ("no id is given out twice", R22
+/// part 1), so the edit meets another file at its name and both are
+/// kept. Fixed in tests/common (`forget_identities`): a file whose entry
+/// Hearth has deleted gets an id of its own before it is sent again.
+/// The checker was right.
+#[test]
+fn seed_1662_a_file_that_comes_back_is_a_new_entry() {
+    let mut ops = String::from(
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c1\n\
+         web mkdir \"d11\"\n\
+         web create \"d11/n4\" c16\n",
+    );
+    for i in 5..=54 {
+        let _ = writeln!(ops, "web create \"d11/n{i}\" c{}", i + 19);
+    }
+    ops.push_str(
+        "web delete \"d11\"\n\
+         web delete \"d1/n2\"\n\
+         \"Phone-1\" edit \"d1/n2\" c75\n\
+         fault \"Desk\" db-deleted\n\
+         confirm \"Desk\"\n\
+         confirm \"Phone-1\"\n\
+         settle",
+    );
+    passes(
+        "device \"Desk\" ext4 +19800\n\
+         device \"Phone-1\" ntfs +46800",
+        &ops,
+    );
+}
+
+/// Seed 1240 (I8 and I10 reported). Two stand-in faults. Hearth
+/// refuses writes to a file; the web then renames its folder to an
+/// ignored name, which for the devices deletes the folder (R21 part 2).
+/// The stand-in keeps back what lies under a refused path, on the device
+/// too, and keeps the folder for it. First, it listed the kept-back file
+/// before it had kept the folder, when the file had no path any more,
+/// and so did not list it at all. Second, when one device had sent the
+/// folder up again as a new one, the other kept its own folder beside
+/// Hearth's of the same name, and listed it as held for the file, which
+/// is untrue once Hearth has that folder: the two are one folder (3.5,
+/// "folder and folder"). Fixed in tests/common (`hold_back`,
+/// `keep_folders_of_kept_back`). The checkers were right.
+#[test]
+fn seed_1240_a_kept_back_file_is_listed_by_the_path_it_keeps() {
+    passes(
+        "device \"Desk\" ext4 +46800\n\
+         device \"Phone-1\" ext4 -18000",
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c2\n\
+         admin refuse \"d1/n2\" forbidden\n\
+         web rename \"d1\" \"cache.tmp\"\n\
+         settle",
+    );
+}
+
+/// Seed 1137 (I10 reported wrongly: a folder "not listed" as
+/// `kept_for_ignored`). A checker fault, in the rule R21 part 3 adds.
+/// The person deleted a folder whose file Hearth refuses writes to, so
+/// the file and its folder stay on Hearth. That is not R21's case (the
+/// device syncs the file; Hearth refuses the delete), and the folder is
+/// listed as M18 (c) reads it, not `kept_for_ignored`. Fixed: the rule
+/// asks for the listing only where Hearth holds in the folder something
+/// outside sync, or something the device lists as a name it cannot hold
+/// or the second of a name clash. Seeds 2263 and 3155 are the same.
+#[test]
+fn seed_1137_a_folder_kept_for_a_refused_file_is_not_kept_for_ignored() {
+    passes(
+        "device \"Phone-1\" ext4 +3600",
+        "web mkdir \"d1\"\n\
+         \"Phone-1\" create \"d1/n2\" c8\n\
+         admin refuse \"d1/n2\" quota\n\
+         \"Phone-1\" delete \"d1\"\n\
+         settle",
+    );
+}
+
+/// Seed 2621 (I3 reported wrongly: a folder's delete "while listed as
+/// kept on Hearth"). A checker fault, in the rule R21 part 3 adds. The
+/// person turned a folder into a file, and the disk then denies that
+/// path. The file cannot be read, so it is listed `denied`; the folder
+/// the person deleted is still theirs to delete on Hearth, and what was
+/// in it was synced. The rule took the `denied` listing, which keeps
+/// the device's item back on both sides, for an entry of Hearth's that
+/// the device does not sync. Fixed as for seed 1137.
+#[test]
+fn seed_2621_a_denied_path_does_not_keep_a_deleted_folder_on_hearth() {
+    passes(
+        "device \"Lap\" apfs +19800",
+        "web mkdir \"d1\"\n\
+         web mkdir \"d2\"\n\
+         web create \"d2/n3\" c4\n\
+         web create \"d1/n4\" c5\n\
+         fault \"Lap\" offline\n\
+         \"Lap\" retype \"d2/n3\" c7\n\
+         \"Lap\" retype \"d1\" c9\n\
+         fault \"Lap\" deny \"d1\"\n\
+         settle",
+    );
+}
+
+/// Seed 8712 (I1: a version lost). A fault of the merge, in the synced
+/// tree it hands on (`reconcile`, `settled_base`). A device holds a
+/// file under its old name because it cannot hold Hearth's (`what?`,
+/// R10). The web then moves the file's folder into a folder that waits
+/// on this device for its name, so the file is on Hearth alone and the
+/// device's copy goes. The merge kept the file in the synced tree all
+/// the same ("a listed item keeps its synced state"), and the next
+/// merge read the copy that had gone as deleted by the person: the
+/// delete was sent, and every device lost the file. Fixed: a listed
+/// item keeps its synced state only while the device holds it.
+/// `tests/decision_table.rs` has the merge's own test of it
+/// (`names_an_item_moved_into_a_folder_that_waits...`).
+#[test]
+fn seed_8712_an_item_moved_into_a_waiting_folder_is_not_deleted_on_hearth() {
+    passes(
+        "device \"Lap\" ntfs +46800\n\
+         device \"Desk\" ext4 +3600\n\
+         device \"Phone-1\" ntfs +46800",
+        "web mkdir \"d2\"\n\
+         web create \"n2\" c2\n\
+         web create \"Stra\\u{df}e\" c5\n\
+         web create \"STRA\\u{1e9e}E\" c6\n\
+         web rename \"n2\" \"what?\"\n\
+         \"Lap\" retype \"Stra\\u{df}e\" c11\n\
+         \"Desk\" rename \"what?\" \"d2/what?\"\n\
+         web rename \"d2\" \"Stra\\u{df}e/d2\"\n\
+         settle",
+    );
+}
+
+/// Seed 8451 (I7 reported wrongly: "content c4 ... is on Hearth again").
+/// A checker fault, in `outcome::check_versions`. One device renamed a
+/// file to an ignored name, which deletes it on Hearth (R21 part 2);
+/// another, offline, lost its database and so cannot know of that
+/// delete: its copy comes back (R13). The first person then edited
+/// their file under the ignored name. The check counts live files by
+/// content, took that edit for the end of the content, and called the
+/// file that came back a resurrection. Fixed: what a device's disk
+/// holds, and Hearth lacks at that path, when the device loses its
+/// database may stay on Hearth.
+#[test]
+fn seed_8451_a_file_that_comes_back_after_a_lost_database_may_stay() {
+    passes(
+        "device \"Lap\" ntfs +46800\n\
+         device \"Desk\" apfs -18000",
+        "web mkdir \"d2\"\n\
+         web create \"d2/n2\" c4\n\
+         fault \"Lap\" offline\n\
+         \"Desk\" rename \"d2/n2\" \"d2/.~lock.report.odt#\"\n\
+         fault \"Lap\" db-deleted\n\
+         \"Desk\" edit \"d2/.~lock.report.odt#\" c9\n\
+         settle",
+    );
+}
+
+/// Seed 9809 (the stand-in panicked: two items at one name on a disk).
+/// A fault of the merge, in its last stage (`resolve_device_names`).
+/// The person renamed a file to `Thumbs.db`, an ignored name; the web
+/// then renamed a folder to `thumbs.db`, which is not ignored (the
+/// rules match exact case) and which NTFS holds as the same name. The
+/// merge left names outside sync out of the device's picture, as R21
+/// says, and so did not see that the disk holds the name: it put the
+/// folder on top of the file. Fixed: what the disk holds outside sync
+/// holds its name there; the folder keeps the name it has on this
+/// device, listed (R10).
+#[test]
+fn seed_9809_an_ignored_file_on_the_disk_holds_its_name() {
+    passes(
+        "device \"My:PC|with a name over thirty characters\" ntfs -18000",
+        "web mkdir \"d1\"\n\
+         web create \"n2\" c3\n\
+         \"My:PC|with a name over thirty characters\" rename \"n2\" \"Thumbs.db\"\n\
+         web rename \"d1\" \"thumbs.db\"\n\
+         settle",
+    );
+}
+
+/// Seed 9168 (I10: a `kept_for_ignored` listing that is untrue). A fault
+/// of the merge. The device keeps a folder Hearth deleted, for the
+/// ignored folder in it (3.14); Hearth then has a new folder of the
+/// same name. The merge kept the device's folder for itself, listed,
+/// and made Hearth's wait for the name, as it rightly does for a file
+/// (contract-questions M18 (b)); but two folders of one name are one
+/// folder (3.5, "folder and folder"), and the listing says of a folder
+/// Hearth now has that Hearth does not have it. Fixed in `reconcile`:
+/// the kept folder becomes Hearth's, with what it held outside sync.
+#[test]
+fn seed_9168_a_kept_folder_becomes_hearths_new_folder_of_that_name() {
+    passes(
+        "device \"Lap\" ntfs +0",
+        "web mkdir \"d2\"\n\
+         \"Lap\" mkdir \"d2/.~lock.report.odt#\"\n\
+         web retype \"d2\" c7\n\
+         web retype \"d2\" c13\n\
+         settle",
+    );
+}

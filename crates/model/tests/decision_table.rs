@@ -1022,6 +1022,100 @@ fn r21_an_engine_name_is_listed_where_it_is_the_topmost_name_outside_sync() {
 }
 
 #[test]
+fn names_an_item_moved_into_a_folder_that_waits_is_not_deleted_next_time() {
+    // Seed 8712. The device holds `n2`; Hearth has renamed it to a name
+    // the device cannot hold (R10) and then moved its folder into a
+    // folder that waits on this device for its name. The item is then on
+    // Hearth alone, and so is no longer in the synced tree: kept there,
+    // the next merge would read the device's missing copy as the
+    // person's delete and send it.
+    let ntfs = ctx(Volume::Ntfs, vec![]);
+    let (held, folder, item, waits) = (20, 21, 22, 30);
+    let mut b = IdTree::new();
+    b.insert(held, ROOT, "Report.txt", file("c5"));
+    b.insert(folder, ROOT, "d2", Kind::Folder);
+    b.insert(item, ROOT, "n2", file("c2"));
+    let mut remote = IdTree::new();
+    remote.insert(held, ROOT, "Report.txt", file("c5"));
+    remote.insert(waits, ROOT, "report.txt", Kind::Folder);
+    remote.insert(folder, waits, "d2", Kind::Folder);
+    remote.insert(item, folder, "what?", file("c2"));
+    let s = reconcile(&b, &b, &remote, &ntfs, 100).expect("ok");
+    assert_eq!(s.server, remote);
+    assert_eq!(files(&s.device), want(&[("Report.txt", "c5")]));
+    assert_eq!(s.listed.get(&waits), Some(&Listing::NameClash));
+    assert_eq!(s.base.get(item), None);
+    let again = reconcile(&s.base, &s.device, &s.server, &ntfs, 200).expect("ok");
+    assert_eq!(again.server, remote);
+    assert_eq!(files(&again.device), want(&[("Report.txt", "c5")]));
+}
+
+#[test]
+fn names_an_ignored_file_on_the_disk_holds_its_name() {
+    // Seed 9809. The device's own `Thumbs.db` is outside sync, but it is
+    // on the disk, and NTFS holds `thumbs.db` as the same name. A folder
+    // Hearth renames to `thumbs.db` cannot take the name here: it keeps
+    // the name it has (R10; contract-questions M18 (a)), and a new item
+    // of that name waits on Hearth (3.8).
+    let ntfs = ctx(Volume::Ntfs, vec![]);
+    let (folder, litter, new) = (20, 21, 30);
+    let mut b = IdTree::new();
+    b.insert(folder, ROOT, "d1", Kind::Folder);
+    let mut local = b.clone();
+    local.insert(litter, ROOT, "Thumbs.db", file("c3"));
+    let mut remote = IdTree::new();
+    remote.insert(folder, ROOT, "thumbs.db", Kind::Folder);
+    let s = reconcile(&b, &local, &remote, &ntfs, 100).expect("ok");
+    assert_eq!(s.server, remote);
+    assert_eq!(s.device, local);
+    assert_eq!(s.listed, BTreeMap::from([(folder, Listing::NameClash)]));
+    // A new file of that name on Hearth: it waits there.
+    let mut remote = b.clone();
+    remote.insert(new, ROOT, "thumbs.db", file("c4"));
+    let s = reconcile(&b, &local, &remote, &ntfs, 100).expect("ok");
+    assert_eq!(s.device, local);
+    assert_eq!(s.listed, BTreeMap::from([(new, Listing::NameClash)]));
+    // On ext4 the two are two names, and both arrive.
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let s = reconcile(&b, &local, &remote, &ext4, 100).expect("ok");
+    assert_eq!(s.listed, BTreeMap::new());
+    assert_eq!(
+        files(&s.device),
+        want(&[("Thumbs.db", "c3"), ("thumbs.db", "c4")])
+    );
+}
+
+#[test]
+fn r16_a_folder_kept_for_ignored_files_becomes_hearths_folder_of_that_name() {
+    // Seed 9168. The device keeps a folder Hearth deleted for the
+    // ignored file in it (3.14). When Hearth has a new folder at that
+    // very name, the two are one folder (3.5, "folder and folder"): it
+    // is Hearth's, the ignored file is in it, and nothing is listed.
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let (old, litter, new) = (20, 21, 30);
+    let mut b = IdTree::new();
+    b.insert(old, ROOT, "d2", Kind::Folder);
+    let mut local = b.clone();
+    local.insert(litter, old, "Thumbs.db", file("c3"));
+    let mut remote = IdTree::new();
+    remote.insert(new, ROOT, "d2", Kind::Folder);
+    let s = reconcile(&b, &local, &remote, &ext4, 100).expect("ok");
+    assert_eq!(s.server, remote);
+    assert_eq!(s.listed, BTreeMap::new());
+    let mut expected = remote.clone();
+    expected.insert(litter, new, "Thumbs.db", file("c3"));
+    assert_eq!(s.device, expected);
+    // Two folders made apart on the two sides are one in the same way,
+    // and what the device's held outside sync stays in it.
+    let mut local = IdTree::new();
+    local.insert(old, ROOT, "d2", Kind::Folder);
+    local.insert(litter, old, "Thumbs.db", file("c3"));
+    let s = reconcile(&IdTree::new(), &local, &remote, &ext4, 100).expect("ok");
+    assert_eq!(s.server, remote);
+    assert_eq!(s.device, expected);
+}
+
+#[test]
 fn conflict_copy_numbering_when_the_name_is_taken() {
     let mut b = base();
     b.insert(40, D, &format!("x {COPY}.txt"), file("old"));

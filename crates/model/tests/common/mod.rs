@@ -207,6 +207,8 @@ struct World {
     trace: Trace,
     /// The run was given up ([`Event::Stuck`]): no further op is played.
     stuck: bool,
+    /// Every node id Hearth has held as an entry, so far.
+    ever_on_hearth: BTreeSet<NodeId>,
 }
 
 /// The most rounds of every device after one outside event. The unbroken
@@ -259,6 +261,7 @@ pub(crate) fn run(sc: &Scenario, mutant: Mutant) -> Trace {
             log: Vec::new(),
         },
         stuck: false,
+        ever_on_hearth: BTreeSet::new(),
     };
     for m in w.mounts.clone() {
         if m.present {
@@ -433,6 +436,9 @@ impl World {
 
     fn record(&mut self, event: Event) {
         self.time += 1_000_000;
+        // (Every change of Hearth's tree is followed by a recorded step.)
+        self.ever_on_hearth
+            .extend(self.server.nodes.keys().copied());
         self.trace
             .log
             .push(format!("{} {:?}", self.trace.steps.len(), event));
@@ -728,7 +734,11 @@ impl World {
     /// has that very node at that very place (then the two are compared:
     /// equal contents adopted, different ones a conflict copy); when
     /// Hearth has it elsewhere, or a departed mount does, it gets an id
-    /// of its own (seed 8177).
+    /// of its own (seed 8177). So does one whose entry Hearth has since
+    /// deleted: uploaded again it is a new entry, "no id is given out
+    /// twice" (R22 part 1), and another device that still knows the old
+    /// entry must not take the new one for it (seed 1662: it sent its
+    /// edit of the deleted file over the file that had come back).
     fn forget_identities(&mut self, name: &str) {
         let hidden: BTreeSet<NodeId> = self
             .mounts
@@ -746,11 +756,11 @@ impl World {
                     .iter()
                     .filter(|(id, _)| !d.base.has(**id) && !d.local_only.contains(id))
                     .filter(|(id, n)| {
-                        hidden.contains(id)
-                            || self
-                                .server
-                                .get(**id)
-                                .is_some_and(|s| s.parent != n.parent || s.name != nfc(&n.name))
+                        let there_as_here = self
+                            .server
+                            .get(**id)
+                            .is_some_and(|s| s.parent == n.parent && s.name == nfc(&n.name));
+                        (hidden.contains(id) || self.ever_on_hearth.contains(id)) && !there_as_here
                     })
                     .map(|(id, _)| *id)
                     .collect();
@@ -1042,18 +1052,20 @@ impl World {
             // listed while that is why it is there (R21 part 3): the
             // merge has no memory, and once the folder is back on both
             // sides it sees nothing to say.
+            // (Under the path the folder has when the round is done:
+            // Hearth may rename it meanwhile, seed 408.)
             if why == "kept_for_ignored"
                 && let ListedAt::Device(path) = p
                 && let Some(folder) = lookup(&dev.tree, Namespace::Device(dev.ctx.volume), path)
                 && self.server.has(folder)
-                && s.device.has(folder)
+                && let Some(now) = s.device.path(folder)
                 && self
                     .server
                     .subtree(folder)
                     .iter()
                     .any(|below| !s.device.has(*below))
             {
-                listed.insert(p.clone(), why.clone());
+                listed.insert(ListedAt::Device(now.join("/")), why.clone());
             }
         }
         for id in &dev.local_only {
@@ -1469,6 +1481,8 @@ impl World {
             .copied()
             .collect();
         let mut blocked_nodes: Vec<NodeId> = Vec::new();
+        // Each with the blocked path that covers it and the reason.
+        let mut blocked_why: Vec<(NodeId, String, String)> = Vec::new();
         for id in ids {
             let paths: Vec<String> = [
                 self.server.path(id),
@@ -1515,14 +1529,20 @@ impl World {
                 None => s.base.nodes.remove(&id),
             };
             blocked_nodes.push(id);
+            blocked_why.push((id, root.clone(), reason.clone()));
+        }
+        let kept_folders = self.keep_folders_of_kept_back(dev, s, listed, &blocked_nodes);
+        for (id, root, reason) in &blocked_why {
             // Listed on the side whose path the block covers; when the
             // other side has the item under another path, a pointer there
             // (docs/model-needs.md, "One item under two paths").
             // By the paths the item has when the round is done: a folder
             // above it may move in this very round and carry it along
-            // (seed 43).
-            let device = s.device.path(id).map(|p| p.join("/"));
-            let hearth = s.server.path(id).map(|p| p.join("/"));
+            // (seed 43), or be kept for its sake after all (seed 1240:
+            // listed before its folder was kept, the item had no path
+            // and no listing).
+            let device = s.device.path(*id).map(|p| p.join("/"));
+            let hearth = s.server.path(*id).map(|p| p.join("/"));
             let device_in = device.as_ref().is_some_and(|d| is_within(&nfc(d), root));
             let hearth_in = hearth.as_ref().is_some_and(|h| is_within(h, root));
             if let (true, Some(d)) = (device_in, &device) {
@@ -1539,7 +1559,6 @@ impl World {
                 }
             }
         }
-        let kept_folders = self.keep_folders_of_kept_back(dev, s, listed, &blocked_nodes);
         // Nor a conflict copy of a kept-back item: the item's conflict is
         // not settled while it is kept back, so the merge would make the
         // copy again every round (I9: one copy per losing version; I7: no
@@ -1613,7 +1632,33 @@ impl World {
                 let Some(folder) = dev.tree.get(at) else {
                     break;
                 };
-                if !s.device.has(at) {
+                // A folder of Hearth's that the round puts at this one's
+                // place and name is this folder from now on ("folder and
+                // folder: one folder", 3.5): what stays in it stays in
+                // that one, and nothing is kept beside it (seed 1240: the
+                // device kept its own folder next to Hearth's of the same
+                // name, and listed it as held for the item in it).
+                let key = name_key(dev.ctx.volume, &folder.name);
+                let twin = s
+                    .device
+                    .nodes
+                    .iter()
+                    .find(|(other, n)| {
+                        **other != at
+                            && n.kind.is_folder()
+                            && n.parent == folder.parent
+                            && name_key(dev.ctx.volume, &n.name) == key
+                    })
+                    .map(|(other, _)| *other);
+                if let (false, Some(twin)) = (s.device.has(at), twin) {
+                    for t in [&mut s.device, &mut s.base] {
+                        for n in t.nodes.values_mut() {
+                            if n.parent == at {
+                                n.parent = twin;
+                            }
+                        }
+                    }
+                } else if !s.device.has(at) {
                     s.device.nodes.insert(at, folder.clone());
                     kept_folders.push(at);
                     if let Some(p) = dev.tree.path(at)

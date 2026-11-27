@@ -38,8 +38,18 @@ R41 with what the model does about each or why it is not touched):
   scenario under the seed's name in tests/regressions.rs: 1359 and 1383
   the stand-in, 1300 a checker, 1439 the merge (R18) and then a checker,
   1883 the stand-in and a checker, 1311 the trace's format (a listing
-  did not name its side) and the checker that read it. Two more found
-  on the way: seeds 562 and 563.
+  did not name its side) and the checker that read it.
+- Found by the long runs of this work and kept the same way: seeds 562,
+  563, 219, 3588, 408, 1662, 1240, 1137, 2621, 8451, 8712, 9168 and
+  9809. The merge was at fault in three. In 8712 an item left on Hearth
+  alone, inside a folder that waits for its name, stayed in the synced
+  tree, and the next merge deleted it on Hearth as if the person had.
+  In 9809 a name the disk holds for an ignored file was taken for free.
+  In 9168 a folder kept for its ignored files was held apart from
+  Hearth's new folder of the same name. A checker was at
+  fault in 562, 563, 219 and 3588 (one fault), 408, 1137, 2621 (these
+  three in rules this work had just added, cut back to what R21 says)
+  and 8451; the stand-in in 562, 408, 1662 and 1240.
 - The draft left on this branch by the stopped attempt was read against
   the plan and the contract. Kept: the listings module, the sides of a
   listing, the shared trees of a trace, the bounded runner, the

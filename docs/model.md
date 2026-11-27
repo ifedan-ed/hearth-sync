@@ -52,7 +52,9 @@ such names exactly as it was (R16). Three listings come of it: an entry
 on Hearth that bears an engine name is listed `engine_name` (R21 part
 1; one on a device never is); a folder the device would remove stays
 while ignored files remain in it, listed `kept_for_ignored`, and holds
-its name like any item that stays (M18); and a folder the device
+its name like any item that stays (M18), until Hearth has a folder of
+that name again: then the two are one folder, Hearth's, with the
+ignored files in it; and a folder the device
 deleted stays on Hearth, and is made again on the device, while Hearth
 holds in it anything this device does not sync, listed the same (R21
 part 3).
@@ -104,14 +106,18 @@ part 3).
    holds it); any other item that wants the name is the clash, listed:
    one that is not on the device waits on Hearth, one that is here under
    another name keeps that name while its content goes on syncing (R10;
-   M18); if no item holds the name yet, any one may arrive first.
+   M18); if no item holds the name yet, any one may arrive first. An
+   item outside sync that is on the disk holds its name there like any
+   other (`Thumbs.db` against a `thumbs.db` from Hearth on NTFS).
 
 The device's tree is kept by the names on its disk, never merged by NFC
 (R4). The result carries both trees, the listings, the conflict copies,
 the moves undone, the cells and rules reached, and the synced tree to
-continue from (listed items keep their old synced state, so they are
-decided the same way next time and never retried; an R10 item is synced
-under the name it keeps here).
+continue from (a listed item the device holds keeps its old synced
+state, so it is decided the same way next time and never retried; one
+the outcome leaves on Hearth alone has none, or its missing copy would
+read as the person's delete; an R10 item is synced under the name it
+keeps here).
 
 Conflict copies are named `<stem> (conflict <device>, <yyyy-MM-dd
 HH.mm.ss>)<.ext>` with the device's label (R3: NFC, `< > : " / \ | ? *`
@@ -175,13 +181,13 @@ step, device, path, what was expected and what was found.
 | --- | --- | --- |
 | I1 | At every engine step: content leaving a device is on that device under another name, on Hearth (files, versions, trash) or in its holding area or temporary places (R17), judged by what Hearth holds at that moment (never by a mount's `trash` flag, R37, or by a proof once recorded, R20, R22); no engine step removes a content's last copy anywhere (except a delete on a mount without trash or a replace without versions, which the contract makes final). One allowance, the plan's honest limit: a held copy may go after a person emptied Hearth's trash of that content. At every settled point: every live version is visible. | `check_i1`, `outcome::check_versions` |
 | I2 | At every engine step: a file replaced or removed whose content the synced tree does not record (anywhere: a file the person only renamed is still the synced file) keeps that content at a real name on the device or among Hearth's current files (a conflict copy), or under a journalled temporary name (R24). While it waits there the device does not go idle (no `/sync/wait`, R24 (b)) and, after a crash, sends no request at all before it is out (R24 (d)); it never goes to `held/` unless listed `recovered` (R24 (a), (e)); at `Settled` no unsynced content is in the temporary places. | `check_i2` |
-| I3 | Every write Hearth carried out had its operation's condition (sync-api 8.1), and a file condition named the version Hearth held. Every file content the write removed from Hearth's current files (a replace, a delete, a move's target, every file of a deleted folder: `Write.before` and Hearth's tree before the step) is in the device's synced tree as it stood before the step (R27); a folder's delete takes along nothing the device lists as kept on Hearth (R21 part 3). At every engine step, a content new in the device's synced tree is one its disk and Hearth's current files have both held (R27's second rule). | `check_i3` |
+| I3 | Every write Hearth carried out had its operation's condition (sync-api 8.1), and a file condition named the version Hearth held. Every file content the write removed from Hearth's current files (a replace, a delete, a move's target, every file of a deleted folder: `Write.before` and Hearth's tree before the step) is in the device's synced tree as it stood before the step (R27); a folder's delete takes along nothing the device lists as a name it cannot hold or the second of a name clash (R21 part 3). At every engine step, a content new in the device's synced tree is one its disk and Hearth's current files have both held (R27's second rule). | `check_i3` |
 | I4, I5 | At every step, every file at a real name on any disk and on Hearth holds a content some person saved: on Hearth, otherwise I5; on a device, I5 after an injected corruption, else I4. | `check_i4_i5` |
 | I6 | While a root is missing or replaced, its engine deletes and moves nothing on Hearth. From a restore to the next settled point every device is held to a resync without history (R22): a content that leaves the real names of its disk is among Hearth's current files or has been since the restore (versions and trash are not enough); a content its request removes from Hearth's current files is one its own person replaced, deleted or took out of sync since the restore. | `check_i6`, `resync_without_history` |
 | I7 | After `Settled`, until an event gives a device something to do: only `/sync/wait`, at most one `/sync/ack` per mount, at most one token rotation, and a write that retries an item listed `refused:locked`, `refused:quota` or `refused:scan_unavailable` (R25); no read of the feed, the tree or the mounts, no download, no disk change. A recorded network change gives a device nothing to do, so the same holds after it. The settle took at most the bound of engine steps; the runner did not give up (`Event::Stuck`). The exact outcome where fixed; no superseded content back on Hearth. | `check_i7_quiescence`, `outcome` |
 | I8 | At `Settled`: Hearth's names in NFC; every item on a device on Hearth with the same content at the path it stands for (its own in NFC, or through the pair of an item kept under another name, R10), never two device items for one Hearth item (R4); every Hearth item on the device so; names outside sync left out on both sides (R16, R21); the synced tree recording each. The only differences allowed are those a listing explains by its own rule. | `check_i8`, `listing` |
 | I9 | At `Settled`: no content more often than made (after a resync without history: than the disks and Hearth held, which is R22's "the conflict copies of part 2 and no others"); engine-made conflict names well formed with a device of the run. | `check_i9` |
-| I10 | At every settled point every listing is true of its item, on the side it belongs to; no name outside sync is listed, except that every entry on Hearth with an engine name must be listed `engine_name` (R21 part 1); every name on Hearth is one a person gave or a conflict copy name (R15). At every engine step: a listed device item is exactly as it was (for R10 its place and kind: the content syncs); a Hearth item that waits for its name is not written by the device that lists it, unless it steps aside as a conflict copy for an item that device moves onto its very name (3.5 creation rows, R11); a recovered content stays in the holding area; nothing outside sync is uploaded, downloaded, deleted, moved or overwritten on either side (R14, R16, R21 part 2); a folder newly listed `no_longer_shared` is that of a mount that left (R6, R31). | `check_i10`, `listing` |
+| I10 | At every settled point every listing is true of its item, on the side it belongs to; no name outside sync is listed, except that every entry on Hearth with an engine name must be listed `engine_name` (R21 part 1); a folder the device's person deleted that is back on the device, empty, while Hearth holds in it something outside sync, a name the device cannot hold or the second of a name clash, is listed `kept_for_ignored` (R21 part 3); every name on Hearth is one a person gave or a conflict copy name (R15). At every engine step: a listed device item is exactly as it was (for R10 its place and kind: the content syncs; a folder kept for Hearth's sake is on both sides and syncs like any folder); a Hearth item that waits for its name is not written by the device that lists it, unless it steps aside as a conflict copy for an item that device moves onto its very name (3.5 creation rows, R11); a recovered content stays in the holding area; nothing outside sync is uploaded, downloaded, deleted, moved or overwritten on either side (R14, R16, R21 part 2); a folder newly listed `no_longer_shared` is that of a mount that left (R6, R31). | `check_i10`, `listing` |
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place. | `check_i11` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13: a delete not sent before the loss is not known as one; the file comes back). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs. | `check_i13` |

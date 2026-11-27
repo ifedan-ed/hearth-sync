@@ -35,6 +35,10 @@ runner records a step for:
   removed. Several invisible system calls may share one step; two
   visible changes must not (I4 is checked between steps);
 - a purge of the holding area (`EngineAction::Purge`);
+- anything else an engine does that changes what a snapshot shows of
+  it (`EngineAction::Note`): a commit that changes its synced tree or
+  its listings shows at a step of that engine, never at somebody else's
+  (I3 reads the synced tree before and after each engine step, R27);
 - `Event::Settled` once the scenario's `settle` has been carried out:
   faults stopped, every device online, its root back, nothing left to
   do. A paused device must have been confirmed first (the scenario says

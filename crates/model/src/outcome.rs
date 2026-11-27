@@ -346,13 +346,17 @@ pub(crate) fn superseded(
 }
 
 /// After a lost database: every file on `disk` whose content is not
-/// Hearth's at its path is kept (as a conflict copy, I12), so its content
-/// is live at least once. "At its path" is as the device compares names
-/// ([`name_key`]): a folder Hearth renamed in case only is the same
-/// folder to a device whose volume folds case, and what is in it is
-/// found there (seed 7797).
+/// Hearth's at its path is kept (as a conflict copy, or uploaded again:
+/// I12, R13), so its content is live at least once, and it may stay on
+/// Hearth whatever a person does to another file with the same content
+/// (`may_stay`; seed 8451: the file that came back was a copy of one a
+/// person had renamed out of sync and then edited). "At its path" is as
+/// the device compares names ([`name_key`]): a folder Hearth renamed in
+/// case only is the same folder to a device whose volume folds case, and
+/// what is in it is found there (seed 7797).
 fn keep_what_differs(
     live: &mut Live,
+    may_stay: &mut BTreeSet<Hash>,
     disk: &PathTree,
     hearth: &PathTree,
     volume: Option<crate::name::Volume>,
@@ -376,8 +380,22 @@ fn keep_what_differs(
         {
             let e = live.entry(h.clone()).or_insert(0);
             *e = (*e).max(1);
+            may_stay.insert(h.clone());
         }
     }
+}
+
+/// How many files with content `h` device `d` holds that are its own:
+/// not recorded in its synced tree with that content at their path, so
+/// not merely its copy of a file of Hearth's.
+fn files_of_its_own(d: &crate::trace::DeviceView, h: &Hash) -> usize {
+    d.tree
+        .entries
+        .iter()
+        .filter(|(path, kind)| {
+            kind.hash() == Some(h) && d.synced.hash_at(&nfc_path(path)) != Some(h)
+        })
+        .count()
 }
 
 /// The contents a device holds in its holding area listed `recovered`
@@ -451,7 +469,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 && d.root == RootState::Present
             {
                 let volume = trace.scenario.device(&dev).map(|spec| spec.volume);
-                keep_what_differs(&mut live, &d.tree, &step.after.server.tree, volume);
+                keep_what_differs(
+                    &mut live,
+                    &mut may_stay,
+                    &d.tree,
+                    &step.after.server.tree,
+                    volume,
+                );
                 lost_db.remove(&dev);
             }
         }
@@ -532,25 +556,28 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // The files of the old root went with it, by an act
                 // outside the engine (an unplugged disk, a folder
                 // replaced). Each content that disk held stays live only
-                // as often as a person can still see it elsewhere: on
-                // Hearth or on another device's disk, counted as the most
-                // any one of them holds (one synced file is on all of
-                // them). A holding area is not such a place: what an
-                // engine holds is what it took away, and a version kept
-                // alive only by the lost disk (a file that differed after
-                // a lost database, seed 298) is gone with that disk.
+                // as often as a person can still see it elsewhere: among
+                // Hearth's files, or on another device's disk as a file
+                // of that device's own (one its synced tree does not
+                // record at that path), counted as the most any one of
+                // them holds. Another device's synced copy stands for
+                // Hearth's file and nothing more: where Hearth has since
+                // replaced or deleted it, that copy is only waiting to
+                // go (seeds 219, 3588). A holding area is not such a place:
+                // what an engine holds is what it took away, and a version
+                // kept alive only by the lost disk (a file that differed
+                // after a lost database, seed 298) is gone with that disk.
                 // Contents the old root did not hold are not touched.
                 if let Some(old) = last_disk.get(device) {
                     for h in old.hash_counts().into_keys() {
-                        let elsewhere = std::iter::once(&step.after.server.tree)
-                            .chain(
-                                step.after
-                                    .devices
-                                    .iter()
-                                    .filter(|(name, _)| *name != device)
-                                    .map(|(_, d)| &d.tree),
-                            )
-                            .map(|t| t.hash_counts().get(&h).copied().unwrap_or(0))
+                        let on_hearth = step.after.server.tree.hash_counts().get(&h).copied();
+                        let elsewhere = step
+                            .after
+                            .devices
+                            .iter()
+                            .filter(|(name, _)| *name != device)
+                            .map(|(_, d)| files_of_its_own(d, &h))
+                            .chain(on_hearth)
                             .max()
                             .unwrap_or(0);
                         if let Some(n) = live.get_mut(&h) {
@@ -657,7 +684,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 match step.after.device(device) {
                     Some(d) if d.root == RootState::Present => {
                         let volume = trace.scenario.device(device).map(|spec| spec.volume);
-                        keep_what_differs(&mut live, &d.tree, &step.after.server.tree, volume);
+                        keep_what_differs(
+                            &mut live,
+                            &mut may_stay,
+                            &d.tree,
+                            &step.after.server.tree,
+                            volume,
+                        );
                     }
                     _ => {
                         lost_db.insert(device.clone());

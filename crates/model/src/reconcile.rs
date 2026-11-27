@@ -386,9 +386,10 @@ pub struct Settled {
     /// any other member is equally right.
     pub device_alternatives: Vec<BTreeSet<NodeId>>,
     /// The synced tree afterwards: what both sides hold at one place with
-    /// one content, and for a listed item that was synced before, its
-    /// synced state as it was, so that the next merge decides it the same
-    /// way again (a refused item is never retried, sync-api 13).
+    /// one content, and for a listed item that was synced before and is
+    /// still on the device, its synced state as it was, so that the next
+    /// merge decides it the same way again (a refused item is never
+    /// retried, sync-api 13).
     pub base: IdTree,
     /// Device nodes that got a new id (old to new): an item under an
     /// ignored name on one side is told apart from the node the other
@@ -442,8 +443,15 @@ fn settled_base(out: &Settled, old_base: &IdTree) -> IdTree {
             base.nodes.insert(*id, s.clone());
         }
     }
+    // A listed item the device still holds keeps its synced state as it
+    // was. One the outcome leaves on Hearth alone has none: the device's
+    // copy went by this very merge (the item now lies inside a folder
+    // that waits on Hearth), and kept in the synced tree it would read as
+    // deleted by the person next time, and be deleted on Hearth (seed
+    // 8712).
     for id in out.listed.keys() {
         if !base.has(*id)
+            && out.device.has(*id)
             && let Some(old) = old_base.get(*id)
         {
             base.nodes.insert(*id, old.clone());
@@ -898,25 +906,49 @@ pub fn reconcile(
     // that it holds its name on the device like any item that stays: an
     // item of Hearth's that then wants the name is the clash and waits
     // (stage 8), instead of landing on top of the folder.
+    //
+    // Unless Hearth has a folder of its own at that very place and name
+    // by now: then the two are one folder (3.5, "folder and folder: one
+    // folder"), Hearth's, and what the device's held outside sync is in
+    // that one from now on (seed 9168).
+    let mut merged: BTreeMap<NodeId, NodeId> = BTreeMap::new();
     for id in &ignored_local {
         let mut at = all_local.get(*id).map_or(ROOT, |n| n.parent);
         while at != ROOT {
             let Some(folder) = all_local.get(at) else {
                 break;
             };
-            if !ignored_local.contains(&at)
-                && let Some(d) = decided.get_mut(&at)
-                && !d.alive
-            {
-                d.alive = true;
-                d.device_only = true;
-                d.device = Node {
-                    parent: folder.parent,
-                    name: nfc(&folder.name),
-                    kind: Kind::Folder,
-                };
-                d.server = d.device.clone();
-                out.listed.insert(at, Listing::KeptForIgnored);
+            let removed =
+                !ignored_local.contains(&at) && decided.get(&at).is_some_and(|d| !d.alive);
+            let twin = decided
+                .iter()
+                .find(|(other, d)| {
+                    **other != at
+                        && d.alive
+                        && d.is_folder
+                        && !d.device_only
+                        && d.server.parent == folder.parent
+                        && d.server.name == nfc(&folder.name)
+                })
+                .map(|(other, _)| *other);
+            match (removed, twin) {
+                (true, Some(twin)) => {
+                    merged.insert(at, twin);
+                }
+                (true, None) => {
+                    if let Some(d) = decided.get_mut(&at) {
+                        d.alive = true;
+                        d.device_only = true;
+                        d.device = Node {
+                            parent: folder.parent,
+                            name: nfc(&folder.name),
+                            kind: Kind::Folder,
+                        };
+                        d.server = d.device.clone();
+                    }
+                    out.listed.insert(at, Listing::KeptForIgnored);
+                }
+                (false, _) => {}
             }
             at = folder.parent;
         }
@@ -1021,10 +1053,31 @@ pub fn reconcile(
     decided.extend(copies);
 
     // Stage 7: two nodes wanting one name on Hearth (3.5, "Creations").
-    resolve_server_clashes(&mut decided, base, local, remote, ctx, &mut out)?;
+    resolve_server_clashes(
+        &mut decided,
+        base,
+        local,
+        remote,
+        ctx,
+        &mut out,
+        &mut merged,
+    )?;
 
     // Stage 8: what this device cannot hold (3.8).
-    resolve_device_names(&mut decided, local, ctx, &mut out);
+    // What the disk holds outside sync holds its name there all the
+    // same: (folder, name as the volume keys it), the folder being the
+    // one it is in once folders have become one.
+    let held_outside: BTreeSet<(NodeId, String)> = ignored_local
+        .iter()
+        .filter_map(|id| all_local.get(*id))
+        .map(|n| {
+            (
+                merged_into(&merged, n.parent),
+                name_key(ctx.volume, &n.name),
+            )
+        })
+        .collect();
+    resolve_device_names(&mut decided, local, &held_outside, ctx, &mut out);
 
     // R21 part 3, for what stage 8 leaves on Hearth (a name this device
     // cannot hold, the second of a name clash): a folder
@@ -1075,9 +1128,12 @@ pub fn reconcile(
     out.base = settled_base(&out, base);
     // Each side keeps what it holds under ignored names, as it is (R16:
     // never uploaded, downloaded, deleted, moved or overwritten).
+    // (In the folder its folder has become, where two became one.)
     for id in &ignored_local {
         if let Some(n) = all_local.get(*id) {
-            out.device.nodes.insert(*id, n.clone());
+            let mut n = n.clone();
+            n.parent = merged_into(&merged, n.parent);
+            out.device.nodes.insert(*id, n);
         }
     }
     for id in &ignored_remote {
@@ -1135,6 +1191,20 @@ fn engine_named_tops(remote: &IdTree, volume: Volume) -> Vec<NodeId> {
         })
         .map(|(id, _)| *id)
         .collect()
+}
+
+/// The folder that `folder` is once folders that became one are taken
+/// for the one that stays (`merged`: gone to kept).
+fn merged_into(merged: &BTreeMap<NodeId, NodeId>, folder: NodeId) -> NodeId {
+    let mut at = folder;
+    // Each step follows one merge; there are no more than `merged` holds.
+    for _ in 0..=merged.len() {
+        match merged.get(&at) {
+            Some(kept) => at = *kept,
+            None => break,
+        }
+    }
+    at
 }
 
 /// R8's test: on the deleting side the node's folder in the base is gone
@@ -1334,6 +1404,7 @@ fn resolve_server_clashes(
     remote: &IdTree,
     ctx: &DeviceContext,
     out: &mut Settled,
+    merged: &mut BTreeMap<NodeId, NodeId>,
 ) -> Result<(), ModelError> {
     // Each pass removes a node or renames one to a free name, so the
     // loop ends; the bound is a guard against a model bug, not a rule.
@@ -1384,6 +1455,7 @@ fn resolve_server_clashes(
                 if let Some(d) = decided.get_mut(&gone) {
                     d.alive = false;
                 }
+                merged.insert(gone, keeper);
             }
             continue;
         }
@@ -1498,7 +1570,8 @@ fn rename_to_copy(
 
 /// Stage 8: the device's side of names (3.8). Hearth's entries that the
 /// device cannot hold, or that it would hold under the same name as
-/// another item, stay on Hearth and are listed. (The engine's own names
+/// another item (one of sync's, or one the disk holds outside sync:
+/// `held_outside`), stay on Hearth and are listed. (The engine's own names
 /// never reach this stage: they are left out of both pictures with the
 /// ignored names, 3.17 R21.)
 ///
@@ -1509,6 +1582,7 @@ fn rename_to_copy(
 fn resolve_device_names(
     decided: &mut BTreeMap<NodeId, Decided>,
     local: &IdTree,
+    held_outside: &BTreeSet<(NodeId, String)>,
     ctx: &DeviceContext,
     out: &mut Settled,
 ) {
@@ -1558,7 +1632,16 @@ fn resolve_device_names(
             }
         }
         let mut changed = false;
-        for group in groups.into_values().filter(|g| g.len() > 1) {
+        for (name, group) in groups {
+            // An item outside sync that is on the disk under this name
+            // holds it like any other (the disk cannot hold two): every
+            // item that wants the name waits (seed 9809: a folder Hearth
+            // renamed to `thumbs.db` beside the device's own, ignored,
+            // `Thumbs.db` on a volume that holds the two as one).
+            let outside = held_outside.contains(&name);
+            if group.len() < 2 && !outside {
+                continue;
+            }
             let holds_it = |id: &NodeId| {
                 let (Some(here), Some(d)) = (local.get(*id), decided.get(id)) else {
                     return false;
@@ -1568,7 +1651,7 @@ fn resolve_device_names(
             };
             let (holders, claimants): (Vec<NodeId>, Vec<NodeId>) =
                 group.iter().copied().partition(|id| holds_it(id));
-            let waiting: Vec<NodeId> = if holders.is_empty() {
+            let waiting: Vec<NodeId> = if holders.is_empty() && !outside {
                 if claimants.iter().all(|id| !local.has(*id)) {
                     out.device_alternatives
                         .push(group.iter().copied().collect());

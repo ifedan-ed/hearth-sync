@@ -41,6 +41,24 @@ Choices with lasting effect, and why. Newest first.
   folder child by child unless nothing below it changed since the base
   (3.5), and records each round's commit as a step, so that the synced
   tree is seen to change at an engine's step.
+- The merge hands on a synced state for a listed item only while the
+  device holds the item. An item the outcome leaves on Hearth alone
+  (moved there into a folder that waits for its name) has none, or the
+  next merge deletes it on Hearth as if the person had (seed 8712).
+- Names outside sync are left out of what is compared (R21), not out
+  of the disk: an ignored file holds its name on the volume, and an
+  item of Hearth's that wants that name waits or keeps the name it has
+  (seed 9809). And a folder kept for its ignored files is one folder
+  with Hearth's new folder of that name (seed 9168; 3.5, "folder and
+  folder").
+- In the stand-in a file whose entry Hearth has deleted is a new entry
+  when it is sent again (R22 part 1: no id twice). Its trees share ids
+  between devices and Hearth, so this has to be said; an engine gets it
+  from Hearth.
+- After a replaced root or a lost database the version check counts as
+  "still somewhere" only what Hearth's files hold or a device holds as
+  a file of its own: another device's synced copy stands for Hearth's
+  file and nothing more.
 
 ## 2026-11-25: the model's listings name their side; a trace is bounded (sync-model)
 
