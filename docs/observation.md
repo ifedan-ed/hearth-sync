@@ -32,10 +32,22 @@ socket. A host (the CLI, the desktop service, the simulator) owns it and:
    - `Idle { wake_at }`: nothing to do until an event, the time `wake_at`
      (nanoseconds on the `Clock`), or a change on Hearth. The host then
      calls `Engine::wait_remote(&mut env, seconds)`, which is the one
-     request an idle engine makes (`POST /sync/wait`);
-   - `Paused(PauseReason)`: a guard stopped the root or a mount; nothing
-     is changed anywhere until the host calls the matching `Engine::resolve_*`
-     method (for example `approve_mass_change`).
+     request an idle engine makes (`POST /sync/wait`). It answers a
+     `WaitOutcome`: `Answered { news }`, `NotAsked` (nothing was sent:
+     the engine has something to do first), `BackingOff { until_ns }`
+     (nothing was sent: an earlier request's retry time has not come),
+     `Unreachable { retry_at_ns }` (sent and failed) or `Paused`;
+   - `Paused(PauseReason)`: a guard stopped the root; nothing is changed
+     anywhere until the host calls the matching method (`resume`,
+     `approve_mass_change`, `confirm_new_instance`,
+     `confirm_replaced_root`).
+
+docs/core-design.md, "What a host must do", has the host's loop and the
+duties of each interface in full. For a simulator: a network change is
+an event like any other (`Event::NetworkChanged`), after which a settled
+engine sends one wait and nothing else (R25); an engine that is given no
+event and no passing of time makes no request at all once `step` has
+answered `Idle` and `wait_remote` has answered without news.
 
 Because every call to the outside goes through `Env`, and every choice
 between two runnable pieces of work goes through `Scheduler::pick`, the
@@ -81,7 +93,9 @@ and is not called on any hot path.
 | `settled` | True when the last feed answer said `more: false`, no listing is in progress and no departed entry waits (contract 6.6 rule 7). The engine plans only from settled mounts. |
 | `selected` | Whether the person chose to sync it (mounts with `prompt: ask` start unselected). |
 | `perms` | The mount's rights bits (contract 5.2). |
+| `owner_name` | The name to show for whoever a write there counts against (contract 4, `ownerName`). Never compared; the key `owner` is not shown. |
 | `trash`, `versions` | As Hearth reported them. |
+| `held_back` | True while Hearth says the mount's storage is down (503 `unavailable` naming it, R31): its transfers wait together, nothing of it changes on disk, and it is not listed as gone. |
 
 ### NodeView
 
@@ -108,9 +122,20 @@ case-insensitive volume).
 ### OpView
 
 `id` (`OpId`), `kind` (`OpKind`: Download, Upload, UploadNew, MoveLocal,
-MoveRemote, DeleteLocal, DeleteRemote, DeleteRemoteFolder, MkdirLocal,
-MkdirRemote, ConflictAside, CopyRemote), `node`, `state` (the durable
-point reached, as a string for logs), `attempt`, `next_try` (ns or none).
+MoveRemote, DeleteLocal, RemoveLocalFolder, DeleteRemote,
+DeleteRemoteFolder, MkdirLocal, MkdirRemote, ConflictAsideLocal,
+ConflictAsideRemote), `node`, `state` (the durable point reached, as a
+string for logs: `Planned`, `Transferring`, `Verified`, `Swapping`,
+`Swapped`, `Finishing`, `Aborting`), `attempt`, `next_try` (ns or none).
+
+Two states matter to a judge. A `Download` in `Swapping` or `Swapped`
+is between its swap and the check of what it replaced: the replaced
+file may be under `.hearthsync/tmp/<op id>`, the engine does nothing
+else until the check is done, and the operation is in the journal for
+as long as anything is under that name (R24). An `Upload` or
+`UploadNew` in `Aborting` was given up after its session was started:
+its only request is the session's abort, and its node is planned again
+only after Hearth answered it (R26).
 
 Every op that writes to Hearth exposes its condition in
 `OpView.condition: Option<ConditionView>` (`IfMatch(etag)`,
@@ -127,16 +152,42 @@ what the engine had seen (I3).
 `NotSelected`, `Symlink`, `Special`, `E2eeUnsupported`, `MountRootMissing`,
 `KeptForIgnored`, `Recovered`), `reason` (free text for people; it
 begins with the ruling's word where one names it: `other_name`,
-`read_only_move`, `read_only_edit`, `no_longer_shared`),
-`count`.
+`read_only_move`, `read_only_edit`, `no_longer_shared`, `engine_name`,
+`kept_for_ignored`), `count`.
+
+Which listing means what, since the rulings of 2026-11-25:
+
+- `engine_name` (kind `NameNotHoldable`): an entry on Hearth that bears
+  one of the engine's own names; never downloaded (R21). One on the
+  device is not listed: it is in the `ignored` count.
+- `kept_for_ignored` (kind `KeptForIgnored`): a folder that could not be
+  removed because of what the device does not sync: on the device,
+  ignored files remain in it (3.14); on Hearth, the folder was deleted
+  on the device but holds entries the device does not sync, so it stays
+  on Hearth and was made again on the device (R21). Listed while that
+  lasts.
+- `no_longer_shared` (kind `MountGone`): the folder of a mount that
+  left, listed once, at the folder; what is in it is not listed (R6).
+- kind `Recovered`: a file found under one of the engine's temporary
+  names that no operation could examine any more, moved to the holding
+  area and never emptied without proof (R17, R24 (e)).
+- kind `Refused` on a node whose download is between its swap and its
+  check: the disk refuses a step of the check, which is being retried
+  before anything else (R24).
 
 ### HeldView
 
 `id`, `original_path`, `held_path` (under `.hearthsync/held/<date>/`),
 `hash`, `size`, `reason` (`HeldReason`: RemoteDelete, Replaced, Unselected,
 Retired), `at` (ns), `basis` (`PurgeBasis`: why it may be emptied after
-its 7 days: `RemoteTrash`, `RemoteVersions`, `IdenticalReplacement`, or
-`Unproven`, which is never emptied without a hash check against Hearth).
+its 7 days: `RemoteTrash`, `RemoteVersions`, `RemoteFile`,
+`IdenticalReplacement`, or `Unproven`, which is never emptied without a
+hash check against Hearth). `RemoteTrash` is recorded only when a
+`trashed` marker took the entry (R37), never from the mount's `trash`
+flag; a file that left by a `deleted` marker, by a name the device
+ignores, or by a listing that lacked it is `Unproven`. Every basis that
+rests on Hearth becomes `Unproven` when its storage's epoch changes or
+an answer shows the server's past is not the device's (R22).
 
 ### MassChangeView
 

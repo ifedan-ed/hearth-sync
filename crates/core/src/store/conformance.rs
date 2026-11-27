@@ -68,6 +68,7 @@ pub fn dump(store: &dyn Store) -> String {
     ));
     out.push_str(&format!("unselected {:?}\n", store.unselected()));
     out.push_str(&format!("departed {:?}\n", store.remote_departed()));
+    out.push_str(&format!("trashed {:?}\n", store.synced_trashed()));
     out
 }
 
@@ -81,6 +82,8 @@ fn mount(id: &str, root: u64) -> MountRow {
         root_node: NodeId(root),
         local_path: vec![],
         perms: Perms(31),
+        owner: format!("owner-of-{id}"),
+        owner_name: format!("Owner of {id}"),
         trash: true,
         versions: true,
         prompt_ask: false,
@@ -148,6 +151,8 @@ fn synced(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> SyncedRow {
         local_file_id: FileId { volume: 2, id: 3 },
         local_mtime_ns: 9,
         exec: true,
+        // Both values of the mark travel through both stores.
+        trashed: (n % 2 == 1).then(|| RemoteId(format!("was-r{n}"))),
     }
 }
 

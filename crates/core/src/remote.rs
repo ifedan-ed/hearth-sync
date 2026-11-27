@@ -83,6 +83,15 @@ pub struct MountInfo {
     pub path: String,
     /// Rights bits.
     pub perms: u32,
+    /// A key for whoever a write in this mount counts against: equal in
+    /// two mounts exactly when their writes count against the same quota,
+    /// and the same string as a 507's `details.owner`. Compared for
+    /// equality only; never shown, never empty (R35).
+    pub owner: String,
+    /// For showing: a person's display name, or the team folder's,
+    /// library's or storage's name. May change at any time; never compared
+    /// (R35).
+    pub owner_name: String,
     /// Deletes go to the trash.
     pub trash: bool,
     /// Replaced content becomes a version.
@@ -497,6 +506,13 @@ pub struct Details {
     pub lock: Option<Lock>,
     /// Missing chunk numbers (409 `upload_incomplete`).
     pub missing: Vec<u64>,
+    /// The mount whose storage is down (503 `unavailable` naming one,
+    /// section 4 and 14.1): that mount's transfers are held back together;
+    /// it is never read as the mount having left (R31).
+    pub mount: Option<MountId>,
+    /// Whose quota a 507 `quota` counts against: the same key as a
+    /// mount's `owner` (14.2, R35).
+    pub owner: Option<String>,
 }
 
 /// A refusal from Hearth (sync-api.md 1.8).

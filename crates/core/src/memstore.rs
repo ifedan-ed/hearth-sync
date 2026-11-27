@@ -33,6 +33,7 @@ pub struct MemStore {
     local_kids: BTreeMap<NodeId, BTreeMap<NameKey, NodeId>>,
     remote_kids: BTreeMap<RemoteId, BTreeSet<NodeId>>,
     synced_kids: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    synced_trashed: BTreeSet<NodeId>,
     mount_nodes: BTreeMap<MountId, BTreeSet<NodeId>>,
     ops: BTreeMap<OpId, OpRow>,
     transfers: BTreeMap<OpId, TransferRow>,
@@ -176,6 +177,11 @@ impl MemStore {
         }
         if let Some(p) = new.as_ref().and_then(|s| s.parent) {
             self.synced_kids.entry(p).or_default().insert(n);
+        }
+        if new.as_ref().is_some_and(|s| s.trashed.is_some()) {
+            self.synced_trashed.insert(n);
+        } else {
+            self.synced_trashed.remove(&n);
         }
         Ok(old)
     }
@@ -584,6 +590,10 @@ impl Store for MemStore {
             .filter(|r| r.remote.as_ref().is_some_and(|r| r.departed.is_some()))
             .map(|r| r.node)
             .collect())
+    }
+
+    fn synced_trashed(&self) -> StoreResult<Vec<NodeId>> {
+        Ok(self.synced_trashed.iter().copied().collect())
     }
 
     fn unselected(&self) -> StoreResult<Vec<NodeId>> {

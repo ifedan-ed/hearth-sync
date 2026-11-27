@@ -159,6 +159,9 @@ impl<S: Store> Engine<S> {
                 // An upload session is asked for its status and resumed.
                 (OpKind::Upload | OpKind::UploadNew, OpState::Transferring)
                 | (OpKind::Upload | OpKind::UploadNew, OpState::Finishing) => true,
+                // An upload being given up: its session is aborted before
+                // its node is planned again (R26).
+                (OpKind::Upload | OpKind::UploadNew, OpState::Aborting) => true,
                 // A rename into the holding area or a two-step rename may
                 // be half done: their steps look before acting.
                 (OpKind::DeleteLocal | OpKind::MoveLocal, _) => true,
@@ -178,15 +181,21 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::MarkDirty(op.node));
             }
         }
+        // Every listed item is planned again at a start: what the engine
+        // kept in memory about why it waits (the node holding its name, an
+        // owner's full quota) is gone, and the plan finds it again.
+        for p in self.store.problems()? {
+            if let crate::tree::Subject::Node(n) = p.subject {
+                self.with_problem.insert(n);
+                if self.store.node(n)?.is_some() {
+                    batch.push(Write::MarkDirty(n));
+                }
+            }
+        }
         self.commit(batch)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
         self.orphan_temps_pending = true;
-        for p in self.store.problems()? {
-            if let crate::tree::Subject::Node(n) = p.subject {
-                self.with_problem.insert(n);
-            }
-        }
         self.stage = Stage::Window;
         self.mounts_stale = true;
         self.queue_full_scan();

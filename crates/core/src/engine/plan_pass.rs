@@ -30,6 +30,26 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         };
         let in_flight: BTreeSet<NodeId> = ops.iter().map(|o| o.node).collect();
+        // The names on disk that operations in flight are about to take.
+        let mut claimed = BTreeMap::new();
+        for o in &ops {
+            if matches!(
+                o.kind,
+                OpKind::Download | OpKind::MkdirLocal | OpKind::MoveLocal
+            ) && let (Some(p), Some(name)) = (o.target_parent, &o.target_name)
+            {
+                claimed.insert((p, crate::names::key_of_str(name, &self.cfg.volume)), o.node);
+            }
+        }
+        let listed: BTreeMap<NodeId, ProblemKind> = self
+            .store
+            .problems()?
+            .into_iter()
+            .filter_map(|p| match p.subject {
+                Subject::Node(n) => Some((n, p.kind)),
+                Subject::Path(_) => None,
+            })
+            .collect();
         let mounts: BTreeMap<MountId, _> = self
             .store
             .mounts()?
@@ -55,10 +75,11 @@ impl<S: Store> Engine<S> {
                 in_flight,
                 &self.split_deletes,
                 name_max,
-                &self.with_problem,
+                &listed,
                 &self.refused_moves,
                 root,
                 &next_node,
+                claimed,
             );
             let mut after = None;
             'pages: loop {
@@ -107,6 +128,9 @@ impl<S: Store> Engine<S> {
                         }
                     }
                 }
+            }
+            for (n, holder) in planner.take_blockers() {
+                self.blocked_on.entry(holder).or_default().insert(n);
             }
         }
         if next_node.get() != self.ids.node {

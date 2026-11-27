@@ -10,14 +10,30 @@
 //!
 //! The work, in the order a step looks for it:
 //!
-//! 1. Start: Hearth's hello and instance check, the root guard, recovery
-//!    of operations a crash interrupted (docs/sync.md 3.10, 3.11).
-//! 2. Hearth's side: the mounts list, listings, feed pages (contract 6).
-//! 3. The disk's side: one folder scanned or one file hashed (3.3).
-//! 4. Planning, only when every mount is caught up and no scan is half
+//! 1. Start: the root guard, recovery of operations a crash interrupted,
+//!    the replaced files still waiting for their check, then Hearth's
+//!    hello and instance check (docs/sync.md 3.10, 3.11; R24).
+//! 2. A replaced file waiting for its check (3.7 step 5): before anything
+//!    else, a request included (R24).
+//! 3. Hearth's side: the mounts list, listings, feed pages (contract 6).
+//! 4. The disk's side: one folder scanned or one file hashed (3.3).
+//! 5. Planning, only when every mount is caught up and no scan is half
 //!    done (contract 6.6 rule 7): a pass over dirty nodes (3.5).
-//! 5. One step of one operation, chosen by the scheduler (3.6, 3.7).
-//! 6. Otherwise idle, with the next timer.
+//! 6. One step of one operation, chosen by the scheduler (3.6, 3.7).
+//! 7. Otherwise idle, with the next timer.
+//!
+//! What is always true between two steps, and what a host may rely on:
+//!
+//! - Everything learnt is in the store; what is kept in memory (queues,
+//!   timers, backoffs, the holds of R31 and R35) is rebuilt or harmlessly
+//!   lost at the next start.
+//! - A settled engine (`Idle`, nothing listed as waiting) makes no request
+//!   but the wait (R25). A network change starts a new wait and nothing
+//!   else.
+//! - No timer outlives a clock that moved back: when the clock is seen to
+//!   run backwards every retry time is brought forward to now.
+//!
+//! docs/core-design.md, "What a host must do", is the host's side of this.
 
 mod exec;
 mod overlay;
@@ -77,8 +93,41 @@ pub enum PauseReason {
     ApiVersion,
     /// The disk is too full for the next download.
     DiskFull,
-    /// Hearth lists no home mount, so the sync root has no counterpart.
-    NoHomeMount,
+}
+
+/// What `Engine::wait_remote` came to: what the host does next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// Hearth answered (or the host ended the wait early with an empty
+    /// answer). With `news`, the engine has something to read: step it.
+    /// Without, nothing is new: step once (timers may be due), and wait
+    /// again when the engine is idle again.
+    Answered {
+        /// A mount or the mounts list was named as changed.
+        news: bool,
+    },
+    /// No request was sent, because the engine has something to do first
+    /// or nothing to ask about yet (it has not finished starting, follows
+    /// no mount yet, or a replaced file waits for its check): step it.
+    NotAsked,
+    /// No request was sent, because an earlier request failed and its
+    /// retry time has not come. The host sleeps until `until_ns` (or an
+    /// event, or the time `Idle` gave), then steps. It must not call
+    /// `wait_remote` again before that: nothing would be sent.
+    BackingOff {
+        /// When Hearth may be asked again (ns on the `Clock`).
+        until_ns: i64,
+    },
+    /// The request was sent and got no answer, or one that says "later"
+    /// (a lost connection, 429, 5xx). The engine backs off: the host
+    /// sleeps until `retry_at_ns` (or an event), then steps.
+    Unreachable {
+        /// When Hearth may be asked again (ns on the `Clock`).
+        retry_at_ns: i64,
+    },
+    /// The engine is paused (it was before, or the answer stopped it): the
+    /// host shows the reason and waits for the person.
+    Paused(PauseReason),
 }
 
 /// Something the host saw happen outside.
@@ -92,7 +141,7 @@ pub enum Event {
     WatcherOverflow,
     /// The event stream or a push says Hearth has news.
     RemoteHint,
-    /// The network came back or changed: what backs off for Hearth is
+    /// The network came back or changed: every request that backs off is
     /// tried now. It reads nothing by itself (R25): the host ends its open
     /// wait and starts a new one, and only that wait tells of news.
     NetworkChanged,
@@ -156,6 +205,30 @@ pub(super) struct Counters {
     pub(super) changed: bool,
 }
 
+/// A mount whose storage Hearth said is down (503 `unavailable` naming it:
+/// sync-api.md 4 and 14.1, R31). Its operations and feed reads are held
+/// back together until `until_ns`, then one is tried; a second refusal
+/// holds them again for longer. Kept in memory: after a restart the first
+/// refusal sets it again.
+#[derive(Clone, Copy, Debug)]
+struct MountHold {
+    until_ns: i64,
+    attempt: u32,
+    /// The refusal came for a read of the mount's feed or tree (and not
+    /// for an operation): the next such read that is answered ends it.
+    by_feed: bool,
+}
+
+/// A 404 for an entry the engine holds, waiting for the feed to explain
+/// it (sync-api.md 6.6 rules 8 and 9, R22). `held` is every held entry the
+/// refused request named, with the number held then.
+#[derive(Clone, Debug)]
+struct Unexplained {
+    mount: MountId,
+    round: u64,
+    held: Vec<(RemoteId, u64)>,
+}
+
 /// The state of an upload kept only in memory (rebuilt from Hearth's
 /// session status after a restart, as 3.6 says).
 #[derive(Clone, Default)]
@@ -185,6 +258,15 @@ pub struct Engine<S: Store> {
     folder_lists: BTreeMap<(MountId, RemoteId), Option<String>>,
     remote_retry_at: Option<i64>,
     remote_attempt: u32,
+    /// Mounts whose storage is down (R31).
+    mount_holds: BTreeMap<MountId, MountHold>,
+    /// Owners whose quota a 507 said is used up: uploads that count
+    /// against one wait, listed, until the slow timer tries one again or
+    /// an upload for that owner succeeds (sync-api.md 14.2, R35). Compared
+    /// for equality only.
+    quota_full: BTreeSet<String>,
+    /// 404s for held entries that the feed has not explained yet (R22).
+    unexplained: Vec<Unexplained>,
     // The disk's side.
     scan_queue: BTreeMap<NodeId, bool>,
     full_scan_wanted: bool,
@@ -197,14 +279,27 @@ pub struct Engine<S: Store> {
     ignored: BTreeMap<NodeId, u64>,
     // Planning and operations.
     with_problem: BTreeSet<NodeId>,
+    /// Nodes listed as a name clash, by the node that holds the name: when
+    /// the holder changes or goes, they are planned again at once (rebuilt
+    /// at a start, when every listed node is planned again).
+    blocked_on: BTreeMap<NodeId, BTreeSet<NodeId>>,
     refused_moves: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
     split_deletes: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
+    /// Why an upload now aborting its session was given up, when it is to
+    /// be listed after the abort (R26). In memory: after a restart the
+    /// node is planned again instead, and listed again if the cause stands.
+    after_abort: BTreeMap<OpId, (ProblemKind, String)>,
     mass_approved: Option<u64>,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
+    /// The latest time read from the clock, to see it move back.
+    last_now_ns: Option<i64>,
+    /// A network change was reported: operations that back off are tried
+    /// at the next step.
+    retry_ops_now: bool,
 }
 
 impl<S: Store> Engine<S> {
@@ -229,6 +324,9 @@ impl<S: Store> Engine<S> {
             folder_lists: BTreeMap::new(),
             remote_retry_at: None,
             remote_attempt: 0,
+            mount_holds: BTreeMap::new(),
+            quota_full: BTreeSet::new(),
+            unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
             missing: BTreeSet::new(),
@@ -237,13 +335,17 @@ impl<S: Store> Engine<S> {
             absent_roots: BTreeSet::new(),
             ignored: BTreeMap::new(),
             with_problem: BTreeSet::new(),
+            blocked_on: BTreeMap::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
             split_deletes: BTreeSet::new(),
             runtime: BTreeMap::new(),
+            after_abort: BTreeMap::new(),
             mass_approved: None,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
+            last_now_ns: None,
+            retry_ops_now: false,
         })
     }
 
@@ -278,13 +380,16 @@ impl<S: Store> Engine<S> {
                 self.wake_all_mounts();
                 self.remote_retry_at = None;
             }
-            // R25: a network change wakes nothing. What waits for the
-            // network (a backoff of Hearth's side) is tried now; a settled
-            // engine sends only its wait, which the host opens anew and
-            // which answers at once when anything is new (contract 6.7).
+            // R25: a network change wakes no mount and reads nothing. What
+            // backs off (Hearth's side, a mount held back, an operation's
+            // retry) is tried now; a settled engine has none of those and
+            // sends only its wait, which the host opens anew and which
+            // answers at once when anything is new (contract 6.7).
             Event::NetworkChanged => {
                 self.remote_retry_at = None;
                 self.remote_attempt = 0;
+                self.mount_holds.clear();
+                self.retry_ops_now = true;
             }
         }
     }
@@ -294,6 +399,7 @@ impl<S: Store> Engine<S> {
         if let Some(p) = &self.pause {
             return Ok(StepOutcome::Paused(p.clone()));
         }
+        self.mind_the_clock(env.clock.now_ns())?;
         let worked = match self.stage {
             Stage::Root => self.start_root(env)?,
             Stage::Recover => self.start_recover(env)?,
@@ -308,7 +414,7 @@ impl<S: Store> Engine<S> {
             Ok(StepOutcome::Worked)
         } else {
             Ok(StepOutcome::Idle {
-                wake_at: self.next_wake()?,
+                wake_at: self.next_wake(env.clock.now_ns())?,
             })
         }
     }
@@ -358,9 +464,12 @@ impl<S: Store> Engine<S> {
     }
 
     /// The one request an idle engine makes: Hearth's wait over every
-    /// followed mount (contract 6.7). Mounts with news are read on the
-    /// following steps.
-    pub fn wait_remote(&mut self, env: &mut Env<'_>, wait_s: u32) -> EngineResult<()> {
+    /// followed mount (contract 6.7). The host calls it when `step`
+    /// answered `Idle`, and acts on the outcome (docs/core-design.md,
+    /// "What a host must do"). Mounts with news are read on the following
+    /// steps. Nothing is sent while an earlier request's retry time has
+    /// not come, so a host that is offline cannot spin on it.
+    pub fn wait_remote(&mut self, env: &mut Env<'_>, wait_s: u32) -> EngineResult<WaitOutcome> {
         self.remote_wait(env, wait_s)
     }
 
@@ -398,7 +507,6 @@ impl<S: Store> Engine<S> {
                     | PauseReason::SignedOut(_)
                     | PauseReason::ClientRefused(_)
                     | PauseReason::ApiVersion
-                    | PauseReason::NoHomeMount
             )
         ) {
             self.pause = None;
@@ -412,7 +520,7 @@ impl<S: Store> Engine<S> {
         let mounts = self.store.mounts()?;
         let Some(gone) = mounts
             .iter()
-            .find(|m| &m.id == mount && !m.selected && m.cursor.is_none())
+            .find(|m| &m.id == mount && m.has_left())
         else {
             return Ok(());
         };
@@ -529,6 +637,7 @@ impl<S: Store> Engine<S> {
             &self.absent_roots,
             &self.ignore,
             self.ignored.values().sum(),
+            &self.mount_holds.keys().cloned().collect(),
         )?)
     }
 
@@ -555,6 +664,23 @@ impl<S: Store> Engine<S> {
             .iter()
             .filter_map(|w| match w {
                 Write::DelNode(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        let cleaned: BTreeSet<NodeId> = batch
+            .iter()
+            .filter_map(|w| match w {
+                Write::ClearDirty(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        let listed_clean: BTreeSet<NodeId> = batch
+            .iter()
+            .filter_map(|w| match w {
+                Write::PutProblem(p) => match p.subject {
+                    Subject::Node(n) if cleaned.contains(&n) => Some(n),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect();
@@ -593,8 +719,15 @@ impl<S: Store> Engine<S> {
         for t in &targets {
             let mut ws = self.store.waiters_on(*t)?;
             ws.extend(parked.iter().filter(|(_, pt)| pt == t).map(|(n, _)| *n));
+            // Nodes listed as clashing with this one's name look again:
+            // the clash may be over.
+            if let Some(listed) = self.blocked_on.remove(t) {
+                ws.extend(listed);
+            }
             for w in ws {
-                if !removed.contains(&w) {
+                // A node listed and taken off the dirty set by this very
+                // batch does not wake itself.
+                if !removed.contains(&w) && !(w == *t && listed_clean.contains(&w)) {
                     woken.push(Write::MarkDirty(w));
                 }
             }
@@ -722,18 +855,28 @@ impl<S: Store> Engine<S> {
         Ok(out)
     }
 
-    /// The earliest timer.
-    fn next_wake(&self) -> EngineResult<Option<i64>> {
+    /// The earliest timer still ahead. A step that answers `Idle` has done
+    /// everything that was due, so a time not after `now` is a timer with
+    /// nothing left behind it (a backoff whose request is no longer
+    /// wanted): naming it would have the host step again for nothing.
+    fn next_wake(&self, now: i64) -> EngineResult<Option<i64>> {
         let mut t: Option<i64> = None;
         let mut take = |v: Option<i64>| {
-            if let Some(v) = v {
+            if let Some(v) = v.filter(|v| *v > now) {
                 t = Some(t.map_or(v, |x| x.min(v)));
             }
         };
         take(self.next_rescan_ns);
         take(self.next_problem_retry_ns);
         take(self.remote_retry_at);
-        for op in self.store.ops()? {
+        let ops = self.store.ops()?;
+        if !ops.is_empty() || self.wants_feed()? {
+            // A mount held back matters only while something waits for it.
+            for h in self.mount_holds.values() {
+                take(Some(h.until_ns));
+            }
+        }
+        for op in ops {
             take(op.next_try_ns);
         }
         Ok(t)
@@ -747,12 +890,52 @@ impl<S: Store> Engine<S> {
         }
         if self.next_problem_retry_ns.is_some_and(|t| t <= now) {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
+            // The slow timer also tries an upload again for owners whose
+            // quota was full (14.2: "until the quota or the usage
+            // changes", which only a write's answer tells).
+            self.quota_full.clear();
             let mut b = Vec::new();
             for p in self.store.problems()? {
                 if let Subject::Node(n) = p.subject
                     && self.store.node(n)?.is_some()
                 {
                     b.push(Write::MarkDirty(n));
+                }
+            }
+            self.commit(b)?;
+        }
+        Ok(())
+    }
+}
+
+impl<S: Store> Engine<S> {
+    /// Keeps timers honest about the clock, and acts on a reported network
+    /// change. A retry time is "now plus a delay" on the clock as it was;
+    /// if the clock then moves back (the person or a time service set it),
+    /// that time may lie hours ahead and the retry would wait for it. So
+    /// when the clock is seen behind its last reading, every retry time is
+    /// brought forward to now: an early retry costs one request, a late
+    /// one leaves a file unsynced. No decision about what to sync reads
+    /// the clock (3.15), so nothing else can be affected.
+    fn mind_the_clock(&mut self, now: i64) -> EngineResult<()> {
+        let back = self.last_now_ns.is_some_and(|last| now < last);
+        self.last_now_ns = Some(now);
+        if back {
+            self.remote_retry_at = self.remote_retry_at.map(|t| t.min(now));
+            self.mount_holds.clear();
+            for t in [&mut self.next_rescan_ns, &mut self.next_problem_retry_ns] {
+                *t = t.map(|x| x.min(now));
+            }
+            // A timer that came due this way is set anew from now by
+            // `fire_timers`, which runs after this.
+        }
+        if back || self.retry_ops_now {
+            self.retry_ops_now = false;
+            let mut b = Vec::new();
+            for mut op in self.store.ops()? {
+                if op.next_try_ns.is_some_and(|t| t > now) {
+                    op.next_try_ns = None;
+                    b.push(Write::PutOp(op));
                 }
             }
             self.commit(b)?;

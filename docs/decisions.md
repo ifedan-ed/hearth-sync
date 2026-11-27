@@ -2,6 +2,62 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: the engine follows R20 to R41 and contract (f), (g)
+
+- Ignored names are filtered where each picture is made, with no new
+  state (R21): the scanner makes no local picture for an ignored name; a
+  linked node whose entry on Hearth takes an ignored name (or one of the
+  engine's own) gives Hearth's picture to a node of its own, which is
+  never planned. The entry stays held, which is what keeps a folder from
+  being deleted over it.
+- A resync without the base drops what was held when it starts, not when
+  its listing ends (R22): during the listing nothing can be matched by an
+  id or judged against a base of the other past.
+- A 404 never removes an entry. The node is handed back, nothing is
+  planned until the feed has been read to `more: false`, and if no row
+  the request named changed, the 404 cannot be true and the mount is
+  resynced. A delete answered 404 is finished by the feed's marker, not
+  by the 404.
+- A mount under a held id with another storage or root: the held one
+  leaves by R6 and its nodes pass to the home mount, still shut out of
+  sync, so nothing of its folder can go into the new mount. For the home
+  mount the sync root stays its place and is resynced by content.
+- The mark "in Hearth's trash" lives on the base and holds the id that a
+  `trashed` marker took (R37). It is durable (a restart between the
+  marker and the local removal must not cost the proof for a whole mass
+  deletion waiting for approval), indexed (`Store::synced_trashed`), and
+  a restore gives the entry back to the node that held it. Schema
+  version 2.
+- An upload given up after its session was started stays in the journal
+  as `Aborting` until Hearth answered the abort (R26). Why it was given
+  up is kept in memory only: after a restart the node is planned again,
+  and listed again if the cause stands.
+- Mounts held back for a storage that is down (R31), owners whose quota
+  is full (R35) and 404s waiting for the feed are kept in memory: each
+  is set again by the first refusal after a restart, and the safe side
+  of forgetting is one more request.
+- When the clock is seen to run backwards, every retry time is brought
+  forward to now; a network change does the same for what backs off. An
+  early retry costs a request, a stranded one leaves a file unsynced.
+- A step that answers `Idle` names only timers still ahead, and the wait
+  is not sent while a retry time has not come: a host cannot spin on
+  either. `Engine::wait_remote` says which case it was (`WaitOutcome`).
+- Two entries whose names one volume folds together are never placed in
+  one pass: the planner keeps the names that operations in flight are
+  about to take, and every operation that gives a name on disk checks
+  the store's key first. The store's constraint is then unreachable from
+  two valid names on Hearth.
+- A node listed as a name clash is planned again when the node holding
+  the name changes or goes (kept in memory; every listed node is planned
+  again at a start).
+- The replaced file of a download is compared with the base by content,
+  not only by file identity: a synced content under another identity is
+  held, not made a conflict copy.
+- `PauseReason::NoHomeMount` is gone: a mounts answer without the home
+  mount is a failure of the server, retried (R31).
+- The engine's own folder at the sync root is not counted among the
+  ignored items; stray `*.hearthtmp` names are.
+
 ## 2026-11-24: the core follows the rulings R1 to R19 (sync.md 3.17)
 
 - Case folding (R7): Unicode simple case folding, statuses C and S of
