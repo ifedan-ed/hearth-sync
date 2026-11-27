@@ -547,7 +547,7 @@ device that has nothing to do, and the run settles again (R25).
 | copy | 2 | a second file with one content |
 | fault | 12 | drop, stall, lost answer, crash, disk full, corruption, a network change, clock skew of an hour to three years |
 | heavy fault | 3 | root vanishing (and back), root replaced (and confirmed), lost database, denied path, a computer without a trash (and now and then the person's "Remove") |
-| admin | 4 | restart, cursor expiry, empty trash, restore, a refused path, a share leaving or arriving |
+| admin | 4 | restart, cursor expiry, empty trash, restore (every device then confirmed before the settle, as a person answers the mass-change pause a restore brings: MG1), a refused path, a share leaving or arriving |
 | mass delete | 1 | 60 files made on the web, then their folder deleted, then confirmed |
 | mass overwrite | 1 | 60 files made on the web, then all overwritten there while one device is away, then confirmed (R1's reason for counting overwrites) |
 | backend | 3 | an edit, a removal or a change of kind on Hearth's backend behind its back (R37, R52) |
