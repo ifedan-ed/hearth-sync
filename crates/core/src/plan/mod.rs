@@ -667,9 +667,17 @@ impl<'a> Planner<'a> {
                     }
                 } else if l.hash.is_none() {
                     Ok(Decision::NotReady)
-                } else if same_place && l.hash == s.hash && r.hash == s.hash {
+                } else if same_place
+                    && l.hash == s.hash
+                    && let Some(h) = r.hash.filter(|h| Some(*h) == s.hash)
+                {
+                    // The removal names the content Hearth holds, so the
+                    // step can tell that Hearth's side is still the one
+                    // this plan was made on (`op_delete_local`).
                     Ok(Decision::Op(
-                        PlannedOp::new(OpKind::DeleteLocal).expect(l.hash),
+                        PlannedOp::new(OpKind::DeleteLocal)
+                            .cond(Condition::IfHash(h))
+                            .expect(l.hash),
                     ))
                 } else {
                     // Not yet the same on both sides: sync it first.
@@ -1309,8 +1317,17 @@ impl<'a> Planner<'a> {
                 if self.local_place(rec) != self.remote_place(rec)? {
                     return self.move_local(rec);
                 }
+                // A file at a mount's root (a share of one file) with no
+                // base is adopted only on two known, equal hashes (R27's
+                // second rule): two unknown hashes are no proof both sides
+                // hold the same bytes. Not hashed here yet: decided once
+                // it is. Hashed here, unknown or different on Hearth: the
+                // download compares through the swap, and a different
+                // local file is kept as a conflict copy (I2).
                 match base {
-                    None if l.kind == Kind::Folder || l.hash == r.hash => Ok(self.adopt_new(rec)),
+                    None if l.kind == Kind::Folder => Ok(self.adopt_new(rec)),
+                    None if l.hash.is_none() => Ok(Decision::NotReady),
+                    None if l.hash == r.hash => Ok(self.adopt_new(rec)),
                     None => Ok(self.download(rec, None)),
                     Some(s) if s.kind == Kind::File => self.plan_file(rec, s, mount),
                     Some(_) => Ok(Decision::Clean),

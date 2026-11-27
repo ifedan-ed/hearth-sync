@@ -533,6 +533,16 @@ impl ProblemKind {
     pub fn from_code(c: u8) -> Option<ProblemKind> {
         ProblemKind::ALL.get(c as usize).copied()
     }
+
+    /// Whether the slow timer tries such an item again (3.10, R25): only
+    /// one that waits for something Hearth alone can end and no change on
+    /// the device announces, a lock or a full quota. Every other listed
+    /// item is planned again when it, or what it waits for, changes; an
+    /// upload refused as `infected` is never sent again unchanged, and a
+    /// name Hearth refuses never again (sync-api.md 14.2).
+    pub fn retried_by_slow_timer(self) -> bool {
+        matches!(self, ProblemKind::Locked | ProblemKind::Quota)
+    }
 }
 
 /// What a problem is about: a node, or (for items the engine keeps no node
@@ -630,6 +640,57 @@ pub struct ConflictRow {
     pub name: String,
     /// When (ns).
     pub at_ns: i64,
+}
+
+/// A folder whose listing Hearth asked for (`list: true` on its upsert,
+/// sync-api.md 6.3; or a folder that crossed from another mount, 6.6 rule
+/// 4) and that is not yet listed to its last page. Kept as a row, written
+/// in the batch that applies the upsert and removed in the batch that
+/// applies the listing's last page, so that a stop between the two cannot
+/// lose the duty: what is inside such a folder keeps numbers the feed will
+/// not send again, and only the listing brings it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderListRow {
+    /// The mount the folder is listed in.
+    pub mount: MountId,
+    /// The folder's id on Hearth.
+    pub folder: RemoteId,
+    /// Where the listing continues; `None` before its first page.
+    pub page: Option<String>,
+}
+
+/// Which side of a mount a change hits (the mass-change guard counts each
+/// separately, R1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Side {
+    /// The device.
+    Local,
+    /// Hearth.
+    Remote,
+}
+
+/// What the mass-change guard has counted in one mount and on one side
+/// since the counting began: the last time the engine settled, or the
+/// last time the person approved a paused mass change of that mount and
+/// side (docs/sync.md 3.11, R1). Kept as a row so that neither a stop nor
+/// the operations budget, which cuts planning into passes, resets the
+/// count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MassCountRow {
+    /// The mount.
+    pub mount: MountId,
+    /// The side.
+    pub side: Side,
+    /// Files planned for removal or a plain overwrite since the counting
+    /// began (not counting those the person approved).
+    pub count: u64,
+    /// The mount's files in the synced tree when the count first went
+    /// over the absolute threshold since the counting began (R1's
+    /// denominator, "when the plan is made"); kept, so that removals
+    /// carried out meanwhile do not shrink it. `None` until then.
+    pub total: Option<u64>,
+    /// The first few paths counted, for the person.
+    pub examples: Vec<String>,
 }
 
 /// Everything the store holds about one node.

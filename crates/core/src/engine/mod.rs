@@ -106,9 +106,12 @@ pub enum WaitOutcome {
         /// A mount or the mounts list was named as changed.
         news: bool,
     },
-    /// No request was sent, because the engine has something to do first
-    /// or nothing to ask about yet (it has not finished starting, follows
-    /// no mount yet, or a replaced file waits for its check): step it.
+    /// No request was sent, because the engine is not at the point of
+    /// waiting (it has not finished starting and its hello backs off, it
+    /// follows no mount yet, or a replaced file's check waits for its
+    /// retry, R24). The host sleeps until the `wake_at` that `Idle` gave
+    /// (or an event), then steps: stepping at once would answer `Idle`
+    /// again and spin.
     NotAsked,
     /// No request was sent, because an earlier request failed and its
     /// retry time has not come. The host sleeps until `until_ns` (or an
@@ -255,7 +258,6 @@ pub struct Engine<S: Store> {
     // Hearth's side.
     mounts_stale: bool,
     wake: BTreeSet<MountId>,
-    folder_lists: BTreeMap<(MountId, RemoteId), Option<String>>,
     remote_retry_at: Option<i64>,
     remote_attempt: u32,
     /// Mounts whose storage is down (R31).
@@ -285,6 +287,10 @@ pub struct Engine<S: Store> {
     blocked_on: BTreeMap<NodeId, BTreeSet<NodeId>>,
     refused_moves: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
+    /// When a failed adoption of orphan temps is tried again.
+    orphan_retry_ns: Option<i64>,
+    /// Failed adoptions of orphan temps so far, for the backoff.
+    orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
     /// Why an upload now aborting its session was given up, when it is to
@@ -325,7 +331,6 @@ impl<S: Store> Engine<S> {
             root: None,
             mounts_stale: true,
             wake: BTreeSet::new(),
-            folder_lists: BTreeMap::new(),
             remote_retry_at: None,
             remote_attempt: 0,
             mount_holds: BTreeMap::new(),
@@ -342,6 +347,8 @@ impl<S: Store> Engine<S> {
             blocked_on: BTreeMap::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
+            orphan_retry_ns: None,
+            orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
             runtime: BTreeMap::new(),
             after_abort: BTreeMap::new(),
@@ -418,6 +425,9 @@ impl<S: Store> Engine<S> {
         if worked {
             Ok(StepOutcome::Worked)
         } else {
+            if self.stage == Stage::Running {
+                self.end_mass_counting_if_settled()?;
+            }
             Ok(StepOutcome::Idle {
                 wake_at: self.next_wake(env.clock.now_ns())?,
             })
@@ -446,7 +456,10 @@ impl<S: Store> Engine<S> {
         if self.resolve_departed()? {
             return Ok(true);
         }
-        if self.orphan_temps_pending && self.root.is_some() {
+        if self.orphan_temps_pending
+            && self.root.is_some()
+            && self.orphan_retry_ns.is_none_or(|t| t <= now)
+        {
             self.adopt_orphan_temps(env)?;
             return Ok(true);
         }
@@ -878,6 +891,9 @@ impl<S: Store> Engine<S> {
         take(self.next_rescan_ns);
         take(self.next_problem_retry_ns);
         take(self.remote_retry_at);
+        if self.orphan_temps_pending {
+            take(self.orphan_retry_ns);
+        }
         let ops = self.store.ops()?;
         if !ops.is_empty() || self.wants_feed()? {
             // A mount held back matters only while something waits for it.
@@ -899,13 +915,15 @@ impl<S: Store> Engine<S> {
         }
         if self.next_problem_retry_ns.is_some_and(|t| t <= now) {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
-            // The slow timer also tries an upload again for owners whose
-            // quota was full (14.2: "until the quota or the usage
+            // The slow timer tries again what waits for a lock or a full
+            // quota, and nothing else (R25): also an upload for owners
+            // whose quota was full (14.2: "until the quota or the usage
             // changes", which only a write's answer tells).
             self.quota_full.clear();
             let mut b = Vec::new();
             for p in self.store.problems()? {
                 if let Subject::Node(n) = p.subject
+                    && p.kind.retried_by_slow_timer()
                     && self.store.node(n)?.is_some()
                 {
                     b.push(Write::MarkDirty(n));
@@ -932,7 +950,11 @@ impl<S: Store> Engine<S> {
         if back {
             self.remote_retry_at = self.remote_retry_at.map(|t| t.min(now));
             self.mount_holds.clear();
-            for t in [&mut self.next_rescan_ns, &mut self.next_problem_retry_ns] {
+            for t in [
+                &mut self.next_rescan_ns,
+                &mut self.next_problem_retry_ns,
+                &mut self.orphan_retry_ns,
+            ] {
                 *t = t.map(|x| x.min(now));
             }
             // A timer that came due this way is set anew from now by

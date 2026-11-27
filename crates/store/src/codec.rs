@@ -15,9 +15,9 @@ use hearth_sync_core::ids::{
 use hearth_sync_core::names::{LocalName, LocalPath, NameKey};
 use hearth_sync_core::store::{StoreError, StoreResult};
 use hearth_sync_core::tree::{
-    Condition, ConflictRow, Crypt, HeldReason, HeldRow, ListReason, Listing, LocalRow, MountKind,
-    MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, PurgeBasis, RemoteRow, Subject,
-    SyncedRow, TransferRow,
+    Condition, ConflictRow, Crypt, FolderListRow, HeldReason, HeldRow, ListReason, Listing,
+    LocalRow, MassCountRow, MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow,
+    PurgeBasis, RemoteRow, Side, Subject, SyncedRow, TransferRow,
 };
 
 use crate::sql_err;
@@ -784,6 +784,121 @@ pub(crate) fn read_conflict(r: &Row<'_>) -> rusqlite::Result<StoreResult<Conflic
             hash: hash?,
             name,
             at_ns: at,
+        })
+    })())
+}
+
+// ----- folder_list -----
+
+/// The columns read for a pending folder listing.
+pub(crate) const FOLDER_LIST_COLS: &str = "mount, folder, page";
+
+/// Writes a pending folder listing.
+pub(crate) fn put_folder_list(tx: &Transaction<'_>, f: &FolderListRow) -> StoreResult<()> {
+    tx.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO folder_list({FOLDER_LIST_COLS}) VALUES (?1, ?2, ?3)"
+    ))
+    .map_err(sql_err)?
+    .execute(params![f.mount.0, f.folder.0, f.page])
+    .map_err(sql_err)
+    .map(|_| ())
+}
+
+/// Reads a pending folder listing.
+pub(crate) fn read_folder_list(r: &Row<'_>) -> rusqlite::Result<StoreResult<FolderListRow>> {
+    let mount: String = r.get(0)?;
+    let folder: String = r.get(1)?;
+    let page: Option<String> = r.get(2)?;
+    Ok(Ok(FolderListRow {
+        mount: MountId(mount),
+        folder: RemoteId(folder),
+        page,
+    }))
+}
+
+// ----- mass_count -----
+
+/// The columns read for a mass-change count.
+pub(crate) const MASS_COUNT_COLS: &str = "mount, side, count, total, examples";
+
+/// The stable code of a side.
+pub(crate) fn side_code(s: Side) -> i64 {
+    match s {
+        Side::Local => 0,
+        Side::Remote => 1,
+    }
+}
+
+fn side_of(c: i64) -> StoreResult<Side> {
+    match c {
+        0 => Ok(Side::Local),
+        1 => Ok(Side::Remote),
+        _ => Err(corrupt("side")),
+    }
+}
+
+/// A list of texts as one value: each one's length in four big-endian
+/// bytes, then its bytes. Any text, an empty one included, comes back as
+/// it went in.
+fn texts_bytes(texts: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for t in texts {
+        // Example paths are short; a text over 4 GiB cannot be shown.
+        let len = u32::try_from(t.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&t.as_bytes()[..len as usize]);
+    }
+    out
+}
+
+fn texts_of(b: &[u8]) -> StoreResult<Vec<String>> {
+    let mut out = Vec::new();
+    let mut rest = b;
+    while !rest.is_empty() {
+        let (len, tail) = rest
+            .split_at_checked(4)
+            .ok_or_else(|| corrupt("examples"))?;
+        let len = u32::from_be_bytes(len.try_into().map_err(|_| corrupt("examples"))?) as usize;
+        let (text, tail) = tail
+            .split_at_checked(len)
+            .ok_or_else(|| corrupt("examples"))?;
+        out.push(String::from_utf8(text.to_vec()).map_err(|_| corrupt("examples"))?);
+        rest = tail;
+    }
+    Ok(out)
+}
+
+/// Writes a mass-change count.
+pub(crate) fn put_mass_count(tx: &Transaction<'_>, c: &MassCountRow) -> StoreResult<()> {
+    tx.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO mass_count({MASS_COUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5)"
+    ))
+    .map_err(sql_err)?
+    .execute(params![
+        c.mount.0,
+        side_code(c.side),
+        c.count as i64,
+        c.total.map(|t| t as i64),
+        texts_bytes(&c.examples),
+    ])
+    .map_err(sql_err)
+    .map(|_| ())
+}
+
+/// Reads a mass-change count.
+pub(crate) fn read_mass_count(r: &Row<'_>) -> rusqlite::Result<StoreResult<MassCountRow>> {
+    let mount: String = r.get(0)?;
+    let side: i64 = r.get(1)?;
+    let count: i64 = r.get(2)?;
+    let total: Option<i64> = r.get(3)?;
+    let examples: Vec<u8> = r.get(4)?;
+    Ok((|| {
+        Ok(MassCountRow {
+            mount: MountId(mount),
+            side: side_of(side)?,
+            count: count as u64,
+            total: total.map(|t| t as u64),
+            examples: texts_of(&examples)?,
         })
     })())
 }

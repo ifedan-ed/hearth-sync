@@ -43,9 +43,8 @@ fn an_emptied_root_with_its_marker_gone_pauses() {
     w.fs.remove(&[".hearthsync"]);
     w.fs.remove(&["a.txt"]);
     e.notify(Event::WatcherOverflow);
-    // The marker is checked before any local deletion and at every start;
-    // a remote deletion derived from the empty folder needs the planner,
-    // which runs only after the root guard of the next start.
+    // The marker is checked at every start (here), and also under a
+    // running engine: see `faults::an_emptied_root_under_a_running_engine_sends_no_delete`.
     let mut e2 = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     let r = run_to_idle(&mut e2, &mut w, BOUND).expect("ok");
     assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));

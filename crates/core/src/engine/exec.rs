@@ -24,6 +24,10 @@
 //!   an answer that cannot be true is not applied (part 3).
 //! - "Hearth's trash has it" is recorded for a held file only when a
 //!   `trashed` marker took its entry (R37).
+//! - No step of a removal, a replace or a move on Hearth runs unless the
+//!   root marker and the volume are the ones set up at that moment (I6).
+//! - While a folder listing is pending, no removal that has not begun
+//!   runs (contract 6.3).
 
 use super::overlay::Overlay;
 use super::remote_sync::Upserted;
@@ -131,6 +135,17 @@ pub(super) fn has_session(op: &OpRow) -> bool {
         && matches!(op.state, OpState::Transferring | OpState::Finishing)
 }
 
+/// Whether an operation removes an item on either side.
+pub(super) fn is_removal(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::DeleteLocal
+            | OpKind::RemoveLocalFolder
+            | OpKind::DeleteRemote
+            | OpKind::DeleteRemoteFolder
+    )
+}
+
 /// The contract's file condition from the planner's condition.
 fn file_condition(c: &Option<Condition>) -> Option<FileCondition> {
     match c {
@@ -145,12 +160,33 @@ impl<S: Store> Engine<S> {
     /// when none is runnable now. Operations of a mount whose storage
     /// Hearth said is down wait together (R31); an abort does not, since
     /// it needs nothing of the storage.
+    ///
+    /// While the temp folder's orphans of an earlier life are not yet all
+    /// taken in, no download starts (R17, R24 (e)).
+    ///
+    /// While a folder listing is pending (contract 6.3), no removal that
+    /// has not begun runs, on either side: Hearth's picture of that
+    /// folder's contents is not whole until the listing ends, and a removal
+    /// planned before the folder came back (restored, moved in) may be of
+    /// something the listing brings back. One already begun (a rename into
+    /// its temporary place) finishes, since stopping it would leave a file
+    /// between two places.
     pub(super) fn op_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
+        let listing = !self.store.folder_lists()?.is_empty();
         let mut ready: Vec<OpRow> = self
             .store
             .ops()?
             .into_iter()
             .filter(|o| o.next_try_ns.is_none_or(|t| t <= now))
+            .filter(|o| !(listing && o.state == OpState::Planned && is_removal(o.kind)))
+            // A download not yet begun makes its temp file: never while
+            // files of an earlier life may sit under the temp names
+            // (`adopt_orphan_temps`).
+            .filter(|o| {
+                !(self.orphan_temps_pending
+                    && o.state == OpState::Planned
+                    && o.kind == OpKind::Download)
+            })
             .collect();
         if !self.mount_holds.is_empty() {
             let mut free = Vec::with_capacity(ready.len());
@@ -184,6 +220,13 @@ impl<S: Store> Engine<S> {
     pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         if op.state == OpState::Aborting {
             return self.step_abort(env, op);
+        }
+        // I6 at the moment of the request: the root may have been emptied
+        // or unmounted after the plan was made. A missing or different
+        // marker pauses with nothing sent; the next start drops the
+        // operation and scans again (3.10, 3.11).
+        if super::plan_pass::needs_root_check(op.kind) && !self.root_is_ours(env)? {
+            return Ok(());
         }
         let outcome = match op.kind {
             OpKind::Download => self.op_download(env, op.clone())?,
@@ -626,6 +669,16 @@ impl<S: Store> Engine<S> {
     }
 
     /// The base for an item both sides now hold the same way.
+    /// The etag of the content a download read: the one its read was
+    /// conditioned on (`If-Match`), not the remote picture's present one,
+    /// which a feed page may have moved on to a newer content meanwhile.
+    fn read_etag(op: &OpRow, rec: &NodeRecord) -> Option<crate::ids::Etag> {
+        match &op.condition {
+            Some(Condition::IfMatch(e)) => Some(e.clone()),
+            _ => rec.remote.as_ref().and_then(|r| r.etag.clone()),
+        }
+    }
+
     fn base_from(l: &LocalRow, remote_etag: Option<crate::ids::Etag>) -> SyncedRow {
         SyncedRow {
             node: l.node,
@@ -1008,8 +1061,7 @@ impl<S: Store> Engine<S> {
             Ok(l) => l,
             Err(e) => return fail(Fail::fs(&e)),
         };
-        let etag = rec.remote.as_ref().and_then(|r| r.etag.clone());
-        let s = Self::base_from(&l, etag);
+        let s = Self::base_from(&l, Self::read_etag(op, rec));
         Ok(Outcome::Done(vec![Write::PutLocal(l), Write::PutSynced(s)]))
     }
 
@@ -1192,7 +1244,15 @@ impl<S: Store> Engine<S> {
             Ok(x) => x,
             Err(e) => return fail(Fail::fs(&e)),
         };
-        let s = Self::base_from(&new_l, rec.remote.as_ref().and_then(|r| r.etag.clone()));
+        // The base: the content read, at the place both sides last agreed
+        // on. A download moves nothing, so a rename made on the device
+        // since the plan stays a local move for the next plan to send,
+        // never a move "made on Hearth" to undo.
+        let mut s = Self::base_from(&new_l, Self::read_etag(&op, rec));
+        if let Some(old) = &rec.synced {
+            s.parent = old.parent;
+            s.name = old.name.clone();
+        }
         b.push(Write::PutLocal(new_l));
         b.push(Write::PutSynced(s));
         Ok(Outcome::Done(b))
@@ -1676,7 +1736,7 @@ impl<S: Store> Engine<S> {
                     && info.entry.hash == Some(expect)
                     && info.entry.kind == Kind::File
                 {
-                    return self.upload_done(rec, l, &info.entry, expect);
+                    return self.upload_done(&op, rec, l, &info.entry, expect);
                 }
                 self.runtime.remove(&op.id);
                 op.state = OpState::Planned;
@@ -1707,7 +1767,7 @@ impl<S: Store> Engine<S> {
                     && entry.hash == Some(expect)
                     && entry.kind == Kind::File
                 {
-                    return self.upload_done(rec, &l, entry, expect);
+                    return self.upload_done(op, rec, &l, entry, expect);
                 }
                 fail(Fail::remote(e))
             }
@@ -1741,7 +1801,7 @@ impl<S: Store> Engine<S> {
         };
         match impossible {
             Some(out) => Ok(out),
-            None => self.upload_done(rec, l, entry, expect),
+            None => self.upload_done(op, rec, l, entry, expect),
         }
     }
 
@@ -1790,8 +1850,19 @@ impl<S: Store> Engine<S> {
 
     /// An upload is committed on Hearth: the remote picture and the base
     /// take its answer (8.3: authoritative).
+    ///
+    /// The base records as agreed only what Hearth confirmed: the content
+    /// sent (its hash, the answer's size and etag) at the place it was
+    /// sent to: the old base's place for a replace (a content step moves
+    /// nothing), the planned target for a new file. Never the local row's
+    /// present place: the person may have renamed or moved the file after
+    /// the step was planned, and a base at the new place would make the
+    /// next plan read Hearth's (older) place as a move made on Hearth and
+    /// undo the person's rename. With the base at the sent place, the
+    /// next plan sees the local move and sends it to Hearth.
     fn upload_done(
         &mut self,
+        op: &OpRow,
         rec: &NodeRecord,
         l: &LocalRow,
         entry: &Entry,
@@ -1800,11 +1871,36 @@ impl<S: Store> Engine<S> {
         if entry.hash != Some(expect) {
             return fail(Fail::replan());
         }
+        // A new entry (also row B's upload again of an edit Hearth deleted,
+        // whose old base is of the entry that went) is at the target sent.
+        let (parent, name) = match (&rec.synced, op.kind) {
+            (_, OpKind::UploadNew) => match &op.target_name {
+                Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),
+                _ => return fail(Fail::replan()),
+            },
+            (Some(s), OpKind::Upload) => (s.parent, s.name.clone()),
+            _ => return fail(Fail::replan()),
+        };
         let mut b = Vec::new();
         if !self.remote_answer_writes(rec, entry, &mut b)? {
             return fail(Fail::replan());
         }
-        b.push(Write::PutSynced(Self::base_from(l, entry.etag.clone())));
+        b.push(Write::PutSynced(SyncedRow {
+            node: rec.node,
+            parent,
+            name,
+            kind: Kind::File,
+            size: entry.size.unwrap_or(0),
+            hash: Some(expect),
+            remote_etag: entry.etag.clone(),
+            // The local file the content was read from. Its metadata
+            // tells the scan whether it changed since; a later edit has
+            // another hash than the one sent, which the plan sees.
+            local_file_id: l.file_id,
+            local_mtime_ns: l.mtime_ns,
+            exec: entry.exec,
+            trashed: None,
+        }));
         Ok(Outcome::Done(b))
     }
 
@@ -1859,7 +1955,12 @@ impl<S: Store> Engine<S> {
                 if !self.remote_answer_writes(&rec, &entry, &mut b)? {
                     return fail(Fail::replan());
                 }
-                b.push(Write::PutSynced(Self::base_from(&l, None)));
+                // At the place made on Hearth, not the local row's present
+                // one (a rename since the plan is a local move to send).
+                let mut base = Self::base_from(&l, None);
+                base.parent = op.target_parent;
+                base.name = to_nfc(&name);
+                b.push(Write::PutSynced(base));
                 Ok(Outcome::Done(b))
             }
             Err(e) => fail(Fail::remote(&e)),
@@ -2003,9 +2104,12 @@ impl<S: Store> Engine<S> {
                 if !self.remote_answer_writes(&rec, &entry, &mut b)? {
                     return fail(Fail::replan());
                 }
-                if let (Some(mut s), Some(l)) = (rec.synced.clone(), rec.local.clone()) {
-                    s.parent = l.parent;
-                    s.name = to_nfc(l.name.as_str().unwrap_or_default());
+                // The place agreed is the one sent and answered, not the
+                // local row's present one: a second rename that came in
+                // meanwhile is then a local move the next plan sends.
+                if let Some(mut s) = rec.synced.clone() {
+                    s.parent = op.target_parent;
+                    s.name = to_nfc(&req.name);
                     // The etag changed with the move, not the content.
                     if r.etag == s.remote_etag {
                         s.remote_etag = entry.etag.clone();
@@ -2086,6 +2190,21 @@ impl<S: Store> Engine<S> {
                 && at_path.is_none_or(|m| m.file_id != l.file_id)
             {
                 return done(self, env, a);
+            }
+        }
+        // Hearth's side must still be the one the removal was planned on:
+        // without an entry (Hearth removed it), or with the content the
+        // plan named (the person stopped syncing the folder). An entry
+        // that came back (restored, made again) or changed is the
+        // planner's to judge again, before anything leaves the disk.
+        if op.state == OpState::Planned {
+            let as_planned = match (&op.condition, &rec.remote) {
+                (None, None) => true,
+                (Some(Condition::IfHash(h)), Some(r)) => r.hash == Some(*h),
+                _ => false,
+            };
+            if !as_planned {
+                return fail(Fail::replan());
             }
         }
         // It must be exactly what the base and the local picture say: the
@@ -2184,6 +2303,12 @@ impl<S: Store> Engine<S> {
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
+        // Planned because the item left the device: if it is there again
+        // (the person made it again, or put it back, after the plan), the
+        // planner judges it anew and nothing is removed on Hearth.
+        if rec.local.is_some() {
+            return fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)));
+        }
         let Some(cond) = file_condition(&op.condition) else {
             return fail(Fail::replan());
         };
@@ -2216,6 +2341,12 @@ impl<S: Store> Engine<S> {
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
+        // Planned because the item left the device: if it is there again
+        // (the person made it again, or put it back, after the plan), the
+        // planner judges it anew and nothing is removed on Hearth.
+        if rec.local.is_some() {
+            return fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)));
+        }
         let Some(Condition::UnchangedSince(cursor)) = op.condition.clone() else {
             return fail(Fail::replan());
         };
