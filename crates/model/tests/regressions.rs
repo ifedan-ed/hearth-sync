@@ -2136,3 +2136,391 @@ fn seed_781_a_name_clash_met_act_by_act_is_not_exact() {
          settle",
     );
 }
+
+/// Seed 2178 (I7 reported). A checker fault, in `outcome::check_versions`: after a lost database a folder was renamed to an ignored name and the engine fetched Hearth's copy again; the person then deleted the file inside the ignored folder. That file is the device's own: Hearth's copy of the same content is another file, which stays live.
+#[test]
+fn seed_2178_a_delete_outside_sync_leaves_hearths_copy_live() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" ntfs +19800"#,
+        r#"web mkdir "d3"
+web create "d3/f6.txt" c3
+fault "My:PC|with a name over thirty characters" offline
+fault "My:PC|with a name over thirty characters" db-deleted
+"My:PC|with a name over thirty characters" rename "d3" "~$lock.docx"
+settle
+"My:PC|with a name over thirty characters" delete "~$LOCK.DOCX/F6.TXT"
+settle"#,
+    );
+}
+
+/// Seed 2544 (the exact outcome reported). A checker fault made by this work (ruling Q2): a device edited twice, online, on a mount whose rights refuse edits; synced act by act the second edit meets the refusal the merged one does not. A window with restricted rights and an online device is not exact.
+#[test]
+fn seed_2544_restricted_rights_met_act_by_act_are_not_exact() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" ext4 -18000
+mount "Team" trash=yes versions=yes perms=1 at-start=yes"#,
+        r#"web create "Team/n2" c1
+settle
+"My:PC|with a name over thirty characters" edit "Team/n2" c6
+"My:PC|with a name over thirty characters" edit "Team/n2" c7
+settle"#,
+    );
+}
+
+/// Seed 2829 (the exact outcome reported, as seed 2544 (a create then an edit on a mount that allows creates only)).
+#[test]
+fn seed_2829_a_create_then_an_edit_on_a_create_only_mount_is_not_exact() {
+    passes(
+        r#"device "Lap" ext4 +0
+mount "Team" trash=no versions=yes perms=5 at-start=yes"#,
+        r#""Lap" create "Team/n2" c12
+"Lap" edit "Team/n2" c82
+settle"#,
+    );
+}
+
+/// Seed 2844 (the stand-in panicked). A stand-in fault, in `newcomers_wait_on_hearth`: three names rotated around a denied path; the item sent back to its old name held that name, but what the round moved onto it did not wait in turn. A newcomer sent back now holds its name too.
+#[test]
+fn seed_2844_a_rotation_around_a_denied_path_waits_in_turn() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" ext4 +46800"#,
+        r#"web mkdir "d1"
+web create "d1/n2" c1
+fault "My:PC|with a name over thirty characters" deny "d1/n2"
+web mkdir "d4"
+web create "d4/n4" c61
+"My:PC|with a name over thirty characters" copy "d4/n4" "d1/n5"
+"My:PC|with a name over thirty characters" create "d1/n6" c129
+"My:PC|with a name over thirty characters" rename "d1/n2" "d1/n7"
+"My:PC|with a name over thirty characters" rename "d1/n5" "d1/n2"
+"My:PC|with a name over thirty characters" rename "d1/n6" "d1/n5"
+"My:PC|with a name over thirty characters" rename "d1/n7" "d1/n6"
+settle"#,
+    );
+}
+
+/// Seed 3183 (the stand-in panicked, then reported I7). Two stand-in faults: adopting the id of Hearth's new folder of the same name ahead of the round cut the folder's files off their synced rows (they went up again as new), and a synced row outlived its folder's row. Adoption is for equal files only; orphaned rows are dropped.
+#[test]
+fn seed_3183_a_folder_made_a_file_twice_while_another_device_keeps_a_refused_name_in_it() {
+    passes(
+        r#"device "Lap" ntfs +19800
+device "Desk" ext4 +0"#,
+        r#"web mkdir "d6"
+web create "d6/n2" c10
+web create "d6/n3" c11
+web create "d6/n4" c12
+web create "d6/n5" c13
+web create "d6/n6" c14
+web create "d6/n7" c15
+web create "d6/n8" c16
+web create "d6/n9" c17
+web create "d6/n10" c19
+web create "d6/n11" c20
+web create "d6/n12" c21
+web create "d6/n13" c22
+web create "d6/n14" c23
+web create "d6/n15" c24
+web create "d6/n16" c25
+web create "d6/n17" c26
+web create "d6/n18" c27
+web create "d6/n19" c28
+web create "d6/n20" c29
+web create "d6/n21" c30
+web create "d6/n22" c31
+web create "d6/n23" c32
+web create "d6/n24" c33
+web create "d6/n25" c34
+web create "d6/n26" c35
+web create "d6/n27" c36
+web create "d6/n28" c37
+web create "d6/n29" c38
+web create "d6/n30" c39
+web create "d6/n31" c40
+web create "d6/n32" c41
+web create "d6/n33" c42
+web create "d6/n34" c43
+web create "d6/n35" c44
+web create "d6/n36" c45
+web create "d6/n37" c46
+web create "d6/n38" c47
+web create "d6/n39" c48
+web create "d6/n40" c49
+web create "d6/n41" c50
+web create "d6/n42" c51
+web create "d6/n43" c52
+web create "d6/n44" c53
+web create "d6/n45" c54
+web create "d6/n46" c55
+web create "d6/n47" c56
+web create "d6/n48" c57
+web create "d6/n49" c58
+web create "d6/n50" c59
+web create "d6/n51" c60
+"Lap" create "d6/n52" c130
+"Desk" rename "d6/n45" "d6/.htaccess"
+"Lap" retype "d6" c134
+"Lap" retype "d6" c135
+confirm "Lap"
+confirm "Desk"
+settle"#,
+    );
+}
+
+/// Seed 3342 (I1 reported). A checker fault, in `Removal::outside_change`: R52's accepted risk looked for the device's new content at the entry's synced row only; the device had moved the folder in the same round before its row was written. The entry's place on Hearth counts too.
+#[test]
+fn seed_3342_the_accepted_risk_follows_the_entrys_place() {
+    passes(
+        r#"device "Desk" ntfs -18000"#,
+        r#"web mkdir "d1"
+web mkdir "d2"
+web create "d2/n3" c3
+fault "Desk" offline
+admin backend-edit "d2/n3" c8
+"Desk" rename "d2" "d1/d2"
+settle"#,
+    );
+}
+
+/// Seed 3486 (I9 reported). A checker fault, in `check_versions`: a lost database's disk was compared with Hearth only at the loss; the web moved the file away before the device resynced, and the disk's file went up again, rightly. The disk at the loss is compared with Hearth at every step to the settled point (`LostDisk`).
+#[test]
+fn seed_3486_a_lost_databases_disk_is_compared_with_hearth_as_it_moves_on() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" hfsplus +0
+device "Desk" apfs +19800"#,
+        r#"web mkdir "d1"
+web create "d1/n2" c5
+fault "My:PC|with a name over thirty characters" offline
+fault "Desk" offline
+fault "My:PC|with a name over thirty characters" db-deleted
+web rename "d1/n2" "n3"
+"Desk" delete "d1/n2"
+fault "Desk" db-deleted
+settle"#,
+    );
+}
+
+/// Seed 3554 (I7 reported). A checker fault, in `Unsent`: a person moved and edited a file of Hearth's that sits at a refused path; the change waits (it cannot be sent), and the content it replaced may stay. Known by where Hearth holds it, not only by the device's path.
+#[test]
+fn seed_3554_a_change_of_a_file_at_a_refused_path_waits_wherever_it_was_moved() {
+    passes(
+        r#"device "Lap" apfs +46800"#,
+        r#"web mkdir "d1"
+web create "n2" c1
+"Lap" mkdir "d1/d5"
+admin refuse "n2" scan_unavailable
+settle
+"Lap" rename "n2" "d1/d5/n2"
+"Lap" edit "d1/d5/n2" c6
+settle"#,
+    );
+}
+
+/// Seed 3563 (I7 reported, as seed 3554, with a rename and a delete).
+#[test]
+fn seed_3563_a_delete_of_a_file_at_a_refused_path_waits() {
+    passes(
+        r#"device "Lap" apfs +46800"#,
+        r#"web create "n1" c2
+admin refuse "n1" quota
+settle
+"Lap" rename "n1" "n2"
+"Lap" delete "n2"
+settle"#,
+    );
+}
+
+/// Seed 3744 (I1 reported). A checker fault, in `replaced_file`: offline, `n1` was renamed to `n3` and the copy `n2` renamed to `n1` and edited, while the web edited `n1`; the device's edit was taken for one of Hearth's `n1`, so two replacements retired the content once. The paths a file had are looked at oldest first.
+#[test]
+fn seed_3744_a_file_moved_onto_another_files_name_is_its_own_entry() {
+    passes(
+        r#"device "Lap" ntfs +19800"#,
+        r#""Lap" create "n1" c13
+"Lap" copy "n1" "n2"
+fault "Lap" offline
+"Lap" rename "n1" "n3"
+"Lap" rename "n2" "n1"
+"Lap" edit "n1" c76
+web edit "n1" c77
+settle"#,
+    );
+}
+
+/// Seed 4906 (I1 reported). A stand-in fault, in `hearth_keeps_nothing`: whether Hearth kept the old content was read from the present mount's flags; the web replaced it on a mount without versions and moved it to one with them. Read from the record (R52), as the checker does.
+#[test]
+fn seed_4906_what_hearth_kept_is_read_from_the_record() {
+    passes(
+        r#"device "Lap" fat +46800
+mount "Team" trash=no versions=no perms=1 at-start=yes"#,
+        r#"web mkdir "d2"
+web create "Team/n3" c3
+"Lap" rename "d2" "D2"
+fault "Lap" no-trash
+web edit "Team/n3" c15
+web rename "Team/n3" "D2/n5"
+settle"#,
+    );
+}
+
+/// Seed 5373 (I1 reported, as seed 4906 (a listed item of a mount without versions moved to home by the web)).
+#[test]
+fn seed_5373_a_listed_item_moved_to_a_mount_with_versions() {
+    passes(
+        r#"device "Lap" ext4 -18000
+mount "Team" trash=no versions=no perms=31 at-start=yes"#,
+        r#"web mkdir "d2"
+web create "Team/n3" c1
+"Lap" rename "Team/n3" "Team/tab\u{9}name"
+web edit "Team/n3" c4
+web rename "Team/n3" "d2/n5"
+settle"#,
+    );
+}
+
+/// Seed 5492 (I3 reported). A stand-in fault: an edit under a name Hearth moved out of sync went up as a new entry, and the synced row, written at the disk step before the commit, still named the old entry through its alias. The alias ends where the row is written.
+#[test]
+fn seed_5492_a_row_names_the_new_entry_from_the_step_that_writes_it() {
+    passes(
+        r#"device "Desk" ntfs +0"#,
+        r#"web mkdir "d1"
+web mkdir "d2"
+web create "d2/n3" c1
+web create "d1/n4" c3
+fault "Desk" offline
+web rename "d1/n4" "d1/n5"
+"Desk" edit "d2/n3" c8
+web rename "d2/n3" "Thumbs.db"
+settle"#,
+    );
+}
+
+/// Seed 4829 (I3 reported, as seed 5492 (a rename on a create-only mount while the web moved the file to `).DS_Store`).
+#[test]
+fn seed_4829_an_edit_renamed_while_hearth_took_the_file_out_of_sync() {
+    passes(
+        r#"device "Lap" ntfs -18000
+mount "Team" trash=yes versions=no perms=5 at-start=yes"#,
+        r#"web create "Team/n2" c2
+web mkdir "d6"
+web create "d6/n4" c5
+web create "d6/n5" c15
+web create "d6/n6" c16
+web create "d6/n7" c17
+web create "d6/n8" c18
+web create "d6/n9" c19
+web create "d6/n10" c20
+web create "d6/n11" c21
+web create "d6/n12" c22
+web create "d6/n13" c23
+web create "d6/n14" c24
+web create "d6/n15" c25
+web create "d6/n16" c26
+web create "d6/n17" c27
+web create "d6/n18" c28
+web create "d6/n19" c29
+web create "d6/n20" c30
+web create "d6/n21" c31
+web create "d6/n22" c32
+web create "d6/n23" c33
+web create "d6/n24" c34
+web create "d6/n25" c35
+web create "d6/n26" c36
+web create "d6/n27" c37
+web create "d6/n28" c38
+web create "d6/n29" c39
+web create "d6/n30" c40
+web create "d6/n31" c41
+web create "d6/n32" c42
+web create "d6/n33" c43
+web create "d6/n34" c44
+web create "d6/n35" c45
+web create "d6/n36" c46
+web create "d6/n37" c47
+web create "d6/n38" c48
+web create "d6/n39" c49
+web create "d6/n40" c50
+web create "d6/n41" c51
+web create "d6/n42" c52
+web create "d6/n43" c53
+web create "d6/n44" c54
+web create "d6/n45" c55
+web create "d6/n46" c56
+web create "d6/n47" c57
+web create "d6/n48" c58
+web create "d6/n49" c59
+web create "d6/n50" c60
+web create "d6/n51" c61
+web create "d6/n52" c62
+web create "d6/n53" c63
+web create "d6/n54" c64
+"Lap" delete "d6"
+"Lap" edit "Team/n2" c65
+"Lap" rename "Team/n2" "Team/n55"
+web rename "Team/n2" "Team/.DS_Store"
+confirm "Lap"
+settle"#,
+    );
+}
+
+/// Seed 6017 (I1 reported). A checker fault made by this work (`LostDisk`, seed 3486): a lost database's disk was compared with Hearth after the device had resynced, so the web's later delete of the matched file read as a file kept for the resync. The comparison ends at the device's next engine step.
+#[test]
+fn seed_6017_a_resynced_device_has_history_again() {
+    passes(
+        r#"device "Lap" apfs +19800
+device "Desk" hfsplus +46800"#,
+        r#""Desk" create "n1" c5
+fault "Lap" db-deleted
+web delete "n1"
+settle"#,
+    );
+}
+
+/// Seed 6809 (I10 reported). A merge fault, in `reconcile` stage 3: two names swapped on a read-only mount, one of them then edited; the move was listed `read_only_move` (its old name taken), yet its edit was restored and copied. A listed item stays exactly as the person left it.
+#[test]
+fn seed_6809_a_listed_move_on_a_read_only_mount_keeps_its_edit() {
+    passes(
+        r#"device "Desk" ext4 +46800
+mount "Team" trash=yes versions=yes perms=1 at-start=yes"#,
+        r#"web create "Team/n2" c3
+web create "Team/n3" c4
+fault "Desk" offline
+"Desk" rename "Team/n2" "Team/n4"
+"Desk" rename "Team/n3" "Team/n2"
+"Desk" rename "Team/n4" "Team/n3"
+"Desk" edit "Team/n2" c7
+settle"#,
+    );
+}
+
+/// Seed 7525 (I7 reported). A checker fault, in `check_versions`: a file a person had moved out of a share on a device, offline, went up from its new place after the share left; its content had been retired with the share. Such a content stays live.
+#[test]
+fn seed_7525_a_file_moved_out_of_a_leaving_share_stays_live() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" fat +0
+mount "Team" trash=no versions=no perms=31 at-start=yes"#,
+        r#"web mkdir "d1"
+web mkdir "d3"
+web create "d1/n3" c4
+"My:PC|with a name over thirty characters" rename "d1" "Team/d1"
+fault "My:PC|with a name over thirty characters" offline
+"My:PC|with a name over thirty characters" rename "Team/d1/n3" "d3/n5"
+admin share-leave "Team"
+settle"#,
+    );
+}
+
+/// Seed 7746 (I9 reported). A stand-in fault, in `share_left_on`: another device had moved the file out of the share before it left, but this device's synced row was dropped with the share, so its own move of the file went up as a second file. The row of an entry Hearth moved out stays, at the place the feed reports.
+#[test]
+fn seed_7746_a_row_of_an_entry_moved_out_of_a_leaving_share_stays() {
+    passes(
+        r#"device "Lap" ext4 +0
+device "Desk" ntfs +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes"#,
+        r#"web mkdir "d2"
+web create "Team/n3" c1
+fault "Lap" offline
+"Lap" rename "Team/n3" "d2/n4"
+"Desk" rename "Team/n3" "d2/n5"
+admin share-leave "Team"
+settle"#,
+    );
+}

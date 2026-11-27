@@ -799,6 +799,14 @@ pub fn reconcile(
                     d.place_from = Pick::Remote;
                     if taken {
                         out.listed.insert(*id, Listing::ReadOnlyMove);
+                        // Listed, it stays exactly as the person left it
+                        // (I10): a refused edit of it is not restored nor
+                        // copied while it waits (seed 6809: two names
+                        // swapped on a read-only mount, one then edited).
+                        if let Some(l) = local.get(*id) {
+                            d.device.kind = l.kind.clone();
+                        }
+                        read_only_copies.retain(|x| x != id);
                     } else {
                         d.device.parent = back.parent;
                         d.device.name.clone_from(&back.name);

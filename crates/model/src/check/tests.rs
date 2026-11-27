@@ -1606,3 +1606,62 @@ fn r25_a_dead_engine_starts_a_new_life() {
         "a hello of a settled engine after a network change must be reported"
     );
 }
+
+/// The lead's ruling MR27 (races/upload-rename-12-then-scan): an upload
+/// read `big.bin`, the person renamed it to `big.bin r55` meanwhile, and
+/// the engine records the row at the place it sent before it sends the
+/// move. The device's file held the content, followed through the
+/// person's own rename; a row of a content the file never held is still
+/// reported.
+fn row_at_the_sent_place(content: &'static str) -> Trace {
+    let start = World {
+        disk: vec![("big.bin", "c1")],
+        ..World::default()
+    };
+    let renamed = World {
+        disk: vec![("big.bin r55", "c1")],
+        ..start.clone()
+    };
+    let made = World {
+        hearth: vec![("big.bin", "c1", 5)],
+        ..renamed.clone()
+    };
+    let recorded = World {
+        synced: vec![("big.bin", content, 5)],
+        ..made.clone()
+    };
+    trace(
+        &start,
+        vec![
+            (
+                Event::Person {
+                    side: Side::Device(DEVICE.into()),
+                    act: Act::Rename {
+                        from: "big.bin".into(),
+                        to: "big.bin r55".into(),
+                    },
+                    applied: true,
+                },
+                renamed.clone(),
+            ),
+            (sends(upload("big.bin", "c1")), renamed),
+            (
+                sends(write(
+                    WriteOp::CreateFile,
+                    "big.bin",
+                    None,
+                    Some(Condition::Absent),
+                    None,
+                )),
+                made,
+            ),
+            (commit(), recorded),
+        ],
+    )
+}
+
+#[test]
+fn mr27_a_row_is_judged_by_the_file_followed_through_the_persons_renames() {
+    clean(&row_at_the_sent_place("c1"), Guarantee::I3);
+    one(&row_at_the_sent_place("c9"), Guarantee::I3, "both had it");
+}
