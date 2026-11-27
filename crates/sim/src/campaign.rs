@@ -129,6 +129,12 @@ impl Stats {
 }
 
 /// The scenario for a seed from a source.
+///
+/// # Panics
+///
+/// When the model's generator is asked for and the crate was built
+/// without the feature `model`, or when this crate's reader refuses the
+/// text the model's generator wrote.
 #[must_use]
 pub fn scenario(seed: u64, source: Source) -> Scenario {
     match source {
@@ -159,11 +165,11 @@ pub fn source_of(seed: u64, model_scenarios: bool) -> Source {
 /// the feature `model`: a run must never lose a judge silently.
 #[must_use]
 pub fn judged(sc: &Scenario, cfg: &RunConfig, model_judge: bool) -> RunReport {
+    #[cfg(not(feature = "model"))]
+    assert!(!model_judge, "the model's judge needs the feature `model`");
+    #[cfg(feature = "model")]
     if model_judge {
-        #[cfg(feature = "model")]
         return crate::model::judged_run(sc, cfg);
-        #[cfg(not(feature = "model"))]
-        panic!("the model's judge needs the feature `model`");
     }
     run(sc, cfg, &mut NoRecorder)
 }

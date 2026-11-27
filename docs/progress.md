@@ -47,7 +47,32 @@ Done:
   and fifteen faults of the simulator itself, fixed (docs/sim-findings.md,
   the last section).
 
-RESULTS
+Results, on the engine and model of main with this simulator (commands
+through `ci/cargo.sh`, build volume of this worktree):
+
+- `test --release -p hearth-sync-sim --features model`: unit 67 (the
+  server's table tests, the judge's, the disk's, the scenario reader's,
+  the lists'), archive 1 (4 seeds: 3 fixed, 1 open, each as its file
+  says), corpus 1 (208 named scenarios, 41,663 engine steps, 112
+  numbered faults armed and 112 happened, 55 failing exactly as
+  `known-failures.txt` lists them), determinism 2, judges 7. All pass.
+  Without the feature (`test -p hearth-sync-sim`): the same tests, the
+  lists' outcomes not compared (they are written with the model's
+  judge).
+- Named scenarios, the 55 that fail: 8 by engine faults (E1, E5, E10,
+  E12 twice, E13, E15, E16), 13 by rulings the engine does not follow
+  yet (R21 four, R22 two, R24 five, R25, R37), 34 by the model of this
+  commit alone (MR24 26, MR16 six, MR21, MQ2).
+- Quick set, `quick --model --count 200 --first 0 --shrink 0 --expect
+  crates/sim/quick-expected.txt`: 200 seeds, 135,462 engine steps, 88
+  failing, all as listed: 36 by engine faults (E1, E6, E7, E8, E10, E12,
+  E13, E16, E17, E18, E19), 9 by rulings (R22, R24), 43 by the model
+  alone, 0 by the simulator. The exact seeds by cause are in
+  docs/sim-findings.md, "The quick set".
+- `clippy -p hearth-sync-sim --features model --all-targets -- -D
+  warnings` with the pedantic set (the crate's own lint table): clean.
+  `fmt --all --check`: clean.
+- FINALCHECKS
 
 Waiting for the other two branches (then: rebase, adapt, run the full
 sets, rewrite the three lists):
