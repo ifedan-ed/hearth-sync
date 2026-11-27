@@ -26,6 +26,9 @@ complete description of a run and any failure replays exactly.
    lifted: the network returns, the root comes back, space is freed,
    denied paths open, Hearth serves again. Numbered faults are not
    cleared: one that has not happened yet happens while settling. The
+   A root that comes back (here or by `root-back`) is told to its
+   engine as a host whose watcher was not watching tells it:
+   `WatcherOverflow`, and the engine scans everything. The
    engines then run until each is quiet: idle, and Hearth's wait has
    nothing new. Then I2's bound and I7 to I10 are judged, every disk is
    compared with Hearth, and quiet is checked: four more steps of each
@@ -80,6 +83,10 @@ one confirmation than once per mount and side is found (`pause[World]`).
   killed process (not a power cut) keeps everything. This is harsher
   than ext4 in practice and is meant to be: an engine correct here is
   correct there.
+  The lead's ruling on E28 (2026-11-27) keeps it so: a rename across
+  folders lasts only once the folder it arrives in is flushed; a flush
+  of the folder it left is not enough, and the engine flushes the
+  arrival folder of every such rename (the holding area's included).
 - A person's act is durable at once with the folders leading to it, and
   flushes nothing of the engine's.
 - A rename moves the item's change time. Every item remembers whether it

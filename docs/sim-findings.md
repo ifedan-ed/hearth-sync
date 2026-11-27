@@ -455,6 +455,14 @@ test:
   error, a file "deleted" on Hearth). A rename is durable with the flush
   of the folder it arrives in
   (`disk::tests::a_rename_is_durable_once_the_folder_it_arrives_in_is_flushed`).
+- A root that came back (`root-back`, or the disk plugged in while
+  settling) was not told to the engine. A host whose watcher was not
+  watching says `WatcherOverflow` (docs/core-design.md, "Telling the
+  engine what happened"); without it, what a cut of the disk undid
+  stood unseen until the six-hourly scan (quick seed 165: a file on the
+  device only at a settled point). The archived seed
+  `e28-a-delete-undone-by-a-power-cut-goes-up-again` fails otherwise if
+  this is undone.
 - A name clash was judged by the item's name on the device alone; an
   item kept under its old name clashes by the name Hearth gave it.
 - R24 (b) was judged after the double fault of (e) too, when nothing
