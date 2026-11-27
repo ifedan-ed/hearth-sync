@@ -108,8 +108,8 @@ impl Hearth {
 
     /// A page size as the contract allows it (6.3, 6.4: 1 to `pageMax`);
     /// anything else is 422 `invalid` (14.1, "a field is wrong").
-    fn page_limit(limit: u32) -> RemoteResult<usize> {
-        if limit == 0 || limit > super::sim_limits().page_max {
+    fn page_limit(&self, limit: u32) -> RemoteResult<usize> {
+        if limit == 0 || limit > self.page_max {
             return Err(refuse0(422, "invalid"));
         }
         Ok(limit as usize)
@@ -150,7 +150,7 @@ impl Hearth {
             .mount(&mount.0)
             .ok_or_else(|| refuse0(404, "not_found"))?
             .clone();
-        let limit = Hearth::page_limit(limit)?;
+        let limit = self.page_limit(limit)?;
         let facts = self
             .check_cursor(&m.id, cursor)
             .map_err(|f| Hearth::cursor_error(&f))?;
@@ -229,7 +229,7 @@ impl Hearth {
                 e.id
             }
         };
-        let limit = Hearth::page_limit(limit)?;
+        let limit = self.page_limit(limit)?;
         let now = self.time.now_us();
         let (after, cursor_seq) = match page {
             None => (0, self.state.storages[&m.storage].head),

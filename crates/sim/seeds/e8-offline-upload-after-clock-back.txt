@@ -1,7 +1,9 @@
 # found: on 800be6e (seed 16); E8 in docs/sim-findings.md
 # outcome: I8[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
 # detail: n3 not converged: local true, remote false, base false
-# status: open
+# status: fixed
+# fixed: passes with every judge on the engine of core-rulings and core-fix
+# (8fabad3), with the simulator of sim-fix; kept as a regression test.
 hearth-sync-scenario 1
 seed 16
 device "Lap" ext4 +46800

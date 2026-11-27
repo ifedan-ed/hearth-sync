@@ -75,14 +75,33 @@ use crate::rng::SimRng;
 pub use uploads::{JoinDone, Upload};
 pub use write::name_refusal;
 
-/// The limits this Hearth announces (sync-api.md 2). Small on purpose:
-/// upload sessions, several chunks, several pages and several ranges
-/// happen with files of a few kilobytes, so a run of small scenarios
-/// reaches the paths a real 10 GB file takes.
+/// The page sizes a run's Hearth may announce as `pageMax`, one chosen
+/// by the scenario's seed (`Hearth::page_max`). All small: a scenario
+/// has a few dozen changes, so with these the feed and the listings end
+/// a page with `more: true` in most runs, a page can end between two
+/// changes of one number (6.3), and a crash or a change can fall between
+/// two pages (review N4). Four of them are below the folder sizes the
+/// generator makes; 16 leaves some runs on one page.
+pub const PAGE_MAX_CHOICES: [u32; 5] = [2, 3, 5, 8, 16];
+
+/// The `pageMax` of the run with this seed, one of `PAGE_MAX_CHOICES`.
+fn page_max_for(seed: u64) -> u32 {
+    let mut rng = SimRng::split(seed, "page-max");
+    let i = usize::try_from(rng.below(PAGE_MAX_CHOICES.len() as u64)).unwrap_or(0);
+    PAGE_MAX_CHOICES[i % PAGE_MAX_CHOICES.len()]
+}
+
+/// The limits this Hearth announces (sync-api.md 2), but for `pageMax`:
+/// here it is the largest of `PAGE_MAX_CHOICES`, and each Hearth
+/// announces and holds requests to its own (`Hearth::page_max`). Small on
+/// purpose: upload
+/// sessions, several chunks, several pages and several ranges happen
+/// with files of a few kilobytes, so a run of small scenarios reaches
+/// the paths a real 10 GB file takes.
 #[must_use]
 pub fn sim_limits() -> Limits {
     Limits {
-        page_max: 1000,
+        page_max: PAGE_MAX_CHOICES[PAGE_MAX_CHOICES.len() - 1],
         wait_max: 55,
         body_max: 16 << 10,
         chunk_min: 1 << 10,
@@ -490,6 +509,9 @@ pub struct Hearth {
     /// The world's time.
     pub time: WorldTime,
     rng: SimRng,
+    /// The `pageMax` this Hearth announces and holds requests to, chosen
+    /// by the seed from `PAGE_MAX_CHOICES`.
+    pub page_max: u32,
     /// Refused paths in the person's tree.
     refused: BTreeMap<String, Refusal>,
     /// Every refusal that stood at some moment since the last settled
@@ -518,6 +540,13 @@ pub struct Hearth {
     down: BTreeSet<String>,
     /// One more than the highest entry id ever given out, in any lineage.
     ids_given: u64,
+    /// How many times an entry id was given that had been given before
+    /// (a restore the guard did not, or not yet, find): what a scenario
+    /// states with `expect hearth-ids-unique` or `hearth-id-reused`.
+    pub ids_reused: u32,
+    /// Each storage's epoch just before the last restore put the backup
+    /// back (`expect epochs-renewed`).
+    pub epochs_before_restore: BTreeMap<String, String>,
 }
 
 /// How long a database put back under a running server may be served
@@ -553,6 +582,7 @@ impl Hearth {
     /// An empty Hearth with a home mount and the given shares (not yet
     /// present when `present` is false).
     #[must_use]
+    #[allow(clippy::too_many_lines)] // the whole first state in one place, field by field
     pub fn new(time: WorldTime, seed: u64, shares: &[(String, u32, bool, bool, bool)]) -> Hearth {
         let mut rng = SimRng::split(seed, "hearth");
         let instance = format!("inst-{:016x}", rng.draw());
@@ -642,6 +672,7 @@ impl Hearth {
             backup: None,
             time,
             rng,
+            page_max: page_max_for(seed),
             refused: BTreeMap::new(),
             refused_since: BTreeSet::new(),
             revoked: BTreeMap::new(),
@@ -653,6 +684,8 @@ impl Hearth {
             put_back_us: None,
             down: BTreeSet::new(),
             ids_given: state_next_id,
+            ids_reused: 0,
+            epochs_before_restore: BTreeMap::new(),
         }
     }
 
@@ -778,7 +811,10 @@ impl Hearth {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            limits: sim_limits(),
+            limits: Limits {
+                page_max: self.page_max,
+                ..sim_limits()
+            },
         }
     }
 
@@ -1122,8 +1158,22 @@ impl Hearth {
         let Some(b) = self.backup.clone() else {
             return false;
         };
+        self.epochs_before_restore = self
+            .state
+            .storages
+            .iter()
+            .map(|(k, s)| (k.clone(), s.epoch.clone()))
+            .collect();
         self.state = b;
         true
+    }
+
+    /// The database is put back so that the guard never finds it (6.8's
+    /// cases the guard cannot see): served as it is from now on, with its
+    /// epochs and its id sequence. Returns false when there was no
+    /// backup.
+    pub fn restore_unseen(&mut self) -> bool {
+        self.put_back()
     }
 
     /// `hearth sync new-epoch`, and the guard's G2: a new random epoch for
@@ -1149,6 +1199,9 @@ impl Hearth {
     /// Takes the next entry id.
     pub(crate) fn new_id(&mut self) -> u64 {
         let id = self.state.next_id;
+        if id < self.ids_given {
+            self.ids_reused += 1;
+        }
         self.state.next_id += 1;
         self.ids_given = self.ids_given.max(self.state.next_id);
         id
@@ -1336,6 +1389,36 @@ impl Hearth {
             .mounts
             .iter()
             .any(|m| m.present && !m.path.is_empty() && m.path == path)
+    }
+
+    /// Whether `path` is where a share sat that has left the person's
+    /// tree (R6: what a device lists as `no_longer_shared` is that
+    /// folder, not what is below it).
+    #[must_use]
+    pub fn is_departed_mount_path(&self, path: &str) -> bool {
+        !self.is_mount_path(path)
+            && self
+                .state
+                .mounts
+                .iter()
+                .any(|m| !m.present && !m.path.is_empty() && m.path == path)
+    }
+
+    /// The rights bits of the present mount a path of the person's tree
+    /// is in (the innermost), if any.
+    #[must_use]
+    pub fn perms_at(&self, path: &str) -> Option<u32> {
+        self.split_path(path).map(|(m, _)| m.perms)
+    }
+
+    /// Whether writing `adding` more bytes at `path` would be refused for
+    /// the quota now (14.2), as the server's own check answers.
+    #[must_use]
+    pub fn quota_refuses(&self, path: &str, adding: u64) -> bool {
+        let storage = self
+            .split_path(path)
+            .map_or("home:1", |(m, _)| m.storage.as_str());
+        self.quota_check(storage, adding).is_err()
     }
 
     /// A share arrives or leaves (sync-api.md 4: the tag changes, no

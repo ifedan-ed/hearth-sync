@@ -27,7 +27,8 @@ use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
 use hearth_sync_core::tree::{
-    ConflictRow, HeldRow, MountRow, NodeRecord, OpRow, ProblemRow, TransferRow,
+    ConflictRow, FolderListRow, HeldRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    TransferRow,
 };
 
 /// The in-memory store with a kill switch.
@@ -119,6 +120,12 @@ impl Store for SimStore {
     }
     fn unselected(&self) -> StoreResult<Vec<NodeId>> {
         self.inner.unselected()
+    }
+    fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>> {
+        self.inner.folder_lists()
+    }
+    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
+        self.inner.mass_counts()
     }
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {
         if self.dead.get() {

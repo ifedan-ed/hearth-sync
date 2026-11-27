@@ -17,12 +17,17 @@ use crate::testing::assert_none;
 
 /// A Hearth with a home mount and one share, `Team`, with every right,
 /// trash and versions.
+/// The Hearth of the table tests, with the largest `pageMax` a run may
+/// have, so a test reads up to sixteen changes in one page; paging itself
+/// has tests of its own (`feed` follows every page).
 fn hearth() -> Hearth {
-    Hearth::new(
+    let mut h = Hearth::new(
         WorldTime::new(),
         1,
         &[("Team".to_owned(), 31, true, true, true)],
-    )
+    );
+    h.page_max = 16;
+    h
 }
 
 fn home() -> MountId {
@@ -59,22 +64,27 @@ fn refused<T: std::fmt::Debug>(r: Result<T, RemoteError>) -> (u16, ErrorCode) {
 
 /// A listing's cursor for a mount.
 fn cursor(h: &Hearth, mount: &MountId) -> Cursor {
-    h.tree(mount, None, None, 1000).expect("a listing").cursor
+    h.tree(mount, None, None, h.page_max)
+        .expect("a listing")
+        .cursor
 }
 
-/// The feed from a cursor: (kind of change, id, list flag) and the next
-/// cursor.
+/// The feed from a cursor, every page of it in the run's `pageMax`:
+/// (kind of change, id, list flag) and the cursor after the last page.
 fn feed(h: &Hearth, mount: &MountId, c: &Cursor) -> (Vec<(String, String, bool)>, Cursor) {
-    let page = h.changes(mount, c, 1000).expect("a page");
-    let out = page
-        .changes
-        .iter()
-        .map(|c| match c {
+    let mut out = Vec::new();
+    let mut c = c.clone();
+    loop {
+        let page = h.changes(mount, &c, h.page_max).expect("a page");
+        out.extend(page.changes.iter().map(|c| match c {
             Change::Upsert(e) => ("upsert".to_owned(), e.id.0.clone(), e.list),
             Change::Gone { id, reason, .. } => (format!("gone {reason:?}"), id.0.clone(), false),
-        })
-        .collect();
-    (out, page.cursor)
+        }));
+        c = page.cursor;
+        if !page.more {
+            return (out, c);
+        }
+    }
 }
 
 fn start(id: &str, target: UploadTarget, bytes: &[u8]) -> UploadStart {
@@ -413,8 +423,48 @@ fn a_page_never_ends_between_equal_numbers_and_limits_are_checked() {
     assert_eq!(page.changes.len(), 1);
     assert!(page.more);
     assert_eq!(refused(h.changes(&home(), &c0, 0)).0, 422);
-    assert_eq!(refused(h.changes(&home(), &c0, 1001)).0, 422);
+    assert_eq!(refused(h.changes(&home(), &c0, h.page_max + 1)).0, 422);
     assert_eq!(refused(h.tree(&home(), None, None, 0)).0, 422);
+}
+
+/// 6.3: a page never ends between two changes of one number (review N31,
+/// N36: the test above has no two). Two entries are given one number by
+/// hand, as one act numbering several entries would; a page of two
+/// that would end between them takes the third as well.
+#[test]
+fn a_page_takes_every_change_of_the_number_it_would_end_on() {
+    let mut h = hearth();
+    let c0 = cursor(&h, &home());
+    for name in ["a", "b", "c"] {
+        assert!(h.web_write(name, name.as_bytes().to_vec(), true));
+    }
+    let b = id_at(&h, "b").0.parse::<u64>().unwrap();
+    let c = id_at(&h, "c").0.parse::<u64>().unwrap();
+    let seq_c = h.state.entries[&c].seq;
+    h.state.entries.get_mut(&b).unwrap().seq = seq_c;
+    let page = h.changes(&home(), &c0, 2).unwrap();
+    assert_eq!(
+        page.changes.len(),
+        3,
+        "the page does not end between b and c"
+    );
+    assert!(!page.more);
+    // The next page from the cursor of one that ended on that number
+    // has neither of them again.
+    let (rest, _) = feed(&h, &home(), &page.cursor);
+    assert!(rest.is_empty(), "{rest:?}");
+}
+
+/// The run's `pageMax` is one of the small choices and is announced as
+/// such (review N4: with 1000 no run ever had a second page).
+#[test]
+fn the_page_size_is_small_and_announced() {
+    let h = hearth();
+    assert!(super::PAGE_MAX_CHOICES.contains(&h.page_max));
+    let seeds: std::collections::BTreeSet<u32> = (0..64)
+        .map(|seed| Hearth::new(WorldTime::new(), seed, &[]).page_max)
+        .collect();
+    assert!(seeds.len() > 1, "the seed chooses among them");
 }
 
 #[test]
@@ -929,6 +979,34 @@ fn a_session_needs_every_chunk_and_the_whole_hash() {
         refused(h.upload_chunk("session-0001", 1, &bytes[..1024], Hash::of(&bytes[..1024]))).0,
         409
     );
+}
+
+/// 10.5: the join compares the whole file's hash with the announced one
+/// (review N36: no test sent chunks, each right, whose whole differs).
+/// Each chunk matches its own hash; the whole is not the announced
+/// file; the join is 422 `hash_mismatch` and nothing is written.
+#[test]
+fn a_join_whose_whole_differs_from_the_announced_hash_is_refused() {
+    let mut h = hearth();
+    let root = id_at(&h, "");
+    let announced = vec![7u8; 2500];
+    let s = start(
+        "session-0009",
+        UploadTarget::Create {
+            parent: root,
+            name: "whole".into(),
+        },
+        &announced,
+    );
+    h.upload_start(&s).unwrap();
+    let mut sent = announced.clone();
+    sent[2000] = 8;
+    send_chunks(&mut h, "session-0009", &sent);
+    let Err(RemoteError::Api(e)) = h.join("session-0009") else {
+        panic!("a whole that is not the announced file is joined")
+    };
+    assert_eq!((e.status, e.code), (422, ErrorCode::HashMismatch));
+    assert!(h.at_path("whole").is_none(), "nothing is written");
 }
 
 /// Finding 3 of the review: 10.5, "the join does not depend on the
