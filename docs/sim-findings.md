@@ -25,7 +25,62 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
-## On sim-fix with model-fix and core-fix merged (latest)
+## On sim-fix with core-fix 2c4572a and model-fix 3945bdd (latest)
+
+What ran: sim-fix with core-fix through 2c4572a (F4, E21, E22) and
+model-fix through 3945bdd (MQ5, MQ6, MQ7). The simulator gained the
+disk's record of a person's own file at an engine name (MQ5) and its
+judge; three of its own faults were fixed (last section). The quick
+set's unclassed seeds are classed; each engine one is shrunk, archived
+and with the engine's author:
+
+- E25 (quick 27): the step after the root vanishes, the engine, not
+  paused, still holds a delete in its journal (the engine's own I6; no
+  delete is sent). `seeds/e25-delete-in-the-journal-when-the-root-vanishes`.
+  Ruled: the engine pauses; a delete journalled before may wait while
+  paused, and the core's checker is made exact.
+- E26 (quick 73): a move refused 412 (the etag moved on with a web move
+  into a share) is sent again for ever, the feed never read.
+  `seeds/e26-a-move-refused-412-sent-for-ever`.
+- E27 (quick 187): a file moved out of a share, offline, just before the
+  share leaves stays on the device only, never uploaded and not listed.
+  `seeds/e27-a-file-moved-out-of-a-share-that-leaves-is-never-sent`.
+- E28 (quick 165): a synced file put aside into the holding area is not
+  durable there (the folder it arrives in is not flushed); a cut of the
+  disk brings it back and it goes up again, a content another device's
+  person deleted. Ruled: the engine flushes the arrival folder of every
+  rename across folders; the simulated disk stays strict.
+  `seeds/e28-a-delete-undone-by-a-power-cut-goes-up-again`.
+- E29 (quick 13, 147; was MQ8): an operation left the journal before its
+  temporary file's removal was durable; a cut of the root's disk alone
+  (the database kept) brings the file back and it is listed `recovered`,
+  which is true only after a lost database. Ruled: an operation leaves
+  the journal only once its temporary file's removal is durable.
+  `seeds/e29-a-temp-file-whose-removal-a-cut-undid-is-listed-recovered` and `-2`.
+- E30 (quick 166, 149): after a restore with new epochs, a device
+  replaces Hearth's content with its own edit instead of keeping both
+  (the model's I6; 166 loses the content).
+  `seeds/e30-after-a-restore-a-content-hearth-had-is-replaced`,
+  `seeds/e30-after-a-restore-an-edit-replaces-what-hearth-had`.
+- E31 (quick 101, 85): the mass-change guard counts one file once per
+  pass (51 of a mount of one or two files) and pauses.
+  `seeds/e31-one-file-counted-51-times-by-the-mass-change-guard`,
+  `seeds/e31-after-a-restore-one-file-counted-51-times`.
+- E32 (quick 43): after a restore, a content the device's own person had
+  replaced (an upload whose answer was lost, then another edit) is sent
+  up as a conflict copy (the model's I7).
+  `seeds/e32-after-a-restore-a-replaced-content-goes-up-as-a-conflict-copy`.
+- MQ9 (quick 23): after a lost database an empty download stub is listed
+  `recovered`. Ruled: a non-empty orphan is rightly kept and listed (the
+  model will accept it); an empty one is removed and not listed (the
+  engine, under R52). Listed as MQ9 until both land.
+  `seeds/mq9-an-empty-download-listed-recovered-after-a-lost-database`.
+- Passing now: 126 (MQ5), 60 (MQ7), 74 (MQ6), 27's earlier class, 115
+  (the simulator's own), `rulings/r21e-engine-names` (MQ5),
+  `names/from-apfs-to-hearth`; the archived E21 and E22 seeds (core-fix
+  265931a, 2c4572a).
+
+## On sim-fix with model-fix and core-fix merged (earlier)
 
 What ran: sim-fix with core-fix through aa99037 (389cfcf) and model-fix
 through a7fee7d (MR27's final form). The model's generator changed with
@@ -463,6 +518,15 @@ test:
   device only at a settled point). The archived seed
   `e28-a-delete-undone-by-a-power-cut-goes-up-again` fails otherwise if
   this is undone.
+- After a network change at a settled point, R25's "a new wait and
+  nothing else" was judged even after the person then changed something
+  on the device (quick seed 115). A person's act ends that watch
+  (`regressions/sim-person-acts-after-a-network-change`).
+- A mass-change pause was judged by the engine's own counts alone, so a
+  count of one file 51 times passed as over the thresholds. A count
+  above the mount's number of files is a finding (`pause[World]`; E31).
+- A seed archived from a model finding had the guarantee's whole text,
+  spaces included, in its file name; it has the guarantee's id only.
 - A name clash was judged by the item's name on the device alone; an
   item kept under its old name clashes by the name Hearth gave it.
 - R24 (b) was judged after the double fault of (e) too, when nothing

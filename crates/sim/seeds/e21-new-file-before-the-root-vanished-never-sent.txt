@@ -2,7 +2,8 @@
 # a file made just before the root vanished: the engine works against the missing root without a pause or a request, and after the root is back settles with the file unsent (its own picture holds it: local, no remote, no base).
 # outcome: I8[Engine]+I10[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
 # detail: n4 not converged: local true, remote false, base false
-# status: open
+# status: fixed
+# fixed: passes with every judge on core-fix 265931a (E21)
 hearth-sync-scenario 1
 seed 103
 device "Lap" fat +0
