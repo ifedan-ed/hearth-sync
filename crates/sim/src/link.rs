@@ -765,6 +765,15 @@ impl Link {
         // device).
         let joins = self.hearth.borrow_mut().take_joins();
         self.log.extend(joins.iter().map(Logged::of_join));
+        // A finish whose own session's join went on while Hearth handled
+        // this very request (the join was due at it) repeats the answer
+        // of a file the join made: the join above is the write, and the
+        // finish writes nothing (10.5). Its facts were taken before the
+        // request, when the session was not finished yet
+        // (`rulings/r26-refused-finish-is-aborted` on core-fix 14d1f06:
+        // the conflict copy was recorded as made twice).
+        let joined_here = matches!(req, Request::UploadFinish(id)
+            if joins.iter().any(|j| j.session == *id));
         log.left_for_good = self.hearth.borrow_mut().take_gone_for_good();
         log.outcome = match (&r, fate) {
             (Ok(_), _) => Outcome::Done,
@@ -779,7 +788,7 @@ impl Link {
         // A finish answered 202 has written nothing yet (10.5), whether
         // or not the 202 arrived: the join is logged when Hearth carries
         // it out (`Logged::of_join`, above).
-        if fate == Fate::Joining {
+        if fate == Fate::Joining || joined_here {
             log.write = None;
             log.condition = None;
             log.before = None;

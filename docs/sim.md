@@ -14,7 +14,8 @@ complete description of a run and any failure replays exactly.
    named, a network link, a clock in the device's time zone, and an engine
    on an empty in-memory state database.
 2. The ops are played in order. Between two ops the engines take a number
-   of steps the seed chooses (or exactly `run n`), one device at a time,
+   of steps the seed chooses (or up to `run n`, fewer when no device
+   has work left), one device at a time,
    the device chosen by the seed; so a person acts at any moment, also in
    the middle of a transfer.
 3. Every engine step is judged: I1, I2, I3, I5 and I6 by the world's
@@ -381,7 +382,8 @@ words, which the model does not know:
                                             item before the step; the watcher
                                             tells the engine after it
     admin restore-unseen                    the backup put back, never found
-    run <n>                                 exactly n engine steps here
+    run <n>                                 up to n engine steps here; fewer
+                                            when no device has work left
     expect hearth <path> file <content>|folder|absent
     expect trash|no-trash <content>
     expect hearth-holds <content>           some current file on Hearth

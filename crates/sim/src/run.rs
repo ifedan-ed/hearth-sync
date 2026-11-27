@@ -490,8 +490,11 @@ impl<'r> World<'r> {
             .zip(&sc.devices)
             .map(|(volume_id, spec)| {
                 let dead = Rc::new(Cell::new(false));
-                // A time zone is hours from UTC: far inside an `i32`.
-                let offset = i32::try_from(spec.utc_offset).unwrap_or(0);
+                // A time zone is within UTC-12 to UTC+14 (the reader
+                // refuses any other, review N21, and the generator picks
+                // from five inside it): far inside an `i32`.
+                let offset = i32::try_from(spec.utc_offset)
+                    .expect("the reader keeps a time zone within UTC-12 to UTC+14");
                 let clock = Rc::new(SimClock::new(time.clone(), offset));
                 let cfg = sim_config(spec);
                 let store = SimStore::new(MemStore::new(), dead.clone());
@@ -2572,12 +2575,20 @@ impl<'r> World<'r> {
                     p.kind, p.path, p.reason
                 ));
             }
-            let copies = self.devices[d]
-                .engine
-                .as_ref()
-                .map(Engine::conflict_copies)
-                .and_then(Result::ok)
-                .unwrap_or_default();
+            // A database that cannot say its conflict copies is a finding
+            // of its own, never judged as "none" (review N21).
+            let copies = match self.devices[d].engine.as_ref().map(Engine::conflict_copies) {
+                Some(Ok(c)) => c,
+                Some(Err(e)) => {
+                    self.find(
+                        Judge::Run,
+                        Some(&name),
+                        found("run", format!("conflict copies could not be read: {e}")),
+                    );
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
             self.find_engine(&name, guarantees::i8_converged(&obs));
             self.find_engine(&name, guarantees::i9_conflict_copies(&obs, &copies));
             self.find_engine(&name, guarantees::i10_problems_listed(&obs));
