@@ -661,3 +661,25 @@ fn i10_folder_made_again_for_litter_must_be_listed() {
         ),
     );
 }
+
+/// The lead's ruling on races/rename-before-finish-answer-lost (the
+/// simulator's mutant base-at-current-place, the kill stage's fault): a
+/// new file goes up, the answer is lost, the person renames it before the
+/// engine syncs again. An engine whose base is the file's present place
+/// takes Hearth's place for a move made on Hearth and undoes the rename
+/// everywhere. The model's outcome is read from the people's acts, never
+/// from the engine's base, so the exact outcome finds it.
+#[test]
+fn exact_outcome_base_at_current_place_after_a_lost_answer() {
+    let sc = scenario(
+        "device \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +3600",
+        "",
+        "web mkdir \"D\"\nsettle\nfault \"Lap\" lose-answer 1\n\"Lap\" create \"big.bin\" c28\n\"Lap\" rename \"big.bin\" \"D/big.bin\"\nsettle",
+    );
+    bites(
+        Mutant::BaseAtCurrentPlace,
+        Guarantee::I7,
+        "the model's settled outcome",
+        &sc,
+    );
+}

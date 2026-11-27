@@ -1004,6 +1004,14 @@ struct Window {
     /// Devices that came online again during the window.
     came_online: BTreeSet<String>,
     web_acted: bool,
+    /// A person acted on a device while its engine could sync each act
+    /// as it came. With nothing done on Hearth's side in the window the
+    /// outcome does not depend on that timing: it is the merge of the
+    /// window's start with the person's acts, read from the acts alone
+    /// and never from the engine's recorded base (the lead's ruling on
+    /// races/rename-before-finish-answer-lost: an engine that undoes a
+    /// person's rename is found here).
+    online_acted: bool,
 }
 
 impl Window {
@@ -1084,13 +1092,14 @@ impl Window {
             offline_early: BTreeSet::new(),
             came_online: BTreeSet::new(),
             web_acted: false,
+            online_acted: false,
         }
     }
 
     /// A change on Hearth's side in the window: a web person's act, or a
     /// backend act the scanner reports the same way (R37).
     fn hearth_act(&mut self, act: &Act, after: &Snapshot) {
-        if self.changed.iter().any(|d| self.came_online.contains(d)) {
+        if self.online_acted || self.changed.iter().any(|d| self.came_online.contains(d)) {
             self.clean = false;
         }
         self.web_acted = true;
@@ -1137,7 +1146,12 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                     Side::Web => w.hearth_act(act, &step.after),
                     Side::Device(d) => {
                         if !w.offline_early.contains(d) || w.came_online.contains(d) {
-                            w.clean = false;
+                            // Synced act by act: exact only while Hearth's
+                            // side does nothing in the window.
+                            if w.web_acted {
+                                w.clean = false;
+                            }
+                            w.online_acted = true;
                         }
                         w.changed.insert(d.clone());
                         let (Some(spec), Some(after)) =

@@ -52,6 +52,12 @@ pub(crate) enum Mutant {
     KeepsCopies,
     /// I10 (R6): takes a departed share's folder off the disk.
     RemovesDepartedShare,
+    /// The exact outcome (the simulator's base-at-current-place, the
+    /// kill stage's fault): after a new file's upload whose answer was
+    /// lost, records the base at the file's present place on the disk
+    /// rather than the place the upload went to, so a rename the person
+    /// made meanwhile looks like Hearth's old place moved, and is undone.
+    BaseAtCurrentPlace,
     /// I2 and I9: drops the conflict copy and overwrites the local edit.
     DropConflictCopy,
     /// I3: writes to Hearth without conditions.
@@ -176,6 +182,9 @@ struct Dev {
     /// The mutant `RemovesDepartedShare`'s nodes to take off the disk at
     /// its engine's next step.
     pending_removal: BTreeSet<NodeId>,
+    /// Hearth's paths of new entries whose upload's answer was lost (for
+    /// the mutant `BaseAtCurrentPlace`).
+    answer_lost: BTreeSet<Vec<String>>,
     /// Nodes the merge renumbered (R21 part 2: "a node of its own"), to
     /// the Hearth entry their synced rows still stand for: the trace
     /// names entries by Hearth's ids (R50), never by the merge's own.
@@ -324,6 +333,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
                 trash: BTreeSet::new(),
                 no_trash: false,
                 remove_allowed: BTreeSet::new(),
+                answer_lost: BTreeSet::new(),
                 pending_removal: BTreeSet::new(),
                 aliases: BTreeMap::new(),
                 listed: BTreeMap::new(),
@@ -1099,6 +1109,7 @@ impl World {
             );
         }
         self.forget_identities(name);
+        self.base_at_current_place(name);
         let Some(dev) = self.devs.get(name).cloned() else {
             return false;
         };
@@ -1342,6 +1353,38 @@ impl World {
         dev.tree.renumber(&adopted);
         if let Some(d) = devs.get_mut(name) {
             d.tree.renumber(&adopted);
+        }
+    }
+
+    /// The mutant `BaseAtCurrentPlace`: the base row of a new file whose
+    /// upload's answer was lost takes the file's present place on the
+    /// disk. The unbroken stand-in keeps the place the upload went to.
+    fn base_at_current_place(&mut self, name: &str) {
+        if self.mutant != Mutant::BaseAtCurrentPlace {
+            return;
+        }
+        let Some(d) = self.devs.get_mut(name) else {
+            return;
+        };
+        // Each waits until the person moved the file; then the row takes
+        // its present place once.
+        let waiting = std::mem::take(&mut d.answer_lost);
+        for path in waiting {
+            let id = d.base.at_path(&path);
+            let here = id.and_then(|id| d.tree.get(id).map(|n| (id, n.parent, n.name.clone())));
+            let Some((id, parent, now)) = here else {
+                d.answer_lost.insert(path);
+                continue;
+            };
+            let Some(row) = d.base.nodes.get_mut(&id) else {
+                continue;
+            };
+            if (row.parent, row.name.as_str()) == (parent, now.as_str()) {
+                d.answer_lost.insert(path);
+            } else {
+                row.parent = parent;
+                row.name = now;
+            }
         }
     }
 
@@ -2325,6 +2368,13 @@ impl World {
         let before = self.server.clone();
         change.apply(&mut self.server);
         self.keep_displaced(&before);
+        if outcome == Outcome::AnswerLost
+            && let Change::Insert(id, _) = change
+            && let Some(path) = self.server.path(*id)
+            && let Some(d) = self.devs.get_mut(name)
+        {
+            d.answer_lost.insert(path);
+        }
         if self.mutant == Mutant::ReplacesByUploadAlone
             && let RequestKind::Write(Write {
                 op: WriteOp::Replace,

@@ -158,11 +158,18 @@ Name keys follow Unicode 18.0.0 (R7; docs/decisions.md).
 
 Where the documents fix the outcome, the model computes it and compares
 exactly. That is the case for a window between two settled points where
-at most one device changed anything and that device was offline from
-the start of the window until every web change was made (and no
+at most one device changed anything and that device either was offline
+from the start of the window until every web change was made, or acted
+while online in a window where nothing changed on Hearth's side (no web
+or backend act: synced act by act, the outcome is still the merge of the
+start with the person's acts; this is how an engine that undoes a
+person's rename is found, the lead's ruling on
+races/rename-before-finish-answer-lost) (and no
 restore, share change, refusal, denied path, root fault, lost database
 or computer without a trash happened). The outcome is then `reconcile`
-of the synced tree, that device's tree and Hearth's tree; every other
+of Hearth's tree at the window's start (as the base: it is the observed
+settled state, never the engine's recorded base), that device's tree
+after the person's acts and Hearth's tree after its own acts; every other
 device holds Hearth's result as its own volume allows. Each device's
 tree of the window starts from its own disk, what it holds outside sync
 included (the review's finding 1: a copy of Hearth's tree forgot the
