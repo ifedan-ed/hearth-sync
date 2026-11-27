@@ -1,0 +1,15 @@
+# N35, the class an end-to-end run found: a new file is planned for
+# upload; the person renames it before the upload's step. A base that
+# records the file's current place after an upload sent to the planned
+# place undoes the person's rename. Both devices must end with the file
+# under the person's new name.
+hearth-sync-scenario 1
+seed 6
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+settle
+fault "Lap" race rename 1
+run 0
+"Lap" create "f.txt" c1
+settle

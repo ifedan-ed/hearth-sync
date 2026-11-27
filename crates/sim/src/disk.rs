@@ -547,6 +547,28 @@ impl SimDisk {
         done
     }
 
+    /// For the judges' tests only (`run::Sabotage::FlipAfter`): one byte
+    /// of the file at `path` changes in place and nothing else does, not
+    /// its size, its times or its durability, as a faulty engine's
+    /// unverified write would leave it. Whether a file was there.
+    pub fn rogue_flip(&mut self, path: &LocalPath) -> bool {
+        let Some(ino) = self.lookup(path) else {
+            return false;
+        };
+        let mut flipped = false;
+        for v in [&mut self.cur, &mut self.durable] {
+            if let Some(node) = v.inodes.get_mut(&ino)
+                && let Body::File(b) = &mut node.body
+                && let Some(first) = b.first_mut()
+            {
+                *first ^= 0x20;
+                node.hash.set(None);
+                flipped = true;
+            }
+        }
+        flipped
+    }
+
     /// The volume's identity as the engine is told it now.
     fn volume_now(&self) -> u64 {
         if self.root_state == RootState::OtherVolume {
@@ -789,6 +811,14 @@ impl SimDisk {
         self.lookup(path)
             .and_then(|i| self.cur.inodes.get(&i))
             .is_some_and(|n| matches!(n.body, Body::Dir(_)))
+    }
+
+    /// The number of the item at a path (as the volume compares names),
+    /// the `id` of its `FileId`: tells two items apart where their paths
+    /// are the same text (a file on one side, a folder on the other).
+    #[must_use]
+    pub fn item_id(&self, path: &LocalPath) -> Option<u128> {
+        self.lookup(path).map(u128::from)
     }
 
     /// Whether anything is at a path (as the volume compares names).

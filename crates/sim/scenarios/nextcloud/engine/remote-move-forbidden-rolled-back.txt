@@ -1,12 +1,17 @@
 # testRemoteMoveFailedForbiddenLocalMoveRolledBack: a refused move is undone locally, nothing lost.
+# "Locked" is a share whose rights are taken back to reading: the simulated
+# server takes rights per mount (sync-api.md 5.2), so a folder of home
+# could not be refused (review N25: the refusal did nothing).
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
 device "Desk" ntfs +3600
+mount "Locked" trash=yes versions=yes perms=31 at-start=yes
 ---
-web mkdir "Locked"
 web create "a.txt" c1
 settle
 admin refuse "Locked" forbidden
 "Lap" rename "a.txt" "Locked/a.txt"
 settle
+expect hearth "a.txt" file c1
+expect hearth "Locked/a.txt" absent

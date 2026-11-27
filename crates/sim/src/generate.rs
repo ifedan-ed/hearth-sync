@@ -27,7 +27,9 @@
 use std::collections::BTreeSet;
 
 use crate::rng::SimRng;
-use crate::scenario::{Act, Admin, DeviceSpec, Fault, MountSpec, Op, RefuseCode, Scenario, Side};
+use crate::scenario::{
+    Act, Admin, DeviceSpec, Fault, MountSpec, Op, RaceKind, RefuseCode, Scenario, Side,
+};
 use crate::volume::VolumeKind;
 
 /// The corpus file every layer reads (docs/sync.md 7.7).
@@ -103,6 +105,9 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
             devices: VolumeKind::ALL.iter().map(|v| dev(*v)).collect(),
             mounts: Vec::new(),
             ops,
+            // Every name is tried on every volume: one the volume or
+            // Hearth cannot hold is refused to the person too.
+            acts_may_fail: true,
         },
     ));
     for v in VolumeKind::ALL {
@@ -129,6 +134,7 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
                 },
                 mounts: Vec::new(),
                 ops,
+                acts_may_fail: true,
             },
         ));
     }
@@ -196,12 +202,77 @@ pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
     out
 }
 
-/// Every named scenario that is generated, not a file: the names corpus
-/// and the rulings' families.
+/// The races' families (review N35, "each at every point where it can
+/// occur"): a person's change to the item of a transfer in flight at
+/// each of its steps in turn. A large new file goes up in a session
+/// (`races/upload-<kind>-<n>`: rename, move, edit, delete before the n-th
+/// step of its upload); a large file edited on the web comes down in
+/// ranges (`races/download-<kind>-<n>`: edit, rename, delete, remake
+/// before the n-th step of its download). One of them falls just before
+/// the step that finishes the session or swaps the file in, the narrowest
+/// point: what the end-to-end kill stage found (a base at the file's
+/// present place after an upload sent to the planned one) is met there.
+/// The ranges stay inside the steps such a transfer takes, so every race
+/// happens (`c28` is ten chunks up, `c11` seven ranges down).
+///
+/// # Panics
+///
+/// When a text written here does not parse: a fault of this function.
+#[must_use]
+pub fn race_scenarios() -> Vec<(String, Scenario)> {
+    const UPLOAD_STEPS: u32 = 12;
+    const DOWNLOAD_STEPS: u32 = 8;
+    let parse = |t: String| Scenario::parse(&t).expect("the race scenarios parse");
+    let head = |devices: &str| {
+        format!(
+            "{}\nseed 0\n{devices}---\nweb mkdir \"D\"\nsettle\n",
+            crate::scenario::HEADER
+        )
+    };
+    let mut out = Vec::new();
+    for kind in [
+        RaceKind::Rename,
+        RaceKind::Move,
+        RaceKind::Edit,
+        RaceKind::Delete,
+    ] {
+        for n in 1..=UPLOAD_STEPS {
+            let text = format!(
+                "{}fault \"Lap\" race {} {n}\nrun 0\n\"Lap\" create \"big.bin\" c28\nsettle\n",
+                head("device \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +3600\n"),
+                kind.word()
+            );
+            out.push((format!("races/upload-{}-{n:02}", kind.word()), parse(text)));
+        }
+    }
+    for kind in [
+        RaceKind::Edit,
+        RaceKind::Rename,
+        RaceKind::Delete,
+        RaceKind::Remake,
+    ] {
+        for n in 1..=DOWNLOAD_STEPS {
+            let text = format!(
+                "{}web create \"big.bin\" c28\nsettle\nfault \"Lap\" race {} {n}\nrun 0\nweb edit \"big.bin\" c11\nsettle\n",
+                head("device \"Lap\" ext4 +0\n"),
+                kind.word()
+            );
+            out.push((
+                format!("races/download-{}-{n:02}", kind.word()),
+                parse(text),
+            ));
+        }
+    }
+    out
+}
+
+/// Every named scenario that is generated, not a file: the names corpus,
+/// the rulings' families and the races'.
 #[must_use]
 pub fn generated_named() -> Vec<(String, Scenario)> {
     let mut all = names_scenarios();
     all.extend(ruling_scenarios());
+    all.extend(race_scenarios());
     all
 }
 
@@ -296,6 +367,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         devices,
         mounts,
         ops: g.ops,
+        acts_may_fail: false,
     }
 }
 
@@ -574,12 +646,13 @@ impl Gen {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per fault the generator draws
     fn fault(&mut self) {
         let Some(d) = self.rng.pick(&self.devices).cloned() else {
             return;
         };
         let n = self.rng.small(1, 12);
-        let fault = match self.rng.below(31) {
+        let fault = match self.rng.below(33) {
             0 | 1 => Fault::Drop(n),
             2 => Fault::Stall(n),
             3 | 4 => Fault::LoseAnswer(n),
@@ -602,10 +675,22 @@ impl Gen {
             18 => Fault::WatcherOverflow,
             19 => Fault::WatcherMiss,
             20 => {
-                // The root goes and comes back.
+                // The root goes, or an empty folder without the marker
+                // takes its place, and it comes back. The watcher
+                // overflows meanwhile, so the engine reads the root while
+                // it is not there (I6; review N34).
+                let gone = if self.rng.below(2) == 0 {
+                    Fault::RootVanish
+                } else {
+                    Fault::RootReplaced
+                };
                 self.ops.push(Op::Fault {
                     device: d.clone(),
-                    fault: Fault::RootVanish,
+                    fault: gone,
+                });
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::WatcherOverflow,
                 });
                 self.ops.push(Op::Run(self.rng.small(0, 20)));
                 Fault::RootBack
@@ -661,8 +746,18 @@ impl Gen {
                     device: d.clone(),
                     fault: Fault::VolumeChanged,
                 });
+                self.ops.push(Op::Fault {
+                    device: d.clone(),
+                    fault: Fault::WatcherOverflow,
+                });
                 self.ops.push(Op::Run(self.rng.small(0, 20)));
                 Fault::RootBack
+            }
+            // N35: a person's change between an operation's planning and
+            // its step, of any kind, at one of the next few such steps.
+            31 | 32 => {
+                let kind = *self.rng.pick(&RaceKind::ALL).unwrap_or(&RaceKind::Edit);
+                Fault::Race(kind, self.rng.small(1, 4))
             }
             _ => return self.admin(),
         };
@@ -725,6 +820,7 @@ impl Gen {
                             RefuseCode::Quota,
                             RefuseCode::Virus,
                             RefuseCode::Forbidden,
+                            RefuseCode::ScanUnavailable,
                         ])
                         .unwrap_or(&RefuseCode::Locked),
                 ),
@@ -751,7 +847,15 @@ impl Gen {
                 None => Admin::CursorExpire,
             },
             7 => Admin::Restore,
-            8 => Admin::RestoreByHand,
+            // A database put back by hand: found by the guard within its
+            // minute, or (review N10) in a way it never finds.
+            8 => {
+                if self.rng.below(3) == 0 {
+                    Admin::RestoreUnseen
+                } else {
+                    Admin::RestoreByHand
+                }
+            }
             // Days pass: the holding time, an upload session's life, the
             // slow timers (finding 22 of the review).
             9 => Admin::Wait(

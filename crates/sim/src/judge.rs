@@ -166,6 +166,12 @@ pub struct Witness {
     /// of its journal names (an unlink the cut undid, an operation the
     /// lost database held), which is what `recovered` lists.
     restarted: bool,
+    /// Every content the device's disk held at some moment of the run,
+    /// in any place: R27's second rule speaks of "a content both sides
+    /// had", which the device may have had before the step that records
+    /// it (the bytes an upload read, changed by the person before its
+    /// finish: `races/upload-edit-12`).
+    disk_ever: BTreeSet<Hash>,
 }
 
 impl Witness {
@@ -286,7 +292,9 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     i11_synced_files_survive_a_power_cut(f, &on_disk, &mut out);
     if let Some(obs) = f.after_obs {
         i5(obs, f, &mut out);
-        i3_synced_moves_only_to_agreed_content(obs, f, &mut out);
+        w.disk_ever
+            .extend(f.before.iter().chain(f.after).map(|x| x.hash));
+        i3_synced_moves_only_to_agreed_content(w, obs, f, &mut out);
     }
     i6(f, &mut out);
     out
@@ -623,8 +631,10 @@ fn abort_after_a_refused_finish(w: &mut Witness, f: &StepFacts<'_>, out: &mut Ve
 /// to a content that the device's file and Hearth's entry both had (a
 /// verified download, an answered upload, an adoption of equal hashes).
 /// Judged from the world: a node whose synced content became `h` in this
-/// step must have `h` on the device's disk (before or after the step),
-/// and Hearth must have held `h` at some moment. "Had", not "has": an
+/// step must have been on the device's disk at some moment of the run
+/// (the bytes an upload read may be changed by the person before the step
+/// that records Hearth's answer), and Hearth must have held `h` at some
+/// moment. "Had", not "has": an
 /// upload Hearth answered is agreed on even when Hearth is restored from
 /// a backup, or a person replaces the file there, before the engine's
 /// step that records the answer is over. An engine that takes the synced
@@ -632,6 +642,7 @@ fn abort_after_a_refused_finish(w: &mut Witness, f: &StepFacts<'_>, out: &mut Ve
 /// write over a version it never received (the first rule, `i3`, would
 /// catch only that write).
 fn i3_synced_moves_only_to_agreed_content(
+    w: &Witness,
     obs: &Observation,
     f: &StepFacts<'_>,
     out: &mut Vec<Found>,
@@ -648,7 +659,7 @@ fn i3_synced_moves_only_to_agreed_content(
         if s.kind != Kind::File || before.get(&n.node.0) == Some(&Some(h)) {
             continue;
         }
-        let on_device = f.before.iter().chain(f.after).any(|x| x.hash == h);
+        let on_device = w.disk_ever.contains(&h);
         if !on_device || !f.hearth_ever.contains(&h) {
             out.push(found(
                 "I3",
@@ -990,11 +1001,21 @@ fn utf8_path(p: &LocalPath) -> Option<String> {
     Some(parts?.join("/"))
 }
 
-/// What the comparison of trees leaves out, and how names map.
+/// What the comparison of trees leaves out, and how names map. A true
+/// listing excuses its item, and below it only what its kind names
+/// (review N3): never Hearth's items that a device should still fetch,
+/// unless the kind says the device cannot have them.
 #[derive(Default)]
 struct Excused {
-    /// Paths (comparison keys) left out with everything below them.
+    /// Paths (comparison keys) left out with everything below them, on
+    /// both sides.
     paths: BTreeSet<String>,
+    /// Paths left out themselves, on both sides, nothing below them.
+    exact: BTreeSet<String>,
+    /// Paths below which what is on the device only is left out: what a
+    /// refusal of Hearth's (rights, quota) keeps from going up. What
+    /// Hearth has there is still compared.
+    device_only_below: BTreeSet<String>,
     /// Hearth's path prefix to the device's, for items kept under an old
     /// name (R10).
     renamed: Vec<(String, String)>,
@@ -1043,15 +1064,63 @@ fn listings(
             // A problem that passes on its own excuses nothing at a
             // settled point (docs/model-needs.md, `transient`).
             (ProblemKind::HashMismatch | ProblemKind::StillChanging, _, _) => {}
-            // I10: left where it is on the side that has it, listed.
-            _ => {
-                ex.paths.insert(key(kind, &p.path));
-                ex.paths.extend(l.iter().map(|l| key(kind, l)));
-                ex.paths.extend(r.iter().map(|r| key(kind, r)));
+            // I10: left where it is on the side that has it, listed: the
+            // item, and below it what the kind names.
+            (listed_kind, _, _) => {
+                let mine: Vec<String> = [Some(&p.path), l.as_ref(), r.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .map(|x| key(kind, x))
+                    .collect();
+                let set = match excused_below(listed_kind) {
+                    Below::Everything => &mut ex.paths,
+                    Below::Nothing => &mut ex.exact,
+                    Below::DeviceOnly => {
+                        ex.device_only_below.extend(mine.iter().cloned());
+                        &mut ex.exact
+                    }
+                };
+                set.extend(mine);
             }
         }
     }
     (out, ex)
+}
+
+/// What a true listing of a kind excuses below its item.
+enum Below {
+    /// The item's whole subtree, on both sides: what is below cannot sync
+    /// either (a folder the device cannot make or hold, a share that left
+    /// with its folder kept, a folder the device may not read).
+    Everything,
+    /// Nothing: the item alone (a locked file, a folder kept for ignored
+    /// items, whose ignored items the rules leave out anyway).
+    Nothing,
+    /// What is on the device only: a refusal of Hearth's keeps the
+    /// device's changes from going up and nothing from coming down.
+    DeviceOnly,
+}
+
+fn excused_below(k: ProblemKind) -> Below {
+    match k {
+        ProblemKind::NameNotHoldable
+        | ProblemKind::NameRefused
+        | ProblemKind::NameClash
+        | ProblemKind::Refused
+        | ProblemKind::MountRootMissing
+        | ProblemKind::MountGone
+        | ProblemKind::NotSelected
+        | ProblemKind::E2eeUnsupported => Below::Everything,
+        ProblemKind::ReadOnly | ProblemKind::Quota | ProblemKind::Infected => Below::DeviceOnly,
+        ProblemKind::Locked
+        | ProblemKind::KeptForIgnored
+        | ProblemKind::Symlink
+        | ProblemKind::Special
+        | ProblemKind::Recovered
+        | ProblemKind::HashMismatch
+        | ProblemKind::StillChanging
+        | ProblemKind::Stuck => Below::Nothing,
+    }
 }
 
 /// Update, create and delete (sync-api.md 5.2: 2, 4 and 8): a mount with
@@ -1099,12 +1168,24 @@ fn listing_untrue(
         // on the device and the one it has on Hearth (R10 keeps them
         // apart); a clash of either is the reason.
         ProblemKind::NameClash => {
+            // The listed item is told from another by what it is on each
+            // side, never by its path text: on the device by its file id,
+            // on Hearth by its entry id. A file on Hearth and a folder of
+            // the same path on the device are two items, and they clash
+            // (seed 101, `sim/name-clash-file-against-folder`). A listing
+            // without a node has no ids; then the items at its own path
+            // are taken for its own, on each side.
             let mut own: BTreeSet<&str> = BTreeSet::new();
             own.extend(l.as_deref());
             own.extend(r.as_deref());
             if own.is_empty() {
                 own.insert(p.path.as_str());
             }
+            let own_local = node.and_then(|n| n.local.as_ref()).map(|x| x.file_id.id);
+            let own_remote = node
+                .and_then(|n| n.remote.as_ref())
+                .and_then(|x| x.id.0.parse::<u64>().ok());
+            let by_ids = node.is_some();
             // "The same name under this volume's rules": as the volume
             // compares, or as R7 has the engine estimate it.
             let estimate = |path: &str| {
@@ -1113,32 +1194,57 @@ fn listing_untrue(
                     .collect::<Vec<_>>()
                     .join("/")
             };
-            let clash = local
-                .keys()
-                .map(String::as_str)
-                .chain(tree.keys().map(String::as_str))
-                .filter(|other| !own.contains(other))
-                .any(|other| {
-                    own.iter().any(|mine| {
-                        key(kind, other) == key(kind, mine) || estimate(other) == estimate(mine)
-                    })
-                });
+            let same_name = |other: &str| {
+                own.iter().any(|mine| {
+                    key(kind, other) == key(kind, mine) || estimate(other) == estimate(mine)
+                })
+            };
+            let other_here = local.keys().any(|other| {
+                same_name(other)
+                    && if by_ids {
+                        f.disk
+                            .item_id(&LocalPath::from_strs(&other.split('/').collect::<Vec<_>>()))
+                            != own_local
+                    } else {
+                        !own.contains(other.as_str())
+                    }
+            });
+            let other_on_hearth = tree.keys().any(|other| {
+                same_name(other)
+                    && if by_ids {
+                        f.hearth.at_path(other) != own_remote
+                    } else {
+                        !own.contains(other.as_str())
+                    }
+            });
             untrue(
-                clash,
+                other_here || other_on_hearth,
                 "no other item in its folder has that name here or on Hearth",
             )
         }
+        // The mount the item is in lacks a right; without a node, the
+        // mount Hearth has at the listed path (review N3: a listing with
+        // no node was always true).
         ProblemKind::ReadOnly => {
-            let full = node
-                .and_then(|n| f.hearth.mount(&n.mount.0))
-                .is_some_and(|m| m.perms & FULL_RIGHTS == FULL_RIGHTS);
-            untrue(!full, "the mount gives every right")
+            let perms = match node {
+                Some(n) => f.hearth.mount(&n.mount.0).map(|m| m.perms),
+                None => f.hearth.perms_at(&any_path),
+            };
+            untrue(
+                perms.is_some_and(|p| p & FULL_RIGHTS != FULL_RIGHTS),
+                "the mount gives every right",
+            )
         }
         ProblemKind::Locked => untrue(refusal_seen(&[Refusal::Locked]), "nothing is locked there"),
-        ProblemKind::Quota => untrue(
-            refusal_seen(&[Refusal::Quota]) || f.hearth.quota.is_some(),
-            "no quota stands in the way",
-        ),
+        // A refusal for quota stood there, or the item's bytes would not
+        // fit now (review N3: any quota set made every such listing true).
+        ProblemKind::Quota => {
+            let size = node.and_then(|n| n.local.as_ref()).map_or(0, |x| x.size);
+            untrue(
+                refusal_seen(&[Refusal::Quota]) || f.hearth.quota_refuses(&any_path, size),
+                "no quota stands in the way",
+            )
+        }
         ProblemKind::Infected => untrue(
             refusal_seen(&[Refusal::Infected]),
             "the scanner refused nothing there",
@@ -1154,7 +1260,13 @@ fn listing_untrue(
                     .and_then(|n| n.local.as_ref())
                     .is_some_and(|local| w.blocked_files.contains(&local.file_id.id));
             untrue(
-                blocked || refusal_seen(&[Refusal::Locked, Refusal::Quota, Refusal::Infected]),
+                blocked
+                    || refusal_seen(&[
+                        Refusal::Locked,
+                        Refusal::Quota,
+                        Refusal::Infected,
+                        Refusal::ScanUnavailable,
+                    ]),
                 "neither Hearth nor the device refused anything there",
             )
         }
@@ -1172,18 +1284,25 @@ fn listing_untrue(
             !local.contains_key(&any_path) && tree.contains_key(&any_path),
             "the mount's folder is on the disk, or the mount is not on Hearth",
         ),
-        // R6: a mount that left; its folder stays and is listed once.
+        // R6: a mount that left; its folder stays and is listed once, as
+        // the folder: an item below it is not a mount that left (review
+        // N3).
         ProblemKind::MountGone => untrue(
-            !f.hearth.is_mount_path(&any_path),
-            "that mount is present on Hearth",
+            f.hearth.is_departed_mount_path(&any_path),
+            "no mount that left was at that path",
         ),
         ProblemKind::KeptForIgnored => {
             let (ignore, _) = IgnoreRules::new(&f.cfg.ignore);
-            let holds_ignored = local.iter().any(|(path, h)| {
+            // R21 (d): the folder is kept for an ignored item in it, on
+            // the device or on Hearth (a `Thumbs.db` made on the web is
+            // never downloaded, yet keeps the folder).
+            let ignored_below = |path: &String, folder: bool| {
                 within(path, &any_path)
                     && path != &any_path
-                    && ignore.is_ignored(&path.split('/').collect::<Vec<_>>(), h.is_none())
-            });
+                    && ignore.is_ignored(&path.split('/').collect::<Vec<_>>(), folder)
+            };
+            let holds_ignored = local.iter().any(|(path, h)| ignored_below(path, h.is_none()))
+                || tree.iter().any(|(path, v)| ignored_below(path, v.is_none()));
             untrue(holds_ignored, "no ignored item is in that folder")
         }
         ProblemKind::Recovered => untrue(
@@ -1246,7 +1365,7 @@ fn i8_trees_equal(
         .collect();
     let mut out = Vec::new();
     for (k, (p, h)) in &remote {
-        if covered(&ex.paths, k) || ignored(p, h.is_none()) {
+        if covered(&ex.paths, k) || ex.exact.contains(k) || ignored(p, h.is_none()) {
             continue;
         }
         match local.get(k) {
@@ -1268,7 +1387,12 @@ fn i8_trees_equal(
         }
     }
     for (k, (p, h)) in &local {
-        if covered(&ex.paths, k) || ignored(p, h.is_none()) || remote.contains_key(k) {
+        if covered(&ex.paths, k)
+            || ex.exact.contains(k)
+            || covered(&ex.device_only_below, k)
+            || ignored(p, h.is_none())
+            || remote.contains_key(k)
+        {
             continue;
         }
         out.push(found(
@@ -2103,5 +2227,94 @@ mod tests {
     fn a_paused_engine_that_does_anything_is_found() {
         assert_none(&paused_step(true, &[], &[], &[]));
         assert_eq!(paused_step(false, &[], &[], &[]).len(), 1);
+    }
+
+    // ----- I10: each listing tested against its own item (review N3) -----
+
+    /// The world of a listing test: a Hearth with a share "Team" of the
+    /// given rights, an empty ext4 disk, and an observation listing one
+    /// path (no node) with the kind.
+    fn listing_found(hearth: &Hearth, path: &str, kind: ProblemKind) -> (Vec<Found>, Excused) {
+        let disk = disk();
+        let mut o = obs(&[]);
+        o.problems.push(ProblemView {
+            node: None,
+            path: path.to_owned(),
+            kind,
+            reason: String::new(),
+            count: 1,
+        });
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let f = SettledFacts {
+            disk: &disk,
+            obs: &o,
+            cfg: &cfg,
+            hearth,
+        };
+        let tree = hearth.person_tree();
+        listings(&Witness::default(), &f, &tree)
+    }
+
+    fn with_share(perms: u32) -> Hearth {
+        Hearth::new(
+            crate::clock::WorldTime::new(),
+            1,
+            &[("Team".to_owned(), perms, true, true, true)],
+        )
+    }
+
+    #[test]
+    fn a_mount_that_left_is_its_folder_and_nothing_below_it() {
+        let mut h = with_share(31);
+        assert!(h.web_write("Team/f", b"x".to_vec(), true));
+        assert!(h.set_share_present("Team", false));
+        assert_none(&listing_found(&h, "Team", ProblemKind::MountGone).0);
+        assert_eq!(
+            listing_found(&h, "Team/f", ProblemKind::MountGone).0.len(),
+            1
+        );
+        assert_eq!(
+            listing_found(&h, "Other", ProblemKind::MountGone).0.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn read_only_is_true_only_where_a_right_is_missing() {
+        let h = with_share(1);
+        assert_none(&listing_found(&h, "Team/new", ProblemKind::ReadOnly).0);
+        // Without a node the listing used to be true anywhere.
+        assert_eq!(
+            listing_found(&h, "mine/new", ProblemKind::ReadOnly).0.len(),
+            1
+        );
+        // A true one excuses what the device has below it, and never
+        // what Hearth has there (a download it still owes).
+        let (_, ex) = listing_found(&h, "Team/d", ProblemKind::ReadOnly);
+        assert!(ex.exact.contains("Team/d") && ex.device_only_below.contains("Team/d"));
+        assert!(!covered(&ex.paths, "Team/d/x"));
+    }
+
+    #[test]
+    fn quota_is_true_only_when_the_bytes_would_not_fit() {
+        let mut h = with_share(31);
+        h.quota = Some(1 << 30);
+        assert_eq!(listing_found(&h, "big", ProblemKind::Quota).0.len(), 1);
+        assert!(h.web_write("held.bin", vec![1; 64], true));
+        h.quota = Some(10);
+        assert_none(&listing_found(&h, "big", ProblemKind::Quota).0);
+    }
+
+    #[test]
+    fn a_locked_item_excuses_itself_alone() {
+        assert!(matches!(excused_below(ProblemKind::Locked), Below::Nothing));
+        assert!(matches!(
+            excused_below(ProblemKind::KeptForIgnored),
+            Below::Nothing
+        ));
+        assert!(matches!(
+            excused_below(ProblemKind::MountGone),
+            Below::Everything
+        ));
     }
 }

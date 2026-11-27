@@ -13,6 +13,8 @@ settle
 run 60
 admin restore
 settle
+expect epochs-renewed
+expect hearth-ids-unique
 expect hearth-holds c1
 expect hearth-holds c3
 expect hearth-holds c4

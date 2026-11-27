@@ -56,7 +56,10 @@ pub struct Finding {
     pub tick: u64,
     /// The device concerned.
     pub device: Option<String>,
-    /// The path concerned, where the judge knows one.
+    /// The path concerned, where the judge knows one. For the world's I7,
+    /// which has no path, what the run is stuck on: `loop: <request>
+    /// <path> <answer>` or `hang: <devices>`, so that an outcome pins one
+    /// loop and not any (review N7).
     pub path: Option<String>,
     /// What was found, for people.
     pub detail: String,

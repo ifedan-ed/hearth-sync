@@ -1,4 +1,6 @@
 # testInsufficientRemoteStorage: over quota, uploads wait; smaller ones and downloads go on.
+# Once the quota is raised, the hour of the slow retry passes (R25: quota
+# refusals are retried by the slow timer), and then everything is up.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
@@ -11,4 +13,5 @@ settle
 web create "down.txt" c2
 settle
 admin quota 100000000
+admin wait 3700
 settle

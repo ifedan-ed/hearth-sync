@@ -470,6 +470,9 @@ pub enum Refusal {
     Infected,
     /// 507 `quota`.
     Quota,
+    /// 503 `scan_unavailable` with `Retry-After` (writes of content
+    /// only: the scanner is down).
+    ScanUnavailable,
 }
 
 /// A condition of the whole server (sync-api.md 14.1).

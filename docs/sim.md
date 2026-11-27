@@ -124,7 +124,19 @@ mounts answer.
 
 The limits it announces are small on purpose (16 KiB a request, 1 to
 8 KiB chunks), and the devices' settings match (`run::sim_config`), so
-files of a few kilobytes take the paths a 10 GB file takes.
+files of a few kilobytes take the paths a 10 GB file takes. `pageMax` is
+the run's own, chosen by the seed from 2, 3, 5, 8 and 16
+(`hearth::PAGE_MAX_CHOICES`): the feed and the listings end pages with
+`more: true` in most runs, a page can end between two changes of one
+number, and a crash or a change falls between two pages (review N4;
+before, 1000 meant no run ever had a second page).
+
+A restore the guard never finds (`admin restore-unseen`: a backup under a
+minute old restored after a crash, a machine put back from an image,
+contract 6.8) serves the old lineage for good, so an id or a number may
+be given twice and stay so (review N10). The server counts every id it
+gives a second time (`Hearth::ids_reused`) and keeps the epochs a
+restore replaced, for the `expect` words below.
 
 ### The network (`link.rs`)
 
@@ -226,6 +238,33 @@ Three, and a fourth voice for the run itself:
   what it says (a numbered fault that never happened, a pause nobody
   confirms, a scenario the model should read and cannot).
 
+Rules of the judging that the review of 2026-11-27 asked for:
+
+- The four quiet steps at a settled point are ordinary steps
+  (`World::step`): faults falling into them happen and are counted, a
+  crash there is a crash, and they are judged for I1 to I6 as well as
+  for quiet; a pause there is I7 (N5).
+- A listing excuses its own item, and below it only what its kind names
+  (`judge::excused_below`): the whole subtree for a name the other side
+  cannot hold, a share that left (its folder alone is `MountGone`), a
+  folder the device may not read; what is on the device only for a
+  refusal of Hearth's (rights, quota, the scanner), so a download owed is
+  never excused; nothing below for a lock or a folder kept for ignored
+  items. `ReadOnly` is true only where the item's mount lacks a right,
+  `Quota` only where a quota refusal stood or the item's bytes would not
+  fit now, `NameClash` only where another item, told by its file id on
+  the device and its entry id on Hearth (never by path text), has the
+  name (N2, N3).
+- The world's I7 carries what the run is stuck on in its outcome's path:
+  `loop: <request> <path> <answer>` or `hang: <devices>`; the shrinker
+  keeps only candidates stuck on the same (N7).
+- Each judge is shown to be called by the runner, not only to work
+  (tests/judges.rs, N37): a sabotage only that judge sees (`Sabotage`):
+  a file removed as a process dies or after a lost database (I1, I2), an
+  unsynced file moved into the holding area (I2), a listing nothing
+  gives (I10), one losing version copied twice on Hearth (I9), a synced
+  file's byte changed with its size and times kept (I5).
+
 ### Where each guarantee is checked
 
 | | Engine's functions | World (`judge.rs`) | Model |
@@ -321,6 +360,13 @@ words, which the model does not know:
     admin share-top-rename <share> <name>   the owner renames the shared top (R30)
     fault "<device>" crash-db-lost <n>      killed at the n-th disk call, the
                                             database lost before the restart
+    fault "<device>" race edit|rename|move|delete|remake <n>
+                                            at the n-th step that starts with an
+                                            operation in flight on an item of
+                                            the disk, the person changes that
+                                            item before the step; the watcher
+                                            tells the engine after it
+    admin restore-unseen                    the backup put back, never found
     run <n>                                 exactly n engine steps here
     expect hearth <path> file <content>|folder|absent
     expect trash|no-trash <content>
@@ -331,6 +377,30 @@ words, which the model does not know:
     expect listed "<device>" <path> <ProblemKind>
     expect lists-nothing "<device>"
     expect sent|never-sent "<device>" <request name>
+    expect paused "<device>" <word>         root, instance, mass_change,
+                                            signed_out, client_refused,
+                                            api_version, disk_full
+    expect hearth-ids-unique|hearth-id-reused
+    expect epochs-renewed                   every storage's epoch differs from
+                                            the one before the last restore
+
+A race (review N35) is the one fault that puts a person's change between
+the planning pass that made an operation and the step that carries it
+out. People's acts otherwise come between steps and the watcher tells
+the engine at once, so the engine always scans them before its next
+operation; a real watcher is late. The seed picks which operation in
+flight, the act is logged (`race ... on op <id>`) and recorded in the
+model's trace as the person's own, and the watcher's word is held until
+the operation has moved to another durable point or left, the step did no
+work, or eight steps passed. `scenarios/races/` has one scenario per
+removal and transfer path (local delete, folder removal, the download's
+swap, upload, local move), and the generator arms races of every kind.
+The content a race saves is `c90000` for the scenario's first race,
+`c90001` for its second, and so on (`scenario::race_content`).
+
+In a named scenario every act must be carried out: one that finds
+nothing to act on is a finding `scenario[Run]` at that act (review N25).
+A generated scenario's acts are drawn blindly and only logged.
 
 An `expect` line is checked against the world at that point of the run
 (no engine step is taken before it); one that does not hold is a finding

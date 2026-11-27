@@ -69,7 +69,9 @@ MUTANTS = {
     ),
     "no-root-guard": (
         "as missing-root-as-empty, and the check of the root's marker and volume always says the root is ours",
-        ["I6", "I1"],
+        # Caught by I6 alone (review N34): the root scenarios make the
+        # engine read the root while it is gone.
+        ["I6"],
         [ROOT_AS_EMPTY,
          (STARTUP, "    pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {\n",
                    "    pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {\n        if env.fs.volume().is_ok() || env.fs.volume().is_err() {\n            return Ok(true);\n        }\n")],
@@ -110,6 +112,19 @@ MUTANTS = {
         ["I8", "I1", "I3"],
         [(EXEC, "                self.split_deletes.insert(op.node);\n                self.wake.insert(rec.mount.clone());\n                return fail(Fail::remote(&e));",
                 "                // MUTANT: taken as done.")],
+    ),
+    "local-delete-unchecked": (
+        "a local removal does not look at the file on disk before taking it (review N35)",
+        ["I1", "I2"],
+        [(EXEC, "        match env.fs.stat(&path) {\n            Ok(Some(m)) if l.same_metadata(&m) => {}\n            Ok(_) => return fail(Fail::replan().rescan(l.parent)),\n            Err(e) => return fail(Fail::fs(&e)),\n        }\n        if l.hash.is_none() || l.hash != op.expect_hash {",
+                "        if l.hash.is_none() || l.hash != op.expect_hash {")],
+    ),
+    "base-at-current-place": (
+        "a new file's base after its upload is the local row's present place, not the place sent"
+        " (the kill stage's lost file, fixed in core-fix 8fabad3: a rename between plan and step undone)",
+        ["I8", "I7"],
+        [(EXEC, "            (_, OpKind::UploadNew) => match &op.target_name {\n                Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),\n                _ => return fail(Fail::replan()),\n            },",
+                "            (_, OpKind::UploadNew) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),")],
     ),
 }
 

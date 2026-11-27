@@ -121,6 +121,13 @@ impl Hearth {
                 Refusal::Infected if covers && kind == WriteKind::Content => {
                     return Some(refuse0(422, "infected"));
                 }
+                Refusal::ScanUnavailable if covers && kind == WriteKind::Content => {
+                    let mut e = refuse0(503, "scan_unavailable");
+                    if let RemoteError::Api(a) = &mut e {
+                        a.retry_after_s = Some(60);
+                    }
+                    return Some(e);
+                }
                 Refusal::Quota if covers && kind == WriteKind::Content => {
                     let storage = self
                         .split_path(path)

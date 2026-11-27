@@ -165,6 +165,13 @@ pub enum Admin {
     /// sim: the database is put back from the last backup by hand,
     /// without new epochs (sync-api.md 6.8: cursors are `ahead`).
     RestoreByHand,
+    /// sim: the database is put back from the last backup in a way the
+    /// guard never finds (contract 6.8: a backup under 60 seconds old
+    /// restored after a crash, or the machine put back from an image):
+    /// the old lineage is served for good, so an id or a number may be
+    /// given twice and stay so (review N10; R22 parts 3 and 4 are the
+    /// device's only net).
+    RestoreUnseen,
     /// sim: the person moves or renames a share in their tree.
     ShareMove(String, String),
     /// sim: a share's rights are set (bits of sync-api.md 5.2).
@@ -211,6 +218,10 @@ pub enum RefuseCode {
     /// The share's rights are taken back (403 `no_permission` by the
     /// mount's `perms`, with a changed `mountsTag`).
     Forbidden,
+    /// 503 `scan_unavailable`: the virus scanner is down, uploads there
+    /// are refused with `Retry-After` and downloads go on (14.1). A word
+    /// of the model's generator too.
+    ScanUnavailable,
 }
 
 impl RefuseCode {
@@ -222,6 +233,7 @@ impl RefuseCode {
             RefuseCode::Quota => "quota",
             RefuseCode::Virus => "virus",
             RefuseCode::Forbidden => "forbidden",
+            RefuseCode::ScanUnavailable => "scan_unavailable",
         }
     }
 
@@ -231,6 +243,7 @@ impl RefuseCode {
             RefuseCode::Quota,
             RefuseCode::Virus,
             RefuseCode::Forbidden,
+            RefuseCode::ScanUnavailable,
         ]
         .into_iter()
         .find(|c| c.word() == w)
@@ -322,6 +335,70 @@ pub enum Fault {
     /// database is lost before it starts again (the double fault of the
     /// plan's 3.17, R24 (e)).
     CrashDbLost(u32),
+    /// sim: at the n-th engine step that starts with an operation in
+    /// flight on an item of the disk, a person changes that item just
+    /// before the step, and the watcher tells the engine only after the
+    /// operation has run (review N35: a change between the planning pass
+    /// and an operation's execution).
+    Race(RaceKind, u32),
+}
+
+/// What a person does to the item of an operation in flight
+/// (`Fault::Race`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RaceKind {
+    /// A file is saved with new bytes.
+    Edit,
+    /// The item is renamed in its folder.
+    Rename,
+    /// The item is moved into another folder.
+    Move,
+    /// The item is deleted.
+    Delete,
+    /// The item is deleted and made again under the same name: a new
+    /// file with new bytes, or a new empty folder (a new file id either
+    /// way).
+    Remake,
+}
+
+/// The content token the `k`-th race of a scenario (counted from 0 in
+/// the order of its ops) saves, where its kind saves bytes (`edit`, and
+/// `remake` of a file). Fixed by the scenario, so the model's adapter
+/// can name the content before the run (docs/model-needs.md: contents
+/// are named by their tokens), and far above the tokens scenarios use.
+#[must_use]
+pub fn race_content(k: usize) -> String {
+    format!("c{}", 90_000 + k)
+}
+
+impl RaceKind {
+    /// Every kind, in the order the generator draws from.
+    pub const ALL: [RaceKind; 5] = [
+        RaceKind::Edit,
+        RaceKind::Rename,
+        RaceKind::Move,
+        RaceKind::Delete,
+        RaceKind::Remake,
+    ];
+
+    /// The scenario word.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            RaceKind::Edit => "edit",
+            RaceKind::Rename => "rename",
+            RaceKind::Move => "move",
+            RaceKind::Delete => "delete",
+            RaceKind::Remake => "remake",
+        }
+    }
+
+    fn parse(w: &str) -> Result<RaceKind, String> {
+        RaceKind::ALL
+            .into_iter()
+            .find(|k| k.word() == w)
+            .ok_or_else(|| format!("unknown race {w:?}"))
+    }
 }
 
 impl Fault {
@@ -349,6 +426,7 @@ impl Fault {
             Fault::Draining(_) => "draining",
             Fault::CorruptUpload(_) => "corrupt-upload",
             Fault::ChangeDuringRead(..) => "change-during-read",
+            Fault::Race(..) => "race",
             _ => return None,
         })
     }
@@ -417,6 +495,19 @@ pub enum Expect {
     Listed(String, String, String),
     /// A device lists nothing.
     ListsNothing(String),
+    /// Hearth has never given one entry id twice (true), or has given one
+    /// twice (false): the premise or the promise of a restore's scenario
+    /// (1.4, 6.8; review N16, N36).
+    HearthIdsUnique(bool),
+    /// Every storage's epoch differs from the one it had before the last
+    /// restore (6.8: a restore found makes new epochs; review N36).
+    EpochsRenewed,
+    /// A device's engine is paused now, for this reason (the runner's
+    /// word of a pause: `root`, `instance`, `mass_change`, `signed_out`,
+    /// `client_refused`, `api_version`, `disk_full`). That an engine
+    /// pauses when it must is stated by the scenario, not taken from the
+    /// engine's own counts (review N9).
+    Paused(String, String),
     /// A device has sent (true) or has not sent a request of this name
     /// in the whole run so far.
     Sent(String, String, bool),
@@ -439,6 +530,12 @@ pub struct Scenario {
     pub mounts: Vec<MountSpec>,
     /// What happens.
     pub ops: Vec<Op>,
+    /// Its acts are attempts that may rightly find nothing to act on (a
+    /// name a volume or Hearth refuses to the person as well): set only
+    /// by the names corpus's family, in code, never by a scenario's text.
+    /// Every other named scenario must carry out each act it names
+    /// (`RunConfig::require_acts`, review N25).
+    pub acts_may_fail: bool,
 }
 
 /// Quotes a name: printable ASCII as is, `\\`, `\"`, everything else as
@@ -575,6 +672,7 @@ impl Scenario {
             devices: Vec::new(),
             mounts: Vec::new(),
             ops: Vec::new(),
+            acts_may_fail: false,
         };
         let mut lines = text
             .lines()
@@ -689,6 +787,10 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["not-held", d, c] => Expect::Held(device(d)?, s(c), false),
                 ["listed", d, p, kind] => Expect::Listed(device(d)?, s(p), s(kind)),
                 ["lists-nothing", d] => Expect::ListsNothing(device(d)?),
+                ["hearth-ids-unique"] => Expect::HearthIdsUnique(true),
+                ["hearth-id-reused"] => Expect::HearthIdsUnique(false),
+                ["epochs-renewed"] => Expect::EpochsRenewed,
+                ["paused", d, why] => Expect::Paused(device(d)?, s(why)),
                 ["never-sent", d, name] => Expect::Sent(device(d)?, s(name), false),
                 ["sent", d, name] => Expect::Sent(device(d)?, s(name), true),
                 ["hearth-holds", c] => Expect::HearthHolds(s(c)),
@@ -713,6 +815,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["new-instance"] => Admin::NewInstance,
             ["new-instance", "empty"] => Admin::NewInstanceEmpty,
             ["restore-by-hand"] => Admin::RestoreByHand,
+            ["restore-unseen"] => Admin::RestoreUnseen,
             ["share-move", a, b] => Admin::ShareMove((*a).to_owned(), (*b).to_owned()),
             ["share-perms", p, n] => Admin::SharePerms(
                 (*p).to_owned(),
@@ -773,6 +876,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 }
                 ["volume-changed"] => Fault::VolumeChanged,
                 ["crash-db-lost", n] => Fault::CrashDbLost(num(n)?),
+                ["race", k, n] => Fault::Race(RaceKind::parse(k)?, num(n)?),
                 _ => return Err(format!("unknown fault {rest:?}")),
             },
         },
@@ -860,6 +964,7 @@ pub fn op_text(op: &Op) -> String {
             Admin::NewInstance => "admin new-instance".into(),
             Admin::NewInstanceEmpty => "admin new-instance empty".into(),
             Admin::RestoreByHand => "admin restore-by-hand".into(),
+            Admin::RestoreUnseen => "admin restore-unseen".into(),
             Admin::ShareMove(a, b) => format!("admin share-move {} {}", quote(a), quote(b)),
             Admin::SharePerms(p, n) => format!("admin share-perms {} {n}", quote(p)),
             Admin::Maintenance(on) => {
@@ -919,6 +1024,7 @@ pub fn op_text(op: &Op) -> String {
                 }
                 Fault::VolumeChanged => format!("fault {d} volume-changed"),
                 Fault::CrashDbLost(n) => format!("fault {d} crash-db-lost {n}"),
+                Fault::Race(k, n) => format!("fault {d} race {} {n}", k.word()),
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
@@ -941,6 +1047,10 @@ pub fn op_text(op: &Op) -> String {
                 Expect::Held(d, c, false) => format!("expect not-held {} {c}", quote(d)),
                 Expect::Listed(d, p, k) => format!("expect listed {} {} {k}", quote(d), quote(p)),
                 Expect::ListsNothing(d) => format!("expect lists-nothing {}", quote(d)),
+                Expect::HearthIdsUnique(true) => "expect hearth-ids-unique".into(),
+                Expect::HearthIdsUnique(false) => "expect hearth-id-reused".into(),
+                Expect::EpochsRenewed => "expect epochs-renewed".into(),
+                Expect::Paused(d, why) => format!("expect paused {} {why}", quote(d)),
                 Expect::Sent(d, n, false) => format!("expect never-sent {} {n}", quote(d)),
                 Expect::Sent(d, n, true) => format!("expect sent {} {n}", quote(d)),
                 Expect::HearthHolds(c) => format!("expect hearth-holds {c}"),
@@ -992,12 +1102,12 @@ mod tests {
              web restore \"a\"\nadmin refuse \"Team/x\" forbidden\nadmin new-instance empty\nadmin restore-by-hand\n\
              admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nadmin wait 604800\n\
              fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
-             fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\n\
+             fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\nfault \"Lap\" race remake 2\n\
              admin backend-remove \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\
              admin share-top-rename \"Crew\" \"Their name\"\nsettle\n\
              expect hearth \"a b\" file c7\nexpect hearth \"d\" folder\nexpect hearth \"x\" absent\nexpect trash c1\n\
              expect no-trash c2\nexpect device \"Lap\" \"a\" absent\nexpect held \"Lap\" c1\nexpect not-held \"Lap\" c2\n\
-             expect listed \"Lap\" \"x.hearthtmp\" NameNotHoldable\nexpect lists-nothing \"Lap\"\n\
+             expect listed \"Lap\" \"x.hearthtmp\" NameNotHoldable\nexpect lists-nothing \"Lap\"\nexpect paused \"Lap\" root\nexpect hearth-ids-unique\nexpect hearth-id-reused\nexpect epochs-renewed\nadmin restore-unseen\n\
              expect never-sent \"Lap\" delete-folder\nexpect sent \"Lap\" upload-abort\nexpect hearth-holds c3\n\
              expect device-holds \"Lap\" c3\n",
             quote("Cafe\u{301} \"x\"\\.txt")

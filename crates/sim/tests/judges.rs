@@ -159,3 +159,49 @@ fn a_confirmation_given_early_answers_the_pause_when_it_comes() {
         ("scenario", Judge::Run)
     );
 }
+
+// ----- review N37: each judge, called by the runner, sees its breach -------
+
+/// A file synced both ways, then a second settle.
+const SYNCED: &str = "web create \"f.txt\" c1\nsettle\nweb edit \"f.txt\" c2\nsettle\n";
+
+#[test]
+fn an_untrue_listing_is_found_by_i10_at_a_settled_point() {
+    let sc = scenario(SYNCED);
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    let broken = play(&sc, Some(Sabotage::FalseListing("f.txt".into())));
+    let first = broken.findings.first().expect("the breach is found");
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge),
+        ("I10", Judge::World)
+    );
+}
+
+#[test]
+fn one_losing_version_copied_twice_is_found_by_i9() {
+    let sc = scenario(SYNCED);
+    let broken = play(&sc, Some(Sabotage::CopyTwiceAfter(5, "f.txt".into())));
+    assert!(
+        broken
+            .findings
+            .iter()
+            .any(|f| f.guarantee == "I9" && f.judge == Judge::World),
+        "{}",
+        broken.summary(5)
+    );
+}
+
+#[test]
+fn a_synced_file_whose_bytes_changed_unseen_is_found_by_i5() {
+    let sc = scenario(SYNCED);
+    let broken = play(&sc, Some(Sabotage::FlipAfter(1, "f.txt".into())));
+    assert!(
+        broken
+            .findings
+            .iter()
+            .any(|f| f.guarantee == "I5" && f.judge == Judge::World),
+        "{}",
+        broken.summary(5)
+    );
+}

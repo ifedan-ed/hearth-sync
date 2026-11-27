@@ -55,8 +55,8 @@ use std::rc::Rc;
 
 use hearth_sync_core::engine::{EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::guarantees::{self, DiskFile, Violation};
-use hearth_sync_core::ids::Hash;
-use hearth_sync_core::names::LocalPath;
+use hearth_sync_core::ids::{Hash, OpId};
+use hearth_sync_core::names::{LocalName, LocalPath};
 use hearth_sync_core::observe::{Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
@@ -70,8 +70,8 @@ use crate::link::{Link, Logged, NetFault, Standing};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
 use crate::scenario::{
-    Act, Admin, DeviceSpec, Expect, Fault, Item, Op, RefuseCode, Scenario, Side, content_bytes,
-    op_text,
+    Act, Admin, DeviceSpec, Expect, Fault, Item, Op, RaceKind, RefuseCode, Scenario, Side,
+    content_bytes, op_text, race_content,
 };
 use crate::store::SimStore;
 
@@ -90,6 +90,20 @@ pub enum Sabotage {
     /// the holding area as an engine that never makes the conflict copy
     /// would move it.
     HoldAfter(u64, String),
+    /// At every settled point, the device's observation also lists this
+    /// path with a reason nothing in the world gives (`NotSelected`): an
+    /// untrue listing only I10 sees (review N37).
+    FalseListing(String),
+    /// At the first settled point after this tick, Hearth holds two
+    /// conflict copies of this file's present content beside it, as an
+    /// engine that copies one losing version twice would leave them: only
+    /// I9 sees it (review N37).
+    CopyTwiceAfter(u64, String),
+    /// In the first engine step after this tick, one byte of this synced
+    /// file changes on the disk with its size and times kept, as a
+    /// download put in place unverified would leave it: only I5 sees it
+    /// (review N37).
+    FlipAfter(u64, String),
 }
 
 /// The settings of a run.
@@ -103,6 +117,12 @@ pub struct RunConfig {
     /// scenarios are written to provoke their faults, so there it is; a
     /// generated scenario arms faults blindly, so there they are counted.
     pub require_faults: bool,
+    /// Whether an act of a person or the operator that cannot be carried
+    /// out is a finding (`scenario[Run]`, at the act). A named scenario
+    /// says what happens, so an act it names that does not happen makes
+    /// it untrue (review N25); a generated scenario's acts are drawn
+    /// blindly and one that finds nothing to act on is only logged.
+    pub require_acts: bool,
     /// See `Sabotage`.
     pub sabotage: Option<Sabotage>,
 }
@@ -116,6 +136,7 @@ impl RunConfig {
             settle_bound: 20_000,
             max_interleave: 12,
             require_faults: true,
+            require_acts: true,
             sabotage: None,
         }
     }
@@ -126,6 +147,7 @@ impl RunConfig {
     pub fn generated() -> RunConfig {
         RunConfig {
             require_faults: false,
+            require_acts: false,
             ..RunConfig::named()
         }
     }
@@ -211,6 +233,10 @@ pub fn sim_config(spec: &DeviceSpec) -> Config {
 /// that makes progress.
 const LOOP_PROOF: u64 = 1000;
 
+/// How many steps of a device at a settled point are judged for quiet:
+/// each is an ordinary step (`World::step`) that may only wait (I7).
+const QUIET_STEPS: u8 = 4;
+
 /// How far ahead a timer may be for a settling run to wait for it: the
 /// longest backoff (`Config::backoff_cap_ms`, five minutes) and a margin.
 /// The hourly retry of listed items and the six-hourly rescan are waited
@@ -274,7 +300,31 @@ struct Device {
     /// Its last request (name, path, outcome) and how many times in a
     /// row it has now sent exactly that, with nothing else in between.
     repeated: (String, u64),
+    /// An armed `race`: what the person will do, the content token it
+    /// saves where it saves bytes (`race_content`), and how many more
+    /// engine steps that start with an operation in flight on an item of
+    /// the disk come before it (1: the next such step).
+    race: Option<(RaceKind, u32, String)>,
+    /// What a race changed that the watcher has not told the engine yet.
+    late_watch: Option<LateWatch>,
 }
+
+/// The watcher's word of a race's change, held back until the operation
+/// it raced has run (`Fault::Race`).
+struct LateWatch {
+    /// The paths the person's acts touched.
+    paths: Vec<LocalPath>,
+    /// The operation raced, and the durable point it was at.
+    op: OpId,
+    state: String,
+    /// The most further steps the word is held for: a watcher is late,
+    /// not deaf.
+    steps_left: u8,
+}
+
+/// How many engine steps after the raced one the watcher's word of a
+/// race may be held while the operation is still at the same point.
+const LATE_WATCH_STEPS: u8 = 8;
 
 /// The world of one run.
 pub struct World<'r> {
@@ -301,6 +351,9 @@ pub struct World<'r> {
     /// How many pauses one `confirm` answers: one per mount and side
     /// (R1 counts per mount and per side).
     pause_allowance: u32,
+    /// How many races the scenario has armed so far: the next one saves
+    /// `race_content(races_armed)`.
+    races_armed: usize,
     tick: u64,
 }
 
@@ -409,6 +462,8 @@ impl<'r> World<'r> {
                     fired: BTreeMap::new(),
                     sent: BTreeMap::new(),
                     repeated: (String::new(), 0),
+                    race: None,
+                    late_watch: None,
                 }
             })
             .collect();
@@ -417,7 +472,10 @@ impl<'r> World<'r> {
             time,
             devices,
             rng: SimRng::split(sc.seed, "runner"),
-            cfg: cfg.clone(),
+            cfg: RunConfig {
+                require_acts: cfg.require_acts && !sc.acts_may_fail,
+                ..cfg.clone()
+            },
             report: RunReport {
                 seed: sc.seed,
                 ..RunReport::default()
@@ -427,6 +485,7 @@ impl<'r> World<'r> {
             hearth_ever: BTreeSet::new(),
             trash_emptied: BTreeSet::new(),
             settle_tally: BTreeMap::new(),
+            races_armed: 0,
             pause_allowance: 2 * (u32::try_from(sc.mounts.len()).unwrap_or(u32::MAX / 4) + 1),
             tick: 0,
         };
@@ -521,6 +580,9 @@ impl<'r> World<'r> {
         self.tick += 1;
         self.report.steps += 1;
         self.time.advance(1_000_000);
+        // A race's change comes before the files the step is judged
+        // against are read: it is the person's, between two steps.
+        self.race_before_step(d);
         let tick = self.tick;
         let before_files = self.devices[d].disk.files();
         let before_held = judge::held_saved_content(&self.devices[d].disk, &before_files);
@@ -755,15 +817,206 @@ impl<'r> World<'r> {
             self.find_all(Judge::World, Some(&name), all);
         }
         if self.devices[d].quiet_watch > 0 {
-            // R25: after a network change at a settled point, a new wait
-            // and nothing else.
+            // At a settled point, and after a network change at one
+            // (R25): a new wait and nothing else. An engine that pauses
+            // there is not quiet either (finding 24 of the first review).
             self.devices[d].quiet_watch -= 1;
-            let all = judge::quiet(&seen.requests, &before_files, &after_files);
+            let mut all = judge::quiet(&seen.requests, &before_files, &after_files);
+            if let Some(p) = &newly_paused {
+                all.push(found(
+                    "I7",
+                    format!("at a settled point, paused ({})", pause_word(p)),
+                ));
+            }
             self.find_all(Judge::World, Some(&name), all);
         }
         if let Some(p) = newly_paused {
             self.paused(d, &p);
         }
+        self.late_watch_after_step(d, line.starts_with("worked"));
+    }
+
+    /// `Fault::Race`: when armed and due, a person changes the item of
+    /// an operation in flight on device `d` (the seed picks which), just
+    /// before the engine's step, and the watcher's word of it is held
+    /// back (`late_watch_after_step`). So the change lands between the
+    /// planning pass that made the operation and the step that carries
+    /// it out, as a real watcher's latency lets it (review N35).
+    fn race_before_step(&mut self, d: usize) {
+        let dev = &self.devices[d];
+        let Some((kind, left, content)) = dev.race.clone() else {
+            return;
+        };
+        if dev.paused.is_some() || dev.engine.is_none() || dev.late_watch.is_some() {
+            return;
+        }
+        let Some(obs) = &dev.obs else { return };
+        let disk = &dev.disk;
+        // Operations whose item is on the disk outside the engine's own
+        // places, by op id (the observation lists them in id order).
+        let mut targets: Vec<(OpId, String, LocalPath, bool)> = Vec::new();
+        for o in &obs.ops {
+            let Some(p) = obs.node(o.node).and_then(|n| n.local_path.clone()) else {
+                continue;
+            };
+            // Only names a scenario's text can say (UTF-8, as acts are
+            // written).
+            let text = p.0.iter().all(|n| n.as_str().is_some());
+            if p.0.is_empty() || !text || judge::engine_path(&p) || !disk.exists(&p) {
+                continue;
+            }
+            let file = disk.content(&p).is_some();
+            if kind == RaceKind::Edit && !file {
+                continue;
+            }
+            if targets.iter().all(|t| t.2 != p) {
+                targets.push((o.id, o.state.clone(), p, file));
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        if left > 1 {
+            self.devices[d].race = Some((kind, left - 1, content));
+            return;
+        }
+        let pick = usize::try_from(self.rng.below(targets.len() as u64)).unwrap_or(0);
+        let (op, state, path, file) = targets.swap_remove(pick);
+        let acts = self.race_acts(d, kind, &path, file, &content);
+        if acts.is_empty() {
+            // Nothing that kind can do to this item now (no folder to
+            // move it into): the race stays armed for the next step.
+            return;
+        }
+        let name = self.devices[d].spec.name.clone();
+        let mut touched = Vec::new();
+        for act in &acts {
+            let op_line = op_text(&Op::Person {
+                side: Side::Device(name.clone()),
+                act: act.clone(),
+            });
+            let done = self.person_on_device(d, act);
+            self.log(format!(
+                "  race {} before the step, on op {}: {op_line} (applied {})",
+                kind.word(),
+                op.0,
+                done.is_some()
+            ));
+            self.record(SimEvent::Person {
+                side: Side::Device(name.clone()),
+                act: act.clone(),
+                applied: done.is_some(),
+            });
+            let Some(paths) = done else {
+                // The disk refused the person (a denied path, the root
+                // away): the race waits for the next step.
+                break;
+            };
+            touched.extend(paths);
+        }
+        if touched.is_empty() {
+            return;
+        }
+        let dev = &mut self.devices[d];
+        dev.race = None;
+        *dev.fired.entry("race").or_default() += 1;
+        dev.late_watch = Some(LateWatch {
+            paths: touched,
+            op,
+            state,
+            steps_left: LATE_WATCH_STEPS,
+        });
+    }
+
+    /// The person's acts of a race of `kind` on the item at `path`: none
+    /// when that kind cannot act on it now.
+    fn race_acts(
+        &mut self,
+        d: usize,
+        kind: RaceKind,
+        path: &LocalPath,
+        file: bool,
+        content: &str,
+    ) -> Vec<Act> {
+        let text = |p: &LocalPath| p.display();
+        let fresh = content.to_owned();
+        let disk = &self.devices[d].disk;
+        let Some(leaf) = path.0.last().and_then(|n| n.as_str()).map(str::to_owned) else {
+            return Vec::new();
+        };
+        let parent = path.parent().unwrap_or_else(LocalPath::root);
+        let free = |p: &LocalPath| !disk.exists(p);
+        match kind {
+            RaceKind::Edit => vec![Act::Edit {
+                path: text(path),
+                content: fresh,
+            }],
+            RaceKind::Rename => {
+                let to = parent.join(&LocalName(format!("{leaf} r{}", self.tick).into_bytes()));
+                if !free(&to) {
+                    return Vec::new();
+                }
+                vec![Act::Rename {
+                    from: text(path),
+                    to: text(&to),
+                }]
+            }
+            RaceKind::Move => {
+                // Another folder of the person's, not below the item.
+                let mut dests: Vec<LocalPath> = disk
+                    .folders()
+                    .into_iter()
+                    .filter(|f| !judge::engine_path(f))
+                    .collect();
+                dests.insert(0, LocalPath::root());
+                let named = LocalName(leaf.clone().into_bytes());
+                dests
+                    .retain(|f| *f != parent && !f.0.starts_with(&path.0) && free(&f.join(&named)));
+                let Some(dest) = self.rng.pick(&dests).cloned() else {
+                    return Vec::new();
+                };
+                vec![Act::Rename {
+                    from: text(path),
+                    to: text(&dest.join(&LocalName(leaf.into_bytes()))),
+                }]
+            }
+            RaceKind::Delete => vec![Act::Delete { path: text(path) }],
+            RaceKind::Remake => {
+                let again = if file {
+                    Act::Create {
+                        path: text(path),
+                        content: fresh,
+                    }
+                } else {
+                    Act::Mkdir { path: text(path) }
+                };
+                vec![Act::Delete { path: text(path) }, again]
+            }
+        }
+    }
+
+    /// Tells the engine of a race's change once the raced operation has
+    /// run: it left the operations in flight or moved to another durable
+    /// point, the step did no work, or the word was held for
+    /// `LATE_WATCH_STEPS` steps.
+    fn late_watch_after_step(&mut self, d: usize, worked: bool) {
+        let dev = &mut self.devices[d];
+        let Some(late) = dev.late_watch.as_mut() else {
+            return;
+        };
+        let same_point = dev.obs.as_ref().is_some_and(|o| {
+            o.ops
+                .iter()
+                .any(|x| x.id == late.op && x.state == late.state)
+        });
+        if worked && same_point && late.steps_left > 0 {
+            late.steps_left -= 1;
+            return;
+        }
+        let Some(late) = dev.late_watch.take() else {
+            return;
+        };
+        self.tell_watcher(d, late.paths);
     }
 
     /// Attributes the joins Hearth carried out to the devices that
@@ -792,6 +1045,16 @@ impl<'r> World<'r> {
     /// Carries out the configured sabotage, if this is its moment.
     fn sabotage(&mut self, d: usize, died: bool) {
         let lost_database = std::mem::take(&mut self.devices[d].lost_database);
+        if let Some(Sabotage::FlipAfter(t, p)) = &self.cfg.sabotage
+            && self.tick > *t
+        {
+            let p = p.clone();
+            if self.devices[d].disk.rogue_flip(&lp(&p)) {
+                self.cfg.sabotage = None;
+                self.log(format!("  sabotage: a byte of {p:?} flipped"));
+            }
+            return;
+        }
         let (path, hold) = match &self.cfg.sabotage {
             Some(Sabotage::RemoveAtDeath(p)) if died => (p.clone(), false),
             Some(Sabotage::RemoveAfterLostDatabase(p)) if lost_database => (p.clone(), false),
@@ -1043,6 +1306,7 @@ impl<'r> World<'r> {
                     act: act.clone(),
                     applied,
                 });
+                self.act_carried_out(op, applied);
             }
             Op::Admin(a) => {
                 let applied = self.admin(a);
@@ -1052,6 +1316,7 @@ impl<'r> World<'r> {
                     op: a.clone(),
                     applied,
                 });
+                self.act_carried_out(op, applied);
             }
             Op::Fault { device, fault } => {
                 self.fault(device, fault, &op_text(op));
@@ -1073,6 +1338,22 @@ impl<'r> World<'r> {
                     self.find(Judge::Run, None, found("expect", detail));
                 }
             }
+        }
+    }
+
+    /// N25: in a run that requires its acts, an act that could not be
+    /// carried out ends the run with a finding, so a named scenario never
+    /// passes without doing what it says.
+    fn act_carried_out(&mut self, op: &Op, applied: bool) {
+        if !applied && self.cfg.require_acts {
+            self.find(
+                Judge::Run,
+                None,
+                found(
+                    "scenario",
+                    format!("`{}` could not be carried out", op_text(op)),
+                ),
+            );
         }
     }
 
@@ -1203,6 +1484,36 @@ impl<'r> World<'r> {
                 (!listed.is_empty())
                     .then(|| format!("{d} was expected to list nothing; it lists {listed:?}"))
             }
+            Expect::HearthIdsUnique(want) => {
+                let reused = self.hearth.borrow().ids_reused;
+                ((reused == 0) != *want).then(|| {
+                    format!("Hearth gave {reused} entry ids a second time; expected unique: {want}")
+                })
+            }
+            Expect::EpochsRenewed => {
+                let h = self.hearth.borrow();
+                let kept: Vec<String> = h
+                    .epochs_before_restore
+                    .iter()
+                    .filter(|(k, e)| h.state.storages.get(*k).is_some_and(|s| &s.epoch == *e))
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                let none = h.epochs_before_restore.is_empty();
+                drop(h);
+                if none {
+                    Some("no restore happened, so no epoch was renewed".to_owned())
+                } else {
+                    (!kept.is_empty()).then(|| {
+                        format!("these storages kept their epoch across the restore: {kept:?}")
+                    })
+                }
+            }
+            Expect::Paused(d, why) => {
+                let dev = &self.devices[self.device_index(d)];
+                let now = dev.paused.as_ref().map(pause_word);
+                (now != Some(why.as_str()))
+                    .then(|| format!("{d} was expected to be paused ({why}); it is {now:?}"))
+            }
             Expect::Sent(d, name, want) => {
                 let dev = &self.devices[self.device_index(d)];
                 let n = dev
@@ -1291,14 +1602,27 @@ impl<'r> World<'r> {
         done
     }
 
-    #[allow(clippy::too_many_lines)] // one arm per act of the scenario format
+    /// A person's act on a device, told to its engine by the watcher at
+    /// once; whether it was carried out.
     fn device_act(&mut self, name: &str, act: &Act) -> bool {
         let d = self.device_index(name);
+        match self.person_on_device(d, act) {
+            Some(touched) => {
+                self.tell_watcher(d, touched);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Carries out a person's act on device `d`'s disk and keeps the
+    /// world's account of what was saved and removed; the paths it
+    /// touched when it was carried out, none when it could not be. The
+    /// engine is told nothing here (`tell_watcher`).
+    #[allow(clippy::too_many_lines)] // one arm per act of the scenario format
+    fn person_on_device(&mut self, d: usize, act: &Act) -> Option<Vec<LocalPath>> {
         let shift = self.mtime_shift();
         let now_ns = self.time.now_ns();
-        let rescan_ns = i64::try_from(self.devices[d].cfg.rescan_interval_s)
-            .unwrap_or(i64::MAX)
-            .saturating_mul(1_000_000_000);
         let dev = &mut self.devices[d];
         let before: BTreeSet<Hash> = real_contents(&dev.disk);
         let disk = &mut dev.disk;
@@ -1391,8 +1715,19 @@ impl<'r> World<'r> {
         {
             self.person_saves(content);
         }
+        ok.then_some(touched)
+    }
+
+    /// What the watcher of device `d` says of a person's change to these
+    /// paths: the folders they are in changed, or nothing when the
+    /// scenario armed `watcher-miss` (then the periodic scan finds it).
+    fn tell_watcher(&mut self, d: usize, touched: Vec<LocalPath>) {
+        let now_ns = self.time.now_ns();
+        let rescan_ns = i64::try_from(self.devices[d].cfg.rescan_interval_s)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000_000_000);
         let dev = &mut self.devices[d];
-        if ok {
+        {
             dev.quiet = false;
             dev.waited = false;
             if dev.watcher_miss {
@@ -1410,7 +1745,6 @@ impl<'r> World<'r> {
                 }
             }
         }
-        ok
     }
 
     /// The modification time a person's program gives a save: usually now,
@@ -1434,6 +1768,7 @@ impl<'r> World<'r> {
             Admin::ShareLeave(p) => h.set_share_present(p, false),
             Admin::Restore => h.restore(),
             Admin::RestoreByHand => h.restore_by_hand(),
+            Admin::RestoreUnseen => h.restore_unseen(),
             Admin::Restart => {
                 h.restart();
                 true
@@ -1457,6 +1792,10 @@ impl<'r> World<'r> {
                 }
                 RefuseCode::Virus => {
                     h.refuse_path(p, Refusal::Infected);
+                    true
+                }
+                RefuseCode::ScanUnavailable => {
+                    h.refuse_path(p, Refusal::ScanUnavailable);
                     true
                 }
                 // Rights are per mount (sync-api.md 5.2): a revoked right
@@ -1626,7 +1965,7 @@ impl<'r> World<'r> {
                 // changed starts a new wait and does nothing else. Its
                 // next steps are judged for that.
                 if was_quiet {
-                    dev.quiet_watch = 4;
+                    dev.quiet_watch = QUIET_STEPS;
                 }
                 if let Some(e) = dev.engine.as_mut() {
                     e.notify(Event::NetworkChanged);
@@ -1639,6 +1978,11 @@ impl<'r> World<'r> {
             Fault::ApiUnsupported => dev.link.faults.refused = Some(Standing::ApiUnsupported),
             Fault::Served => dev.link.faults.refused = None,
             Fault::DbDeleted => self.lose_database(d),
+            Fault::Race(kind, n) => {
+                let content = race_content(self.races_armed);
+                self.races_armed += 1;
+                self.devices[d].race = Some((*kind, (*n).max(1), content));
+            }
         }
     }
 
@@ -1783,12 +2127,15 @@ impl<'r> World<'r> {
                 self.find(
                     Judge::World,
                     None,
-                    found(
-                        "I7",
-                        format!(
+                    Found {
+                        guarantee: "I7",
+                        // Not a loop of one request (that is proven
+                        // sooner): a hang, by the devices still busy.
+                        path: Some(format!("hang: {busy:?}")),
+                        detail: format!(
                             "not settled within {bound} steps: {busy:?} still busy; most of it: {most:?}"
                         ),
-                    ),
+                    },
                 );
                 return;
             }
@@ -1820,13 +2167,16 @@ impl<'r> World<'r> {
             .iter()
             .find(|d| d.repeated.1 >= LOOP_PROOF && !d.repeated.0.starts_with("wait "))?;
         let (what, n) = &d.repeated;
-        Some(found(
-            "I7",
-            format!(
+        // The outcome carries the loop's request, path and answer (review
+        // N7): one loop is not another, nor a hang.
+        Some(Found {
+            guarantee: "I7",
+            path: Some(format!("loop: {what}")),
+            detail: format!(
                 "a sync loop: {} sent {what} {n} times in a row while settling",
                 d.spec.name
             ),
-        ))
+        })
     }
 
     /// What a host fixes without asking the person, whenever it arises
@@ -1876,9 +2226,10 @@ impl<'r> World<'r> {
                 );
                 continue;
             }
-            let Some(obs) = self.devices[d].obs.clone() else {
+            let Some(mut obs) = self.devices[d].obs.clone() else {
                 continue;
             };
+            self.sabotage_settled(&mut obs);
             for p in &obs.problems {
                 self.log(format!(
                     "  {name} lists {:?} {:?}: {}",
@@ -1914,6 +2265,46 @@ impl<'r> World<'r> {
         }
     }
 
+    /// The sabotages of a settled point (tests/judges.rs): a listing
+    /// nothing gives, two copies of one losing version on Hearth.
+    fn sabotage_settled(&mut self, obs: &mut Observation) {
+        match self.cfg.sabotage.clone() {
+            Some(Sabotage::FalseListing(path)) => {
+                obs.problems.push(hearth_sync_core::observe::ProblemView {
+                    node: None,
+                    path,
+                    kind: hearth_sync_core::tree::ProblemKind::NotSelected,
+                    reason: "sabotage".to_owned(),
+                    count: 1,
+                });
+            }
+            Some(Sabotage::CopyTwiceAfter(t, path)) if self.tick > t => {
+                let mut h = self.hearth.borrow_mut();
+                let Some(bytes) = h.content_at(&path) else {
+                    return;
+                };
+                let (stem, ext) = path
+                    .rsplit_once('.')
+                    .map_or((path.as_str(), String::new()), |(a, b)| {
+                        (a, format!(".{b}"))
+                    });
+                for when in ["2026-11-27 10.00.00", "2026-11-27 10.00.01"] {
+                    h.web_write(
+                        &format!("{stem} (conflict Lap, {when}){ext}"),
+                        bytes.clone(),
+                        true,
+                    );
+                }
+                drop(h);
+                self.cfg.sabotage = None;
+                self.log(format!(
+                    "  sabotage: two conflict copies of {path:?} on Hearth"
+                ));
+            }
+            _ => {}
+        }
+    }
+
     /// I7's second half: once settled, an engine makes no request but the
     /// wait and changes nothing on its disk, in four more steps.
     fn judge_quiet(&mut self) {
@@ -1921,52 +2312,23 @@ impl<'r> World<'r> {
             if self.devices[d].paused.is_some() {
                 continue;
             }
-            self.devices[d].quiet = false;
-            self.devices[d].waited = false;
-            let before = self.devices[d].disk.files();
-            let mut requests = Vec::new();
-            let mut errors = Vec::new();
-            for _ in 0..4 {
-                let dev = &mut self.devices[d];
-                let Some(e) = dev.engine.as_mut() else { break };
-                let mut env = Env {
-                    fs: &mut dev.disk,
-                    remote: &mut dev.link,
-                    clock: &*dev.clock,
-                    random: &mut dev.random,
-                    scheduler: &mut dev.sched,
-                };
-                match e.step(&mut env) {
-                    Ok(StepOutcome::Idle { .. }) => match e.wait_remote(&mut env, 0) {
-                        Ok(WaitOutcome::Paused(p)) => {
-                            errors.push(format!("paused ({})", pause_word(&p)));
-                        }
-                        Ok(_) => {}
-                        Err(err) => errors.push(format!("the wait failed: {err}")),
-                    },
-                    Ok(StepOutcome::Worked) => {}
-                    Ok(StepOutcome::Paused(p)) => {
-                        errors.push(format!("paused ({})", pause_word(&p)));
-                    }
-                    Err(err) => errors.push(format!("the engine stopped: {err}")),
+            // The quiet steps are ordinary steps (review N5): faults
+            // that fall in them happen and are counted, a crash in them
+            // is a crash, and they are judged like every step, for I1 to
+            // I6 as well as for quiet (`quiet_watch`).
+            let dev = &mut self.devices[d];
+            dev.quiet = false;
+            dev.waited = false;
+            dev.quiet_watch = QUIET_STEPS;
+            for _ in 0..QUIET_STEPS {
+                if self.stop() || self.devices[d].paused.is_some() {
+                    break;
                 }
-                requests.extend(dev.link.take_log());
+                self.step(d);
             }
             let dev = &mut self.devices[d];
+            dev.quiet_watch = 0;
             dev.quiet = true;
-            let name = dev.spec.name.clone();
-            let after = dev.disk.files();
-            self.report.requests += requests.len() as u64;
-            self.count_sent(d, &requests);
-            let mut all = judge::quiet(&requests, &before, &after);
-            // An engine that fails or pauses once settled is not quiet
-            // (finding 24 of the review: an error here used to be dropped).
-            all.extend(
-                errors
-                    .into_iter()
-                    .map(|detail| found("I7", format!("at a settled point, {detail}"))),
-            );
-            self.find_all(Judge::World, Some(&name), all);
         }
     }
 

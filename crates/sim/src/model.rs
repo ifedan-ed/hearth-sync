@@ -49,11 +49,13 @@ use hearth_sync_model::tree::{Kind as MKind, PathTree};
 
 use crate::disk::{RootState, SimDisk};
 use crate::hearth::name_refusal;
-use crate::judge::{engine_path, in_held, in_tmp, is_temp_name, named_by_journal};
+use crate::judge::{
+    engine_path, holds_saved_content, in_held, in_tmp, is_temp_name, named_by_journal,
+};
 use crate::link::{CondFacts, Logged, Outcome, WriteFacts};
 use crate::record::{Recorder, SimEvent, WorldView};
 use crate::run::{Finding, Judge, RunConfig, RunReport, run};
-use crate::scenario::{Act, Admin, Fault, Op, Scenario, Side, content_bytes};
+use crate::scenario::{Act, Admin, Fault, Op, Scenario, Side, content_bytes, race_content};
 use crate::volume::VolumeKind;
 
 /// A scenario from the model's generator, in the simulator's form.
@@ -86,7 +88,12 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         Fault::ServerError(n) => vec![Fault::LoseAnswer(*n)],
         Fault::Bitrot(n) => vec![Fault::Corrupt(*n)],
         Fault::InUse(p) => vec![Fault::Deny(p.clone())],
-        Fault::Duplicate(_) | Fault::WatcherOverflow | Fault::WatcherMiss => Vec::new(),
+        // A race is told to the model as the person's acts it makes, when
+        // it makes them (`SimEvent::Person`); the watcher's lateness is
+        // the engine's affair.
+        Fault::Duplicate(_) | Fault::WatcherOverflow | Fault::WatcherMiss | Fault::Race(..) => {
+            Vec::new()
+        }
         other => vec![other.clone()],
     }
 }
@@ -115,6 +122,9 @@ fn no_words(op: &Op) -> Option<&'static str> {
         },
         Op::Admin(a) => match a {
             Admin::NewInstance | Admin::NewInstanceEmpty => Some("a rebuilt instance"),
+            // The model's `restore` makes new epochs; a restore the guard
+            // never finds has no word there.
+            Admin::RestoreUnseen => Some("a restore the guard never finds"),
             Admin::Unrefuse(_) => Some("a refusal lifted"),
             Admin::Quota(_) => Some("a quota"),
             // A file's bytes changed on the backend, its hash unknown
@@ -270,8 +280,16 @@ impl Names {
         let mut add = |t: &str| {
             m.insert(Hash::of(&content_bytes(t)), t.to_owned());
         };
+        let mut races = 0;
         for op in &sc.ops {
             match op {
+                Op::Fault {
+                    fault: Fault::Race(..),
+                    ..
+                } => {
+                    add(&race_content(races));
+                    races += 1;
+                }
                 Op::Person {
                     act:
                         Act::Create { content, .. }
@@ -552,11 +570,7 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
 
 /// The model's snapshot of the whole world. `previous` is the snapshot
 /// before it, whose trees are handed on where nothing changed in them.
-fn snapshot(
-    world: &WorldView<'_>,
-    names: &Names,
-    previous: Option<&mt::Snapshot>,
-) -> mt::Snapshot {
+fn snapshot(world: &WorldView<'_>, names: &Names, previous: Option<&mt::Snapshot>) -> mt::Snapshot {
     let shared = |before: Option<&mt::Shared>, tree: PathTree| match before {
         Some(b) => mt::share(b, tree),
         None => mt::Shared::new(tree),
@@ -608,16 +622,22 @@ fn snapshot(
             ),
             // The holding area proper, and apart from it the temporary
             // places while an operation of the journal names them (R24;
-            // docs/model-needs.md).
+            // docs/model-needs.md). Both hold saved content only: a file
+            // the engine made for itself there and that was never at a
+            // real name (a download in progress, empty when it begins) is
+            // nobody's saved bytes (plan section 2; the rule the world's
+            // I1 uses, `holds_saved_content`).
             holding: files
                 .iter()
-                .filter(|f| in_held(&f.path))
+                .filter(|f| in_held(&f.path) && holds_saved_content(d.disk, f))
                 .map(|f| names.name(&f.hash))
                 .collect(),
             temporary: files
                 .iter()
                 .filter(|f| {
-                    (in_tmp(&f.path) || is_temp_name(&f.path)) && named_by_journal(&f.path, d.obs)
+                    (in_tmp(&f.path) || is_temp_name(&f.path))
+                        && named_by_journal(&f.path, d.obs)
+                        && holds_saved_content(d.disk, f)
                 })
                 .map(|f| names.name(&f.hash))
                 .collect(),
@@ -750,7 +770,11 @@ fn synced_path(
             return (!parts.is_empty()).then(|| parts.join("/"));
         }
         parts.push(x.synced.as_ref()?.name.clone());
-        cur = x.synced.as_ref()?.parent.and_then(|p| by_id.get(&p).copied());
+        cur = x
+            .synced
+            .as_ref()?
+            .parent
+            .and_then(|p| by_id.get(&p).copied());
     }
     None
 }
@@ -807,9 +831,17 @@ fn list_one(
             // own, is Hearth's item; everything else is the device's
             // where the device has it.
             let hearth_side = p.kind == ProblemKind::NameNotHoldable || l.is_none();
-            let path = if hearth_side { r.or(l) } else { l.or(r) }.unwrap_or_else(|| p.path.clone());
+            let path =
+                if hearth_side { r.or(l) } else { l.or(r) }.unwrap_or_else(|| p.path.clone());
             let blocked = disk.was_blocked_text(&path);
-            let code = listing_code(p, &name_of(&path), at_root(&path), node, disk.kind(), blocked);
+            let code = listing_code(
+                p,
+                &name_of(&path),
+                at_root(&path),
+                node,
+                disk.kind(),
+                blocked,
+            );
             let at = if hearth_side && p.kind != ProblemKind::NameRefused {
                 mt::ListedAt::Hearth(path)
             } else {
@@ -869,7 +901,10 @@ fn listing_code(
         }
         ProblemKind::NameClash => "name_clash".into(),
         ProblemKind::ReadOnly => {
-            if matches!(word, "read_only_edit" | "read_only_move" | "read_only_create") {
+            if matches!(
+                word,
+                "read_only_edit" | "read_only_move" | "read_only_create"
+            ) {
                 return word.to_owned();
             }
             let code = match node {

@@ -25,7 +25,7 @@ use crate::archive;
 use crate::finding::Outcome;
 use crate::generate::{GenConfig, generate};
 use crate::record::NoRecorder;
-use crate::run::{Finding, RunConfig, RunReport, run};
+use crate::run::{Finding, Judge, RunConfig, RunReport, run};
 use crate::scenario::Scenario;
 use crate::shrink::shrink;
 
@@ -226,10 +226,16 @@ pub fn handle_failure(
     full: &RunReport,
 ) -> Failure {
     let first = full.findings.first().cloned().expect("a failed run");
+    // The same fault: the same guarantee and judge, and for the world's
+    // I7 the same loop or hang (its `path` names the request, path and
+    // answer, or the busy devices: review N7), so a shrunk loop is never
+    // another loop.
     let same = |r: &RunReport| {
-        r.findings
-            .first()
-            .is_some_and(|x| x.guarantee == first.guarantee && x.judge == first.judge)
+        r.findings.first().is_some_and(|x| {
+            x.guarantee == first.guarantee
+                && x.judge == first.judge
+                && (first.guarantee != "I7" || first.judge != Judge::World || x.path == first.path)
+        })
     };
     let small = shrink(
         sc,

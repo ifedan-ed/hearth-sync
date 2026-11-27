@@ -1,11 +1,17 @@
-# A share given while devices run.
+# A share given while devices run, with a file in it: the file is made in
+# the same instant the share arrives (`run 0`), so the devices first see a
+# share that already holds it (review N25: the file used to be made before
+# the share was there, and was never made).
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
 device "Desk" ntfs +3600
 mount "Shared" trash=yes versions=yes perms=31 at-start=no
 ---
-web create "Shared/f" c1
 settle
 admin share-arrive "Shared"
+run 0
+web create "Shared/f" c1
 settle
+expect device "Lap" "Shared/f" file c1
+expect device "Desk" "Shared/f" file c1

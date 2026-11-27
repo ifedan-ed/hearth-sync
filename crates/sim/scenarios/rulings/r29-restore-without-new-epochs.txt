@@ -14,8 +14,10 @@ settle
 run 60
 admin restore-by-hand
 web mkdir "made-with-a-used-id"
+expect hearth-id-reused
 "Lap" edit "since.txt" c5
 settle
+expect epochs-renewed
 expect hearth-holds c1
 expect hearth-holds c4
 expect hearth-holds c5

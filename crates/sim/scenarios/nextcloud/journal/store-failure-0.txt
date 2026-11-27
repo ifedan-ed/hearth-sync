@@ -1,4 +1,6 @@
 # testDatabaseError: the state database fails at its write 0; every run ends in the same state.
+# D reaches the device before the person makes D/b in it (review N25: the
+# create found no D and was never carried out).
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
@@ -6,6 +8,7 @@ device "Desk" ntfs +3600
 ---
 web create "a" c1
 web mkdir "D"
+settle
 "Lap" create "D/b" c2
 "Lap" create "big" c11
 fault "Lap" store-cut 0

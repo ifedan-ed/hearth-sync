@@ -100,7 +100,10 @@ kept with the server. `CONTRACT` names the version this code implements.
   loses), a simulated Hearth built from the sync API's text, a network
   that drops, stalls, loses and repeats requests, and clocks that move
   only when told; several devices and a web user changing things at any
-  moment; crashes, power cuts and database failures at numbered points.
+  moment; crashes, power cuts and database failures at numbered points;
+  a person's change landing between the engine's plan of an operation
+  and the step that carries it out (a race), at every step of a
+  transfer.
   Every step is judged, the step a process dies in included, by a judge
   of the simulator's own that reads the disk, Hearth and the requests,
   by the engine's guarantee functions, and by the reference model. A
