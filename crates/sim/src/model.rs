@@ -1255,6 +1255,33 @@ mod tests {
         assert!(!r.failed(), "{}", r.summary(5));
     }
 
+    /// The settled point comes before the quiet steps that follow it: the
+    /// wait of those steps is recorded after `Settled` (quick seed 148: a
+    /// power cut in the quiet steps was before the settled point in the
+    /// trace, so the restart's hello was judged as a settled engine's).
+    #[test]
+    fn the_quiet_steps_follow_the_settled_point() {
+        let trace = recorded("\"Lap\" create \"a\" c1\nsettle\n");
+        let settled = trace
+            .steps
+            .iter()
+            .position(|s| matches!(s.event, mt::Event::Settled))
+            .expect("settled");
+        let waits_after = trace.steps[settled..].iter().any(|s| {
+            matches!(
+                &s.event,
+                mt::Event::Engine {
+                    action: mt::EngineAction::Request(mt::Request {
+                        kind: mt::RequestKind::Wait,
+                        ..
+                    }),
+                    ..
+                }
+            )
+        });
+        assert!(waits_after, "the quiet steps' wait is after Settled");
+    }
+
     /// A crash is recorded as `Died`, a step of its device's engine.
     #[test]
     fn a_death_is_a_step_of_its_device() {

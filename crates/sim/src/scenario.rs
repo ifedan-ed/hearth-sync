@@ -345,10 +345,10 @@ pub enum Fault {
     CrashDbLost(u32),
     /// sim: at the n-th engine step that starts with an operation in
     /// flight on an item of the disk, a person changes that item just
-    /// before the step, and the watcher tells the engine only after the
-    /// operation has run (review N35: a change between the planning pass
-    /// and an operation's execution).
-    Race(RaceKind, u32),
+    /// before the step (review N35: a change between the planning pass
+    /// and an operation's execution). When the engine hears of it is the
+    /// `RaceOrder`.
+    Race(RaceKind, u32, RaceOrder),
 }
 
 /// What a person does to the item of an operation in flight
@@ -367,6 +367,24 @@ pub enum RaceKind {
     /// file with new bytes, or a new empty folder (a new file id either
     /// way).
     Remake,
+}
+
+/// When the engine hears of a race's change (`Fault::Race`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RaceOrder {
+    /// The watcher tells the engine only after the raced operation's
+    /// step has run (`race <kind> <n>`): the step meets the change with
+    /// the engine's picture of the item out of date.
+    Late,
+    /// The watcher tells the engine at once, the engine reads the folder
+    /// (its scan records the change in the item's local picture), and
+    /// only then does the raced operation's step run (`race <kind> <n>
+    /// then-scan`): the order the end-to-end kill stage met, where the
+    /// local row already says the new place when the upload planned for
+    /// the old one finishes (the lead, on N35). A race of this order
+    /// happened only once that order was seen: the operation still at
+    /// the point it was raced at, its item's picture changed.
+    ThenScan,
 }
 
 /// The content token the `k`-th race of a scenario (counted from 0 in
@@ -434,7 +452,8 @@ impl Fault {
             Fault::Draining(_) => "draining",
             Fault::CorruptUpload(_) => "corrupt-upload",
             Fault::ChangeDuringRead(..) => "change-during-read",
-            Fault::Race(..) => "race",
+            Fault::Race(_, _, RaceOrder::Late) => "race",
+            Fault::Race(_, _, RaceOrder::ThenScan) => "race-then-scan",
             _ => return None,
         })
     }
@@ -899,7 +918,10 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["volume-changed"] => Fault::VolumeChanged,
                 ["no-trash"] => Fault::NoTrash,
                 ["crash-db-lost", n] => Fault::CrashDbLost(num(n)?),
-                ["race", k, n] => Fault::Race(RaceKind::parse(k)?, num(n)?),
+                ["race", k, n] => Fault::Race(RaceKind::parse(k)?, num(n)?, RaceOrder::Late),
+                ["race", k, n, "then-scan"] => {
+                    Fault::Race(RaceKind::parse(k)?, num(n)?, RaceOrder::ThenScan)
+                }
                 _ => return Err(format!("unknown fault {rest:?}")),
             },
         },
@@ -1049,7 +1071,10 @@ pub fn op_text(op: &Op) -> String {
                 Fault::VolumeChanged => format!("fault {d} volume-changed"),
                 Fault::NoTrash => format!("fault {d} no-trash"),
                 Fault::CrashDbLost(n) => format!("fault {d} crash-db-lost {n}"),
-                Fault::Race(k, n) => format!("fault {d} race {} {n}", k.word()),
+                Fault::Race(k, n, RaceOrder::Late) => format!("fault {d} race {} {n}", k.word()),
+                Fault::Race(k, n, RaceOrder::ThenScan) => {
+                    format!("fault {d} race {} {n} then-scan", k.word())
+                }
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
@@ -1128,7 +1153,7 @@ mod tests {
              web restore \"a\"\nadmin refuse \"Team/x\" forbidden\nadmin new-instance empty\nadmin restore-by-hand\n\
              admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nadmin wait 604800\n\
              fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
-             fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\nfault \"Lap\" race remake 2\n\
+             fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\nfault \"Lap\" race remake 2\nfault \"Lap\" race rename 3 then-scan\n\
              admin backend-delete \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\
              admin share-top-rename \"Crew\" \"Their name\"\nadmin backend-edit \"a\" c8\nfault \"Lap\" no-trash\n\
              remove \"Lap\" \"a b\"\nsettle\n\

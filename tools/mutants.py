@@ -21,8 +21,9 @@ mutant is one of:
   CAUGHT OTHERWISE  outcomes differ, but by other guarantees only: the
                     judge meant for this defect did not see it (a hole);
   NOT CAUGHT        every scenario ends as on the unmutated engine (a hole);
-  MISSED ITS SCENARIO  caught, but not by a scenario REQUIRED names for it
-                    (the scenario written to meet it no longer does).
+  MISSED ITS SCENARIO  caught, but not by a scenario REQUIRED names for it,
+                    or by none matching a pattern REQUIRED gives (the
+                    scenario written to meet it no longer does).
 
 The unmutated tree itself is run a second time against its own baseline
 and must be NOT CAUGHT: a tool that calls the unbroken engine caught
@@ -37,7 +38,7 @@ Run through ci/cargo.sh (loadwait, 4 CPUs, core dumps off). Copies live
 in target/mutants/ (ignored) and are removed afterwards. The build
 volume is MUTANT_TARGET (default hearth-sync-target-mutants).
 """
-import os, shutil, subprocess, sys
+import os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXEC = "crates/core/src/engine/exec.rs"
@@ -124,9 +125,11 @@ MUTANTS = {
     "base-at-current-place": (
         "a new file's base after its upload is the local row's present place, not the place sent"
         " (the kill stage's lost file, fixed in core-fix 8fabad3: a rename between plan and step undone)",
-        # Met only by races/rename-before-finish-answer-lost (the finish's
+        # Met by races/rename-before-finish-answer-lost (the finish's
         # answer lost after a rename, so the repeated finish sees the
-        # local row at its new place), which REQUIRED holds it to. The
+        # local row at its new place) and by a `then-scan` race of the
+        # families (the rename scanned before the finish), which REQUIRED
+        # holds it to. The
         # undone rename converges; the world's rule that a person's move
         # is not undone (run.rs `undone_moves`, I8) sees it, and the
         # scenario's `expect` lines (docs/sim-findings.md, N35).
@@ -140,10 +143,29 @@ MUTANTS = {
 # that defect at its narrowest point. A mutant caught as meant elsewhere
 # but not by its scenario means the scenario stopped meeting it.
 REQUIRED = {
-    # The kill stage's class: only a lost finish answer after a rename
-    # meets it (docs/sim-findings.md, N35).
-    "base-at-current-place": ["races/rename-before-finish-answer-lost"],
+    # The kill stage's class (docs/sim-findings.md, N35): met by a lost
+    # finish answer after a rename, and, as the kill stage met it with
+    # nothing lost on the way, by a plain race whose change the engine has
+    # scanned before the raced step runs (the families'
+    # `races/<upload|download>-<kind>-<n>-then-scan`, any one of them).
+    "base-at-current-place": [
+        "races/rename-before-finish-answer-lost",
+        re.compile(r"races/(upload|download)-[a-z]+-\d+-then-scan"),
+    ],
 }
+
+
+def missed_requirements(name, caught_by):
+    """The requirements of REQUIRED[name] that no catching scenario meets:
+    a name must be among `caught_by`; a pattern must match one of them."""
+    missed = []
+    for need in REQUIRED.get(name, []):
+        if isinstance(need, str):
+            if need not in caught_by:
+                missed.append(need)
+        elif not any(need.fullmatch(n) for n in caught_by):
+            missed.append("one of " + need.pattern)
+    return missed
 
 
 def copy_of_head(work):
@@ -227,7 +249,7 @@ def main():
         v, lines = verdict(stdout, meant)
         caught_by = {l.split(": baseline ", 1)[0][len("CAUGHT BY "):]
                      for l in stdout.splitlines() if l.startswith("CAUGHT BY ")}
-        missed = [n for n in REQUIRED.get(name, []) if n not in caught_by]
+        missed = missed_requirements(name, caught_by)
         if missed and v != "FAILED TO RUN":
             v = "MISSED ITS SCENARIO " + ", ".join(missed)
         ok = ok and v == "CAUGHT AS MEANT"
