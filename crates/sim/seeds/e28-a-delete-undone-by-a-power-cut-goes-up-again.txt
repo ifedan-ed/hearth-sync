@@ -1,0 +1,19 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 165, shrunk 183 -> 9 ops), as E28 in docs/sim-findings.md:
+# Lap deletes the folder d12; Desk takes its three files away (each moved into the holding area, the folder it left flushed, the holding area's folder not) and settles; Desk's disk is then cut (root replaced, then back): two of the moves are lost, and after the rescan Desk uploads d12/m0.txt again, a content Lap's person deleted (the model's I7).
+# outcome: I7 convergence and quiescence[Model] @"d12/m0.txt"
+# detail: expected content c71 gone: a person replaced or deleted it after seeing it; found it is on Hearth again
+# status: open
+hearth-sync-scenario 1
+seed 165
+device "Lap" apfs -18000
+device "Desk" ext4 +3600
+---
+fault "Desk" online
+settle
+web mkdir "d12"
+web create "d12/m0.txt" c71
+web create "d12/m1.txt" c72
+web create "d12/m2.txt" c73
+"Lap" delete "d12"
+settle
+fault "Desk" root-replaced

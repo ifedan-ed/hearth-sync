@@ -335,6 +335,24 @@ struct Device {
     moves_excused: bool,
 }
 
+impl Device {
+    /// The root is there again after it was missing, replaced or another
+    /// volume's (`root-back`, or the host plugging the disk in while
+    /// settling). The host's watcher saw nothing while the volume was
+    /// away, and a disk pulled or cut keeps or loses changes nobody was
+    /// told of, so the host says it was not watching for a while:
+    /// `WatcherOverflow`, which the engine answers with a full scan
+    /// (docs/core-design.md, "Telling the engine what happened"). Quick
+    /// seed 165 had no such word: a delete the cut undid stood on the
+    /// disk unseen until the six-hourly scan.
+    fn root_returned(&mut self) {
+        self.quiet = false;
+        if let Some(e) = self.engine.as_mut() {
+            e.notify(Event::WatcherOverflow);
+        }
+    }
+}
+
 /// The watcher's word of a race's change, held back until the operation
 /// it raced has run (`Fault::Race`).
 struct LateWatch {
@@ -2236,7 +2254,13 @@ impl<'r> World<'r> {
                 self.log(format!("  {line}"));
             }
             Fault::VolumeChanged => dev.disk.volume_change(),
-            Fault::RootBack => dev.disk.root_back(),
+            Fault::RootBack => {
+                let away = dev.disk.root_state() != RootState::Present;
+                dev.disk.root_back();
+                if away {
+                    dev.root_returned();
+                }
+            }
             Fault::WatcherOverflow => {
                 if let Some(e) = dev.engine.as_mut() {
                     e.notify(Event::WatcherOverflow);
@@ -2478,7 +2502,7 @@ impl<'r> World<'r> {
         for dev in &mut self.devices {
             if dev.disk.root_state() != RootState::Present {
                 dev.disk.root_back();
-                dev.quiet = false;
+                dev.root_returned();
             }
             if dev.disk.faults.full {
                 dev.disk.faults.full = false;
