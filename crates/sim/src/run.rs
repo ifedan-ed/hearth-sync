@@ -768,7 +768,22 @@ impl<'r> World<'r> {
                     newly_paused = Some(p.clone());
                 }
                 dev.paused = Some(p.clone());
-                format!("paused: {}", pause_word(p))
+                // A mass change says what it counted, for whoever reads
+                // the log (the world judges the numbers, `pause_is_due`).
+                match p {
+                    PauseReason::MassChange(v) if newly_paused.is_some() => format!(
+                        "paused: mass_change {}",
+                        v.items
+                            .iter()
+                            .map(|i| format!(
+                                "{:?} {:?} {} of {} {:?}",
+                                i.mount, i.side, i.count, i.total, i.examples
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ),
+                    _ => format!("paused: {}", pause_word(p)),
+                }
             }
             Err(e) => format!("error: {e}"),
         };
