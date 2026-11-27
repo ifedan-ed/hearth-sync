@@ -4,8 +4,11 @@ Newest first. What was done, what is half done, what is next.
 
 ## 2026-11-27: the chunker `cdc1` and the manifest (chunk)
 
-Built against the contract at Hearth commit f821cf63 (changelog (h));
-`CONTRACT` is not moved (it moves when the engine and the simulated
+Built against the contract at Hearth commit ec0b0e5a (changelog (h),
+and (k), which settled the five questions this work raised: the
+reasons of `manifest_invalid`, a malformed hash in a manifest, 21.8's
+step 0, the hex recipe part, fuzz.json's `about` text); `CONTRACT` is
+not moved (it moves when the engine and the simulated
 server implement section 21). New crate `crates/chunk`
 (hearth-sync-chunk), depending on sha2 only and on no crate here:
 
@@ -17,15 +20,17 @@ server implement section 21). New crate `crates/chunk`
 - `Manifest`: built from a cut file (`build`) or checked from the wire
   form (`validate`, `ManifestParts`) against the seven rules of 21.4
   with the server's `Limits` (21.2), among them one hash with two sizes
-  (changelog (h)). The first rule broken is the answer, with a stable
-  `reason`. No JSON here: that is the HTTP crate's.
-- Tests (31): vectors.json (all 11 vectors, the gear table and the
+  (changelog (h)). Each error's `reason` is the one 21.5 lists
+  (`chunker`, `hash`, `lengths`, `chunks`, `size`, `total`, `small`);
+  which one comes back when several rules break is not promised. No
+  JSON here: that is the HTTP crate's.
+- Tests (32): vectors.json (all 11 vectors, the gear table and the
   parameters, and the table in 21.3's text) and fuzz.json (all 70
   cases, the six "hex" edge recipes among them), both copied byte for
   byte and held to their SHA-256 from `git show`; 5 properties (read
   sizes, exact cover and hashes, the bounds and the cuts against a plain
   transcription of 21.3, edits keep the chunks away from them, built
-  manifests validate and round-trip); 12 manifest rule tests; 10 unit
+  manifests validate and round-trip); 13 manifest rule tests; 10 unit
   tests. A deliberate off-by-one at NORMAL fails fuzz-68, in both forms
   the cutter had (see docs/decisions.md).
 - Speed: about 400 MB/s a core for the whole pass on the shared server
@@ -35,6 +40,14 @@ server implement section 21). New crate `crates/chunk`
 Not reviewed yet; not merged. Next: the review; then the engine's use
 (the local chunk index, upload and download by manifest in crates/core,
 the requests in crates/remote, the simulated Hearth's section 21), and
+what (k) left to them: crates/remote decodes a manifest into
+`ManifestParts` with a wrong JSON type or unknown field as `invalid`
+on the server's side of the test and `null` read as missing, and
+ignores unknown fields in the server's answer; the engine keeps 21.8
+step 0's state (a manifest that fails `validate` or does not match the
+feed entry: download whole, use nothing of it, do not ask for that
+etag's manifest again; no manifest request for an entry whose hash is
+`null`); and
 the measurements P1 and the rest of docs/sync.md 3.18 when both halves
 exist.
 

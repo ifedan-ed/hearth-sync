@@ -20,8 +20,10 @@ Choices with lasting effect, and why. Newest first.
   share one set of checks. JSON stays in the HTTP crate, so this crate
   needs nothing but sha2. The limits are a `Limits` value from the
   server's hello; there are no defaults.
-- The `reason` strings of `ManifestError` are this engine's own; the
-  contract fixes none (21.5 writes `"..."`).
+- The `reason` strings of `ManifestError` are the ones 21.5 lists since
+  changelog (k). `NotContiguous`, which only `build` can meet (a chunk
+  list that did not come from this crate's chunker), has none: it is
+  this engine's fault, never a contract reason.
 - The crate and sha2 are built optimised in the test profile
   (`[profile.dev.package]` in the workspace manifest): unoptimised, the
   vectors and properties (a few hundred MiB) take minutes instead of
