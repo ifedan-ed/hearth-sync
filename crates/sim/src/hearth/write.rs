@@ -824,6 +824,20 @@ impl Hearth {
     /// 18.2): found by the scanner with a new etag and number, its hash
     /// unknown until the hashing job runs (`web_hash_all`).
     pub fn backend_change(&mut self, path: &str, bytes: Vec<u8>) -> bool {
+        self.backend_replace(path, bytes, false)
+    }
+
+    /// A file's content is replaced on the storage behind Hearth's back
+    /// and the scanner hashes it as it finds it: an edit announced with
+    /// its hash, one number, a new etag (6.10; R37, R52). The content it
+    /// replaced was never a version. Returns false when no file is there.
+    pub fn backend_edit(&mut self, path: &str, bytes: Vec<u8>) -> bool {
+        self.backend_replace(path, bytes, true)
+    }
+
+    /// The two backend edits: new bytes for the file at `path`, its hash
+    /// known at once or only after the hashing job.
+    fn backend_replace(&mut self, path: &str, bytes: Vec<u8>, hashed: bool) -> bool {
         let Some(id) = self.at_path(path) else {
             return false;
         };
@@ -837,8 +851,8 @@ impl Hearth {
         let Some(n) = self.state.entries.get_mut(&id) else {
             return false;
         };
+        n.hash = hashed.then(|| Hash::of(&bytes));
         n.bytes = bytes;
-        n.hash = None;
         n.seq = seq;
         n.etag = Some(etag);
         n.mtime_us = now;

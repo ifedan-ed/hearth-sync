@@ -289,7 +289,11 @@ impl Names {
                         | Act::Retype { content, .. },
                     ..
                 } => add(content),
-                Op::Admin(Admin::BackendChange(_, c) | Admin::BackendRetype(_, c)) => add(c),
+                Op::Admin(
+                    Admin::BackendChange(_, c)
+                    | Admin::BackendEdit(_, c)
+                    | Admin::BackendRetype(_, c),
+                ) => add(c),
                 _ => {}
             }
         }
@@ -407,15 +411,11 @@ impl Recorder for TraceRecorder {
 
     fn step_begins(&mut self, device: &str, world: &WorldView<'_>) {
         let before = self.last().and_then(|s| s.devices.get(device)).cloned();
-        self.begun = world
-            .devices
-            .iter()
-            .find(|d| d.name == device)
-            .map(|d| {
-                let memory = self.entries.entry(device.to_owned()).or_default();
-                let view = device_view(d, &self.names, before.as_ref(), memory);
-                (device.to_owned(), view)
-            });
+        self.begun = world.devices.iter().find(|d| d.name == device).map(|d| {
+            let memory = self.entries.entry(device.to_owned()).or_default();
+            let view = device_view(d, &self.names, before.as_ref(), memory);
+            (device.to_owned(), view)
+        });
     }
 
     fn event(&mut self, e: SimEvent, world: &WorldView<'_>) {
@@ -451,6 +451,9 @@ impl Recorder for TraceRecorder {
                 }
             }
             SimEvent::Confirm { device } => self.push(mt::Event::Confirm { device }, world),
+            SimEvent::Remove { device, path } => {
+                self.push(mt::Event::Remove { device, path }, world);
+            }
             SimEvent::Settled => self.push(mt::Event::Settled, world),
             SimEvent::Stuck { reason } => self.push(mt::Event::Stuck { reason }, world),
             SimEvent::Note { device, what } => self.push(
@@ -530,6 +533,7 @@ fn model_admin(a: &Admin) -> Option<ms::AdminOp> {
             path,
             code: code.word().to_owned(),
         },
+        Admin::BackendEdit(path, content) => ms::AdminOp::BackendEdit { path, content },
         Admin::BackendDelete(path) => ms::AdminOp::BackendDelete { path },
         Admin::BackendRetype(path, content) => ms::AdminOp::BackendRetype { path, content },
         _ => return None,
@@ -553,6 +557,7 @@ fn model_fault_op(f: &Fault) -> Option<ms::FaultOp> {
         Fault::RootBack => ms::FaultOp::RootBack,
         Fault::RootReplaced => ms::FaultOp::RootReplaced,
         Fault::DbDeleted => ms::FaultOp::DbDeleted,
+        Fault::NoTrash => ms::FaultOp::NoTrash,
         _ => return None,
     })
 }
@@ -1155,9 +1160,14 @@ mod tests {
         start.devices.insert("Lap".into(), view_with_synced("a"));
         rec.start = Some(start);
         rec.begun = Some(("Lap".into(), view_with_synced("a")));
-        assert!(rec.held_for("Lap").is_none(), "the snapshot before shows it");
+        assert!(
+            rec.held_for("Lap").is_none(),
+            "the snapshot before shows it"
+        );
         rec.begun = Some(("Lap".into(), view_with_synced("b")));
-        let held = rec.held_for("Lap").expect("the step wrote before its request");
+        let held = rec
+            .held_for("Lap")
+            .expect("the step wrote before its request");
         assert!(held.synced.entries.contains_key("b"));
         assert!(rec.held_for("Desk").is_none(), "another device's step");
     }
@@ -1165,9 +1175,8 @@ mod tests {
     /// A crash is recorded as `Died`, a step of its device's engine.
     #[test]
     fn a_death_is_a_step_of_its_device() {
-        let trace = recorded(
-            "settle\n\"Lap\" create \"a\" c1\nfault \"Lap\" crash 1\nrun 10\nsettle\n",
-        );
+        let trace =
+            recorded("settle\n\"Lap\" create \"a\" c1\nfault \"Lap\" crash 1\nrun 10\nsettle\n");
         let died = trace.steps.iter().filter(|s| {
             matches!(&s.event, mt::Event::Engine { device, action: mt::EngineAction::Died } if device == "Lap")
         });

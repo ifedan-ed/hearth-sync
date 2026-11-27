@@ -570,6 +570,9 @@ should know:
   | `admin restore-by-hand` | `admin restore` | `Event::Admin(Restore)` |
   | `admin backend-delete <path>` | the same | `Event::Admin(BackendDelete)`: nothing goes to the trash, nothing into `server.kept` |
   | `admin backend-retype <path> <content>` | the same | `Event::Admin(BackendRetype)` |
+  | `admin backend-edit <path> <content>` (new bytes behind Hearth's back, hashed as the scanner finds them) | the same | `Event::Admin(BackendEdit)` |
+  | `fault no-trash` | the same | `Event::Fault(NoTrash)`; the engine puts nothing in the computer's trash yet, so nothing changes |
+  | `remove <device> <path>` | the same | `Event::Remove`; the engine offers no Remove yet, so a named scenario's `remove` is `scenario[Run]` |
   | `admin storage-down`, `storage-up`, `share-top-rename`, `wait` | left out | no event: nothing a snapshot shows changes (the time in the next snapshot has moved) |
   | `fault power-cut`, `store-cut`, `kill-at-request` | `fault crash` | `Event::Fault(Crash)` |
   | `fault crash-db-lost <n>` | `fault crash <n>`, `fault db-deleted` | `Event::Fault(Crash)` when armed, `Event::Fault(DbDeleted)` when the database is lost |

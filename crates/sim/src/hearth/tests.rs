@@ -1400,6 +1400,13 @@ fn what_hearths_writes_kept_is_recorded_per_entry() {
     assert!(h.web_delete("Bare/g"));
     assert!(kept(&h, g).is_empty(), "no trash on Bare");
     assert!(h.backend_change("f", b"behind".to_vec()));
+    assert!(h.state.entries[&f].hash.is_none(), "hashed by the job only");
+    assert!(h.backend_edit("f", b"edited".to_vec()));
+    assert_eq!(
+        h.state.entries[&f].hash,
+        Some(Hash::of(b"edited")),
+        "hashed as found"
+    );
     assert!(h.backend_delete("f"));
     assert_eq!(
         kept(&h, f),
@@ -1413,6 +1420,9 @@ fn what_hearths_writes_kept_is_recorded_per_entry() {
         "retention takes nothing out of the record"
     );
     assert!(h.restore());
-    assert!(kept(&h, x).is_empty(), "the backup's day had kept nothing of x");
+    assert!(
+        kept(&h, x).is_empty(),
+        "the backup's day had kept nothing of x"
+    );
     assert_eq!(kept(&h, f), BTreeSet::from([Hash::of(b"one")]));
 }

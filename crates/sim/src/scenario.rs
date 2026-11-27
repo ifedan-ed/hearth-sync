@@ -190,6 +190,10 @@ pub enum Admin {
     BackendChange(String, String),
     /// sim: the hashing job runs.
     HashAll,
+    /// A file's content is replaced on the storage behind Hearth's back
+    /// and the scanner announces it as an edit, its hash known (R37,
+    /// R52): what it replaced was never a version. The model's word.
+    BackendEdit(String, String),
     /// sim: a file or folder is removed on the storage behind Hearth's
     /// back (a `deleted` marker, also where there is a trash: R37).
     BackendDelete(String),
@@ -331,6 +335,10 @@ pub enum Fault {
     /// sim: another volume with the same files answers at the root's
     /// path, until `root-back`.
     VolumeChanged,
+    /// The computer has no trash for the root from now on, for the rest
+    /// of the run (`settle` does not bring it back; R52). The model's
+    /// word.
+    NoTrash,
     /// sim: the process is killed at the n-th disk call and the state
     /// database is lost before it starts again (the double fault of the
     /// plan's 3.17, R24 (e)).
@@ -455,6 +463,15 @@ pub enum Op {
     Confirm {
         /// Which device.
         device: String,
+    },
+    /// The person presses "Remove" on an item the device lists
+    /// `no_trash` (sync.md 3.7, R52): from then to the next settled point
+    /// the engine may remove that file for good.
+    Remove {
+        /// Which device.
+        device: String,
+        /// The listed item's path, as on disk.
+        path: String,
     },
     /// Faults stop; everything settles; convergence is checked.
     Settle,
@@ -800,6 +817,10 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             })
         }
         ["confirm", d] => Op::Confirm { device: device(d)? },
+        ["remove", d, p] => Op::Remove {
+            device: device(d)?,
+            path: (*p).to_owned(),
+        },
         ["admin", rest @ ..] => Op::Admin(match rest {
             ["share-arrive", p] => Admin::ShareArrive((*p).to_owned()),
             ["share-leave", p] => Admin::ShareLeave((*p).to_owned()),
@@ -827,6 +848,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
             ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), (*c).to_owned()),
             ["hash-all"] => Admin::HashAll,
+            ["backend-edit", p, c] => Admin::BackendEdit((*p).to_owned(), (*c).to_owned()),
             ["backend-delete", p] => Admin::BackendDelete((*p).to_owned()),
             ["backend-retype", p, c] => Admin::BackendRetype((*p).to_owned(), (*c).to_owned()),
             ["storage-down", p] => Admin::StorageDown((*p).to_owned()),
@@ -875,6 +897,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                     Fault::ChangeDuringRead((*p).to_owned(), (*c).to_owned())
                 }
                 ["volume-changed"] => Fault::VolumeChanged,
+                ["no-trash"] => Fault::NoTrash,
                 ["crash-db-lost", n] => Fault::CrashDbLost(num(n)?),
                 ["race", k, n] => Fault::Race(RaceKind::parse(k)?, num(n)?),
                 _ => return Err(format!("unknown fault {rest:?}")),
@@ -975,6 +998,7 @@ pub fn op_text(op: &Op) -> String {
             Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
             Admin::HashAll => "admin hash-all".into(),
             Admin::BackendDelete(p) => format!("admin backend-delete {}", quote(p)),
+            Admin::BackendEdit(p, c) => format!("admin backend-edit {} {c}", quote(p)),
             Admin::BackendRetype(p, c) => format!("admin backend-retype {} {c}", quote(p)),
             Admin::StorageDown(p) => format!("admin storage-down {}", quote(p)),
             Admin::StorageUp(p) => format!("admin storage-up {}", quote(p)),
@@ -1023,11 +1047,13 @@ pub fn op_text(op: &Op) -> String {
                     format!("fault {d} change-during-read {} {c}", quote(p))
                 }
                 Fault::VolumeChanged => format!("fault {d} volume-changed"),
+                Fault::NoTrash => format!("fault {d} no-trash"),
                 Fault::CrashDbLost(n) => format!("fault {d} crash-db-lost {n}"),
                 Fault::Race(k, n) => format!("fault {d} race {} {n}", k.word()),
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
+        Op::Remove { device, path } => format!("remove {} {}", quote(device), quote(path)),
         Op::Settle => "settle".into(),
         Op::Run(n) => format!("run {n}"),
         Op::Expect(e) => {
@@ -1104,7 +1130,8 @@ mod tests {
              fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
              fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\nfault \"Lap\" race remake 2\n\
              admin backend-delete \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\
-             admin share-top-rename \"Crew\" \"Their name\"\nsettle\n\
+             admin share-top-rename \"Crew\" \"Their name\"\nadmin backend-edit \"a\" c8\nfault \"Lap\" no-trash\n\
+             remove \"Lap\" \"a b\"\nsettle\n\
              expect hearth \"a b\" file c7\nexpect hearth \"d\" folder\nexpect hearth \"x\" absent\nexpect trash c1\n\
              expect no-trash c2\nexpect device \"Lap\" \"a\" absent\nexpect held \"Lap\" c1\nexpect not-held \"Lap\" c2\n\
              expect listed \"Lap\" \"x.hearthtmp\" NameNotHoldable\nexpect lists-nothing \"Lap\"\nexpect paused \"Lap\" root\nexpect hearth-ids-unique\nexpect hearth-id-reused\nexpect epochs-renewed\nadmin restore-unseen\n\
