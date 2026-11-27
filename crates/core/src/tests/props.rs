@@ -680,6 +680,22 @@ fn regression_folders_moved_into_new_folders_while_hearth_remakes_one() {
     .expect("converges and loses nothing");
 }
 
+/// Regression, found by the 20,000-case run of the missing-not-confirmed
+/// change: both sides make `a/g.txt`, and three steps into the sync the
+/// person deletes theirs. Hearth's file must then come to the device.
+#[test]
+fn regression_a_new_file_deleted_while_hearth_made_one_of_its_name() {
+    midway_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::Write(0, 1, 0)],
+        &[Change::Write(0, 1, 0)],
+        &[Change::Delete(0, 1)],
+        3,
+    )
+    .expect("converges and loses nothing");
+}
+
 /// Regression, from the build copy's CI (2026-11-24): on a
 /// case-insensitive volume Hearth moves `c/f.txt` to `a/F.txt` (one name
 /// with `a/f.txt` here, so it is listed and stays in `c`) and then deletes

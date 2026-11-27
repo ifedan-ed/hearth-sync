@@ -3,6 +3,7 @@
 Choices with lasting effect, and why. Newest first.
 
 <<<<<<< HEAD
+<<<<<<< HEAD
 ## 2026-11-27: the simulator after its review (sync-sim)
 
 - The world has a judge of its own (`crates/sim/src/judge.rs`). The
@@ -227,6 +228,28 @@ Choices with lasting effect, and why. Newest first.
 - Clippy's pedantic lints are on in crates/model (the library and its
   tests), each exception at its item with the reason.
 =======
+=======
+## 2026-11-27: missing, not yet confirmed
+
+- An item a read does not find is held as missing, in memory, until a
+  quiet period (`Config::missing_confirm_s`, 10 s: twice the 5 s a
+  watcher gathers one folder's events, 3.3) has passed with every hinted
+  folder read and the (volume, file id) index showing no other node rule
+  3 would pair it with, or until a full scan begun after it went missing
+  has read every folder. Only then is it deleted (its picture removed).
+- Planning is not held back for the whole tree meanwhile (a program that
+  makes and removes files all the time would then stop the sync): the
+  planner leaves the missing item, what is below it and what would go
+  into it waiting, and the executor does not step operations on them
+  (but the R24 window and R26's abort). Everything else plans on a
+  picture that is at most as stale as between any two scans.
+- A full scan in which the item went missing does not confirm it: a
+  folder it may have moved into could have been read before the move.
+- The index check finds what the reads missed only in rare cases; when
+  it does, a full scan decides instead of the quiet rule, rather than a
+  guess at pairing two nodes.
+
+>>>>>>> origin/core-fix
 ## 2026-11-27: a circle of waits on Hearth's side is broken by R53's transient name
 
 - A member of a circle of waits on Hearth's side steps aside there by a

@@ -3,19 +3,40 @@
 //!
 //! A watcher's event is a hint that a folder needs looking at, never a
 //! fact: the folder is listed again and compared. A full scan starts at
-//! the sync root and walks everything. An item missing from its folder is
-//! not taken as deleted at once: it is held as "missing" until every
-//! queued folder has been read, so an item moved to a folder read later
-//! is found there by its file id (3.4 rule 3) instead of being deleted on
-//! Hearth and uploaded again. The planner does not run while a scan is
-//! half done. "Missing" lasts only until a read finds the node again: a
-//! node that any later read matches, by whichever rule below, is no
-//! longer missing, so a folder deleted and made again before the settle
-//! keeps its node and what was read inside it.
+//! the sync root and walks everything.
 //!
-//! What a hint's sender may rely on: whatever changed at or below the
-//! path it names is read, also when the tree does not yet know that path
-//! (the folder was just made, renamed or moved): see `hint_folder`.
+//! Missing, not yet confirmed. An item missing from its folder is not
+//! taken as deleted at once: it is held as "missing" (`Engine::missing`),
+//! keeps its local picture, and neither it nor anything below it is
+//! planned, on either side, until it is confirmed gone. A watcher tells
+//! the two folders of a move through a debounce, one news item per
+//! folder, so the folder entered may be told after the folder left was
+//! read; an item moved to a folder read later is then found there by its
+//! file id (3.4 rule 3) instead of being deleted on Hearth and uploaded
+//! again. An item is confirmed gone, and only then loses its picture
+//! (which is what the planner turns into a delete), when either holds:
+//!
+//! - quiet: `Config::missing_confirm_s` have passed since it went
+//!   missing, every folder hinted until now has been read (the queue is
+//!   empty), and no other node's local picture holds its file id as rule
+//!   3 would pair it (the store's (volume, file id) index); or
+//! - a full scan, begun after it went missing, has read every folder.
+//!
+//! When the index shows such a node (a pairing that the reads missed),
+//! the quiet rule does not decide: a full scan is queued and decides.
+//! "Missing" lasts only until a read finds the node again: a node that
+//! any later read matches, by whichever rule below, is no longer missing
+//! (and is marked dirty, which wakes what waited for it), so a folder
+//! deleted and made again before the settle keeps its node and what was
+//! read inside it.
+//!
+//! What a hint's sender may rely on: the folder it names is read, also
+//! when the tree does not yet know that path (the folder was just made,
+//! renamed or moved: the deepest known folder on the path is read and
+//! what is new or moved there is read with everything below it, see
+//! `hint_folder`). A folder below it that was there before and is not
+//! told is not read: a sender tells every folder in which something
+//! changed, within `Config::missing_confirm_s` of the change.
 //!
 //! Matching, in the plan's order: same folder and name key is the same
 //! node, whatever its file id (rule 1 and 2: editors save by rename); a
@@ -25,7 +46,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Engine, EngineResult, PauseReason};
+use super::{Engine, EngineResult, PauseReason, secs};
 use crate::env::Env;
 use crate::fs::{EntryKind, FsError, Meta};
 use crate::ids::{Kind, NodeId};
@@ -33,6 +54,17 @@ use crate::names::{LocalName, LocalPath, is_engine_name, name_key};
 use crate::store::{Store, Write};
 use crate::tree::{LocalRow, ProblemKind, Subject};
 use crate::view;
+
+/// An item a read found gone from its folder, not yet confirmed gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Missing {
+    /// When a read first found it gone (on the engine's clock; brought
+    /// back to now if the clock moves back).
+    pub(super) since_ns: i64,
+    /// `Engine::full_scans_begun` at that moment: a full scan with a
+    /// higher number began after it went missing.
+    pub(super) scans_begun: u64,
+}
 
 impl<S: Store> Engine<S> {
     /// Queues a scan of everything.
@@ -95,19 +127,44 @@ impl<S: Store> Engine<S> {
         }
         if let Some((&n, &recursive)) = self.scan_queue.iter().next() {
             self.scan_queue.remove(&n);
+            if recursive && Some(n) == self.root {
+                // A read of the root with everything below it: a full
+                // scan begins. Every folder it reaches is queued by it, so
+                // it has read every folder when the queue is next empty.
+                self.full_scans_begun += 1;
+                self.full_scan_running = Some(self.full_scans_begun);
+            }
             self.scan_folder(env, n, recursive)?;
             return Ok(true);
+        }
+        if let Some(k) = self.full_scan_running.take() {
+            self.full_scans_done = k;
         }
         if let Some(&n) = self.hash_queue.iter().next() {
             self.hash_queue.remove(&n);
             self.hash_file(env, n)?;
             return Ok(true);
         }
-        if !self.missing.is_empty() {
-            self.settle_missing()?;
-            return Ok(true);
-        }
-        Ok(false)
+        self.settle_missing(env.clock.now_ns())
+    }
+
+    /// When the first missing item's quiet period ends, for the host's
+    /// timer (`Idle { wake_at }`).
+    pub(super) fn next_missing_confirm_ns(&self) -> Option<i64> {
+        self.missing
+            .values()
+            .map(|m| m.since_ns.saturating_add(secs(self.cfg.missing_confirm_s)))
+            .min()
+    }
+
+    /// Holds a node as missing from now, unless it already is (its quiet
+    /// period runs from the first read that missed it).
+    fn note_missing(&mut self, n: NodeId, now: i64) {
+        let scans_begun = self.full_scans_begun;
+        self.missing.entry(n).or_insert(Missing {
+            since_ns: now,
+            scans_begun,
+        });
     }
 
     /// Whether a node is some mount's root.
@@ -183,7 +240,7 @@ impl<S: Store> Engine<S> {
             Ok(e) => e,
             Err(FsError::NotFound | FsError::NotAFolder) if dir != root => {
                 // The folder went; its own folder says where (a move).
-                self.mark_missing(dir)?;
+                self.mark_missing(dir, now)?;
                 if let Some(p) = dir_rec.local.and_then(|l| l.parent) {
                     self.scan_queue.entry(p).or_insert(false);
                 }
@@ -372,8 +429,12 @@ impl<S: Store> Engine<S> {
         // it would lose its picture at the settle although it is here, its
         // delete would go to Hearth, and what was read below it would be
         // forgotten with it.
+        // Its dirty mark wakes whatever the planner left waiting for it
+        // while it was missing, also when the read finds nothing changed.
         for n in claimed.iter().flatten() {
-            self.missing.remove(n);
+            if self.missing.remove(n).is_some() {
+                batch.push(Write::MarkDirty(*n));
+            }
         }
         // A name here now held by an item that moved in: the node that held
         // it is gone from this place, and lets go of the name in this batch
@@ -505,7 +566,7 @@ impl<S: Store> Engine<S> {
                     self.absent_roots.insert(c);
                     batch.push(Write::MarkDirty(c));
                 } else {
-                    self.missing.insert(c);
+                    self.note_missing(c, now);
                 }
             }
         }
@@ -551,7 +612,7 @@ impl<S: Store> Engine<S> {
             if inside {
                 continue;
             }
-            let old_empty = if self.missing.contains(&c) {
+            let old_empty = if self.missing.contains_key(&c) {
                 true
             } else {
                 match view::local_path(&self.store, c)? {
@@ -619,28 +680,95 @@ impl<S: Store> Engine<S> {
         Ok(false)
     }
 
-    fn mark_missing(&mut self, n: NodeId) -> EngineResult<()> {
+    fn mark_missing(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
         if self.is_mount_root(n)? {
             self.absent_roots.insert(n);
         } else {
-            self.missing.insert(n);
+            self.note_missing(n, now);
         }
         Ok(())
     }
 
-    /// Every queued folder has been read: what is still missing is gone
-    /// from the disk. Its local picture and those below it are removed,
-    /// deepest first; a mount's root below is kept (and its mount left
-    /// alone), and so are the folders above it.
-    fn settle_missing(&mut self) -> EngineResult<()> {
-        let missing = std::mem::take(&mut self.missing);
+    /// Every queued folder has been read: the missing items confirmed
+    /// gone (the module's header says when) lose their local picture, and
+    /// so does everything below them, deepest first; a mount's root below
+    /// is kept (and its mount left alone), and so are the folders above.
+    /// True when something was settled or a full scan was queued.
+    fn settle_missing(&mut self, now: i64) -> EngineResult<bool> {
+        let quiet = secs(self.cfg.missing_confirm_s);
+        let mut gone = Vec::new();
+        let mut undecided = false;
+        for (&n, m) in &self.missing {
+            if self.full_scans_done > m.scans_begun {
+                gone.push(n);
+            } else if now >= m.since_ns.saturating_add(quiet) {
+                if self.held_elsewhere(n)? {
+                    undecided = true;
+                } else {
+                    gone.push(n);
+                }
+            }
+        }
+        if undecided {
+            // Settling runs only with the queue empty, so no full scan is
+            // under way: this one begins after every such item went
+            // missing, and decides it when it ends.
+            self.queue_full_scan();
+        }
+        if gone.is_empty() {
+            return Ok(undecided);
+        }
         let mut batch = Vec::new();
         let mut removed = BTreeSet::new();
-        for n in missing {
+        for n in gone {
+            self.missing.remove(&n);
             self.remove_local_subtree(n, &mut batch, &mut removed)?;
         }
         self.commit(batch)?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Whether another node's local picture holds a missing node's file
+    /// id as rule 3 would pair them: of its kind, and for a file with its
+    /// size and mtime, for a folder holding one of its known children.
+    /// The reads pair such a node when they find it; this asks the
+    /// store's (volume, file id) index, without the disk, whether one was
+    /// missed. A number merely reused (ext4) does not count.
+    fn held_elsewhere(&self, n: NodeId) -> EngineResult<bool> {
+        let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {
+            return Ok(false);
+        };
+        for c in self.store.nodes_by_file_id(l.file_id)? {
+            if c == n {
+                continue;
+            }
+            let Some(cl) = self.store.node(c)?.and_then(|r| r.local) else {
+                continue;
+            };
+            let pairs = match (l.kind, cl.kind) {
+                (Kind::File, Kind::File) => cl.size == l.size && cl.mtime_ns == l.mtime_ns,
+                (Kind::Folder, Kind::Folder) => {
+                    let mut known = BTreeSet::new();
+                    for k in self.store.local_children(n)? {
+                        if let Some(kl) = self.store.node(k)?.and_then(|r| r.local) {
+                            known.insert(kl.file_id);
+                        }
+                    }
+                    let mut holds = false;
+                    for k in self.store.local_children(c)? {
+                        if let Some(kl) = self.store.node(k)?.and_then(|r| r.local) {
+                            holds |= known.contains(&kl.file_id);
+                        }
+                    }
+                    holds
+                }
+                _ => false,
+            };
+            if pairs {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Post-order removal; returns whether `n`'s picture was removed.

@@ -1406,7 +1406,10 @@ impl<S: Store> Engine<S> {
     }
 
     /// Whether every followed mount is caught up and nothing on Hearth's
-    /// side waits (rule 7), and no scan is half done.
+    /// side waits (rule 7), and no folder or file waits to be read. Items
+    /// missing but not yet confirmed gone do not hold the pass back: the
+    /// planner leaves them, and what goes into them or below them, waiting
+    /// (`Planner::unconfirmed`).
     pub(super) fn ready_to_plan(&mut self) -> EngineResult<bool> {
         if self.hello.is_none()
             || self.root.is_none()
@@ -1415,7 +1418,6 @@ impl<S: Store> Engine<S> {
             || !self.store.folder_lists()?.is_empty()
             || !self.scan_queue.is_empty()
             || !self.hash_queue.is_empty()
-            || !self.missing.is_empty()
         {
             return Ok(false);
         }
