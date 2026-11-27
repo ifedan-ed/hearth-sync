@@ -379,6 +379,24 @@ impl<'a> Planner<'a> {
         if n == mount.root_node {
             return self.plan_mount_root(&rec, mount);
         }
+        // An item that is only on the device belongs to the mount of the
+        // folder it is in. The scanner gives a new item its folder's
+        // mount, but the folder may pass to another mount afterwards (it
+        // was moved into a share on the device, which makes it a new
+        // folder there): what is new inside it goes with it, or it would
+        // be created under the wrong mount's rights and its neighbours
+        // moved across storages, which Hearth refuses.
+        if local_only
+            && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+            && let Some(prec) = self.store.node(p)?
+            && prec.mount != rec.mount
+            && self.mounts.contains_key(&prec.mount)
+        {
+            return Ok(Decision::Record(vec![
+                Write::PutNode(n, prec.mount),
+                Write::MarkDirty(n),
+            ]));
+        }
         // A local move into another mount's folder: that is a copy there and
         // a delete here (4.3), so the local picture becomes a new node.
         //

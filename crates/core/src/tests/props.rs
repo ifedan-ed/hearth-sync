@@ -629,3 +629,25 @@ fn regression_a_folder_kept_for_ignored_files_meets_a_new_folder_of_its_name() {
     )
     .expect("converges");
 }
+
+/// Regression, from the first 20,000 cases of the property with a share
+/// (2026-11-27): a folder moved on the device into a folder that is then
+/// moved into a share, and a new folder made under the first one's old
+/// name. The folder found anew inside the share kept the home mount it
+/// was first given, so a file below it was sent to Hearth as a move
+/// between two storages, refused 409 `cross_storage`, and listed. An item
+/// that is only on the device now takes the mount of its folder.
+#[test]
+fn regression_a_folder_moved_twice_into_a_share() {
+    mixed_case(
+        0,
+        &[
+            Change::MoveFolder(0, 1),
+            Change::MoveFolder(1, 2),
+            Change::Write(0, 1, 0),
+        ],
+        &[],
+        None,
+    )
+    .expect("converges");
+}
