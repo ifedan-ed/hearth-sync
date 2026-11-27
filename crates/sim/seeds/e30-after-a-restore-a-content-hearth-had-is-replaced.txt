@@ -1,0 +1,14 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 166, shrunk 20 -> 5 ops), as E30 in docs/sim-findings.md:
+# Offline, Desk edits n1 (c1 to c4); Hearth is restored from its backup (new epochs); back online Desk replaces Hearth's c1 with c4 instead of keeping both: with its history gone (R22) the device removes a content its person never saw replaced (the model's I6 and I1).
+# outcome: I6 missing root or restored server is not a deletion[Model]+I1 no saved bytes lost[Model] @"n1"
+# detail: expected without its history a device removes from Hearth only what its person replaced or deleted after the engine took it up since (3.17, R13, R22, R48; I12); found Replace removed content c1
+# status: open
+hearth-sync-scenario 1
+seed 166
+device "Desk" ext4 +19800
+---
+web create "n1" c1
+settle
+fault "Desk" offline
+"Desk" edit "n1" c4
+admin restore

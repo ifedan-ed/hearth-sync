@@ -912,6 +912,19 @@ pub fn pause_is_due(p: &PauseReason, cfg: &Config) -> Vec<Found> {
         i.count > cfg.mass_change_count
             && i.count.saturating_mul(1000) > i.total.saturating_mul(cfg.mass_change_per_mille)
     });
+    // A count above the mount's own number of files counts some file more
+    // than once (R1 counts files; quick seed 101: one file counted 51
+    // times, one per pass).
+    if let Some(i) = v.items.iter().find(|i| i.count > i.total) {
+        return vec![found(
+            "pause",
+            None,
+            format!(
+                "paused for a mass change counting {} files of a mount that has {}: {:?}",
+                i.count, i.total, i.examples
+            ),
+        )];
+    }
     if over {
         Vec::new()
     } else {

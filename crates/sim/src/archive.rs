@@ -62,7 +62,11 @@ pub fn save(
 ) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let first = findings.first();
-    let g = first.map_or("run", |f| f.guarantee.as_str());
+    // The guarantee's id only (`I10`, not the model's "I10 unsyncable
+    // items ..."): a file name without spaces.
+    let g = first
+        .and_then(|f| f.guarantee.split_whitespace().next())
+        .unwrap_or("run");
     let name = format!("{}-seed{}", g.to_lowercase(), sc.seed);
     let path = dir.join(format!("{name}.txt"));
     let detail: String = first
