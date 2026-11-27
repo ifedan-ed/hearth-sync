@@ -45,12 +45,12 @@ use hearth_sync_model::check::{CheckConfig, check_trace};
 use hearth_sync_model::generate::{GenConfig, generate};
 use hearth_sync_model::scenario as ms;
 use hearth_sync_model::trace as mt;
-use hearth_sync_model::tree::{Kind as MKind, PathTree};
+use hearth_sync_model::tree::{self as mt_tree, Kind as MKind, PathTree};
 
 use crate::disk::{RootState, SimDisk};
 use crate::hearth::name_refusal;
 use crate::judge::{
-    engine_path, holds_saved_content, in_held, in_tmp, is_temp_name, named_by_journal,
+    engine_path, holds_saved_content, in_recovered, in_tmp, is_temp_name, named_by_journal,
 };
 use crate::link::{CondFacts, Logged, Outcome, WriteFacts};
 use crate::record::{Recorder, SimEvent, WorldView};
@@ -159,27 +159,19 @@ fn no_words(op: &Op) -> Option<&'static str> {
 
 /// An operator's act in the model's words (docs/model-needs.md, "One
 /// step"): a restore is `admin restore` whether the server notices it or
-/// not; an act on the backend behind Hearth's back is the web person's
-/// `delete` or `retype`; a storage that is down, the owner's rename of a
-/// shared top and time passing change nothing a snapshot shows and are
-/// no event.
-fn model_op(a: &Admin) -> Option<Op> {
-    let web = |act: Act| Op::Person {
-        side: Side::Web,
-        act,
-    };
+/// not; an act on the backend behind Hearth's back is the model's own
+/// `backend-delete` or `backend-retype` (R37, R52: nothing of what it
+/// removed is in what Hearth's writes kept); a storage that is down, the
+/// owner's rename of a shared top and time passing change nothing a
+/// snapshot shows and are no event.
+fn model_op(a: &Admin) -> Option<Admin> {
     Some(match a {
-        Admin::RestoreByHand => Op::Admin(Admin::Restore),
-        Admin::BackendRemove(path) => web(Act::Delete { path: path.clone() }),
-        Admin::BackendRetype(path, content) => web(Act::Retype {
-            path: path.clone(),
-            content: content.clone(),
-        }),
+        Admin::RestoreByHand => Admin::Restore,
         Admin::StorageDown(_)
         | Admin::StorageUp(_)
         | Admin::ShareTopRename(..)
         | Admin::Wait(_) => return None,
-        other => Op::Admin(other.clone()),
+        other => other.clone(),
     })
 }
 
@@ -209,7 +201,7 @@ pub fn model_view(sc: &Scenario) -> ModelView {
                     });
                 }
             }
-            Op::Admin(a) => ops.extend(model_op(a)),
+            Op::Admin(a) => ops.extend(model_op(a).map(Op::Admin)),
             other => ops.push(other.clone()),
         }
     }
@@ -309,12 +301,25 @@ impl Names {
     }
 }
 
+/// Hearth's entry id of each engine node, per device, as last seen in
+/// the node's remote picture. A base row stands for the entry its node
+/// held (R50), and the engine drops a node's remote picture (Hearth's
+/// entry left) before it settles the base: the id is then the one the
+/// node last showed. Forgotten with the device's database: node numbers
+/// start again in a new one.
+type EntryMemory = BTreeMap<String, BTreeMap<NodeId, mt_tree::EntryId>>;
+
 /// Builds the model's trace from the runner's events.
 pub struct TraceRecorder {
     scenario: ms::Scenario,
     names: Names,
     start: Option<mt::Snapshot>,
     steps: Vec<mt::Step>,
+    /// The device whose engine step is under way, as the step found it
+    /// (`Recorder::step_begins`): what that step's requests are judged
+    /// against (`Step::held`, the lead's ruling MI3).
+    begun: Option<(String, mt::DeviceView)>,
+    entries: EntryMemory,
 }
 
 impl TraceRecorder {
@@ -326,6 +331,8 @@ impl TraceRecorder {
             names,
             start: None,
             steps: Vec::new(),
+            begun: None,
+            entries: BTreeMap::new(),
         }
     }
 
@@ -340,21 +347,86 @@ impl TraceRecorder {
         }
     }
 
+    /// The snapshot the next step comes after.
+    fn last(&self) -> Option<&mt::Snapshot> {
+        self.steps.last().map(|s| &s.after).or(self.start.as_ref())
+    }
+
     fn push(&mut self, event: mt::Event, world: &WorldView<'_>) {
+        self.push_held(event, world, None);
+    }
+
+    /// A step, with the device as its engine held it when the engine step
+    /// began, when the request is judged against that (`Step::held`).
+    fn push_held(&mut self, event: mt::Event, world: &WorldView<'_>, held: Option<mt::DeviceView>) {
         // Trees are shared with the snapshot before (`trace::share`): a
         // trace costs memory for what changed, not a world per step.
         let previous = self.steps.last().map(|s| &s.after).or(self.start.as_ref());
-        let after = snapshot(world, &self.names, previous);
-        self.steps.push(mt::Step { event, after });
+        let after = snapshot(world, &self.names, previous, &mut self.entries);
+        let mut step = mt::Step::new(event, after);
+        step.held = held;
+        self.steps.push(step);
     }
+
+    /// What a request of `device` made in the engine step under way is
+    /// judged against: the device as the step found it, when the snapshot
+    /// before this trace step no longer shows that (an earlier request of
+    /// the same step, or the step's commits, are in it); None when it
+    /// still does (docs/model-needs.md, "One step": `Step::held`).
+    fn held_for(&self, device: &str) -> Option<mt::DeviceView> {
+        let (begun_on, view) = self.begun.as_ref()?;
+        if begun_on != device {
+            return None;
+        }
+        let before = self.last().and_then(|s| s.devices.get(device));
+        match before {
+            Some(b) if same_device(b, view) => None,
+            _ => Some(view.clone()),
+        }
+    }
+}
+
+/// Whether two views of one device show the same state, field by field.
+fn same_device(a: &mt::DeviceView, b: &mt::DeviceView) -> bool {
+    a.tree == b.tree
+        && a.temporary == b.temporary
+        && a.recovered == b.recovered
+        && a.trash == b.trash
+        && a.listed == b.listed
+        && a.synced == b.synced
+        && a.remote_view == b.remote_view
+        && a.root == b.root
+        && a.online == b.online
+        && a.paused == b.paused
 }
 
 impl Recorder for TraceRecorder {
     fn start(&mut self, world: &WorldView<'_>) {
-        self.start = Some(snapshot(world, &self.names, None));
+        self.start = Some(snapshot(world, &self.names, None, &mut self.entries));
+    }
+
+    fn step_begins(&mut self, device: &str, world: &WorldView<'_>) {
+        let before = self.last().and_then(|s| s.devices.get(device)).cloned();
+        self.begun = world
+            .devices
+            .iter()
+            .find(|d| d.name == device)
+            .map(|d| {
+                let memory = self.entries.entry(device.to_owned()).or_default();
+                let view = device_view(d, &self.names, before.as_ref(), memory);
+                (device.to_owned(), view)
+            });
     }
 
     fn event(&mut self, e: SimEvent, world: &WorldView<'_>) {
+        if let SimEvent::Fault {
+            device,
+            fault: Fault::DbDeleted,
+        } = &e
+        {
+            // A new database numbers its nodes afresh.
+            self.entries.remove(device);
+        }
         match e {
             SimEvent::Person { side, act, applied } => {
                 let Some(act) = model_act(&act) else { return };
@@ -367,20 +439,11 @@ impl Recorder for TraceRecorder {
                     world,
                 );
             }
-            SimEvent::Admin { op, applied } => match model_op(&op) {
-                Some(Op::Admin(a)) => {
-                    if let Some(a) = model_admin(&a) {
-                        self.push(mt::Event::Admin(a), world);
-                    }
+            SimEvent::Admin { op, .. } => {
+                if let Some(a) = model_op(&op).and_then(|a| model_admin(&a)) {
+                    self.push(mt::Event::Admin(a), world);
                 }
-                Some(Op::Person { side, act }) => {
-                    if let Some(act) = model_act(&act) {
-                        let side = model_side(&side);
-                        self.push(mt::Event::Person { side, act, applied }, world);
-                    }
-                }
-                _ => {}
-            },
+            }
             SimEvent::Fault { device, fault } => {
                 for f in model_faults(&fault).iter().filter_map(model_fault_op) {
                     let device = device.clone();
@@ -404,25 +467,30 @@ impl Recorder for TraceRecorder {
                 },
                 world,
             ),
-            SimEvent::Purge { device } => self.push(
-                mt::Event::Engine {
-                    device,
-                    action: mt::EngineAction::Purge,
-                },
-                world,
-            ),
+            SimEvent::Died { device } => {
+                self.begun = None;
+                self.push(
+                    mt::Event::Engine {
+                        device,
+                        action: mt::EngineAction::Died,
+                    },
+                    world,
+                );
+            }
             SimEvent::Request { device, logged } => {
                 for kind in request_kinds(&logged, &self.names) {
                     let r = mt::Request {
                         kind,
                         outcome: outcome(&logged.outcome),
                     };
-                    self.push(
+                    let held = self.held_for(&device);
+                    self.push_held(
                         mt::Event::Engine {
                             device: device.clone(),
                             action: mt::EngineAction::Request(r),
                         },
                         world,
+                        held,
                     );
                 }
             }
@@ -462,6 +530,8 @@ fn model_admin(a: &Admin) -> Option<ms::AdminOp> {
             path,
             code: code.word().to_owned(),
         },
+        Admin::BackendDelete(path) => ms::AdminOp::BackendDelete { path },
+        Admin::BackendRetype(path, content) => ms::AdminOp::BackendRetype { path, content },
         _ => return None,
     })
 }
@@ -517,13 +587,14 @@ fn contract_code(debug: &str) -> String {
 fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
     let path = l.path.clone().unwrap_or_default();
     let hash = l.content.map(|h| names.name(&h));
+    let entry = l.entry.as_deref().and_then(entry_id);
     match (l.name, &l.write) {
         ("wait", _) => vec![mt::RequestKind::Wait],
         ("changes", _) => vec![mt::RequestKind::Changes],
         ("tree", _) => vec![mt::RequestKind::Tree],
         ("mounts", _) => vec![mt::RequestKind::Mounts],
         ("read", _) => match hash {
-            Some(hash) => vec![mt::RequestKind::Download { path, hash }],
+            Some(hash) => vec![mt::RequestKind::Download { path, entry, hash }],
             None => vec![mt::RequestKind::Other("read".into())],
         },
         (_, Some(w)) => {
@@ -553,12 +624,14 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
             {
                 out.push(mt::RequestKind::Upload {
                     path: path.clone(),
+                    entry,
                     hash,
                 });
             }
             out.push(mt::RequestKind::Write(mt::Write {
                 op,
                 path,
+                entry,
                 condition,
                 before: l.before.map(|h| names.name(&h)),
             }));
@@ -568,15 +641,33 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
     }
 }
 
-/// The model's snapshot of the whole world. `previous` is the snapshot
-/// before it, whose trees are handed on where nothing changed in them.
-fn snapshot(world: &WorldView<'_>, names: &Names, previous: Option<&mt::Snapshot>) -> mt::Snapshot {
-    let shared = |before: Option<&mt::Shared>, tree: PathTree| match before {
+/// Hearth's entry id as the model has it: the simulated server's ids are
+/// its entry numbers written in decimal (`hearth::rid`).
+fn entry_id(id: &str) -> Option<mt_tree::EntryId> {
+    id.parse().ok()
+}
+
+/// A tree for a snapshot, shared with the one before when equal.
+fn shared(before: Option<&mt::Shared>, tree: PathTree) -> mt::Shared {
+    match before {
         Some(b) => mt::share(b, tree),
         None => mt::Shared::new(tree),
-    };
+    }
+}
+
+/// The model's snapshot of the whole world. `previous` is the snapshot
+/// before it, whose trees are handed on where nothing changed in them.
+fn snapshot(
+    world: &WorldView<'_>,
+    names: &Names,
+    previous: Option<&mt::Snapshot>,
+    entries: &mut EntryMemory,
+) -> mt::Snapshot {
     let h = world.hearth.borrow();
-    let mut tree = PathTree::default();
+    let mut tree = PathTree {
+        ids: h.person_ids(),
+        ..PathTree::default()
+    };
     for (p, v) in h.person_tree() {
         let kind = match v {
             Some((hash, mtime)) => MKind::File {
@@ -589,9 +680,14 @@ fn snapshot(world: &WorldView<'_>, names: &Names, previous: Option<&mt::Snapshot
     }
     let mut server = mt::ServerView {
         tree: shared(previous.map(|p| &p.server.tree), tree),
-        versions: h.state.versions.iter().map(|x| names.name(x)).collect(),
-        // What the trash truly holds, whatever a mount's flag says (R37).
-        trash: h.trash_hashes().iter().map(|x| names.name(x)).collect(),
+        // The server's own record of what its writes put into each
+        // entry's versions and trash (R52), never a mount's flag (R37).
+        kept: h
+            .state
+            .kept
+            .iter()
+            .map(|(id, hashes)| (*id, hashes.iter().map(|x| names.name(x)).collect()))
+            .collect(),
         mounts: BTreeMap::new(),
     };
     for m in h.state.mounts.iter().filter(|m| m.present) {
@@ -610,56 +706,81 @@ fn snapshot(world: &WorldView<'_>, names: &Names, previous: Option<&mt::Snapshot
     let mut devices = BTreeMap::new();
     for d in &world.devices {
         let before = previous.and_then(|p| p.devices.get(d.name));
-        let files = d.disk.files();
-        let (synced, remote_view, listed, paused) = match d.obs {
-            Some(obs) => from_observation(obs, d.disk, &files, names),
-            None => Default::default(),
-        };
-        let v = mt::DeviceView {
-            tree: shared(
-                before.map(|b| &b.tree),
-                disk_tree(&files, &d.disk.folders(), names),
-            ),
-            // The holding area proper, and apart from it the temporary
-            // places while an operation of the journal names them (R24;
-            // docs/model-needs.md). Both hold saved content only: a file
-            // the engine made for itself there and that was never at a
-            // real name (a download in progress, empty when it begins) is
-            // nobody's saved bytes (plan section 2; the rule the world's
-            // I1 uses, `holds_saved_content`).
-            holding: files
-                .iter()
-                .filter(|f| in_held(&f.path) && holds_saved_content(d.disk, f))
-                .map(|f| names.name(&f.hash))
-                .collect(),
-            temporary: files
-                .iter()
-                .filter(|f| {
-                    (in_tmp(&f.path) || is_temp_name(&f.path))
-                        && named_by_journal(&f.path, d.obs)
-                        && holds_saved_content(d.disk, f)
-                })
-                .map(|f| names.name(&f.hash))
-                .collect(),
-            listed,
-            synced: shared(before.map(|b| &b.synced), synced),
-            remote_view: shared(before.map(|b| &b.remote_view), remote_view),
-            root: match d.disk.root_state() {
-                RootState::Present => mt::RootState::Present,
-                // The model has no word for another volume; such a
-                // scenario is not judged by it (`no_words`).
-                RootState::Missing | RootState::OtherVolume => mt::RootState::Missing,
-                RootState::Replaced => mt::RootState::Replaced,
-            },
-            online: d.online,
-            paused,
-        };
-        devices.insert(d.name.to_owned(), v);
+        let memory = entries.entry(d.name.to_owned()).or_default();
+        devices.insert(d.name.to_owned(), device_view(d, names, before, memory));
     }
     mt::Snapshot {
         time,
         server,
         devices,
+    }
+}
+
+/// One device in the model's words. `before` is its view in the snapshot
+/// before, whose trees are handed on where nothing changed in them;
+/// `memory` the entry ids its engine's nodes last showed.
+fn device_view(
+    d: &crate::record::DeviceView<'_>,
+    names: &Names,
+    before: Option<&mt::DeviceView>,
+    memory: &mut BTreeMap<NodeId, mt_tree::EntryId>,
+) -> mt::DeviceView {
+    let files = d.disk.files();
+    let (synced, remote_view, listed, paused) = match d.obs {
+        Some(obs) => from_observation(obs, d.disk, &files, names, memory),
+        None => Default::default(),
+    };
+    // What is in `.hearthsync/recovered/`, and what this engine still
+    // keeps in its holding area and lists `recovered` (its place for such
+    // a content before R52 moved it to `recovered/`; the engine's change
+    // is under way on core-fix, and then only the first part stays).
+    let mut recovered: std::collections::BTreeSet<mt_tree::Hash> = files
+        .iter()
+        .filter(|f| in_recovered(&f.path) && holds_saved_content(d.disk, f))
+        .map(|f| names.name(&f.hash))
+        .collect();
+    recovered.extend(listed.keys().filter_map(|at| match at {
+        mt::ListedAt::Recovered(h) => Some(h.clone()),
+        _ => None,
+    }));
+    mt::DeviceView {
+        tree: shared(
+            before.map(|b| &b.tree),
+            disk_tree(&files, &d.disk.folders(), names),
+        ),
+        // The temporary places while an operation of the journal names
+        // them (R24; docs/model-needs.md), saved content only: a file the
+        // engine made for itself there and that was never at a real name
+        // (a download in progress, empty when it begins) is nobody's
+        // saved bytes (plan section 2; the rule the world's I1 uses,
+        // `holds_saved_content`).
+        temporary: files
+            .iter()
+            .filter(|f| {
+                (in_tmp(&f.path) || is_temp_name(&f.path))
+                    && named_by_journal(&f.path, d.obs)
+                    && holds_saved_content(d.disk, f)
+            })
+            .map(|f| names.name(&f.hash))
+            .collect(),
+        recovered,
+        // The computer's trash (R52): this engine has no way to put a
+        // file there yet (the core's `Fs` gains the operation on
+        // core-fix), so nothing has entered it. The simulated disk gets
+        // its trash with that operation.
+        trash: std::collections::BTreeSet::new(),
+        listed,
+        synced: shared(before.map(|b| &b.synced), synced),
+        remote_view: shared(before.map(|b| &b.remote_view), remote_view),
+        root: match d.disk.root_state() {
+            RootState::Present => mt::RootState::Present,
+            // The model has no word for another volume; such a scenario
+            // is not judged by it (`no_words`).
+            RootState::Missing | RootState::OtherVolume => mt::RootState::Missing,
+            RootState::Replaced => mt::RootState::Replaced,
+        },
+        online: d.online,
+        paused,
     }
 }
 
@@ -699,6 +820,7 @@ fn from_observation(
     disk: &SimDisk,
     files: &[DiskFile],
     names: &Names,
+    memory: &mut BTreeMap<NodeId, mt_tree::EntryId>,
 ) -> Observed {
     let file = |hash: Option<Hash>, mtime: i64| MKind::File {
         hash: hash.map_or_default(|h| names.name(&h)),
@@ -710,6 +832,14 @@ fn from_observation(
         .iter()
         .map(|m| (m.root_node, m.local_path.join("/")))
         .collect();
+    // Every node that shows Hearth's entry now is remembered with it
+    // first, so a base row whose node lost its remote picture in this
+    // very observation still names its entry.
+    for n in &obs.nodes {
+        if let Some(id) = n.remote.as_ref().and_then(|r| entry_id(&r.id.0)) {
+            memory.insert(n.node, id);
+        }
+    }
     let (mut synced, mut remote_view) = (PathTree::default(), PathTree::default());
     for n in &obs.nodes {
         if let Some(rp) = &n.remote_path
@@ -720,7 +850,11 @@ fn from_observation(
                 CoreKind::File => file(r.hash, r.mtime_us),
                 CoreKind::Folder => MKind::Folder,
             };
-            remote_view.entries.insert(rp.join("/"), kind);
+            let path = rp.join("/");
+            if let Some(id) = entry_id(&r.id.0) {
+                remote_view.ids.insert(path.clone(), id);
+            }
+            remote_view.entries.insert(path, kind);
         }
         if let Some(s) = &n.synced
             && !roots.contains_key(&n.node)
@@ -730,14 +864,20 @@ fn from_observation(
                 CoreKind::File => file(s.hash, 0),
                 CoreKind::Folder => MKind::Folder,
             };
+            if let Some(id) = memory.get(&n.node) {
+                synced.ids.insert(path.clone(), *id);
+            }
             synced.entries.insert(path, kind);
         }
     }
     // A mount's folder is part of the synced tree once the mount is
-    // followed (its root has a base).
+    // followed (its root has a base), with its root entry's id.
     for m in &obs.mounts {
         let path = m.local_path.join("/");
         if !path.is_empty() && by_id.get(&m.root_node).is_some_and(|n| n.synced.is_some()) {
+            if let Some(id) = memory.get(&m.root_node) {
+                synced.ids.insert(path.clone(), *id);
+            }
             synced.entries.insert(path, MKind::Folder);
         }
     }
@@ -793,11 +933,15 @@ fn list_one(
     let local = node.and_then(|n| n.local_path.as_ref().map(LocalPath::display));
     let remote = node.and_then(|n| n.remote_path.as_ref().map(|rp| rp.join("/")));
     // A content found in the temporary places with nothing naming it,
-    // now in the holding area: listed by what it holds (R24 (e)).
+    // put where the engine keeps such a content: listed by what it holds
+    // (R24 (e)).
     if p.kind == ProblemKind::Recovered {
         let held = local.as_deref().unwrap_or(p.path.as_str());
         if let Some(f) = files.iter().find(|f| f.path.display() == held) {
-            listed.insert(mt::ListedAt::Held(names.name(&f.hash)), "recovered".into());
+            listed.insert(
+                mt::ListedAt::Recovered(names.name(&f.hash)),
+                "recovered".into(),
+            );
         } else {
             listed.insert(mt::ListedAt::Device(held.to_owned()), "recovered".into());
         }
@@ -958,5 +1102,96 @@ fn device_reason(name: &str, volume: VolumeKind) -> &'static str {
         "windows_reserved"
     } else {
         "device_too_long"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The adapter's own promises to the model (docs/model-needs.md): a
+    //! request judged against the device as its step found it, a death as
+    //! a step of its device, and Hearth's entry ids in every tree that
+    //! carries them.
+
+    use super::*;
+
+    fn recorded(ops: &str) -> mt::Trace {
+        let sc = Scenario::parse(&format!(
+            "{}\nseed 3\ndevice \"Lap\" ext4 +0\n---\n{ops}",
+            crate::scenario::HEADER
+        ))
+        .expect("the test's scenario parses");
+        let ModelView::Reads(m) = model_view(&sc) else {
+            panic!("the model reads the test's scenario")
+        };
+        let mut rec = TraceRecorder::new(m, Names::of(&sc));
+        let report = run(&sc, &RunConfig::named(), &mut rec);
+        assert!(!report.failed(), "{}", report.summary(5));
+        rec.finish()
+    }
+
+    fn view_with_synced(path: &str) -> mt::DeviceView {
+        let mut t = PathTree::default();
+        t.entries.insert(path.to_owned(), MKind::Folder);
+        mt::DeviceView {
+            synced: mt::Shared::new(t),
+            ..mt::DeviceView::default()
+        }
+    }
+
+    /// `Step::held` is the device as the step found it, and only where
+    /// the snapshot before the request no longer shows that.
+    #[test]
+    fn a_request_is_held_to_the_device_as_its_step_found_it() {
+        let sc = Scenario::parse(&format!(
+            "{}\nseed 3\ndevice \"Lap\" ext4 +0\n---\nsettle\n",
+            crate::scenario::HEADER
+        ))
+        .expect("parses");
+        let ModelView::Reads(m) = model_view(&sc) else {
+            panic!()
+        };
+        let mut rec = TraceRecorder::new(m, Names::of(&sc));
+        let mut start = mt::Snapshot::default();
+        start.devices.insert("Lap".into(), view_with_synced("a"));
+        rec.start = Some(start);
+        rec.begun = Some(("Lap".into(), view_with_synced("a")));
+        assert!(rec.held_for("Lap").is_none(), "the snapshot before shows it");
+        rec.begun = Some(("Lap".into(), view_with_synced("b")));
+        let held = rec.held_for("Lap").expect("the step wrote before its request");
+        assert!(held.synced.entries.contains_key("b"));
+        assert!(rec.held_for("Desk").is_none(), "another device's step");
+    }
+
+    /// A crash is recorded as `Died`, a step of its device's engine.
+    #[test]
+    fn a_death_is_a_step_of_its_device() {
+        let trace = recorded(
+            "settle\n\"Lap\" create \"a\" c1\nfault \"Lap\" crash 1\nrun 10\nsettle\n",
+        );
+        let died = trace.steps.iter().filter(|s| {
+            matches!(&s.event, mt::Event::Engine { device, action: mt::EngineAction::Died } if device == "Lap")
+        });
+        assert_eq!(died.count(), 1);
+    }
+
+    /// Hearth's tree carries every entry's id, and at the settled point a
+    /// device's synced tree and view of Hearth name the same entries.
+    #[test]
+    fn trees_carry_hearths_entry_ids() {
+        let trace = recorded("web mkdir \"D\"\n\"Lap\" create \"a\" c1\nsettle\n");
+        let at = trace
+            .steps
+            .iter()
+            .find(|s| matches!(s.event, mt::Event::Settled))
+            .expect("settled")
+            .after
+            .clone();
+        let server = &at.server.tree;
+        assert!(server.entries.keys().all(|p| server.ids.contains_key(p)));
+        let lap = &at.devices["Lap"];
+        for p in ["D", "a"] {
+            assert_eq!(lap.synced.id_at(p), server.id_at(p), "synced {p}");
+            assert_eq!(lap.remote_view.id_at(p), server.id_at(p), "remote {p}");
+        }
     }
 }

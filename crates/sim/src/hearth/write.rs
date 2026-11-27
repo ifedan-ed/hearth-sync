@@ -20,6 +20,10 @@
 //!   tag (`Hearth::revoke_rights`).
 //! - A content removed for good (no trash or versions on that mount) is
 //!   noted in `gone_for_good`, whoever removed it.
+//! - A content a write puts into an entry's versions or its trash is
+//!   recorded under that entry's id in `HearthState::kept`, at the commit
+//!   step, whichever door the write came through; nothing else writes
+//!   that record.
 
 use hearth_sync_core::ids::{Cursor, Hash, Kind, RemoteId};
 use hearth_sync_core::remote::{
@@ -326,6 +330,11 @@ impl Hearth {
         let keeps = self.mount_of(&e).is_some_and(|m| m.versions);
         if content_changed && keeps {
             self.state.versions.insert(Hash::of(&e.bytes));
+            self.state
+                .kept
+                .entry(id)
+                .or_default()
+                .insert(Hash::of(&e.bytes));
         } else if content_changed {
             self.gone_for_good.push(Hash::of(&e.bytes));
         }
@@ -406,6 +415,10 @@ impl Hearth {
                 if let Some(x) = self.state.entries.get_mut(i) {
                     x.trashed = true;
                     x.trash_top = *i == id;
+                    if x.kind == Kind::File {
+                        let hash = Hash::of(&x.bytes);
+                        self.state.kept.entry(*i).or_default().insert(hash);
+                    }
                 }
             } else if let Some(x) = self.state.entries.remove(i)
                 && x.kind == Kind::File
@@ -838,7 +851,7 @@ impl Hearth {
     /// because it is not in the trash. A marker's reason is the truth
     /// about that removal, whatever the mount's `trash` says. Returns
     /// false when nothing is there or it is a mount's root.
-    pub fn backend_remove(&mut self, path: &str) -> bool {
+    pub fn backend_delete(&mut self, path: &str) -> bool {
         let Some(id) = self.at_path(path) else {
             return false;
         };

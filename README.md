@@ -138,9 +138,15 @@ and the protocol alone.
   nothing half written, convergence, one conflict copy per losing
   version, and the rest), run after every step of every simulated run.
 - Random scenarios from a seed: several devices on different file
-  systems, nasty names, concurrent edits, crashes, network faults, clock
-  skew, server restores. A failing run shrinks to a short plain-text
-  script that is kept and replayed for ever.
+  systems, nasty names, concurrent edits, swapped names, crashes,
+  network faults, clock skew, server restores, changes made on the
+  server's disk behind its back, computers without a trash. A failing
+  run shrinks to a short plain-text script that is kept and replayed for
+  ever. The run reports which cells of the decision table it reached.
+- Nothing removed from a device is judged lost only where Hearth's
+  current files, what Hearth's own writes kept of that entry (its
+  versions and trash), the device under another name or the computer's
+  own trash hold it: a device keeps no copies of its own.
 - Deliberately broken variants prove that each checker catches what it
   is meant to.
 - Every failure a random run found is kept as a named test with its
@@ -176,6 +182,8 @@ The random tests take their size from the environment:
 | `MODEL_REPLAY` | unset | A scenario file, or a folder of them, to replay and judge by hand (`--test replay`) |
 | `MODEL_REPLAY_SEED` | unset | A seed whose scenario to replay instead |
 | `MODEL_REPLAY_TRACE` | unset | `1`: print every step of the replay with what it changed |
+| `MODEL_REQUIRE_CELLS` | unset | `1`: the property run fails unless its seeds reach every cell of the decision table (the coverage gate, for the nightly size) |
+| `MODEL_DIGESTS` | unset | A file the property run writes per-seed digests of the scenario, the steps and the findings to; two runs in two processes must write the same bytes |
 
 For `PROPTEST_CASES`, the CI on every push uses 2,048 and the nightly
 run 200,000; a failing case prints its seed and shrunk input, and is kept

@@ -13,7 +13,8 @@
 //!
 //! - A recorder sees every event of a run, in the order it happened, each
 //!   with the world as it is after it; it can change nothing (the view is
-//!   read-only).
+//!   read-only). The events of one engine step come after the call that
+//!   says the step begins, which shows the world as the step found it.
 //! - What the runner does never depends on the recorder: a run with one
 //!   and a run without give the same log.
 
@@ -74,8 +75,10 @@ pub enum SimEvent {
         /// For people reading a counterexample.
         what: String,
     },
-    /// The holding area was emptied of old entries.
-    Purge {
+    /// The engine's process died (a `crash` fault, a power cut, a kill at
+    /// a request, a cut inside a database write), recorded after what that
+    /// life did in its last step. What the engine does next is a new life.
+    Died {
         /// Which device.
         device: String,
     },
@@ -124,6 +127,10 @@ pub trait Recorder {
     fn start(&mut self, world: &WorldView<'_>);
     /// Called after each event, with the world as it is after it.
     fn event(&mut self, event: SimEvent, world: &WorldView<'_>);
+    /// Called when an engine step of `device` begins, with the world as
+    /// that engine finds it (after any race's change of the person's, and
+    /// before the step does anything). The events of the step follow.
+    fn step_begins(&mut self, device: &str, world: &WorldView<'_>);
 }
 
 /// A recorder that keeps nothing (runs judged by the engine's guarantee
@@ -133,4 +140,5 @@ pub struct NoRecorder;
 impl Recorder for NoRecorder {
     fn start(&mut self, _world: &WorldView<'_>) {}
     fn event(&mut self, _event: SimEvent, _world: &WorldView<'_>) {}
+    fn step_begins(&mut self, _device: &str, _world: &WorldView<'_>) {}
 }

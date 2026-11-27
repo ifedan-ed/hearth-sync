@@ -615,6 +615,14 @@ impl<'r> World<'r> {
         let root_before = self.devices[d].disk.root_state();
         let was_paused = self.devices[d].paused.is_some();
         let mark = self.hearth.borrow().change_mark();
+        if self.devices[d].engine.is_none() {
+            return;
+        }
+        // A recorder keeps the device as the step finds it: a request of
+        // the step is judged against that, never against what the same
+        // step committed before sending it (the lead's ruling MI3).
+        let view = world_view(&self.hearth, &self.devices);
+        self.recorder.step_begins(&self.devices[d].spec.name, &view);
         let dev = &mut self.devices[d];
         let Some(engine) = dev.engine.as_mut() else {
             return;
@@ -824,6 +832,26 @@ impl<'r> World<'r> {
                 device: name.clone(),
                 what: "commit".to_owned(),
             });
+        }
+        if death.is_some() {
+            // After what the life that ended did in its last step: what
+            // the engine does from here is its next life.
+            self.record(SimEvent::Died {
+                device: name.clone(),
+            });
+            if std::mem::take(&mut self.devices[d].lose_database_at_death) {
+                self.log(format!(
+                    "{name}: the state database is lost before the restart"
+                ));
+                self.lose_database(d);
+                // The second half of `crash-db-lost`, at the moment it
+                // happens: a recorder is told of it as of a deleted
+                // database.
+                self.record(SimEvent::Fault {
+                    device: name.clone(),
+                    fault: Fault::DbDeleted,
+                });
+            }
         }
         let mut requests = std::mem::take(&mut self.devices[d].joined);
         requests.extend(logged);
@@ -1121,17 +1149,6 @@ impl<'r> World<'r> {
             return false;
         }
         let name = self.devices[d].spec.name.clone();
-        // An entry of the holding area that is on the disk no more was
-        // emptied (the model's `Purge`).
-        let ids: BTreeSet<u128> = after.iter().map(|f| f.file_id.id).collect();
-        if before
-            .iter()
-            .any(|f| judge::in_held(&f.path) && !ids.contains(&f.file_id.id))
-        {
-            self.record(SimEvent::Purge {
-                device: name.clone(),
-            });
-        }
         self.record(SimEvent::Disk {
             device: name,
             what: judge::disk_change(before, after),
@@ -1255,19 +1272,9 @@ impl<'r> World<'r> {
                 found("I11", format!("store unreadable: {e}")),
             ),
         }
+        // A database lost with the death (`crash-db-lost`) is lost by the
+        // step, after the death is recorded.
         self.observe(d);
-        if std::mem::take(&mut self.devices[d].lose_database_at_death) {
-            self.log(format!(
-                "{name}: the state database is lost before the restart"
-            ));
-            self.lose_database(d);
-            // The second half of `crash-db-lost`, at the moment it
-            // happens: a recorder is told of it as of a deleted database.
-            self.record(SimEvent::Fault {
-                device: name,
-                fault: Fault::DbDeleted,
-            });
-        }
     }
 
     /// The state database of device `d` is gone: a new engine on an empty
@@ -1977,7 +1984,7 @@ impl<'r> World<'r> {
                 true
             }
             Admin::BackendChange(p, c) => h.backend_change(p, content_bytes(c)),
-            Admin::BackendRemove(p) => h.backend_remove(p),
+            Admin::BackendDelete(p) => h.backend_delete(p),
             Admin::BackendRetype(p, c) => h.backend_retype(p, content_bytes(c)),
             Admin::StorageDown(p) => h.set_storage_down(p, true),
             Admin::StorageUp(p) => h.set_storage_down(p, false),

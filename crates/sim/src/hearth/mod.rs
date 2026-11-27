@@ -497,6 +497,15 @@ pub struct HearthState {
     pub mounts: Vec<MountDef>,
     /// Contents kept as versions.
     pub versions: BTreeSet<Hash>,
+    /// For each entry id, every content Hearth's own writes put into that
+    /// entry's versions or its trash: the old content of a replace on a
+    /// mount with `versions`, and the content of each file a delete put
+    /// in the trash (sync-api 8.3). A record, not a holding: retention
+    /// (an emptied trash) takes nothing out of it, and a restore puts back
+    /// the record of the backup's day, as it is part of what a restore
+    /// puts back. An act behind Hearth's back (R37) puts nothing in it.
+    /// What the model's I1 reads (`ServerView::kept`; R52).
+    pub kept: BTreeMap<u64, BTreeSet<Hash>>,
     /// Upload sessions.
     pub uploads: BTreeMap<String, Upload>,
 }
@@ -595,6 +604,7 @@ impl Hearth {
             storages: BTreeMap::new(),
             mounts: Vec::new(),
             versions: BTreeSet::new(),
+            kept: BTreeMap::new(),
             uploads: BTreeMap::new(),
         };
         let now = time.now_us();
@@ -1070,20 +1080,40 @@ impl Hearth {
     /// The person's tree: path -> (folder, or a file's content and mtime).
     #[must_use]
     pub fn person_tree(&self) -> BTreeMap<String, Option<(Hash, i64)>> {
-        let mut out = BTreeMap::new();
+        self.person_entries()
+            .into_iter()
+            .map(|(p, e)| {
+                let file = (e.kind == Kind::File).then(|| (Hash::of(&e.bytes), e.mtime_us));
+                (p, file)
+            })
+            .collect()
+    }
+
+    /// The person's tree by path, with each entry's id (R50): the same
+    /// paths as `person_tree`, a mount's folder with its root's id.
+    #[must_use]
+    pub fn person_ids(&self) -> BTreeMap<String, u64> {
+        self.person_entries()
+            .into_iter()
+            .map(|(p, e)| (p, e.id))
+            .collect()
+    }
+
+    /// Every entry of the person's tree that is not in the trash, by its
+    /// path there: a present mount's folder (not home's) at the mount's
+    /// path, every other entry at its own.
+    fn person_entries(&self) -> Vec<(String, &Ent)> {
+        let mut out = Vec::new();
         for e in self.state.entries.values().filter(|e| !e.trashed) {
             let Some(m) = self.mount_of(e) else { continue };
             if m.root == e.id {
                 if !m.path.is_empty() {
-                    out.insert(m.path.clone(), None);
+                    out.push((m.path.clone(), e));
                 }
                 continue;
             }
             if let Some(p) = self.path_of(e.id) {
-                out.insert(
-                    p,
-                    (e.kind == Kind::File).then(|| (Hash::of(&e.bytes), e.mtime_us)),
-                );
+                out.push((p, e));
             }
         }
         out
@@ -1471,6 +1501,8 @@ impl Hearth {
         self.state.next_id = next;
         self.ids_given = self.ids_given.max(next);
         self.state.versions.clear();
+        // A rebuilt instance has kept nothing of the old one's entries.
+        self.state.kept.clear();
         self.state.uploads.clear();
         for s in self.state.storages.values_mut() {
             s.epoch = format!("e_{:012x}", self.rng.draw() >> 16);

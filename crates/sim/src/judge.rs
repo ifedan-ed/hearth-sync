@@ -77,6 +77,14 @@ pub fn in_held(p: &LocalPath) -> bool {
     p.0.len() >= 2 && p.0[0].0 == ENGINE_DIR.as_bytes() && p.0[1].0 == b"held"
 }
 
+/// Whether a path is inside the engine's folder of recovered contents
+/// (`.hearthsync/recovered/`, R52): what a crash and a lost database left
+/// in the temporary places, kept and listed.
+#[must_use]
+pub fn in_recovered(p: &LocalPath) -> bool {
+    p.0.len() >= 2 && p.0[0].0 == ENGINE_DIR.as_bytes() && p.0[1].0 == b"recovered"
+}
+
 /// Whether a path is inside the engine's temp folder.
 #[must_use]
 pub fn in_tmp(p: &LocalPath) -> bool {
@@ -1722,6 +1730,7 @@ mod tests {
             n: 1,
             name,
             path: Some(path.to_owned()),
+            entry: None,
             content: None,
             write: Some(write),
             condition: None,

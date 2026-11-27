@@ -19,8 +19,9 @@
 //!   does (3.8, the table). Names the volume holds as one have one
 //!   `name_key` too; the reverse does not hold (R4).
 //! - [`conflict_name`] and [`parse_conflict_name`] are inverses for every
-//!   name the first makes, and a made name never passes the byte limit
-//!   it was given unless the marker and extension alone do.
+//!   name the first makes (so are [`swap_name`] and [`parse_swap_name`]),
+//!   and a made name never passes the byte limit it was given unless the
+//!   marker alone does.
 //! - The Unicode version is pinned ([`UNICODE_VERSION`]); a test fails
 //!   when the compiler or the normalisation crate moves it.
 
@@ -312,38 +313,50 @@ pub fn volume_key(volume: Volume, name: &str) -> String {
     }
 }
 
-/// Unicode simple case folding of one character (sync.md 3.8 names
-/// "Unicode simple folding"). For almost every character this is its
-/// lower case when that is one character; the exceptions below are the
-/// characters whose simple fold differs from their lower case (from
-/// CaseFolding.txt, status C and S). A character whose lower case is
-/// more than one character (U+0130, capital I with dot) has no simple
-/// fold and stays as it is.
-fn simple_fold(c: char) -> char {
-    match c {
-        '\u{3C2}' => '\u{3C3}',              // final sigma -> sigma
-        '\u{17F}' => 's',                    // long s
-        '\u{345}' | '\u{1FBE}' => '\u{3B9}', // ypogegrammeni, prosgegrammeni -> iota
-        '\u{3D0}' => '\u{3B2}',              // beta symbol
-        '\u{3D1}' => '\u{3B8}',              // theta symbol
-        '\u{3D5}' => '\u{3C6}',              // phi symbol
-        '\u{3D6}' => '\u{3C0}',              // pi symbol
-        '\u{3F0}' => '\u{3BA}',              // kappa symbol
-        '\u{3F1}' => '\u{3C1}',              // rho symbol
-        '\u{3F5}' => '\u{3B5}',              // lunate epsilon
-        '\u{1E9B}' => '\u{1E61}',            // long s with dot above
-        // Cherokee folds to upper case (the one script that does).
-        '\u{13F8}'..='\u{13FD}' => char::from_u32(c as u32 - 8).unwrap_or(c),
-        '\u{AB70}'..='\u{ABBF}' => char::from_u32(c as u32 - 0xAB70 + 0x13A0).unwrap_or(c),
-        '\u{13A0}'..='\u{13F5}' => c,
-        _ => {
-            let mut lower = c.to_lowercase();
-            match (lower.next(), lower.next()) {
-                (Some(l), None) => l,
-                _ => c,
+/// Unicode's CaseFolding.txt of the pinned version (sync.md 3.17, R7;
+/// [`UNICODE_VERSION`]), as published at
+/// unicode.org/Public/18.0.0/ucd/CaseFolding.txt, byte for byte. Kept in
+/// the crate so that the table cannot drift from the file: R7 names the
+/// file's lines, and a table copied by hand lacked some of them (the
+/// model's review, finding 16). The Unicode Data Files licence allows its
+/// redistribution (docs/decisions.md).
+const CASE_FOLDING: &str = include_str!("../data/CaseFolding-18.0.0.txt");
+
+/// The simple case folding of R7: the mappings of status C and S in
+/// [`CASE_FOLDING`], read once. Status T (Turkish) and F (full, which
+/// changes a string's length) are left out: "never T ... and never F".
+fn simple_folding() -> &'static std::collections::BTreeMap<char, char> {
+    static TABLE: std::sync::OnceLock<std::collections::BTreeMap<char, char>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = std::collections::BTreeMap::new();
+        for line in CASE_FOLDING.lines() {
+            let data = line.split('#').next().unwrap_or("");
+            let fields: Vec<&str> = data.split(';').map(str::trim).collect();
+            let [code, status, mapping, ..] = fields.as_slice() else {
+                continue;
+            };
+            if !matches!(*status, "C" | "S") {
+                continue;
+            }
+            let read = |hex: &str| u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+            // A C or S mapping is one code point to one code point; a line
+            // that is not is no line of the file's grammar and is skipped
+            // (the test over the file proves none is).
+            if let (Some(from), Some(to)) = (read(code), read(mapping)) {
+                table.insert(from, to);
             }
         }
-    }
+        table
+    })
+}
+
+/// Unicode simple case folding of one character (sync.md 3.8 names
+/// "Unicode simple folding"; 3.17, R7: "the mappings of status C and S in
+/// CaseFolding.txt"). "All code points not listed in this file map to
+/// themselves" (the file's own words).
+fn simple_fold(c: char) -> char {
+    simple_folding().get(&c).copied().unwrap_or(c)
 }
 
 /// Whether the engine keeps `name` for itself in a folder (`at_root`:
@@ -397,11 +410,11 @@ pub fn conflict_device_label(device: &str) -> String {
 
 /// The Unicode version the name keys follow: 18.0.0 (sync.md 3.17, R7:
 /// the engine and the model use one version, and changing it is a
-/// migration of the engine's database). Case folding comes from the
-/// standard library's lower-case mapping plus the table in `simple_fold`,
-/// so it is the pinned compiler's version (Rust 1.100.0); NFC comes from
-/// unicode-normalization 0.1.26, the same version. A test fails when
-/// either changes, so the change is made on purpose.
+/// migration of the engine's database). Case folding comes from that
+/// version's CaseFolding.txt ([`CASE_FOLDING`]); NFC comes from
+/// unicode-normalization 0.1.26, the same version; the compiler's own
+/// character tables (Rust 1.100.0) are that version too. A test fails
+/// when any of the three changes, so the change is made on purpose.
 pub const UNICODE_VERSION: (u8, u8, u8) = char::UNICODE_VERSION;
 
 /// The ignore rules every root starts with (sync.md 3.14, exactly), in
@@ -538,9 +551,37 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// `max_bytes` is the tighter of Hearth's 250 bytes and the device's own
 /// limit; the model passes Hearth's, because a copy is uploaded and must
 /// be a name Hearth keeps (I9: copies sync as ordinary files).
+///
+/// Where the marker and the extension alone pass the limit (an extension
+/// of some 200 bytes), 3.5.1 has no rule; the model's reading
+/// (docs/contract-questions.md M20) is that the extension is then cut
+/// from its end too, after the whole stem, so that the copy is still a
+/// name Hearth holds and syncs like any file. The marker is never cut.
 #[must_use]
 pub fn conflict_name(
     original: &str,
+    device: &str,
+    stamp: Stamp,
+    n: u32,
+    max_bytes: usize,
+) -> String {
+    marked_name(original, "conflict", device, stamp, n, max_bytes)
+}
+
+/// The transient name of a swap of names on the device (sync.md 3.17,
+/// R53, point 2): 3.5.1's form with the word `swap` in place of
+/// `conflict`, `stamp` being the time the operation was planned:
+/// `Photos (swap Daniels-Laptop, 2026-11-27 14.03.22)`.
+#[must_use]
+pub fn swap_name(original: &str, device: &str, stamp: Stamp, n: u32, max_bytes: usize) -> String {
+    marked_name(original, "swap", device, stamp, n, max_bytes)
+}
+
+/// `<stem> (<word> <device>, <stamp>[ n])<.ext>`, cut to `max_bytes` as
+/// [`conflict_name`] says.
+fn marked_name(
+    original: &str,
+    word: &str,
     device: &str,
     stamp: Stamp,
     n: u32,
@@ -553,14 +594,20 @@ pub fn conflict_name(
         String::new()
     };
     let marker = format!(
-        " (conflict {}, {}{})",
+        " ({word} {}, {}{})",
         conflict_device_label(device),
         stamp.text(),
         number
     );
     let mut stem: String = stem.to_string();
+    let mut ext: String = ext.to_string();
     while stem.len() + marker.len() + ext.len() > max_bytes && !stem.is_empty() {
         stem.pop();
+    }
+    // M20: the extension only when the stem is gone and the name still
+    // does not fit; never below its dot.
+    while marker.len() + ext.len() > max_bytes && ext.len() > 1 {
+        ext.pop();
     }
     format!("{stem}{marker}{ext}")
 }
@@ -585,9 +632,21 @@ pub struct ConflictName {
 /// engine's clock said.
 #[must_use]
 pub fn parse_conflict_name(name: &str) -> Option<ConflictName> {
-    let open = name.rfind(" (conflict ")?;
+    parse_marked_name(name, "conflict")
+}
+
+/// Reads `name` as a transient swap name of R53, or `None`.
+#[must_use]
+pub fn parse_swap_name(name: &str) -> Option<ConflictName> {
+    parse_marked_name(name, "swap")
+}
+
+/// The inverse of [`marked_name`] for `word`.
+fn parse_marked_name(name: &str, word: &str) -> Option<ConflictName> {
+    let opening = format!(" ({word} ");
+    let open = name.rfind(&opening)?;
     let close = open + name[open..].find(')')?;
-    let inner = &name[open + " (conflict ".len()..close];
+    let inner = &name[open + opening.len()..close];
     let rest = &name[close + 1..];
     let (device, when) = inner.rsplit_once(", ")?;
     // The stamp is 19 characters; an optional " n" follows.
@@ -779,6 +838,95 @@ mod tests {
         assert_eq!(UNICODE_VERSION, (18, 0, 0));
         // NFC's tables come from the normalisation crate: the same version.
         assert_eq!(unicode_normalization::UNICODE_VERSION, UNICODE_VERSION);
+        // And case folding from that version's own file.
+        let (a, b, c) = UNICODE_VERSION;
+        assert!(
+            CASE_FOLDING.starts_with(&format!("# CaseFolding-{a}.{b}.{c}.txt\n")),
+            "data/CaseFolding-*.txt is not the pinned version's"
+        );
+    }
+
+    /// Finding 16 of the model's review: R7 names "the mappings of status
+    /// C and S in CaseFolding.txt". Every such line of the file is the
+    /// fold `name_key` applies, every T and F line is not used, and the
+    /// characters the hand-made table lacked fold as the file says.
+    #[test]
+    fn r7_case_folding_is_every_c_and_s_line_of_the_file() {
+        let (mut c_and_s, mut others) = (0, 0);
+        for line in CASE_FOLDING.lines() {
+            let data = line.split('#').next().unwrap_or("");
+            let fields: Vec<&str> = data.split(';').map(str::trim).collect();
+            let [code, status, mapping, ..] = fields.as_slice() else {
+                continue;
+            };
+            let from = char::from_u32(u32::from_str_radix(code, 16).expect("hex")).expect("char");
+            match *status {
+                "C" | "S" => {
+                    c_and_s += 1;
+                    let to = char::from_u32(u32::from_str_radix(mapping, 16).expect("one code"))
+                        .expect("char");
+                    assert_eq!(simple_fold(from), to, "{line}");
+                }
+                "T" | "F" => others += 1,
+                other => panic!("unknown status {other:?} in {line}"),
+            }
+        }
+        assert_eq!(c_and_s, simple_folding().len());
+        assert!(c_and_s > 1500 && others > 100, "{c_and_s} {others}");
+        for (a, b) in [
+            ('\u{B5}', '\u{3BC}'),
+            ('\u{1C80}', '\u{432}'),
+            ('\u{1C88}', '\u{A64B}'),
+            ('\u{FB05}', '\u{FB06}'),
+            ('\u{1E9E}', '\u{DF}'),
+            ('\u{3C2}', '\u{3C3}'),
+            ('\u{212A}', 'k'),
+        ] {
+            assert_eq!(
+                name_key(Volume::Ntfs, &a.to_string()),
+                name_key(Volume::Ntfs, &b.to_string()),
+                "{a:?} {b:?}"
+            );
+        }
+        // Full folding is not applied: sharp s stays itself.
+        assert_ne!(
+            name_key(Volume::Ntfs, "\u{DF}"),
+            name_key(Volume::Ntfs, "ss")
+        );
+    }
+
+    /// Note 38 of the model's review (contract-questions M20): a copy's
+    /// name fits Hearth's limit also when the extension and the marker
+    /// alone would pass it; the extension is cut last, the marker never.
+    #[test]
+    fn m20_a_conflict_name_always_fits() {
+        let stamp = Stamp::local(0, 0);
+        let name = format!("a.{}", "x".repeat(240));
+        let copy = conflict_name(&name, "Lap", stamp, 1, HEARTH_NAME_BYTES_MAX);
+        assert!(copy.len() <= HEARTH_NAME_BYTES_MAX, "{}", copy.len());
+        assert!(copy.starts_with(" (conflict Lap, 1970-01-01 00.00.00).x"));
+        assert!(hearth_refuses(&copy).is_none());
+        let parsed = parse_conflict_name(&copy).expect("parses");
+        assert_eq!(parsed.stem, "");
+        // A long label alone still fits by the stem.
+        let label = "\u{1F600}".repeat(30);
+        let other = conflict_name(&format!("{}.txt", "b".repeat(200)), &label, stamp, 1, 250);
+        assert!(other.len() <= 250 && other.ends_with(").txt"));
+    }
+
+    /// R53, point 2: the transient name of a swap reads back, and is not
+    /// a conflict copy's name.
+    #[test]
+    fn r53_swap_names_round_trip() {
+        let stamp = Stamp::local(1_795_615_402_000_000, 0);
+        let name = swap_name("Photos", "Daniels-Laptop", stamp, 1, 250);
+        assert_eq!(name, "Photos (swap Daniels-Laptop, 2026-11-25 14.03.22)");
+        assert!(parse_swap_name(&name).is_some());
+        assert!(parse_conflict_name(&name).is_none());
+        assert_eq!(
+            parse_swap_name(&swap_name("a.txt", "D", stamp, 2, 250)).map(|p| (p.n, p.ext)),
+            Some((2, ".txt".into()))
+        );
     }
 
     #[test]
