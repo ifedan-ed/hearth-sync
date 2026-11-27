@@ -157,6 +157,17 @@ one that had in fact succeeded is seen as such through the feed.
 Remote writes cannot be written without a condition: the request types
 of the `Remote` trait have no "unconditional" form (I3 by the compiler).
 
+An operation that follows Hearth (a folder made, a download, a move on
+disk) is planned from Hearth's picture, and the feed can change that
+picture before the step runs. Each such step, before it touches the
+disk, checks that the picture still holds the entry, of the kind it
+brings, at the place the operation takes it to
+(`hearth_still_holds_it_there`; a move on disk checks the folder only,
+since its name may be R10's or a parking name). Otherwise it does
+nothing and the node is planned again. A folder made on disk after
+Hearth's entry had gone would have no base, be taken for the person's
+new folder and be made again on Hearth (the kill stage's F3).
+
 A pass that ends in a change of the store alone (a `Record`: a split, a
 merge, an agreement) commits the decisions it made before that record
 first and the record after them, so a node the record changes stays
