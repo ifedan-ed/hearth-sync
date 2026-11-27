@@ -114,13 +114,13 @@ pub fn holds_saved_content(disk: &SimDisk, f: &DiskFile) -> bool {
     !engine_path(&f.path) || disk.was_at_real_name(f.file_id.id)
 }
 
-/// The files in the engine's own places that hold bytes once a person's
-/// (`holds_saved_content`), by file id. Taken before a step: a file the
-/// step removes can no longer be asked afterwards, and it is exactly the
-/// removed one I1 is about.
+/// Which of a disk's `files` (as it lists them now) lie in the engine's
+/// own places and hold bytes once a person's (`holds_saved_content`), by
+/// file id. Taken before a step: a file the step removes can no longer be
+/// asked afterwards, and it is exactly the removed one I1 is about.
 #[must_use]
-pub fn held_saved_content(disk: &SimDisk) -> BTreeSet<u128> {
-    disk.files()
+pub fn held_saved_content(disk: &SimDisk, files: &[DiskFile]) -> BTreeSet<u128> {
+    files
         .iter()
         .filter(|f| engine_path(&f.path) && disk.was_at_real_name(f.file_id.id))
         .map(|f| f.file_id.id)
@@ -1612,7 +1612,9 @@ mod tests {
         let hearth_ever = saved.clone();
         // The tests that remove a file from the engine's places take
         // this before they do (`judged_from`).
-        let before_held = extra_held.cloned().unwrap_or_else(|| held_saved_content(d));
+        let before_held = extra_held
+            .cloned()
+            .unwrap_or_else(|| held_saved_content(d, &d.files()));
         step(
             w,
             &StepFacts {
@@ -1697,7 +1699,8 @@ mod tests {
         d.person_write(&p("a"), b"mine", 0).unwrap();
         d.rename_noreplace(&p("a"), &p(".hearthsync/held/1-op1"))
             .unwrap();
-        let (before, held) = (d.files(), held_saved_content(&d));
+        let before = d.files();
+        let held = held_saved_content(&d, &before);
         assert_eq!(held.len(), 1);
         d.remove_held(&p(".hearthsync/held/1-op1")).unwrap();
         let mut w = Witness::default();

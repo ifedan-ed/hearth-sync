@@ -204,6 +204,13 @@ pub fn sim_config(spec: &DeviceSpec) -> Config {
     c
 }
 
+/// How many times in a row one request, for one path, with one answer
+/// proves a loop while settling (I7). Far above anything that ends: the
+/// largest file of a scenario is read or sent in a few dozen requests,
+/// which is the most that one name, path and outcome repeat in a run
+/// that makes progress.
+const LOOP_PROOF: u64 = 1000;
+
 /// How far ahead a timer may be for a settling run to wait for it: the
 /// longest backoff (`Config::backoff_cap_ms`, five minutes) and a margin.
 /// The hourly retry of listed items and the six-hourly rescan are waited
@@ -261,6 +268,9 @@ struct Device {
     fired: BTreeMap<&'static str, usize>,
     /// How many requests of each name it has sent in the run so far.
     sent: BTreeMap<&'static str, u64>,
+    /// Its last request (name, path, outcome) and how many times in a
+    /// row it has now sent exactly that, with nothing else in between.
+    repeated: (String, u64),
 }
 
 /// The world of one run.
@@ -394,6 +404,7 @@ impl<'r> World<'r> {
                     armed: Vec::new(),
                     fired: BTreeMap::new(),
                     sent: BTreeMap::new(),
+                    repeated: (String::new(), 0),
                 }
             })
             .collect();
@@ -508,7 +519,7 @@ impl<'r> World<'r> {
         self.time.advance(1_000_000);
         let tick = self.tick;
         let before_files = self.devices[d].disk.files();
-        let before_held = judge::held_saved_content(&self.devices[d].disk);
+        let before_held = judge::held_saved_content(&self.devices[d].disk, &before_files);
         let before_obs = self.devices[d].obs.clone();
         let root_before = self.devices[d].disk.root_state();
         let was_paused = self.devices[d].paused.is_some();
@@ -919,6 +930,14 @@ impl<'r> World<'r> {
         // plan that pauses once per mount or per side is answered each
         // time (each pause was checked above to be due).
         if self.devices[d].confirm_pending && self.devices[d].paused.is_some() {
+            // Only a plan is the person's to wave through more than once.
+            // A pause for a standing condition (the root gone, the disk
+            // full, the device not served) is answered once, as the
+            // scenario wrote it; saying "go on" again while the condition
+            // stands would only make the engine pause again.
+            if !matches!(p, PauseReason::MassChange(_)) && self.devices[d].answered > 0 {
+                return;
+            }
             // One plan per mount and side at most (R1): an engine that
             // asks more often under one "go on" is asking about a plan
             // it was already told to carry out.
@@ -996,6 +1015,13 @@ impl<'r> World<'r> {
                 format!("{} {:?}", l.name, l.outcome),
             );
             *self.settle_tally.entry(key).or_default() += 1;
+            let this = format!("{} {:?} {:?}", l.name, l.path, l.outcome);
+            let repeated = &mut self.devices[d].repeated;
+            if repeated.0 == this {
+                repeated.1 += 1;
+            } else {
+                *repeated = (this, 1);
+            }
         }
     }
 
@@ -1638,6 +1664,9 @@ impl<'r> World<'r> {
         }
         let start = self.tick;
         self.settle_tally.clear();
+        for dev in &mut self.devices {
+            dev.repeated = (String::new(), 0);
+        }
         loop {
             if self.stop() {
                 return;
@@ -1646,6 +1675,10 @@ impl<'r> World<'r> {
             let busy = self.devices.iter().any(|d| d.paused.is_none() && !d.quiet);
             if !busy {
                 break;
+            }
+            if let Some(looping) = self.proven_loop() {
+                self.find(Judge::World, None, looping);
+                return;
             }
             if self.tick - start > self.cfg.settle_bound {
                 let busy: Vec<String> = self
@@ -1698,6 +1731,24 @@ impl<'r> World<'r> {
         h.take_backup();
         drop(h);
         self.record(SimEvent::Settled);
+    }
+
+    /// A loop needs no 20,000 steps to be one: the same request for the
+    /// same path, answered the same way a thousand times in a row with no
+    /// other request between, will not end.
+    fn proven_loop(&self) -> Option<Found> {
+        let d = self
+            .devices
+            .iter()
+            .find(|d| d.repeated.1 >= LOOP_PROOF && !d.repeated.0.starts_with("wait "))?;
+        let (what, n) = &d.repeated;
+        Some(found(
+            "I7",
+            format!(
+                "a sync loop: {} sent {what} {n} times in a row while settling",
+                d.spec.name
+            ),
+        ))
     }
 
     /// What a host fixes without asking the person, whenever it arises

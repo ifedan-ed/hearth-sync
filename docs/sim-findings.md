@@ -187,6 +187,18 @@ and a person renamed the share's `.hearthsync` folder.
 
 Guarantee: I7.
 
+### E18. An engine that reports work for ever and does nothing
+
+Seeds 23 and 50 of the quick set. The device's `step` answers "worked"
+20,000 times in a row and in all that time sends no request (seed 23:
+four waits at the start; seed 50: nothing after the third answer to its
+finish). It never goes idle, so it never waits for Hearth and is never
+settled. In seed 50 the device had been answered 202 three times for
+the finish of an upload session; in seed 23 another device had just
+moved a file the first device also held. Not shrunk.
+
+Guarantee: I7.
+
 ### E19. A delete is sent to Hearth while the sync root is replaced
 
 Seed 47 of the quick set (the model's generator): a person deletes
@@ -255,6 +267,13 @@ fills the new fields.
   expects the file under its ignored name on Hearth
   (`rulings/r21a-device-renames-into-an-ignored-name`; the world's judge
   and the scenario's own expectations pass).
+- MX: seeds of the quick set whose only findings are the model's, of
+  other kinds than I2 (its I8, I1, I10, I7, I12, I3, I11), on scenarios
+  with ignored names, conflicts, restores and lost databases. They are
+  not split further here: every one of the model's checkers concerned
+  is being changed by a ruling (R16, R21, R22, R24, R27), and a seed's
+  class can only be told against the model that follows them. Some may
+  hide an engine fault that only the model can see, as E5 is.
 - MQ2: `rulings/r23-folder-moved-across-storages`: a folder is moved on
   the web into a share and out again under another name. Every side ends
   with the folder at its last place; the model's settled outcome still

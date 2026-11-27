@@ -236,7 +236,7 @@ Three, and a fourth voice for the run itself:
 | I4 | every step: a file at a real name holds a content that was whole somewhere | (Hearth is atomic by construction) | every step |
 | I5 | | every step: a file recorded as synced and unchanged since (id, size, both times) holds the recorded content | with I4 |
 | I6 | every step: no delete in flight while the root is missing | every step: no delete sent while the root is missing, replaced or another volume's | while the root is missing |
-| I7 | | the settle bound; four quiet steps after every settle; quiet after a network change at a settled point (R25); an error or pause in those steps | after each settled point |
+| I7 | | the settle bound (20,000 steps), or sooner one request for one path answered the same way a thousand times in a row (a loop); four quiet steps after every settle; quiet after a network change at a settled point (R25); an error or pause in those steps | after each settled point |
 | I8 | settle: the engine's three pictures | settle: every disk against Hearth's tree | settle |
 | I9 | settle: the engine's own conflict rows | settle, on Hearth's tree: no copy of a copy, no losing version copied twice, no copy equal to its file | settle |
 | I10 | settle: derived from its I8 | settle: every listing is checked against the world by kind, and only a true one excuses its path from I8 | settle and every step |
