@@ -884,8 +884,23 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut held = EverHeld::default();
     held.note(&trace.start);
+    // Per device, the person's renames since the last settled point, in
+    // order: the file a row stands for is followed through them (MR27).
+    let mut renames: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
+        match &step.event {
+            Event::Settled => renames.clear(),
+            Event::Person {
+                side: Side::Device(d),
+                act: Act::Rename { from, to },
+                applied: true,
+            } => renames
+                .entry(d.as_str())
+                .or_default()
+                .push((nfc_path(from), nfc_path(to))),
+            _ => {}
+        }
         let Some(dev) = engine_device(&step.event) else {
             continue;
         };
@@ -897,6 +912,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             before,
             &step.after,
             &held,
+            renames.get(dev).map_or(&[][..], Vec::as_slice),
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         let changed =
@@ -937,6 +953,24 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
         out.extend(removed_unsynced(i, dev, w, before, trace.held(i, dev)));
     }
     out
+}
+
+/// `path` and every place the renames `renames`, in order, took what was
+/// there (a rename of a folder above it carries it along).
+fn followed(path: &str, renames: &[(String, String)]) -> Vec<String> {
+    let mut places = vec![path.to_string()];
+    let mut at = path.to_string();
+    for (from, to) in renames {
+        if is_within(&at, from) {
+            let below: Vec<&str> = at.split('/').skip(from.split('/').count()).collect();
+            at = std::iter::once(to.as_str())
+                .chain(below)
+                .collect::<Vec<_>>()
+                .join("/");
+            places.push(at.clone());
+        }
+    }
+    places
 }
 
 /// What Hearth held for the entry write `w` names, just before it: the
@@ -1088,6 +1122,10 @@ fn removed_unsynced(
 /// it: its own path in NFC (an item synced under the name it keeps here,
 /// R10), or through a pair of listings. A row without an id is a
 /// runner's slip (R50: the synced tree gives each row's id).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one rule's inputs: the step, its device, the snapshots around it, what Hearth held, the person's renames"
+)]
 fn synced_without_both(
     step: usize,
     dev: &str,
@@ -1095,6 +1133,7 @@ fn synced_without_both(
     before: &Snapshot,
     after: &Snapshot,
     held: &EverHeld<'_>,
+    renames: &[(String, String)],
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
         return Vec::new();
@@ -1132,10 +1171,24 @@ fn synced_without_both(
             continue;
         }
         let hearth_had = held.entries.get(&id).is_some_and(|s| s.contains(hash));
-        let file_has = a.tree.entries.iter().any(|(q, k)| {
-            k.hash() == Some(hash) && (nfc_path(q) == *path || listings.to_hearth(q) == *path)
-        }) || uploaded
-            .is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
+        // The device's file the row stands for, judged by the item (the
+        // lead's ruling MR27): at the row's path, or where the person's
+        // own renames since took it, before or after the step. An engine
+        // may record the place it sent (P) after a rename raced it and
+        // moved the file to Q; the file at Q, unchanged, held the content
+        // when the upload read it.
+        let places = followed(path, renames);
+        let holds = |tree: &PathTree| {
+            tree.entries.iter().any(|(q, k)| {
+                k.hash() == Some(hash) && {
+                    let q = nfc_path(q);
+                    places.contains(&q) || places.contains(&listings.to_hearth(&q))
+                }
+            })
+        };
+        let file_has = holds(&a.tree)
+            || holds(&b.tree)
+            || uploaded.is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
         if !(hearth_had && file_has) {
             out.push(violation(
                 Guarantee::I3,
