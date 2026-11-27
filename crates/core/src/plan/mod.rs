@@ -2118,7 +2118,11 @@ impl<'a> Planner<'a> {
                 return Ok(RemoteCycle::MovedOnHearth);
             }
             let rec = self.store.node(p)?;
-            let rparent = match rec.as_ref().and_then(|r| r.remote.as_ref()).and_then(|r| r.parent.clone()) {
+            let rparent = match rec
+                .as_ref()
+                .and_then(|r| r.remote.as_ref())
+                .and_then(|r| r.parent.clone())
+            {
                 Some(rid) => self.store.node_by_remote(&rid)?,
                 None => None,
             };
@@ -2128,14 +2132,19 @@ impl<'a> Planner<'a> {
         if !found {
             return Ok(RemoteCycle::None);
         }
-        if chain
-            .iter()
-            .any(|(_, rec, rp)| rec.as_ref().and_then(|r| r.synced.as_ref()).is_some_and(|s| s.parent != *rp))
-        {
+        if chain.iter().any(|(_, rec, rp)| {
+            rec.as_ref()
+                .and_then(|r| r.synced.as_ref())
+                .is_some_and(|s| s.parent != *rp)
+        }) {
             return Ok(RemoteCycle::MovedOnHearth);
         }
         for (p, rec, rp) in &chain {
-            if rec.as_ref().and_then(|r| r.local.as_ref()).is_some_and(|l| l.parent != *rp) {
+            if rec
+                .as_ref()
+                .and_then(|r| r.local.as_ref())
+                .is_some_and(|l| l.parent != *rp)
+            {
                 return Ok(RemoteCycle::WaitsFor(*p));
             }
         }

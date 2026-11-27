@@ -999,7 +999,10 @@ fn a_lost_create_answer_then(change: AfterLostCreate, seed: u64) {
     // The create takes effect on Hearth; its answer is lost, and the
     // device stops before it hears anything more.
     let store = lose_answer_and_stop(&mut w, e, "create_file");
-    assert!(w.remote.read_path(&["a.txt"]).is_some(), "the create took effect");
+    assert!(
+        w.remote.read_path(&["a.txt"]).is_some(),
+        "the create took effect"
+    );
     match change {
         AfterLostCreate::Delete => w.fs.remove(&["a.txt"]),
         AfterLostCreate::Rename => w.fs.rename(&["a.txt"], &["b.txt"]),
@@ -1022,11 +1025,17 @@ fn a_lost_create_answer_then(change: AfterLostCreate, seed: u64) {
         }
         AfterLostCreate::Rename => {
             assert!(!w.fs.exists(&["a.txt"]));
-            assert_eq!(w.remote.read_path(&["b.txt"]).as_deref(), Some(&b"new file"[..]));
+            assert_eq!(
+                w.remote.read_path(&["b.txt"]).as_deref(),
+                Some(&b"new file"[..])
+            );
             assert!(w.remote.read_path(&["a.txt"]).is_none());
         }
         AfterLostCreate::Edit => {
-            assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"edited"[..]));
+            assert_eq!(
+                w.remote.read_path(&["a.txt"]).as_deref(),
+                Some(&b"edited"[..])
+            );
             assert!(
                 e.observe().expect("ok").nodes.len() == 3,
                 "no conflict copy of the device's own content"
@@ -1053,11 +1062,7 @@ fn a_file_edited_after_its_create_answer_was_lost_is_uploaded_to_its_entry() {
 /// Steps until the request named `req` has been sent once since the log
 /// stood at `before`, its effect made on Hearth and its answer lost; then
 /// the engine is dropped (a stop) and its store returned.
-fn lose_answer_and_stop(
-    w: &mut World,
-    mut e: Engine<MemStore>,
-    req: &str,
-) -> MemStore {
+fn lose_answer_and_stop(w: &mut World, mut e: Engine<MemStore>, req: &str) -> MemStore {
     let before = w.remote.log.len();
     w.remote
         .faults
@@ -1085,7 +1090,10 @@ fn a_folder_deleted_after_its_mkdir_answer_was_lost_stays_deleted() {
     let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(!w.fs.exists(&["d"]), "the folder the person removed came back");
+    assert!(
+        !w.fs.exists(&["d"]),
+        "the folder the person removed came back"
+    );
     assert!(w.remote.id_at(&["d"]).is_none());
 }
 
@@ -1114,15 +1122,26 @@ fn a_folder_renamed_after_its_mkdir_answer_was_lost_is_moved_on_hearth() {
 /// made by this device) does not win over it (3.5, C).
 #[test]
 fn a_rename_after_a_moves_answer_was_lost_is_kept() {
-    let (mut w, mut e) = synced(9145, VolumeRules::LINUX, &[(&["a.txt"], b"a"), (&["k.txt"], b"k")]);
+    let (mut w, mut e) = synced(
+        9145,
+        VolumeRules::LINUX,
+        &[(&["a.txt"], b"a"), (&["k.txt"], b"k")],
+    );
     rename_on_device(&mut w, &mut e, &["a.txt"], &["b.txt"]);
     let store = lose_answer_and_stop(&mut w, e, "move");
-    assert!(w.remote.read_path(&["b.txt"]).is_some(), "the move was made");
+    assert!(
+        w.remote.read_path(&["b.txt"]).is_some(),
+        "the move was made"
+    );
     w.fs.rename(&["b.txt"], &["c.txt"]);
     let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert_eq!(w.fs.read_file(&["c.txt"]).as_deref(), Some(&b"a"[..]), "the person's rename was undone");
+    assert_eq!(
+        w.fs.read_file(&["c.txt"]).as_deref(),
+        Some(&b"a"[..]),
+        "the person's rename was undone"
+    );
     assert_eq!(w.remote.read_path(&["c.txt"]).as_deref(), Some(&b"a"[..]));
 }
 
@@ -1161,13 +1180,18 @@ fn assert_f2_end(w: &World, e: &Engine<MemStore>) {
         .filter(|p| p.kind == crate::tree::ProblemKind::Stuck)
         .collect();
     assert!(stuck.is_empty(), "{stuck:?}");
-    assert!(!w.fs.exists(&["a"]), "a folder the person moved away was made again");
+    assert!(
+        !w.fs.exists(&["a"]),
+        "a folder the person moved away was made again"
+    );
     assert_eq!(
         w.remote.read_path(&["top", "g", "h", "x.txt"]).as_deref(),
         Some(&b"x"[..])
     );
     assert_eq!(
-        w.remote.read_path(&["top", "a2", "b", "c", "k.txt"]).as_deref(),
+        w.remote
+            .read_path(&["top", "a2", "b", "c", "k.txt"])
+            .as_deref(),
         Some(&b"k"[..])
     );
     assert!(w.remote.id_at(&["top", "g", "h", "d2", "e"]).is_some());

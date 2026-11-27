@@ -816,4 +816,3 @@ fn regression_a_folder_waiting_to_enter_one_inside_it_is_freed_by_a_third() {
         .expect("settles with nothing stuck");
     }
 }
-

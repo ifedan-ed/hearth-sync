@@ -2023,7 +2023,8 @@ impl<S: Store> Engine<S> {
         // settled first (8.5), so it is never taken for somebody else's
         // new folder and made again on the device.
         let at_target = rec.local.as_ref().is_some_and(|l| {
-            l.parent == op.target_parent && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
+            l.parent == op.target_parent
+                && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
         });
         if op.attempt > 0 && !at_target {
             return self.settle_own_upload(op, &rec, rec.local.as_ref());
@@ -2184,7 +2185,12 @@ impl<S: Store> Engine<S> {
         // is a local move to send, never a move "made on Hearth" that
         // would undo it (3.5, C).
         if op.attempt > 0 && r.parent.as_ref() == Some(&parent) && r.name == to_nfc(&name) {
-            return Ok(Outcome::Done(Self::own_move_base(op, &rec, &name, r.etag.clone())));
+            return Ok(Outcome::Done(Self::own_move_base(
+                op,
+                &rec,
+                &name,
+                r.etag.clone(),
+            )));
         }
         let req = MoveRequest {
             parent,
@@ -2217,11 +2223,14 @@ impl<S: Store> Engine<S> {
             // A repeat of a move that had been made (8.5): its condition
             // no longer holds because the move itself changed the entry,
             // which Hearth's refusal shows at the place sent.
-            Err(e) if op.attempt > 0
-                && e.code() == Some(&ErrorCode::Precondition)
-                && e.entry().is_some_and(|x| {
-                    x.id == r.id && x.parent.as_ref() == Some(&req.parent) && x.name == to_nfc(&req.name)
-                }) =>
+            Err(e)
+                if op.attempt > 0
+                    && e.code() == Some(&ErrorCode::Precondition)
+                    && e.entry().is_some_and(|x| {
+                        x.id == r.id
+                            && x.parent.as_ref() == Some(&req.parent)
+                            && x.name == to_nfc(&req.name)
+                    }) =>
             {
                 let mut b = Vec::new();
                 match e.entry() {

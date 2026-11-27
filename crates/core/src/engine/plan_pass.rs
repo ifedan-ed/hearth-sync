@@ -87,7 +87,12 @@ impl<S: Store> Engine<S> {
             let (Some(parent), Some(name)) = (o.target_parent, &o.target_name) else {
                 continue;
             };
-            let Some(pid) = self.store.node(parent)?.and_then(|r| r.remote).map(|r| r.id) else {
+            let Some(pid) = self
+                .store
+                .node(parent)?
+                .and_then(|r| r.remote)
+                .map(|r| r.id)
+            else {
                 continue;
             };
             let name = crate::names::to_nfc(name);
