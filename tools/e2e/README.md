@@ -2,31 +2,43 @@
 
 `sync_e2e.py` drives the built `hearth-sync` program against a running
 Hearth server with two devices (two homes, two folders) of one temporary
-account, on generated files only, and checks after each stage that both
-folders hold the same bytes and that no byte was lost or invented.
+account, on generated files only, and checks in every stage that both
+folders hold exactly what the script wrote: no byte lost, altered or
+invented.
 
     tools/e2e/sync_e2e.py --url http://localhost:PORT --user NAME \
         --password-file FILE --bin target/release/hearth-sync \
         --work /path/on/disk [--files 3000] [--stage all]
 
-The account must be a temporary one made for the run: the script signs
-in as that person to confirm each device (the browser's half of the
-device grant, through the web API), and creates, changes and deletes
-files there. It never touches another account. `--work` must be on a
-disk (not a memory file system) and is removed at the end unless
-`--keep` is given or a check failed (everything is then left in place
-for looking at, the devices stopped but still connected).
+The account must be a temporary one made for the run, and empty: the
+script signs in as that person to confirm each device (the browser's
+half of the device grant, through the web API), and creates, changes and
+deletes files there. It never touches another account, and it stops at
+its first look if the account already holds anything. `--work` must be
+on a disk (not a memory file system). The script makes a folder of its
+own inside it (`sync-e2e-<pid>`) and removes only that at the end,
+unless `--keep` is given or the run failed in any way, a check or an
+error of the script itself: everything is then left in place for
+looking at, the devices stopped but still connected. Beside the devices'
+folders, homes and logs there is `acts.log`: every act of the script on
+a synced folder with its time, which is the history of whatever path a
+check failed on.
 
 `with-hearth.sh HEARTH_CHECKOUT WORK -- COMMAND` runs a command against
 a throwaway Hearth built from a checkout's committed state, on its own
 database containers, with one account made for the run, and removes all
-of it afterwards. `--relay` (plain-HTTP servers only) puts the first
+of it afterwards. `with-hearth.sh --build HEARTH_CHECKOUT PROGRAM` builds
+only the server program; with `HEARTH_E2E_PREBUILT=PROGRAM` a run uses
+it instead of building (it must have been built from the checkout's
+present HEAD). `--relay` (plain-HTTP servers only) puts the first
 device behind the script's own relay, which the `network` stage cuts
 and which lets the `large` stage count the bytes sent.
 
 When the client's mass-change guard asks before many files are removed
-or overwritten at once, the script approves, as the person would, and
-says so in its output.
+or overwritten at once, the script approves, as the person would, only
+what it did itself: at most as many files as the script removed or
+overwrote since the folders last settled. A client that asks about more
+has planned a removal nobody made, and the run fails.
 
 Stages (`--stage`, several allowed):
 
@@ -37,15 +49,41 @@ Stages (`--stage`, several allowed):
 | `large` | A large file's upload killed (SIGKILL) in the middle, then resumed |
 | `kill` | A churn of changes while one device is killed at random moments and restarted |
 | `network` | The same churn while the connection to Hearth is cut and held at random moments (the script's own relay) |
-| `diskfull` | A device whose folder is on a small volume (given with `--small-volume`) meets more than fits; nothing is damaged, and it goes on when room is made |
-| `clock` | A device whose clock is wrong by years (given a preload library with `--clock-shim`) syncs the same |
+| `diskfull` | A device whose folder is on a small volume (given with `--small-volume`; the script makes a folder of its own there and removes it) meets more than fits; nothing is damaged, and it goes on when room is made |
+| `clock` | A device whose clock is wrong by years (given a preload library with `--clock-shim`) syncs the same; the stage first reads the year in the device's own log lines, and fails if the clock was not moved |
 
-What is checked, everywhere: every file in either folder has content
-the script itself wrote (nothing half written, nothing invented: I4,
-I5); every content the script wrote and did not later replace or delete
-is in both folders when they settle (nothing lost: I1 to I3); the two
-folders are equal when settled (I7, I8); `status` lists nothing as not
-synced unless the stage expects it.
+What is checked, and how:
+
+- Nothing lost, nothing altered (I1 to I3). The script is the only
+  writer, and it keeps the tree that must result from its own actions
+  alone: a write sets a path's content, a rename moves a file or a
+  folder with everything below it, a delete removes it. That record is
+  never read back from a folder after sync has had it. In every stage
+  the folders have settled only when each device holds exactly that
+  tree, files by SHA-256 and folders by name. Two devices that agree
+  with each other on a tree that lost a file do not pass.
+- Nothing half written, nothing invented (I4, I5). While a stage is
+  running (a device killed, a line cut), every file on a device that
+  only receives it must be a whole content the script wrote, or empty.
+  Empty is let through and counted in the run's last lines: an in-place
+  overwrite on the writing device truncates the file first, and a
+  client may see it at rest in that instant. Half of a content never
+  passes.
+- Converged (I7, I8): every device says "up to date" with nothing in
+  flight, twice in a row, before and after its folder is read.
+- Nothing left out (I10): `status` lists nothing as not synced and no
+  new conflict copy, unless the stage expects it.
+- The conflict stage does not know the names the client gives conflict
+  copies, so it checks its folder by itself (both versions of every
+  file present, by hash; exactly one copy for each); once checked, the
+  folder is part of the expected tree for the stages that follow.
+
+To see the checks fail, `--sabotage delete-behind`, `edit-behind` or
+`mass-delete-behind` removes or overwrites synced files on the receiving
+device behind the script's record after the first upload of the `basic`
+stage. Sync spreads the change faithfully and both devices agree; the
+run must end with a failure (exit status 1). An exit status of 3 would
+mean the fault went unnoticed.
 
 `clockshim.c` is the preload library for the `clock` stage: it moves
 the time one process sees by `HEARTH_E2E_CLOCK_OFFSET` seconds.

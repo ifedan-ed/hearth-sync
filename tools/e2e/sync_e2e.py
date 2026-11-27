@@ -2,9 +2,11 @@
 """End-to-end runs of hearth-sync against a real Hearth (see README.md here).
 
 Two devices of one temporary account, generated files only. The script is
-the only writer of content, so it knows every byte string that may
-legitimately be in either folder, and what both folders must hold when
-they settle.
+the only writer of content. It keeps, from its own actions alone and
+never from a folder after sync has had it, the tree that every device
+must hold when it settles (`Expected`), and every byte string it ever
+wrote (`Written`): the first is what "nothing lost" is checked against,
+the second what "nothing invented, nothing half written" is.
 
 Only the standard library is used.
 """
@@ -23,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import unicodedata
 import urllib.request
 
@@ -35,6 +38,11 @@ def log(text):
 
 class Failure(Exception):
     """A check that did not hold."""
+
+
+class Unnoticed(Exception):
+    """A deliberate fault (--sabotage) that no check caught: the harness
+    itself is broken."""
 
 
 # ----- content -----------------------------------------------------------
@@ -82,16 +90,110 @@ class Written:
         self.by_hash[sha(data)] = (ident, size)
         return data
 
-    def is_prefix_of_known(self, path):
-        """Whether the file is the beginning of some content written (a
-        file the source was still writing in place when it was read)."""
-        size = os.path.getsize(path)
-        with open(path, "rb") as f:
-            data = f.read()
-        for ident, full in list(self.by_hash.values()):
-            if full >= size and content(ident, size) == data:
-                return True
-        return False
+    def knows(self, digest):
+        return digest in self.by_hash
+
+
+def nfc(path):
+    return unicodedata.normalize("NFC", path)
+
+
+class Expected:
+    """The tree every device must hold when it settles, kept from the
+    script's own actions: a write sets a path's content, a rename moves a
+    file or a folder with everything below it, a delete removes a file, a
+    recursive delete everything below a folder. Paths are relative to the
+    synced folder, in NFC, as Hearth holds names.
+
+    It also counts the files the script itself removed or overwrote since
+    the last settle: the only reason a client may have to ask before a
+    large removal or overwrite."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.files = {}
+        self.folders = set()
+        self.destroyed = 0
+
+    def _with_parents(self, rel):
+        parent = os.path.dirname(rel)
+        while parent:
+            self.folders.add(parent)
+            parent = os.path.dirname(parent)
+
+    def wrote(self, rel, digest):
+        rel = nfc(rel)
+        with self.lock:
+            if rel in self.files:
+                self.destroyed += 1
+            self.files[rel] = digest
+            self._with_parents(rel)
+
+    def made_folder(self, rel):
+        rel = nfc(rel)
+        with self.lock:
+            self.folders.add(rel)
+            self._with_parents(rel)
+
+    def moved(self, src, dst):
+        src, dst = nfc(src), nfc(dst)
+        with self.lock:
+            if src in self.files:
+                self.files[dst] = self.files.pop(src)
+            elif src in self.folders:
+                below = src + os.sep
+                for p in [p for p in self.files if p.startswith(below)]:
+                    self.files[dst + os.sep + p[len(below):]] = self.files.pop(p)
+                for p in [p for p in self.folders if p.startswith(below)]:
+                    self.folders.remove(p)
+                    self.folders.add(dst + os.sep + p[len(below):])
+                self.folders.remove(src)
+                self.folders.add(dst)
+            else:
+                raise Failure("the script moved %s, which it does not know" % src)
+            self._with_parents(dst)
+
+    def removed(self, rel):
+        rel = nfc(rel)
+        with self.lock:
+            del self.files[rel]
+            self.destroyed += 1
+
+    def removed_tree(self, rel):
+        rel = nfc(rel)
+        with self.lock:
+            below = rel + os.sep
+            gone = [p for p in self.files if p.startswith(below)]
+            for p in gone:
+                del self.files[p]
+            self.destroyed += len(gone)
+            self.folders = {p for p in self.folders if p != rel and not p.startswith(below)}
+
+    def adopt(self, files, folders):
+        """Takes over paths whose names the script cannot know beforehand
+        (conflict copies, named by the client). The caller has checked
+        their contents against what the script wrote."""
+        with self.lock:
+            self.files.update(files)
+            self.folders.update(folders)
+
+    def under(self, top):
+        """The files and folders at or below a folder, as lists."""
+        top = nfc(top)
+        with self.lock:
+            below = top + os.sep
+            return (
+                sorted(p for p in self.files if p.startswith(below)),
+                sorted(p for p in self.folders if p == top or p.startswith(below)),
+            )
+
+    def tree(self):
+        with self.lock:
+            return dict(self.files), set(self.folders)
+
+    def settled(self):
+        with self.lock:
+            self.destroyed = 0
 
 
 # ----- the folders --------------------------------------------------------
@@ -100,25 +202,39 @@ class Written:
 def snapshot(root):
     """The synced folder as {relative path: sha256} for files and a set of
     folders, leaving out the engine's own folder. Names are compared in
-    NFC, as Hearth holds them."""
+    NFC, as Hearth holds them. A file that goes away between the listing
+    and the read is left out: it is gone."""
     files, folders = {}, set()
     for base, dirs, names in os.walk(root):
         if base == root and ENGINE_DIR in dirs:
             dirs.remove(ENGINE_DIR)
         rel = os.path.relpath(base, root)
         for d in dirs:
-            folders.add(unicodedata.normalize("NFC", os.path.normpath(os.path.join(rel, d))))
+            folders.add(nfc(os.path.normpath(os.path.join(rel, d))))
         for n in names:
             p = os.path.join(base, n)
             if os.path.islink(p) or not os.path.isfile(p):
                 continue
             if n.endswith(".hearthtmp"):
                 continue
-            files[unicodedata.normalize("NFC", os.path.normpath(os.path.join(rel, n)))] = file_sha(p)
+            try:
+                files[nfc(os.path.normpath(os.path.join(rel, n)))] = file_sha(p)
+            except FileNotFoundError:
+                pass
     return files, folders
 
 
-def describe_difference(a, b, limit=12):
+def without(tree, tops):
+    """A tree without what is at or below the given top folders."""
+    files, folders = tree
+
+    def kept(p):
+        return not any(p == t or p.startswith(t + os.sep) for t in tops)
+
+    return {p: h for p, h in files.items() if kept(p)}, {p for p in folders if kept(p)}
+
+
+def describe_difference(a, b, limit=12, first="the first", second="the second"):
     fa, da = a
     fb, db = b
     lines = []
@@ -126,7 +242,7 @@ def describe_difference(a, b, limit=12):
         if fa.get(p) != fb.get(p):
             lines.append("  %s: %s | %s" % (p, (fa.get(p) or "absent")[:12], (fb.get(p) or "absent")[:12]))
     for p in sorted(da ^ db):
-        lines.append("  folder %s: only on %s" % (p, "the first" if p in da else "the second"))
+        lines.append("  folder %s: only in %s" % (p, first if p in da else second))
     more = len(lines) - limit
     return "\n".join(lines[:limit] + (["  ... and %d more" % more] if more > 0 else []))
 
@@ -283,8 +399,10 @@ class Device:
 
     def connect(self, web, root=None, env=None):
         if root:
+            # A folder the caller made new for this device.
             self.root = root
-        os.makedirs(self.root, exist_ok=True)
+        else:
+            os.mkdir(self.root)
         p = subprocess.Popen(
             [self.binary, "--home", self.home, "connect", self.url, self.root,
              "--name", "e2e-" + self.name, "--token-store", "file", "--code"],
@@ -314,8 +432,12 @@ class Device:
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 raise Failure("%s: run ended at once; see %s" % (self.name, self.log_path))
-            if os.path.exists(sock) and self.cmd("status", "--json", check=False).returncode == 0:
-                return
+            if os.path.exists(sock):
+                s = self.status()
+                if s is not None:
+                    if not s.get("watching"):
+                        raise Failure("%s does not watch its folder; see %s" % (self.name, self.log_path))
+                    return
             time.sleep(0.2)
         raise Failure("%s: run did not come up" % self.name)
 
@@ -358,29 +480,56 @@ NASTY = [
 ]
 
 
+# The top folder whose settled content the conflict stage checks by
+# itself: the client names the conflict copies, so the script cannot know
+# the paths beforehand. Once that stage has checked them, they are part
+# of the expected tree like everything else.
+CONFLICTS = "conflicts"
+
+
 class Run:
     def __init__(self, args):
         self.args = args
         self.rng = random.Random(args.seed)
         self.written = Written()
-        self.work = os.path.abspath(args.work)
-        os.makedirs(self.work, exist_ok=True)
+        self.expected = Expected()
+        # Top folders left out of the comparison with the expected tree
+        # while a stage checks them itself.
+        self.self_checked = set()
+        # A folder of the script's own inside --work: made new, and the
+        # only thing removed at the end. What else is in --work is not
+        # the script's and is never touched.
+        os.makedirs(args.work, exist_ok=True)
+        self.work = os.path.join(os.path.abspath(args.work), "sync-e2e-%d" % os.getpid())
+        os.mkdir(self.work)
         with open(args.password_file) as f:
             password = f.read().strip()
         self.web = Web(args.url, args.user, password)
         self.web.sign_in()
         self.devices = []
-        self.transient_partials = 0
+        self.empties_seen = 0
         self.approvals = 0
         self.conflicts_seen = {}
         self.serial = 0
+        self.first_settle = True
+        # Every act of the script on a synced folder, with its time: when
+        # a check fails, this is the history of the path it failed on.
+        self.acts = open(os.path.join(self.work, "acts.log"), "w", buffering=1)
+        self.acts_lock = threading.Lock()
+
+    def act(self, device, what, *paths):
+        now = time.time()
+        stamp = time.strftime("%H:%M:%S", time.localtime(now)) + ".%03d" % (now % 1 * 1000)
+        with self.acts_lock:
+            self.acts.write("%s %s %s %s\n" % (stamp, device.name, what, " -> ".join(paths)))
 
     def device(self, name, url=None, env=None):
         d = Device(name, os.path.abspath(self.args.bin), self.work, url or self.args.url, env)
         self.devices.append(d)
         return d
 
-    # -- writing files as a person's programs do --
+    # -- writing files as a person's programs do; every act is recorded
+    #    in the expected tree before or as it is made, never read back --
 
     def name(self):
         self.serial += 1
@@ -395,10 +544,11 @@ class Run:
             return self.rng.randrange(4096, 256 << 10)
         return self.rng.randrange(256 << 10, 2 << 20)
 
-    def write(self, path, size=None, in_place=None):
-        """Writes new content at a path: in one write to the name itself
-        (small files, as many programs do), or beside it and renamed over
-        it (as editors do)."""
+    def put(self, path, size=None, in_place=None):
+        """Writes new content at an absolute path: in one write to the
+        name itself (small files, as many programs do), or beside it and
+        renamed over it (as editors do). Not recorded: `write` is the
+        recorded form."""
         data = self.written.new(self.size() if size is None else size)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if in_place is None:
@@ -415,7 +565,33 @@ class Run:
             os.replace(tmp, path)
         return sha(data)
 
-    def populate(self, top, count):
+    def write(self, device, rel, size=None, in_place=None):
+        digest = self.put(os.path.join(device.root, rel), size, in_place)
+        self.act(device, "write %s" % digest[:12], rel)
+        self.expected.wrote(rel, digest)
+        return digest
+
+    def mkdir(self, device, rel):
+        os.makedirs(os.path.join(device.root, rel), exist_ok=True)
+        self.act(device, "mkdir", rel)
+        self.expected.made_folder(rel)
+
+    def rename(self, device, src, dst):
+        os.rename(os.path.join(device.root, src), os.path.join(device.root, dst))
+        self.act(device, "rename", src, dst)
+        self.expected.moved(src, dst)
+
+    def remove(self, device, rel):
+        os.remove(os.path.join(device.root, rel))
+        self.act(device, "remove", rel)
+        self.expected.removed(rel)
+
+    def rmtree(self, device, rel):
+        shutil.rmtree(os.path.join(device.root, rel))
+        self.act(device, "remove with everything below", rel)
+        self.expected.removed_tree(rel)
+
+    def populate(self, device, top, count):
         """A tree of `count` files under `top`, several folders deep."""
         folders = [top]
         for _ in range(max(1, count // 12)):
@@ -423,90 +599,129 @@ class Run:
             if parent.count(os.sep) - top.count(os.sep) < 5:
                 folders.append(os.path.join(parent, self.name()))
         for _ in range(count):
-            self.write(os.path.join(self.rng.choice(folders), self.name() + ".dat"))
+            self.write(device, os.path.join(self.rng.choice(folders), self.name() + ".dat"))
         for f in folders:
-            os.makedirs(f, exist_ok=True)
+            self.mkdir(device, f)
 
-    def churn(self, top, steps):
-        """Random changes under `top`: new files, edits, renames, moves of
-        files and folders, deletes."""
+    def churn(self, device, top, steps):
+        """Random changes under `top`, made on the one device that writes
+        there: new files, edits, renames, moves of files and folders,
+        deletes. What is there to change is taken from the script's own
+        record, so a file that sync took away from the device that wrote
+        it shows as the failure it is (the act on it fails)."""
         for _ in range(steps):
-            files, folders = [], [top]
-            for base, dirs, names in os.walk(top):
-                folders += [os.path.join(base, d) for d in dirs]
-                files += [os.path.join(base, n) for n in names]
+            files, folders = self.expected.under(top)
             r = self.rng.random()
             try:
                 if r < 0.30 or not files:
-                    self.write(os.path.join(self.rng.choice(folders), self.name() + ".dat"))
+                    self.write(device, os.path.join(self.rng.choice(folders), self.name() + ".dat"))
                 elif r < 0.55:
-                    self.write(self.rng.choice(files))
+                    self.write(device, self.rng.choice(files))
                 elif r < 0.70:
                     src = self.rng.choice(files)
-                    os.rename(src, os.path.join(os.path.dirname(src), self.name() + ".dat"))
+                    self.rename(device, src, os.path.join(os.path.dirname(src), self.name() + ".dat"))
                 elif r < 0.80:
                     src = self.rng.choice(files)
-                    os.rename(src, os.path.join(self.rng.choice(folders), self.name() + ".dat"))
+                    self.rename(device, src, os.path.join(self.rng.choice(folders), self.name() + ".dat"))
                 elif r < 0.88:
-                    os.remove(self.rng.choice(files))
+                    self.remove(device, self.rng.choice(files))
                 elif r < 0.93:
-                    os.makedirs(os.path.join(self.rng.choice(folders), self.name()), exist_ok=True)
+                    self.mkdir(device, os.path.join(self.rng.choice(folders), self.name()))
                 elif r < 0.98 and len(folders) > 1:
                     src = self.rng.choice(folders[1:])
                     dst_parent = self.rng.choice(folders)
                     if not (dst_parent + os.sep).startswith(src + os.sep) and dst_parent != src:
-                        os.rename(src, os.path.join(dst_parent, self.name()))
+                        self.rename(device, src, os.path.join(dst_parent, self.name()))
                 elif len(folders) > 1:
-                    shutil.rmtree(self.rng.choice(folders[1:]))
-            except FileNotFoundError:
-                # A folder chosen from the listing went with a move just made.
-                pass
+                    self.rmtree(device, self.rng.choice(folders[1:]))
+            except FileNotFoundError as e:
+                self.act(device, "FAILED: %s" % e)
+                raise Failure(
+                    "%s: something the script wrote under %s and did not remove is gone from "
+                    "the device that wrote it: %s" % (device.name, top, e)
+                )
 
     # -- checks --
 
-    def check_contents(self, device, settled):
-        """Every file in a device's folder is content the script wrote."""
+    def check_received(self, device, own_tops):
+        """While not settled: every file a device holds that it only
+        receives (everything outside the top folders the script writes on
+        that very device) is whole content the script wrote, or empty.
+
+        Whole, because a download becomes visible only when complete (I4)
+        and an upload is of a file at rest. Empty is let through and
+        counted: an in-place overwrite on the writing device truncates
+        the file first, and a client may fairly see it at rest in that
+        instant. Half of a content is neither."""
         files, _ = snapshot(device.root)
         for path, digest in files.items():
-            if digest in self.written.by_hash:
+            if any(path == t or path.startswith(t + os.sep) for t in own_tops):
                 continue
-            full = os.path.join(device.root, path)
-            if not settled and os.path.exists(full) and self.written.is_prefix_of_known(full):
-                self.transient_partials += 1
+            if self.written.knows(digest):
                 continue
-            raise Failure("%s holds content nobody wrote: %s (%s)" % (device.name, path, digest[:12]))
-        return files
+            if digest == sha(b""):
+                self.empties_seen += 1
+                continue
+            raise Failure(
+                "%s holds, in a file it only receives, content the script never wrote "
+                "(half written, or invented): %s (%s)" % (device.name, path, digest[:12])
+            )
+
+    def approve_if_asked(self, device, status):
+        """The mass-change guard asks before many files are removed or
+        overwritten at once. The script is the person here, and says yes
+        only to what it did itself: at most as many files as it removed
+        or overwrote since the last settle. Anything more is a removal
+        the engine should not have planned, and fails the run."""
+        if not (status and status["state"] == "stopped" and status["mass_change"]):
+            return
+        n = sum(m["count"] for m in status["mass_change"])
+        mine = self.expected.destroyed
+        if n > mine:
+            raise Failure(
+                "%s asks before %d files are removed or overwritten, but the script removed or "
+                "overwrote only %d since the last settle: %s"
+                % (device.name, n, mine, json.dumps(status["mass_change"])[:600])
+            )
+        log("%s asks before %d files are removed or overwritten (the script did %d); approved"
+            % (device.name, n, mine))
+        self.approvals += 1
+        device.cmd("approve")
 
     def settle(self, devices, timeout=None, expect_problems=False, expect_conflicts=False):
-        """Waits until every device says it is up to date and all hold the
-        same tree; then checks contents and that nothing is left out."""
+        """Waits until every device says it is up to date and holds exactly
+        the expected tree; then checks that nothing is left out. What the
+        devices hold is compared with what the script did, not with each
+        other alone: a change lost on every device alike is still lost."""
         timeout = timeout or self.args.settle_timeout
         deadline = time.time() + timeout
         calm = 0
+        wrong = 0
         last = None
         while time.time() < deadline:
             states = [d.status() for d in devices]
             last = states
             for d, s in zip(devices, states):
-                # The mass-change guard asks before many files are removed
-                # or overwritten at once; the script is the person here.
-                if s and s["state"] == "stopped" and s["mass_change"]:
-                    n = sum(m["count"] for m in s["mass_change"])
-                    log("%s asks before %d files are removed or overwritten; approved" % (d.name, n))
-                    self.approvals += 1
-                    d.cmd("approve")
+                self.approve_if_asked(d, s)
             if all(s and s["state"] == "up_to_date" and s["in_flight"] == 0 for s in states):
                 calm += 1
             else:
                 calm = 0
             if calm >= 2:
+                want = without(self.expected.tree(), self.self_checked)
                 snaps = [snapshot(d.root) for d in devices]
-                if all(s == snaps[0] for s in snaps[1:]):
+                if self.first_settle and any(s != ({}, set()) for s in snaps):
+                    raise Failure(
+                        "the account is not the empty one made for this run: the devices hold %s"
+                        % sorted(set().union(*(set(s[0]) | s[1] for s in snaps)))[:8]
+                    )
+                agree = all(s == snaps[0] for s in snaps[1:])
+                as_expected = all(without(s, self.self_checked) == want for s in snaps)
+                if agree and as_expected:
                     # Still calm after the folders were read?
                     states = [d.status() for d in devices]
                     if all(s and s["state"] == "up_to_date" for s in states):
                         for d, s in zip(devices, states):
-                            self.check_contents(d, settled=True)
                             if s["problems"] and not expect_problems:
                                 raise Failure("%s lists as not synced: %s" % (d.name, s["problems"][:5]))
                             # Conflict copies stay listed; only new
@@ -515,25 +730,54 @@ class Run:
                             if len(s["conflicts"]) > known and not expect_conflicts:
                                 raise Failure("%s made conflict copies: %s" % (d.name, s["conflicts"][known:][:5]))
                             self.conflicts_seen[d.name] = len(s["conflicts"])
+                        self.first_settle = False
+                        self.expected.settled()
                         return snaps[0]
+                # Calm, agreeing with each other, and not what the script
+                # did: sync has settled on a tree that lost or altered
+                # something. A device that has not yet seen a change of
+                # the script's cannot look like this (the device the
+                # script wrote on then differs from the others), so a
+                # few looks in a row are enough to say so without
+                # waiting out the whole time.
+                wrong = wrong + 1 if agree and not as_expected else 0
+                if wrong >= 5:
+                    break
                 calm = 0
             time.sleep(2)
-        snaps = [snapshot(d.root) for d in devices]
+        want = without(self.expected.tree(), self.self_checked)
         detail = ""
-        for d, s in zip(devices[1:], snaps[1:]):
-            if s != snaps[0]:
-                detail += "\n%s against %s:\n%s" % (devices[0].name, d.name, describe_difference(snaps[0], s))
+        for d in devices:
+            got = without(snapshot(d.root), self.self_checked)
+            if got != want:
+                detail += "\n%s against what the script did (device | script):\n%s" % (
+                    d.name, describe_difference(got, want, first="the device", second="the script's record"))
+        if wrong >= 5:
+            raise Failure("the devices settled on a tree that is not what the script did:%s" % detail)
         raise Failure(
             "not settled after %d s; states: %s%s"
-            % (timeout, [(s or {}).get("state") for s in (last or [])], detail)
+            % (timeout, [(s or {}).get("state") for s in (last or [])], detail or "\n(the trees are as expected)")
         )
 
-    def expect_tree(self, snap, device):
-        """The settled tree is exactly what is on the device the script
-        wrote to: nothing lost, nothing extra."""
-        mine = snapshot(device.root)
-        if mine != snap:
-            raise Failure("the settled tree is not %s's:\n%s" % (device.name, describe_difference(mine, snap)))
+    def sabotage(self, device, top):
+        """Does, behind the script's own record, what a faulty engine
+        would do to the files under `top` on a device that only receives
+        them. Sync then spreads it faithfully, every device agrees, and
+        only the comparison with what the script did can tell. The run
+        must fail; `--sabotage` exists to show that it does."""
+        files, _ = self.expected.under(top)
+        kind = self.args.sabotage
+        if kind == "delete-behind":
+            os.remove(os.path.join(device.root, files[0]))
+            log("sabotage: %s removed on %s behind the script's back" % (files[0], device.name))
+        elif kind == "edit-behind":
+            self.put(os.path.join(device.root, files[0]), size=1234, in_place=False)
+            log("sabotage: %s overwritten on %s behind the script's back" % (files[0], device.name))
+        else:
+            gone = files[: max(60, len(files) * 2 // 3)]
+            for p in gone:
+                os.remove(os.path.join(device.root, p))
+            log("sabotage: %d files removed on %s behind the script's back" % (len(gone), device.name))
 
     # -- stages --
 
@@ -541,48 +785,51 @@ class Run:
         n = self.args.files
         log("basic: %d files up from a, down to b" % n)
         t0 = time.time()
-        self.populate(os.path.join(a.root, "a-side"), n)
+        self.populate(a, "a-side", n)
         # Two files large enough for an upload session.
-        self.write(os.path.join(a.root, "a-side", "session-1.bin"), size=9 << 20, in_place=False)
-        self.write(os.path.join(a.root, "a-side", "session-2.bin"), size=21 << 20, in_place=False)
+        self.write(a, os.path.join("a-side", "session-1.bin"), size=9 << 20, in_place=False)
+        self.write(a, os.path.join("a-side", "session-2.bin"), size=21 << 20, in_place=False)
         snap = self.settle([a, b])
-        log("basic: %d files, %d folders the same on both after %.0f s" % (len(snap[0]), len(snap[1]), time.time() - t0))
-        if len(snap[0]) < n:
-            raise Failure("only %d of %d files arrived" % (len(snap[0]), n))
+        log("basic: %d files, %d folders as written, on both after %.0f s" % (len(snap[0]), len(snap[1]), time.time() - t0))
+        if self.args.sabotage:
+            self.sabotage(b, "a-side")
+            self.settle([a, b])
+            raise Unnoticed("the sabotage (%s) went unnoticed" % self.args.sabotage)
         log("basic: a second tree up from b")
-        self.populate(os.path.join(b.root, "b-side"), max(50, n // 10))
+        self.populate(b, "b-side", max(50, n // 10))
         self.settle([a, b])
         log("basic: edits, renames, moves, deletes on both sides")
         for _ in range(3):
-            self.churn(os.path.join(a.root, "a-side"), max(40, n // 20))
-            self.churn(os.path.join(b.root, "b-side"), max(20, n // 40))
+            self.churn(a, "a-side", max(40, n // 20))
+            self.churn(b, "b-side", max(20, n // 40))
             self.settle([a, b])
         log("basic: a folder with everything in it renamed, then moved")
-        os.rename(os.path.join(a.root, "a-side"), os.path.join(a.root, "a-renamed"))
+        self.rename(a, "a-side", "a-renamed")
         self.settle([a, b])
-        os.makedirs(os.path.join(a.root, "deep", "er"))
-        os.rename(os.path.join(a.root, "a-renamed"), os.path.join(a.root, "deep", "er", "a-side"))
+        self.mkdir(a, os.path.join("deep", "er"))
+        self.rename(a, "a-renamed", os.path.join("deep", "er", "a-side"))
         self.settle([a, b])
-        os.rename(os.path.join(a.root, "deep", "er", "a-side"), os.path.join(a.root, "a-side"))
+        self.rename(a, os.path.join("deep", "er", "a-side"), "a-side")
         snap = self.settle([a, b])
-        if os.path.exists(os.path.join(b.root, "a-renamed")):
-            raise Failure("the renamed folder was copied, not moved")
         log("basic: restart of both devices changes nothing")
         for d in (a, b):
             d.stop()
             d.start()
         if self.settle([a, b]) != snap:
             raise Failure("a restart changed the tree")
-        log("basic: passed")
+        log("basic: passed (%d files, %d folders)" % (len(snap[0]), len(snap[1])))
 
     def stage_conflict(self, a, b):
         log("conflict: the same files changed on both devices while paused")
-        top_a = os.path.join(a.root, "conflicts")
         for i in range(6):
-            self.write(os.path.join(top_a, "doc-%d.txt" % i), size=2000 + i, in_place=False)
+            self.write(a, os.path.join(CONFLICTS, "doc-%d.txt" % i), size=2000 + i, in_place=False)
         self.settle([a, b])
         before = sum(self.conflicts_seen.get(d.name, 0) for d in (a, b))
-        top_b = os.path.join(b.root, "conflicts")
+        # From here the stage checks this folder itself: where the two
+        # versions of a file end up is the client's choice of name.
+        self.self_checked.add(CONFLICTS)
+        top_a = os.path.join(a.root, CONFLICTS)
+        top_b = os.path.join(b.root, CONFLICTS)
         a.cmd("pause")
         b.cmd("pause")
         both = {}
@@ -590,42 +837,53 @@ class Run:
         # on a, edited on b. 4: edited on b only. 5: deleted on both.
         for i in (0, 1):
             both[i] = (
-                self.write(os.path.join(top_a, "doc-%d.txt" % i), size=3000 + i, in_place=False),
-                self.write(os.path.join(top_b, "doc-%d.txt" % i), size=4000 + i, in_place=False),
+                self.put(os.path.join(top_a, "doc-%d.txt" % i), size=3000 + i, in_place=False),
+                self.put(os.path.join(top_b, "doc-%d.txt" % i), size=4000 + i, in_place=False),
             )
-        kept_2 = self.write(os.path.join(top_a, "doc-2.txt"), size=3002, in_place=False)
+        kept_2 = self.put(os.path.join(top_a, "doc-2.txt"), size=3002, in_place=False)
         os.remove(os.path.join(top_b, "doc-2.txt"))
         os.rename(os.path.join(top_a, "doc-3.txt"), os.path.join(top_a, "doc-3-renamed.txt"))
-        kept_3 = self.write(os.path.join(top_b, "doc-3.txt"), size=4003, in_place=False)
-        kept_4 = self.write(os.path.join(top_b, "doc-4.txt"), size=4004, in_place=False)
+        kept_3 = self.put(os.path.join(top_b, "doc-3.txt"), size=4003, in_place=False)
+        kept_4 = self.put(os.path.join(top_b, "doc-4.txt"), size=4004, in_place=False)
         os.remove(os.path.join(top_a, "doc-5.txt"))
         os.remove(os.path.join(top_b, "doc-5.txt"))
         a.cmd("resume")
         b.cmd("resume")
-        files, _ = self.settle([a, b], expect_conflicts=True)
-        here = {p: h for p, h in files.items() if p.startswith("conflicts" + os.sep)}
+        files, folders = self.settle([a, b], expect_conflicts=True)
+        here = {p: h for p, h in files.items() if p.startswith(CONFLICTS + os.sep)}
         held = set(here.values())
+        for p, h in here.items():
+            if not self.written.knows(h):
+                raise Failure("%s holds content nobody wrote (%s)" % (p, h[:12]))
         for i, (ha, hb) in both.items():
             if ha not in held or hb not in held:
                 raise Failure("doc-%d: one of the two versions is gone" % i)
-            copies = [p for p in here if p.startswith(os.path.join("conflicts", "doc-%d" % i)) ]
+            copies = [p for p in here if p.startswith(os.path.join(CONFLICTS, "doc-%d" % i))]
             if len(copies) != 2:
                 raise Failure("doc-%d: expected the file and one conflict copy, found %s" % (i, copies))
         for what, digest in (("the edit against a delete", kept_2), ("the edit against a rename", kept_3), ("the plain edit", kept_4)):
             if digest not in held:
                 raise Failure("%s is gone" % what)
-        if any(p.startswith(os.path.join("conflicts", "doc-5")) for p in here):
+        if any(p.startswith(os.path.join(CONFLICTS, "doc-5")) for p in here):
             raise Failure("a file deleted on both sides came back")
         total = sum(len((d.status() or {}).get("conflicts", [])) for d in (a, b)) - before
         if total != 2:
             raise Failure("expected 2 conflict copies made in all, the devices report %d" % total)
+        # Checked: from now on this folder is held to what it is, like
+        # every other (nothing in it may be lost in a later stage).
+        old_files, old_folders = self.expected.under(CONFLICTS)
+        for p in old_files:
+            self.expected.removed(p)
+        self.expected.adopt(here, {p for p in folders if p == CONFLICTS or p.startswith(CONFLICTS + os.sep)})
+        self.expected.settled()
+        self.self_checked.discard(CONFLICTS)
         log("conflict: both versions kept everywhere (%d files in the folder); passed" % len(here))
 
     def stage_large(self, a, b, relay):
         size = self.args.large_mib << 20
         log("large: a %d MiB upload killed in the middle" % self.args.large_mib)
         before = relay.upstream_bytes if relay else 0
-        digest = self.write(os.path.join(a.root, "large", "big.bin"), size=size, in_place=False)
+        self.write(a, os.path.join("large", "big.bin"), size=size, in_place=False)
         deadline = time.time() + 300
         while time.time() < deadline:
             s = a.status()
@@ -645,9 +903,8 @@ class Run:
         sent_before = (relay.upstream_bytes - before) if relay else None
         mark = relay.upstream_bytes if relay else 0
         a.start()
-        files, _ = self.settle([a, b], timeout=max(self.args.settle_timeout, 1800))
-        if files.get(os.path.join("large", "big.bin")) != digest:
-            raise Failure("the large file did not arrive whole")
+        # The settled tree is the expected one: the file arrived whole.
+        self.settle([a, b], timeout=max(self.args.settle_timeout, 1800))
         if relay:
             sent_after = relay.upstream_bytes - mark
             log("large: %d MiB sent before the kill, %d MiB after" % (sent_before >> 20, sent_after >> 20))
@@ -658,20 +915,18 @@ class Run:
     def stage_kill(self, a, b):
         kills = self.args.kills
         log("kill: changes on both sides while a is killed %d times" % kills)
-        top_a = os.path.join(a.root, "kill-a")
-        top_b = os.path.join(b.root, "kill-b")
-        self.populate(top_a, 150)
-        self.populate(top_b, 60)
+        self.populate(a, "kill-a", 150)
+        self.populate(b, "kill-b", 60)
         stop = threading.Event()
         errors = []
 
         def writer():
             try:
                 while not stop.is_set():
-                    self.churn(top_a, 6)
-                    self.churn(top_b, 2)
+                    self.churn(a, "kill-a", 6)
+                    self.churn(b, "kill-b", 2)
                     time.sleep(0.2)
-            except Exception as e:  # reported by the main thread
+            except BaseException as e:  # reported by the main thread
                 errors.append(e)
 
         t = threading.Thread(target=writer)
@@ -680,56 +935,50 @@ class Run:
             for i in range(kills):
                 time.sleep(self.rng.uniform(0.3, 5.0))
                 a.kill()
-                # What b shows while a is down is whole content only.
-                self.check_contents(b, settled=False)
+                # What b shows of a's files while a is down is whole.
+                self.check_received(b, ["kill-b"])
                 time.sleep(self.rng.uniform(0.0, 1.0))
                 a.start()
+                if errors:
+                    break
         finally:
             stop.set()
             t.join()
         if errors:
             raise errors[0]
         snap = self.settle([a, b], timeout=max(self.args.settle_timeout, 900))
-        self.expect_sides(snap, a, "kill-a", b, "kill-b")
-        log("kill: %d kills, both folders equal and whole (%d files); passed" % (kills, len(snap[0])))
-
-    def expect_sides(self, snap, a, top_a, b, top_b):
-        """What each device wrote under its own top folder is what
-        settled: the writer's disk is the truth for its side."""
-        for d, top in ((a, top_a), (b, top_b)):
-            mine, _ = snapshot(d.root)
-            for p, h in mine.items():
-                if p.startswith(top + os.sep) and snap[0].get(p) != h:
-                    raise Failure("%s: %s is not what %s wrote last" % (top, p, d.name))
+        log("kill: %d kills, both folders hold exactly what was written (%d files); passed" % (kills, len(snap[0])))
 
     def stage_network(self, a, b, relay):
         cuts = self.args.cuts
         log("network: changes on both sides while a's line is cut or held %d times" % cuts)
-        top_a = os.path.join(a.root, "net-a")
-        top_b = os.path.join(b.root, "net-b")
-        self.populate(top_a, 120)
-        self.populate(top_b, 40)
-        self.write(os.path.join(top_a, "mid-transfer.bin"), size=30 << 20, in_place=False)
+        self.populate(a, "net-a", 120)
+        self.populate(b, "net-b", 40)
+        self.write(a, os.path.join("net-a", "mid-transfer.bin"), size=30 << 20, in_place=False)
         for i in range(cuts):
-            self.churn(top_a, 8)
-            self.churn(top_b, 3)
+            self.churn(a, "net-a", 8)
+            self.churn(b, "net-b", 3)
             time.sleep(self.rng.uniform(0.2, 3.0))
             if self.rng.random() < 0.5:
                 relay.cut(self.rng.uniform(1, 8))
             else:
                 relay.stall(self.rng.uniform(1, 8))
-            self.check_contents(b, settled=False)
+            self.check_received(b, ["net-b"])
+            self.check_received(a, ["net-a"])
         time.sleep(9)
-        snap = self.settle([a, b], timeout=max(self.args.settle_timeout, 900))
-        self.expect_sides(snap, a, "net-a", b, "net-b")
+        self.settle([a, b], timeout=max(self.args.settle_timeout, 900))
         if a.proc.poll() is not None:
             raise Failure("a ended during the network faults")
-        log("network: %d faults, both folders equal and whole; passed" % cuts)
+        log("network: %d faults, both folders hold exactly what was written; passed" % cuts)
 
     def stage_diskfull(self, a, small_root):
         log("diskfull: a device on a small volume meets more than fits")
+        # A new folder of the script's own on the small volume: whatever
+        # else is there is not synced and not touched.
+        root = os.path.join(os.path.abspath(small_root), "sync-e2e-%d" % os.getpid())
+        os.mkdir(root)
         c = self.device("c")
-        c.connect(self.web, root=os.path.join(small_root, "synced"))
+        c.connect(self.web, root=root)
         c.start()
         self.settle([a, c], timeout=max(self.args.settle_timeout, 1800))
         vfs = os.statvfs(small_root)
@@ -741,9 +990,8 @@ class Run:
         count = int(room * 1.5 // chunk) + 2
         log("diskfull: %d MiB free there, %d MiB of it usable; writing %d files of 64 MiB on a"
             % (free >> 20, room >> 20, count))
-        top = os.path.join(a.root, "too-much")
         for i in range(count):
-            self.write(os.path.join(top, "part-%03d.bin" % i), size=chunk, in_place=False)
+            self.write(a, os.path.join("too-much", "part-%03d.bin" % i), size=chunk, in_place=False)
         deadline = time.time() + max(self.args.settle_timeout, 1800)
         stopped = None
         while time.time() < deadline:
@@ -757,16 +1005,17 @@ class Run:
         if not stopped:
             raise Failure("c neither stopped nor listed anything with its volume full")
         log("diskfull: c says: %s %s" % (stopped["state"], (stopped.get("stopped") or "")[:90]))
-        self.check_contents(c, settled=False)
+        self.check_received(c, [])
         if c.proc.poll() is not None:
             raise Failure("c ended when its volume filled")
         # Room is made on Hearth's side: the files are deleted on a.
-        shutil.rmtree(top)
+        self.rmtree(a, "too-much")
         c.cmd("resume")
         self.settle([a, c], timeout=max(self.args.settle_timeout, 1800))
         log("diskfull: nothing damaged, and in step again after room was made; passed")
         c.disconnect()
         self.devices.remove(c)
+        shutil.rmtree(root)
 
     def stage_clock(self, a, shim):
         log("clock: a device whose clock is three years behind, then five ahead")
@@ -776,18 +1025,38 @@ class Run:
             # Connected with the true time, run with the wrong one.
             d.env = dict(d.env, LD_PRELOAD=shim, HEARTH_E2E_CLOCK_OFFSET=str(offset))
             d.start()
+            self.clock_was_moved(d, offset)
             self.settle([a, d])
-            top = os.path.join(d.root, "clock-" + label)
-            self.populate(top, 40)
-            self.churn(top, 30)
+            top = "clock-" + label
+            self.populate(d, top, 40)
+            self.churn(d, top, 30)
             self.settle([a, d])
-            self.write(os.path.join(a.root, "clock-" + label, "from-a.dat"))
-            self.churn(os.path.join(a.root, "clock-" + label), 20)
-            snap = self.settle([a, d])
-            self.expect_tree(snap, a)
+            # The same folder is then written from a: d only receives.
+            self.write(a, os.path.join(top, "from-a.dat"))
+            self.churn(a, top, 20)
+            self.settle([a, d])
             d.disconnect()
             self.devices.remove(d)
         log("clock: passed")
+
+    def clock_was_moved(self, device, offset):
+        """The stage is about a wrong clock, so the device's clock must be
+        wrong: a preload library that was not found, or a program that
+        does not take one, would leave an ordinary device, and the stage
+        would pass having tested nothing. The device's own log lines
+        begin with its time; their year says which clock it sees."""
+        want = time.localtime(time.time() + offset).tm_year
+        with open(device.log_path, errors="replace") as f:
+            stamps = re.findall(r"^(\d{4})-\d\d-\d\d \d\d:\d\d:\d\d ", f.read(), re.M)
+        if not stamps:
+            raise Failure("%s wrote no line with a time into its log" % device.name)
+        seen = int(stamps[-1])
+        if abs(seen - want) > 1:
+            raise Failure(
+                "%s runs in the year %d, not %d: its clock was not moved (is the preload "
+                "library built and found?)" % (device.name, seen, want)
+            )
+        log("clock: %s runs in the year %d" % (device.name, seen))
 
     # -- the whole --
 
@@ -802,24 +1071,26 @@ class Run:
                 stages.add("diskfull")
             if args.clock_shim:
                 stages.add("clock")
-        relay = None
-        url_a = args.url
-        if args.relay:
-            m = re.fullmatch(r"http://([^:/]+):(\d+)", args.url.rstrip("/"))
-            if not m:
-                raise Failure("--relay needs a plain http://host:port address (a throwaway server)")
-            relay = Relay(m.group(1), int(m.group(2)))
-            url_a = "http://127.0.0.1:%d" % relay.port
-        if "network" in stages and not relay:
-            raise Failure("the network stage needs --relay")
-        a = self.device("a", url=url_a)
-        b = self.device("b")
-        failed = False
+        failed = True
         try:
+            relay = None
+            url_a = args.url
+            if args.relay:
+                m = re.fullmatch(r"http://([^:/]+):(\d+)", args.url.rstrip("/"))
+                if not m:
+                    raise Failure("--relay needs a plain http://host:port address (a throwaway server)")
+                relay = Relay(m.group(1), int(m.group(2)))
+                url_a = "http://127.0.0.1:%d" % relay.port
+            if "network" in stages and not relay:
+                raise Failure("the network stage needs --relay")
+            a = self.device("a", url=url_a)
+            b = self.device("b")
             a.connect(self.web)
             b.connect(self.web)
             a.start()
             b.start()
+            # Nothing was written yet: both folders must be empty, or the
+            # account is not the one made for this run.
             self.settle([a, b])
             if "basic" in stages:
                 self.stage_basic(a, b)
@@ -837,19 +1108,29 @@ class Run:
                 self.stage_clock(a, os.path.abspath(args.clock_shim))
             log("all stages passed: %s" % ", ".join(sorted(stages)))
             if self.approvals:
-                log("(%d large changes were approved when the client asked)" % self.approvals)
-            if self.transient_partials:
-                log("(%d times a file was seen while its source was still writing it)" % self.transient_partials)
+                log("(%d large changes the script had made itself were approved when the client asked)" % self.approvals)
+            if self.empties_seen:
+                log("(%d times a received file was seen empty: its source was caught between the "
+                    "truncation and the write of an in-place overwrite)" % self.empties_seen)
+            failed = False
             return 0
         except Failure as e:
-            failed = True
             log("FAILED: %s" % e)
-            for d in self.devices:
-                s = d.status()
-                log("%s: %s" % (d.name, json.dumps(s)[:600] if s else "not running"))
+            self.say_states()
             return 1
+        except Unnoticed as e:
+            log("THE HARNESS IS BROKEN: %s" % e)
+            return 3
+        except BaseException:
+            # Not a check that failed but the script itself (a time-out, a
+            # reply that cannot be read, an interrupt): the run has failed
+            # all the same, and what it leaves behind is kept.
+            log("FAILED, by an error of the run itself:")
+            traceback.print_exc()
+            self.say_states()
+            return 2
         finally:
-            # After a failure everything is left for looking at: the
+            # After any failure everything is left for looking at: the
             # devices stopped, their folders, homes and logs in place.
             keep = args.keep or failed
             for d in list(self.devices):
@@ -865,6 +1146,14 @@ class Run:
             else:
                 shutil.rmtree(self.work, ignore_errors=True)
 
+    def say_states(self):
+        for d in self.devices:
+            try:
+                s = d.status()
+            except Exception as e:
+                s = {"status": "cannot be asked: %s" % e}
+            log("%s: %s" % (d.name, json.dumps(s)[:600] if s else "not running"))
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -872,7 +1161,8 @@ def main():
     p.add_argument("--user", required=True, help="the temporary account's username")
     p.add_argument("--password-file", required=True, help="a file holding its password")
     p.add_argument("--bin", required=True, help="the built hearth-sync program")
-    p.add_argument("--work", required=True, help="a scratch folder on disk")
+    p.add_argument("--work", required=True,
+                   help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
                    choices=["all", "basic", "conflict", "large", "kill", "network", "diskfull", "clock"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
@@ -885,11 +1175,16 @@ def main():
     p.add_argument("--settle-timeout", type=int, default=900)
     p.add_argument("--relay", action="store_true",
                    help="put device a behind the script's relay (plain http servers only)")
-    p.add_argument("--small-volume", help="a folder on a small mounted volume, for the diskfull stage")
+    p.add_argument("--small-volume",
+                   help="a folder on a small mounted volume, for the diskfull stage "
+                        "(the script makes a folder of its own in it and removes that)")
     p.add_argument("--reserve-mib", type=int, default=1024,
                    help="the free space the engine keeps on a volume (its setting)")
     p.add_argument("--clock-shim", help="the built clockshim.so, for the clock stage")
-    p.add_argument("--keep", action="store_true", help="leave the scratch folder and the devices")
+    p.add_argument("--keep", action="store_true", help="leave the script's folder and the devices")
+    p.add_argument("--sabotage", choices=["delete-behind", "edit-behind", "mass-delete-behind"],
+                   help="break one thing behind the script's back after the basic stage's first "
+                        "upload, to show that the run then fails (it must: see the README)")
     args = p.parse_args()
     if not args.stage:
         args.stage = ["all"]
