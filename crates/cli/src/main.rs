@@ -30,6 +30,8 @@ mod home;
 mod host;
 #[cfg(target_os = "linux")]
 mod status;
+#[cfg(target_os = "linux")]
+mod trace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

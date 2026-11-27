@@ -40,6 +40,12 @@ what it did itself: at most as many files as the script removed or
 overwrote since the folders last settled. A client that asks about more
 has planned a removal nobody made, and the run fails.
 
+With `--trace` each device writes the client's trace beside its log
+(`<device>.trace`, through `HEARTH_SYNC_TRACE`): every change it made to
+its folder, every request to Hearth with its answer, and every hint of
+the watcher, one line each, stamped in milliseconds. Laid beside
+`acts.log`, it shows which side did what to a path a check failed on.
+
 Stages (`--stage`, several allowed):
 
 | Stage | What it does |

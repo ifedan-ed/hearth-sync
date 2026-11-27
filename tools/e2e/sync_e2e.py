@@ -524,6 +524,10 @@ class Run:
             self.acts.write("%s %s %s %s\n" % (stamp, device.name, what, " -> ".join(paths)))
 
     def device(self, name, url=None, env=None):
+        if self.args.trace:
+            # The client's own trace (crates/cli/src/trace.rs), one file per
+            # device beside its log.
+            env = dict(env or {}, HEARTH_SYNC_TRACE=os.path.join(self.work, name + ".trace"))
         d = Device(name, os.path.abspath(self.args.bin), self.work, url or self.args.url, env)
         self.devices.append(d)
         return d
@@ -1181,6 +1185,8 @@ def main():
     p.add_argument("--reserve-mib", type=int, default=1024,
                    help="the free space the engine keeps on a volume (its setting)")
     p.add_argument("--clock-shim", help="the built clockshim.so, for the clock stage")
+    p.add_argument("--trace", action="store_true",
+                   help="have each device write the client's trace (HEARTH_SYNC_TRACE) to <work>/<device>.trace")
     p.add_argument("--keep", action="store_true", help="leave the script's folder and the devices")
     p.add_argument("--sabotage", choices=["delete-behind", "edit-behind", "mass-delete-behind"],
                    help="break one thing behind the script's back after the basic stage's first "

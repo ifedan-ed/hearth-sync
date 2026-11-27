@@ -482,6 +482,17 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
     .map_err(context("the device's token"))?;
     let gate = remote.wait_gate();
     let disk = LinuxFs::new(&settings.root).map_err(context("the synced folder"))?;
+    // HEARTH_SYNC_TRACE: every change to the disk, every request to
+    // Hearth and every hint of the watcher, written to that file
+    // (crate::trace). Off when the variable is not set.
+    let trace = crate::trace::Trace::from_env().map_err(context("the trace file"))?;
+    let (disk, remote): (Box<dyn HostDisk>, Box<dyn HostRemote>) = match &trace {
+        Some(t) => (
+            Box::new(crate::trace::TracedDisk::new(disk, t.clone())),
+            Box::new(crate::trace::TracedRemote::new(remote, t.clone())),
+        ),
+        None => (Box::new(disk), Box::new(remote)),
+    };
 
     let (tx, news) = channel::<News>();
     start_signals(&tx, &gate)?;
@@ -508,8 +519,8 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
             state.prepare_state()?;
             SqliteStore::open(&state.state_path()).map_err(context("the state database"))
         }),
-        disk: Box::new(disk),
-        remote: Box::new(remote),
+        disk,
+        remote,
         clock: Box::new(SystemClock),
         random: Box::new(SystemRandom),
         inbox: Box::new(ChannelInbox {
@@ -517,11 +528,14 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
             started: Instant::now(),
         }),
         start_watcher: Box::new(move || {
-            let (tx, gate) = (tx.clone(), gate.clone());
+            let (tx, gate, trace) = (tx.clone(), gate.clone(), trace.clone());
             Watcher::start(
                 &root,
                 Timing::PLAN,
                 Box::new(move |event| {
+                    if let Some(t) = &trace {
+                        t.line("watch", &format!("{event:?}"));
+                    }
                     if tx.send(News::Watch(event)).is_ok() {
                         gate.interrupt();
                     }

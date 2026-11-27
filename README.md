@@ -148,6 +148,12 @@ folder goes away (a disk not plugged in), nothing is deleted anywhere:
 the client waits and looks for it again every minute. Stop the client
 before unmounting the disk the folder is on. See `docs/client.md`.
 
+For finding the cause of a fault, `HEARTH_SYNC_TRACE=FILE hearth-sync
+run` appends to FILE one line for every change the client makes to the
+folder, every request to Hearth with its answer, and every hint of the
+folder watcher. It holds names and the shapes of answers, never file
+contents; it is off unless the variable is set.
+
 ## Checking it
 
 The engine is tested against a reference model (`crates/model`): a short,
