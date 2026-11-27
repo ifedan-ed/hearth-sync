@@ -2,6 +2,27 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: E20, a dirty mark for a node the store dropped (core-fix)
+
+- E20 still reproduced on 3e1ecb2 (all three seeds, replayed from
+  sim-fix; b82a563 had not fixed it). The cause: a name clash's listed
+  node is remembered in memory (`blocked_on`) with the node that holds
+  the name, to be planned again when that one changes. When the listed
+  node went from the store (with a folder deleted on Hearth, or turned
+  into a folder there), the memory still named it, and the holder's next
+  change wrote `MarkDirty` for it in the same batch: the store refused,
+  and the engine stopped. Now every committed batch that removes nodes
+  is followed by `Engine::forget_node`, which drops each from every set
+  the engine keeps in memory (docs/core-design.md, "What the engine keeps
+  in memory"). With the fix the three seeds replay `ok` (a scratch
+  worktree of sim-fix with this branch merged; nothing pushed there).
+- Regressions in faults.rs, each failing without the fix with `dirty
+  mark on missing nN`: `e20_a_case_twin_listed_then_deleted_on_hearth_
+  with_its_folder_stops_nothing` (seed 27), `e20_a_folder_made_a_file_
+  inside_a_folder_the_web_deleted_stops_nothing` (seed 158),
+  `e20_a_listed_twin_turned_into_a_folder_on_hearth_stops_nothing`
+  (seed 173, as the HFS+ device sees it).
+
 ## 2026-11-27, night: missing, not yet confirmed (core-fix)
 
 Continues core-fix from 3e1ecb2. Same contract text; `CONTRACT` is not

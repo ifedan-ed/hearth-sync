@@ -206,6 +206,19 @@ merge, an agreement) commits the decisions it made before that record
 first and the record after them, so a node the record changes stays
 dirty even if it was decided clean earlier in the pass.
 
+## What the engine keeps in memory
+
+Some facts live only in memory, each rebuilt by a start (a full scan,
+every listed node planned again): the scan and hash queues, the missing
+items, a name clash's listed nodes by the node holding the name, the
+refused moves, the folders deleted child by child, mount roots absent
+on disk. None outlives its node: the batch that removes a node from the
+store is followed, once committed, by `Engine::forget_node`, which
+drops it from every one of them. Otherwise a later batch would write for
+a node the store no longer has, and the store refuses that (the
+simulator's E20: a clash's listed node, gone with a folder deleted on
+Hearth, woken by its holder's change as `MarkDirty`).
+
 ## The store
 
 One `apply` per batch, all or nothing. The SQLite store runs a batch as

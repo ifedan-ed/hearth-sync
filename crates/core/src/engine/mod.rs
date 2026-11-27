@@ -679,6 +679,29 @@ impl<S: Store> Engine<S> {
 
     // ----- shared helpers -----
 
+    /// Drops a node the store no longer has from every set the engine
+    /// keeps in memory, once the batch that removed it is committed. A set
+    /// that still named it would later write for it (a name clash's
+    /// listed node woken by its holder's change is a `MarkDirty`), and the
+    /// store refuses a write for a node it does not have: the engine
+    /// stopped with `dirty mark on missing nN` (the simulator's E20).
+    fn forget_node(&mut self, n: NodeId) {
+        self.blocked_on.remove(&n);
+        self.blocked_on.retain(|_, listed| {
+            listed.remove(&n);
+            !listed.is_empty()
+        });
+        self.scan_queue.remove(&n);
+        self.missing.remove(&n);
+        self.hash_queue.remove(&n);
+        self.hash_tries.remove(&n);
+        self.absent_roots.remove(&n);
+        self.ignored.remove(&n);
+        self.with_problem.remove(&n);
+        self.refused_moves.remove(&n);
+        self.split_deletes.remove(&n);
+    }
+
     /// Commits a batch, with the id counters it used, and wakes the nodes
     /// waiting for what it changes: a node marked dirty or removed wakes
     /// those waiting for it; a completed operation wakes those waiting
@@ -788,6 +811,9 @@ impl<S: Store> Engine<S> {
         }
         self.store.apply(batch)?;
         self.ids.changed = false;
+        for n in &removed {
+            self.forget_node(*n);
+        }
         Ok(())
     }
 

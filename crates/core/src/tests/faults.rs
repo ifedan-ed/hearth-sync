@@ -1537,3 +1537,133 @@ fn a_missing_folder_found_again_unchanged_wakes_what_waited_for_it() {
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["a", "f.txt"]).as_deref(), Some(&b"f2"[..]));
 }
+
+/// The listed one of two case twins on Hearth (`d2/Report.pdf` and
+/// `d2/report.pdf` on a volume that holds one name for both), by its path.
+fn listed_twin(e: &Engine<MemStore>) -> Option<String> {
+    e.observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .find(|p| p.kind == crate::tree::ProblemKind::NameClash)
+        .map(|p| p.path)
+}
+
+/// E20 from the simulator (seed 27, APFS): a name clash's listed node is
+/// remembered with the node holding the name, to be planned again when
+/// that one changes. Hearth then moved the listed twin into a folder and
+/// deleted the folder, so its node went from the store; the holder's
+/// edit woke it, and the engine stopped with `dirty mark on missing nN`.
+/// A node the store drops is dropped from every set kept in memory.
+#[test]
+fn e20_a_case_twin_listed_then_deleted_on_hearth_with_its_folder_stops_nothing() {
+    let (mut w, mut e) = setup(9180, VolumeRules::MACOS);
+    w.remote.client_write(&["d2", "Report.pdf"], b"one");
+    w.remote.client_write(&["d2", "report.pdf"], b"two");
+    w.remote.client_mkdir(&["d8"]);
+    settle(&mut w, &mut e);
+    let listed = listed_twin(&e).expect("one twin is listed");
+    let (gone, holder) = if listed.ends_with("Report.pdf") {
+        ("Report.pdf", "report.pdf")
+    } else {
+        ("report.pdf", "Report.pdf")
+    };
+    w.remote.client_move(&["d2", gone], &["d8", gone]);
+    w.remote.client_delete(&["d8"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["d2", holder], b"edited");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["d2", holder]).as_deref(),
+        Some(&b"edited"[..])
+    );
+}
+
+/// E20 from the simulator (seed 158): a folder the person turned into a
+/// file, inside a folder the web deleted meanwhile. The old folder's node
+/// waited as listed for the new file holding its name; it went from the
+/// store with the deleted folder, and the new file's upload woke it. The
+/// web's delete comes after 0 to 19 steps of the engine.
+#[test]
+fn e20_a_folder_made_a_file_inside_a_folder_the_web_deleted_stops_nothing() {
+    for steps in 0..20 {
+        // `n2` holds on Hearth only a name the device ignores, so it is
+        // empty here and kept for that file (R21).
+        let (mut w, mut e) = setup(9181, VolumeRules::MACOS);
+        w.remote.client_write(&["n1", "n2", "Thumbs.db"], b"k");
+        w.remote.client_write(&["top.txt"], b"t");
+        settle(&mut w, &mut e);
+        assert!(w.fs.exists(&["n1", "n2"]));
+        w.fs.remove(&["n1", "n2"]);
+        w.fs.write(&["n1", "n2"], b"now a file");
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "n1",
+        ])));
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.remote.client_delete(&["n1"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        // The person's new file stays, and reaches Hearth (3.5 F).
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["n1", "n2"]).as_deref(),
+            Some(&b"now a file"[..]),
+            "steps {steps}"
+        );
+        let o = e.observe().expect("ok");
+        assert!(
+            o.problems
+                .iter()
+                .all(|p| p.kind != crate::tree::ProblemKind::Stuck),
+            "steps {steps}: {:?}",
+            o.problems
+        );
+    }
+}
+
+/// E20 from the simulator (seed 173, seen by the HFS+ device): two
+/// files on Hearth whose names are one name on the volume (there a
+/// capital and a final sigma), so one is listed; another device then
+/// deleted one and made a folder of its name. The listed node went from
+/// the store, and the holder's next change woke it. Here both the
+/// listed twin and the holder are turned so, each after 0 to 9 steps.
+#[test]
+fn e20_a_listed_twin_turned_into_a_folder_on_hearth_stops_nothing() {
+    for which in [true, false] {
+        for steps in 0..10 {
+            let (mut w, mut e) = setup(9182, VolumeRules::MACOS);
+            w.remote.client_write(&["d1", "Name.txt"], b"one");
+            w.remote.client_write(&["d1", "name.txt"], b"two");
+            settle(&mut w, &mut e);
+            let listed = listed_twin(&e).expect("one twin is listed");
+            let listed_is_upper = listed.ends_with("Name.txt");
+            let (turned, other) = if listed_is_upper == which {
+                ("Name.txt", "name.txt")
+            } else {
+                ("name.txt", "Name.txt")
+            };
+            w.remote.client_delete(&["d1", turned]);
+            w.remote.client_mkdir(&["d1", turned]);
+            e.notify(Event::RemoteHint);
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            w.remote.client_write(&["d1", other], b"edited");
+            e.notify(Event::RemoteHint);
+            settle(&mut w, &mut e);
+            let o = e.observe().expect("ok");
+            assert!(
+                o.problems
+                    .iter()
+                    .all(|p| p.kind != crate::tree::ProblemKind::Stuck),
+                "{which} {steps}: {:?}",
+                o.problems
+            );
+        }
+    }
+}
