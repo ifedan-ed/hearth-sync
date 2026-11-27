@@ -68,7 +68,7 @@ fn r21_a_local_rename_to_an_ignored_name_is_a_delete_for_hearth() {
     w.fs.rename(&["report.txt"], &["report.tmp"]);
     run(&mut w, &mut e);
     assert!(remote_names(&w).is_empty(), "{:?}", remote_names(&w));
-    assert!(w.remote.kept.contains(&Hash::of(b"report")), "in the trash");
+    assert!(w.remote.keeps(&Hash::of(b"report")), "in the trash");
     assert_eq!(
         w.fs.read_file(&["report.tmp"]).as_deref(),
         Some(&b"report"[..])
@@ -139,7 +139,7 @@ fn r21_a_folder_is_not_deleted_on_hearth_over_what_the_device_does_not_sync() {
     assert_eq!(count(&w, before, "delete_folder"), 0);
     assert_eq!(count(&w, before, "delete_file"), 1);
     assert_eq!(remote_names(&w), vec!["d/Thumbs.db".to_owned()]);
-    assert!(w.remote.kept.contains(&Hash::of(b"a")));
+    assert!(w.remote.keeps(&Hash::of(b"a")));
     assert!(w.fs.exists(&["d"]), "the folder is back on the device");
     assert!(local_names(&w).is_empty());
     let o = obs(&e);
@@ -196,7 +196,7 @@ fn r21_an_entry_renamed_to_an_ignored_name_is_not_deleted_with_its_folder() {
         w.remote.read_path(&["d", "a.tmp"]).as_deref(),
         Some(&b"a"[..])
     );
-    assert!(w.remote.kept.contains(&Hash::of(b"b")));
+    assert!(w.remote.keeps(&Hash::of(b"b")));
     assert!(
         count(&w, before, "delete_folder") <= 1,
         "at most the one refused for the change below it"

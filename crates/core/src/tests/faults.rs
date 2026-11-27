@@ -943,3 +943,36 @@ fn a_folder_deleted_and_made_again_before_the_settle_is_kept() {
     );
     assert_nothing_lost(&w, &[b"second", b"k"]);
 }
+
+/// Finding 16: the test kit's Hearth counted a content once trashed or
+/// made a version as held for ever, also after a restore and a replace
+/// on a mount without versions, so the core's I1 check could not see a
+/// proof that ran out. What it holds is now what its files, its versions
+/// and its trash hold at that moment.
+#[test]
+fn the_test_kits_hearth_holds_only_what_is_there_now() {
+    let mut w = World::new(9131, VolumeRules::LINUX);
+    w.remote.home_mut().versions = false;
+    let old = Hash::of(b"old content");
+    w.remote.client_write(&["a.txt"], b"old content");
+    let id = w.remote.id_at(&["a.txt"]).expect("there");
+    w.remote.client_delete(&["a.txt"]);
+    assert!(w.remote.keeps(&old), "in the trash");
+    // Restored and replaced without versions: the old content is gone.
+    w.remote.client_restore(&id);
+    w.remote.client_write(&["a.txt"], b"new content");
+    assert!(!w.remote.keeps(&old));
+    assert!(!w.remote.all_hashes().contains(&old));
+    // With versions: a version, which goes to the trash with its entry
+    // and leaves when the trash is emptied.
+    w.remote.home_mut().versions = true;
+    w.remote.client_write(&["b.txt"], b"first");
+    w.remote.client_write(&["b.txt"], b"second");
+    let first = Hash::of(b"first");
+    assert!(w.remote.keeps(&first), "a version");
+    w.remote.client_delete(&["b.txt"]);
+    assert!(w.remote.keeps(&first), "in the trash with its entry");
+    w.remote.empty_trash();
+    assert!(!w.remote.all_hashes().contains(&first));
+    assert!(!w.remote.all_hashes().contains(&Hash::of(b"second")));
+}

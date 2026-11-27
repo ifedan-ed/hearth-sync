@@ -20,6 +20,13 @@ moved. Not merged; waits for its review.
   Regressions: the property's shrunk case, and
   `faults::a_folder_deleted_and_made_again_before_the_settle_is_kept`,
   which drives the same scene without counting steps.
+- Finding 16: the test kit's Hearth no longer counts a content as held
+  for ever. `kept` is gone; Hearth's versions are kept per entry, go to
+  the trash with it, come back with its restore and leave with it when it
+  is removed for good or the trash is emptied (`empty_trash`, new), so
+  `all_hashes` and `keeps` are what Hearth holds at that moment. Every
+  core test still passes on it (204). Regression:
+  `faults::the_test_kits_hearth_holds_only_what_is_there_now`.
 
 ## 2026-11-27: the review's blocking faults and the lost file of the kill stage (core-fix)
 
