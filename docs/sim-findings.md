@@ -90,15 +90,32 @@ engine yet; and the double fault's family, `recovered/`), MR16 5, R21
   listed `name_clash` that no other item clashes with (R42).
 - E20, E23 (engine, as before): a dirty mark on a missing node; a read
   refused 412 sent for ever.
-- MR27: one seed left for the model, sent.
-- `U-` (not yet classed, each named by what it shows): content back on
-  Hearth after a person removed it (3), content no person removed
-  found nowhere (2), `recovered` listed on a device that never lost its
-  database (2), a file on the device only at a settled point (2), a
-  third pause under one confirmation (2, seed 20's kind), a delete sent
-  at a settled point, an unconfirmed pause, a restored Hearth's content
-  replaced (R22), a delete in flight while the root is missing (the
-  engine's own I6), a move refused 412 sent for ever.
+- E24 (engine, 93): a synced file retyped on the web while the device's
+  root is away is sent up again as a conflict copy, a content the web
+  person replaced after seeing it (the model's I7).
+  `seeds/e24-deleted-content-sent-again-as-a-conflict-copy`. Seed 20's
+  third pause is gone on core-fix 3082fbc; it now ends in E23's loop (a
+  read refused 412 sent for ever).
+- MQ5, MQ6, MQ7 (the model; ruled by the lead, answered on model-fix
+  3945bdd, not merged here yet): 126, a person's own file at an engine
+  name, which the trace leaves out of the device's tree (the runner
+  must keep it: the disk does not yet record which items a person made
+  at an engine name); 74, an edit that leaves the bytes the same is no
+  edit, so the remote delete wins; 60, `root-back` brings the original
+  disk back with its contents.
+- No loss in any of these: 74 and 126 replayed by hand (126's file stays
+  on the device to the end).
+- `U-` (not yet classed, each named by what it shows): `recovered`
+  listed on a device that never lost its database (13, 147), a file on
+  the device only at a settled point (165, 187), a third pause under
+  one confirmation (85), a delete sent at a settled point (115), an
+  unconfirmed pause (101), a restored Hearth's content replaced (R22:
+  149, 166), a delete in flight while the root is missing (the engine's
+  own I6: 27), a move refused 412 sent for ever (73).
+
+On core-fix 3082fbc (the quick set's last run): 49 of 200 fail; 186, 179
+(E10), 43 (E23) and 5 (E20) pass now; `world/upload-altered-in-flight`
+(E13) passes, so the named corpus is 24 of 387.
 
 ## On 6a7efbc, as the review's replays showed (N1)
 

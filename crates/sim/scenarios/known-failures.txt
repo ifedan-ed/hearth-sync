@@ -22,4 +22,3 @@ rulings/r30-owner-renames-a-shared-top MQ3 I7 convergence and quiescence[Model]
 rulings/r37-removed-behind-hearths-back R52 I1 no saved bytes lost[Model]+I7 convergence and quiescence[Model] @"f.txt"
 world/holding-area-after-the-holding-time R52 I7 convergence and quiescence[Model]
 world/holding-area-without-a-trash R52 I1 no saved bytes lost[Model]+I7 convergence and quiescence[Model] @"Team/f.txt"
-world/upload-altered-in-flight E13 I8[World] @"big.bin"
