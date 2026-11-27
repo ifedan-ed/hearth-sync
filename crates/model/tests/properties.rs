@@ -2,8 +2,12 @@
 //! (tests/common) must satisfy every checker. A failure is shrunk and
 //! printed as scenario text, ready for the seed archive.
 //!
-//! The number of seeds is one explicit setting: MODEL_SEEDS (the CI run
+//! The number of seeds is one explicit setting: `MODEL_SEEDS` (the CI run
 //! keeps the default small; longer runs set it).
+
+// Clippy's pedantic lints hold for the tests as for the library
+// (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
+#![warn(clippy::pedantic)]
 
 mod common;
 
@@ -15,7 +19,7 @@ use hearth_sync_model::generate::{GenConfig, generate, op_histogram};
 use hearth_sync_model::scenario::Scenario;
 use hearth_sync_model::shrink::shrink;
 
-/// How many seeds this run tries: MODEL_SEEDS, else 100.
+/// How many seeds this run tries: `MODEL_SEEDS`, else 100.
 fn seeds() -> u64 {
     match std::env::var("MODEL_SEEDS") {
         Ok(v) => v
@@ -25,7 +29,7 @@ fn seeds() -> u64 {
     }
 }
 
-/// The first seed: MODEL_FIRST_SEED, else 0 (to spread long runs).
+/// The first seed: `MODEL_FIRST_SEED`, else 0 (to spread long runs).
 fn first_seed() -> u64 {
     match std::env::var("MODEL_FIRST_SEED") {
         Ok(v) => v
@@ -101,7 +105,11 @@ fn naive_sync_satisfies_every_checker() {
             .count();
         exact += hearth_sync_model::outcome::exact_windows(&trace).1;
         let found = check_trace(&trace, &CheckConfig::plan_defaults());
-        for g in found.iter().map(|v| v.guarantee).collect::<std::collections::BTreeSet<_>>() {
+        for g in found
+            .iter()
+            .map(|v| v.guarantee)
+            .collect::<std::collections::BTreeSet<_>>()
+        {
             failing.entry(Some(g)).or_default().push(seed);
         }
         for v in &found {
@@ -130,7 +138,7 @@ fn naive_sync_satisfies_every_checker() {
                     small.to_text(),
                     again
                         .iter()
-                        .map(|v| v.to_string())
+                        .map(ToString::to_string)
                         .collect::<Vec<_>>()
                         .join("\n")
                 ),

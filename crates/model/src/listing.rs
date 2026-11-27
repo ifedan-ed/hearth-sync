@@ -25,7 +25,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::name::{Volume, device_refuses, hearth_refuses_local, is_engine_name, name_key};
+use crate::name::{Volume, device_refuses, hearth_refuses_local, name_key};
 use crate::reconcile::perms;
 use crate::scenario::{AdminOp, FaultOp};
 use crate::trace::{DeviceView, Event, ListedAt, ServerView};
@@ -82,6 +82,7 @@ pub enum Reason<'a> {
 
 impl<'a> Reason<'a> {
     /// Reads a reason code.
+    #[must_use]
     pub fn parse(code: &'a str) -> Reason<'a> {
         if code.starts_with("transient:") {
             return Reason::Transient;
@@ -162,7 +163,7 @@ impl<'a> Reason<'a> {
 
 /// What happened in a run that decides whether some listings are true:
 /// the paths Hearth was told to refuse, the paths a device's disk denies,
-/// the mounts that left. Fed one event at a time.
+/// the mounts that left. Fed one step at a time.
 #[derive(Debug, Clone, Default)]
 pub struct History {
     /// (Hearth path in NFC, code) of every `admin refuse`.
@@ -178,14 +179,21 @@ pub struct History {
 }
 
 impl History {
-    /// Takes note of one event of the run.
-    pub fn note(&mut self, event: &Event) {
+    /// Takes note of one step of the run: its event, and Hearth before
+    /// and after it. A mount has left when Hearth had it before a step
+    /// and not after, whatever took it (a share withdrawn, or a restore
+    /// to a day before the share was given).
+    pub fn note(&mut self, event: &Event, before: &ServerView, after: &ServerView) {
+        self.left.extend(
+            before
+                .mounts
+                .keys()
+                .filter(|mount| !after.mounts.contains_key(*mount))
+                .map(|mount| nfc_path(mount)),
+        );
         match event {
             Event::Admin(AdminOp::Refuse { path, code }) => {
                 self.refused.insert((nfc_path(path), code.clone()));
-            }
-            Event::Admin(AdminOp::ShareLeave { path }) => {
-                self.left.insert(nfc_path(path));
             }
             Event::Fault {
                 device,
@@ -207,6 +215,12 @@ impl History {
             }
             _ => {}
         }
+    }
+
+    /// Whether a mount at `path` (NFC) left at some point of the run.
+    #[must_use]
+    pub fn has_left(&self, path: &str) -> bool {
+        self.left.contains(path)
     }
 
     /// Whether Hearth refuses writes at `path` (NFC) with `code`.
@@ -238,6 +252,7 @@ pub struct Listings<'a> {
 
 impl<'a> Listings<'a> {
     /// Reads the listings of `d`.
+    #[must_use]
     pub fn of(d: &'a DeviceView) -> Self {
         let mut out = Listings {
             device: Vec::new(),
@@ -270,6 +285,7 @@ impl<'a> Listings<'a> {
     /// The Hearth path a device path stands for: through the pair that
     /// covers it (an item kept here under another name carries everything
     /// below it along, R10), else the same path in NFC (I8).
+    #[must_use]
     pub fn to_hearth(&self, device_path: &str) -> String {
         let pair = self
             .pairs
@@ -291,6 +307,7 @@ impl<'a> Listings<'a> {
 
     /// Whether the Hearth item at `listed` is one end of a pair: the
     /// device holds it under another path.
+    #[must_use]
     pub fn hearth_end_of_pair(&self, listed: &str) -> bool {
         self.pairs.iter().any(|(_, hearth)| *hearth == listed)
     }
@@ -305,6 +322,7 @@ impl<'a> Listings<'a> {
     /// a pair, because what is below it goes on syncing by identity
     /// (R10). A reason that blocks both sides covers the device's items
     /// from Hearth's side too.
+    #[must_use]
     pub fn explains_device(&self, path: &str) -> bool {
         let own = self.device.iter().any(|(listed, reason)| {
             reason.explains_device_item()
@@ -329,6 +347,7 @@ impl<'a> Listings<'a> {
     /// it unless it is one end of a pair, as for device items), a pointer
     /// whose device end carries a reason, or a reason on the device's
     /// side that blocks both sides.
+    #[must_use]
     pub fn explains_hearth(&self, path: &str) -> bool {
         let own = self.hearth.iter().any(|(listed, reason)| match reason {
             Reason::OtherName(device) => {
@@ -355,11 +374,13 @@ impl<'a> Listings<'a> {
     }
 
     /// The listings of device items, for the checks that walk them.
+    #[must_use]
     pub fn device_items(&self) -> &[(&'a str, Reason<'a>)] {
         &self.device
     }
 
     /// The reason listed for the Hearth item at exactly `path`, if any.
+    #[must_use]
     pub fn hearth_reason(&self, path: &str) -> Option<Reason<'a>> {
         self.hearth
             .iter()
@@ -369,6 +390,7 @@ impl<'a> Listings<'a> {
 
     /// Whether the device item at exactly `listed` is covered alone (see
     /// [`Listings::explains_device`]) rather than with what is in it.
+    #[must_use]
     pub fn covers_alone(&self, listed: &str, reason: Reason<'_>) -> bool {
         reason.folder_alone()
             || matches!(reason, Reason::OtherName(_))
@@ -394,6 +416,7 @@ pub struct Facts<'a> {
 /// Whether the listing of `at` with `code` is true (I10: "listed with
 /// the reason"): a code the documents give, on the side it belongs to,
 /// about an item that is there, for a cause that holds.
+#[must_use]
 pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
     let reason = Reason::parse(code);
     if reason == Reason::Transient {
@@ -489,14 +512,13 @@ fn device_listing_is_true(
             here.is_folder()
                 && if on_hearth.is_some_and(crate::tree::Kind::is_folder) {
                     below(&facts.server.tree, &hearth_path, &|q| {
-                        crate::check::ignored_path(&facts.server.tree, q)
-                            || crate::check::engine_named(q, facts.volume)
+                        crate::check::outside_sync(&facts.server.tree, q, facts.volume)
                             || all.explains_hearth(q)
                     })
                 } else {
                     not_hearths
                         && below(&facts.device.tree, path, &|q| {
-                            crate::check::outside_sync_on_device(&facts.device.tree, q, facts.volume)
+                            crate::check::outside_sync(&facts.device.tree, q, facts.volume)
                         })
                 }
         }
@@ -530,7 +552,6 @@ fn device_listing_is_true(
                     all.hearth_reason(hearth),
                     Some(
                         Reason::DeviceRefused(_)
-                            | Reason::EngineName
                             | Reason::NameClash
                             | Reason::Refused(_)
                             | Reason::Denied
@@ -561,8 +582,9 @@ fn hearth_listing_is_true(
             device_refuses(facts.volume, name).is_some_and(|r| r.code() == code)
         }
         // R14: `.hearthsync` at the sync root, `*.hearthtmp` anywhere, as
-        // the volume compares names.
-        Reason::EngineName => is_engine_name(name, parent_path(path).is_empty(), facts.volume),
+        // the volume compares names; and not inside something that is
+        // itself outside sync (R21: that is not looked into).
+        Reason::EngineName => crate::check::engine_name_top(&facts.server.tree, path, facts.volume),
         Reason::NameClash => hearth_item_clashes(path, all, facts),
         // A folder Hearth would not have, kept because something in it
         // is kept back.
@@ -631,9 +653,7 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
     let own = all.to_hearth(path);
     let hearth_folder = parent_path(&own);
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
-        *q != own
-            && parent_path(q) == hearth_folder
-            && name_key(facts.volume, base_name(q)) == key
+        *q != own && parent_path(q) == hearth_folder && name_key(facts.volume, base_name(q)) == key
     });
     on_device || on_hearth
 }

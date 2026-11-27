@@ -6,7 +6,11 @@
 //! `d/x.txt` holding `c0`. The local side edits to `c1` and moves to
 //! `e/l.txt`; the remote side edits to `c2` and moves to `e/r.txt`.
 
-use std::collections::BTreeSet;
+// Clippy's pedantic lints hold for the tests as for the library
+// (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
+#![warn(clippy::pedantic)]
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use hearth_sync_model::name::Volume;
 use hearth_sync_model::reconcile::{
@@ -215,7 +219,7 @@ fn file_edit_edit_equal_hashes_nothing_moves() {
     let remote = local.clone();
     let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     ends_with(&s, &[("d/x.txt", "same")]);
-    assert!(s.copies.is_empty());
+    assert_eq!(s.copies, Vec::new());
 }
 
 #[test]
@@ -317,7 +321,7 @@ fn creation_same_id_both_sides_without_base_is_a() {
     )
     .expect("ok");
     ends_with(&s, &[("x.txt", "c2")]);
-    assert!(s.copies.is_empty());
+    assert_eq!(s.copies, Vec::new());
 }
 
 /// Folder cases: the folder `d` (holding `x.txt`, unchanged) moved to
@@ -503,8 +507,16 @@ fn r9_edit_against_delete_without_the_right_to_create_stays_local() {
     for rights in [perms::READ, perms::READ | perms::UPDATE] {
         let s = edit_against_delete(rights);
         assert!(files(&s.server).is_empty(), "rights {rights}");
-        assert_eq!(files(&s.device), want(&[("d/x.txt", "c1")]), "rights {rights}");
-        assert_eq!(s.listed.get(&X), Some(&Listing::ReadOnlyEdit), "rights {rights}");
+        assert_eq!(
+            files(&s.device),
+            want(&[("d/x.txt", "c1")]),
+            "rights {rights}"
+        );
+        assert_eq!(
+            s.listed.get(&X),
+            Some(&Listing::ReadOnlyEdit),
+            "rights {rights}"
+        );
     }
 }
 
@@ -684,7 +696,7 @@ fn names_case_clash_on_an_insensitive_device_one_arrives() {
     b.insert(31, ROOT, "report.pdf", file("c4"));
     let s = reconcile(&b, &local, &remote, &ctx(Volume::Ntfs, vec![]), 100).expect("ok");
     assert!(files(&s.device).contains(&("report.pdf".to_string(), "c4".to_string())));
-    assert!(s.device_alternatives.is_empty());
+    assert_eq!(s.device_alternatives, Vec::new());
 }
 
 #[test]
@@ -703,7 +715,7 @@ fn names_nfd_local_file_uploaded_under_its_nfc_name() {
     )
     .expect("ok");
     assert_eq!(files(&again.server), files(&s.server));
-    assert!(again.copies.is_empty());
+    assert_eq!(again.copies, Vec::new());
 }
 
 #[test]
@@ -722,7 +734,7 @@ fn r10_only_the_name_stays_behind() {
     let next = reconcile(&s.base, &local, &s.server, &ctx(Volume::Ntfs, vec![]), 200).expect("ok");
     assert_eq!(files(&next.server), want(&[("d/x?.txt", "c7")]));
     assert_eq!(files(&next.device), want(&[("d/x.txt", "c7")]));
-    assert!(next.copies.is_empty());
+    assert_eq!(next.copies, Vec::new());
     // A folder: its contents keep syncing under the old name.
     let mut remote = base();
     remote.insert(D, ROOT, "d:", Kind::Folder);
@@ -788,7 +800,7 @@ fn r16_an_ignored_folder_is_not_listed_as_kept_for_ignored_files() {
     local.insert(X, 40, "x.txt", file("c0"));
     let s = reconcile(&base(), &local, &base(), &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     assert!(s.listed.is_empty(), "{:?}", s.listed);
-    assert!(files(&s.server).is_empty());
+    assert_eq!(files(&s.server), Vec::new());
     assert_eq!(files(&s.device), want(&[(".DS_Store/x.txt", "c0")]));
     assert!(s.base.to_paths().get("d/x.txt").is_none());
 }
@@ -806,15 +818,24 @@ fn r21_renamed_to_an_ignored_name_on_the_device_is_a_delete_for_hearth() {
     // trash), the device holds `x.tmp` byte for byte, nothing is listed.
     let ext4 = ctx(Volume::Ext4, vec![]);
     let s = reconcile(&base(), &renamed("x.tmp", "c0"), &base(), &ext4, 100).expect("ok");
-    assert!(files(&s.server).is_empty());
+    assert_eq!(files(&s.server), Vec::new());
     assert_eq!(files(&s.device), want(&[("d/x.tmp", "c0")]));
     assert!(s.listed.is_empty());
     // An edit made on Hearth meanwhile wins (row E): it is downloaded
     // beside the ignored file, which is not touched.
-    let s = reconcile(&base(), &renamed("x.tmp", "c0"), &renamed("x.txt", "c2"), &ext4, 100)
-        .expect("ok");
+    let s = reconcile(
+        &base(),
+        &renamed("x.tmp", "c0"),
+        &renamed("x.txt", "c2"),
+        &ext4,
+        100,
+    )
+    .expect("ok");
     assert_eq!(files(&s.server), want(&[("d/x.txt", "c2")]));
-    assert_eq!(files(&s.device), want(&[("d/x.tmp", "c0"), ("d/x.txt", "c2")]));
+    assert_eq!(
+        files(&s.device),
+        want(&[("d/x.tmp", "c0"), ("d/x.txt", "c2")])
+    );
     // Renamed back out of the ignored name later: a creation.
     let first = reconcile(&base(), &renamed("x.tmp", "c0"), &base(), &ext4, 100).expect("ok");
     let mut local = first.device.clone();
@@ -831,12 +852,18 @@ fn r21_renamed_to_an_ignored_name_on_hearth_is_a_delete_for_the_device() {
     let ext4 = ctx(Volume::Ext4, vec![]);
     let s = reconcile(&base(), &base(), &renamed("x.tmp", "c0"), &ext4, 100).expect("ok");
     assert_eq!(files(&s.server), want(&[("d/x.tmp", "c0")]));
-    assert!(files(&s.device).is_empty());
+    assert_eq!(files(&s.device), Vec::new());
     assert!(s.listed.is_empty());
     // Test (c): with an edit on the device not yet sent, the edit wins
     // (row B) and is uploaded as a new file under its old name.
-    let s = reconcile(&base(), &renamed("x.txt", "c1"), &renamed("x.tmp", "c0"), &ext4, 100)
-        .expect("ok");
+    let s = reconcile(
+        &base(),
+        &renamed("x.txt", "c1"),
+        &renamed("x.tmp", "c0"),
+        &ext4,
+        100,
+    )
+    .expect("ok");
     assert_eq!(
         files(&s.server),
         want(&[("d/x.tmp", "c0"), ("d/x.txt", "c1")])
@@ -861,7 +888,7 @@ fn r21_a_folder_is_not_deleted_on_hearth_over_what_the_device_does_not_sync() {
     let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     assert_eq!(files(&s.server), want(&[("d/Thumbs.db", "c6")]));
     assert!(s.device.get(D).is_some_and(|n| n.kind.is_folder()));
-    assert!(files(&s.device).is_empty());
+    assert_eq!(files(&s.device), Vec::new());
     assert_eq!(s.listed.get(&D), Some(&Listing::KeptForIgnored));
     // The same for a name the device cannot hold.
     let mut remote = base();
@@ -921,7 +948,7 @@ fn names_an_item_renamed_into_a_clash_keeps_its_name_here() {
     remote.insert(X, D, "REPORT.TXT", file("c2"));
     let next = reconcile(&s.base, &s.device, &remote, &ntfs, 200).expect("ok");
     assert!(files(&next.device).contains(&("d/x.txt".to_string(), "c2".to_string())));
-    assert!(next.copies.is_empty());
+    assert_eq!(next.copies, Vec::new());
     // On a volume that keeps case apart there is no clash at all.
     let s = reconcile(&base(), &local, &s.server, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     assert!(s.listed.is_empty());
@@ -945,6 +972,53 @@ fn names_engine_names_at_the_root_are_not_synced() {
     assert_eq!(s.listed.get(&30), Some(&Listing::EngineName));
     assert_eq!(s.listed.get(&31), Some(&Listing::EngineName));
     assert_eq!(files(&s.device), want(&[("d/x.txt", "c0")]));
+}
+
+#[test]
+fn r21_renamed_to_an_engine_name_on_hearth_is_a_delete_for_the_device() {
+    // R21 parts 1 and 2: the two engine patterns are in every root's
+    // list, so an entry Hearth renames to one is left out of Hearth's
+    // picture like any ignored name; the one difference is the listing.
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let on_hearth = renamed("x.hearthtmp", "c0");
+    let s = reconcile(&base(), &base(), &on_hearth, &ext4, 100).expect("ok");
+    assert_eq!(files(&s.server), want(&[("d/x.hearthtmp", "c0")]));
+    assert_eq!(files(&s.device), Vec::new());
+    assert_eq!(s.listed, BTreeMap::from([(X, Listing::EngineName)]));
+    // An edit made on the device wins (row B): a new file under the old
+    // name, beside the entry that is not touched.
+    let s = reconcile(&base(), &renamed("x.txt", "c1"), &on_hearth, &ext4, 100).expect("ok");
+    assert_eq!(
+        files(&s.server),
+        want(&[("d/x.hearthtmp", "c0"), ("d/x.txt", "c1")])
+    );
+    assert_eq!(files(&s.device), want(&[("d/x.txt", "c1")]));
+    // "Compared as the volume compares names" (R14): in upper case the
+    // name is the engine's on NTFS and anyone's on ext4.
+    let upper = renamed("X.HEARTHTMP", "c0");
+    let ntfs = ctx(Volume::Ntfs, vec![]);
+    let s = reconcile(&base(), &base(), &upper, &ntfs, 100).expect("ok");
+    assert_eq!(files(&s.device), Vec::new());
+    assert_eq!(s.listed, BTreeMap::from([(X, Listing::EngineName)]));
+    let s = reconcile(&base(), &base(), &upper, &ext4, 100).expect("ok");
+    assert_eq!(files(&s.device), want(&[("d/X.HEARTHTMP", "c0")]));
+    assert_eq!(s.listed, BTreeMap::new());
+}
+
+#[test]
+fn r21_an_engine_name_is_listed_where_it_is_the_topmost_name_outside_sync() {
+    // What is inside an ignored folder is as unseen as the folder; what
+    // is inside an engine-named folder is covered by that folder's
+    // listing.
+    let mut remote = base();
+    remote.insert(30, D, "cache.tmp", Kind::Folder);
+    remote.insert(31, 30, "a.hearthtmp", file("c3"));
+    remote.insert(32, D, "b.hearthtmp", Kind::Folder);
+    remote.insert(33, 32, "inner.hearthtmp", file("c4"));
+    let s = reconcile(&base(), &base(), &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert_eq!(s.listed, BTreeMap::from([(32, Listing::EngineName)]));
+    assert_eq!(files(&s.device), want(&[("d/x.txt", "c0")]));
+    assert_eq!(s.server, remote);
 }
 
 #[test]

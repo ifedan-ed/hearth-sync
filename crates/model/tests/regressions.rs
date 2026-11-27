@@ -12,7 +12,13 @@
 //! - Every test requires zero violations from every checker (or names
 //!   the one violation the scenario exists to show).
 
+// Clippy's pedantic lints hold for the tests as for the library
+// (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
+#![warn(clippy::pedantic)]
+
 mod common;
+
+use std::fmt::Write as _;
 
 use common::{Mutant, run};
 use hearth_sync_model::check::{CheckConfig, Violation, check_trace};
@@ -153,16 +159,17 @@ fn seed_782_an_edit_of_a_denied_item_stays_listed() {
     let mut ops = String::from("\"Lap\" mkdir \"d10\"\n");
     let mut chain = String::new();
     for i in 2..=27 {
-        chain.push_str(&format!("/n{i}"));
-        ops.push_str(&format!("\"Lap\" mkdir \"d10{chain}\"\n"));
+        let _ = write!(chain, "/n{i}");
+        let _ = writeln!(ops, "\"Lap\" mkdir \"d10{chain}\"");
     }
-    ops.push_str(&format!(
+    let _ = write!(
+        ops,
         "\"Desk\" rename \"d10\" \"d11\"\n\
          \"Lap\" create \"d11{chain}/\\u{{212b}}ngstr\\u{{f6}}m\" c12\n\
          fault \"Lap\" deny \"d11{chain}/\\u{{c5}}ngstr\\u{{f6}}m\"\n\
          \"Lap\" edit \"d11{chain}/\\u{{c5}}ngstr\\u{{f6}}m\" c19\n\
          settle"
-    ));
+    );
     passes(
         "device \"Lap\" ntfs +3600\ndevice \"Desk\" hfsplus -18000",
         &ops,
@@ -298,7 +305,7 @@ fn seed_886_no_exact_outcome_after_a_refusal_web_delete() {
 fn seed_320_ops() -> String {
     let mut ops = String::from("web create \"n1\" c1\nweb mkdir \"d5\"\n");
     for i in 3..=53 {
-        ops.push_str(&format!("web create \"d5/n{i}\" c{}\n", i + 9));
+        let _ = writeln!(ops, "web create \"d5/n{i}\" c{}", i + 9);
     }
     ops.push_str(
         "\"Desk\" delete \"d5\"\n\
@@ -328,19 +335,15 @@ fn seed_320_no_conflict_copy_per_round_of_a_kept_back_item() {
     let trace = run(&sc, Mutant::None);
     let found = check_trace(&trace, &CheckConfig::plan_defaults());
     assert!(found.is_empty(), "{found:?}");
-    let copies = trace
-        .steps
-        .last()
-        .map(|s| {
-            s.after
-                .server
-                .tree
-                .entries
-                .keys()
-                .filter(|p| p.contains(" (conflict "))
-                .count()
-        })
-        .unwrap_or(0);
+    let copies = trace.steps.last().map_or(0, |s| {
+        s.after
+            .server
+            .tree
+            .entries
+            .keys()
+            .filter(|p| p.contains(" (conflict "))
+            .count()
+    });
     assert_eq!(copies, 0, "the kept-back item's copy waits with it");
 }
 
@@ -442,10 +445,11 @@ fn seed_1236_a_kept_back_file_replaced_by_a_folder_locally() {
     let mut ops = format!("{device} mkdir \"d9\"\n");
     let mut chain = String::new();
     for i in 2..=18 {
-        chain.push_str(&format!("/n{i}"));
-        ops.push_str(&format!("{device} mkdir \"d9{chain}\"\n"));
+        let _ = write!(chain, "/n{i}");
+        let _ = writeln!(ops, "{device} mkdir \"d9{chain}\"");
     }
-    ops.push_str(&format!(
+    let _ = write!(
+        ops,
         "{device} create \"d9{chain}/n19\" c8\n\
          web rename \"d9\" \"d10\"\n\
          admin refuse \"d10{chain}/n19\" virus\n\
@@ -453,7 +457,7 @@ fn seed_1236_a_kept_back_file_replaced_by_a_folder_locally() {
          {device} delete \"d10{chain}/n19\"\n\
          {device} mkdir \"d10{chain}/n19\"\n\
          settle"
-    ));
+    );
     passes(&format!("device {device} ext4 +3600"), &ops);
 }
 
@@ -568,14 +572,21 @@ fn seed_3437_r8_a_file_moved_out_of_a_deleted_folder_survives() {
     );
 }
 
-/// Seed 1439 (I10 reported wrongly, by a check tightened in this work).
-/// A checker fault, in `check_i10`: everything inside a listed folder
-/// was held to "left untouched", also a synced folder the person had
-/// moved into it. That move is refused (the folder stays local in a
-/// read-only mount) and R18 undoes it: the item goes back to where
-/// Hearth has it. Fixed: an entry that leaves a listed folder for the
-/// place the synced tree records it at was moved back, not touched.
-/// Seed 1819 is the same.
+/// Seed 1439, one of the six open findings of 2026-11-24 (I8: Hearth's
+/// folder `n3` not on the device and not listed). A fault of the merge:
+/// the person moved a synced folder into a folder that stays local in a
+/// read-only mount, and the merge left the move in place, listed on the
+/// device's path only, so Hearth's folder had nothing on the device
+/// that stood for it. 3.5's row was read as
+/// "out of or within" a read-only folder only; R18 completes it ("out
+/// of, within or into ... undone on the device: the item goes back to
+/// where Hearth has it"). Fixed in `reconcile`, stage 3.
+///
+/// The fix then showed a checker fault, in `check_i10`: everything
+/// inside a listed folder was held to "left untouched", also the synced
+/// folder being moved back out of it. Fixed: an entry that leaves a
+/// listed folder for the place the synced tree records it at was moved
+/// back, not touched. Seed 1819 is the same.
 #[test]
 fn seed_1439_an_undone_move_out_of_a_listed_folder() {
     passes(
@@ -1043,5 +1054,152 @@ web mkdir "d1"
 web retype "d1/d6" c70
 settle
 "#,
+    );
+}
+
+/// Seed 1383, one of the six open findings of 2026-11-24 (I1, I2, I10:
+/// the device's unsent edit was replaced by a folder). A stand-in fault:
+/// Hearth refuses writes to `n1`, so the device's edit is kept back; the
+/// web then turns `n1` into a folder, which is a new entry, and the
+/// stand-in kept back only the entries it already knew at the refused
+/// path. The new folder was put on top of the kept-back file. Fixed in
+/// tests/common (`hold_back`): every entry whose path on either side,
+/// before or after the round, lies under a refused or denied path is
+/// kept back. The merge and the checkers were right: all three
+/// guarantees named the loss.
+#[test]
+fn seed_1383_a_folder_made_on_hearth_does_not_land_on_a_kept_back_edit() {
+    passes(
+        "device \"Lap\" ext4 -18000",
+        "\"Lap\" create \"n1\" c5\n\
+         admin refuse \"n1\" locked\n\
+         \"Lap\" edit \"n1\" c7\n\
+         web retype \"n1\" c8\n\
+         settle",
+    );
+}
+
+/// Seed 1300, one of the six open findings of 2026-11-24 (I7: "content
+/// c2 ... is on Hearth again"). A checker fault, in
+/// `outcome::check_versions`: a change the device could not send because
+/// Hearth refuses writes at the file's path was excused by the path the
+/// file has on the device. Here the person renamed the file away from
+/// the refused path and then deleted it; the entry on Hearth is still at
+/// the refused path and cannot be deleted. Fixed: from the refusal on,
+/// what Hearth holds under the refused path may stay (I10: "left
+/// untouched on the side that has them"), wherever the device's copy
+/// went.
+#[test]
+fn seed_1300_a_refused_file_renamed_and_deleted_on_the_device_stays_on_hearth() {
+    passes(
+        "device \"My:PC|with a name over thirty characters\" fat +46800",
+        "web create \"n1\" c2\n\
+         admin refuse \"n1\" quota\n\
+         \"My:PC|with a name over thirty characters\" rename \"n1\" \"n2\"\n\
+         \"My:PC|with a name over thirty characters\" delete \"n2\"\n\
+         settle",
+    );
+}
+
+/// Seed 562 (the stand-in panicked: two items at one name on Hearth). A
+/// stand-in fault and a checker fault. Hearth has a folder `README` and
+/// a file `readme`, which waits on this NTFS device for its name. The
+/// person renames the folder to `readme`: now two items want one name on
+/// Hearth, and by the creation rows of 3.5 ("one side created a name the
+/// other side moved a node to") the folder keeps it and the file becomes
+/// a conflict copy, a rename on Hearth by the device that meets the
+/// clash (R11). The stand-in sent the folder's move before the file had
+/// stepped aside. Fixed in tests/common (`push_to_server`): a write is
+/// sent only when Hearth can take it. And `check_i10` forbade every
+/// write to a Hearth item that waits for its name; it now lets the
+/// waiting item step aside for an item this device moves onto its very
+/// name, and still reports a rename that only makes it fit the device.
+#[test]
+fn seed_562_a_waiting_file_steps_aside_for_a_folder_renamed_onto_its_name() {
+    passes(
+        "device \"Desk\" ntfs +0",
+        "web create \"README\" c13\n\
+         web retype \"README\" c19\n\
+         web create \"readme\" c21\n\
+         \"Desk\" rename \"README\" \"readme\"\n\
+         settle",
+    );
+}
+
+/// Seed 563 (I3 reported wrongly: a folder deleted in one request "over
+/// an entry not as synced"). A checker fault, in `check_i3`: one device
+/// renamed a file inside a folder while another, offline, deleted the
+/// folder. The delete wins (D). The check asked that everything below
+/// the folder be in the synced tree under the same relative path; R27
+/// asks that every file in it hold the device's synced content "for
+/// that entry", and a renamed file is still that entry. Fixed: the
+/// contents are looked for in the whole synced tree, as for every other
+/// write. The stand-in was changed as well, to what 3.5 says of such a
+/// folder ("one request ... only when every node below it is unchanged
+/// on Hearth since the base; otherwise child by child").
+#[test]
+fn seed_563_a_folder_with_a_renamed_child_is_deleted_child_by_child() {
+    passes(
+        "device \"Lap\" hfsplus +0\n\
+         device \"Phone-1\" ext4 +46800",
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c1\n\
+         fault \"Phone-1\" offline\n\
+         \"Lap\" rename \"d1/n2\" \"d1/n3\"\n\
+         \"Phone-1\" delete \"d1\"\n\
+         settle",
+    );
+}
+
+/// Seed 1883, one of the six open findings of 2026-11-24 (I6: "content
+/// c4 removed from the device" after a restore). A stand-in fault and a
+/// checker fault; the FAT volume had no part in it. After the restore
+/// the device uploaded its file again, as the plan asks; then the web
+/// edited it, in a mount without versions. The stand-in replaced the
+/// device's file in two steps, the path empty in between (seed 341's
+/// fault: 3.7 step 4 is a swap), and `check_i6` took the empty step for
+/// a file deleted because of the restore. It also had no memory of what
+/// Hearth had held again since the restore, so a file uploaded again
+/// and then replaced or deleted by a person read as lost (seed 8005).
+/// Fixed in tests/common (old and new are swapped in one step) and in
+/// `check_i6`, which since R22 judges the whole resync without history:
+/// what leaves a disk's real names is among Hearth's current files or
+/// has been since the restore.
+#[test]
+fn seed_1883_a_file_uploaded_again_after_a_restore_and_then_edited_on_hearth() {
+    passes(
+        "device \"Desk\" fat +19800\n\
+         mount \"Team\" trash=yes versions=no perms=31 at-start=yes",
+        "web create \"Team/n2\" c4\n\
+         web rename \"Team/n2\" \"Team/n3\"\n\
+         admin restore\n\
+         web edit \"Team/n3\" c13\n\
+         settle",
+    );
+}
+
+/// Seed 1311, one of the six open findings of 2026-11-24 (I10: "listed
+/// item left untouched ... found None"). A fault of the trace's format
+/// and of the checker that read it. Two devices on APFS and the web
+/// make `README` and `readme` in one folder. The second device's own
+/// `README` loses to Hearth's and becomes a conflict copy; of Hearth's
+/// `README` and `readme`, which are one name on that volume, one waits,
+/// listed `name_clash`. A listing was then a path without a side, and
+/// `check_i10` took the listing of Hearth's waiting `README` for one of
+/// the device's own file at that path, which had rightly been renamed.
+/// Fixed: a listing names its side (`trace::ListedAt`), and no checker
+/// guesses it from a path.
+#[test]
+fn seed_1311_a_listing_of_hearths_item_is_not_one_of_the_devices_file_there() {
+    passes(
+        "device \"Desk\" apfs +0\n\
+         device \"Phone-1\" apfs +19800",
+        "web mkdir \"d1\"\n\
+         fault \"Desk\" offline\n\
+         fault \"Phone-1\" offline\n\
+         \"Phone-1\" create \"d1/README\" c8\n\
+         web create \"d1/readme\" c9\n\
+         \"Desk\" create \"d1/README\" c14\n\
+         settle",
     );
 }

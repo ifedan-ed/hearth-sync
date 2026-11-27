@@ -3,7 +3,13 @@
 //! scenario that provokes its defect, while the unbroken sync passes the
 //! same scenario clean.
 
+// Clippy's pedantic lints hold for the tests as for the library
+// (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
+#![warn(clippy::pedantic)]
+
 mod common;
+
+use std::fmt::Write as _;
 
 use common::{Mutant, run};
 use hearth_sync_model::check::{CheckConfig, Guarantee, check_i13, check_trace};
@@ -26,7 +32,7 @@ fn bites(mutant: Mutant, g: Guarantee, sc: &Scenario) {
         "the unbroken sync fails the scenario for {mutant:?}:\n{}",
         clean
             .iter()
-            .map(|v| v.to_string())
+            .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n")
     );
@@ -36,7 +42,7 @@ fn bites(mutant: Mutant, g: Guarantee, sc: &Scenario) {
         "{mutant:?} not caught by {g}; found:\n{}",
         found
             .iter()
-            .map(|v| v.to_string())
+            .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n")
     );
@@ -45,8 +51,7 @@ fn bites(mutant: Mutant, g: Guarantee, sc: &Scenario) {
         found
             .iter()
             .find(|v| v.guarantee == g)
-            .map(|v| v.to_string())
-            .unwrap_or_default()
+            .map_or_default(ToString::to_string)
     );
 }
 
@@ -226,7 +231,7 @@ fn i13_nondeterministic_log() {
 fn mass() -> Scenario {
     let mut ops = String::from("web mkdir \"m\"\n");
     for i in 0..60 {
-        ops.push_str(&format!("web create \"m/f{i}.txt\" c{i}\n"));
+        let _ = writeln!(ops, "web create \"m/f{i}.txt\" c{i}");
     }
     ops.push_str("settle\n\"A\" delete \"m\"\nconfirm \"A\"\nsettle");
     scenario(ONE, "", &ops)
@@ -381,11 +386,11 @@ fn i7_feed_read_when_settled() {
 }
 
 #[test]
-fn i8_engine_name_on_hearth_must_be_listed() {
+fn i10_engine_name_on_hearth_must_be_listed() {
     // R21 part 1: required on Hearth, not "listed or not".
     bites(
         Mutant::HidesEngineName,
-        Guarantee::I8,
+        Guarantee::I10,
         &scenario(ONE, "", "web create \"x.hearthtmp\" c1\nsettle"),
     );
 }
@@ -410,4 +415,113 @@ fn i2_unsynced_file_left_under_its_temporary_name() {
     // R24 (e): at a settled point no unsynced content is in the
     // temporary places.
     bites(Mutant::LeavesUnsyncedInTemp, Guarantee::I2, &conflict());
+}
+
+#[test]
+fn i7_feed_read_after_a_network_change() {
+    // R25: "When its host reports that the network changed, it ends its
+    // open wait and starts a new one, and nothing else."
+    bites(
+        Mutant::ReadsFeedOnNetworkChange,
+        Guarantee::I7,
+        &scenario(
+            ONE,
+            "",
+            "web create \"f.txt\" c1\nsettle\nfault \"A\" network-change\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i10_ignored_file_uploaded() {
+    // R16, R21 part 2: an ignored name is never uploaded.
+    bites(
+        Mutant::UploadsIgnored,
+        Guarantee::I10,
+        &scenario(ONE, "", "\"A\" create \"x.tmp\" c1\nsettle"),
+    );
+}
+
+#[test]
+fn i10_ignored_file_removed_with_its_folder() {
+    // 3.14: "a folder cannot be removed locally by sync while ignored
+    // files remain in it".
+    bites(
+        Mutant::RemovesIgnoredWithFolder,
+        Guarantee::I10,
+        &scenario(
+            ONE,
+            "",
+            "web mkdir \"d\"\nweb create \"d/a.txt\" c1\nsettle\n\"A\" create \"d/Thumbs.db\" c2\nweb delete \"d\"\nsettle",
+        ),
+    );
+}
+
+#[test]
+fn i10_failed_request_read_as_a_mount_gone() {
+    // R31: "Absent from the mounts answer means gone, and only that."
+    bites(
+        Mutant::ListsFailedMountAsGone,
+        Guarantee::I10,
+        &scenario(
+            ONE,
+            "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+            "web create \"Team/a.txt\" c1\nsettle\nfault \"A\" drop 1\nweb create \"Team/b.txt\" c2\nsettle",
+        ),
+    );
+}
+
+/// A delete made on the device while it was offline, not yet sent.
+fn unsent_delete(then: &str) -> Scenario {
+    scenario(
+        ONE,
+        "",
+        &format!(
+            "web create \"f.txt\" c1\nsettle\nfault \"A\" offline\n\"A\" delete \"f.txt\"\n{then}\nfault \"A\" online\nsettle"
+        ),
+    )
+}
+
+#[test]
+fn i6_unsent_delete_sent_after_a_restore() {
+    // R22: after a changed epoch the mount is resynced without its
+    // base; nothing is deleted on either side.
+    bites(
+        Mutant::EpochAsRetention,
+        Guarantee::I6,
+        &unsent_delete("admin restore"),
+    );
+}
+
+#[test]
+fn i12_delete_derived_after_a_lost_database() {
+    // R13: the device cannot tell "deleted here" from "never had it";
+    // the file comes back.
+    bites(
+        Mutant::DeletesAfterDbLoss,
+        Guarantee::I12,
+        &unsent_delete("fault \"A\" db-deleted"),
+    );
+}
+
+#[test]
+fn i2_rest_while_the_replaced_file_waits() {
+    // R24 (b): "the operation waits for nothing between the two steps:
+    // no request, no timer, no other operation, no person."
+    bites(Mutant::RestsDuringSwapWindow, Guarantee::I2, &conflict());
+}
+
+#[test]
+fn i10_folder_made_again_for_litter_must_be_listed() {
+    // R21 part 3: "made again on the device ... and listed once,
+    // `kept_for_ignored`".
+    bites(
+        Mutant::HidesKeptFolder,
+        Guarantee::I10,
+        &scenario(
+            ONE,
+            "",
+            "web mkdir \"d\"\nweb create \"d/a.txt\" c1\nweb create \"d/Thumbs.db\" c2\nsettle\n\"A\" delete \"d\"\nsettle",
+        ),
+    );
 }

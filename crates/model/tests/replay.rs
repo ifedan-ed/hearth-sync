@@ -2,15 +2,20 @@
 //! say, for reading a failure by hand.
 //!
 //! Three explicit settings, all optional. `MODEL_REPLAY` is the path of
-//! a scenario text file (docs/model.md, "The scenario format");
-//! `MODEL_REPLAY_SEED` is a seed of the generator, whose scenario is
-//! printed first, unshrunk. Without either the test does nothing; with
-//! both it refuses to guess. `MODEL_REPLAY_TRACE=1` also prints every
-//! step with what it changed.
+//! a scenario text file (docs/model.md, "The scenario format"), or of a
+//! folder, whose `*.txt` files are then replayed one after the other in
+//! the order of their names; `MODEL_REPLAY_SEED` is a seed of the
+//! generator, whose scenario is printed first, unshrunk. Without either
+//! the test does nothing; with both it refuses to guess.
+//! `MODEL_REPLAY_TRACE=1` also prints every step with what it changed.
 //!
 //! Invariant: this file judges nothing. It never fails for a violation
 //! (the property and regression tests do that); it fails only when the
 //! file cannot be read as a scenario or a setting is malformed.
+
+// Clippy's pedantic lints hold for the tests as for the library
+// (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
+#![warn(clippy::pedantic)]
 
 mod common;
 
@@ -75,34 +80,67 @@ fn print_trace(trace: &Trace) {
     }
 }
 
+/// Reads one scenario file.
+fn read(path: &std::path::Path) -> Scenario {
+    let shown = path.display();
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{shown}: {e}"));
+    Scenario::parse(&text).unwrap_or_else(|e| panic!("{shown}: {e}"))
+}
+
+/// The scenarios `MODEL_REPLAY` names, each with a name to print: the
+/// file itself, or every `*.txt` of the folder in the order of the names.
+fn named(path: &str) -> Vec<(String, Scenario)> {
+    let path = std::path::Path::new(path);
+    if !path.is_dir() {
+        return vec![(path.display().to_string(), read(path))];
+    }
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|file| file.extension().is_some_and(|x| x == "txt"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|file| (file.display().to_string(), read(file)))
+        .collect()
+}
+
 #[test]
 fn replay() {
-    let sc = match (
+    let scenarios = match (
         std::env::var("MODEL_REPLAY"),
         std::env::var("MODEL_REPLAY_SEED"),
     ) {
         (Err(_), Err(_)) => return,
         (Ok(_), Ok(_)) => panic!("set MODEL_REPLAY or MODEL_REPLAY_SEED, not both"),
-        (Ok(path), Err(_)) => {
-            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-            Scenario::parse(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
-        }
+        (Ok(path), Err(_)) => named(&path),
         (Err(_), Ok(seed)) => {
-            let seed = seed
+            let seed: u64 = seed
                 .parse()
                 .unwrap_or_else(|_| panic!("MODEL_REPLAY_SEED must be a number, got {seed:?}"));
             let sc = generate(seed, &GenConfig::small());
             eprintln!("{}", sc.to_text());
-            sc
+            vec![(format!("seed {seed}"), sc)]
         }
     };
-    let trace = run(&sc, Mutant::None);
-    if std::env::var("MODEL_REPLAY_TRACE").is_ok_and(|v| v == "1") {
-        print_trace(&trace);
-    }
-    let found = check_trace(&trace, &CheckConfig::plan_defaults());
-    eprintln!("{} steps, {} violations", trace.steps.len(), found.len());
-    for v in &found {
-        eprintln!("{v}");
+    let show_steps = std::env::var("MODEL_REPLAY_TRACE").is_ok_and(|v| v == "1");
+    for (name, sc) in &scenarios {
+        eprintln!("== {name}");
+        // A run that panics is a fault of the stand-in or of the merge:
+        // said, and the next scenario is still played.
+        let Ok(trace) = std::panic::catch_unwind(|| run(sc, Mutant::None)) else {
+            eprintln!("the run panicked");
+            continue;
+        };
+        if show_steps {
+            print_trace(&trace);
+        }
+        let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        eprintln!("{} steps, {} violations", trace.steps.len(), found.len());
+        for v in &found {
+            eprintln!("{v}");
+        }
     }
 }

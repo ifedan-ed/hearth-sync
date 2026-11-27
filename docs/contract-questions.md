@@ -181,38 +181,29 @@ Recorded so it is a choice, not an oversight; no question for the contract.
 
 ## From the reference model (crates/model), 2026-11-24
 
-M1 to M16 are ruled (the table above; sync.md 3.17) and the model now
-follows the rulings; the questions are kept below as asked. M17 is new.
+M1 to M16 are ruled (the first table above; sync.md 3.17, R1 to R19)
+and M17 is ruled by R21; the model follows all of them (docs/model.md,
+"The rulings R20 to R41, one by one"). The questions are kept below as
+asked. M18 and M19 are open: readings the model uses meanwhile.
 
-M17. The engine's own names and the ignore rules. Not ruled; the model
-rules on neither part.
+M17. The engine's own names and the ignore rules. Ruled: R21. As
+asked: (a) whether an item on Hearth with an engine name is listed
+`engine_name` or ignored and not listed; (b) what a rename into or out
+of an ignored name means, by a rename or by a move into or out of a
+folder with such a name, on either side.
 
-(a) R16 puts `*.hearthtmp` and `/.hearthsync/` in the default ignore
-list, and ignored names "are not listed as problems"; R14 says one
-found on Hearth "is listed `engine_name`". Which holds for an item on
-Hearth whose name is an engine name: listed `engine_name`, or ignored
-and not listed? Meanwhile, in the model: on a device such names are
-ignored (never uploaded, never listed); on Hearth's side the merge
-lists them `engine_name`, never downloads them; the checkers accept
-either (I10 lets an `engine_name` listing stand on an ignored name and
-does not require it).
-
-(b) What happens when an item that is synced gets an ignored name, or
-an item with an ignored name gets a name that is not ignored: by a
-rename (`report.txt` to `report.tmp`, or the reverse), or by a move
-into or out of a folder whose name is ignored (a synced folder moved
-into `.DS_Store/`), on the device or on Hearth. R16 says an ignored
-name is "never uploaded, never downloaded, never deleted"; it does not
-say whether the other side's copy under the old name stays (the item
-then lives on under two names for good), is deleted (the rename read
-as a delete, against "never deleted" only if the ignored copy is the
-one deleted), or follows (the rename synced, against "never uploaded").
-Meanwhile, in the model: an item whose name is ignored on either side
-is outside sync on both, each side keeps what it has, and I8 does not
-excuse the copy left under the old name, so the checkers would report
-such a run. The generator therefore makes no such rename or move (a
-test holds it to that), and no checker's verdict rests on this reading
-until it is ruled.
+How the model follows the ruling: the names outside sync (the default
+ignore list and the engine's own names, as the volume compares them)
+are left out of the device's tree and of Hearth's before anything is
+compared; an entry on Hearth that bears an engine name is listed
+`engine_name`, and a checker requires it. One point the ruling does not
+say in so many words, read from its parts together: an item Hearth
+renames to an engine name is treated like one renamed to any ignored
+name (for this device it was deleted on Hearth; an edit here goes up
+as a new file under the old name), because the two engine patterns are
+in every root's list (3.14) and part 2 leaves ignored names out of both
+pictures; it is not kept under its old name as R10 keeps a name the
+device cannot hold. The model did the latter until this ruling.
 
 M18. Readings the model uses where the plan has no sentence, found by
 the random runs of 2026-11-25. None is ruled; each is the reading that
@@ -246,6 +237,79 @@ the listing, they do not require this behaviour of an engine that
 finds another way to leave the item untouched.)
 
 Asked: are these the intended behaviours?
+
+M19. Readings the model uses in following R20 to R41, where a ruling
+leaves room. None is ruled; each has a test that states it.
+
+(a) R25 and R20: the hash check once settled. R25 lists what a settled
+device sends "and nothing else"; R20 has a holding-area entry emptied
+on "the hash check finding its bytes in a current file", which for an
+entry without a recorded basis comes days after the device settled.
+`/sync/hashes/have` is not in R25's list. Reading: R25's list is
+complete, so a hash check at a settled point is reported (I7); an
+engine checks while it is syncing anyway. Asked: may a settled device
+send the hash check for a holding-area entry, and how often?
+(check.rs, `settled_may_send`.)
+
+(b) R25: the slow retry. "The slow timer's retry of an item it lists
+as waiting for a lock, quota or the scanner." Reading: a write to
+Hearth (an upload, or a write of contract section 9) at or below a
+path the device lists `refused:locked`, `refused:quota` or
+`refused:scan_unavailable`; never a download, never an item refused
+for a virus or for rights. An ack is counted (at most one per mount
+the person has) and so is a rotation (at most one) between a settled
+point and the next event that gives a device something to do; "when it
+is due" is not observable. (check.rs, `Quiet`; unit tests
+`r25_...`.)
+
+(c) R24 (b) for a judge. "The operation waits for nothing between the
+two steps: no request, no timer, no other operation, no person", and
+"other operations may run in between". A trace does not say which
+operation a request belongs to. Reading: while a replaced, unsynced
+content is under its temporary name, the device does not send
+`/sync/wait` (that is the engine at rest), and after a crash sends no
+request at all before the content is out ((d)); any other request is
+taken for another operation's. (check.rs, `check_i2`.)
+
+(d) R22: what "nothing is deleted on either side" lets a device do
+later. A resync without history deletes nothing, but news that arrive
+after it do (someone deletes a file on Hearth an hour later). Reading,
+from the restore (or the lost database) to the next settled point: a
+content leaves a disk's real names only if Hearth's current files hold
+it or have held it since the loss; a content is removed from Hearth's
+current files only if that device's own person replaced, deleted or
+took it out of sync since the loss, or it is still among Hearth's
+current files afterwards. A delete or an edit made before the loss and
+not sent by then is not sent after it (R13). (check.rs,
+`resync_without_history`.)
+
+(e) R21 part 3: how long a folder "made again on the device ... and
+listed once" stays listed. Reading: the listing is required at the
+settled point after the person's delete while the folder is empty on
+the device, and is true for as long as Hearth holds in the folder
+something this device does not sync. (check.rs,
+`unlisted_kept_folders`; listing.rs.)
+
+(f) R27, "for that entry", in a trace that names entries by path.
+Reading: the content a write removes must be in the device's synced
+tree, at any path; and "both had" is read over the run so far. An
+entry's identity is not observable from paths once either side has
+renamed it. Asked: should a trace carry Hearth's entry ids, so that
+both rules can be judged entry by entry? (docs/model.md, "The
+checkers", the two limits.)
+
+(g) A waiting item that steps aside. A file on Hearth waits for its
+name on a case-insensitive device (the second of a name clash); the
+person then renames the item that holds the name on the device so that
+it takes the waiting file's exact name on Hearth. Reading: two items
+want one name on Hearth, the creation rows of 3.5 apply ("one side
+created a name the other side moved a node to"), and the file becomes
+a conflict copy by a rename on Hearth from that device (R11), although
+3.8 says the engine never renames a file on Hearth because a device
+cannot hold its name: here Hearth itself cannot hold both.
+(regressions.rs, seed 562.)
+
+Asked: are these the intended readings?
 
 Questions on the plan (docs/sync.md) as much as on the contract, numbered
 M1 and on. Each gives the reading the model uses meanwhile.

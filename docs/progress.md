@@ -2,6 +2,77 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27: the model follows R1 to R41 (sync-model, branch model-3, not merged)
+
+Built against the plan and the contract as they stand in the Hearth
+repository at 64ab0a8b (docs/sync.md 3.17 with R1 to R41;
+docs/sync-api.md with changelog (f) and (g)). `CONTRACT` is not moved
+here: it pins what the engine and the simulated server implement.
+
+Done (crates/model; docs/model.md has each rule, and a table of R20 to
+R41 with what the model does about each or why it is not touched):
+
+- R21: names outside sync (the ignore list and the engine's own names)
+  are left out of both trees in the merge and in every comparison; an
+  engine name on Hearth must be listed; nothing outside sync is the
+  subject of a request or changed by an engine step; a folder's delete
+  is judged by R27 for every file in it and takes along nothing the
+  device lists as kept; a folder made again for what Hearth holds in it
+  is listed `kept_for_ignored`.
+- R22 (and R13): from a restore, or a lost database, to the next settled
+  point a device is judged as one without history: it takes away only
+  what later news justify (I6, I12).
+- R24: I2's window: an unsynced content at no real name only under a
+  journalled temporary name, never at a settled point, never in `held/`
+  unless listed `recovered`; no rest while it waits, no request after a
+  crash before it is out. `DeviceView::temporary` apart from `holding`.
+- R25: what a settled device sends, counted; `fault <device>
+  network-change` as a scenario op, generated.
+- R27: I3 from `Write.before`, Hearth's tree before the step and the
+  device's synced tree before the step; the synced tree takes only what
+  both sides had.
+- R31, R37: a folder is listed `no_longer_shared` only for a mount that
+  left; a held copy is judged by what Hearth's trash holds, never by a
+  mount's flag.
+- The six findings of 2026-11-24 are settled, each with its shrunk
+  scenario under the seed's name in tests/regressions.rs: 1359 and 1383
+  the stand-in, 1300 a checker, 1439 the merge (R18) and then a checker,
+  1883 the stand-in and a checker, 1311 the trace's format (a listing
+  did not name its side) and the checker that read it. Two more found
+  on the way: seeds 562 and 563.
+- The draft left on this branch by the stopped attempt was read against
+  the plan and the contract. Kept: the listings module, the sides of a
+  listing, the shared trees of a trace, the bounded runner, the
+  regression archive. Changed: engine names on Hearth are filtered like
+  ignored names (the draft kept an R10 pair for them, and its own
+  checker then forbade what its merge did); the folder delete check and
+  the swap-window check asked more than their rulings; R27's second
+  rule read "both had" at one step only; a mount that left by a restore
+  was not known to have left; the stand-in sent writes in an order
+  Hearth would refuse and recorded its commit at no step of its own.
+- ci/cargo.sh passes MODEL_SEEDS, MODEL_FIRST_SEED and the model's other
+  settings into its container.
+- Clippy's pedantic lints hold for the library and for the tests (they
+  were switched on by the draft but not followed: 172 findings in the
+  library).
+
+The generator changed (a network change now and then, one more fault
+kind, one more refusal code), so a seed names another scenario than it
+did; the archive keeps scenarios as text and is not affected.
+
+PROGRESS_NUMBERS
+
+Open: the readings M18 and M19 of docs/contract-questions.md (the hash
+check once settled; the slow retry; R24 (b) for a judge; what a resync
+without history may still take away; how long a kept folder stays
+listed; entries by path; a waiting item that steps aside). Not done:
+the exact outcome is not computed for windows with a restore or a lost
+database (the general checks judge them); a trace has no entry ids
+(M19 (f)).
+
+Waiting: the reviewer's reading before merge. The simulator adapts to
+the public changes listed in the hand-over.
+
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
 Docs only; nothing built here. The questions of

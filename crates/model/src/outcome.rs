@@ -15,7 +15,8 @@
 //!   not fixed, so the outcome is a set, described by versions. Each
 //!   content a person made is "live" until a person who saw it replaced
 //!   or deleted it. At a settled point every live content is somewhere
-//!   people can see it (on Hearth, or on a device as a listed item): that
+//!   people can see it (on Hearth, on a device as a listed item or under
+//!   a name outside sync, or in a holding area listed `recovered`): that
 //!   is I1. And Hearth holds no content that is not live: a delete or an
 //!   edit a person made against what they saw is never undone (I7, "the
 //!   settled outcome"). Which version keeps the name and which becomes
@@ -43,9 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::apply::{Namespace, apply_act, lookup};
-use crate::check::{
-    Guarantee, Violation, act_content, find_on_side, side_key, side_tree,
-};
+use crate::check::{Guarantee, Violation, act_content, find_on_side, side_key, side_tree};
 use crate::listing::Listings;
 use crate::name::name_key;
 use crate::reconcile::{DeviceContext, MountRule, Settled, perms, reconcile};
@@ -54,6 +53,7 @@ use crate::trace::{Event, RootState, Shared, Snapshot, Trace};
 use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
 
 /// Runs the settled-outcome checks over a trace.
+#[must_use]
 pub fn check_outcomes(trace: &Trace) -> Vec<Violation> {
     let mut out = check_versions(trace);
     out.extend(check_exact(trace));
@@ -103,9 +103,9 @@ fn right_needed(act: &Act) -> u8 {
 }
 
 /// One file a person's act replaced or deleted.
-struct Replaced {
+pub(crate) struct Replaced {
     /// The content it held.
-    hash: Hash,
+    pub(crate) hash: Hash,
     /// Its path as that side spells it.
     path: String,
     /// The folder it was deleted with, when the act deleted a folder and
@@ -242,6 +242,31 @@ impl Unsent {
         })
     }
 
+    /// The contents Hearth holds, at this moment, under a name that is
+    /// outside sync for the device with `volume` (an ignored name, one of
+    /// the engine's own). Renamed so on Hearth, the file "was deleted on
+    /// Hearth" for this device (3.17, R21 part 2): its person's edit goes
+    /// up as a new file under the old name (row B) and their delete has
+    /// nothing left to delete, while the entry under the ignored name is
+    /// "never uploaded, downloaded, deleted, moved or overwritten" and
+    /// keeps the old content.
+    fn outside_sync<'a>(
+        &'a self,
+        hearth: &'a crate::trace::ServerView,
+        volume: crate::name::Volume,
+    ) -> impl Iterator<Item = &'a Hash> {
+        self.files.iter().filter_map(move |(h, _, _)| {
+            hearth
+                .tree
+                .entries
+                .iter()
+                .any(|(p, k)| {
+                    k.hash() == Some(h) && crate::check::outside_sync(&hearth.tree, p, volume)
+                })
+                .then_some(h)
+        })
+    }
+
     /// The contents Hearth holds, at this moment, in a mount whose
     /// rights refuse the act that replaced them. The rights that count
     /// are those of the place the file has on Hearth when the change
@@ -273,7 +298,7 @@ impl Unsent {
 /// The files a person's act replaces or deletes: what that side held
 /// at the act's target just before (what the person saw), the target
 /// found the way that side compares names.
-fn superseded(
+pub(crate) fn superseded(
     devices: &[crate::scenario::DeviceSpec],
     act: &Act,
     side: &Side,
@@ -285,9 +310,11 @@ fn superseded(
     // The entry the person means, by its path as stored.
     let target = |path: &str| {
         let want = side_key(volume, path);
-        tree.entries
-            .get_key_value(path)
-            .or_else(|| tree.entries.iter().find(|(p, _)| side_key(volume, p) == want))
+        tree.entries.get_key_value(path).or_else(|| {
+            tree.entries
+                .iter()
+                .find(|(p, _)| side_key(volume, p) == want)
+        })
     };
     let path = match act {
         Act::Edit { path, .. } | Act::Delete { path } | Act::Retype { path, .. } => path,
@@ -353,9 +380,27 @@ fn keep_what_differs(
     }
 }
 
+/// The contents a device holds in its holding area listed `recovered`
+/// (3.17, R24 (e)): after a crash inside the swap's window and a lost
+/// database nothing names the file's path any more; it "goes to
+/// `held/`, is listed `recovered`, and is never emptied by the engine".
+/// That listing is where the person finds the version, so it counts as
+/// kept like any listed item.
+fn recovered(d: &crate::trace::DeviceView) -> impl Iterator<Item = &Hash> {
+    d.listed.iter().filter_map(|(at, code)| match at {
+        crate::trace::ListedAt::Held(h) if code == "recovered" && d.holding.contains(h) => Some(h),
+        _ => None,
+    })
+}
+
 /// The general statement (see the module comment): at every `Settled`,
 /// every live content is visible somewhere (I1), and Hearth holds no
 /// content a person replaced or deleted (I7).
+// One arm per kind of event, all reading and writing the same few
+// sets (what is live, what may stay, what is unsent): the rule for each
+// event is found in one place, beside the ruling it comes from.
+#[allow(clippy::too_many_lines)]
+#[must_use]
 pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut live = initial_live(&trace.start);
@@ -427,11 +472,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     let place = hearth_place(side, &file, before, made_here, volume);
                     let h = file.hash;
                     if let Side::Device(d) = side {
-                        unsent
-                            .entry(d.clone())
-                            .or_default()
-                            .files
-                            .push((h.clone(), nfc_path(&file.path), right_needed(act)));
+                        unsent.entry(d.clone()).or_default().files.push((
+                            h.clone(),
+                            nfc_path(&file.path),
+                            right_needed(act),
+                        ));
                     }
                     if let Some(folder) = file.with_folder {
                         with_folder.push((h.clone(), nfc_path(&folder)));
@@ -445,7 +490,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
                 if let Side::Device(d) = side {
                     if let Act::Rename { from, to } = act {
-                        unsent.entry(d.clone()).or_default().renamed(volume, from, to);
+                        unsent
+                            .entry(d.clone())
+                            .or_default()
+                            .renamed(volume, from, to);
                     }
                     made.entry(d.clone()).or_default().note(act);
                 }
@@ -625,7 +673,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 for (name, d) in &after.devices {
                     let listings = Listings::of(d);
                     let outside = |p: &str| match trace.scenario.device(name) {
-                        Some(spec) => crate::check::outside_sync_on_device(&d.tree, p, spec.volume),
+                        Some(spec) => crate::check::outside_sync(&d.tree, p, spec.volume),
                         None => crate::check::ignored_path(&d.tree, p),
                     };
                     for (p, k) in &d.tree.entries {
@@ -636,6 +684,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             visible.insert(h.clone());
                         }
                     }
+                    visible.extend(recovered(d).cloned());
                 }
                 for h in live.keys().filter(|h| !visible.contains(*h)) {
                     out.push(Violation {
@@ -675,7 +724,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     // keeps them, like listed ones (seed 2254: a copy
                     // under an ignored name was live but not counted).
                     let outside = |p: &str| match trace.scenario.device(name) {
-                        Some(spec) => crate::check::outside_sync_on_device(&d.tree, p, spec.volume),
+                        Some(spec) => crate::check::outside_sync(&d.tree, p, spec.volume),
                         None => crate::check::ignored_path(&d.tree, p),
                     };
                     for (p, k) in &d.tree.entries {
@@ -685,8 +734,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             *seen.entry(h.clone()).or_insert(0) += 1;
                         }
                     }
+                    for h in recovered(d) {
+                        *seen.entry(h.clone()).or_insert(0) += 1;
+                    }
                 }
-                for (h, n) in live.iter_mut() {
+                for (h, n) in &mut live {
                     *n = (*n).min(seen.get(h).copied().unwrap_or(0)).max(1);
                 }
                 retired.clear();
@@ -701,6 +753,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             may_stay.extend(changes.under(&refused).cloned());
             if let Some(paths) = denied.get(device) {
                 may_stay.extend(changes.under(paths).cloned());
+            }
+            if let Some(spec) = trace.scenario.device(device) {
+                may_stay.extend(
+                    changes
+                        .outside_sync(&step.after.server, spec.volume)
+                        .cloned(),
+                );
             }
         }
         // R8 (3.17): "an item that one side moved out of a folder which
@@ -783,6 +842,7 @@ impl Window {
 
 /// The exact statement (see the module comment), at every `Settled`
 /// that ends a window where it applies.
+#[must_use]
 pub fn check_exact(trace: &Trace) -> Vec<Violation> {
     exact_windows(trace).0
 }
@@ -790,6 +850,7 @@ pub fn check_exact(trace: &Trace) -> Vec<Violation> {
 /// The exact statement's violations, and how many settled points it
 /// applied to (the rest are left to the general statement): for the
 /// coverage report.
+#[must_use]
 pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
     let mut compared = 0usize;
     let mut out = Vec::new();
@@ -853,7 +914,8 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 FaultOp::Online => {
                     w.came_online.insert(device.clone());
                 }
-                FaultOp::Drop(_)
+                FaultOp::NetworkChange
+                | FaultOp::Drop(_)
                 | FaultOp::Stall(_)
                 | FaultOp::LoseAnswer(_)
                 | FaultOp::Crash(_)
@@ -1086,7 +1148,7 @@ fn device_candidates(s: &Settled) -> Vec<PathTree> {
 /// The differences between an expected and an observed tree, as
 /// violations of I7 (the settled outcome), one per path.
 fn tree_diff(
-    i: usize,
+    step: usize,
     device: Option<&String>,
     expected: &PathTree,
     observed: &PathTree,
@@ -1097,21 +1159,21 @@ fn tree_diff(
         .keys()
         .chain(observed.entries.keys())
         .collect();
-    for p in paths {
-        let (e, o) = (expected.get(p), observed.get(p));
-        let same = match (e, o) {
-            (Some(a), Some(b)) => a.same_content(b),
+    for path in paths {
+        let (wanted, seen) = (expected.get(path), observed.get(path));
+        let same = match (wanted, seen) {
+            (Some(one), Some(other)) => one.same_content(other),
             (None, None) => true,
             _ => false,
         };
         if !same {
             out.push(Violation {
                 guarantee: Guarantee::I7,
-                step: Some(i),
+                step: Some(step),
                 device: device.cloned(),
-                path: Some(p.clone()),
-                expected: format!("the model's settled outcome: {}", show(e)),
-                found: show(o),
+                path: Some(path.clone()),
+                expected: format!("the model's settled outcome: {}", show(wanted)),
+                found: show(seen),
             });
         }
     }
@@ -1147,7 +1209,10 @@ mod tests {
         Shared::new(t)
     }
 
-    fn snapshot(hearth: &[(&str, &str)], devices: &[(&str, &[(&str, &str)], RootState)]) -> Snapshot {
+    /// A device of a test snapshot: its name, its files, its root.
+    type Disk<'a> = (&'a str, &'a [(&'a str, &'a str)], RootState);
+
+    fn snapshot(hearth: &[(&str, &str)], devices: &[Disk<'_>]) -> Snapshot {
         let mut mounts = BTreeMap::new();
         mounts.insert(
             String::new(),
@@ -1223,7 +1288,10 @@ mod tests {
                         device: "B".into(),
                         fault: FaultOp::RootReplaced,
                     },
-                    snapshot(only_f, &[("A", only_f, present), ("B", &[], RootState::Replaced)]),
+                    snapshot(
+                        only_f,
+                        &[("A", only_f, present), ("B", &[], RootState::Replaced)],
+                    ),
                 ),
                 step(
                     Event::Confirm { device: "B".into() },
@@ -1243,6 +1311,9 @@ mod tests {
                 .any(|v| v.guarantee == Guarantee::I1 && v.expected.contains("c2")),
             "{found:?}"
         );
-        assert!(!found.iter().any(|v| v.expected.contains("c1")), "{found:?}");
+        assert!(
+            !found.iter().any(|v| v.expected.contains("c1")),
+            "{found:?}"
+        );
     }
 }

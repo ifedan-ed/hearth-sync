@@ -128,8 +128,9 @@ fn mentions_device(op: &Op, device: &str) -> bool {
         Op::Person {
             side: Side::Device(d),
             ..
-        } => d == device,
-        Op::Fault { device: d, .. } | Op::Confirm { device: d } => d == device,
+        }
+        | Op::Fault { device: d, .. }
+        | Op::Confirm { device: d } => d == device,
         _ => false,
     }
 }

@@ -54,6 +54,7 @@ pub enum Kind {
 
 impl Kind {
     /// The content hash of a file, `None` for a folder.
+    #[must_use]
     pub fn hash(&self) -> Option<&Hash> {
         match self {
             Kind::File { hash, .. } => Some(hash),
@@ -62,12 +63,14 @@ impl Kind {
     }
 
     /// Whether this is a folder.
+    #[must_use]
     pub fn is_folder(&self) -> bool {
         matches!(self, Kind::Folder)
     }
 
     /// Equal as content: same kind and, for files, same hash. Times are
     /// not content (sync.md 3.5.1: "Never for a difference in times").
+    #[must_use]
     pub fn same_content(&self, other: &Kind) -> bool {
         match (self, other) {
             (Kind::Folder, Kind::Folder) => true,
@@ -98,16 +101,19 @@ pub struct IdTree {
 
 impl IdTree {
     /// An empty tree (just the root).
+    #[must_use]
     pub fn new() -> Self {
         IdTree::default()
     }
 
     /// The node `id`, if this tree holds it.
+    #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id)
     }
 
     /// Whether this tree holds `id` (the root always counts as held).
+    #[must_use]
     pub fn has(&self, id: NodeId) -> bool {
         id == ROOT || self.nodes.contains_key(&id)
     }
@@ -125,6 +131,7 @@ impl IdTree {
     }
 
     /// The ids of the nodes directly in `folder`, in id order.
+    #[must_use]
     pub fn children(&self, folder: NodeId) -> Vec<NodeId> {
         self.nodes
             .iter()
@@ -134,6 +141,7 @@ impl IdTree {
     }
 
     /// `id` and every node below it.
+    #[must_use]
     pub fn subtree(&self, id: NodeId) -> BTreeSet<NodeId> {
         let mut out = BTreeSet::new();
         let mut todo = vec![id];
@@ -146,6 +154,7 @@ impl IdTree {
     }
 
     /// The node directly in `folder` whose name is exactly `name`.
+    #[must_use]
     pub fn child_named(&self, folder: NodeId, name: &str) -> Option<NodeId> {
         self.nodes
             .iter()
@@ -156,6 +165,7 @@ impl IdTree {
     /// The names from the root down to `id`, or `None` when a parent is
     /// missing or the parents loop (a malformed tree; the model's own
     /// trees never are, and an observed one is reported, not trusted).
+    #[must_use]
     pub fn path(&self, id: NodeId) -> Option<Vec<String>> {
         let mut names = Vec::new();
         let mut at = id;
@@ -172,6 +182,7 @@ impl IdTree {
     }
 
     /// The node at `path` (names from the root), if any.
+    #[must_use]
     pub fn at_path(&self, path: &[String]) -> Option<NodeId> {
         let mut at = ROOT;
         for name in path {
@@ -182,6 +193,7 @@ impl IdTree {
 
     /// The same tree by path. Nodes whose path cannot be formed (see
     /// [`IdTree::path`]) are left out.
+    #[must_use]
     pub fn to_paths(&self) -> PathTree {
         let mut out = PathTree::default();
         for (id, node) in &self.nodes {
@@ -210,6 +222,7 @@ impl IdTree {
     }
 
     /// One more than the largest id in use: a fresh id for this tree.
+    #[must_use]
     pub fn next_id(&self) -> NodeId {
         self.nodes.keys().next_back().map_or(1, |id| id + 1)
     }
@@ -226,11 +239,13 @@ pub struct PathTree {
 
 impl PathTree {
     /// An empty tree.
+    #[must_use]
     pub fn new() -> Self {
         PathTree::default()
     }
 
     /// The entry at `path`.
+    #[must_use]
     pub fn get(&self, path: &str) -> Option<&Kind> {
         self.entries.get(path)
     }
@@ -241,6 +256,7 @@ impl PathTree {
     }
 
     /// Every file's hash, with how many files hold it.
+    #[must_use]
     pub fn hash_counts(&self) -> BTreeMap<Hash, usize> {
         let mut out = BTreeMap::new();
         for kind in self.entries.values() {
@@ -252,6 +268,7 @@ impl PathTree {
     }
 
     /// Whether any file here holds `hash`.
+    #[must_use]
     pub fn holds(&self, hash: &str) -> bool {
         self.entries
             .values()
@@ -261,6 +278,7 @@ impl PathTree {
     /// The same tree with every name in NFC: how a device's tree is
     /// compared with Hearth's (I8: "names are equal as byte strings in
     /// NFC").
+    #[must_use]
     pub fn nfc(&self) -> PathTree {
         PathTree {
             entries: self
@@ -273,6 +291,7 @@ impl PathTree {
 
     /// The tree as id nodes, numbering from `first_id` in path order (so
     /// the same paths always get the same ids).
+    #[must_use]
     pub fn to_ids(&self, first_id: NodeId) -> IdTree {
         let mut tree = IdTree::new();
         let mut ids: BTreeMap<&str, NodeId> = BTreeMap::new();
@@ -299,16 +318,19 @@ pub fn nfc_path(path: &str) -> String {
 }
 
 /// The folder part of a path ("" at the top).
+#[must_use]
 pub fn parent_path(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
 /// The last name of a path.
+#[must_use]
 pub fn base_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, n)| n)
 }
 
 /// `parent/name`, or `name` at the top.
+#[must_use]
 pub fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         name.to_string()
@@ -318,6 +340,7 @@ pub fn join(parent: &str, name: &str) -> String {
 }
 
 /// Whether `path` is `ancestor` or lies below it.
+#[must_use]
 pub fn is_within(path: &str, ancestor: &str) -> bool {
     ancestor.is_empty()
         || path == ancestor

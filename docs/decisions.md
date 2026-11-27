@@ -2,6 +2,46 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: the model follows R20 to R41 (sync-model)
+
+- A checker asks what a ruling says and no more. Two checks of the
+  draft asked more than their ruling and were cut back: a folder's
+  delete was held to the same relative paths in the synced tree (R27
+  asks for the files' contents "for that entry", and a renamed file is
+  still that entry), and no request at all was allowed while a replaced
+  file waits under its temporary name (R24: "other operations may run
+  in between"). The stand-in passing a check is no proof the check is
+  sound for an engine: each rule is read against the ruling's words.
+- The engine's own names are left out of Hearth's tree as well as the
+  device's (R21: the two patterns are in every root's list), and listed
+  where Hearth has them. An item Hearth renames to one is deleted on
+  Hearth for this device, like one renamed to any ignored name; it is
+  not an R10 pair.
+- A trace names entries by path. Where a ruling speaks of an entry
+  (R27), the checker looks for the content in the device's whole synced
+  tree, and reads "both had" over the run so far: sound for every
+  engine, blind only where equal contents sit in two places
+  (docs/model.md says so; contract-questions M19 (f) asks for ids).
+- One new scenario op, `fault <device> network-change` (R25: "a
+  network change is a recorded op"), because I7 must know that the
+  event gives a device nothing to do. A restore the server does not
+  notice, an act behind Hearth's back and a storage that is down need
+  no event of the model: a judge sees them as `admin restore`, as the
+  web person's act and as nothing (docs/model-needs.md).
+- From a restore or a lost database to the next settled point a device
+  is judged as one without history (R22, R13): it takes away only what
+  later news justify. What that lets it do is a reading
+  (contract-questions M19 (d)).
+- Rules the stand-in cannot provoke (a crash inside the swap, a holding
+  area emptied, the slow timer) are proven on traces written by hand,
+  once broken and once kept, in the unit tests of check.rs; the
+  scenarios the rulings name as tests are in tests/rulings.rs, with the
+  outcome each ruling states.
+- The stand-in sends a write only when Hearth can take it, deletes a
+  folder child by child unless nothing below it changed since the base
+  (3.5), and records each round's commit as a step, so that the synced
+  tree is seen to change at an engine's step.
+
 ## 2026-11-25: the model's listings name their side; a trace is bounded (sync-model)
 
 - A listing in a trace is an item on a side (`trace::ListedAt`), not a

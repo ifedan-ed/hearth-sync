@@ -32,7 +32,7 @@ pub enum Namespace {
     /// sync.md 3.8), refused per the volume.
     Device(Volume),
     /// Hearth through the web app: names normalised to NFC (sync-api 16:
-    /// "WebDAV and the web API keep normalising silently") and compared
+    /// "`WebDAV` and the web API keep normalising silently") and compared
     /// exactly; refused per sync-api 13.
     Hearth,
 }
@@ -75,6 +75,7 @@ impl Namespace {
 }
 
 /// The node at `path` in `tree`, names compared the way `ns` does.
+#[must_use]
 pub fn lookup(tree: &IdTree, ns: Namespace, path: &str) -> Option<NodeId> {
     if path.is_empty() {
         return Some(ROOT);
@@ -116,6 +117,10 @@ fn taken(tree: &IdTree, ns: Namespace, folder: NodeId, name: &str, except: Optio
 
 /// Applies `act` to `tree`. `mtime` is the time written on a new content,
 /// `next_id` the source of new ids. Returns whether the act happened.
+// One arm per act, each short; they share the lookups above them, and
+// splitting them apart would hide that an act either happens whole or
+// not at all.
+#[allow(clippy::too_many_lines)]
 pub fn apply_act(
     tree: &mut IdTree,
     ns: Namespace,

@@ -106,6 +106,8 @@ and the protocol alone.
   is meant to.
 - Every failure a random run found is kept as a named test with its
   shrunk script (`crates/model/tests/regressions.rs`).
+- The scenarios the plan's rulings name as their tests are played with
+  the outcome each ruling states (`crates/model/tests/rulings.rs`).
 
 See `docs/model.md`.
 
@@ -131,7 +133,7 @@ The random tests take their size from the environment:
 | `MODEL_SEEDS` | 100 | Seeds the model's property run tries |
 | `MODEL_FIRST_SEED` | 0 | The first of them, to spread long runs |
 | `MODEL_REPORT_EVERY` | unset | `1`: shrink and print every failing seed, not only the first of each kind |
-| `MODEL_REPLAY` | unset | A scenario file to replay and judge by hand (`--test replay`) |
+| `MODEL_REPLAY` | unset | A scenario file, or a folder of them, to replay and judge by hand (`--test replay`) |
 | `MODEL_REPLAY_SEED` | unset | A seed whose scenario to replay instead |
 | `MODEL_REPLAY_TRACE` | unset | `1`: print every step of the replay with what it changed |
 

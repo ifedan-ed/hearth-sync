@@ -116,6 +116,7 @@ pub const NAMES: &[NastyName] = &[
 
 /// A name of exactly `bytes` bytes of UTF-8, of the given repeated
 /// character (for the 250, 251, 255 and 256-byte cases of 7.7).
+#[must_use]
 pub fn long_name(c: char, bytes: usize) -> String {
     let mut s = String::new();
     while s.len() + c.len_utf8() <= bytes {
@@ -129,6 +130,7 @@ pub fn long_name(c: char, bytes: usize) -> String {
 
 /// The long names of 7.7: Hearth's limit, one over, the volumes' limits
 /// in bytes and in UTF-16 units, one over each.
+#[must_use]
 pub fn long_names() -> Vec<(String, &'static str)> {
     vec![
         (long_name('a', 250), "250 bytes: Hearth's limit"),

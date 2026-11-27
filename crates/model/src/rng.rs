@@ -1,9 +1,9 @@
-//! The one random source of the generator: SplitMix64, seeded.
+//! The one random source of the generator: `SplitMix64`, seeded.
 //!
 //! Why our own, and why this one: a scenario must be the same for a seed
 //! on every machine and every compiler version, for ever (I13, and the
 //! seed archive of docs/sync.md 7.2). An outside crate's generator may
-//! change its stream between versions; SplitMix64 is ten lines whose
+//! change its stream between versions; `SplitMix64` is ten lines whose
 //! output is fixed by its published constants, and it is good enough for
 //! choosing test operations (it is not used for anything secret).
 //!
@@ -14,7 +14,7 @@
 //! - No method panics, whatever it is given: choosing from nothing gives
 //!   "nothing", never a crash.
 
-/// A seeded, deterministic random number generator (SplitMix64).
+/// A seeded, deterministic random number generator (`SplitMix64`).
 #[derive(Debug, Clone)]
 pub struct Rng {
     state: u64,
@@ -22,6 +22,7 @@ pub struct Rng {
 
 impl Rng {
     /// A generator whose whole stream is fixed by `seed`.
+    #[must_use]
     pub fn new(seed: u64) -> Self {
         Rng { state: seed }
     }
@@ -43,8 +44,11 @@ impl Rng {
         if n == 0 {
             return 0;
         }
-        // The modulo bias is below 2^-40 for the small n used here.
-        (self.next_u64() % n as u64) as usize
+        // The modulo bias is below 2^-40 for the small n used here. The
+        // remainder is below `n`, so it fits a `usize` again (the zero
+        // of a failed conversion is never taken).
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        usize::try_from(self.next_u64() % n).unwrap_or(0)
     }
 
     /// True with probability `percent` / 100.
@@ -84,7 +88,7 @@ impl Rng {
 mod tests {
     use super::Rng;
 
-    /// The stream for a seed never changes: these are SplitMix64's
+    /// The stream for a seed never changes: these are `SplitMix64`'s
     /// published first outputs for seed 0... and the archive depends on it.
     #[test]
     fn stream_is_fixed() {

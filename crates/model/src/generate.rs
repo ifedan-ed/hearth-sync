@@ -40,6 +40,7 @@ pub struct GenConfig {
 
 impl GenConfig {
     /// Small scenarios: fast to run, easy to read when they fail.
+    #[must_use]
     pub fn small() -> Self {
         GenConfig {
             max_devices: 3,
@@ -143,6 +144,7 @@ struct Gen {
 }
 
 /// A random scenario for `seed`.
+#[must_use]
 pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
     let mut g = Gen {
         rng: Rng::new(seed),
@@ -261,11 +263,7 @@ impl Gen {
         let n = self.name(folder);
         let engine =
             matches!(side, Side::Device(_)) && crate::name::is_engine_name(&n, true, Volume::Ext4);
-        if engine {
-            self.plain_name(folder)
-        } else {
-            n
-        }
+        if engine { self.plain_name(folder) } else { n }
     }
 
     fn side(&mut self) -> Side {
@@ -313,6 +311,13 @@ impl Gen {
         self.ops.push(Op::Person { side, act });
     }
 
+    /// A fault's position: the device's n-th request or disk call from
+    /// now, n in 1 to `most`.
+    fn position(&mut self, most: u32) -> u32 {
+        let n = self.rng.below(usize::try_from(most).unwrap_or(1));
+        1 + u32::try_from(n).unwrap_or(0)
+    }
+
     fn fault(&mut self, device: &str, fault: FaultOp) {
         self.ops.push(Op::Fault {
             device: device.to_string(),
@@ -321,7 +326,7 @@ impl Gen {
     }
 
     fn setup(&mut self) {
-        for _ in 0..1 + self.rng.below(3) {
+        for _ in 0..=self.rng.below(3) {
             let path = self.plain_name(true);
             self.push(Side::Web, Act::Mkdir { path });
         }
@@ -352,7 +357,7 @@ impl Gen {
         }
         let mut vanished: Vec<String> = Vec::new();
         let weights: Vec<u32> = WEIGHTS.iter().map(|(_, w)| *w).collect();
-        for _ in 0..1 + self.rng.below(self.cfg.max_patterns.max(1)) {
+        for _ in 0..=self.rng.below(self.cfg.max_patterns.max(1)) {
             let Some(i) = self.rng.weighted(&weights) else {
                 break;
             };
@@ -370,6 +375,13 @@ impl Gen {
             self.fault(&d, FaultOp::RootBack);
         }
         self.settle();
+        // Now and then the network changes under a device that has
+        // nothing to do: it may answer only with a new wait (3.17, R25).
+        if self.rng.chance(15) {
+            let d = self.device();
+            self.fault(&d, FaultOp::NetworkChange);
+            self.settle();
+        }
     }
 
     /// `settle`, after the confirmations a pause waits for.
@@ -383,6 +395,9 @@ impl Gen {
         self.ops.push(Op::Settle);
     }
 
+    // One arm per pattern of the weights table, in its order: a reader
+    // checks a pattern against docs/model.md in one place.
+    #[allow(clippy::too_many_lines)]
     fn pattern(&mut self, p: Pattern) -> After {
         match p {
             Pattern::Create => {
@@ -501,7 +516,7 @@ impl Gen {
                     let fault = match self.rng.below(3) {
                         0 => FaultOp::LoseAnswer(1),
                         1 => FaultOp::Stall(1),
-                        _ => FaultOp::Crash(1 + self.rng.below(4) as u32),
+                        _ => FaultOp::Crash(self.position(4)),
                     };
                     self.fault(&d, fault);
                     let c2 = self.content();
@@ -586,14 +601,15 @@ impl Gen {
             }
             Pattern::Fault => {
                 let d = self.device();
-                let n = 1 + self.rng.below(8) as u32;
-                let fault = match self.rng.below(7) {
+                let n = self.position(8);
+                let fault = match self.rng.below(8) {
                     0 => FaultOp::Drop(n),
                     1 => FaultOp::Stall(n),
                     2 => FaultOp::LoseAnswer(n),
                     3 => FaultOp::Crash(n),
                     4 => FaultOp::DiskFull(n),
                     5 => FaultOp::Corrupt(n),
+                    6 => FaultOp::NetworkChange,
                     _ => FaultOp::Skew(
                         *self
                             .rng
@@ -633,7 +649,13 @@ impl Gen {
                             path,
                             code: self
                                 .rng
-                                .pick(&["locked", "quota", "virus", "forbidden"])
+                                .pick(&[
+                                    "locked",
+                                    "quota",
+                                    "virus",
+                                    "forbidden",
+                                    "scan_unavailable",
+                                ])
                                 .copied()
                                 .unwrap_or("locked")
                                 .to_string(),
@@ -701,9 +723,10 @@ enum After {
 #[cfg(test)]
 fn has_ignored_name(path: &str, is_folder: bool) -> bool {
     let names: Vec<&str> = path.split('/').collect();
-    names.iter().enumerate().any(|(i, name)| {
-        crate::name::is_ignored(name, i == 0, i + 1 < names.len() || is_folder)
-    })
+    names
+        .iter()
+        .enumerate()
+        .any(|(i, name)| crate::name::is_ignored(name, i == 0, i + 1 < names.len() || is_folder))
 }
 
 fn join(parent: &str, name: &str) -> String {
@@ -752,6 +775,7 @@ fn scenario_words(line: &str) -> Vec<String> {
 }
 
 /// How often each kind of op appears in `scenarios`.
+#[must_use]
 pub fn op_histogram(scenarios: &[Scenario]) -> std::collections::BTreeMap<String, usize> {
     let mut out = std::collections::BTreeMap::new();
     for s in scenarios {

@@ -101,9 +101,30 @@ pub(crate) enum Mutant {
     RecordsUnverified,
     /// I7 (R25): reads the feed once more after it settled.
     ReadsFeedWhenSettled,
-    /// I8 (R21 part 1): does not list an item on Hearth that bears one
+    /// I7 (R25): reads the feed when the network changes under a device
+    /// that has nothing to do.
+    ReadsFeedOnNetworkChange,
+    /// I10 (R21 part 1): does not list an item on Hearth that bears one
     /// of the engine's own names.
     HidesEngineName,
+    /// I10 (R21 part 3): makes a deleted folder again for what Hearth
+    /// holds in it, and does not list it.
+    HidesKeptFolder,
+    /// I10 (R16, R21 part 2): uploads a file whose name the rules ignore.
+    UploadsIgnored,
+    /// I10 (R16; 3.14): removes a folder Hearth deleted together with the
+    /// ignored files that remain in it.
+    RemovesIgnoredWithFolder,
+    /// I10 (R6, R31): reads a failed request as its mounts having left,
+    /// and lists their folders as no longer shared.
+    ListsFailedMountAsGone,
+    /// I12 (R13): after losing its database, takes Hearth's listing for
+    /// its history and deletes on Hearth what its disk does not hold.
+    DeletesAfterDbLoss,
+    /// I2 (R24 (b)): leaves the replaced, unsynced file under its
+    /// temporary name while it goes idle (a wait), and only then makes
+    /// the conflict copy.
+    RestsDuringSwapWindow,
     /// I2 (R24): makes no conflict copy and leaves the replaced, unsynced
     /// file under its temporary name for good.
     LeavesUnsyncedInTemp,
@@ -116,6 +137,9 @@ pub(crate) enum Mutant {
 /// leaks into its log.
 static RUNS: AtomicU64 = AtomicU64::new(0);
 
+// The one-shot faults and the "after" marks are each their own fact;
+// any of them may be pending at once.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 struct Dev {
     ctx: DeviceContext,
@@ -387,10 +411,7 @@ impl World {
                         temporary: d.temporary.clone(),
                         listed: d.listed.clone(),
                         synced: shared(prev.map(|p| &p.synced), d.base.to_paths()),
-                        remote_view: shared(
-                            prev.map(|p| &p.remote_view),
-                            d.remote_view.clone(),
-                        ),
+                        remote_view: shared(prev.map(|p| &p.remote_view), d.remote_view.clone()),
                         root: d.root,
                         online: d.online,
                         paused: d.paused.clone(),
@@ -644,7 +665,11 @@ impl World {
         // 3934: a share that left while the disk was unplugged was
         // uploaded as the person's own when the disk came back).
         let away = d.root == RootState::Missing;
-        let Some(tree) = (if away { d.saved_tree.as_mut() } else { Some(&mut d.tree) }) else {
+        let Some(tree) = (if away {
+            d.saved_tree.as_mut()
+        } else {
+            Some(&mut d.tree)
+        }) else {
             return;
         };
         if !tree.has(root) {
@@ -743,6 +768,9 @@ impl World {
             match f {
                 FaultOp::Offline => d.online = false,
                 FaultOp::Online => d.online = true,
+                // Nothing changes for the device; what it sends is said
+                // after the event is recorded (below).
+                FaultOp::NetworkChange => {}
                 FaultOp::Drop(_) | FaultOp::Stall(_) => d.fail_next_request = true,
                 FaultOp::LoseAnswer(_) => d.lose_next_answer = true,
                 FaultOp::Crash(_) => d.crash_next_round = true,
@@ -790,6 +818,26 @@ impl World {
             fault: f.clone(),
         });
         self.sync_all();
+        if *f == FaultOp::NetworkChange && !self.stuck {
+            self.new_wait(device);
+        }
+    }
+
+    /// The network changed under `device`: it "ends its open wait and
+    /// starts a new one, and nothing else" (3.17, R25). A device that is
+    /// offline, paused or without its root has no wait open.
+    fn new_wait(&mut self, device: &str) {
+        let waits = self
+            .devs
+            .get(device)
+            .is_some_and(|d| d.online && d.paused.is_none() && d.root == RootState::Present);
+        if !waits {
+            return;
+        }
+        if self.mutant == Mutant::ReadsFeedOnNetworkChange {
+            self.request(device, RequestKind::Changes, Outcome::Done);
+        }
+        self.request(device, RequestKind::Wait, Outcome::Done);
     }
 
     fn settle(&mut self) {
@@ -902,6 +950,9 @@ impl World {
     }
 
     /// One sync round of one device. Returns whether it changed anything.
+    // The round's steps in the order they happen: read the feed, take
+    // the outcome, keep back what must be, send, fetch, commit.
+    #[allow(clippy::too_many_lines)]
     fn sync_device(&mut self, name: &str) -> bool {
         let Some(dev) = self.devs.get(name).cloned() else {
             return false;
@@ -931,7 +982,14 @@ impl World {
         for id in &dev.local_only {
             local.nodes.remove(id);
         }
-        let mut s = match reconcile(&dev.base, &local, &self.server, &ctx, self.next_id) {
+        // (The mutant's base: Hearth's listing, as if the disk had held
+        // all of it before the database was lost.)
+        let base = if self.mutant == Mutant::DeletesAfterDbLoss && dev.after_db_loss {
+            &self.server
+        } else {
+            &dev.base
+        };
+        let mut s = match reconcile(base, &local, &self.server, &ctx, self.next_id) {
             Ok(s) => s,
             Err(e) => panic!("the stand-in made trees the model cannot read: {e:?}"),
         };
@@ -966,7 +1024,11 @@ impl World {
                 .is_some_and(|there| there != *id);
             let hearth_path = s.server.path(*id).map(|p| p.join("/"));
             list_item(
-                if other_there { &mut listed_later } else { &mut listed },
+                if other_there {
+                    &mut listed_later
+                } else {
+                    &mut listed
+                },
                 why,
                 device_path.map(|p| p.join("/")),
                 hearth_path,
@@ -976,32 +1038,38 @@ impl World {
             if why == "no_longer_shared" {
                 listed.insert(p.clone(), why.clone());
             }
+            // A folder made again for what Hearth holds in it stays
+            // listed while that is why it is there (R21 part 3): the
+            // merge has no memory, and once the folder is back on both
+            // sides it sees nothing to say.
+            if why == "kept_for_ignored"
+                && let ListedAt::Device(path) = p
+                && let Some(folder) = lookup(&dev.tree, Namespace::Device(dev.ctx.volume), path)
+                && self.server.has(folder)
+                && s.device.has(folder)
+                && self
+                    .server
+                    .subtree(folder)
+                    .iter()
+                    .any(|below| !s.device.has(*below))
+            {
+                listed.insert(p.clone(), why.clone());
+            }
         }
         for id in &dev.local_only {
             if let Some(n) = dev.tree.get(*id) {
                 s.device.nodes.insert(*id, n.clone());
             }
         }
-        let holders: BTreeSet<NodeId> = kept_back
-            .iter()
-            .chain(&dev.local_only)
-            .copied()
-            .collect();
+        let holders: BTreeSet<NodeId> = kept_back.iter().chain(&dev.local_only).copied().collect();
         Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders);
 
         let server_changes = s.server != self.server;
         let device_changes = s.device != dev.tree;
         if !server_changes && !device_changes {
-            if let Some(d) = self.devs.get_mut(name) {
-                let mut listed = listed;
-                listed.extend(listed_later);
-                d.base = s.base;
-                let new_listing = d.listed != listed;
-                d.listed = listed;
-                if new_listing {
-                    self.engine(name, EngineAction::Note("listing".into()));
-                }
-            }
+            let mut listed = listed;
+            listed.extend(listed_later);
+            self.commit(name, s.base, listed);
             return false;
         }
         if self.mass_change(&dev, &s) {
@@ -1012,8 +1080,21 @@ impl World {
             return false;
         }
         if dev.fail_next_request {
+            let gone: Vec<String> = if self.mutant == Mutant::ListsFailedMountAsGone {
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| m.path.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if let Some(d) = self.devs.get_mut(name) {
                 d.fail_next_request = false;
+                for path in gone {
+                    d.listed
+                        .insert(ListedAt::Device(path), "no_longer_shared".into());
+                }
             }
             self.request(name, RequestKind::Changes, Outcome::Failed);
             return true;
@@ -1033,9 +1114,10 @@ impl World {
         let uploads = self.push_to_server(name, &s);
         self.pull_to_device(name, &dev, &s);
         if let Some(d) = self.devs.get_mut(name) {
-            d.base = s.base.clone();
             d.remote_view = self.server.to_paths();
-            d.listed.extend(listed_later);
+            let mut listed = d.listed.clone();
+            listed.extend(listed_later);
+            self.commit(name, s.base.clone(), listed);
         }
         if dev.crash_next_round {
             // Killed right after the round's commit; the next start finds
@@ -1061,7 +1143,25 @@ impl World {
         true
     }
 
+    /// The round's last act: the synced tree and the listings as the
+    /// round leaves them, recorded as a step of the engine when either
+    /// changed (the checkers read the synced tree before and after each
+    /// engine step: I3's second rule, R27).
+    fn commit(&mut self, name: &str, base: IdTree, listed: BTreeMap<ListedAt, String>) {
+        let Some(d) = self.devs.get_mut(name) else {
+            return;
+        };
+        let changed = d.base != base || d.listed != listed;
+        d.base = base;
+        d.listed = listed;
+        if changed {
+            self.engine(name, EngineAction::Note("commit".into()));
+        }
+    }
+
     /// Applies the mutant's defect to a settled outcome.
+    // One arm per mutant, each a few lines.
+    #[allow(clippy::too_many_lines)]
     fn mutate(&mut self, dev: &Dev, s: &mut Settled) {
         match self.mutant {
             Mutant::DropConflictCopy | Mutant::LeavesUnsyncedInTemp => {
@@ -1099,11 +1199,11 @@ impl World {
                         .iter()
                         .find(|(id, n)| **id != c.id && n.name == c.original_name)
                         .map(|(id, _)| *id);
-                    let local_mtime = s.server.get(c.id).map(|n| mtime(&n.kind)).unwrap_or(0);
+                    let local_mtime = s.server.get(c.id).map_or(0, |n| mtime(&n.kind));
                     s.server.nodes.remove(&c.id);
                     s.device.nodes.remove(&c.id);
                     if let Some(o) = original {
-                        let remote_mtime = s.server.get(o).map(|n| mtime(&n.kind)).unwrap_or(0);
+                        let remote_mtime = s.server.get(o).map_or(0, |n| mtime(&n.kind));
                         if local_mtime > remote_mtime {
                             let kind = Kind::File {
                                 hash: c.hash.clone(),
@@ -1122,11 +1222,11 @@ impl World {
                 // Keeps the on-disk spelling everywhere, so it never
                 // corrects itself in a later round.
                 for t in [&mut s.server, &mut s.device, &mut s.base] {
-                    for (id, n) in t.nodes.iter_mut() {
+                    for (id, n) in &mut t.nodes {
                         if let Some(l) = dev.tree.get(*id)
                             && nfc(&l.name) == n.name
                         {
-                            n.name = l.name.clone();
+                            n.name.clone_from(&l.name);
                         }
                     }
                 }
@@ -1150,7 +1250,10 @@ impl World {
                     if s.device
                         .get(*id)
                         .is_some_and(|n| !n.kind.same_content(&local.kind))
-                        && dev.base.get(*id).is_some_and(|b| b.kind.same_content(&local.kind))
+                        && dev
+                            .base
+                            .get(*id)
+                            .is_some_and(|b| b.kind.same_content(&local.kind))
                     {
                         s.device.nodes.insert(*id, local.clone());
                     }
@@ -1170,6 +1273,36 @@ impl World {
             }
             Mutant::HidesEngineName => {
                 s.listed.retain(|_, why| *why != Listing::EngineName);
+            }
+            Mutant::HidesKeptFolder => {
+                s.listed
+                    .retain(|id, why| *why != Listing::KeptForIgnored || !self.server.has(*id));
+            }
+            Mutant::UploadsIgnored => {
+                for (id, n) in &dev.tree.nodes {
+                    let ignored = hearth_sync_model::name::is_ignored(
+                        &n.name,
+                        n.parent == ROOT,
+                        n.kind.is_folder(),
+                    );
+                    // (Once: by the next round Hearth has the name.)
+                    if ignored
+                        && s.server.has(n.parent)
+                        && s.server.child_named(n.parent, &n.name).is_none()
+                    {
+                        s.server.nodes.insert(*id, n.clone());
+                    }
+                }
+            }
+            Mutant::RemovesIgnoredWithFolder => {
+                for (id, why) in s.listed.clone() {
+                    if why == Listing::KeptForIgnored && !self.server.has(id) {
+                        for gone in dev.tree.subtree(id) {
+                            s.device.nodes.remove(&gone);
+                        }
+                        s.listed.remove(&id);
+                    }
+                }
             }
             Mutant::ListsEditAsClash => {
                 for (id, local) in &dev.tree.nodes {
@@ -1308,6 +1441,9 @@ impl World {
     /// their state on both sides and are listed (I10).
     ///
     /// Returns the nodes kept back.
+    // One pass over the outcome, in the order the comments give; each
+    // part reads what the one before it kept back.
+    #[allow(clippy::too_many_lines)]
     fn hold_back(
         &self,
         dev: &Dev,
@@ -1474,7 +1610,9 @@ impl World {
             // On the device: the folders above it, as they are there.
             let mut at = dev.tree.get(*id).map_or(ROOT, |n| n.parent);
             while at != ROOT {
-                let Some(folder) = dev.tree.get(at) else { break };
+                let Some(folder) = dev.tree.get(at) else {
+                    break;
+                };
                 if !s.device.has(at) {
                     s.device.nodes.insert(at, folder.clone());
                     kept_folders.push(at);
@@ -1489,7 +1627,9 @@ impl World {
             // On Hearth: likewise.
             let mut at = self.server.get(*id).map_or(ROOT, |n| n.parent);
             while at != ROOT {
-                let Some(folder) = self.server.get(at) else { break };
+                let Some(folder) = self.server.get(at) else {
+                    break;
+                };
                 if !s.server.has(at) {
                     s.server.nodes.insert(at, folder.clone());
                     if let Some(p) = self.server.path(at)
@@ -1518,13 +1658,15 @@ impl World {
                             continue;
                         };
                         let stamp = Stamp::local(mtime(&n.kind), dev.ctx.utc_offset_secs);
-                        let name = (1..)
+                        // One of the first names is free: the folder
+                        // holds fewer entries than there are numbers.
+                        let name = (1..=u32::MAX)
                             .map(|i| conflict_name(&n.name, &dev.ctx.device, stamp, i, 250))
                             .find(|c| s.server.child_named(n.parent, c).is_none())
                             .unwrap_or_default();
                         for t in [&mut s.server, &mut s.device, &mut s.base] {
                             if let Some(node) = t.nodes.get_mut(&rival) {
-                                node.name = name.clone();
+                                node.name.clone_from(&name);
                             }
                         }
                     }
@@ -1569,43 +1711,40 @@ impl World {
             });
             let Some(id) = clash else { return };
             let hearth = s.server.path(id).map(|p| p.join("/"));
-            match dev.tree.get(id).cloned() {
-                // Here already, elsewhere: it keeps the name it has here.
-                Some(here) => {
-                    if let Some(n) = s.device.nodes.get_mut(&id) {
-                        n.parent = here.parent;
-                        n.name = here.name.clone();
-                    }
-                    let agreed = s
-                        .server
-                        .get(id)
-                        .zip(s.device.get(id))
-                        .filter(|(on_hearth, on_disk)| on_hearth.kind.same_content(&on_disk.kind))
-                        .map(|(on_hearth, _)| on_hearth.kind.clone());
-                    match (agreed, dev.base.get(id)) {
-                        (Some(kind), _) => s.base.insert(id, here.parent, &nfc(&here.name), kind),
-                        (None, Some(old)) => {
-                            s.base.nodes.insert(id, old.clone());
-                        }
-                        (None, None) => {
-                            s.base.nodes.remove(&id);
-                        }
-                    }
-                    if let (Some(h), Some(d)) = (hearth, s.device.path(id)) {
-                        listed.insert(ListedAt::Device(d.join("/")), format!("other_name:{h}"));
-                        listed.insert(ListedAt::Hearth(h), "name_clash".into());
-                    }
-                }
+            let Some(here) = dev.tree.get(id).cloned() else {
                 // Not here yet: it stays on Hearth, with all it holds.
-                None => {
-                    for gone in s.device.subtree(id) {
-                        s.device.nodes.remove(&gone);
-                        s.base.nodes.remove(&gone);
-                    }
-                    if let Some(h) = hearth {
-                        listed.insert(ListedAt::Hearth(h), "name_clash".into());
-                    }
+                for gone in s.device.subtree(id) {
+                    s.device.nodes.remove(&gone);
+                    s.base.nodes.remove(&gone);
                 }
+                if let Some(h) = hearth {
+                    listed.insert(ListedAt::Hearth(h), "name_clash".into());
+                }
+                continue;
+            };
+            // Here already, elsewhere: it keeps the name it has here.
+            if let Some(n) = s.device.nodes.get_mut(&id) {
+                n.parent = here.parent;
+                n.name.clone_from(&here.name);
+            }
+            let agreed = s
+                .server
+                .get(id)
+                .zip(s.device.get(id))
+                .filter(|(on_hearth, on_disk)| on_hearth.kind.same_content(&on_disk.kind))
+                .map(|(on_hearth, _)| on_hearth.kind.clone());
+            match (agreed, dev.base.get(id)) {
+                (Some(kind), _) => s.base.insert(id, here.parent, &nfc(&here.name), kind),
+                (None, Some(old)) => {
+                    s.base.nodes.insert(id, old.clone());
+                }
+                (None, None) => {
+                    s.base.nodes.remove(&id);
+                }
+            }
+            if let (Some(h), Some(d)) = (hearth, s.device.path(id)) {
+                listed.insert(ListedAt::Device(d.join("/")), format!("other_name:{h}"));
+                listed.insert(ListedAt::Hearth(h), "name_clash".into());
             }
         }
     }
@@ -1625,10 +1764,7 @@ impl World {
                     && after.hash_at(p) != Some(h)
                     && !after.holds(h)
                 {
-                    let m = self
-                        .mount_at(&nfc(p))
-                        .map(|m| m.path.clone())
-                        .unwrap_or_default();
+                    let m = self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
                     *changed.entry((on_hearth, m)).or_insert(0) += 1;
                 }
             }
@@ -1656,10 +1792,51 @@ impl World {
     }
 
     /// Sends the server's side of the outcome: the contents first, then
-    /// one write per change, each changing Hearth at its own step.
+    /// one write per change, each changing Hearth at its own step and
+    /// each sent only when Hearth can take it: a move or a create waits
+    /// until its folder is there and its name is free (seed 562: a folder
+    /// was moved onto the name of a file that was itself about to step
+    /// aside), and a folder goes in one request only when nothing below
+    /// it changed on Hearth since the base, else child by child (3.5:
+    /// "sent to Hearth as one request for the folder only when every
+    /// node below it is unchanged on Hearth since the base"; seed 563).
     /// Returns the uploads made.
+    // Plan the writes, send the contents, then send each write when
+    // Hearth can take it: one sequence over one list.
+    #[allow(clippy::too_many_lines)]
     fn push_to_server(&mut self, name: &str, s: &Settled) -> Vec<(String, Hash)> {
         let old = self.server.clone();
+        let base = self.devs.get(name).map_or_default(|d| d.base.clone());
+        let one_request_always = self.mutant == Mutant::DeletesFolderOverIgnored;
+        // A deleted folder that goes in one request: everything below it
+        // is as the device's synced tree has it, and goes too.
+        let goes_whole = |folder: NodeId| {
+            one_request_always
+                || old
+                    .subtree(folder)
+                    .iter()
+                    .filter(|id| **id != folder)
+                    .all(|id| {
+                        !s.server.has(*id)
+                            && old.get(*id).zip(base.get(*id)).is_some_and(|(o, b)| {
+                                o.parent == b.parent
+                                    && o.name == b.name
+                                    && o.kind.same_content(&b.kind)
+                            })
+                    })
+        };
+        // Whether a deleted node goes with a folder above it.
+        let goes_with_folder = |id: NodeId| {
+            let mut at = old.get(id).map_or(ROOT, |n| n.parent);
+            while at != ROOT {
+                if !s.server.has(at) && goes_whole(at) {
+                    return true;
+                }
+                at = old.get(at).map_or(ROOT, |n| n.parent);
+            }
+            false
+        };
+        let depth = |tree: &IdTree, id: NodeId| tree.path(id).map_or(0, |p| p.len());
         let ids: BTreeSet<NodeId> = old
             .nodes
             .keys()
@@ -1667,93 +1844,39 @@ impl World {
             .copied()
             .collect();
         let mut sends: Vec<(String, Hash)> = Vec::new();
-        // (order, request, what it changes on Hearth)
-        let mut writes: Vec<(usize, RequestKind, Change)> = Vec::new();
+        // (phase, order within the phase, what it changes on Hearth):
+        // deletes deepest first, then moves, then creates parents first,
+        // then new contents. Stable, so one scenario gives one order.
+        let mut pending: Vec<(u8, usize, Change)> = Vec::new();
         for id in ids {
-            let (o, n) = (old.get(id), s.server.get(id));
-            let old_path = old.path(id).map(|p| p.join("/")).unwrap_or_default();
-            let new_path = s.server.path(id).map(|p| p.join("/")).unwrap_or_default();
-            match (o, n) {
+            let new_path = s.server.path(id).map_or_default(|p| p.join("/"));
+            match (old.get(id), s.server.get(id)) {
                 (None, Some(n)) => {
                     if let Some(h) = n.kind.hash() {
-                        sends.push((new_path.clone(), h.clone()));
+                        sends.push((new_path, h.clone()));
                     }
-                    let op = if n.kind.is_folder() {
-                        WriteOp::Mkdir
-                    } else {
-                        WriteOp::CreateFile
-                    };
-                    let depth = new_path.matches('/').count();
-                    writes.push((
-                        2 + depth,
-                        RequestKind::Write(Write {
-                            op,
-                            path: new_path,
-                            condition: self.condition(Condition::Absent),
-                            before: None,
-                        }),
-                        Change::Insert(id, n.clone()),
-                    ));
+                    pending.push((2, depth(&s.server, id), Change::Insert(id, n.clone())));
                 }
-                (Some(o), None) => {
-                    // Below a deleted folder nothing is sent on its own.
-                    if o.parent != ROOT && !s.server.has(o.parent) && old.has(o.parent) {
-                        continue;
+                (Some(_), None) => {
+                    if !goes_with_folder(id) {
+                        pending.push((0, usize::MAX - depth(&old, id), Change::Remove(id)));
                     }
-                    let (op, c) = match o.kind.hash() {
-                        Some(h) => (WriteOp::DeleteFile, Condition::Version(h.clone())),
-                        None => (WriteOp::DeleteFolder, Condition::UnchangedSince),
-                    };
-                    writes.push((
-                        0,
-                        RequestKind::Write(Write {
-                            op,
-                            path: old_path,
-                            condition: self.condition(c),
-                            before: o.kind.hash().cloned(),
-                        }),
-                        Change::Remove(id),
-                    ));
                 }
                 (Some(o), Some(n)) => {
                     if o.parent != n.parent || o.name != n.name {
-                        let c = match o.kind.hash() {
-                            Some(h) => Condition::Version(h.clone()),
-                            None => Condition::Seq,
-                        };
-                        writes.push((
-                            1,
-                            RequestKind::Write(Write {
-                                op: WriteOp::Move(new_path.clone()),
-                                path: old_path,
-                                condition: self.condition(c),
-                                before: o.kind.hash().cloned(),
-                            }),
-                            Change::Place(id, n.parent, n.name.clone()),
-                        ));
+                        pending.push((1, 0, Change::Place(id, n.parent, n.name.clone())));
                     }
                     if !o.kind.same_content(&n.kind)
-                        && let (Some(oh), Some(nh)) = (o.kind.hash(), n.kind.hash())
+                        && let Some(nh) = n.kind.hash()
                     {
-                        sends.push((new_path.clone(), nh.clone()));
-                        writes.push((
-                            1000,
-                            RequestKind::Write(Write {
-                                op: WriteOp::Replace,
-                                path: new_path,
-                                condition: self.condition(Condition::Version(oh.clone())),
-                                before: Some(oh.clone()),
-                            }),
-                            Change::Content(id, n.kind.clone()),
-                        ));
+                        sends.push((new_path, nh.clone()));
+                        pending.push((3, 0, Change::Content(id, n.kind.clone())));
                     }
                 }
                 (None, None) => {}
             }
         }
-        // Deletes, then moves, then creates parents before children, then
-        // replaces (stable, so the same scenario gives the same order).
-        writes.sort_by_key(|(order, _, _)| *order);
+        pending.sort_by_key(|(phase, order, _)| (*phase, *order));
         for (path, hash) in &sends {
             self.request(
                 name,
@@ -1765,17 +1888,45 @@ impl World {
             );
         }
         let lose = self.devs.get(name).is_some_and(|d| d.lose_next_answer);
-        let n = writes.len();
-        for (i, (_, kind, change)) in writes.into_iter().enumerate() {
-            let before = self.server.to_paths();
-            change.apply(&mut self.server);
-            self.keep_displaced(&before);
-            let outcome = if lose && i + 1 == n {
+        let mut left = pending.len();
+        let outcome = |left: usize| {
+            if lose && left == 1 {
                 Outcome::AnswerLost
             } else {
                 Outcome::Done
-            };
-            self.request(name, kind, outcome);
+            }
+        };
+        while !pending.is_empty() {
+            let next = pending
+                .iter()
+                .position(|(_, _, change)| self.can_take(change, &s.server, goes_whole));
+            let Some(next) = next else { break };
+            let (_, _, change) = pending.remove(next);
+            if let Some(kind) = self.write_request(&change) {
+                let before = self.server.to_paths();
+                change.apply(&mut self.server);
+                self.keep_displaced(&before);
+                self.request(name, kind, outcome(left));
+            }
+            left -= 1;
+        }
+        // What is left waits for each other (two items that swap their
+        // names): a real engine goes through a temporary place; this
+        // stand-in makes them so at once and records each request.
+        let kinds: Vec<RequestKind> = pending
+            .iter()
+            .filter_map(|(_, _, change)| self.write_request(change))
+            .collect();
+        if !pending.is_empty() {
+            let before = self.server.to_paths();
+            for (_, _, change) in &pending {
+                change.apply(&mut self.server);
+            }
+            self.keep_displaced(&before);
+        }
+        for kind in kinds {
+            self.request(name, kind, outcome(left));
+            left = left.saturating_sub(1);
         }
         // Whatever the writes did not reach (none, normally) is made so.
         if self.server != s.server {
@@ -1790,6 +1941,106 @@ impl World {
         sends
     }
 
+    /// Whether Hearth, as it is now, can take `change`: the folder it
+    /// goes into is there and the name it takes is free; a folder that
+    /// is deleted holds only what goes with it (`goes_whole`) or nothing
+    /// any more. `target` is the tree the round is making.
+    fn can_take(
+        &self,
+        change: &Change,
+        target: &IdTree,
+        goes_whole: impl Fn(NodeId) -> bool,
+    ) -> bool {
+        let here = &self.server;
+        let room = |id: NodeId, parent: NodeId, name: &str| {
+            here.has(parent)
+                && here
+                    .child_named(parent, name)
+                    .is_none_or(|other| other == id)
+        };
+        match change {
+            Change::Insert(id, n) => room(*id, n.parent, &n.name),
+            Change::Place(id, parent, name) => {
+                here.has(*id) && room(*id, *parent, name) && !here.subtree(*id).contains(parent)
+            }
+            Change::Content(id, _) => here.has(*id),
+            Change::Remove(id) => {
+                let below: Vec<NodeId> = here
+                    .subtree(*id)
+                    .into_iter()
+                    .filter(|other| other != id)
+                    .collect();
+                below.is_empty()
+                    || (goes_whole(*id) && below.iter().all(|other| !target.has(*other)))
+            }
+        }
+    }
+
+    /// The request that makes `change` on Hearth as it is now, with the
+    /// paths the entries have at this moment (docs/model-needs.md: "the
+    /// entry's Hearth path when sent") and the condition its operation
+    /// requires (sync-api 8.1). `None` when the entry is not there.
+    fn write_request(&self, change: &Change) -> Option<RequestKind> {
+        let path_of = |id: NodeId| self.server.path(id).map(|p| p.join("/"));
+        let child = |parent: NodeId, name: &str| -> Option<String> {
+            let folder = if parent == ROOT {
+                String::new()
+            } else {
+                path_of(parent)?
+            };
+            Some(hearth_sync_model::tree::join(&folder, name))
+        };
+        let (op, path, condition, before) = match change {
+            Change::Insert(_, n) => {
+                let op = if n.kind.is_folder() {
+                    WriteOp::Mkdir
+                } else {
+                    WriteOp::CreateFile
+                };
+                (op, child(n.parent, &n.name)?, Condition::Absent, None)
+            }
+            Change::Remove(id) => match self.server.get(*id)?.kind.hash() {
+                Some(h) => (
+                    WriteOp::DeleteFile,
+                    path_of(*id)?,
+                    Condition::Version(h.clone()),
+                    Some(h.clone()),
+                ),
+                None => (
+                    WriteOp::DeleteFolder,
+                    path_of(*id)?,
+                    Condition::UnchangedSince,
+                    None,
+                ),
+            },
+            Change::Place(id, parent, name) => {
+                let held = self.server.get(*id)?.kind.hash().cloned();
+                let condition = held.clone().map_or(Condition::Seq, Condition::Version);
+                (
+                    WriteOp::Move(child(*parent, name)?),
+                    path_of(*id)?,
+                    condition,
+                    held,
+                )
+            }
+            Change::Content(id, _) => {
+                let held = self.server.get(*id)?.kind.hash()?.clone();
+                (
+                    WriteOp::Replace,
+                    path_of(*id)?,
+                    Condition::Version(held.clone()),
+                    Some(held),
+                )
+            }
+        };
+        Some(RequestKind::Write(Write {
+            op,
+            path,
+            condition: self.condition(condition),
+            before,
+        }))
+    }
+
     /// Makes the device's side of the outcome in the order of sync.md
     /// 3.7: first what moves and what goes (each removed file into the
     /// holding area), then the downloads, then every new content put in
@@ -1797,6 +2048,9 @@ impl World {
     /// content at its name until that last step, where old and new are
     /// swapped and the old one is held (3.7 step 4: a reader of the path
     /// sees the whole old content or the whole new one, never nothing).
+    // The three steps of 3.7 in order, with each mutant's defect at the
+    // step it breaks.
+    #[allow(clippy::too_many_lines)]
     fn pull_to_device(&mut self, name: &str, dev: &Dev, s: &Settled) {
         // The disk after the first step: the outcome's shape, with the
         // contents the device has now. Files that are new here come later.
@@ -1836,7 +2090,9 @@ impl World {
             let mut moved_base = IdTree::new();
             for (id, after) in &s.base.nodes {
                 match dev.base.get(*id) {
-                    Some(old) => moved_base.insert(*id, after.parent, &after.name, old.kind.clone()),
+                    Some(old) => {
+                        moved_base.insert(*id, after.parent, &after.name, old.kind.clone());
+                    }
                     None if after.kind.is_folder() && kept.has(*id) => {
                         moved_base.insert(*id, after.parent, &after.name, Kind::Folder);
                     }
@@ -1920,11 +2176,7 @@ impl World {
         if self.mutant == Mutant::PartialVisible
             && let Some((path, hash)) = incoming.first()
         {
-            let mut partial = self
-                .devs
-                .get(name)
-                .map(|d| d.tree.clone())
-                .unwrap_or_default();
+            let mut partial = self.devs.get(name).map_or_default(|d| d.tree.clone());
             if let Some(id) = s
                 .device
                 .at_path(&path.split('/').map(str::to_string).collect::<Vec<_>>())
@@ -1957,6 +2209,39 @@ impl World {
                 hash: bad,
                 mtime: 0,
             };
+        }
+        if self.mutant == Mutant::RestsDuringSwapWindow {
+            // The swap first, with the unsynced files it replaced left
+            // under their temporary names; a wait; then the copies.
+            let copies: Vec<NodeId> = s
+                .copies
+                .iter()
+                .filter(|c| c.reason == CopyReason::BothEdited && finished.has(c.id))
+                .map(|c| c.id)
+                .collect();
+            if !copies.is_empty() {
+                let waiting: Vec<Hash> = s
+                    .copies
+                    .iter()
+                    .filter(|c| copies.contains(&c.id))
+                    .map(|c| c.hash.clone())
+                    .collect();
+                let mut swapped = finished.clone();
+                for id in &copies {
+                    swapped.nodes.remove(id);
+                }
+                if let Some(d) = self.devs.get_mut(name) {
+                    d.tree = swapped;
+                    d.temporary.extend(waiting.iter().cloned());
+                }
+                self.engine(name, EngineAction::Disk("swapped".into()));
+                self.request(name, RequestKind::Wait, Outcome::Done);
+                if let Some(d) = self.devs.get_mut(name) {
+                    for h in &waiting {
+                        d.temporary.remove(h);
+                    }
+                }
+            }
         }
         if let Some(d) = self.devs.get_mut(name) {
             let changes = d.tree != finished;
@@ -2003,9 +2288,16 @@ fn list_item(
 ) {
     let code = why.code();
     match why {
+        // One of the engine's own names on Hearth: outside sync, and
+        // listed there (R21 part 1). The device has nothing of it.
+        Listing::EngineName => {
+            if let Some(h) = hearth {
+                listed.insert(ListedAt::Hearth(h), code);
+            }
+        }
         // The device cannot hold Hearth's name: Hearth's item is listed;
         // the device's copy under its old name points at it (R10).
-        Listing::DeviceRefused(_) | Listing::EngineName => {
+        Listing::DeviceRefused(_) => {
             if let Some(h) = hearth {
                 if let Some(d) = device {
                     listed.insert(ListedAt::Device(d), format!("other_name:{h}"));
@@ -2015,18 +2307,12 @@ fn list_item(
         }
         // The device's item cannot go to Hearth as it is here: it is
         // listed; Hearth's copy at its old place points at it.
-        Listing::HearthRefused(_) | Listing::ReadOnlyMove => {
-            if let Some(d) = device {
-                if let Some(h) = hearth {
-                    listed.insert(ListedAt::Hearth(h), format!("other_name:{d}"));
-                }
-                listed.insert(ListedAt::Device(d), code);
-            }
-        }
-        // A second local spelling stays on the device (R4); where Hearth
-        // has the item under the name it had before, that copy points at
-        // it.
-        Listing::SecondSpelling => {
+        // The device's item cannot go to Hearth as it is here: it is
+        // listed; Hearth's copy at its old place points at it. Likewise
+        // a second local spelling, which stays on the device (R4): where
+        // Hearth has the item under the name it had before, that copy
+        // points at it.
+        Listing::HearthRefused(_) | Listing::ReadOnlyMove | Listing::SecondSpelling => {
             if let Some(d) = device {
                 if let Some(h) = hearth {
                     listed.insert(ListedAt::Hearth(h), format!("other_name:{d}"));
@@ -2078,7 +2364,7 @@ impl Change {
             Change::Place(id, parent, name) => {
                 if let Some(n) = tree.nodes.get_mut(id) {
                     n.parent = *parent;
-                    n.name = name.clone();
+                    n.name.clone_from(name);
                 }
             }
             Change::Content(id, kind) => {

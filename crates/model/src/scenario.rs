@@ -156,6 +156,13 @@ pub enum FaultOp {
     Offline,
     /// The network is back.
     Online,
+    /// The device's host reports that the network changed (another
+    /// interface, another address) while the device stays reachable. An
+    /// event like any other: a runner gives an engine no event that is
+    /// not a step of the scenario (sync.md 3.17, R25). At a settled
+    /// point the device may answer it only by ending its wait and
+    /// starting a new one.
+    NetworkChange,
     /// The connection is reset at the n-th request.
     Drop(u32),
     /// The n-th request stalls beyond the timeout.
@@ -229,6 +236,7 @@ pub struct Scenario {
 /// `\u{hex}` for anything not printable ASCII-safe, so every name of the
 /// corpus (controls, bidi marks, NFD, lone combining marks) survives a
 /// round trip byte for byte and is visible to a reader.
+#[must_use]
 pub fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -247,6 +255,7 @@ pub fn quote(s: &str) -> String {
 
 impl Scenario {
     /// The scenario as text (see docs/model.md for the grammar).
+    #[must_use]
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "{HEADER}");
@@ -278,7 +287,12 @@ impl Scenario {
         out
     }
 
-    /// Reads the text form. The error names the line and what was wrong.
+    /// Reads the text form.
+    ///
+    /// # Errors
+    ///
+    /// A text that is not a scenario: the error names the line and what
+    /// was wrong with it.
     pub fn parse(text: &str) -> Result<Scenario, String> {
         let mut lines = text.lines().enumerate().filter(|(_, l)| {
             let t = l.trim();
@@ -299,27 +313,25 @@ impl Scenario {
             let at = |e: String| format!("line {}: {e}", n + 1);
             let words = split_words(line).map_err(at)?;
             let w: Vec<&str> = words.iter().map(String::as_str).collect();
-            if !body {
-                match w.as_slice() {
-                    ["---"] => body = true,
-                    ["seed", s] => {
-                        sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?
-                    }
-                    ["device", name, vol, off] => sc.devices.push(DeviceSpec {
-                        name: name.to_string(),
-                        volume: Volume::from_code(vol)
-                            .ok_or_else(|| at(format!("unknown volume {vol:?}")))?,
-                        utc_offset_secs: off
-                            .parse()
-                            .map_err(|_| at(format!("bad offset {off:?}")))?,
-                    }),
-                    ["mount", path, rest @ ..] => {
-                        sc.mounts.push(parse_mount(path, rest).map_err(at)?)
-                    }
-                    _ => return Err(at(format!("unexpected {line:?} before ---"))),
-                }
-            } else {
+            if body {
                 sc.ops.push(parse_op(&w, &sc).map_err(at)?);
+                continue;
+            }
+            match w.as_slice() {
+                ["---"] => body = true,
+                ["seed", s] => {
+                    sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?;
+                }
+                ["device", name, vol, off] => sc.devices.push(DeviceSpec {
+                    name: name.to_string(),
+                    volume: Volume::from_code(vol)
+                        .ok_or_else(|| at(format!("unknown volume {vol:?}")))?,
+                    utc_offset_secs: off.parse().map_err(|_| at(format!("bad offset {off:?}")))?,
+                }),
+                ["mount", path, rest @ ..] => {
+                    sc.mounts.push(parse_mount(path, rest).map_err(at)?);
+                }
+                _ => return Err(at(format!("unexpected {line:?} before ---"))),
             }
         }
         if !body {
@@ -329,6 +341,7 @@ impl Scenario {
     }
 
     /// The device named `name`.
+    #[must_use]
     pub fn device(&self, name: &str) -> Option<&DeviceSpec> {
         self.devices.iter().find(|d| d.name == name)
     }
@@ -346,6 +359,7 @@ fn side_text(side: &Side) -> String {
 }
 
 /// One op as one line.
+#[must_use]
 pub fn op_text(op: &Op) -> String {
     match op {
         Op::Person { side, act } => {
@@ -374,6 +388,7 @@ pub fn op_text(op: &Op) -> String {
             match fault {
                 FaultOp::Offline => format!("fault {d} offline"),
                 FaultOp::Online => format!("fault {d} online"),
+                FaultOp::NetworkChange => format!("fault {d} network-change"),
                 FaultOp::Drop(n) => format!("fault {d} drop {n}"),
                 FaultOp::Stall(n) => format!("fault {d} stall {n}"),
                 FaultOp::LoseAnswer(n) => format!("fault {d} lose-answer {n}"),
@@ -461,6 +476,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             fault: match rest {
                 ["offline"] => FaultOp::Offline,
                 ["online"] => FaultOp::Online,
+                ["network-change"] => FaultOp::NetworkChange,
                 ["drop", n] => FaultOp::Drop(num(n)?),
                 ["stall", n] => FaultOp::Stall(num(n)?),
                 ["lose-answer", n] => FaultOp::LoseAnswer(num(n)?),
@@ -611,6 +627,10 @@ mod tests {
                 Op::Fault {
                     device: "Lap top".into(),
                     fault: FaultOp::Skew(-3600),
+                },
+                Op::Fault {
+                    device: "Lap top".into(),
+                    fault: FaultOp::NetworkChange,
                 },
                 Op::Admin(AdminOp::Refuse {
                     path: "x".into(),

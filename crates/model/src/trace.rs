@@ -40,6 +40,7 @@ pub type Shared = Arc<PathTree>;
 /// when the tree is still equal to it (no new memory), else a new one.
 /// Runners call this for each tree of each snapshot, which is what keeps
 /// a long trace from growing by a whole world per step.
+#[must_use]
 pub fn share(previous: &Shared, tree: PathTree) -> Shared {
     if **previous == tree {
         Arc::clone(previous)
@@ -168,6 +169,7 @@ pub enum ListedAt {
 impl ListedAt {
     /// The path, whichever side it is on (for a held content, which has
     /// no path, the content's hash: it is what a report can show).
+    #[must_use]
     pub fn path(&self) -> &str {
         match self {
             ListedAt::Device(p) | ListedAt::Hearth(p) | ListedAt::Held(p) => p,
@@ -348,6 +350,7 @@ impl ServerView {
     /// The mount a Hearth path is in: the present mount with the longest
     /// path at or above it ("each entry is delivered through exactly one
     /// mount, the one whose root is nearest above it", sync-api 4).
+    #[must_use]
     pub fn mount_of(&self, path: &str) -> Option<(&String, &MountView)> {
         self.mounts
             .iter()
@@ -358,6 +361,7 @@ impl ServerView {
 
 impl Snapshot {
     /// The device `name`, if it exists in this snapshot.
+    #[must_use]
     pub fn device(&self, name: &str) -> Option<&DeviceView> {
         self.devices.get(name)
     }
@@ -365,6 +369,7 @@ impl Snapshot {
 
 impl Trace {
     /// The snapshot before step `i` (the start for step 0).
+    #[must_use]
     pub fn before(&self, i: usize) -> &Snapshot {
         if i == 0 {
             &self.start
