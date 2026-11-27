@@ -2,8 +2,29 @@
 
 Choices with lasting effect, and why. Newest first.
 
-<<<<<<< HEAD
-<<<<<<< HEAD
+## 2026-11-27: a full disk holds back items, not the engine
+
+- The lead's F4 (the strict disk-full stage): with a full disk the
+  engine paused (`StopReason::DiskFull`), sent nothing, and never learnt
+  of the deletes on Hearth that would have freed the room. The rule now
+  is I10's: a download that does not fit, or a disk call refused for
+  lack of space, lists that item ("waiting for space") and holds back
+  that item alone; the feed, the wait, uploads, moves and removals go
+  on. `StopReason::DiskFull` and `PauseReason::DiskFull` are gone.
+- This departs from the words of the plan's 3.10 ("stop the root ...
+  local disk full", and R12's "a full disk pauses the root"): the lead
+  ruled it from I10 and asked for it. The plan's text is the lead's to
+  change. What 3.10 also says stands: the engine never removes anything
+  to make space; the removals that free it are the ones Hearth asks for.
+  A full disk under the state database still stops everything (a store
+  error).
+- Free space is measured again every `Config::space_check_s` (60 s)
+  while anything waits, a local call; the items that fit, in the order
+  listed, are planned again. A download about to begin counts what the
+  downloads already under way have still to write, so two downloads that
+  each fit alone do not fill the disk together and start again in step
+  for ever.
+
 ## 2026-11-27: the simulator after its review (sync-sim)
 
 - The world has a judge of its own (`crates/sim/src/judge.rs`). The
@@ -227,8 +248,7 @@ Choices with lasting effect, and why. Newest first.
   there is never edited to pass.
 - Clippy's pedantic lints are on in crates/model (the library and its
   tests), each exception at its item with the reason.
-=======
-=======
+
 ## 2026-11-27: missing, not yet confirmed
 
 - An item a read does not find is held as missing, in memory, until a
@@ -249,7 +269,6 @@ Choices with lasting effect, and why. Newest first.
   it does, a full scan decides instead of the quiet rule, rather than a
   guess at pairing two nodes.
 
->>>>>>> origin/core-fix
 ## 2026-11-27: a circle of waits on Hearth's side is broken by R53's transient name
 
 - A member of a circle of waits on Hearth's side steps aside there by a
@@ -265,7 +284,6 @@ Choices with lasting effect, and why. Newest first.
   journalled operation is built this choice is revisited.
 - With it, a two-name swap made on the device is carried through on
   Hearth (three moves) instead of listed (Q8 is answered by R53).
->>>>>>> origin/core-fix
 
 ## 2026-11-27: the engine follows R20 to R41 and contract (f), (g)
 
@@ -367,13 +385,6 @@ seed archive), and the archive keeps scenario text that anyone can read,
 edit and replay with this crate alone. The model does not call the
 core's `guarantees` functions (docs/observation.md 4): two independent
 judgements are the check.
-
-The model's name keys follow Unicode 18.0.0 (sync.md 3.17, R7): case
-folding from the pinned compiler's lower-case mapping (Rust 1.100.0)
-plus the table of characters whose simple folding differs, and NFC from
-unicode-normalization 0.1.26; both are that version, and a test in
-crates/model fails if either changes. The core's keys must use the same
-version (R7); a change is a migration of its database.
 
 ## 2026-11-24: crash dumps, large files, the mirror's one route
 
