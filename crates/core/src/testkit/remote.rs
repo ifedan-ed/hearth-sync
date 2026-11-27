@@ -139,8 +139,12 @@ pub struct FakeRemote {
     next_id: u64,
     next_etag: u64,
     uploads: BTreeMap<String, Session>,
-    /// Every content that was ever a version or went to the trash.
-    pub kept: BTreeSet<Hash>,
+    /// The versions Hearth keeps of each entry, by the entry's id, oldest
+    /// first. They are the entry's: they go to the trash with it, come
+    /// back with its restore, and leave with it when it is removed for
+    /// good or the trash is emptied. So what Hearth holds is always what
+    /// is there now, never what once was (I1's check depends on it).
+    versions: BTreeMap<u64, Vec<Hash>>,
     /// Faults for the next requests, in order.
     pub faults: VecDeque<Fault>,
     /// Every request, by name, in order (for quiescence checks).
@@ -198,7 +202,7 @@ impl FakeRemote {
             next_id: 100,
             next_etag: 1,
             uploads: BTreeMap::new(),
-            kept: BTreeSet::new(),
+            versions: BTreeMap::new(),
             faults: VecDeque::new(),
             log: Vec::new(),
             corrupt_reads: 0,
@@ -577,7 +581,7 @@ impl FakeRemote {
                     && old != h
                     && versions
                 {
-                    self.kept.insert(old);
+                    self.versions.entry(id).or_default().push(old);
                 }
                 e.content = body.to_vec();
                 e.hash = Some(h);
@@ -617,10 +621,9 @@ impl FakeRemote {
         let mut taken = Vec::new();
         for x in self.below(id) {
             if let Some(e) = self.entries.remove(&x) {
-                if let Some(h) = e.hash
-                    && to_trash
-                {
-                    self.kept.insert(h);
+                if !to_trash {
+                    // Removed for good: its versions go with it.
+                    self.versions.remove(&x);
                 }
                 taken.push(e);
             }
@@ -974,11 +977,40 @@ impl FakeRemote {
         out
     }
 
-    /// Every content Hearth holds: files, versions and trash (I1).
+    /// Every content Hearth holds now: its files, the versions of its
+    /// entries (in place or in the trash) and the trash (I1).
     pub fn all_hashes(&self) -> BTreeSet<Hash> {
-        let mut s = self.kept.clone();
-        s.extend(self.entries.values().filter_map(|e| e.hash));
+        let mut s: BTreeSet<Hash> = self.entries.values().filter_map(|e| e.hash).collect();
+        s.extend(self.bin.values().flatten().filter_map(|e| e.hash));
+        s.extend(self.live_versions());
         s
+    }
+
+    /// Whether Hearth's trash or versions hold this content now, apart
+    /// from its current files.
+    pub fn keeps(&self, h: &Hash) -> bool {
+        self.bin.values().flatten().any(|e| e.hash == Some(*h)) || self.live_versions().contains(h)
+    }
+
+    /// The versions of the entries that still exist, in place or in the
+    /// trash.
+    fn live_versions(&self) -> BTreeSet<Hash> {
+        let binned: BTreeSet<u64> = self.bin.values().flatten().map(|e| e.id).collect();
+        self.versions
+            .iter()
+            .filter(|(id, _)| self.entries.contains_key(id) || binned.contains(id))
+            .flat_map(|(_, v)| v.iter().copied())
+            .collect()
+    }
+
+    /// The trash's days have passed: everything in it is gone for good,
+    /// with its versions.
+    pub fn empty_trash(&mut self) {
+        for (_, taken) in std::mem::take(&mut self.bin) {
+            for e in taken {
+                self.versions.remove(&e.id);
+            }
+        }
     }
 
     /// Restores the database from a backup in the sense of 6.8: a new

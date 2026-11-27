@@ -11,7 +11,11 @@
 //! that keeps it small: an operation is kept across a restart only where
 //! starting over would redo a transfer or leave a file in an in-between
 //! place (a download's temp file, an upload session, a swap or a two-step
-//! rename half done). Every other operation is dropped and its node marked
+//! rename half done), or where a write to Hearth may have been made with
+//! its answer lost (a one-request upload, a folder's creation, a move):
+//! those are kept as possibly sent, and their steps settle what Hearth
+//! holds before anything else (contract 8.5), so the device's own write
+//! is never taken for somebody else's. Every other operation is dropped and its node marked
 //! dirty: the three pictures still say what is to be done, and every
 //! remote write is safe to plan again because it carries its condition
 //! (an earlier attempt that did succeed shows up in the feed, and the
@@ -162,6 +166,13 @@ impl<S: Store> Engine<S> {
                 // (8.5 says what its answer means); if it changed since,
                 // what Hearth holds is settled first (`settle_own_upload`).
                 (OpKind::Upload | OpKind::UploadNew, OpState::Planned) => true,
+                // So may a folder's creation or a move on Hearth: dropped
+                // and planned again from the pictures, the folder made
+                // would come back as somebody else's after the person
+                // removed it, and the move would be Hearth's to win over
+                // a rename made since (3.5, C). Kept, marked as possibly
+                // sent, their steps settle what Hearth holds first (8.5).
+                (OpKind::MkdirRemote | OpKind::MoveRemote, OpState::Planned) => true,
                 // An upload being given up: its session is aborted before
                 // its node is planned again (R26).
                 (OpKind::Upload | OpKind::UploadNew, OpState::Aborting) => true,
@@ -174,8 +185,10 @@ impl<S: Store> Engine<S> {
                 // Retry at once after a restart.
                 let mut op = op;
                 op.next_try_ns = None;
-                if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
-                    && op.state == OpState::Planned
+                if matches!(
+                    op.kind,
+                    OpKind::Upload | OpKind::UploadNew | OpKind::MkdirRemote | OpKind::MoveRemote
+                ) && op.state == OpState::Planned
                 {
                     op.attempt = op.attempt.max(1);
                 }

@@ -109,6 +109,16 @@ pub struct FileId {
     pub id: u128,
 }
 
+impl FileId {
+    /// The identity a base records for a file that is no longer on the
+    /// disk when the base is made: the device's own write to Hearth whose
+    /// answer is settled after the person removed the file (contract 8.5).
+    /// No decision reads a base's identity (the local picture's is the
+    /// one the scanner matches), so it is a record that there was none,
+    /// never compared with a real file's.
+    pub const NOT_ON_DISK: FileId = FileId { volume: 0, id: 0 };
+}
+
 /// File or folder. Hearth never changes the kind of an id (sync-api.md 5);
 /// on disk a name can change kind, which the scanner turns into a new
 /// node (docs/sync.md 3.5, "retype").

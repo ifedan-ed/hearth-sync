@@ -8,7 +8,10 @@
 //! queued folder has been read, so an item moved to a folder read later
 //! is found there by its file id (3.4 rule 3) instead of being deleted on
 //! Hearth and uploaded again. The planner does not run while a scan is
-//! half done.
+//! half done. "Missing" lasts only until a read finds the node again: a
+//! node that any later read matches, by whichever rule below, is no
+//! longer missing, so a folder deleted and made again before the settle
+//! keeps its node and what was read inside it.
 //!
 //! What a hint's sender may rely on: whatever changed at or below the
 //! path it names is read, also when the tree does not yet know that path
@@ -361,6 +364,16 @@ impl<S: Store> Engine<S> {
                 claimed[i] = Some(n);
                 seen.insert(n);
             }
+        }
+        // A node this read found, by whichever rule, is on the disk now,
+        // whatever an earlier read said. An earlier read may have marked it
+        // missing (the person deleted the folder, then made one of the
+        // same name before the missing were settled): left in `missing`,
+        // it would lose its picture at the settle although it is here, its
+        // delete would go to Hearth, and what was read below it would be
+        // forgotten with it.
+        for n in claimed.iter().flatten() {
+            self.missing.remove(n);
         }
         // A name here now held by an item that moved in: the node that held
         // it is gone from this place, and lets go of the name in this batch
