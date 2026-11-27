@@ -1393,6 +1393,21 @@ impl<'r> World<'r> {
                     device: device.clone(),
                 });
             }
+            Op::Remove { device, path } => {
+                // The person's "Remove" on a `no_trash` listing (R52). This
+                // engine lists nothing `no_trash` and has no such call yet
+                // (core-fix adds `Engine::remove_without_trash`), so there
+                // is nothing to press: the press is recorded, and a named
+                // scenario that relies on it is untrue for now.
+                self.log(format!(
+                    "  remove {device:?} {path:?}: the engine offers no Remove"
+                ));
+                self.record(SimEvent::Remove {
+                    device: device.clone(),
+                    path: path.clone(),
+                });
+                self.act_carried_out(op, false);
+            }
             Op::Settle => self.settle(),
             Op::Run(n) => self.run_steps(u64::from(*n)),
             Op::Expect(e) => {
@@ -1984,6 +1999,7 @@ impl<'r> World<'r> {
                 true
             }
             Admin::BackendChange(p, c) => h.backend_change(p, content_bytes(c)),
+            Admin::BackendEdit(p, c) => h.backend_edit(p, content_bytes(c)),
             Admin::BackendDelete(p) => h.backend_delete(p),
             Admin::BackendRetype(p, c) => h.backend_retype(p, content_bytes(c)),
             Admin::StorageDown(p) => h.set_storage_down(p, true),
@@ -2018,7 +2034,9 @@ impl<'r> World<'r> {
         if matches!(a, Admin::EmptyTrash) {
             self.trash_emptied.extend(gone);
         }
-        if let Admin::BackendChange(_, c) | Admin::BackendRetype(_, c) = a {
+        if let Admin::BackendChange(_, c) | Admin::BackendEdit(_, c) | Admin::BackendRetype(_, c) =
+            a
+        {
             self.saved.insert(Hash::of(&content_bytes(c)));
         }
         self.wake_all();
@@ -2143,6 +2161,12 @@ impl<'r> World<'r> {
             Fault::ApiUnsupported => dev.link.faults.refused = Some(Standing::ApiUnsupported),
             Fault::Served => dev.link.faults.refused = None,
             Fault::DbDeleted => self.lose_database(d),
+            // No trash for the root from now on (R52). This engine never
+            // puts anything in the computer's trash (the core's `Fs` has
+            // no such operation yet), so there is nothing to take away;
+            // the simulated disk gets its trash and this switch with that
+            // operation.
+            Fault::NoTrash => {}
             Fault::Race(kind, n) => {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;

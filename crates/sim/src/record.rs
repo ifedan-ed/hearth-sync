@@ -61,6 +61,13 @@ pub enum SimEvent {
         /// Which device.
         device: String,
     },
+    /// The person pressed "Remove" on a `no_trash` listing (R52).
+    Remove {
+        /// Which device.
+        device: String,
+        /// The listed item's path, as on disk.
+        path: String,
+    },
     /// A request an engine made, with its outcome.
     Request {
         /// Which device.

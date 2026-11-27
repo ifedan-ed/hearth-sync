@@ -91,6 +91,7 @@ fn names_device(sc: &Scenario, d: &str) -> bool {
         }
         | Op::Fault { device: x, .. }
         | Op::Confirm { device: x }
+        | Op::Remove { device: x, .. }
         | Op::Expect(
             Expect::Device(x, ..)
             | Expect::Held(x, ..)
