@@ -900,3 +900,79 @@ fn a_rename_between_planning_and_a_download_is_kept() {
         Some(&b"from Hearth"[..])
     );
 }
+
+/// The open fault of 8fabad3, found by the property that changes the disk
+/// during a sync: the person deletes the folder `b`, the engine's read of
+/// the root marks it missing, and the person makes `b/f.txt` again before
+/// the missing items are settled. The next read found the new `b` by its
+/// name (the scan's rule 2) but left the node marked missing, so the
+/// settle removed its picture and its file's, the folder's delete went to
+/// Hearth, and the new file stayed on the device alone. A node a read
+/// finds is no longer missing.
+#[test]
+fn a_folder_deleted_and_made_again_before_the_settle_is_kept() {
+    let (mut w, mut e) = synced(
+        9130,
+        VolumeRules::LINUX,
+        &[(&["b", "f.txt"], b"first"), (&["k.txt"], b"k")],
+    );
+    w.fs.remove(&["b"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    // One step: the root is read and `b` is marked missing, not settled.
+    let _ = e.step(&mut w.env()).expect("ok");
+    let b = e
+        .observe()
+        .expect("ok")
+        .nodes
+        .iter()
+        .find(|n| n.local_path == Some(crate::names::LocalPath::from_strs(&["b"])))
+        .map(|n| n.node);
+    assert!(b.is_some(), "the read only marks `b` missing");
+    w.fs.write(&["b", "f.txt"], b"second");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["b", "f.txt"]).as_deref(),
+        Some(&b"second"[..])
+    );
+    assert!(
+        !w.remote.log.iter().any(|r| r == "delete_folder"),
+        "no delete of the folder the person made again: {:?}",
+        w.remote.log
+    );
+    assert_nothing_lost(&w, &[b"second", b"k"]);
+}
+
+/// Finding 16: the test kit's Hearth counted a content once trashed or
+/// made a version as held for ever, also after a restore and a replace
+/// on a mount without versions, so the core's I1 check could not see a
+/// proof that ran out. What it holds is now what its files, its versions
+/// and its trash hold at that moment.
+#[test]
+fn the_test_kits_hearth_holds_only_what_is_there_now() {
+    let mut w = World::new(9131, VolumeRules::LINUX);
+    w.remote.home_mut().versions = false;
+    let old = Hash::of(b"old content");
+    w.remote.client_write(&["a.txt"], b"old content");
+    let id = w.remote.id_at(&["a.txt"]).expect("there");
+    w.remote.client_delete(&["a.txt"]);
+    assert!(w.remote.keeps(&old), "in the trash");
+    // Restored and replaced without versions: the old content is gone.
+    w.remote.client_restore(&id);
+    w.remote.client_write(&["a.txt"], b"new content");
+    assert!(!w.remote.keeps(&old));
+    assert!(!w.remote.all_hashes().contains(&old));
+    // With versions: a version, which goes to the trash with its entry
+    // and leaves when the trash is emptied.
+    w.remote.home_mut().versions = true;
+    w.remote.client_write(&["b.txt"], b"first");
+    w.remote.client_write(&["b.txt"], b"second");
+    let first = Hash::of(b"first");
+    assert!(w.remote.keeps(&first), "a version");
+    w.remote.client_delete(&["b.txt"]);
+    assert!(w.remote.keeps(&first), "in the trash with its entry");
+    w.remote.empty_trash();
+    assert!(!w.remote.all_hashes().contains(&first));
+    assert!(!w.remote.all_hashes().contains(&Hash::of(b"second")));
+}
