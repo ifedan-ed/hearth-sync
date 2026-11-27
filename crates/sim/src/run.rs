@@ -2028,6 +2028,12 @@ impl<'r> World<'r> {
         {
             dev.quiet = false;
             dev.waited = false;
+            // A person changed something on this device: it is no longer
+            // a settled engine told only that the network changed, and
+            // R25's "a new wait and nothing else" ends here (quick seed
+            // 115: a network change at a settled point, then a person's
+            // change, whose delete was taken for a settled engine's).
+            dev.quiet_watch = 0;
             if dev.watcher_miss {
                 dev.watcher_miss = false;
                 *dev.fired.entry("watcher-miss").or_default() += 1;
