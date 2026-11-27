@@ -70,7 +70,30 @@ The generator changed (a network change now and then, one more fault
 kind, one more refusal code), so a seed names another scenario than it
 did; the archive keeps scenarios as text and is not affected.
 
-PROGRESS_NUMBERS
+Proof, at commit ff7e58c, every command through ci/cargo.sh (the pinned
+container, under the load guard):
+
+- `cargo test -p hearth-sync-model --locked`: 33 unit tests (9 of
+  them the checker rules shown on traces written by hand, broken and
+  kept), 79 decision-table tests (one per cell, and the rulings), 40
+  mutants (each caught by the checker meant for it, on a scenario the
+  unbroken stand-in passes), 62 regression scenarios, 10 scenarios the
+  rulings name as their tests, the property test on seeds 0 to 99 and
+  its determinism test, the replay tool: all pass.
+- The property run, release build, `MODEL_SEEDS=1000` with
+  `MODEL_FIRST_SEED` 0, 1000, and so on to 9000 (ten runs): 10,000
+  scenarios, 2,266,442 steps checked, 43,173 settled points, 17,093 of
+  them against the exact outcome, no violation and no panic. 83 to 122
+  seconds per thousand seeds on the loaded build server; the longest
+  run is 3,060 steps (seed 9509).
+- `cargo clippy -p hearth-sync-model --all-targets --locked -- -D
+  warnings` with the pedantic lints on in the library and in every
+  test file, and `cargo fmt -p hearth-sync-model --check`: clean.
+
+Not proven: seeds above 9999. The long runs kept finding one rare case
+per thousand seeds or so up to 9999 (thirteen in all, listed above);
+the same should be expected above it, and each is a fault to settle,
+not noise.
 
 Open: the readings M18 and M19 of docs/contract-questions.md (the hash
 check once settled; the slow retry; R24 (b) for a judge; what a resync
