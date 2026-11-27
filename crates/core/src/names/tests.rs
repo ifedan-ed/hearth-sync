@@ -322,3 +322,40 @@ proptest! {
         prop_assert_ne!(key_of_str(&c, &VolumeRules::MACOS), key_of_str(&s, &VolumeRules::MACOS));
     }
 }
+
+/// The quick path for ASCII names answers as the key comparison does, on
+/// every kind of volume.
+#[test]
+fn engine_names_by_the_quick_path_and_by_the_key_agree() {
+    let names = [
+        ".hearthsync",
+        ".HearthSync",
+        ".hearthsync2",
+        "x.hearthtmp",
+        "X.HEARTHTMP",
+        ".hearthtmp",
+        "hearthtmp",
+        "a.hearthtmp.txt",
+        "report.txt",
+        "",
+        "p",
+        "\u{17f}.hearthtmp",
+        "x.hearth\u{17f}ync",
+        ".hearth\u{17f}ync",
+    ];
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        let quick = EngineNames::new(&rules);
+        for name in names {
+            for at_root in [true, false] {
+                let key = key_of_str(name, &rules).0;
+                let by_key = (at_root && key == key_of_str(ENGINE_DIR, &rules).0)
+                    || key.ends_with(&key_of_str(TEMP_SUFFIX, &rules).0);
+                assert_eq!(
+                    quick.matches(name, at_root),
+                    by_key,
+                    "{name:?} at_root {at_root} {rules:?}"
+                );
+            }
+        }
+    }
+}

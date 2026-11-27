@@ -156,6 +156,12 @@ impl<S: Store> Engine<S> {
                 // An upload session is asked for its status and resumed.
                 (OpKind::Upload | OpKind::UploadNew, OpState::Transferring)
                 | (OpKind::Upload | OpKind::UploadNew, OpState::Finishing) => true,
+                // An upload in one request may have reached Hearth before
+                // the stop. It is kept, marked as possibly sent: if the
+                // file is as it was, the request is simply made again
+                // (8.5 says what its answer means); if it changed since,
+                // what Hearth holds is settled first (`settle_own_upload`).
+                (OpKind::Upload | OpKind::UploadNew, OpState::Planned) => true,
                 // An upload being given up: its session is aborted before
                 // its node is planned again (R26).
                 (OpKind::Upload | OpKind::UploadNew, OpState::Aborting) => true,
@@ -168,6 +174,11 @@ impl<S: Store> Engine<S> {
                 // Retry at once after a restart.
                 let mut op = op;
                 op.next_try_ns = None;
+                if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+                    && op.state == OpState::Planned
+                {
+                    op.attempt = op.attempt.max(1);
+                }
                 batch.push(Write::PutOp(op));
             } else {
                 if op.kind == OpKind::Download {

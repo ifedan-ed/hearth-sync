@@ -6,6 +6,53 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-27: the planner after the rulings R20 to R41
+
+How: the same benchmark (crates/store/tests/budgets.rs, release build, a
+million entries), run on the commit before this work (main at c8a822e)
+and after it, one after the other on the shared build server in the
+capped container. The server was busier than on 2026-11-24 (load between
+45 and 65, the build queue waiting on CPU), so the absolute times are
+higher than the table below and only the two columns are to be compared
+with each other.
+
+| | Before (c8a822e) | After (branch core-rulings) |
+| --- | --- | --- |
+| planner, 1,000,000 nodes, 100 changed (budget 50 ms) | 15.8 ms and 5.8 ms (two runs) | 5.8 ms and 6.9 ms |
+| planner, first sync of 1,000,000 nodes (budget 60 s) | 63.8 s and 62.6 s | 66.3 s (72.6 s before the change below) |
+| database size | 473 MB | 473 MB |
+| memory, idle and peak | 13 MB, 16 MB | 15 MB, 16 MB |
+
+What changed on the planner's path, and what was done about it:
+
+- Every node with a picture on Hearth is now asked whether its name
+  there is one the planner leaves out (R21): one of the engine's own
+  names, then the ignore rules. Before, only nodes that exist on Hearth
+  alone were asked, and only for the ignore rules. In a first sync all
+  nodes are of that kind, so the added work is the engine-name check.
+  As first written it built each name's comparison key (72.6 s); it now
+  compares an ASCII name in place and builds the key only for other
+  names (66.3 s, within the noise of the two runs before).
+- The first-sync figure misses its 60 s budget in all three columns of
+  this day, before and after alike: the load, not the change. It is to
+  be measured again on a quiet machine (the release runners) before the
+  gates use it.
+
+The scanner (not in this benchmark; there is no scan benchmark yet): a
+folder found at another place than the tree had, or under another name,
+is now read with everything below it, where before only the folder
+itself was looked at. The cost is one listing of every folder below a
+moved or renamed folder: for the plan's case of a folder with 100,000
+files renamed on the device, 100,000 directory entries read and compared
+with their rows, no hashing (the metadata is unchanged) and still one
+request to Hearth. It is what makes a watcher's hint for something
+inside such a folder safe to tell in any order. To be measured with the
+real file system (budget: under 2 s for that rename).
+
+Feed pages: applying a page asks the store once per page for the bases
+marked as trashed on Hearth (an indexed query that is empty but for the
+moments between a `trashed` marker and the local removal).
+
 ## 2026-11-24: step 1, the store and the planner at a million entries
 
 How: `cargo test --release -p hearth-sync-store --test budgets -- --ignored

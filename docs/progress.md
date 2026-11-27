@@ -55,6 +55,18 @@ Done, in `crates/core` and `crates/store`:
   is now read with everything below it, and a hinted path that holds
   another folder than the tree has there sends the scan to the folder
   above. Three regressions.
+- Found by the kill stage of the real client's end-to-end runs and
+  fixed, each with regressions named for it: a folder made and removed
+  before the device read the feed stayed on Hearth, listed as stuck (its
+  one-request delete was refused for the device's own writes above its
+  cursor, and the refusal was remembered for good; the feed is now read
+  and the delete planned again); a file only this device wrote ended as
+  a conflict copy of itself (its upload reached Hearth, the answer was
+  lost or the process killed, and the file was edited before the device
+  heard of its own upload; an entry with exactly the hash that was sent
+  is now taken as the device's own and becomes the base). A folder is
+  listed `kept_for_ignored` only for what the device cannot take, no
+  longer for an item that merely waits.
 - Found while following R24 and fixed: a step that failed after it had
   recorded a further durable point was written back at the point it
   began with (a download put back before its swap; a case-only rename

@@ -1249,8 +1249,18 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         if l.hash.is_none() || l.hash != op.expect_hash {
+            // The file changed since this was planned. If the write may
+            // already have reached Hearth (its answer was lost, or the
+            // process stopped), what Hearth then holds is this device's
+            // own earlier content, not somebody else's: settle that
+            // first, or the newer edit would be taken for one of two
+            // unrelated versions and end as a conflict copy.
+            if op.state == OpState::Planned && op.attempt > 0 {
+                return self.settle_own_upload(&op, &rec, &l);
+            }
             return fail(Fail::replan());
         }
+        self.awaiting_echo.remove(&op.id);
         let Some(expect) = op.expect_hash else {
             return fail(Fail::replan());
         };
@@ -1434,6 +1444,102 @@ impl<S: Store> Engine<S> {
                 self.upload_finish(env, op, &rec, &l, &session, expect)
             }
             OpState::Finishing => self.upload_finish(env, op, &rec, &l, &session, expect),
+            _ => fail(Fail::replan()),
+        }
+    }
+
+    /// An upload in one request may have reached Hearth without this
+    /// device hearing of it, and the file was changed since. The feed
+    /// says what happened (the device's own writes come back through it
+    /// like anyone's): once it has been read to `more: false`, an entry
+    /// at the place with exactly the hash that was sent is this device's
+    /// own upload (contract 8.5: "if the entry's hash is the one it sent:
+    /// done, adopt the id"). It becomes the base, which both the device's
+    /// file and Hearth's entry had (R27), and the change made since is
+    /// then a plain edit. Anything else: the node goes back to the
+    /// planner as it is.
+    fn settle_own_upload(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: &LocalRow,
+    ) -> EngineResult<Outcome> {
+        let Some(expect) = op.expect_hash else {
+            return fail(Fail::replan());
+        };
+        let Some(m) = self.mount_of(rec)? else {
+            return fail(Fail::replan());
+        };
+        let asked_at = *self.awaiting_echo.entry(op.id).or_insert(self.ids.round);
+        if !(m.caught_up && m.listing.is_none() && m.caught_up_round > asked_at) {
+            self.wake.insert(m.id.clone());
+            return fail(Fail::new(Failure::Retry { after_s: None }));
+        }
+        self.awaiting_echo.remove(&op.id);
+        match op.kind {
+            OpKind::Upload => {
+                let (Some(r), Some(s)) = (&rec.remote, &rec.synced) else {
+                    return fail(Fail::replan());
+                };
+                if r.hash != Some(expect) || r.etag == s.remote_etag {
+                    return fail(Fail::replan());
+                }
+                let mut base = s.clone();
+                base.hash = Some(expect);
+                base.size = r.size;
+                base.remote_etag = r.etag.clone();
+                Ok(Outcome::Done(vec![Write::PutSynced(base)]))
+            }
+            OpKind::UploadNew => {
+                let (Some(parent), Some(name)) =
+                    (self.remote_id(op.target_parent)?, op.target_name.clone())
+                else {
+                    return fail(Fail::replan());
+                };
+                if rec.remote.is_some() {
+                    return fail(Fail::replan());
+                }
+                let busy: std::collections::BTreeSet<NodeId> =
+                    self.store.ops()?.iter().map(|o| o.node).collect();
+                for c in self.store.remote_children(&parent)? {
+                    let Some(crec) = self.store.node(c)? else {
+                        continue;
+                    };
+                    let Some(r) = &crec.remote else { continue };
+                    let own = c != op.node
+                        && r.name == name
+                        && r.kind == Kind::File
+                        && r.hash == Some(expect)
+                        && crec.local.is_none()
+                        && crec.synced.is_none()
+                        && !busy.contains(&c);
+                    if !own {
+                        continue;
+                    }
+                    let mut row = r.clone();
+                    row.node = op.node;
+                    let base = SyncedRow {
+                        node: op.node,
+                        parent: op.target_parent,
+                        name,
+                        kind: Kind::File,
+                        size: r.size,
+                        hash: Some(expect),
+                        remote_etag: r.etag.clone(),
+                        local_file_id: l.file_id,
+                        local_mtime_ns: l.mtime_ns,
+                        exec: r.exec,
+                        trashed: None,
+                    };
+                    return Ok(Outcome::Done(vec![
+                        Write::DelRemote(c),
+                        Write::DelNode(c),
+                        Write::PutRemote(row),
+                        Write::PutSynced(base),
+                    ]));
+                }
+                fail(Fail::replan())
+            }
             _ => fail(Fail::replan()),
         }
     }
@@ -2117,7 +2223,15 @@ impl<S: Store> Engine<S> {
             Ok(_) => {}
             Err(e) if e.code() == Some(&ErrorCode::Precondition) => {
                 // Something below changed since the cursor: child by child.
+                // The condition compares numbers with the mount's cursor,
+                // and the device's own writes (a folder it has just made
+                // or renamed) are above that cursor until the feed is
+                // read. So the feed is read, and the delete planned again
+                // from what it shows: in one request if nothing below
+                // changed after all, child by child if something did.
+                // Until that read, the folder is not asked for again.
                 self.split_deletes.insert(op.node);
+                self.wake.insert(rec.mount.clone());
                 return fail(Fail::remote(&e));
             }
             Err(e) => return fail(Fail::remote(&e)),
