@@ -379,6 +379,24 @@ impl<'a> Planner<'a> {
         if n == mount.root_node {
             return self.plan_mount_root(&rec, mount);
         }
+        // An item that is only on the device belongs to the mount of the
+        // folder it is in. The scanner gives a new item its folder's
+        // mount, but the folder may pass to another mount afterwards (it
+        // was moved into a share on the device, which makes it a new
+        // folder there): what is new inside it goes with it, or it would
+        // be created under the wrong mount's rights and its neighbours
+        // moved across storages, which Hearth refuses.
+        if local_only
+            && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+            && let Some(prec) = self.store.node(p)?
+            && prec.mount != rec.mount
+            && self.mounts.contains_key(&prec.mount)
+        {
+            return Ok(Decision::Record(vec![
+                Write::PutNode(n, prec.mount),
+                Write::MarkDirty(n),
+            ]));
+        }
         // A local move into another mount's folder: that is a copy there and
         // a delete here (4.3), so the local picture becomes a new node.
         //
@@ -1485,6 +1503,29 @@ impl<'a> Planner<'a> {
         }
         if o_local_only && me_remote_only {
             return Ok(Target::Instead(self.pair(&orec, rec, rec.node)?));
+        }
+        // A folder that stayed on the device only because ignored files
+        // remain in it (3.14: Hearth deleted it, listed `kept_for_ignored`),
+        // and a new folder of that name on Hearth: the kept folder is that
+        // folder from now on (3.5, creations: two folders become one).
+        // Without this the new folder and everything in it would wait for
+        // a name that the kept folder never gives up.
+        if me_remote_only
+            && orec.remote.is_none()
+            && self.problems.get(&o) == Some(&ProblemKind::KeptForIgnored)
+            && orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
+            && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::Folder)
+            && o_name.as_deref() == Some(place.name.as_str())
+        {
+            if self.busy(&o) {
+                return Ok(Target::Wait(Some(o)));
+            }
+            if let Some(c) = self.store.synced_children(o)?.first() {
+                return Ok(Target::Wait(Some(*c)));
+            }
+            let mut w = vec![Write::DelSynced(o)];
+            w.extend(self.merge(&orec, rec)?);
+            return Ok(Target::Instead(Decision::Record(w)));
         }
         if self.problems.contains_key(&o) {
             // Its holder cannot move (it is listed): this one cannot either.

@@ -114,6 +114,29 @@ has a price in disk that Maintainer should see. Asked: should the feed say
 it (a field on the upsert, "the content this replaced is a version"),
 or should the device never record a versions basis?
 
+Q8. Two names swapped on the device. A person renames `x` to a third
+name, `y` to `x`, and the third to `y` (or a tool does it in one step).
+Each of the two wants the name the other holds on Hearth, and a move
+there never replaces a folder; so the swap needs a third name on Hearth
+for a moment, and the plan gives the engine none it may invent there
+(R15: at a settled point every name on Hearth is one a person gave or a
+conflict copy's). For a swap that Hearth made, the device steps one item
+aside under one of its own temporary names (R15 allows that on the
+device); the same on Hearth would show other devices an engine name,
+which they would take for a removal (R21).
+
+Meanwhile: nothing is moved on Hearth; the two items are listed (a name
+clash each, true: the other holds the name), their contents go on
+syncing by identity (a file made in the folder now called `y` on the
+device is uploaded into the folder Hearth still calls `x`), nothing is
+deleted, and the run settles. The device's tree and Hearth's then differ
+in those two names until one is renamed again. The same holds for a
+longer circle of names.
+
+Asked: may the engine give one of the two a transient name on Hearth (a
+conflict copy's form, say, taken away again by the second move), and
+what should stand there if the device dies in between?
+
 The questions as they were asked follow.
 
 ## Q1. The holding area needs to know whether Hearth still has some bytes

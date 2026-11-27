@@ -202,6 +202,17 @@ facts: the engine looks for itself.
 | `RemoteHint` | the event stream sent `files` or `mounts`, or a push arrived (their data is not read: R36) | reads `/sync/changes` of every mount |
 | `NetworkChanged` | the network came back or changed | tries now what was backing off; a settled engine then sends its wait and nothing else (R25) |
 
+- A hint for a path the engine does not know yet is never lost. The
+  engine's tree can be behind the disk when a hint arrives (the folder
+  it names was just made, renamed or moved). The engine then reads the
+  deepest folder it does know on that path, finds the first unknown name
+  there as a new item or as a known folder at a new place, and reads
+  either with everything below it. So a host may tell a hint by the
+  path as it is on disk when told, in any order with other hints, and
+  need not hold it back until the folders above are known. What a host
+  must still do: tell a hint for every folder in which something
+  changed (or `WatcherOverflow` when it cannot), and compute the path
+  when the hint is told, not when the change was seen.
 - The host should drop watcher events whose path begins with
   `.hearthsync`: that is the engine's own folder, and its temp files
   would otherwise have the root read again for nothing.

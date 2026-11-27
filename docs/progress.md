@@ -49,6 +49,23 @@ Done, in `crates/core` and `crates/store`:
   one), E6 (a share that leaves is listed once and syncs again when it
   returns), E7 (two names one volume folds together), E8 (a clock set
   back stranding a retry), E9 (the same as R22's impossible answer).
+- Found by the first runs of the real client and fixed: a watcher hint
+  for a folder just renamed or moved was lost (the folder was found at
+  its new place and not read through). A folder found at another place
+  is now read with everything below it, and a hinted path that holds
+  another folder than the tree has there sends the scan to the folder
+  above. Three regressions.
+- Found while following R24 and fixed: a step that failed after it had
+  recorded a further durable point was written back at the point it
+  began with (a download put back before its swap; a case-only rename
+  left under its temp name). Regression named for it.
+- A third random-run property (crates/core/src/tests/props.rs): an
+  ignored name and a share on a storage of its own, so random changes
+  rename into and out of ignored names and move files and folders
+  between mounts on both sides. Its 20,000 cases found two faults, each
+  fixed with a named regression: a folder kept for ignored files that
+  meets a new folder of its name, and an item only on the device that
+  kept the mount of a folder it is no longer in.
 - The test kit's Hearth has several mounts on storages of their own, a
   trash with restore, the `list` flag, storages that are down, full
   quotas, slow finishes, and the three answers that cannot be true.
@@ -56,7 +73,29 @@ Done, in `crates/core` and `crates/store`:
   interface's duties) and the table of every ruling.
 
 Asked: docs/contract-questions.md Q7 (the versions basis for a held
-file, the question R37 answered for the trash).
+file, the question R37 answered for the trash) and Q8 (two names swapped
+on the device are not swapped on Hearth: it needs a third name there).
+
+Not done: clippy's pedantic group. The workspace's lints do not turn it
+on for these crates, and with `-W clippy::pedantic` the core and the
+store give 456 warnings, nearly all in code this branch did not touch
+(missing `# Errors` sections, `must_use`). Turning it on is a change of
+its own. Clippy as CI runs it (`-D warnings`) is clean.
+
+Changed public types, for the owners of the other crates:
+
+- `crates/remote` fills: `MountInfo::owner`, `MountInfo::owner_name`
+  (both required), `Details::mount`, `Details::owner`.
+- `crates/cli`: `Engine::wait_remote` returns `WaitOutcome`;
+  `StepOutcome::Idle::wake_at` names only times ahead;
+  `PauseReason::NoHomeMount` is gone.
+- `crates/fs`: `Fs::exchange` must leave each file its identity.
+- `crates/sim`: all of the above, and `MountView::owner_name`,
+  `MountView::held_back`, `OpState::Aborting` (an operation's state
+  string), `Store::synced_trashed` (for a `Store` of its own),
+  `SyncedRow::trashed`, `MountRow::owner` and `owner_name`,
+  `Planner::new` (two more arguments), `observe::observe` (one more).
+  The listings' words: `engine_name`, `kept_for_ignored`.
 
 Next: the review of this branch; then the simulator's failing seeds
 once branch sim-2 is merged. The simulator must follow the changed
