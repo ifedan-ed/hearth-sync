@@ -2659,9 +2659,24 @@ impl World {
                 continue;
             }
             s.device.nodes.insert(*id, now.clone());
-            match dev.base.get(*id) {
-                Some(b) => s.base.nodes.insert(*id, b.clone()),
-                None => s.base.nodes.remove(id),
+            // The row keeps the old content; its place is the round's when
+            // the round's place is where the item is (a move of it went
+            // through: seed 7525), else the old one.
+            let moved_row = s
+                .base
+                .get(*id)
+                .filter(|r| r.parent == now.parent && r.name == now.name)
+                .cloned();
+            match (dev.base.get(*id), moved_row) {
+                (Some(b), Some(r)) => s.base.nodes.insert(
+                    *id,
+                    Node {
+                        kind: b.kind.clone(),
+                        ..r
+                    },
+                ),
+                (Some(b), None) => s.base.nodes.insert(*id, b.clone()),
+                (None, _) => s.base.nodes.remove(id),
             };
             listed.insert(ListedAt::Device(path), "no_trash".into());
             if replace && let Some(h) = s.server.path(*id) {

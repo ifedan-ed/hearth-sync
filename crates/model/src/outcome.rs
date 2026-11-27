@@ -713,7 +713,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let outside = matches!(&side, Side::Device(d) if before.device(d).is_some_and(|dv| {
                     volume.is_some_and(|v| crate::check::outside_sync(&dv.tree, &file.path, v))
                 }));
-                if outside && before.server.tree.holds(&file.hash) {
+                // (Only where that file is not itself counted live: a copy
+                // the person made outside sync is a live file of its own,
+                // and editing it retires it; seed 7352.)
+                let on_hearth = before
+                    .server
+                    .tree
+                    .entries
+                    .values()
+                    .filter(|k| k.hash() == Some(&file.hash))
+                    .count();
+                if outside
+                    && on_hearth > 0
+                    && live.get(&file.hash).copied().unwrap_or(0) <= on_hearth
+                {
                     continue;
                 }
                 let place = replaced_file(&side, &file, before, made_here, volume);

@@ -2524,3 +2524,35 @@ admin share-leave "Team"
 settle"#,
     );
 }
+
+/// Seed 7352 (I1 reported). A checker fault made by this work (seed 2178's rule): a copy the person made under an ignored name is a live file of its own, and editing it retires it; the rule that an act outside sync leaves Hearth's copy live now holds only where the file outside sync was not itself counted live.
+#[test]
+fn seed_7352_an_edited_copy_outside_sync_is_retired() {
+    passes(
+        r#"device "Lap" ntfs +0"#,
+        r#"web create "n1" c3
+"Lap" rename "n1" "n2"
+"Lap" copy "n2" "Thumbs.db"
+"Lap" edit "Thumbs.db" c8
+web delete "n2"
+settle"#,
+    );
+}
+
+/// Seed 7525 (I10 reported). A stand-in fault, in `keep_without_trash`: a file kept back `no_trash` whose move had gone through kept its synced row at the old place, so the listing read as untrue. The row keeps the old content at the round's place when that is where the item is.
+#[test]
+fn seed_7525_a_no_trash_item_moved_keeps_its_row_at_its_place() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" fat +0
+mount "Team" trash=no versions=no perms=31 at-start=yes"#,
+        r#"web mkdir "d1"
+web mkdir "d3"
+web create "d1/n3" c4
+"My:PC|with a name over thirty characters" rename "d1" "Team/d1"
+fault "My:PC|with a name over thirty characters" offline
+web edit "Team/d1/n3" c6
+"My:PC|with a name over thirty characters" rename "Team/d1/n3" "d3/n5"
+fault "My:PC|with a name over thirty characters" no-trash
+settle"#,
+    );
+}
