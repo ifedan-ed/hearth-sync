@@ -1,6 +1,6 @@
 # found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 173), as E20 in docs/sim-findings.md:
 # the engine stops (a dirty mark on a node it no longer has) reading the feed, after a final-sigma clash on FAT and a file the person made a folder.
-# outcome: run[Run]+I3 no remote write without a seen condition[Model]
+# outcome: run[Run]
 # detail: the engine stopped: Store(Constraint("dirty mark on missing n7"))
 # status: open
 hearth-sync-scenario 1
