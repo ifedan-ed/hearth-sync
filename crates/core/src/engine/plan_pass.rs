@@ -158,6 +158,7 @@ impl<S: Store> Engine<S> {
         let unselected: BTreeSet<NodeId> = self.store.unselected()?.into_iter().collect();
         let name_max = self.hello.as_ref().map_or(250, |h| h.limits.name_bytes_max);
         let next_node = Cell::new(self.ids.node);
+        let unconfirmed: BTreeSet<NodeId> = self.missing.keys().copied().collect();
         // The time in a transient name on Hearth (R53), in local time.
         let planned_at = env.clock.now_ns();
         let planned_local_s =
@@ -167,6 +168,7 @@ impl<S: Store> Engine<S> {
         let mut record: Option<Vec<Write>> = None;
         let mut problems: Vec<(NodeId, ProblemKind, String)> = Vec::new();
         let mut cleared: Vec<NodeId> = Vec::new();
+        let mut unhashed: Vec<NodeId> = Vec::new();
         {
             let planner = Planner::new(
                 &self.store,
@@ -174,6 +176,7 @@ impl<S: Store> Engine<S> {
                 &mounts,
                 &unselected,
                 &self.absent_roots,
+                &unconfirmed,
                 &self.ignore,
                 in_flight,
                 &self.split_deletes,
@@ -210,11 +213,21 @@ impl<S: Store> Engine<S> {
                         problems.push((n, ProblemKind::NameNotHoldable, why.clone()));
                     }
                     match decision {
-                        Decision::Clean | Decision::NotReady => {
+                        Decision::Clean => {
                             writes.push(Write::ClearDirty(n));
                             if note.is_none() {
                                 cleared.push(n);
                             }
+                        }
+                        // Not decidable yet: a content is not known. Its
+                        // listing, if any, stays (a file the system
+                        // refused to read is not settled clean, E22); a
+                        // file of the device with no hash, not listed,
+                        // has its read queued, so the hash that ends the
+                        // wait is sure to come.
+                        Decision::NotReady => {
+                            writes.push(Write::ClearDirty(n));
+                            unhashed.push(n);
                         }
                         Decision::Wait(on) => {
                             writes.push(Write::Wait(n, on.unwrap_or(crate::store::WAIT_ANY)));
@@ -251,6 +264,16 @@ impl<S: Store> Engine<S> {
         let now = env.clock.now_ns();
         for n in cleared {
             self.clear_problem(n, &mut writes);
+        }
+        for n in unhashed {
+            let no_hash = self
+                .store
+                .node(n)?
+                .and_then(|r| r.local)
+                .is_some_and(|l| l.kind == crate::ids::Kind::File && l.hash.is_none());
+            if no_hash && !self.with_problem.contains(&n) {
+                self.hash_queue.insert(n);
+            }
         }
         for (n, k, why) in problems {
             writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
@@ -324,15 +347,23 @@ impl<S: Store> Engine<S> {
         }
         let changed = !writes.is_empty();
         self.commit(writes)?;
-        if !progressed && self.store.ops()?.is_empty() && !self.store.waiting(1)?.is_empty() {
+        // Waiting while an item is missing, not yet confirmed, is not
+        // stuck: the scanner finds it or confirms it gone, and that wakes
+        // what waits for it.
+        if !progressed
+            && self.missing.is_empty()
+            && self.store.ops()?.is_empty()
+            && !self.store.waiting(1)?.is_empty()
+        {
             self.list_stuck(now)?;
             return Ok(true);
         }
         Ok(progressed || changed)
     }
 
-    /// Nodes that wait for something no operation in flight will bring: a
-    /// fault in the engine's reasoning. They are listed (I10) instead of
+    /// Nodes that wait for something no operation in flight and no item
+    /// missing, not yet confirmed, will bring: a fault in the engine's
+    /// reasoning. They are listed (I10) instead of
     /// spinning, and planned again when anything about them changes.
     fn list_stuck(&mut self, now: i64) -> EngineResult<()> {
         let stuck = self.store.waiting(usize::MAX)?;

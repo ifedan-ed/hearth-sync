@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::env::Clock;
 use crate::ids::RemoteId;
 use crate::store::Store;
 
@@ -235,7 +236,7 @@ fn a_root_emptied_after_a_removal_was_planned_sends_nothing() {
     e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
     let mut planned = false;
     for _ in 0..100 {
-        let _ = e.step(&mut w.env()).expect("ok");
+        let _ = step_or_wake(&mut w, &mut e);
         if e.observe()
             .expect("ok")
             .ops
@@ -379,7 +380,7 @@ fn the_mass_change_count_spans_passes_and_stops_and_ends_at_settle() {
     // Step until the first count is written, then stop and start again.
     let mut steps = 0;
     while e.store().mass_counts().expect("ok").is_empty() {
-        let _ = e.step(&mut w.env()).expect("ok");
+        let _ = step_or_wake(&mut w, &mut e);
         steps += 1;
         assert!(steps < 10_000, "something was counted");
     }
@@ -595,6 +596,7 @@ fn one_file_share_decision(
         &store,
         &cfg,
         &mounts,
+        &none,
         &none,
         &none,
         &ignore,
@@ -1382,5 +1384,623 @@ fn a_file_removed_on_hearth_during_its_download_is_never_shown() {
         );
         let problems = e.observe().expect("ok").problems;
         assert!(problems.is_empty(), "{problems:?}");
+    }
+}
+
+/// The folders each F2 move leaves and enters, as a watcher names them.
+fn f2_left_and_entered(
+    from: &[&str],
+    to: &[&str],
+) -> (crate::names::LocalPath, crate::names::LocalPath) {
+    (
+        crate::names::LocalPath::from_strs(&from[..from.len() - 1]),
+        crate::names::LocalPath::from_strs(&to[..to.len() - 1]),
+    )
+}
+
+/// Whether Hearth was asked to delete anything since `from` in its log.
+fn deletes_sent(w: &World, from: usize) -> Vec<String> {
+    w.remote.log[from..]
+        .iter()
+        .filter(|r| r.starts_with("delete_"))
+        .cloned()
+        .collect()
+}
+
+/// Seen while writing F2's test (docs/progress.md): a watcher tells the
+/// two folders of a move through a debounce, so the news of the folder a
+/// moved item entered can come after the folder it left was read. The
+/// F2 moves are told that way: each first with a hint for the folder
+/// left alone (for the last move, a hint for the root alone, while `a`
+/// went into `top`, which is unchanged at the root), the engine steps
+/// thirty times, and only then the folder entered is told. Before the
+/// missing item was held unconfirmed, the root's read settled `a` as
+/// deleted and its delete went to Hearth before `top` was read. Now
+/// nothing is deleted, every move is found as one, and the end is F2's.
+#[test]
+fn f2_with_a_hint_for_the_root_alone_deletes_nothing_before_the_folder_entered_is_told() {
+    let (mut w, mut e) = nested_for_f2(9170);
+    let before = w.remote.log.len();
+    for (from, to) in F2_MOVES {
+        let (left, entered) = f2_left_and_entered(from, to);
+        w.fs.rename(from, to);
+        e.notify(Event::FolderChanged(left));
+        for _ in 0..30 {
+            let _ = e.step(&mut w.env()).expect("ok");
+        }
+        // Within the watcher's gathering: less than the quiet period.
+        w.clock.advance(3_000_000_000);
+        assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+        e.notify(Event::FolderChanged(entered));
+    }
+    settle(&mut w, &mut e);
+    assert_f2_end(&w, &e);
+    assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+}
+
+/// The other end of the quiet rule: an item gone from its folder with
+/// no news of any other folder is confirmed gone once the quiet period
+/// has passed, and only then is its delete sent. (Here the person had
+/// moved it into an unchanged folder and the watcher never said so: the
+/// next full scan finds it there as new, and nothing is lost: Hearth's
+/// trash holds the old entry.)
+#[test]
+fn an_item_missing_with_no_other_news_is_deleted_only_after_the_quiet_period() {
+    let (mut w, mut e) = synced(
+        9171,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"f"), (&["top", "k.txt"], b"k")],
+    );
+    let before = w.remote.log.len();
+    w.fs.rename(&["a"], &["top", "a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let quiet_ns = 10_000_000_000;
+    let start = w.clock.now_ns();
+    for _ in 0..200 {
+        if let crate::engine::StepOutcome::Idle { wake_at } = e.step(&mut w.env()).expect("ok") {
+            assert_eq!(
+                wake_at,
+                Some(start + quiet_ns),
+                "the host wakes at the end of the quiet period"
+            );
+            break;
+        }
+    }
+    assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+    settle(&mut w, &mut e);
+    assert!(w.clock.now_ns() >= start + quiet_ns);
+    assert_eq!(deletes_sent(&w, before), ["delete_folder"]);
+    assert_eq!(w.remote.read_path(&["a", "f.txt"]), None);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["top", "a", "f.txt"]).as_deref(),
+        Some(&b"f"[..])
+    );
+}
+
+/// A full scan begun after an item went missing confirms it sooner than
+/// the quiet period, and finds it where it went if it went anywhere: the
+/// item moved into an unchanged folder with only the root told is a
+/// move once a full scan runs (`WatcherOverflow`), with no delete sent.
+#[test]
+fn a_full_scan_after_an_item_went_missing_finds_it_as_a_move() {
+    let (mut w, mut e) = synced(
+        9172,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"f"), (&["top", "k.txt"], b"k")],
+    );
+    let id = w.remote.id_at(&["a"]).expect("there");
+    let before = w.remote.log.len();
+    w.fs.rename(&["a"], &["top", "a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    for _ in 0..30 {
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+    assert_eq!(
+        w.remote.id_at(&["top", "a"]),
+        Some(id),
+        "moved on Hearth, the same entry"
+    );
+}
+
+/// What waited for a missing item wakes when a read finds it again
+/// unchanged at its place (a folder briefly not seen): a change Hearth
+/// made to a file inside it while it was missing is still brought.
+#[test]
+fn a_missing_folder_found_again_unchanged_wakes_what_waited_for_it() {
+    let (mut w, mut e) = synced(
+        9173,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"f1"), (&["top", "k.txt"], b"k")],
+    );
+    // Into an unchanged folder nobody tells of: `a` is missing.
+    w.fs.rename(&["a"], &["top", "a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    for _ in 0..5 {
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    // Hearth's change arrives while `a` is missing; the planner leaves it.
+    w.remote.client_write(&["a", "f.txt"], b"f2");
+    e.notify(Event::RemoteHint);
+    for _ in 0..30 {
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    w.fs.rename(&["top", "a"], &["a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["a", "f.txt"]).as_deref(), Some(&b"f2"[..]));
+}
+
+/// The listed one of two case twins on Hearth (`d2/Report.pdf` and
+/// `d2/report.pdf` on a volume that holds one name for both), by its path.
+fn listed_twin(e: &Engine<MemStore>) -> Option<String> {
+    e.observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .find(|p| p.kind == crate::tree::ProblemKind::NameClash)
+        .map(|p| p.path)
+}
+
+/// E20 from the simulator (seed 27, APFS): a name clash's listed node is
+/// remembered with the node holding the name, to be planned again when
+/// that one changes. Hearth then moved the listed twin into a folder and
+/// deleted the folder, so its node went from the store; the holder's
+/// edit woke it, and the engine stopped with `dirty mark on missing nN`.
+/// A node the store drops is dropped from every set kept in memory.
+#[test]
+fn e20_a_case_twin_listed_then_deleted_on_hearth_with_its_folder_stops_nothing() {
+    let (mut w, mut e) = setup(9180, VolumeRules::MACOS);
+    w.remote.client_write(&["d2", "Report.pdf"], b"one");
+    w.remote.client_write(&["d2", "report.pdf"], b"two");
+    w.remote.client_mkdir(&["d8"]);
+    settle(&mut w, &mut e);
+    let listed = listed_twin(&e).expect("one twin is listed");
+    let (gone, holder) = if listed.ends_with("Report.pdf") {
+        ("Report.pdf", "report.pdf")
+    } else {
+        ("report.pdf", "Report.pdf")
+    };
+    w.remote.client_move(&["d2", gone], &["d8", gone]);
+    w.remote.client_delete(&["d8"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["d2", holder], b"edited");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["d2", holder]).as_deref(),
+        Some(&b"edited"[..])
+    );
+}
+
+/// E20 from the simulator (seed 158): a folder the person turned into a
+/// file, inside a folder the web deleted meanwhile. The old folder's node
+/// waited as listed for the new file holding its name; it went from the
+/// store with the deleted folder, and the new file's upload woke it. The
+/// web's delete comes after 0 to 19 steps of the engine.
+#[test]
+fn e20_a_folder_made_a_file_inside_a_folder_the_web_deleted_stops_nothing() {
+    for steps in 0..20 {
+        // `n2` holds on Hearth only a name the device ignores, so it is
+        // empty here and kept for that file (R21).
+        let (mut w, mut e) = setup(9181, VolumeRules::MACOS);
+        w.remote.client_write(&["n1", "n2", "Thumbs.db"], b"k");
+        w.remote.client_write(&["top.txt"], b"t");
+        settle(&mut w, &mut e);
+        assert!(w.fs.exists(&["n1", "n2"]));
+        w.fs.remove(&["n1", "n2"]);
+        w.fs.write(&["n1", "n2"], b"now a file");
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "n1",
+        ])));
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.remote.client_delete(&["n1"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        // The person's new file stays, and reaches Hearth (3.5 F).
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["n1", "n2"]).as_deref(),
+            Some(&b"now a file"[..]),
+            "steps {steps}"
+        );
+        let o = e.observe().expect("ok");
+        assert!(
+            o.problems
+                .iter()
+                .all(|p| p.kind != crate::tree::ProblemKind::Stuck),
+            "steps {steps}: {:?}",
+            o.problems
+        );
+    }
+}
+
+/// E20 from the simulator (seed 173, seen by the HFS+ device): two
+/// files on Hearth whose names are one name on the volume (there a
+/// capital and a final sigma), so one is listed; another device then
+/// deleted one and made a folder of its name. The listed node went from
+/// the store, and the holder's next change woke it. Here both the
+/// listed twin and the holder are turned so, each after 0 to 9 steps.
+#[test]
+fn e20_a_listed_twin_turned_into_a_folder_on_hearth_stops_nothing() {
+    for which in [true, false] {
+        for steps in 0..10 {
+            let (mut w, mut e) = setup(9182, VolumeRules::MACOS);
+            w.remote.client_write(&["d1", "Name.txt"], b"one");
+            w.remote.client_write(&["d1", "name.txt"], b"two");
+            settle(&mut w, &mut e);
+            let listed = listed_twin(&e).expect("one twin is listed");
+            let listed_is_upper = listed.ends_with("Name.txt");
+            let (turned, other) = if listed_is_upper == which {
+                ("Name.txt", "name.txt")
+            } else {
+                ("name.txt", "Name.txt")
+            };
+            w.remote.client_delete(&["d1", turned]);
+            w.remote.client_mkdir(&["d1", turned]);
+            e.notify(Event::RemoteHint);
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            w.remote.client_write(&["d1", other], b"edited");
+            e.notify(Event::RemoteHint);
+            settle(&mut w, &mut e);
+            let o = e.observe().expect("ok");
+            assert!(
+                o.problems
+                    .iter()
+                    .all(|p| p.kind != crate::tree::ProblemKind::Stuck),
+                "{which} {steps}: {:?}",
+                o.problems
+            );
+        }
+    }
+}
+
+/// Whether a problem of this kind is listed.
+fn listed(e: &Engine<MemStore>, kind: crate::tree::ProblemKind) -> bool {
+    e.observe()
+        .expect("ok")
+        .problems
+        .iter()
+        .any(|p| p.kind == kind)
+}
+
+/// E13 from the simulator (quick seed 67): a download whose bytes were
+/// altered once on the way was listed `HashMismatch` and never read
+/// again, because the one retry from zero was allowed only while the
+/// operation's count of tries was 0, and a refused read had already
+/// raised it. One mismatch is a transfer fault, not a verdict: the
+/// download is read again from the start after the transfer backoff.
+#[test]
+fn e13_a_download_altered_twice_after_an_earlier_failure_is_read_again() {
+    let (mut w, mut e) = setup(9190, VolumeRules::LINUX);
+    w.remote.client_write(&["a.txt"], b"whole content");
+    w.remote
+        .faults
+        .push_back(crate::testkit::remote::Fault::RefuseRequest(
+            "read".into(),
+            500,
+            "internal".into(),
+        ));
+    // Twice in a row, below the count that lists it: the old rule (one
+    // retry, and only on a first try) listed it at the first or second.
+    w.remote.corrupt_reads = 2;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!listed(&e, crate::tree::ProblemKind::HashMismatch));
+}
+
+/// The upload side of E13 (quick seed 50): bytes altered once on the
+/// way to Hearth, after an earlier refusal, for a one-request upload and
+/// for one in a session (a chunk altered), twice in a row. Sent again,
+/// the session a new one; nothing listed.
+#[test]
+fn e13_an_upload_altered_twice_after_an_earlier_failure_is_sent_again() {
+    for (seed, size) in [(9191u64, 6usize), (9192, 40)] {
+        let mut cfg = World::config(VolumeRules::LINUX);
+        cfg.small_file_max = 16;
+        cfg.chunk_size = 16;
+        let mut w = World::new(seed, VolumeRules::LINUX);
+        let mut e = Engine::new(MemStore::new(), cfg).expect("ok");
+        settle(&mut w, &mut e);
+        let body = vec![b'u'; size];
+        w.fs.write(&["u.bin"], &body);
+        let request = if size > 16 {
+            "upload_chunk"
+        } else {
+            "create_file"
+        };
+        w.remote
+            .faults
+            .push_back(crate::testkit::remote::Fault::RefuseRequest(
+                request.into(),
+                500,
+                "internal".into(),
+            ));
+        w.remote.corrupt_writes = 2;
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(w.remote.read_path(&["u.bin"]), Some(body), "size {size}");
+        assert!(!listed(&e, crate::tree::ProblemKind::HashMismatch));
+    }
+}
+
+/// E13's other half: a download that fails its hash every time is listed
+/// after `MISMATCHES_BEFORE_LISTING` reads of the same etag, never shown,
+/// and read again on the slow timer, which brings it once the fault is
+/// gone; an upload likewise, which a change of its content sends again.
+#[test]
+fn e13_a_transfer_altered_every_time_is_listed_and_tried_again() {
+    let (mut w, mut e) = setup(9193, VolumeRules::LINUX);
+    w.remote.client_write(&["bad.txt"], b"bbbb");
+    w.remote.corrupt_reads = 1000;
+    let before = w.remote.log.len();
+    let mut steps = 0;
+    while !listed(&e, crate::tree::ProblemKind::HashMismatch) {
+        let _ = step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "listed in the end");
+    }
+    let reads = w.remote.log[before..]
+        .iter()
+        .filter(|r| *r == "read")
+        .count();
+    assert_eq!(reads, 3, "listed after three reads of the same etag");
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["bad.txt"]));
+    w.remote.corrupt_reads = 0;
+    let retry = e.config().problem_retry_s;
+    w.clock
+        .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!listed(&e, crate::tree::ProblemKind::HashMismatch));
+
+    let (mut w, mut e) = setup(9194, VolumeRules::LINUX);
+    settle(&mut w, &mut e);
+    w.fs.write(&["up.txt"], b"one");
+    w.remote.corrupt_writes = 1000;
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(listed(&e, crate::tree::ProblemKind::HashMismatch));
+    assert_eq!(w.remote.read_path(&["up.txt"]), None);
+    w.remote.corrupt_writes = 0;
+    w.fs.write(&["up.txt"], b"two");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["up.txt"]).as_deref(),
+        Some(&b"two"[..])
+    );
+}
+
+/// The files of the full-disk scenes: six of 20 bytes in `too-much/`.
+const F4_FILES: usize = 6;
+
+/// F4's opening (the strict disk-full stage): Hearth holds six files of
+/// 20 bytes and the device's volume has room for three beside its
+/// reserve. Steps until the engine is idle and returns it there: three
+/// files downloaded, three listed as waiting for space, never a pause.
+fn f4_disk_fills(seed: u64) -> (World, Engine<MemStore>) {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.disk_reserve_bytes = 10;
+    let mut w = World::new(seed, VolumeRules::LINUX);
+    let mut e = Engine::new(MemStore::new(), cfg).expect("ok");
+    settle(&mut w, &mut e);
+    w.fs.capacity = w.fs.used_bytes() + 10 + 3 * 20 + 5;
+    for i in 0..F4_FILES {
+        let name = format!("part-{i:03}.bin");
+        w.remote
+            .client_write(&["too-much", &name], format!("{i:020}").as_bytes());
+    }
+    e.notify(Event::RemoteHint);
+    e.wait_remote(&mut w.env(), 0).expect("ok");
+    let mut steps = 0;
+    loop {
+        match e.step(&mut w.env()).expect("no store failure") {
+            crate::engine::StepOutcome::Worked => {}
+            crate::engine::StepOutcome::Idle { .. } => break,
+            crate::engine::StepOutcome::Paused(p) => panic!("a full disk paused: {p:?}"),
+        }
+        steps += 1;
+        assert!(steps < BOUND, "idle in the end");
+    }
+    let held_back: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .filter(|p| p.kind == crate::tree::ProblemKind::NoSpace)
+        .collect();
+    let on_disk =
+        w.fs.user_files()
+            .keys()
+            .filter(|k| k.starts_with("too-much/"))
+            .count();
+    assert_eq!(on_disk, 3, "{:?}", w.fs.user_files().keys());
+    assert_eq!(held_back.len(), F4_FILES - 3, "{held_back:#?}");
+    assert!(
+        held_back
+            .iter()
+            .all(|p| p.reason.starts_with("waiting for space")),
+        "{held_back:#?}"
+    );
+    // The engine still follows Hearth: the idle engine's one request, the
+    // wait, goes out (the stage's device sent nothing for 30 minutes).
+    let before = w.remote.log.len();
+    let out = e.wait_remote(&mut w.env(), 0).expect("ok");
+    assert!(
+        matches!(out, crate::engine::WaitOutcome::Answered { .. }),
+        "{out:?}"
+    );
+    assert!(w.remote.log[before..].iter().any(|r| r == "wait"));
+    (w, e)
+}
+
+/// F4, from the strict disk-full end-to-end stage: a device whose small
+/// volume filled stopped the whole engine (`StopReason::DiskFull` was a
+/// pause), sent no request for 30 minutes, never learnt that the person
+/// deleted the files on Hearth and kept its copies. A full disk now holds
+/// back only the downloads that do not fit (I10); the feed goes on, and
+/// the removals Hearth asks for go ahead: the device removes its copies,
+/// drops the waiting ones and settles.
+#[test]
+fn f4_a_full_disk_then_the_waiting_files_deleted_on_hearth_settles() {
+    let (mut w, mut e) = f4_disk_fills(9201);
+    w.remote.client_delete(&["too-much"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["too-much"]), "{:?}", w.fs.user_files());
+    assert!(!listed(&e, crate::tree::ProblemKind::NoSpace));
+}
+
+/// F4's other half: room made on the device (the person freed space
+/// elsewhere) is found by the engine's own measurement of free space,
+/// and the waiting downloads go ahead with no act of the person: no
+/// event, no resume.
+#[test]
+fn f4_a_full_disk_then_room_made_on_the_device_resumes_the_downloads() {
+    let (mut w, mut e) = f4_disk_fills(9202);
+    w.fs.capacity += 1000;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let on_disk =
+        w.fs.user_files()
+            .keys()
+            .filter(|k| k.starts_with("too-much/"))
+            .count();
+    assert_eq!(on_disk, F4_FILES);
+    assert!(!listed(&e, crate::tree::ProblemKind::NoSpace));
+}
+
+/// E21 from the simulator (quick seed 103): a file made just before the
+/// sync root vanished was never sent. The folder's read found it and
+/// queued its hash; the hash then met the missing root, counted it as a
+/// file that keeps changing, gave up after `hash_attempts`, and nothing
+/// read the file again once the root was back. A disk read that meets a
+/// missing root now pauses (I6) and keeps its work queued; the start
+/// after `resume` scans everything, with no watcher event needed.
+#[test]
+fn e21_a_file_made_just_before_the_root_vanished_is_sent() {
+    let (mut w, mut e) = synced(9211, VolumeRules::LINUX, &[(&["d9", "keep.txt"], b"k")]);
+    w.fs.write(&["d9", "f12.txt"], b"c18");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d9",
+    ])));
+    // The read of d9 finds the file; then the root goes.
+    assert_eq!(
+        e.step(&mut w.env()).expect("ok"),
+        crate::engine::StepOutcome::Worked
+    );
+    w.fs.set_root_present(false);
+    let mut steps = 0;
+    let paused = loop {
+        match e.step(&mut w.env()).expect("ok") {
+            crate::engine::StepOutcome::Worked => {}
+            other => break other,
+        }
+        steps += 1;
+        assert!(steps < BOUND, "stops in the end");
+    };
+    assert_eq!(
+        paused,
+        crate::engine::StepOutcome::Paused(crate::engine::PauseReason::RootUnavailable)
+    );
+    // The root is back; the host resumes, and no event tells of the file.
+    w.fs.set_root_present(true);
+    e.resume();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["d9", "f12.txt"]).as_deref(),
+        Some(&b"c18"[..])
+    );
+}
+
+/// E21's other half: a folder whose read the disk refused (not for a
+/// missing root) used up its hint, so a file made in it was never read.
+/// The folder is listed, kept, and read again on the slow timer.
+#[test]
+fn e21_a_folder_whose_read_failed_is_read_again_on_the_slow_timer() {
+    let (mut w, mut e) = synced(9212, VolumeRules::LINUX, &[(&["d9", "keep.txt"], b"k")]);
+    w.fs.write(&["d9", "f12.txt"], b"c18");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d9",
+    ])));
+    w.fs.fail_call = Some(("list_dir", crate::fs::FsError::Io("a bad sector".into())));
+    settle(&mut w, &mut e);
+    assert!(listed(&e, crate::tree::ProblemKind::Refused));
+    assert_eq!(w.remote.read_path(&["d9", "f12.txt"]), None);
+    let retry = e.config().problem_retry_s;
+    w.clock
+        .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(
+        !listed(&e, crate::tree::ProblemKind::Refused),
+        "{:#?}",
+        e.observe().expect("ok").problems
+    );
+}
+
+/// E22 from the simulator (quick seed 125): a file edited while the
+/// system refused the engine reading it was never read again once the
+/// refusal was lifted: each refused read counted as a file still being
+/// written, the planner took the picture with no hash as "not ready" and
+/// cleared its listing, and nothing queued another read. Now the refusal
+/// is listed at once, the file is read again on the slow timer and on a
+/// read of its folder, and its edit reaches Hearth.
+#[test]
+fn e22_an_edit_under_a_refused_path_is_read_again() {
+    for by_hint in [false, true] {
+        let (mut w, mut e) = synced(9221, VolumeRules::LINUX, &[(&["t", "f5.txt"], b"c2")]);
+        let f5 = crate::names::LocalPath::from_strs(&["t", "f5.txt"]);
+        w.fs.denied.push(f5);
+        w.fs.write(&["t", "f5.txt"], b"c5");
+        let t = crate::names::LocalPath::from_strs(&["t"]);
+        e.notify(Event::FolderChanged(t.clone()));
+        settle(&mut w, &mut e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(
+            problems.iter().any(|p| p.path == "t/f5.txt"
+                && p.kind == crate::tree::ProblemKind::Refused
+                && p.reason.starts_with("the system refused access")),
+            "listed at once: {problems:#?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["t", "f5.txt"]).as_deref(),
+            Some(&b"c2"[..])
+        );
+        w.fs.denied.clear();
+        if by_hint {
+            e.notify(Event::FolderChanged(t));
+        } else {
+            let retry = e.config().problem_retry_s;
+            w.clock
+                .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+        }
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.remote.read_path(&["t", "f5.txt"]).as_deref(),
+            Some(&b"c5"[..]),
+            "by hint: {by_hint}"
+        );
+        assert!(e.observe().expect("ok").problems.is_empty());
     }
 }

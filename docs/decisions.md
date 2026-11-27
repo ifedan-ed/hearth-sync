@@ -2,6 +2,49 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: a full disk holds back items, not the engine
+
+- The lead's F4 (the strict disk-full stage): with a full disk the
+  engine paused (`StopReason::DiskFull`), sent nothing, and never learnt
+  of the deletes on Hearth that would have freed the room. The rule now
+  is I10's: a download that does not fit, or a disk call refused for
+  lack of space, lists that item ("waiting for space") and holds back
+  that item alone; the feed, the wait, uploads, moves and removals go
+  on. `StopReason::DiskFull` and `PauseReason::DiskFull` are gone.
+- This departs from the words of the plan's 3.10 ("stop the root ...
+  local disk full", and R12's "a full disk pauses the root"): the lead
+  ruled it from I10 and asked for it. The plan's text is the lead's to
+  change. What 3.10 also says stands: the engine never removes anything
+  to make space; the removals that free it are the ones Hearth asks for.
+  A full disk under the state database still stops everything (a store
+  error).
+- Free space is measured again every `Config::space_check_s` (60 s)
+  while anything waits, a local call; the items that fit, in the order
+  listed, are planned again. A download about to begin counts what the
+  downloads already under way have still to write, so two downloads that
+  each fit alone do not fill the disk together and start again in step
+  for ever.
+
+## 2026-11-27: missing, not yet confirmed
+
+- An item a read does not find is held as missing, in memory, until a
+  quiet period (`Config::missing_confirm_s`, 10 s: twice the 5 s a
+  watcher gathers one folder's events, 3.3) has passed with every hinted
+  folder read and the (volume, file id) index showing no other node rule
+  3 would pair it with, or until a full scan begun after it went missing
+  has read every folder. Only then is it deleted (its picture removed).
+- Planning is not held back for the whole tree meanwhile (a program that
+  makes and removes files all the time would then stop the sync): the
+  planner leaves the missing item, what is below it and what would go
+  into it waiting, and the executor does not step operations on them
+  (but the R24 window and R26's abort). Everything else plans on a
+  picture that is at most as stale as between any two scans.
+- A full scan in which the item went missing does not confirm it: a
+  folder it may have moved into could have been read before the move.
+- The index check finds what the reads missed only in rare cases; when
+  it does, a full scan decides instead of the quiet rule, rather than a
+  guess at pairing two nodes.
+
 ## 2026-11-27: a circle of waits on Hearth's side is broken by R53's transient name
 
 - A member of a circle of waits on Hearth's side steps aside there by a

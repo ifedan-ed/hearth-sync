@@ -2,6 +2,240 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: E22, a file the engine may not read is listed and read again (core-fix)
+
+- E22's cause (quick seed 125): with the system refusing the engine
+  reading `f5.txt`, each refused hash counted as a file still being
+  written; the planner took the picture with no hash as `NotReady`,
+  cleared the node's listing with its dirty mark, and nothing queued
+  another read, so the edit was never sent once the refusal ended. Now
+  a hash refused `PermissionDenied` lists the file at once (`Refused`,
+  "the system refused access to this item: ..."), keeps it in
+  `Engine::refused_reads`, and reads it again on the slow timer and on
+  any read of its folder, until it is read or gone (`read_refused`). A
+  `NotReady` decision no longer clears the node's listing, and a file
+  of the device with no hash and no listing has its read queued by the
+  pass that meets it: a picture without a hash never settles clean.
+- The test kit's disk gains `denied` (paths refused `PermissionDenied`
+  for listings, looks and reads).
+- Regression: `faults::e22_an_edit_under_a_refused_path_is_read_again`
+  (listed at once; read again by the slow timer, and by a hint for its
+  folder). Fails on the old engine ("listed at once: []"). The seed
+  replays `ok` in the scratch worktree. 20,000 cases of the random-run
+  properties pass (also after E21 and F4).
+
+## 2026-11-27, night: E21, no read loses its work when the root goes (core-fix)
+
+- E21's cause (quick seed 103, reproduced in the core test kit first):
+  a folder read found the new file and queued its hash; the root then
+  went, and `hash_file` took each `RootUnavailable` as a file that keeps
+  changing, gave up after `hash_attempts` without a pause, and nothing
+  read the file again once the root was back (the engine had never
+  paused, so no `resume` and no full scan followed). Now a read or a
+  hash that meets a missing root pauses with `RootUnavailable` (I6) and
+  stays queued, not counted as a try (`root_away_keeping`,
+  `root_away_hashing`); the start after `resume` scans everything, so
+  nothing depends on a watcher event. A folder the disk refuses to list
+  for another reason is listed and kept in `Engine::unread`, read again
+  on the slow timer or a hint, and its listing goes when a read
+  succeeds. The scanner's header says so.
+- The test kit's disk gains `fail_call` (the next call of one name
+  fails once).
+- Regressions in faults.rs: `e21_a_file_made_just_before_the_root_
+  vanished_is_sent` (fails on the old code: no pause), `e21_a_folder_
+  whose_read_failed_is_read_again_on_the_slow_timer` (fails with the
+  slow timer's re-read taken out). The seed replays `ok` (a scratch
+  worktree of sim-fix with this branch: ../
+  hearth-sync-wt/core-fix-sim, nothing pushed from it; the sim there
+  needs two small changes for F4's removed `PauseReason::DiskFull` and
+  the new `ProblemKind::NoSpace`, which are the sim author's to make).
+
+## 2026-11-27, night: F4, a full disk holds back items, not the engine (core-fix)
+
+Continues core-fix from 3082fbc. Same contract text; `CONTRACT` is not
+moved. Not merged; waits for its review. The lead set the order anew:
+F4 first, then E21, E22, E23, E24 (below), R52, R53's journalled
+operation, R42 to R51, findings 18, 19, 41 and the notes, then 15.
+
+- F4's cause, confirmed in the stage's c.trace: `FsError::NoSpace` and
+  the download's free-space check were `StopReason::DiskFull`, a pause;
+  a paused engine sends nothing, so the feed's deletes never arrived,
+  and `resume` replanned the same downloads into the same pause. Now a
+  full disk is I10's "wait for a change" of the one item
+  (`ProblemKind::NoSpace`, new, stored code 19, reason "waiting for
+  space: ..."): a download begins only when the free space covers its
+  size, the reserve and what the downloads under way have still to write
+  (`no_room_for`, `bytes_promised_to_downloads`); a write refused
+  `NoSpace` mid-transfer lists it too and drops its temp file. The feed,
+  the wait, uploads, moves and removals go on. Free space is measured
+  again every `Config::space_check_s` (new, 60 s) while anything waits
+  (`check_space`); the items that fit, in the order listed, are planned
+  again. A change or removal of the entry plans it again as before.
+  docs/decisions.md says why this departs from the plan's 3.10 wording.
+- The test kit's disk has a `capacity` (it was a fixed `free`): its free
+  space is the capacity less the files reachable from the root, and an
+  engine's write past it fails `NoSpace`.
+- Regressions in faults.rs: `f4_a_full_disk_then_the_waiting_files_
+  deleted_on_hearth_settles` and `f4_a_full_disk_then_room_made_on_the_
+  device_resumes_the_downloads` (six files, room for three: three
+  downloaded, three listed, the wait still sent; then Hearth deletes the
+  folder and the device settles without it, or room is made and the
+  rest arrive with no event or resume). With the old stop put back both
+  fail ("a full disk paused"). Until R52, a copy removed on the device
+  goes to the holding area on the same volume, so the removal frees no
+  room yet; with R52's unlink after a `trashed` marker it does, and the
+  first test then checks the free space too.
+
+For the owners of crates/fs, crates/remote, crates/sim and the client:
+`PauseReason::DiskFull` and `StopReason::DiskFull` are gone (the
+client's "the disk is too full ... tried again every minute" pause has
+no cause any more; show the `NoSpace` listings instead). `ProblemKind::
+NoSpace` and `Config::space_check_s` are new. `FsError::NoSpace` from
+any call now lists the item; it must still be returned for a full disk,
+never folded into `Io`.
+
+Queued from the lead, after E23: E24 (simulator, not yet shrunk; replay
+from sim-fix with `HS_TARGET=hearth-sync-target-sim-fix-mut ci/cargo.sh
+run -q --release -p hearth-sync-sim --features model --locked -- seeds
+--model --from-model 93`): Lap synced d1/f8.txt (c11); the web deletes
+it and makes a new d1/f8.txt (c14); Lap's root vanishes and returns;
+later a crash, a stall, edits c18 (web) and c19 (Lap). Lap uploads a
+conflict copy dated 1970 holding c11, the deleted content. Rules: a
+conflict copy keeps only a local change (local hash differs from the
+base); find where the root's absence or the crash loses the base; a
+lost base is recovered by hash, never taken for a new change. Also
+check the copy's date comes from the clock (3.15), not an mtime Hearth
+dated zero.
+
+## 2026-11-27, night: E13, one hash mismatch is not final (core-fix)
+
+Next, in the lead's order (none begun): E21, E22, E23 (the brief's items
+0d to 0f below, unchanged), then F4 (below), then R52, R53's journalled
+operation (before the merge), R42 to R51, findings 18, 19, 41 and the
+notes, then 15. For the simulator's replays: a scratch worktree of
+sim-fix with this branch merged was used and removed; replay with
+`ci/cargo.sh run -p hearth-sync-sim --features model --release --
+replay <file> --model` from sim-fix once it has merged this branch.
+
+F4, from the lead (strict disk-full stage, core-fix 3e1ecb2 with the
+client; evidence in the kill-trace-run worktree, run sync-e2e-2840374:
+c.trace, c-home/state.db, acts.log, c-root-listing.txt): a device on a
+small volume downloads 6 of 11 files of 64 MiB, then stops with "the
+disk is too full for the next download; it is tried again every minute"
+(`StopReason::DiskFull`, a pause). The files are then deleted on
+another device; for 30 minutes the trace shows no request at all (no
+feed, no wait), only a local check of the 4 stale planned downloads, and
+`resume` changed nothing. Rules (I10): a full disk holds back only the
+downloads that do not fit, never the engine; the feed, the wait,
+uploads, moves and removals go on; a held-back download is planned
+again when its entry changes or goes and when free space is measured
+again; removals the feed asks for go ahead (under R52, the checked
+delete) and free the room; it shows as a listed state ("waiting for
+space"), not a pause. Named tests: a full disk, then the waiting files
+are deleted on Hearth: the device removes its copies and settles; a full
+disk, then room is made on the device: the downloads resume with no act
+of the person.
+
+- The cause of E13: the one retry after a mismatch was allowed only
+  while the operation's count of tries was 0, and any earlier failure
+  (a refused read, a refused create) had raised it, so one altered
+  transfer listed the item for good; and `HashMismatch` was not among
+  what the slow timer tries again. Now a mismatch on either side plans
+  the node again, and its next transfer (a download read from the start,
+  an upload in a new session after R26's abort) waits for the transfer
+  backoff (`Engine::hash_mismatch`, `exec::Mismatch`). Listed only after
+  `MISMATCHES_BEFORE_LISTING` = 3 in a row of the same content; a change
+  of the content on either side starts the count again; the slow timer
+  retries a listed one (`ProblemKind::retried_by_slow_timer`).
+- The note confirmed and fixed: a download at `Swapping` whose remote
+  picture had gone was sent back to the planner before its state check,
+  which could leave the replaced file under its temporary name past the
+  check R24 requires. The window states (`Swapping`, `Swapped`) now run
+  first, whatever Hearth's picture is (`download_in_window`).
+- The test kit's Hearth gains `corrupt_writes` (bodies altered on the
+  way in, as `corrupt_reads` does for reads).
+- Regressions in faults.rs: `e13_a_download_altered_twice_after_an_
+  earlier_failure_is_read_again`, `e13_an_upload_altered_twice_after_an_
+  earlier_failure_is_sent_again` (one request and a session),
+  `e13_a_transfer_altered_every_time_is_listed_and_tried_again` (three
+  reads, then listed; the slow timer brings it; an upload sent again
+  after a change). Without the fix the upload test and the repeated
+  one fail; the download test passes on the old code too (the earlier
+  refusal in it does not raise the count of tries as the simulator's
+  did), and is kept as the guard. The seed (sim-fix crates/sim/seeds/
+  e13-download-altered-once-never-read-again.txt) replays `ok` with this
+  change (scratch worktree of sim-fix with this branch's core).
+
+## 2026-11-27, night: E20, a dirty mark for a node the store dropped (core-fix)
+
+- E20 still reproduced on 3e1ecb2 (all three seeds, replayed from
+  sim-fix; b82a563 had not fixed it). The cause: a name clash's listed
+  node is remembered in memory (`blocked_on`) with the node that holds
+  the name, to be planned again when that one changes. When the listed
+  node went from the store (with a folder deleted on Hearth, or turned
+  into a folder there), the memory still named it, and the holder's next
+  change wrote `MarkDirty` for it in the same batch: the store refused,
+  and the engine stopped. Now every committed batch that removes nodes
+  is followed by `Engine::forget_node`, which drops each from every set
+  the engine keeps in memory (docs/core-design.md, "What the engine keeps
+  in memory"). With the fix the three seeds replay `ok` (a scratch
+  worktree of sim-fix with this branch merged; nothing pushed there).
+- Regressions in faults.rs, each failing without the fix with `dirty
+  mark on missing nN`: `e20_a_case_twin_listed_then_deleted_on_hearth_
+  with_its_folder_stops_nothing` (seed 27), `e20_a_folder_made_a_file_
+  inside_a_folder_the_web_deleted_stops_nothing` (seed 158),
+  `e20_a_listed_twin_turned_into_a_folder_on_hearth_stops_nothing`
+  (seed 173, as the HFS+ device sees it).
+
+## 2026-11-27, night: missing, not yet confirmed (core-fix)
+
+Continues core-fix from 3e1ecb2. Same contract text; `CONTRACT` is not
+moved. Not merged; waits for its review.
+
+- The lead's item 0 (after F2): an item a read of one folder does not
+  find is held as missing, not yet confirmed, and is not deleted on
+  Hearth, nor anything below it, until a quiet period
+  (`Config::missing_confirm_s`, new, 10 s) has passed with every hinted
+  folder read and the (volume, file id) index showing no other node
+  that rule 3 would pair it with, or a full scan begun after it went
+  missing has read every folder. Found anywhere before that, it is a
+  move. The planner is no longer held back while something is missing:
+  it leaves the item, what is below it, what would go into it and what
+  would take its name waiting (`Planner::unconfirmed`); the executor
+  does not step operations on them (but the R24 window and R26's
+  abort); the stuck check does not fire while something is missing. The
+  condition is in docs/core-design.md ("Missing, not yet confirmed"),
+  the choice in docs/decisions.md, the cost in docs/performance.md. The
+  scanner's header no longer promises more than `hint_folder` does: a
+  hint reads the folder it names; a folder below it that is not told is
+  read at the next full scan.
+- Named test: `faults::f2_with_a_hint_for_the_root_alone_deletes_nothing_
+  before_the_folder_entered_is_told` (each F2 move told first for the
+  folder left alone, the last one for the root alone, thirty steps, then
+  the folder entered). With it: `faults::an_item_missing_with_no_other_
+  news_is_deleted_only_after_the_quiet_period` (and `wake_at` is the
+  quiet period's end), `faults::a_full_scan_after_an_item_went_missing_
+  finds_it_as_a_move`, `faults::a_missing_folder_found_again_unchanged_
+  wakes_what_waited_for_it`. With the quiet period set to 0 (the old
+  behaviour) the named test, the full-scan test and the wake test fail
+  (run and seen failing).
+- Found by the 20,000-case run of this change:
+  `props::regression_a_new_file_deleted_while_hearth_made_one_of_its_
+  name` (both sides make `a/g.txt`, the person deletes theirs three
+  steps in): Hearth's file was decided `NotReady` waiting for the
+  missing local file's hash and was never woken. A node from Hearth's
+  side whose name on disk is held by a missing item now waits for it.
+- Tests that step a fixed number of times until a removal is planned
+  now let the clock reach the engine's timer (`tests::step_or_wake`).
+
+For the owners of crates/fs, crates/remote and crates/sim: `Config`
+gains `missing_confirm_s` (10 in `Config::recommended`). A deletion on
+the device now reaches Hearth only after that quiet period (or a full
+scan), and `Idle { wake_at }` names its end: a host or the simulator
+that does not move its clock to `wake_at` will not see the delete.
+`plan::Planner::new` takes one more argument (the unconfirmed set);
+`view::local_ancestor_in` is new.
+
 ## 2026-11-27, evening: the circle on Hearth's side, F3, and a lost dirty mark (core-fix)
 
 Continues core-fix from aa99037. Same contract text; `CONTRACT` is not

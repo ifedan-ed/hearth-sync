@@ -34,6 +34,22 @@ fn setup(seed: u64, rules: VolumeRules) -> (World, Engine<MemStore>) {
     (world, engine)
 }
 
+/// One step; when the engine is idle until a timer (an item missing, not
+/// yet confirmed, waits out its quiet period), the clock is set to that
+/// timer, as a host's sleep would end there, and the engine steps again.
+/// For tests that step until something happens without settling.
+fn step_or_wake(w: &mut World, e: &mut Engine<MemStore>) -> crate::engine::StepOutcome {
+    use crate::env::Clock;
+    let out = e.step(&mut w.env()).expect("no store failure");
+    if let crate::engine::StepOutcome::Idle { wake_at: Some(t) } = out
+        && t > w.clock.now_ns()
+    {
+        w.clock.set(t);
+        return e.step(&mut w.env()).expect("no store failure");
+    }
+    out
+}
+
 /// Runs to idle and asserts it settled (not paused, not looping).
 fn settle(world: &mut World, engine: &mut Engine<MemStore>) {
     match run_to_idle(engine, world, BOUND).expect("no store failure") {

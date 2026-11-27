@@ -37,8 +37,11 @@ pub struct FakeFs {
     rules: VolumeRules,
     /// The volume id it reports.
     pub volume: u64,
-    /// Free bytes it reports.
-    pub free: u64,
+    /// The bytes the volume holds. Its free space is this less the bytes
+    /// of the files reachable from the root, and an engine's write that
+    /// would grow past it fails with `NoSpace` (the person's writes are
+    /// never refused: they may fill it).
+    pub capacity: u64,
     /// The next call fails with this error, once.
     pub fail_next: Option<FsError>,
     /// Every call the engine made, by name, in order (for tests that
@@ -46,6 +49,12 @@ pub struct FakeFs {
     pub calls: Vec<&'static str>,
     /// The call with this index in `calls` fails with this error, once.
     pub fail_at: Option<(usize, FsError)>,
+    /// The next call of this name fails with this error, once.
+    pub fail_call: Option<(&'static str, FsError)>,
+    /// Paths the engine may not read: a listing, a look at or a read of
+    /// one of them or anything below is refused `PermissionDenied`, as a
+    /// system's access rules refuse it, until it is taken out again.
+    pub denied: Vec<LocalPath>,
 }
 
 impl FakeFs {
@@ -69,10 +78,12 @@ impl FakeFs {
             tick: 1_000_000_000,
             rules,
             volume: 7,
-            free: 1 << 40,
+            capacity: 1 << 40,
             fail_next: None,
             calls: Vec::new(),
             fail_at: None,
+            fail_call: None,
+            denied: Vec::new(),
         }
     }
 
@@ -85,11 +96,39 @@ impl FakeFs {
         name_key(&LocalName(name.to_vec()), &self.rules)
     }
 
+    /// The bytes of every file reachable from the root (an unlinked
+    /// inode holds none, as on a real volume once it is closed).
+    pub fn used_bytes(&self) -> u64 {
+        let mut used: u64 = 0;
+        let mut stack = vec![self.root];
+        while let Some(i) = stack.pop() {
+            match self.inodes.get(&i).map(|n| &n.content) {
+                Some(Content::File(b)) => used = used.saturating_add(b.len() as u64),
+                Some(Content::Dir(m)) => stack.extend(m.values().copied()),
+                _ => {}
+            }
+        }
+        used
+    }
+
+    /// `PermissionDenied` for a path at or below one of `denied`.
+    fn check_denied(&self, path: &LocalPath) -> FsResult<()> {
+        if self.denied.iter().any(|d| path.0.starts_with(&d.0)) {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(())
+    }
+
     fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
         self.calls.push(name);
         if let Some((at, _)) = &self.fail_at
             && *at + 1 == self.calls.len()
             && let Some((_, e)) = self.fail_at.take()
+        {
+            return Err(e);
+        }
+        if self.fail_call.as_ref().is_some_and(|(n, _)| *n == name)
+            && let Some((_, e)) = self.fail_call.take()
         {
             return Err(e);
         }
@@ -367,6 +406,7 @@ impl Fs for FakeFs {
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
         self.check_fault("list_dir")?;
+        self.check_denied(dir)?;
         let i = self.resolve(dir)?.ok_or(FsError::NotFound)?;
         let Content::Dir(m) = &self.inodes[&i].content else {
             return Err(FsError::NotAFolder);
@@ -381,6 +421,7 @@ impl Fs for FakeFs {
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
         self.check_fault("stat")?;
+        self.check_denied(path)?;
         match self.resolve(path) {
             Ok(Some(i)) => Ok(Some(self.meta_of(i))),
             Ok(None) | Err(FsError::NotAFolder) => Ok(None),
@@ -390,6 +431,7 @@ impl Fs for FakeFs {
 
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
         self.check_fault("read")?;
+        self.check_denied(path)?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         match &self.inodes[&i].content {
             Content::File(b) => {
@@ -411,12 +453,17 @@ impl Fs for FakeFs {
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
         self.check_fault("write_at")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
+        let free = self.capacity.saturating_sub(self.used_bytes());
         let t = self.now();
         let n = self.inodes.get_mut(&i).ok_or(FsError::NotFound)?;
         let Content::File(b) = &mut n.content else {
             return Err(FsError::Io("not a file".into()));
         };
         let off = usize::try_from(offset).map_err(|_| FsError::NoSpace)?;
+        let growth = (off + data.len()).saturating_sub(b.len()) as u64;
+        if growth > free {
+            return Err(FsError::NoSpace);
+        }
         if b.len() < off + data.len() {
             b.resize(off + data.len(), 0);
         }
@@ -557,6 +604,6 @@ impl Fs for FakeFs {
 
     fn free_space(&mut self) -> FsResult<u64> {
         self.check_fault("free_space")?;
-        Ok(self.free)
+        Ok(self.capacity.saturating_sub(self.used_bytes()))
     }
 }

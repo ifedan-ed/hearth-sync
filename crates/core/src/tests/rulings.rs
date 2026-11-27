@@ -255,7 +255,7 @@ fn r12_low_space_empties_only_proven_entries() {
     w.remote.client_delete(&["a.txt"]);
     run(&mut w, &mut e);
     assert_eq!(e.observe().expect("ok").held.len(), 1);
-    w.fs.free = 1;
+    w.fs.capacity = 1;
     w.clock.advance(120 * 1_000_000_000);
     settle(&mut w, &mut e);
     assert_eq!(e.observe().expect("ok").held.len(), 0);

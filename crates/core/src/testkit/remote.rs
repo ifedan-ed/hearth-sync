@@ -152,6 +152,9 @@ pub struct FakeRemote {
     /// How many of the next reads return damaged bytes (a fault in the
     /// network or a proxy; I5 must keep them off the disk).
     pub corrupt_reads: u32,
+    /// The next this many bodies Hearth receives (a whole file or an
+    /// upload's chunk) arrive with their first byte altered on the way.
+    pub corrupt_writes: u32,
     /// The limits it announces.
     pub limits: Limits,
     /// The mounts answer leaves the home mount out (a faulty server:
@@ -206,6 +209,7 @@ impl FakeRemote {
             faults: VecDeque::new(),
             log: Vec::new(),
             corrupt_reads: 0,
+            corrupt_writes: 0,
             limits: Limits {
                 page_max: 1000,
                 wait_max: 55,
@@ -421,6 +425,18 @@ impl FakeRemote {
         let s = self.storages.entry(storage.to_owned()).or_default();
         s.seq += 1;
         s.seq
+    }
+
+    /// A body as it arrives: altered while `corrupt_writes` lasts.
+    fn arrived(&mut self, body: &[u8]) -> Vec<u8> {
+        let mut b = body.to_vec();
+        if self.corrupt_writes > 0 {
+            self.corrupt_writes -= 1;
+            if let Some(x) = b.first_mut() {
+                *x ^= 0x20;
+            }
+        }
+        b
     }
 
     fn new_etag(&mut self) -> u64 {
@@ -1314,6 +1330,7 @@ impl Remote for FakeRemote {
                 return Err(api(403, "no_permission", Details::default()));
             }
             s.check_up(p)?;
+            let body = &s.arrived(body);
             if Hash::of(body) != hash {
                 return Err(api(422, "hash_mismatch", Details::default()));
             }
@@ -1337,6 +1354,7 @@ impl Remote for FakeRemote {
                 return Err(api(403, "no_permission", Details::default()));
             }
             s.check_up(i)?;
+            let body = &s.arrived(body);
             if Hash::of(body) != hash {
                 return Err(api(422, "hash_mismatch", Details::default()));
             }
@@ -1534,6 +1552,7 @@ impl Remote for FakeRemote {
 
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
         self.guarded("upload_chunk", |s| {
+            let body = &s.arrived(body);
             let sess = s
                 .uploads
                 .get_mut(id)

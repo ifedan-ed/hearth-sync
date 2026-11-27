@@ -6,6 +6,33 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-27: missing, not yet confirmed
+
+How: crates/store/tests/budgets.rs (release, a million entries, the
+capped container), which now also plans the 100 changed files with 100
+other files held as missing, and runs the confirmation's index check for
+100 missing items. The server was loaded (the build of the synced tree
+took 101 s against 60 s on quieter days), so compare within the run.
+
+| | Figure |
+| --- | --- |
+| planner, 1,000,000 nodes, 100 changed (budget 50 ms) | 12.0 ms |
+| the same with 100 items missing, not yet confirmed | 19.1 ms |
+| confirmation's index check, 100 missing items | 9.1 ms (0.09 ms each) |
+| planner, first sync of 1,000,000 nodes (budget 60 s) | 92.2 s (the load; nothing missing) |
+
+What it costs and when: with nothing missing, nothing (one test of an
+empty set per planned node). With items missing, each planned node
+walks its folders up to the root against the set, plus one name lookup
+for a node from Hearth's side: 0.07 ms per planned node here, a tree of
+depth 2; it grows with depth, not with the tree's size. The executor
+does the same walk per ready operation while something is missing. The
+confirmation asks the (volume, file id) index once per missing item
+when its quiet period ends, with each holder's row (and for a folder the
+two folders' children): a few indexed reads, independent of the tree's
+size. A full scan that the check asks for in the rare case it finds a
+pairing the reads missed costs what any full scan costs.
+
 ## 2026-11-27: the planner after the rulings R20 to R41
 
 How: the same benchmark (crates/store/tests/budgets.rs, release build, a
