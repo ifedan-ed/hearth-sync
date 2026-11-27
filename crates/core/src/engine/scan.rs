@@ -38,6 +38,17 @@
 //! told is not read: a sender tells every folder in which something
 //! changed, within `Config::missing_confirm_s` of the change.
 //!
+//! No read loses its work (E21). A read or a hash that meets a missing
+//! root pauses the engine (I6) and stays queued, not counted as a try; the
+//! start after `resume` scans everything, so nothing hinted while the root
+//! was away waits for a watcher event. A folder the disk refuses to list
+//! for another reason is listed and kept (`Engine::unread`), and read
+//! again on the slow timer or a hint until a read succeeds, which takes
+//! the listing away. A file the system refuses the engine reading is
+//! listed at once and read again the same way (E22); its picture keeps no
+//! hash meanwhile, and a picture with no hash is never planned as clean:
+//! a pass that meets one makes sure its read is queued or listed.
+//!
 //! Matching, in the plan's order: same folder and name key is the same
 //! node, whatever its file id (rule 1 and 2: editors save by rename); a
 //! known file id elsewhere whose old place is empty, with equal size and
@@ -203,7 +214,7 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 _ => {
-                    self.pause = Some(PauseReason::RootUnavailable);
+                    self.root_away_keeping(dir, recursive);
                     return Ok(());
                 }
             }
@@ -218,7 +229,14 @@ impl<S: Store> Engine<S> {
             // is in it belongs to another node: reading it as this node's
             // would take this node's own children for deleted. The folder
             // above says which folder is where; it reads both through.
-            if let (Some(l), Ok(Some(m))) = (&dir_rec.local, env.fs.stat(&p))
+            let here = match env.fs.stat(&p) {
+                Err(FsError::RootUnavailable) => {
+                    self.root_away_keeping(dir, recursive);
+                    return Ok(());
+                }
+                other => other,
+            };
+            if let (Some(l), Ok(Some(m))) = (&dir_rec.local, here)
                 && (m.kind != EntryKind::Folder || m.file_id != l.file_id)
             {
                 if let Some(up) = l.parent {
@@ -234,6 +252,7 @@ impl<S: Store> Engine<S> {
         // before planning and before every removal are the net; this is
         // the earlier and cheaper look.
         if dir == root && !self.root_is_ours(env)? {
+            self.root_away_keeping(dir, recursive);
             return Ok(());
         }
         let entries = match env.fs.list_dir(&path) {
@@ -247,10 +266,14 @@ impl<S: Store> Engine<S> {
                 return Ok(());
             }
             Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {
-                self.pause = Some(PauseReason::RootUnavailable);
+                self.root_away_keeping(dir, recursive);
                 return Ok(());
             }
             Err(e) => {
+                // Listed, and read again on the slow timer (or a hint):
+                // what changed inside it meanwhile is not lost.
+                let recursive = recursive || self.unread.get(&dir).copied().unwrap_or(false);
+                self.unread.insert(dir, recursive);
                 let w = self.problem_write(
                     Subject::Node(dir),
                     ProblemKind::Refused,
@@ -261,6 +284,12 @@ impl<S: Store> Engine<S> {
                 return Ok(());
             }
         };
+        if self.unread.remove(&dir).is_some() {
+            // Read at last: its listing goes, and a read that was to go
+            // through everything below it still does.
+            batch.push(Write::DelProblem(Subject::Node(dir)));
+            self.with_problem.remove(&dir);
+        }
         // Path problems of this folder are listed afresh.
         for p in self.store.problems()? {
             if let Subject::Path(pp) = &p.subject
@@ -824,6 +853,11 @@ impl<S: Store> Engine<S> {
                 }
                 return Ok(());
             }
+            Err(FsError::RootUnavailable) => {
+                self.root_away_hashing(n);
+                return Ok(());
+            }
+            Err(FsError::PermissionDenied) => return self.read_refused(n, now),
             Err(_) => {
                 self.retry_hash(n, now)?;
                 return Ok(());
@@ -831,6 +865,11 @@ impl<S: Store> Engine<S> {
         };
         let hash = match read_hash(env, &path, before.size, self.cfg.range_size) {
             Ok(h) => h,
+            Err(FsError::RootUnavailable) => {
+                self.root_away_hashing(n);
+                return Ok(());
+            }
+            Err(FsError::PermissionDenied) => return self.read_refused(n, now),
             Err(_) => {
                 self.retry_hash(n, now)?;
                 return Ok(());
@@ -849,10 +888,63 @@ impl<S: Store> Engine<S> {
         row.exec = before.exec;
         row.hash = Some(hash);
         self.hash_tries.remove(&n);
+        self.refused_reads.remove(&n);
         let mut b = vec![Write::PutLocal(row), Write::MarkDirty(n)];
         self.clear_problem(n, &mut b);
         self.commit(b)?;
         Ok(())
+    }
+
+    /// The root went while a folder was to be read (E21): the engine
+    /// pauses (I6), and the read stays queued, with its depth, for when
+    /// the root is back. A start after `resume` also scans everything,
+    /// so nothing hinted while the root was away depends on a watcher
+    /// event that may never come.
+    fn root_away_keeping(&mut self, dir: NodeId, recursive: bool) {
+        self.scan_queue
+            .entry(dir)
+            .and_modify(|r| *r |= recursive)
+            .or_insert(recursive);
+        self.pause = Some(PauseReason::RootUnavailable);
+    }
+
+    /// The root went while a file was to be hashed (E21): the engine
+    /// pauses, the hash stays queued, and the missing root does not
+    /// count as a try of a file that keeps changing.
+    fn root_away_hashing(&mut self, n: NodeId) {
+        self.hash_queue.insert(n);
+        self.pause = Some(PauseReason::RootUnavailable);
+    }
+
+    /// The system refused the engine reading a file (E22): it is listed at
+    /// once, its picture keeps no hash (so the planner never takes it for
+    /// clean), and it is read again on the slow timer and whenever its
+    /// folder is read, until it is read or gone. Not a try of a file that
+    /// keeps changing: the refusal says nothing about that.
+    fn read_refused(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
+        self.hash_tries.remove(&n);
+        self.refused_reads.insert(n);
+        let w = self.problem_write(
+            Subject::Node(n),
+            ProblemKind::Refused,
+            "the system refused access to this item: it is read again when it may be".into(),
+            now,
+        )?;
+        self.commit(vec![w])
+    }
+
+    /// Folders whose read the disk refused (`unread`) go back into the
+    /// scan queue: the slow timer's turn for them. They stay in `unread`
+    /// until a read succeeds, which takes their listing away.
+    pub(super) fn read_unread_again(&mut self) {
+        for (&dir, &recursive) in &self.unread {
+            self.scan_queue
+                .entry(dir)
+                .and_modify(|r| *r |= recursive)
+                .or_insert(recursive);
+        }
+        // And the files the system refused (E22).
+        self.hash_queue.extend(self.refused_reads.iter().copied());
     }
 
     fn retry_hash(&mut self, n: NodeId, now: i64) -> EngineResult<()> {

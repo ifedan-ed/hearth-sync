@@ -1887,3 +1887,120 @@ fn f4_a_full_disk_then_room_made_on_the_device_resumes_the_downloads() {
     assert_eq!(on_disk, F4_FILES);
     assert!(!listed(&e, crate::tree::ProblemKind::NoSpace));
 }
+
+/// E21 from the simulator (quick seed 103): a file made just before the
+/// sync root vanished was never sent. The folder's read found it and
+/// queued its hash; the hash then met the missing root, counted it as a
+/// file that keeps changing, gave up after `hash_attempts`, and nothing
+/// read the file again once the root was back. A disk read that meets a
+/// missing root now pauses (I6) and keeps its work queued; the start
+/// after `resume` scans everything, with no watcher event needed.
+#[test]
+fn e21_a_file_made_just_before_the_root_vanished_is_sent() {
+    let (mut w, mut e) = synced(9211, VolumeRules::LINUX, &[(&["d9", "keep.txt"], b"k")]);
+    w.fs.write(&["d9", "f12.txt"], b"c18");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d9",
+    ])));
+    // The read of d9 finds the file; then the root goes.
+    assert_eq!(
+        e.step(&mut w.env()).expect("ok"),
+        crate::engine::StepOutcome::Worked
+    );
+    w.fs.set_root_present(false);
+    let mut steps = 0;
+    let paused = loop {
+        match e.step(&mut w.env()).expect("ok") {
+            crate::engine::StepOutcome::Worked => {}
+            other => break other,
+        }
+        steps += 1;
+        assert!(steps < BOUND, "stops in the end");
+    };
+    assert_eq!(
+        paused,
+        crate::engine::StepOutcome::Paused(crate::engine::PauseReason::RootUnavailable)
+    );
+    // The root is back; the host resumes, and no event tells of the file.
+    w.fs.set_root_present(true);
+    e.resume();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["d9", "f12.txt"]).as_deref(),
+        Some(&b"c18"[..])
+    );
+}
+
+/// E21's other half: a folder whose read the disk refused (not for a
+/// missing root) used up its hint, so a file made in it was never read.
+/// The folder is listed, kept, and read again on the slow timer.
+#[test]
+fn e21_a_folder_whose_read_failed_is_read_again_on_the_slow_timer() {
+    let (mut w, mut e) = synced(9212, VolumeRules::LINUX, &[(&["d9", "keep.txt"], b"k")]);
+    w.fs.write(&["d9", "f12.txt"], b"c18");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d9",
+    ])));
+    w.fs.fail_call = Some(("list_dir", crate::fs::FsError::Io("a bad sector".into())));
+    settle(&mut w, &mut e);
+    assert!(listed(&e, crate::tree::ProblemKind::Refused));
+    assert_eq!(w.remote.read_path(&["d9", "f12.txt"]), None);
+    let retry = e.config().problem_retry_s;
+    w.clock
+        .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(
+        !listed(&e, crate::tree::ProblemKind::Refused),
+        "{:#?}",
+        e.observe().expect("ok").problems
+    );
+}
+
+/// E22 from the simulator (quick seed 125): a file edited while the
+/// system refused the engine reading it was never read again once the
+/// refusal was lifted: each refused read counted as a file still being
+/// written, the planner took the picture with no hash as "not ready" and
+/// cleared its listing, and nothing queued another read. Now the refusal
+/// is listed at once, the file is read again on the slow timer and on a
+/// read of its folder, and its edit reaches Hearth.
+#[test]
+fn e22_an_edit_under_a_refused_path_is_read_again() {
+    for by_hint in [false, true] {
+        let (mut w, mut e) = synced(9221, VolumeRules::LINUX, &[(&["t", "f5.txt"], b"c2")]);
+        let f5 = crate::names::LocalPath::from_strs(&["t", "f5.txt"]);
+        w.fs.denied.push(f5);
+        w.fs.write(&["t", "f5.txt"], b"c5");
+        let t = crate::names::LocalPath::from_strs(&["t"]);
+        e.notify(Event::FolderChanged(t.clone()));
+        settle(&mut w, &mut e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(
+            problems.iter().any(|p| p.path == "t/f5.txt"
+                && p.kind == crate::tree::ProblemKind::Refused
+                && p.reason.starts_with("the system refused access")),
+            "listed at once: {problems:#?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["t", "f5.txt"]).as_deref(),
+            Some(&b"c2"[..])
+        );
+        w.fs.denied.clear();
+        if by_hint {
+            e.notify(Event::FolderChanged(t));
+        } else {
+            let retry = e.config().problem_retry_s;
+            w.clock
+                .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+        }
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.remote.read_path(&["t", "f5.txt"]).as_deref(),
+            Some(&b"c5"[..]),
+            "by hint: {by_hint}"
+        );
+        assert!(e.observe().expect("ok").problems.is_empty());
+    }
+}

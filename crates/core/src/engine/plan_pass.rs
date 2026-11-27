@@ -168,6 +168,7 @@ impl<S: Store> Engine<S> {
         let mut record: Option<Vec<Write>> = None;
         let mut problems: Vec<(NodeId, ProblemKind, String)> = Vec::new();
         let mut cleared: Vec<NodeId> = Vec::new();
+        let mut unhashed: Vec<NodeId> = Vec::new();
         {
             let planner = Planner::new(
                 &self.store,
@@ -212,11 +213,21 @@ impl<S: Store> Engine<S> {
                         problems.push((n, ProblemKind::NameNotHoldable, why.clone()));
                     }
                     match decision {
-                        Decision::Clean | Decision::NotReady => {
+                        Decision::Clean => {
                             writes.push(Write::ClearDirty(n));
                             if note.is_none() {
                                 cleared.push(n);
                             }
+                        }
+                        // Not decidable yet: a content is not known. Its
+                        // listing, if any, stays (a file the system
+                        // refused to read is not settled clean, E22); a
+                        // file of the device with no hash, not listed,
+                        // has its read queued, so the hash that ends the
+                        // wait is sure to come.
+                        Decision::NotReady => {
+                            writes.push(Write::ClearDirty(n));
+                            unhashed.push(n);
                         }
                         Decision::Wait(on) => {
                             writes.push(Write::Wait(n, on.unwrap_or(crate::store::WAIT_ANY)));
@@ -253,6 +264,16 @@ impl<S: Store> Engine<S> {
         let now = env.clock.now_ns();
         for n in cleared {
             self.clear_problem(n, &mut writes);
+        }
+        for n in unhashed {
+            let no_hash = self
+                .store
+                .node(n)?
+                .and_then(|r| r.local)
+                .is_some_and(|l| l.kind == crate::ids::Kind::File && l.hash.is_none());
+            if no_hash && !self.with_problem.contains(&n) {
+                self.hash_queue.insert(n);
+            }
         }
         for (n, k, why) in problems {
             writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
