@@ -202,6 +202,9 @@ class Relay:
                 continue
             try:
                 server = socket.create_connection(self.target, timeout=10)
+                # The time-out was for connecting only: an open wait is
+                # silent for most of a minute.
+                server.settimeout(None)
             except OSError:
                 client.close()
                 continue

@@ -338,3 +338,54 @@ fn the_watcher_hints_a_tree_that_is_moved_in_whole() {
     ));
     drop(w);
 }
+
+/// Found by the first end-to-end runs: a file written in a folder that
+/// was renamed before the hint was told was hinted under the old path,
+/// which named nothing any more.
+#[test]
+fn a_hint_names_the_folder_where_it_is_when_told_not_where_it_was() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(root.join("a/sub")).unwrap();
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let timing = Timing {
+        quiet: Duration::from_millis(400),
+        max_delay: Duration::from_secs(2),
+    };
+    let w = Watcher::start(
+        &root,
+        timing,
+        Box::new(move |e| {
+            let _ = tx.send(e);
+        }),
+    )
+    .unwrap();
+    // A change inside, then the folder renamed and moved within the
+    // quiet period.
+    std::fs::write(root.join("a/sub/f"), b"x").unwrap();
+    std::fs::rename(root.join("a"), root.join("z")).unwrap();
+    std::fs::rename(root.join("z"), root.join("other/z")).unwrap();
+    let mut told = Vec::new();
+    let until = std::time::Instant::now() + Duration::from_secs(4);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(WatchEvent::Folder(path)) => told.push(path),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(told.contains(&p(&["other", "z", "sub"])), "{told:?}");
+    assert!(told.contains(&p(&["other"])), "{told:?}");
+    assert!(
+        !told.iter().any(|t| t.0.first().is_some_and(|n| n.0 == b"a" || n.0 == b"z")),
+        "{told:?}"
+    );
+    // A folder removed with a hint untold: the folder that held it is told.
+    std::fs::write(root.join("other/z/sub/g"), b"x").unwrap();
+    std::fs::remove_file(root.join("other/z/sub/g")).unwrap();
+    std::fs::remove_file(root.join("other/z/sub/f")).unwrap();
+    std::fs::remove_dir(root.join("other/z/sub")).unwrap();
+    assert!(hints(&rx, &WatchEvent::Folder(p(&["other", "z"]))));
+    drop(w);
+}

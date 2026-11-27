@@ -14,7 +14,12 @@
 //!   folder's watches keep working under the new path without being
 //!   added again.
 //! - `by_name` is the reverse index of `nodes` (parent, name) -> watch,
-//!   kept in step with it by `insert` and `forget` only.
+//!   kept in step with it by `insert` and `unlink_row` only.
+//! - A hint not yet told is kept by watch, not by path, and its path is
+//!   computed at the moment it is told: a folder renamed or moved in the
+//!   quiet period before its hint is hinted under its present path. A
+//!   watch that goes away with a hint untold passes the hint to its
+//!   parent, so no hint is dropped.
 //! - The engine's own folder `.hearthsync` at the root is never watched:
 //!   the engine's temporary and held files there are not the person's.
 //! - After a lost event (overflow) every watch is dropped and the tree is
@@ -133,8 +138,8 @@ struct State {
     ino: OwnedFd,
     nodes: BTreeMap<i32, Node>,
     by_name: BTreeMap<(i32, Vec<u8>), i32>,
-    /// Folders to tell: (first untold event, last event).
-    pending: BTreeMap<LocalPath, (Instant, Instant)>,
+    /// Folders to tell, by watch: (first untold event, last event).
+    pending: BTreeMap<i32, (Instant, Instant)>,
     limit_told: bool,
     timing: Timing,
     sink: Box<dyn FnMut(WatchEvent) + Send>,
@@ -201,25 +206,30 @@ impl State {
     /// Hands over every folder that is due.
     fn tell_due(&mut self) {
         let now = Instant::now();
-        let due: Vec<LocalPath> = self
+        let due: Vec<i32> = self
             .pending
             .iter()
             .filter(|(_, (first, last))| {
                 *last + self.timing.quiet <= now || *first + self.timing.max_delay <= now
             })
-            .map(|(p, _)| p.clone())
+            .map(|(wd, _)| *wd)
             .collect();
-        for p in due {
-            self.pending.remove(&p);
-            (self.sink)(WatchEvent::Folder(p));
+        for wd in due {
+            self.pending.remove(&wd);
+            // The path as the tree is now, not as it was at the event. A
+            // watch without a line to the root has no folder to name any
+            // more (`forget_one` passed its hint upwards when it went).
+            if let Some(path) = self.path_of(wd) {
+                (self.sink)(WatchEvent::Folder(path));
+            }
         }
     }
 
-    /// Notes a folder as changed now.
-    fn hint(&mut self, path: LocalPath) {
+    /// Notes a watched folder as changed now.
+    fn hint(&mut self, wd: i32) {
         let now = Instant::now();
         self.pending
-            .entry(path)
+            .entry(wd)
             .and_modify(|(_, last)| *last = now)
             .or_insert((now, now));
     }
@@ -256,21 +266,36 @@ impl State {
         p
     }
 
+    /// Puts a watch at (parent, name): a new watch, or one whose folder
+    /// moved. A hint it has pending stays with it.
     fn insert(&mut self, wd: i32, parent: Option<i32>, name: Vec<u8>) {
-        self.forget_one(wd);
+        self.unlink_row(wd);
         if let Some(p) = parent {
             self.by_name.insert((p, name.clone()), wd);
         }
         self.nodes.insert(wd, Node { parent, name });
     }
 
-    /// Drops one watch's row (not the kernel's watch).
-    fn forget_one(&mut self, wd: i32) {
-        if let Some(old) = self.nodes.remove(&wd)
-            && let Some(p) = old.parent
+    /// Takes one watch's row out of both maps and gives its parent.
+    fn unlink_row(&mut self, wd: i32) -> Option<i32> {
+        let old = self.nodes.remove(&wd)?;
+        if let Some(p) = old.parent
             && self.by_name.get(&(p, old.name.clone())) == Some(&wd)
         {
             self.by_name.remove(&(p, old.name));
+        }
+        old.parent
+    }
+
+    /// Drops one watch's row (not the kernel's watch). A hint it had
+    /// pending goes to its parent: the folder is gone or out of sight,
+    /// and the folder that held it is the one to read.
+    fn forget_one(&mut self, wd: i32) {
+        let parent = self.unlink_row(wd);
+        if self.pending.remove(&wd).is_some()
+            && let Some(p) = parent
+        {
+            self.hint(p);
         }
     }
 
@@ -426,10 +451,10 @@ impl State {
         let Some(folder) = self.path_of(wd) else {
             return;
         };
-        if folder.0.is_empty() && name == ENGINE_DIR.as_bytes() {
+        if is_root && name == ENGINE_DIR.as_bytes() {
             return;
         }
-        self.hint(folder.clone());
+        self.hint(wd);
         if !mask.contains(ReadFlags::ISDIR) {
             return;
         }
@@ -437,28 +462,33 @@ impl State {
         if mask.contains(ReadFlags::MOVED_FROM) {
             moved_from.insert(cookie, (wd, name));
         } else if mask.contains(ReadFlags::MOVED_TO) {
-            match moved_from.remove(&cookie) {
+            let moved = moved_from
+                .remove(&cookie)
+                .and_then(|(old_parent, old_name)| self.by_name.get(&(old_parent, old_name)).copied());
+            let watch = match moved {
                 // A folder moved inside the tree: its watches stay, under
                 // the new parent and name.
-                Some((old_parent, old_name)) => {
-                    match self.by_name.get(&(old_parent, old_name)).copied() {
-                        Some(cw) => self.insert(cw, Some(wd), name),
-                        None => self.add_tree(wd, name, &child),
-                    }
+                Some(cw) => {
+                    self.insert(cw, Some(wd), name);
+                    Some(cw)
                 }
                 None => self.add_tree(wd, name, &child),
+            };
+            if let Some(w) = watch {
+                self.hint(w);
             }
-            self.hint(child);
-        } else if mask.contains(ReadFlags::CREATE) {
-            self.add_tree(wd, name, &child);
-            self.hint(child);
+        } else if mask.contains(ReadFlags::CREATE)
+            && let Some(w) = self.add_tree(wd, name, &child)
+        {
+            self.hint(w);
         }
     }
 
-    /// Watches a folder that appeared, and what it already holds.
-    fn add_tree(&mut self, parent: i32, name: Vec<u8>, rel: &LocalPath) {
-        if let Some(w) = self.add(Some(parent), name, rel) {
-            self.add_below(w, rel);
-        }
+    /// Watches a folder that appeared, and what it already holds. Its
+    /// watch, if it could be watched.
+    fn add_tree(&mut self, parent: i32, name: Vec<u8>, rel: &LocalPath) -> Option<i32> {
+        let w = self.add(Some(parent), name, rel)?;
+        self.add_below(w, rel);
+        Some(w)
     }
 }
