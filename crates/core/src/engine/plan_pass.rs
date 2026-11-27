@@ -70,7 +70,8 @@ fn creation_possibly_sent(o: &OpRow) -> Option<crate::ids::Kind> {
 const DIRTY_PAGE: usize = 1024;
 
 impl<S: Store> Engine<S> {
-    /// Nodes that hold only Hearth's picture of an item at the place a
+    /// Nodes (each with the creating node) that hold only Hearth's picture
+    /// of an item at the place a
     /// creation of this device's may already have made (contract 8.5):
     /// the device's own echo, not somebody else's new file. They are not
     /// planned (no download) until the creation's operation has settled
@@ -78,8 +79,8 @@ impl<S: Store> Engine<S> {
     /// device's node, or finds none and lets go). Without this, a file
     /// the person removed after the request went out came back from
     /// Hearth as a new file.
-    fn possible_own_echoes(&self, ops: &[OpRow]) -> EngineResult<BTreeSet<NodeId>> {
-        let mut out = BTreeSet::new();
+    fn possible_own_echoes(&self, ops: &[OpRow]) -> EngineResult<BTreeMap<NodeId, NodeId>> {
+        let mut out = BTreeMap::new();
         for o in ops {
             let Some(kind) = creation_possibly_sent(o) else {
                 continue;
@@ -106,7 +107,7 @@ impl<S: Store> Engine<S> {
                     && rec.local.is_none()
                     && rec.synced.is_none()
                 {
-                    out.insert(c);
+                    out.insert(c, o.node);
                 }
             }
         }
@@ -123,8 +124,8 @@ impl<S: Store> Engine<S> {
         let Some(root) = self.root else {
             return Ok(false);
         };
-        let mut in_flight: BTreeSet<NodeId> = ops.iter().map(|o| o.node).collect();
-        in_flight.extend(self.possible_own_echoes(&ops)?);
+        let in_flight: BTreeSet<NodeId> = ops.iter().map(|o| o.node).collect();
+        let echoes = self.possible_own_echoes(&ops)?;
         // The names on disk that operations in flight are about to take.
         let mut claimed = BTreeMap::new();
         for o in &ops {
@@ -187,6 +188,13 @@ impl<S: Store> Engine<S> {
                 };
                 after = Some(last);
                 for n in page {
+                    if let Some(creator) = echoes.get(&n) {
+                        // Possibly the device's own echo: it waits for the
+                        // creation's operation, whose end makes the
+                        // creating node dirty and so wakes it.
+                        writes.push(Write::Wait(n, *creator));
+                        continue;
+                    }
                     let decision = planner.plan(n)?;
                     // R10: a name this device cannot hold is listed while
                     // everything else about the item syncs.

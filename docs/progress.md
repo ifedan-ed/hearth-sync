@@ -37,11 +37,12 @@ moved. Not merged; waits for its review.
   begun after its first ask, finds its own echo (the kind made, the name
   and folder sent, the hash sent) and pairs it with its node; the
   person's delete, rename or edit is then planned against that base.
-  While it is unsettled, the planner leaves such an echo alone
-  (`possible_own_echoes`), so it is not downloaded meanwhile. The same
+  While it is unsettled, the planner leaves such an echo alone: it
+  waits for the creating node (`possible_own_echoes`), so it is not
+  downloaded meanwhile and is planned as soon as the creation settles. The same
   gap is closed for every write whose answer a stop can lose: a session
-  whose finish was sent asks the finish again before the session is
-  given up; a folder's creation and a move on Hearth are now kept across
+  whose finish was sent asks the session's status before it is given up
+  (finished: the device's own file; still joining: aborted, R26); a folder's creation and a move on Hearth are now kept across
   a restart as possibly sent (`start_recover`), the folder settled like
   a file, the move confirmed when Hearth's picture or its 412 shows the
   entry at the place sent, so a rename made since is sent and not undone

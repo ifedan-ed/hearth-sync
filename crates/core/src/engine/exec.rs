@@ -1344,13 +1344,31 @@ impl<S: Store> Engine<S> {
             if op.state == OpState::Planned && op.attempt > 0 {
                 return self.settle_own_upload(&op, &rec, rec.local.as_ref());
             }
-            // A finish was sent: its answer (asked again, 8.5) says
-            // whether the file was made, before the session is given up.
+            // A finish was sent: the session's status (a read, never a
+            // second finish) says whether the file was made. Made: it is
+            // the device's own (8.5). Still joining or open: the session
+            // is aborted before the node is planned again (R26, through
+            // `fail_op`).
             if op.state == OpState::Finishing
                 && let Some(expect) = op.expect_hash
             {
                 let session = self.session_id(&op)?;
-                return self.upload_finish(env, op, &rec, rec.local.as_ref(), &session, expect);
+                match env.remote.upload_status(&session) {
+                    Ok(st) => {
+                        if let UploadState::Finished(entry) = st.state {
+                            return self.upload_answered(
+                                &op,
+                                &rec,
+                                rec.local.as_ref(),
+                                &entry,
+                                expect,
+                                true,
+                            );
+                        }
+                    }
+                    Err(e) if e.code() == Some(&ErrorCode::UploadGone) => {}
+                    Err(e) => return fail(Fail::remote(&e)),
+                }
             }
             return fail(Fail::replan());
         };
@@ -1542,9 +1560,9 @@ impl<S: Store> Engine<S> {
                 }
                 op.state = OpState::Finishing;
                 self.commit(vec![Write::PutOp(op.clone())])?;
-                self.upload_finish(env, op, &rec, Some(&l), &session, expect)
+                self.upload_finish(env, op, &rec, &l, &session, expect)
             }
-            OpState::Finishing => self.upload_finish(env, op, &rec, Some(&l), &session, expect),
+            OpState::Finishing => self.upload_finish(env, op, &rec, &l, &session, expect),
             _ => fail(Fail::replan()),
         }
     }
@@ -1781,7 +1799,7 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         mut op: OpRow,
         rec: &NodeRecord,
-        l: Option<&LocalRow>,
+        l: &LocalRow,
         session: &str,
         expect: Hash,
     ) -> EngineResult<Outcome> {
@@ -1790,7 +1808,7 @@ impl<S: Store> Engine<S> {
             // "the first answer again"), so the feed may already have
             // brought the file it made.
             Ok(FinishAnswer::Done(entry)) => {
-                self.upload_answered(&op, rec, l, &entry, expect, true)
+                self.upload_answered(&op, rec, Some(l), &entry, expect, true)
             }
             Ok(FinishAnswer::Finishing(after)) => {
                 op.state = OpState::Finishing;
@@ -1812,7 +1830,7 @@ impl<S: Store> Engine<S> {
                     && info.entry.hash == Some(expect)
                     && info.entry.kind == Kind::File
                 {
-                    return self.upload_done(&op, rec, l, &info.entry, expect);
+                    return self.upload_done(&op, rec, Some(l), &info.entry, expect);
                 }
                 self.runtime.remove(&op.id);
                 op.state = OpState::Planned;
