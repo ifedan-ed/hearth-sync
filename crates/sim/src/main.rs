@@ -34,6 +34,7 @@
 //! be a scenario and is not is an error, never skipped.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -244,7 +245,10 @@ fn hunt(args: &[String], model: bool) -> Result<(), Failed> {
         results.insert(name, judged(&sc, &cfg, model).outcome());
     }
     if let Some(path) = arg(args, "--write-baseline")? {
-        let text: String = results.iter().map(|(n, o)| format!("{n}\t{o}\n")).collect();
+        let mut text = String::new();
+        for (n, o) in &results {
+            let _ = writeln!(text, "{n}\t{o}");
+        }
         std::fs::write(&path, text).map_err(|e| usage(format!("{path}: {e}")))?;
         let failing = results.values().filter(|o| !o.passed()).count();
         println!(
@@ -420,7 +424,7 @@ fn set(
 }
 
 fn command(args: &[String]) -> Result<(), Failed> {
-    let cmd = args.first().map(String::as_str).unwrap_or_default();
+    let cmd = args.first().map_or_default(String::as_str);
     let model = args.iter().any(|a| a == "--model");
     if model && !cfg!(feature = "model") {
         return Err(usage("--model needs a build with the feature `model`"));

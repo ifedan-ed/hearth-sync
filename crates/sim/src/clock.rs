@@ -29,16 +29,19 @@ pub struct WorldTime(Rc<Cell<i64>>);
 
 impl WorldTime {
     /// Time at the start of a run.
+    #[must_use]
     pub fn new() -> WorldTime {
         WorldTime(Rc::new(Cell::new(EPOCH_NS)))
     }
 
     /// Now, nanoseconds since 1970.
+    #[must_use]
     pub fn now_ns(&self) -> i64 {
         self.0.get()
     }
 
     /// Now, microseconds (Hearth's unit, sync-api.md 1.6).
+    #[must_use]
     pub fn now_us(&self) -> i64 {
         self.0.get() / 1000
     }
@@ -72,6 +75,7 @@ pub struct SimClock {
 
 impl SimClock {
     /// A clock on the world's time, in a time zone.
+    #[must_use]
     pub fn new(world: WorldTime, utc_offset_s: i32) -> SimClock {
         SimClock {
             world,

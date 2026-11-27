@@ -79,6 +79,7 @@ pub use write::name_refusal;
 /// upload sessions, several chunks, several pages and several ranges
 /// happen with files of a few kilobytes, so a run of small scenarios
 /// reaches the paths a real 10 GB file takes.
+#[must_use]
 pub fn sim_limits() -> Limits {
     Limits {
         page_max: 1000,
@@ -242,6 +243,7 @@ pub enum Request {
 impl Request {
     /// Whether the request changes something on Hearth when it succeeds
     /// (a write of sync-api.md 9 and 10).
+    #[must_use]
     pub fn is_write(&self) -> bool {
         matches!(
             self,
@@ -538,6 +540,7 @@ pub(crate) fn rid(id: u64) -> RemoteId {
 impl Hearth {
     /// An empty Hearth with a home mount and the given shares (not yet
     /// present when `present` is false).
+    #[must_use]
     pub fn new(time: WorldTime, seed: u64, shares: &[(String, u32, bool, bool, bool)]) -> Hearth {
         let mut rng = SimRng::split(seed, "hearth");
         let instance = format!("inst-{:016x}", rng.draw());
@@ -901,6 +904,7 @@ impl Hearth {
 
     /// The entry's path in the person's tree, when it is in a present
     /// mount.
+    #[must_use]
     pub fn path_of(&self, id: u64) -> Option<String> {
         let mut parts = Vec::new();
         let mut cur = self.state.entries.get(&id)?;
@@ -920,6 +924,7 @@ impl Hearth {
     }
 
     /// The live entry at a path of the person's tree.
+    #[must_use]
     pub fn at_path(&self, path: &str) -> Option<u64> {
         let (m, rest) = self.split_path(path)?;
         let mut cur = m.root;
@@ -972,6 +977,7 @@ impl Hearth {
     }
 
     /// The content of the version an etag named, for any etag ever given.
+    #[must_use]
     pub fn etag_hash(&self, etag: &str) -> Option<Hash> {
         self.etag_hashes.get(etag).copied()
     }
@@ -984,6 +990,7 @@ impl Hearth {
     // ----- what the checkers read ------------------------------------------
 
     /// Every content hash Hearth holds: current files, versions, trash.
+    #[must_use]
     pub fn all_hashes(&self) -> BTreeSet<Hash> {
         let mut out: BTreeSet<Hash> = self
             .state
@@ -997,6 +1004,7 @@ impl Hearth {
     }
 
     /// Hashes in the trash.
+    #[must_use]
     pub fn trash_hashes(&self) -> BTreeSet<Hash> {
         self.state
             .entries
@@ -1007,6 +1015,7 @@ impl Hearth {
     }
 
     /// The person's tree: path -> (folder, or a file's content and mtime).
+    #[must_use]
     pub fn person_tree(&self) -> BTreeMap<String, Option<(Hash, i64)>> {
         let mut out = BTreeMap::new();
         for e in self.state.entries.values().filter(|e| !e.trashed) {
@@ -1045,6 +1054,7 @@ impl Hearth {
     }
 
     /// The bytes of the file at a path.
+    #[must_use]
     pub fn content_at(&self, path: &str) -> Option<Vec<u8>> {
         let id = self.at_path(path)?;
         let e = &self.state.entries[&id];
@@ -1301,7 +1311,7 @@ impl Hearth {
         else {
             return false;
         };
-        m.path = to.to_owned();
+        to.clone_into(&mut m.path);
         true
     }
 
@@ -1472,14 +1482,15 @@ impl Hearth {
         if name_refusal(name).is_some() {
             return false;
         }
+        if !self.state.entries.contains_key(&m.root) {
+            return false;
+        }
         let seq = self.next_seq(&m.storage);
         self.mark(&m.storage, m.root, seq, GoneReason::Moved, true);
-        let root = self
-            .state
-            .entries
-            .get_mut(&m.root)
-            .expect("a mount's root is an entry");
-        root.name = name.to_owned();
+        let Some(root) = self.state.entries.get_mut(&m.root) else {
+            return false;
+        };
+        name.clone_into(&mut root.name);
         root.seq = seq;
         root.placed_seq = Some(seq);
         true

@@ -22,6 +22,7 @@
 //! the first finding's path. Lines starting with `#` are comments.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use crate::finding::Outcome;
 
@@ -109,7 +110,7 @@ impl Expected {
         let mut out = String::new();
         for (name, got) in results.iter().filter(|(_, o)| !o.passed()) {
             let finding = self.0.get(name).map_or("?", |l| l.finding.as_str());
-            out.push_str(&format!("{name} {finding} {got}\n"));
+            let _ = writeln!(out, "{name} {finding} {got}");
         }
         out
     }
@@ -118,6 +119,7 @@ impl Expected {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::assert_none;
 
     fn results(items: &[(&str, &str)]) -> BTreeMap<String, Outcome> {
         items
@@ -140,7 +142,7 @@ mod tests {
             ("seed-7", "run[Run]"),
             ("other", "pass"),
         ]);
-        assert!(list.check(&same).is_empty());
+        assert_none(&list.check(&same));
         // A new failure, a different failure, an unexpected pass, a
         // listed run that was not made: four differences.
         let changed = results(&[

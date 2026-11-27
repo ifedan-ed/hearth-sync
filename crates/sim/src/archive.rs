@@ -66,8 +66,7 @@ pub fn save(
     let name = format!("{}-seed{}", g.to_lowercase(), sc.seed);
     let path = dir.join(format!("{name}.txt"));
     let detail: String = first
-        .map(|f| f.detail.as_str())
-        .unwrap_or_default()
+        .map_or_default(|f| f.detail.as_str())
         .chars()
         .filter(|c| *c != '\n')
         .take(300)
@@ -123,8 +122,7 @@ pub fn load(dir: &Path) -> Result<Vec<Archived>, String> {
         out.push(Archived {
             name: p
                 .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|s| s.to_string_lossy().into_owned()),
             scenario,
             expected,
         });

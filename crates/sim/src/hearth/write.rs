@@ -344,7 +344,7 @@ impl Hearth {
             self.mark(&e.storage, id, old, GoneReason::Moved, false);
             for i in &ids {
                 if let Some(x) = self.state.entries.get_mut(i) {
-                    x.storage = parent.storage.clone();
+                    x.storage.clone_from(&parent.storage);
                 }
             }
         }
@@ -355,7 +355,7 @@ impl Hearth {
         let etag = (e.kind == Kind::File).then(|| self.new_etag(&e.bytes));
         let n = self.state.entries.get_mut(&id).expect("checked above");
         n.parent = Some(parent.id);
-        n.name = name.to_owned();
+        name.clone_into(&mut n.name);
         n.seq = seq;
         if etag.is_some() {
             n.etag = etag;
@@ -672,7 +672,7 @@ impl Hearth {
 
     // ----- the web user (a person in Hearth's web app) ---------------------
 
-    /// The web user writes a file at a path, new or replacing (WebDAV and
+    /// The web user writes a file at a path, new or replacing (`WebDAV` and
     /// the web app normalise names to NFC: sync-api.md 16). False when it
     /// cannot be done (no folder there, a folder at the name, a name
     /// Hearth refuses).
@@ -811,7 +811,9 @@ impl Hearth {
         let seq = self.next_seq(&storage);
         let etag = self.new_etag(&bytes);
         let now = self.time.now_us();
-        let n = self.state.entries.get_mut(&id).expect("checked above");
+        let Some(n) = self.state.entries.get_mut(&id) else {
+            return false;
+        };
         n.bytes = bytes;
         n.hash = None;
         n.seq = seq;
@@ -906,14 +908,15 @@ impl Hearth {
         for id in ids {
             let storage = self.state.entries[&id].storage.clone();
             let seq = self.next_seq(&storage);
-            let n = self.state.entries.get_mut(&id).expect("listed above");
-            n.hash = Some(Hash::of(&n.bytes));
-            n.seq = seq;
+            if let Some(n) = self.state.entries.get_mut(&id) {
+                n.hash = Some(Hash::of(&n.bytes));
+                n.seq = seq;
+            }
         }
     }
 }
 
-/// `a/b/c` -> (`a/b`, `c`); `c` -> (``, `c`).
+/// `a/b/c` gives (`a/b`, `c`); `c` alone gives the empty path and `c`.
 pub(crate) fn split_last(path: &str) -> (&str, &str) {
     match path.rsplit_once('/') {
         Some((a, b)) => (a, b),

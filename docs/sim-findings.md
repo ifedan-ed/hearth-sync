@@ -69,7 +69,8 @@ Found on ae4c094 in `nextcloud/permissions/share-leaves-and-returns`:
 while the share is gone its items are listed as "in a mount not synced",
 and when the same share returns they stay listed and nothing in it syncs
 again. On this commit the scenario does not get that far: it ends in E16
-first. To be looked at again when E16 is fixed.
+first. Seeds of the quick set still show the listing (a share's folder
+listed `NotSelected`, which nothing in the scenario makes true).
 
 ### E7. Two remote names that one volume folds together stopped the engine (not reproduced)
 
@@ -111,7 +112,7 @@ plan gives a person, so no world makes it true.
 Guarantee: I10 (the world's judge and the model, step 130). The review
 saw the same listing in seeds of the quick set.
 
-### E12. After a crash during a conflicting download, the conflict copy is recorded with the other version's content
+### E12. A file is recorded as synced with content it does not hold
 
 `rulings/r24-window-crash-22` and `-23` (the device killed at its 22nd
 or 23rd disk call after it comes online with an unsent edit that
@@ -125,6 +126,11 @@ Guarantee: I5 (a file recorded as synced, unchanged since, holds other
 bytes than recorded: the world's judge, step 58), and I11 (the state
 after a crash). What follows from it was not run further: a file
 recorded as synced is not uploaded.
+
+Seeds 20 and 145 of the quick set show the same without a crash before
+it: a file is recorded as synced with a content the device's disk never
+held (I5, and R27's second rule: the synced content may change only to
+one both sides had).
 
 ### E13. One chunk altered in flight leaves the file unsent
 
@@ -152,7 +158,7 @@ listed, and the rename of the file is never sent.
 Guarantees: I7 and I8 (the world's comparison, step 84; the model
 agrees).
 
-### E16. An upload into a share that left is asked for for ever
+### E16. A request answered 404 is sent again for ever
 
 `nextcloud/permissions/share-leaves-and-returns`: the device makes a
 file larger than one request in a share, and the share leaves before it
@@ -161,9 +167,39 @@ again, every second step, each time answered 404 `not_found`, with no
 backoff: 10,003 times in 20,000 steps. It never settles, and the
 scenario never reaches the share's return.
 
-Guarantee: I7 (not settled within 20,000 steps; a sync loop). By R6 the
-folder of a share that left is shut out of sync and nothing in it is
-uploaded anywhere.
+The same loop in seeds of the quick set, on other requests: `mkdir`,
+`replace` and the read of a file's content, each answered 404 thousands
+of times (after a share left, after a restore, after the entry was
+removed behind Hearth's back). The finding's text names the request and
+its count ("most of it: 10000 x Lap upload-start Refused(404 ...)").
+
+Guarantee: I7 (not settled within 20,000 steps; a sync loop). The
+contract's 6.6, rule 9: "It never repeats the request in a loop". By R6
+nothing in the folder of a share that left is uploaded anywhere.
+
+### E17. A download repeated for ever
+
+Seed 134 of the quick set: the device reads the content of one file
+(`Team/n1.txt`) every fifth step, each read answered, 3,998 times in
+20,000 steps, and never puts it in place. Not shrunk. Before it in the
+scenario: the device was refused as a client (403), then served again,
+and a person renamed the share's `.hearthsync` folder.
+
+Guarantee: I7.
+
+### E19. A delete is sent to Hearth while the sync root is replaced
+
+Seed 47 of the quick set (the model's generator): a person deletes
+`f3.txt` on the device; the sync root is then replaced by an empty
+folder without the marker; in its next step the device sends the delete
+of `f3.txt` to Hearth. The person did delete that file, so no data is
+wrong here; but the request was sent while the root was not the root,
+which the plan forbids whatever the delete came from (3.11: "nothing is
+deleted anywhere"). Seed 183: the engine's own I6 function reports a
+remote delete in flight while the root is missing.
+
+Guarantee: I6 (the world's judge from the request sent; the engine's own
+function).
 
 ## Rulings the engine does not follow yet
 
@@ -326,3 +362,18 @@ test:
 - `run n` did not stand in place of the seed's number before the next
   op, as its documentation said; a named scenario could not say when a
   fault is armed.
+- `fault draining` was handed to the model untranslated, and the model's
+  reader refused the scenario (four seeds of the quick set ended
+  `model[Run]`). It is a refused request to the model, like a 429.
+- Two devices that each lost with the same bytes (both held the file
+  when their databases were lost) each made their conflict copy, and I9
+  called it one losing version copied twice. A losing version is one
+  device's (`judge::tests::conflict_copies_are_judged_from_names_and_contents`).
+- A listing "the system refused access" was judged by the item's path
+  now; an item denied while it lay in a folder that was moved since was
+  called untrue. The files under a denied path are remembered by file
+  id.
+- One `confirm` answered one pause. An act that makes the engine pause
+  once per mount or side was left paused at the settled point and
+  reported as the scenario's defect. The person's "go on" stands until
+  the next settled point; each pause is still checked to be due.

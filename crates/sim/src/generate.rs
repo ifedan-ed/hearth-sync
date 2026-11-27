@@ -71,6 +71,7 @@ fn unescape(s: &str) -> Option<String> {
 /// synced to one device of each kind of volume; and every name made on
 /// each kind of volume and synced up. Names a side cannot hold are listed
 /// there, and block nothing else (I10).
+#[must_use]
 pub fn names_scenarios() -> Vec<(String, Scenario)> {
     let names = corpus_names();
     let dev = |v: VolumeKind| DeviceSpec {
@@ -156,6 +157,11 @@ pub struct GenConfig {
 /// any request), and the same with the state database lost before the
 /// restart (`window-double-fault`: the content is in the holding area,
 /// listed `recovered`, and still there after the holding time).
+///
+/// # Panics
+///
+/// When the text written here is not a scenario: a fault of this
+/// function, caught by the first test that lists the corpus.
 #[must_use]
 pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
     const CALLS: u32 = 24;
@@ -201,6 +207,7 @@ pub fn generated_named() -> Vec<(String, Scenario)> {
 
 impl GenConfig {
     /// Small scenarios: fast, and readable when they fail.
+    #[must_use]
     pub fn small() -> GenConfig {
         GenConfig {
             max_devices: 3,
@@ -228,6 +235,7 @@ struct Gen {
 }
 
 /// A scenario from a seed.
+#[must_use]
 pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
     let mut g = Gen {
         rng: SimRng::split(seed, "generate"),
@@ -241,7 +249,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         next_content: 0,
         ops: Vec::new(),
     };
-    let n_dev = g.rng.range(1, cfg.max_devices.max(1) as u64) as usize;
+    let n_dev = crate::index_of(g.rng.range(1, cfg.max_devices.max(1) as u64));
     let names = ["Lap", "Desk", "Work", "Old", "Tab"];
     let mut devices = Vec::new();
     for name in names.iter().take(n_dev) {
@@ -432,6 +440,7 @@ impl Gen {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per kind of act a person can do; splitting it would scatter the weights
     fn act(&mut self) {
         let side = self.side();
         match self.rng.below(14) {
@@ -569,7 +578,7 @@ impl Gen {
         let Some(d) = self.rng.pick(&self.devices).cloned() else {
             return;
         };
-        let n = self.rng.range(1, 12) as u32;
+        let n = self.rng.small(1, 12);
         let fault = match self.rng.below(31) {
             0 | 1 => Fault::Drop(n),
             2 => Fault::Stall(n),
@@ -582,7 +591,7 @@ impl Gen {
             12 => Fault::ServerError(n),
             13 => Fault::Unavailable(n),
             14 => Fault::Duplicate(n),
-            15 => Fault::Corrupt(self.rng.range(1, 3) as u32),
+            15 => Fault::Corrupt(self.rng.small(1, 3)),
             16 => Fault::Bitrot(n),
             17 => Fault::Skew(
                 *self
@@ -598,7 +607,7 @@ impl Gen {
                     device: d.clone(),
                     fault: Fault::RootVanish,
                 });
-                self.ops.push(Op::Run(self.rng.range(0, 20) as u32));
+                self.ops.push(Op::Run(self.rng.small(0, 20)));
                 Fault::RootBack
             }
             21 => Fault::DbDeleted,
@@ -612,7 +621,7 @@ impl Gen {
                 None => Fault::Drop(n),
             },
             25 => Fault::Draining(n),
-            26 => Fault::CorruptUpload(self.rng.range(1, 3) as u32),
+            26 => Fault::CorruptUpload(self.rng.small(1, 3)),
             27 => match self.any_file() {
                 Some(p) => {
                     let c = self.content();
@@ -638,7 +647,7 @@ impl Gen {
                     device: d.clone(),
                     fault: how,
                 });
-                self.ops.push(Op::Run(self.rng.range(5, 40) as u32));
+                self.ops.push(Op::Run(self.rng.small(5, 40)));
                 self.ops.push(Op::Fault {
                     device: d.clone(),
                     fault: Fault::Served,
@@ -652,7 +661,7 @@ impl Gen {
                     device: d.clone(),
                     fault: Fault::VolumeChanged,
                 });
-                self.ops.push(Op::Run(self.rng.range(0, 20) as u32));
+                self.ops.push(Op::Run(self.rng.small(0, 20)));
                 Fault::RootBack
             }
             _ => return self.admin(),
@@ -660,6 +669,7 @@ impl Gen {
         self.ops.push(Op::Fault { device: d, fault });
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per operator act
     fn admin(&mut self) {
         let a = match self.rng.below(19) {
             0 => Admin::Restart,
@@ -692,7 +702,7 @@ impl Gen {
                     _ => String::new(),
                 };
                 self.ops.push(Op::Admin(Admin::StorageDown(m.clone())));
-                self.ops.push(Op::Run(self.rng.range(1, 40) as u32));
+                self.ops.push(Op::Run(self.rng.small(1, 40)));
                 Admin::StorageUp(m)
             }
             // R30: the owner renames the shared folder's top.
@@ -758,7 +768,7 @@ impl Gen {
                         side: Side::Web,
                         act: Act::Delete { path: p.clone() },
                     });
-                    self.ops.push(Op::Run(self.rng.range(0, 30) as u32));
+                    self.ops.push(Op::Run(self.rng.small(0, 30)));
                     self.ops.push(Op::Person {
                         side: Side::Web,
                         act: Act::Restore { path: p },
@@ -773,7 +783,7 @@ impl Gen {
             },
             12 => {
                 self.ops.push(Op::Admin(Admin::Maintenance(true)));
-                self.ops.push(Op::Run(self.rng.range(1, 30) as u32));
+                self.ops.push(Op::Run(self.rng.small(1, 30)));
                 Admin::Maintenance(false)
             }
             13 => {

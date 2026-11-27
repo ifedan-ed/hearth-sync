@@ -82,7 +82,9 @@ enum Body {
 }
 
 /// One item on the volume.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// Not comparable on purpose: the remembered hash is no part of what an
+// item is.
+#[derive(Clone, Debug)]
 struct Inode {
     body: Body,
     mtime_ns: i64,
@@ -90,10 +92,17 @@ struct Inode {
     exec: bool,
     /// Whether it has ever been at a name outside the engine's places.
     was_real: bool,
+    /// The hash of a file's bytes, kept from the last time it was asked
+    /// for and forgotten whenever the bytes change (`apply_data`, the one
+    /// place that writes them). The judges ask for every file's hash
+    /// around every engine step; hashing each file anew each time made a
+    /// run with a few hundred files several times slower than the engine
+    /// it runs.
+    hash: Cell<Option<Hash>>,
 }
 
 /// A whole volume's state at one moment.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 struct Volume {
     inodes: BTreeMap<u64, Inode>,
     root: u64,
@@ -380,6 +389,7 @@ impl SimDisk {
                 ctime_ns: now,
                 exec: false,
                 was_real: true,
+                hash: Cell::new(None),
             },
         );
         let v = Volume { inodes, root: 1 };
@@ -410,26 +420,31 @@ impl SimDisk {
     }
 
     /// The volume's kind.
+    #[must_use]
     pub fn kind(&self) -> VolumeKind {
         self.kind
     }
 
     /// The root's state.
+    #[must_use]
     pub fn root_state(&self) -> RootState {
         self.root_state
     }
 
     /// The engine's calls so far (fault positions count these).
+    #[must_use]
     pub fn calls(&self) -> u64 {
         self.calls
     }
 
     /// Writes so far.
+    #[must_use]
     pub fn writes(&self) -> u64 {
         self.writes
     }
 
     /// Reads so far.
+    #[must_use]
     pub fn reads(&self) -> u64 {
         self.reads
     }
@@ -602,6 +617,7 @@ impl SimDisk {
                 ctime_ns: now,
                 exec: false,
                 was_real: true,
+                hash: Cell::new(None),
             },
         );
         let empty = Volume {
@@ -712,13 +728,19 @@ impl SimDisk {
 
     /// Every file on the volume now, the engine's own included, for the
     /// guarantee functions (I2, I4, I5).
+    #[must_use]
     pub fn files(&self) -> Vec<DiskFile> {
         let mut out = Vec::new();
         self.walk(self.cur.root, &LocalPath::root(), &mut |p, ino, node| {
             if let Body::File(b) = &node.body {
+                let hash = node.hash.get().unwrap_or_else(|| {
+                    let h = Hash::of(b);
+                    node.hash.set(Some(h));
+                    h
+                });
                 out.push(DiskFile {
                     path: p.clone(),
-                    hash: Hash::of(b),
+                    hash,
                     file_id: FileId {
                         volume: self.volume_now(),
                         id: u128::from(ino),
@@ -732,6 +754,7 @@ impl SimDisk {
     }
 
     /// Every folder on the volume now (paths), the engine's own included.
+    #[must_use]
     pub fn folders(&self) -> Vec<LocalPath> {
         let mut out = Vec::new();
         self.walk(self.cur.root, &LocalPath::root(), &mut |p, _, node| {
@@ -743,6 +766,7 @@ impl SimDisk {
     }
 
     /// The bytes of a file at a path, if one is there.
+    #[must_use]
     pub fn content(&self, path: &LocalPath) -> Option<Vec<u8>> {
         let ino = self.lookup(path)?;
         match &self.cur.inodes.get(&ino)?.body {
@@ -753,12 +777,14 @@ impl SimDisk {
 
     /// The change time of the item at a path (what the system's own clock
     /// said when it last changed).
+    #[must_use]
     pub fn ctime(&self, path: &LocalPath) -> Option<i64> {
         let ino = self.lookup(path)?;
         self.cur.inodes.get(&ino).map(|n| n.ctime_ns)
     }
 
     /// Whether a folder is at a path.
+    #[must_use]
     pub fn is_folder(&self, path: &LocalPath) -> bool {
         self.lookup(path)
             .and_then(|i| self.cur.inodes.get(&i))
@@ -766,11 +792,13 @@ impl SimDisk {
     }
 
     /// Whether anything is at a path (as the volume compares names).
+    #[must_use]
     pub fn exists(&self, path: &LocalPath) -> bool {
         self.lookup(path).is_some()
     }
 
     /// The name stored on disk for each component of a path that exists.
+    #[must_use]
     pub fn stored_path(&self, path: &LocalPath) -> Option<LocalPath> {
         let mut cur = self.cur.root;
         let mut out = LocalPath::root();
@@ -814,6 +842,11 @@ impl SimDisk {
     /// modification time of the device's clock plus `mtime_shift_ns`.
     /// Durable at once. Fails when the parent folder is missing or the
     /// volume cannot hold the name.
+    ///
+    /// # Errors
+    ///
+    /// When the folder is missing, the volume cannot hold the name, or
+    /// the root is not there.
     pub fn person_write(
         &mut self,
         path: &LocalPath,
@@ -859,6 +892,10 @@ impl SimDisk {
 
     /// A person's program sets a file's modification time, content
     /// unchanged.
+    ///
+    /// # Errors
+    ///
+    /// When no file is there, or the root is not.
     pub fn person_set_mtime(&mut self, path: &LocalPath, mtime_ns: i64) -> FsResult<()> {
         self.person_check()?;
         let mark = self.log.len();
@@ -876,6 +913,11 @@ impl SimDisk {
     }
 
     /// A person makes a folder.
+    ///
+    /// # Errors
+    ///
+    /// When the folder above is missing, the name is taken or cannot be
+    /// held, or the root is not there.
     pub fn person_mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.person_check()?;
         let mark = self.log.len();
@@ -888,6 +930,10 @@ impl SimDisk {
     }
 
     /// A person makes a symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// As for a new file.
     pub fn person_symlink(&mut self, path: &LocalPath, target: &str) -> FsResult<()> {
         self.person_check()?;
         let mark = self.log.len();
@@ -901,6 +947,11 @@ impl SimDisk {
 
     /// A person renames or moves (refused when the target name is taken
     /// by another item; a case-only rename of one item is allowed).
+    ///
+    /// # Errors
+    ///
+    /// When the source is missing, the target name is taken or cannot be
+    /// held, or the root is not there.
     pub fn person_rename(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.person_check()?;
         let mark = self.log.len();
@@ -910,6 +961,10 @@ impl SimDisk {
     }
 
     /// A person deletes a file or a folder with all it holds.
+    ///
+    /// # Errors
+    ///
+    /// When nothing is there, or the root is not.
     pub fn person_delete(&mut self, path: &LocalPath) -> FsResult<()> {
         self.person_check()?;
         let mark = self.log.len();
@@ -1084,6 +1139,7 @@ impl SimDisk {
                 ctime_ns: now,
                 exec: false,
                 was_real: !crate::judge::engine_path(path),
+                hash: Cell::new(None),
             },
         }));
         Ok(())
@@ -1307,8 +1363,8 @@ impl Fs for SimDisk {
         let Some(Body::File(b)) = self.cur.inodes.get(&ino).map(|n| &n.body) else {
             return Err(FsError::Io("not a file".into()));
         };
-        let start = (offset as usize).min(b.len());
-        let end = (offset.saturating_add(len) as usize).min(b.len());
+        let start = crate::index_of(offset).min(b.len());
+        let end = crate::index_of(offset.saturating_add(len)).min(b.len());
         let mut out = b[start..end].to_vec();
         if self.faults.bitrot_at.remove(&self.reads) {
             self.fired.push("bitrot");
@@ -1667,6 +1723,8 @@ fn apply_data(v: &mut Volume, ino: u64, op: &DataOp) {
     let Body::File(b) = &mut n.body else {
         return;
     };
+    // The bytes change: the remembered hash is theirs no more.
+    n.hash.set(None);
     match op {
         DataOp::Write {
             offset,
@@ -1674,7 +1732,7 @@ fn apply_data(v: &mut Volume, ino: u64, op: &DataOp) {
             mtime_ns,
             ctime_ns,
         } => {
-            let off = *offset as usize;
+            let off = crate::index_of(*offset);
             if b.len() < off + bytes.len() {
                 b.resize(off + bytes.len(), 0);
             }
@@ -1687,7 +1745,7 @@ fn apply_data(v: &mut Volume, ino: u64, op: &DataOp) {
             mtime_ns,
             ctime_ns,
         } => {
-            b.resize(*len as usize, 0);
+            b.resize(crate::index_of(*len), 0);
             n.mtime_ns = *mtime_ns;
             n.ctime_ns = *ctime_ns;
         }
@@ -1704,7 +1762,7 @@ fn tear(op: &DataOp, rng: &mut SimRng) -> DataOp {
             ctime_ns,
         } => DataOp::Write {
             offset: *offset,
-            bytes: bytes[..rng.below(bytes.len() as u64 + 1) as usize].to_vec(),
+            bytes: bytes[..crate::index_of(rng.below(bytes.len() as u64 + 1))].to_vec(),
             mtime_ns: *mtime_ns,
             ctime_ns: *ctime_ns,
         },

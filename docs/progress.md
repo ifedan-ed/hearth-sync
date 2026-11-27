@@ -44,8 +44,8 @@ Done:
   now (they were 713 bytes).
 - Found: E10, E12, E13, E15, E16; the rulings the engine does not follow
   yet, each by its own test; two questions for the contract (C1, C2);
-  and eleven faults of the simulator itself, fixed, each with a test
-  (docs/sim-findings.md).
+  and fifteen faults of the simulator itself, fixed (docs/sim-findings.md,
+  the last section).
 
 RESULTS
 

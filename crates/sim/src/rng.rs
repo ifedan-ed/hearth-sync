@@ -28,6 +28,7 @@ pub struct SimRng {
 
 impl SimRng {
     /// A generator from a seed.
+    #[must_use]
     pub fn new(seed: u64) -> SimRng {
         SimRng { state: seed }
     }
@@ -35,6 +36,7 @@ impl SimRng {
     /// A generator for one purpose, split from a seed by a label: the same
     /// (seed, label) always gives the same stream, and different labels
     /// give unrelated streams.
+    #[must_use]
     pub fn split(seed: u64, label: &str) -> SimRng {
         // FNV-1a over the label, mixed into the seed once.
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -66,6 +68,11 @@ impl SimRng {
         lo + self.below(hi.saturating_sub(lo) + 1)
     }
 
+    /// A small number in `lo..=hi` (a count of steps, a fault's position).
+    pub fn small(&mut self, lo: u32, hi: u32) -> u32 {
+        u32::try_from(self.range(u64::from(lo), u64::from(hi))).unwrap_or(hi)
+    }
+
     /// True with probability `percent` in a hundred.
     pub fn chance(&mut self, percent: u64) -> bool {
         self.below(100) < percent
@@ -76,7 +83,7 @@ impl SimRng {
         if items.is_empty() {
             None
         } else {
-            items.get(self.below(items.len() as u64) as usize)
+            items.get(crate::index_of(self.below(items.len() as u64)))
         }
     }
 }
@@ -89,7 +96,7 @@ impl Random for SimRng {
 
 impl Scheduler for SimRng {
     fn pick(&mut self, ready: usize) -> usize {
-        self.below(ready as u64) as usize
+        crate::index_of(self.below(ready as u64))
     }
 }
 

@@ -52,6 +52,13 @@ use crate::scenario::{Act, Admin, Fault, Op, Scenario, Side, content_bytes};
 use crate::volume::VolumeKind;
 
 /// A scenario from the model's generator, in the simulator's form.
+///
+/// # Panics
+///
+/// When this crate's reader refuses the text the model's generator
+/// wrote: the two readers of one format have drifted apart, which is a
+/// fault to fix, not a scenario to skip.
+#[must_use]
 pub fn model_scenario(seed: u64) -> Scenario {
     let text = generate(seed, &GenConfig::small()).to_text();
     Scenario::parse(&text)
@@ -268,6 +275,7 @@ impl TraceRecorder {
     }
 
     /// The trace so far.
+    #[must_use]
     pub fn finish(self) -> mt::Trace {
         mt::Trace {
             scenario: self.scenario,
@@ -452,7 +460,7 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
             };
             let condition = l.condition.as_ref().map(|c| match c {
                 CondFacts::Version(h) => {
-                    mt::Condition::Version(h.map(|h| names.name(&h)).unwrap_or_default())
+                    mt::Condition::Version(h.map_or_default(|h| names.name(&h)))
                 }
                 CondFacts::Absent => mt::Condition::Absent,
                 CondFacts::UnchangedSince => mt::Condition::UnchangedSince,
@@ -507,7 +515,8 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
             mt::MountView {
                 trash: m.trash,
                 versions: m.versions,
-                perms: m.perms as u8,
+                // The five rights bits of sync-api.md 5.2.
+                perms: u8::try_from(m.perms & 0x1f).unwrap_or(0x1f),
             },
         );
     }
@@ -535,11 +544,10 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
                 .collect(),
             root: match d.disk.root_state() {
                 RootState::Present => mt::RootState::Present,
-                RootState::Missing => mt::RootState::Missing,
-                RootState::Replaced => mt::RootState::Replaced,
                 // The model has no word for another volume; such a
                 // scenario is not judged by it (`no_words`).
-                RootState::OtherVolume => mt::RootState::Missing,
+                RootState::Missing | RootState::OtherVolume => mt::RootState::Missing,
+                RootState::Replaced => mt::RootState::Replaced,
             },
             online: d.online,
             ..mt::DeviceView::default()
@@ -600,7 +608,7 @@ fn fill_from_observation(v: &mut mt::DeviceView, obs: &Observation, disk: &SimDi
                 rp.join("/"),
                 match r.kind {
                     hearth_sync_core::ids::Kind::File => MKind::File {
-                        hash: r.hash.map(|h| names.name(&h)).unwrap_or_default(),
+                        hash: r.hash.map_or_default(|h| names.name(&h)),
                         mtime: r.mtime_us,
                     },
                     hearth_sync_core::ids::Kind::Folder => MKind::Folder,
@@ -638,7 +646,7 @@ fn fill_from_observation(v: &mut mt::DeviceView, obs: &Observation, disk: &SimDi
                 parts.join("/"),
                 match s.kind {
                     hearth_sync_core::ids::Kind::File => MKind::File {
-                        hash: s.hash.map(|h| names.name(&h)).unwrap_or_default(),
+                        hash: s.hash.map_or_default(|h| names.name(&h)),
                         mtime: 0,
                     },
                     hearth_sync_core::ids::Kind::Folder => MKind::Folder,
@@ -657,7 +665,11 @@ fn fill_from_observation(v: &mut mt::DeviceView, obs: &Observation, disk: &SimDi
     let mut listed = BTreeMap::new();
     for p in &obs.problems {
         let node = p.node.and_then(|id| by_id.get(&id).copied());
-        let local = node.and_then(|n| n.local_path.as_ref().map(|lp| lp.display()));
+        let local = node.and_then(|n| {
+            n.local_path
+                .as_ref()
+                .map(hearth_sync_core::names::LocalPath::display)
+        });
         let remote = node.and_then(|n| n.remote_path.as_ref().map(|rp| rp.join("/")));
         match (local, remote) {
             // One item under two names (docs/model-needs.md, `other_name`):

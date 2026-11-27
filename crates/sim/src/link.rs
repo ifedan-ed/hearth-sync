@@ -490,8 +490,8 @@ impl Link {
 
     /// The facts of a request for the log, read from Hearth before it
     /// acts.
-    fn facts(&self, h: &Hearth, req: &Request) -> Facts {
-        let (path, content, write, condition, before) = self.facts_tuple(h, req);
+    fn facts(h: &Hearth, req: &Request) -> Facts {
+        let (path, content, write, condition, before) = Link::facts_tuple(h, req);
         Facts {
             path,
             content,
@@ -503,7 +503,8 @@ impl Link {
 
     /// The same facts as a tuple, in `Facts`' field order (one tuple per
     /// kind of request below reads more plainly than five assignments).
-    fn facts_tuple(&self, h: &Hearth, req: &Request) -> FactTuple {
+    #[allow(clippy::too_many_lines)] // one arm per kind of request
+    fn facts_tuple(h: &Hearth, req: &Request) -> FactTuple {
         let path_of = |id: &RemoteId| id.0.parse().ok().and_then(|n| h.path_of(n));
         let at = |p: &Option<String>| {
             p.as_deref()
@@ -661,7 +662,7 @@ impl Link {
     }
 
     /// Sends one request through the faults to Hearth.
-    fn send(&mut self, req: Request) -> RemoteResult<Answer> {
+    fn send(&mut self, req: &Request) -> RemoteResult<Answer> {
         if self.dead.get() {
             return Err(lost("process killed (simulated)"));
         }
@@ -673,17 +674,17 @@ impl Link {
         if req.body().is_some() {
             self.uploads += 1;
         }
-        if let Request::UploadStart(s) = &req {
+        if let Request::UploadStart(s) = req {
             self.sessions.insert(s.id.clone());
         }
-        self.judge_i3(&req);
+        self.judge_i3(req);
         let Facts {
             path,
             content,
             write,
             condition,
             before,
-        } = self.facts(&self.hearth.borrow(), &req);
+        } = Link::facts(&self.hearth.borrow(), req);
         let removed = match (&write, &path, before) {
             (Some(WriteFacts::DeleteFolder), Some(p), _) => self
                 .hearth
@@ -693,7 +694,7 @@ impl Link {
                 .map(|(id, path, hash)| Removed { id, path, hash })
                 .collect(),
             (Some(WriteFacts::Replace | WriteFacts::DeleteFile), Some(p), Some(h)) => self
-                .written_entry(&req)
+                .written_entry(req)
                 .map(|id| Removed {
                     id,
                     path: p.clone(),
@@ -713,7 +714,7 @@ impl Link {
             before,
             removed,
             left_for_good: Vec::new(),
-            session: match &req {
+            session: match req {
                 Request::UploadStart(s) => Some(s.id.clone()),
                 Request::UploadChunk { id, .. }
                 | Request::UploadStatus(id)
@@ -725,7 +726,7 @@ impl Link {
         };
         // What left Hearth for good before this request is not its doing.
         let _ = self.hearth.borrow_mut().take_gone_for_good();
-        let (r, fate) = self.deliver(n, &req);
+        let (r, fate) = self.deliver(n, req);
         log.left_for_good = self.hearth.borrow_mut().take_gone_for_good();
         log.outcome = match (&r, fate) {
             (Ok(_), _) => Outcome::Done,
@@ -868,7 +869,7 @@ impl Link {
             let at = n + self.rng.range(1, 5);
             self.replays.push((at, req.clone()));
         }
-        let answer = self.to_hearth(req);
+        let answer = self.hand_over(req);
         let fate = match &answer {
             Ok(Answer::Finish(FinishAnswer::Finishing(_))) => Fate::Joining,
             Ok(_) => Fate::Done,
@@ -913,7 +914,7 @@ impl Link {
 
     /// Hands the request to Hearth, its bytes altered on the way when an
     /// upload fault is due.
-    fn to_hearth(&mut self, req: &Request) -> RemoteResult<Answer> {
+    fn hand_over(&mut self, req: &Request) -> RemoteResult<Answer> {
         let due = self
             .faults
             .corrupt_upload_at
@@ -950,11 +951,11 @@ macro_rules! expect {
 
 impl Remote for Link {
     fn hello(&mut self) -> RemoteResult<Hello> {
-        expect!(self.send(Request::Hello), Answer::Hello)
+        expect!(self.send(&Request::Hello), Answer::Hello)
     }
 
     fn mounts(&mut self) -> RemoteResult<Mounts> {
-        expect!(self.send(Request::Mounts), Answer::Mounts)
+        expect!(self.send(&Request::Mounts), Answer::Mounts)
     }
 
     fn changes(
@@ -964,7 +965,7 @@ impl Remote for Link {
         limit: u32,
     ) -> RemoteResult<ChangesPage> {
         expect!(
-            self.send(Request::Changes {
+            self.send(&Request::Changes {
                 mount: mount.clone(),
                 cursor: cursor.clone(),
                 limit,
@@ -981,7 +982,7 @@ impl Remote for Link {
         limit: u32,
     ) -> RemoteResult<TreePage> {
         expect!(
-            self.send(Request::Tree {
+            self.send(&Request::Tree {
                 mount: mount.clone(),
                 root: root.cloned(),
                 page: page.map(str::to_owned),
@@ -992,7 +993,7 @@ impl Remote for Link {
     }
 
     fn entry(&mut self, id: &RemoteId) -> RemoteResult<EntryInfo> {
-        expect!(self.send(Request::Entry(id.clone())), Answer::Info)
+        expect!(self.send(&Request::Entry(id.clone())), Answer::Info)
     }
 
     fn wait(
@@ -1002,7 +1003,7 @@ impl Remote for Link {
         wait_s: u32,
     ) -> RemoteResult<WaitAnswer> {
         expect!(
-            self.send(Request::Wait {
+            self.send(&Request::Wait {
                 cursors: cursors.to_vec(),
                 tag: mounts_tag.to_owned(),
                 wait_s,
@@ -1019,7 +1020,7 @@ impl Remote for Link {
         len: u64,
     ) -> RemoteResult<ReadAnswer> {
         expect!(
-            self.send(Request::Read {
+            self.send(&Request::Read {
                 id: id.clone(),
                 etag: etag.clone(),
                 offset,
@@ -1039,7 +1040,7 @@ impl Remote for Link {
         exec: bool,
     ) -> RemoteResult<Entry> {
         expect!(
-            self.send(Request::CreateFile {
+            self.send(&Request::CreateFile {
                 parent: parent.clone(),
                 name: name.to_owned(),
                 body: body.to_vec(),
@@ -1060,7 +1061,7 @@ impl Remote for Link {
         mtime_us: i64,
     ) -> RemoteResult<Entry> {
         expect!(
-            self.send(Request::Replace {
+            self.send(&Request::Replace {
                 id: id.clone(),
                 condition: condition.clone(),
                 body: body.to_vec(),
@@ -1073,7 +1074,7 @@ impl Remote for Link {
 
     fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
         expect!(
-            self.send(Request::MakeFolder {
+            self.send(&Request::MakeFolder {
                 parent: parent.clone(),
                 name: name.to_owned(),
             }),
@@ -1083,7 +1084,7 @@ impl Remote for Link {
 
     fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
         expect!(
-            self.send(Request::Move {
+            self.send(&Request::Move {
                 id: id.clone(),
                 req: req.clone(),
             }),
@@ -1099,7 +1100,7 @@ impl Remote for Link {
         if_hash: Hash,
     ) -> RemoteResult<Entry> {
         expect!(
-            self.send(Request::Copy {
+            self.send(&Request::Copy {
                 id: id.clone(),
                 parent: parent.clone(),
                 name: name.to_owned(),
@@ -1115,7 +1116,7 @@ impl Remote for Link {
         condition: &FileCondition,
     ) -> RemoteResult<GoneReason> {
         expect!(
-            self.send(Request::DeleteFile {
+            self.send(&Request::DeleteFile {
                 id: id.clone(),
                 condition: condition.clone(),
             }),
@@ -1129,7 +1130,7 @@ impl Remote for Link {
         unchanged_since: &Cursor,
     ) -> RemoteResult<GoneReason> {
         expect!(
-            self.send(Request::DeleteFolder {
+            self.send(&Request::DeleteFolder {
                 id: id.clone(),
                 cursor: unchanged_since.clone(),
             }),
@@ -1139,13 +1140,13 @@ impl Remote for Link {
 
     fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession> {
         expect!(
-            self.send(Request::UploadStart(start.clone())),
+            self.send(&Request::UploadStart(start.clone())),
             Answer::Session
         )
     }
 
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
-        self.send(Request::UploadChunk {
+        self.send(&Request::UploadChunk {
             id: id.to_owned(),
             n,
             body: body.to_vec(),
@@ -1156,25 +1157,25 @@ impl Remote for Link {
 
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession> {
         expect!(
-            self.send(Request::UploadStatus(id.to_owned())),
+            self.send(&Request::UploadStatus(id.to_owned())),
             Answer::Session
         )
     }
 
     fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
         expect!(
-            self.send(Request::UploadFinish(id.to_owned())),
+            self.send(&Request::UploadFinish(id.to_owned())),
             Answer::Finish
         )
     }
 
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
-        self.send(Request::UploadAbort(id.to_owned())).map(|_| ())
+        self.send(&Request::UploadAbort(id.to_owned())).map(|_| ())
     }
 
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
         expect!(
-            self.send(Request::HashesHave {
+            self.send(&Request::HashesHave {
                 mount: mount.clone(),
                 hashes: hashes.to_vec(),
             }),

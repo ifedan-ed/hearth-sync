@@ -29,6 +29,7 @@ use crate::scenario::{Act, Admin, Fault, Side};
 
 /// One thing that happened in a run.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // made once per event and handed to one recorder; a box would cost an allocation per request
 pub enum SimEvent {
     /// A person acted; `applied` is false when the act was skipped.
     Person {

@@ -131,6 +131,7 @@ pub fn held_saved_content(disk: &SimDisk) -> BTreeSet<u128> {
 
 /// What the world showed about one device, kept between steps.
 #[derive(Clone, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // four separate facts, each set by one kind of event
 pub struct Witness {
     /// The database was deleted after a crash since the last settled
     /// point, so a crash may have left an operation in its swap window
@@ -148,6 +149,10 @@ pub struct Witness {
     /// Paths (as given in the scenario) a standing fault of this device
     /// covered since the last settled point: denied or held open.
     blocked: BTreeSet<String>,
+    /// The files that were at or below those paths when the fault was
+    /// set, by file id: an item the engine listed while it was blocked
+    /// may have been moved since, with its folder.
+    blocked_files: BTreeSet<u128>,
     /// A read was altered (in flight or on disk), or a file changed while
     /// it was read, since the last settled point.
     altered: bool,
@@ -175,9 +180,11 @@ impl Witness {
         self.person_removed.remove(&h);
     }
 
-    /// A standing fault covers a path of this device.
-    pub fn blocked(&mut self, path: &str) {
+    /// A standing fault covers a path of this device, with these files
+    /// at or below it.
+    pub fn blocked(&mut self, path: &str, files: impl IntoIterator<Item = u128>) {
         self.blocked.insert(path.to_owned());
+        self.blocked_files.extend(files);
     }
 
     /// Bytes were altered on their way to the engine.
@@ -208,6 +215,7 @@ impl Witness {
     /// one" starts again.
     fn settled(&mut self) {
         self.blocked.clear();
+        self.blocked_files.clear();
         self.altered = false;
         self.crashed = false;
         // The windows of before the settled point were judged there
@@ -666,6 +674,7 @@ fn i3_synced_moves_only_to_agreed_content(
 /// "synced" into its database, which survives the cut, before the file's
 /// bytes or its name were certain to. The engine would then read the gap
 /// as the person's delete, or as their edit, and send it to Hearth.
+#[allow(clippy::many_single_char_names)] // the module's own short names: f the facts, n a node, l, s and p its pictures and path, h a content
 fn i11_synced_files_survive_a_power_cut(
     f: &StepFacts<'_>,
     on_disk: &BTreeSet<Hash>,
@@ -699,6 +708,7 @@ fn i11_synced_files_survive_a_power_cut(
 
 /// I5: a file the engine records as synced, and that has not changed on
 /// disk since it recorded it, holds the recorded content.
+#[allow(clippy::many_single_char_names)] // as above: f, n, l, s, p, and x a file on the disk
 fn i5(obs: &Observation, f: &StepFacts<'_>, out: &mut Vec<Found>) {
     let by_path: BTreeMap<&LocalPath, &DiskFile> = f.after.iter().map(|x| (&x.path, x)).collect();
     for n in &obs.nodes {
@@ -1043,7 +1053,13 @@ fn listings(
     (out, ex)
 }
 
+/// Update, create and delete (sync-api.md 5.2: 2, 4 and 8): a mount with
+/// all three refuses nothing for lack of rights.
+const FULL_RIGHTS: u32 = 0b1110;
+
 /// Why a listing is not true, or none when the world agrees with it.
+#[allow(clippy::too_many_lines)] // one arm per kind of listing, each with the world's test of it
+#[allow(clippy::many_single_char_names)] // p the listing, w the witness, f the facts, l and r the item's two paths
 fn listing_untrue(
     p: &ProblemView,
     node: Option<&NodeView>,
@@ -1114,7 +1130,7 @@ fn listing_untrue(
         ProblemKind::ReadOnly => {
             let full = node
                 .and_then(|n| f.hearth.mount(&n.mount.0))
-                .is_some_and(|m| m.perms & 14 == 14);
+                .is_some_and(|m| m.perms & FULL_RIGHTS == FULL_RIGHTS);
             untrue(!full, "the mount gives every right")
         }
         ProblemKind::Locked => untrue(refusal_seen(&[Refusal::Locked]), "nothing is locked there"),
@@ -1132,7 +1148,10 @@ fn listing_untrue(
             let blocked = [Some(&p.path), l.as_ref(), r.as_ref()]
                 .into_iter()
                 .flatten()
-                .any(|path| w.blocked.iter().any(|b| within(path, b)));
+                .any(|path| w.blocked.iter().any(|b| within(path, b)))
+                || node
+                    .and_then(|n| n.local.as_ref())
+                    .is_some_and(|local| w.blocked_files.contains(&local.file_id.id));
             untrue(
                 blocked || refusal_seen(&[Refusal::Locked, Refusal::Quota, Refusal::Infected]),
                 "neither Hearth nor the device refused anything there",
@@ -1346,6 +1365,7 @@ pub fn disk_change(before: &[DiskFile], after: &[DiskFile]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::assert_none;
 
     fn tree(items: &[(&str, &[u8])]) -> BTreeMap<String, Option<(Hash, i64)>> {
         items
@@ -1364,17 +1384,17 @@ mod tests {
         // Another device's copy of the same bytes is its own losing
         // version.
         let other = "d/Budget (conflict Desk, 2026-11-24 14.03.25).xlsx";
-        assert!(
-            i9_conflict_copies(&tree(&[
-                ("d/Budget.xlsx", b"new"),
-                (copy, b"old"),
-                (other, b"old")
-            ]))
-            .is_empty()
-        );
+        assert_none(&i9_conflict_copies(&tree(&[
+            ("d/Budget.xlsx", b"new"),
+            (copy, b"old"),
+            (other, b"old"),
+        ])));
         assert_eq!(conflict_base("plain.txt"), None);
         // One copy of a different content beside its file: fine.
-        assert!(i9_conflict_copies(&tree(&[("d/Budget.xlsx", b"new"), (copy, b"old")])).is_empty());
+        assert_none(&i9_conflict_copies(&tree(&[
+            ("d/Budget.xlsx", b"new"),
+            (copy, b"old"),
+        ])));
         // Equal content: a copy that should never have been made.
         let equal = i9_conflict_copies(&tree(&[("d/Budget.xlsx", b"same"), (copy, b"same")]));
         assert_eq!(equal.len(), 1);
@@ -1628,18 +1648,15 @@ mod tests {
         // Recorded as synced and on Hearth: a remote delete carried out.
         let synced = obs(&[("a", b"mine")]);
         let mut w = Witness::default();
-        assert!(
-            judged(
-                &mut w,
-                &d,
-                &before,
-                &synced,
-                &[],
-                RootState::Present,
-                &[b"mine"]
-            )
-            .is_empty()
-        );
+        assert_none(&judged(
+            &mut w,
+            &d,
+            &before,
+            &synced,
+            &[],
+            RootState::Present,
+            &[b"mine"],
+        ));
         // On Hearth no more: I1, whatever the engine recorded (R12: no
         // exception for a holding-area entry either).
         assert_eq!(
@@ -1699,7 +1716,7 @@ mod tests {
         };
         assert_eq!(gone(&mut w, &[]), ["I1"]);
         // Hearth has the bytes (its trash, a version, a current file).
-        assert!(gone(&mut w, &[b"mine"]).is_empty());
+        assert_none(&gone(&mut w, &[b"mine"]));
         // The person emptied Hearth's trash themselves: theirs to lose
         // (the plan's honest limits). Only for an entry of the holding
         // area: the same content at a real name is not excused.
@@ -1744,7 +1761,7 @@ mod tests {
         };
         assert_eq!(after_cut(&mut w, true), ["I11"]);
         // Without a cut the same step is a remote delete carried out.
-        assert!(after_cut(&mut w, false).is_empty());
+        assert_none(&after_cut(&mut w, false));
     }
 
     /// R24: the replaced, unsynced file may wait under a temporary name,
@@ -1764,7 +1781,15 @@ mod tests {
         d.rename_noreplace(&p("a"), &p(".hearthsync/tmp/op1"))
             .unwrap();
         let mut w = Witness::default();
-        assert!(judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[]).is_empty());
+        assert_none(&judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[],
+            RootState::Present,
+            &[],
+        ));
         assert_eq!(w.window.len(), 1, "remembered for the settled point");
         let mut d = setup();
         let before = d.files();
@@ -1787,7 +1812,15 @@ mod tests {
         let mut w = Witness::default();
         w.restarted(false);
         w.restarted(true);
-        assert!(judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[]).is_empty());
+        assert_none(&judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[],
+            RootState::Present,
+            &[],
+        ));
     }
 
     /// A download just begun is no held copy of the empty file (finding
@@ -1854,18 +1887,15 @@ mod tests {
             ["I3"]
         );
         // Its base is what Hearth held: the ordinary upload of an edit.
-        assert!(
-            judged(
-                &mut w,
-                &d,
-                &before,
-                &obs(&[("f", b"theirs")]),
-                &replace,
-                RootState::Present,
-                &[]
-            )
-            .is_empty()
-        );
+        assert_none(&judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[("f", b"theirs")]),
+            &replace,
+            RootState::Present,
+            &[],
+        ));
         // A folder's delete: every file in it (R21, part 3).
         let mut folder = request("delete-folder", WriteFacts::DeleteFolder, "d", b"known");
         folder.removed = vec![gone("d/known", b"known"), gone("d/unseen", b"unseen")];
@@ -1874,7 +1904,7 @@ mod tests {
             &d,
             &before,
             &obs(&[("d/known", b"known")]),
-            &[folder.clone()],
+            std::slice::from_ref(&folder),
             RootState::Present,
             &[],
         );
@@ -1892,7 +1922,7 @@ mod tests {
                 &d,
                 &before,
                 &obs(&[]),
-                &[folder.clone()],
+                std::slice::from_ref(&folder),
                 RootState::Present,
                 &[],
             );
@@ -1941,33 +1971,27 @@ mod tests {
         );
         // The person deleted it on this device: theirs to lose.
         w.person_removed([Hash::of(b"only copy")]);
-        assert!(
-            judged(
-                &mut w,
-                &d,
-                &before,
-                &base,
-                &[gone.clone()],
-                RootState::Present,
-                &[]
-            )
-            .is_empty()
-        );
+        assert_none(&judged(
+            &mut w,
+            &d,
+            &before,
+            &base,
+            &[gone.clone()],
+            RootState::Present,
+            &[],
+        ));
         // Or the device still holds it.
         let mut w = Witness::default();
         d.person_write(&p("kept"), b"only copy", 0).unwrap();
-        assert!(
-            judged(
-                &mut w,
-                &d,
-                &d.files(),
-                &base,
-                &[gone],
-                RootState::Present,
-                &[]
-            )
-            .is_empty()
-        );
+        assert_none(&judged(
+            &mut w,
+            &d,
+            &d.files(),
+            &base,
+            &[gone],
+            RootState::Present,
+            &[],
+        ));
     }
 
     /// Finding 9 of the review: I6 from the requests, not from what is
@@ -1989,18 +2013,15 @@ mod tests {
                 ["I6"]
             );
         }
-        assert!(
-            judged(
-                &mut w,
-                &d,
-                &before,
-                &base,
-                &delete,
-                RootState::Present,
-                &[b"x"]
-            )
-            .is_empty()
-        );
+        assert_none(&judged(
+            &mut w,
+            &d,
+            &before,
+            &base,
+            &delete,
+            RootState::Present,
+            &[b"x"],
+        ));
     }
 
     /// R26: after a finish refused for the target, the abort comes before
@@ -2042,20 +2063,20 @@ mod tests {
                 &[],
             ))
         };
-        assert!(run(&[refused.clone(), abort.clone(), again.clone()]).is_empty());
+        assert_none(&run(&[refused.clone(), abort.clone(), again.clone()]));
         assert_eq!(
             run(&[refused.clone(), again.clone(), abort.clone()]),
             ["R26"]
         );
         // Another path's request is another operation's.
-        assert!(run(&[refused.clone(), elsewhere, abort]).is_empty());
+        assert_none(&run(&[refused.clone(), elsewhere, abort]));
         // Chunks missing: the session goes on, nothing to abort.
         let incomplete = upload(
             "upload-finish",
             "s1",
             Outcome::Refused(409, "UploadIncomplete".into()),
         );
-        assert!(run(&[incomplete, again]).is_empty());
+        assert_none(&run(&[incomplete, again]));
     }
 
     #[test]
@@ -2070,13 +2091,13 @@ mod tests {
             name: "changes",
             ..wait.clone()
         };
-        assert!(quiet(&[wait.clone()], &[], &[]).is_empty());
+        assert_none(&quiet(std::slice::from_ref(&wait), &[], &[]));
         assert_eq!(kinds(&quiet(&[wait, read], &[], &[])), ["I7"]);
     }
 
     #[test]
     fn a_paused_engine_that_does_anything_is_found() {
-        assert!(paused_step(true, &[], &[], &[]).is_empty());
+        assert_none(&paused_step(true, &[], &[], &[]));
         assert_eq!(paused_step(false, &[], &[], &[]).len(), 1);
     }
 }

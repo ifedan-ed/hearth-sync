@@ -55,16 +55,12 @@ pub(crate) enum CursorFault {
 impl Hearth {
     /// Makes a cursor for a mount at a number.
     pub(crate) fn cursor(&self, mount: &str, seq: u64) -> Cursor {
-        let storage = self
-            .mount(mount)
-            .map(|m| m.storage.clone())
-            .unwrap_or_default();
+        let storage = self.mount(mount).map_or_default(|m| m.storage.clone());
         let epoch = self
             .state
             .storages
             .get(&storage)
-            .map(|s| s.epoch.clone())
-            .unwrap_or_default();
+            .map_or_default(|s| s.epoch.clone());
         let body = format!("{}|{mount}|{storage}|{epoch}|{seq}", self.instance);
         Cursor(format!("c1.{body}.{:016x}", seal(&body)))
     }
@@ -348,7 +344,7 @@ impl Hearth {
         }
         let end = offset.saturating_add(len).min(size);
         Ok(ReadAnswer {
-            bytes: e.bytes[offset as usize..end as usize].to_vec(),
+            bytes: e.bytes[crate::index_of(offset)..crate::index_of(end)].to_vec(),
             total: size,
             hash: e.hash,
         })

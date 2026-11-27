@@ -212,6 +212,7 @@ pub fn sim_config(spec: &DeviceSpec) -> Config {
 const RETRY_HORIZON_NS: i64 = 600 * 1_000_000_000;
 
 /// One device of a run.
+#[allow(clippy::struct_excessive_bools)] // separate facts of a device's state, none a mode of another
 struct Device {
     spec: DeviceSpec,
     cfg: Config,
@@ -236,9 +237,11 @@ struct Device {
     /// Until this world time a change the watcher missed may be waiting
     /// for the periodic scan: settling lets the time pass to it.
     missed_until: Option<i64>,
-    /// The scenario's `confirm`, kept for the device's next pause up to
-    /// the end of the next settle.
+    /// The scenario's `confirm` stands: every pause of the device is
+    /// answered, up to the end of the next settle.
     confirm_pending: bool,
+    /// How many pauses the standing `confirm` has answered.
+    answered: u32,
     /// Steps still to be judged for quiet after a network change at a
     /// settled point (R25).
     quiet_watch: u8,
@@ -278,9 +281,13 @@ pub struct World<'r> {
     /// Contents whose last copy on Hearth a person removed by emptying
     /// the trash, until someone saves them again (I1's one exception).
     trash_emptied: BTreeSet<Hash>,
-    /// The requests of the settle in progress, counted by device, name
-    /// and outcome: what a run that does not settle is busy with.
-    settle_tally: BTreeMap<(String, &'static str, String), u64>,
+    /// The steps and requests of the settle in progress, counted by
+    /// device and by what they were (a request's name and outcome, or how
+    /// a step ended): what a run that does not settle is busy with.
+    settle_tally: BTreeMap<(String, String), u64>,
+    /// How many pauses one `confirm` answers: one per mount and side
+    /// (R1 counts per mount and per side).
+    pause_allowance: u32,
     tick: u64,
 }
 
@@ -378,6 +385,7 @@ impl<'r> World<'r> {
                     watcher_miss: false,
                     missed_until: None,
                     confirm_pending: false,
+                    answered: 0,
                     quiet_watch: 0,
                     lost_database: false,
                     lose_database_at_death: false,
@@ -404,6 +412,7 @@ impl<'r> World<'r> {
             hearth_ever: BTreeSet::new(),
             trash_emptied: BTreeSet::new(),
             settle_tally: BTreeMap::new(),
+            pause_allowance: 2 * (u32::try_from(sc.mounts.len()).unwrap_or(u32::MAX / 4) + 1),
             tick: 0,
         };
         for d in 0..w.devices.len() {
@@ -492,6 +501,7 @@ impl<'r> World<'r> {
     }
 
     /// One engine step on device `d`, judged.
+    #[allow(clippy::too_many_lines)] // one engine step from start to judgement, in the order things happen
     fn step(&mut self, d: usize) {
         self.tick += 1;
         self.report.steps += 1;
@@ -603,6 +613,13 @@ impl<'r> World<'r> {
         if !replaced.is_empty() {
             dev.witness.altered();
         }
+        // How the step ended, in one word, for the tally of a settle
+        // that does not end.
+        let ended = line.split([':', ',']).next().unwrap_or_default().to_owned();
+        *self
+            .settle_tally
+            .entry((name.clone(), format!("step {ended}")))
+            .or_default() += 1;
         self.log(format!("t{tick} {name}: {line}"));
         for l in &logged {
             self.log(format!(
@@ -898,8 +915,28 @@ impl<'r> World<'r> {
             }
             self.step(d);
         }
+        // The person's "go on" stands until the next settled point: a
+        // plan that pauses once per mount or per side is answered each
+        // time (each pause was checked above to be due).
         if self.devices[d].confirm_pending && self.devices[d].paused.is_some() {
-            self.devices[d].confirm_pending = false;
+            // One plan per mount and side at most (R1): an engine that
+            // asks more often under one "go on" is asking about a plan
+            // it was already told to carry out.
+            if self.devices[d].answered >= self.pause_allowance {
+                let n = self.devices[d].answered;
+                self.find(
+                    Judge::World,
+                    Some(&name),
+                    found(
+                        "pause",
+                        format!(
+                            "paused again ({}) after {n} answers to one confirmation: more than one per mount and side",
+                            pause_word(p)
+                        ),
+                    ),
+                );
+                return;
+            }
             self.answer_pause(d);
         }
     }
@@ -956,8 +993,7 @@ impl<'r> World<'r> {
             *self.devices[d].sent.entry(l.name).or_default() += 1;
             let key = (
                 self.devices[d].spec.name.clone(),
-                l.name,
-                format!("{:?}", l.outcome),
+                format!("{} {:?}", l.name, l.outcome),
             );
             *self.settle_tally.entry(key).or_default() += 1;
         }
@@ -967,6 +1003,7 @@ impl<'r> World<'r> {
     /// when it does. Read from the world: Hearth's tree and trash, the
     /// device's disk, its requests; a listing from the engine's
     /// observation, the one place a listing is.
+    #[allow(clippy::too_many_lines)] // one arm per kind of expectation
     fn unmet(&self, e: &Expect) -> Option<String> {
         let says = |i: &Item| match i {
             Item::File(c) => format!("a file holding {c}"),
@@ -1159,6 +1196,7 @@ impl<'r> World<'r> {
         done
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per act of the scenario format
     fn device_act(&mut self, name: &str, act: &Act) -> bool {
         let d = self.device_index(name);
         let shift = self.mtime_shift();
@@ -1387,6 +1425,7 @@ impl<'r> World<'r> {
 
     /// Arms or lifts a fault on a device. `text` is the scenario's line,
     /// kept for the report of a numbered fault that never happens.
+    #[allow(clippy::too_many_lines)] // one arm per fault word of the scenario format
     fn fault(&mut self, name: &str, f: &Fault, text: &str) {
         let d = self.device_index(name);
         if let Some(word) = f.once() {
@@ -1446,13 +1485,13 @@ impl<'r> World<'r> {
             }
             Fault::Deny(p) => {
                 let keys = path_keys(&dev.disk, p);
+                dev.witness.blocked(p, files_below(&dev.disk, p));
                 dev.disk.deny(keys);
-                dev.witness.blocked(p);
             }
             Fault::InUse(p) => {
                 let keys = path_keys(&dev.disk, p);
+                dev.witness.blocked(p, files_below(&dev.disk, p));
                 dev.disk.hold_open(keys);
-                dev.witness.blocked(p);
             }
             Fault::Bitrot(n) => {
                 let at = dev.disk.reads() + u64::from((*n).max(1));
@@ -1505,22 +1544,26 @@ impl<'r> World<'r> {
         }
     }
 
-    /// The scenario's `confirm`: answers the device's present pause, or
-    /// is kept for its next one, up to the end of the next settle (a
-    /// scenario writes `confirm` on the line after the act that will make
-    /// the engine pause, before the engine has had a step to notice).
+    /// The scenario's `confirm`: the person says "go on" to the device's
+    /// present pause and to every pause it comes to up to the end of the
+    /// next settle. A scenario writes `confirm` on the line after the act
+    /// that will make the engine pause, before the engine has had a step
+    /// to notice; and one act can make it pause more than once (one plan
+    /// per mount and side: R1).
     fn confirm(&mut self, name: &str) {
         let d = self.device_index(name);
+        self.devices[d].confirm_pending = true;
+        self.devices[d].answered = 0;
         if self.devices[d].paused.is_some() {
             self.answer_pause(d);
         } else {
-            self.devices[d].confirm_pending = true;
             self.log("  kept for the next pause".to_owned());
         }
     }
 
     /// The person says "go on" to the pause device `d` is in.
     fn answer_pause(&mut self, d: usize) {
+        self.devices[d].answered += 1;
         let dev = &mut self.devices[d];
         let Some(e) = dev.engine.as_mut() else { return };
         let mut failed = None;
@@ -1617,13 +1660,13 @@ impl<'r> World<'r> {
                 let mut most: Vec<(u64, String)> = self
                     .settle_tally
                     .iter()
-                    .filter(|((device, _, _), _)| busy.contains(device))
-                    .map(|((device, name, outcome), n)| (*n, format!("{device} {name} {outcome}")))
+                    .filter(|((device, _), _)| busy.contains(device))
+                    .map(|((device, what), n)| (*n, format!("{device} {what}")))
                     .collect();
                 most.sort_by(|a, b| b.cmp(a));
                 let most: Vec<String> = most
                     .into_iter()
-                    .take(3)
+                    .take(4)
                     .map(|(n, what)| format!("{n} x {what}"))
                     .collect();
                 self.find(
@@ -1632,7 +1675,7 @@ impl<'r> World<'r> {
                     found(
                         "I7",
                         format!(
-                            "not settled within {bound} steps: {busy:?} still busy; most sent: {most:?}"
+                            "not settled within {bound} steps: {busy:?} still busy; most of it: {most:?}"
                         ),
                     ),
                 );
@@ -1647,6 +1690,7 @@ impl<'r> World<'r> {
         }
         for dev in &mut self.devices {
             dev.confirm_pending = false;
+            dev.answered = 0;
             dev.missed_until = None;
         }
         let mut h = self.hearth.borrow_mut();
@@ -1847,6 +1891,16 @@ fn world_view<'a>(hearth: &'a Rc<RefCell<Hearth>>, devices: &'a [Device]) -> Wor
             })
             .collect(),
     }
+}
+
+/// The ids of the files at or below a path of a disk.
+fn files_below(disk: &SimDisk, p: &str) -> Vec<u128> {
+    let top = lp(p);
+    disk.files()
+        .iter()
+        .filter(|f| f.path.0.starts_with(&top.0))
+        .map(|f| f.file_id.id)
+        .collect()
 }
 
 fn path_keys(disk: &SimDisk, p: &str) -> Vec<Vec<u8>> {

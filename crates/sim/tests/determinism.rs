@@ -12,7 +12,7 @@ fn same_seed_same_log() {
         let a = judged(&sc, &cfg, false);
         let b = judged(&sc, &cfg, false);
         assert_eq!(a.log, b.log, "seed {seed} gave two different logs");
-        assert!(!a.log.is_empty());
+        assert!(a.steps > 0, "seed {seed} took no engine step");
     }
     let a = judged(&scenario(1, Source::Sim), &cfg, false);
     let b = judged(&scenario(2, Source::Sim), &cfg, false);

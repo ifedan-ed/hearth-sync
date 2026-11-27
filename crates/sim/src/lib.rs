@@ -63,3 +63,20 @@ pub mod scenario;
 pub mod shrink;
 pub mod store;
 pub mod volume;
+
+/// A count or an offset as an index. One too large for this machine's
+/// address space lies beyond the end of anything it could index, and so
+/// does the largest index: callers clamp to a length next.
+pub(crate) fn index_of(n: u64) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// What the crate's own tests share.
+#[cfg(test)]
+pub(crate) mod testing {
+    /// Asserts that nothing was found, and shows what was when something
+    /// is.
+    pub(crate) fn assert_none<T: PartialEq + std::fmt::Debug>(found: &[T]) {
+        assert_eq!(*found, [] as [T; 0]);
+    }
+}

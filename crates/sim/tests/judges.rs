@@ -8,6 +8,8 @@
 //! first step after a deleted database are judged; an unsynced file
 //! parked in the holding area is found.
 
+use std::fmt::Write as _;
+
 use hearth_sync_sim::record::NoRecorder;
 use hearth_sync_sim::run::{Judge, RunConfig, RunReport, Sabotage, run};
 use hearth_sync_sim::scenario::Scenario;
@@ -143,7 +145,7 @@ fn a_fault_armed_before_settle_happens_while_settling() {
 fn a_confirmation_given_early_answers_the_pause_when_it_comes() {
     let mut ops = String::from("web mkdir \"d\"\n");
     for i in 0..60 {
-        ops.push_str(&format!("web create \"d/m{i}.txt\" c{}\n", i + 1));
+        let _ = writeln!(ops, "web create \"d/m{i}.txt\" c{}", i + 1);
     }
     ops.push_str("settle\n\"Lap\" delete \"d\"\nconfirm \"Lap\"\nsettle\n");
     let r = play(&scenario(&ops), None);

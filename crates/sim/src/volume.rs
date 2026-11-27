@@ -67,6 +67,7 @@ impl VolumeKind {
     ];
 
     /// The word for it in scenario files (the reference model's words).
+    #[must_use]
     pub fn code(self) -> &'static str {
         match self {
             VolumeKind::Ext4 => "ext4",
@@ -78,12 +79,14 @@ impl VolumeKind {
     }
 
     /// The kind a word names.
+    #[must_use]
     pub fn from_code(code: &str) -> Option<VolumeKind> {
         VolumeKind::ALL.into_iter().find(|v| v.code() == code)
     }
 
     /// What the real file system crate's probe would tell the engine about
     /// this volume (the engine's `Config::volume`).
+    #[must_use]
     pub fn rules(self) -> VolumeRules {
         match self {
             VolumeKind::Ext4 => VolumeRules::LINUX,
@@ -93,6 +96,7 @@ impl VolumeKind {
     }
 
     /// The form a name is stored in when created with `name`.
+    #[must_use]
     pub fn stored(self, name: &[u8]) -> Vec<u8> {
         match (self, std::str::from_utf8(name)) {
             (VolumeKind::HfsPlus, Ok(s)) => s.nfd().collect::<String>().into_bytes(),
@@ -148,6 +152,7 @@ impl VolumeKind {
     }
 
     /// Whether this volume can hold a name at all.
+    #[must_use]
     pub fn holds(self, name: &[u8]) -> bool {
         if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
             return false;

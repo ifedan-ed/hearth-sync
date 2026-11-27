@@ -13,6 +13,7 @@ use hearth_sync_core::remote::{
 
 use super::{Answer, GUARD_PERIOD_US, Hearth, Refusal, Request, Service, rid};
 use crate::clock::WorldTime;
+use crate::testing::assert_none;
 
 /// A Hearth with a home mount and one share, `Team`, with every right,
 /// trash and versions.
@@ -180,7 +181,7 @@ fn before_the_guard_runs_an_id_and_a_number_can_be_given_again() {
     // The head has caught up with the device's cursor, in the same epoch:
     // the cursor reads on and is told nothing of what it missed. Only the
     // guard ends that.
-    assert!(h.changes(&home(), &c, 10).unwrap().changes.is_empty());
+    assert_none(&h.changes(&home(), &c, 10).unwrap().changes);
     assert_eq!(h.guard_due_us(), Some(h.time.now_us() + GUARD_PERIOD_US));
     h.time.advance(GUARD_PERIOD_US * 1000);
     let _ = h.request(&Request::Hello);
@@ -396,7 +397,7 @@ fn the_feed_gives_each_entry_once_in_its_present_state() {
     );
     assert!(changes.iter().all(|(k, _, list)| k == "upsert" && !list));
     // Nothing new: an empty page, and reading again gives the same (F2).
-    assert!(feed(&h, &home(), &c1).0.is_empty());
+    assert_none(&feed(&h, &home(), &c1).0);
     assert_eq!(feed(&h, &home(), &c0).0, changes);
 }
 
@@ -631,8 +632,9 @@ fn creates_are_one_winner_per_name_and_a_wrong_hash_is_refused() {
     );
     assert!(h.at_path("g").is_none());
     assert_eq!(refused(h.make_folder(&root, "f")).0, 409);
+    let too_big = vec![0u8; 20_000];
     assert_eq!(
-        refused(h.create_file(&root, "big", &[0; 20_000], Hash::of(&[0; 20_000]), 1, false)).0,
+        refused(h.create_file(&root, "big", &too_big, Hash::of(&too_big), 1, false)).0,
         413
     );
 }
@@ -1211,11 +1213,7 @@ fn the_hash_check_answers_within_the_mount_for_current_files_only() {
     assert_eq!(found[0].id, id_at(&h, "f"));
     // R20: never for the trash.
     assert!(h.web_delete("f"));
-    assert!(
-        h.hashes_have(&home(), &[Hash::of(b"x")])
-            .unwrap()
-            .is_empty()
-    );
+    assert_none(&h.hashes_have(&home(), &[Hash::of(b"x")]).unwrap());
 }
 
 #[test]
@@ -1250,7 +1248,8 @@ fn a_rebuilt_empty_instance_has_the_mounts_and_no_file() {
     );
     assert_eq!(h.mounts().mounts.len(), 2);
     assert_ne!(id_at(&h, ""), old_root, "new ids");
-    assert!(h.all_hashes().is_empty());
+    let left = h.all_hashes();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]

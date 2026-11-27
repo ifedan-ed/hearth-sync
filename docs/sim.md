@@ -43,10 +43,13 @@ replayed.
 An engine is told nothing the scenario does not say (plan 3.17, R25):
 settling tells it that the network changed only when its network came
 back; `fault "<device>" network-change` is the word for a change with
-nothing else. A `confirm` answers the device's present pause, or, when it
-is not paused yet, its next one up to the end of the next settle (a
-scenario writes it on the line after the act that will make the engine
-pause).
+nothing else. A `confirm` is the person saying "go on": it answers the
+device's present pause and every pause it comes to up to the end of the
+next settle (a scenario writes it on the line after the act that will
+make the engine pause, and one act can make it pause once per mount and
+side). Each pause is still checked: that it is due, and that the engine
+does nothing while it stands; and an engine that pauses more often under
+one confirmation than once per mount and side is found (`pause[World]`).
 
 ## What is modelled
 

@@ -443,6 +443,7 @@ pub struct Scenario {
 
 /// Quotes a name: printable ASCII as is, `\\`, `\"`, everything else as
 /// `\u{hex}`, so any name survives a round trip and is readable.
+#[must_use]
 pub fn quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -529,6 +530,7 @@ fn yes(b: bool) -> &'static str {
 
 impl Scenario {
     /// The scenario as text.
+    #[must_use]
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "{HEADER}");
@@ -560,7 +562,13 @@ impl Scenario {
         out
     }
 
-    /// Reads the text form; the error names the line.
+    /// Reads the text form.
+    ///
+    /// # Errors
+    ///
+    /// The first line that is not of the format, with its number: an
+    /// unknown word, a device the header does not name, a number that is
+    /// not one.
     pub fn parse(text: &str) -> Result<Scenario, String> {
         let mut sc = Scenario {
             seed: 0,
@@ -581,11 +589,13 @@ impl Scenario {
             let at = |e: String| format!("line {}: {e}", n + 1);
             let ws = words(line).map_err(at)?;
             let w: Vec<&str> = ws.iter().map(String::as_str).collect();
-            if !body {
+            if body {
+                sc.ops.push(parse_op(&w, &sc).map_err(at)?);
+            } else {
                 match w.as_slice() {
                     ["---"] => body = true,
                     ["seed", s] => {
-                        sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?
+                        sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?;
                     }
                     ["device", name, vol, off] => sc.devices.push(DeviceSpec {
                         name: (*name).to_owned(),
@@ -594,12 +604,10 @@ impl Scenario {
                         utc_offset: off.parse().map_err(|_| at(format!("bad offset {off:?}")))?,
                     }),
                     ["mount", path, rest @ ..] => {
-                        sc.mounts.push(parse_mount(path, rest).map_err(at)?)
+                        sc.mounts.push(parse_mount(path, rest).map_err(at)?);
                     }
                     _ => return Err(at(format!("unexpected {line:?} before ---"))),
                 }
-            } else {
-                sc.ops.push(parse_op(&w, &sc).map_err(at)?);
             }
         }
         if !body {
@@ -609,6 +617,7 @@ impl Scenario {
     }
 
     /// Whether a device of this name takes part.
+    #[must_use]
     pub fn has_device(&self, name: &str) -> bool {
         self.devices.iter().any(|d| d.name == name)
     }
@@ -649,6 +658,7 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
     Ok(m)
 }
 
+#[allow(clippy::too_many_lines)] // the reader: one arm per word of the scenario format
 fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
     let device = |d: &str| {
         if sc.has_device(d) {
@@ -814,6 +824,8 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
 }
 
 /// One op as one line.
+#[allow(clippy::too_many_lines)] // the writer: one arm per word of the scenario format
+#[must_use]
 pub fn op_text(op: &Op) -> String {
     match op {
         Op::Person { side, act } => {
@@ -941,6 +953,7 @@ pub fn op_text(op: &Op) -> String {
 /// The bytes a content token stands for: deterministic, distinct per
 /// token; `c0` is empty; about one token in eight is larger than the
 /// simulated Hearth's one-request limit.
+#[must_use]
 pub fn content_bytes(token: &str) -> Vec<u8> {
     if token == "c0" {
         return Vec::new();
@@ -962,13 +975,14 @@ pub fn content_bytes(token: &str) -> Vec<u8> {
             .wrapping_add(1_442_695_040_888_963_407);
         out.push(b'a' + (x >> 59) as u8);
     }
-    out.truncate(size.max(token.len() as u64 + 1) as usize);
+    out.truncate(crate::index_of(size.max(token.len() as u64 + 1)));
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::assert_none;
 
     #[test]
     fn text_round_trips_with_nasty_names() {
@@ -1031,7 +1045,7 @@ mod tests {
     #[test]
     fn contents_are_stable_and_some_are_large() {
         assert_eq!(content_bytes("c5"), content_bytes("c5"));
-        assert!(content_bytes("c0").is_empty());
+        assert_none(&content_bytes("c0"));
         assert!((1..200).any(|i| content_bytes(&format!("c{i}")).len() > 16 << 10));
     }
 }
