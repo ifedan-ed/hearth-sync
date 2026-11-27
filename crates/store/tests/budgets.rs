@@ -151,7 +151,11 @@ fn build(store: &mut SqliteStore, total: u64, synced: bool) -> f64 {
     t.elapsed().as_secs_f64()
 }
 
-fn planner_pass(store: &SqliteStore, nodes: &[NodeId]) -> (f64, BTreeMap<String, u64>) {
+fn planner_pass(
+    store: &SqliteStore,
+    nodes: &[NodeId],
+    unconfirmed: &BTreeSet<NodeId>,
+) -> (f64, BTreeMap<String, u64>) {
     let cfg = Config::recommended("Bench", VolumeRules::LINUX);
     let mounts: BTreeMap<MountId, MountRow> = [(MountId("home".into()), mount())].into();
     let none = BTreeSet::new();
@@ -164,6 +168,7 @@ fn planner_pass(store: &SqliteStore, nodes: &[NodeId]) -> (f64, BTreeMap<String,
         &mounts,
         &none,
         &none,
+        unconfirmed,
         &ignore,
         BTreeSet::new(),
         &none,
@@ -228,12 +233,40 @@ fn store_and_planner_at_a_million_entries() {
     }
     store.apply(b).expect("changes");
     let (rss, _) = memory_mb();
-    let (t100, kinds) = planner_pass(&store, &changed);
+    let (t100, kinds) = planner_pass(&store, &changed, &BTreeSet::new());
     println!(
         "planner, {total} nodes, 100 changed: {:.1} ms (budget 50 ms) {kinds:?}",
         t100 * 1000.0
     );
     println!("memory resident at idle after build: {rss} MB (budget 150 MB)");
+
+    // Missing, not yet confirmed: 100 other files held as missing. The
+    // planner then walks each planned node's folders up to the root
+    // against that set, and the confirmation asks the (volume, file id)
+    // index once per missing item, with each holder's row.
+    let unconfirmed: BTreeSet<NodeId> = changed.iter().map(|n| NodeId(n.0 + 1)).collect();
+    let (tmiss, _) = planner_pass(&store, &changed, &unconfirmed);
+    println!(
+        "planner, {total} nodes, 100 changed, 100 missing not yet confirmed: {:.1} ms",
+        tmiss * 1000.0
+    );
+    let t = Instant::now();
+    let mut holders = 0;
+    for n in &unconfirmed {
+        let l = store
+            .node(*n)
+            .expect("ok")
+            .expect("exists")
+            .local
+            .expect("local");
+        for c in store.nodes_by_file_id(l.file_id).expect("ok") {
+            holders += usize::from(store.node(c).expect("ok").is_some());
+        }
+    }
+    println!(
+        "confirmation's index check, 100 missing items: {:.2} ms ({holders} holders)",
+        t.elapsed().as_secs_f64() * 1000.0
+    );
     drop(store);
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(dir.join("state.db-wal"));
@@ -249,7 +282,7 @@ fn store_and_planner_at_a_million_entries() {
     store.apply(rl).expect("root");
     drop(root);
     let all: Vec<NodeId> = (1..=total).map(NodeId).collect();
-    let (tfirst, kinds) = planner_pass(&store, &all);
+    let (tfirst, kinds) = planner_pass(&store, &all, &BTreeSet::new());
     let (_, peak) = memory_mb();
     println!("planner, first sync of {total} nodes: {tfirst:.1} s (budget 60 s) {kinds:?}");
     println!("memory peak over the whole run: {peak} MB (budget 400 MB during a full scan)");

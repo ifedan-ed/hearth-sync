@@ -53,7 +53,7 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::{ConflictRow, ProblemKind, ProblemRow, Subject};
+use crate::tree::{ConflictRow, OpState, ProblemKind, ProblemRow, Subject};
 
 /// What one step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,10 +272,23 @@ pub struct Engine<S: Store> {
     // The disk's side.
     scan_queue: BTreeMap<NodeId, bool>,
     full_scan_wanted: bool,
-    missing: BTreeSet<NodeId>,
+    /// Items a read found gone from their folder, not yet confirmed gone
+    /// (`scan::Missing` says when they are).
+    missing: BTreeMap<NodeId, scan::Missing>,
+    /// Full scans begun since the start, numbered from 1.
+    full_scans_begun: u64,
+    /// The number of the full scan under way, if one is.
+    full_scan_running: Option<u64>,
+    /// The number of the last full scan that read every folder.
+    full_scans_done: u64,
     hash_queue: BTreeSet<NodeId>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
+    /// Transfers whose bytes did not hash to what they should, per node:
+    /// what was being moved and how often in a row (`exec::Mismatch`).
+    /// In memory: after a restart the count starts again, which costs at
+    /// most a few more transfers before the item is listed.
+    mismatches: BTreeMap<NodeId, exec::Mismatch>,
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
@@ -338,10 +351,14 @@ impl<S: Store> Engine<S> {
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
-            missing: BTreeSet::new(),
+            missing: BTreeMap::new(),
+            full_scans_begun: 0,
+            full_scan_running: None,
+            full_scans_done: 0,
             hash_queue: BTreeSet::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
+            mismatches: BTreeMap::new(),
             ignored: BTreeMap::new(),
             with_problem: BTreeSet::new(),
             blocked_on: BTreeMap::new(),
@@ -668,6 +685,30 @@ impl<S: Store> Engine<S> {
 
     // ----- shared helpers -----
 
+    /// Drops a node the store no longer has from every set the engine
+    /// keeps in memory, once the batch that removed it is committed. A set
+    /// that still named it would later write for it (a name clash's
+    /// listed node woken by its holder's change is a `MarkDirty`), and the
+    /// store refuses a write for a node it does not have: the engine
+    /// stopped with `dirty mark on missing nN` (the simulator's E20).
+    fn forget_node(&mut self, n: NodeId) {
+        self.blocked_on.remove(&n);
+        self.blocked_on.retain(|_, listed| {
+            listed.remove(&n);
+            !listed.is_empty()
+        });
+        self.scan_queue.remove(&n);
+        self.missing.remove(&n);
+        self.hash_queue.remove(&n);
+        self.hash_tries.remove(&n);
+        self.absent_roots.remove(&n);
+        self.ignored.remove(&n);
+        self.with_problem.remove(&n);
+        self.refused_moves.remove(&n);
+        self.split_deletes.remove(&n);
+        self.mismatches.remove(&n);
+    }
+
     /// Commits a batch, with the id counters it used, and wakes the nodes
     /// waiting for what it changes: a node marked dirty or removed wakes
     /// those waiting for it; a completed operation wakes those waiting
@@ -777,6 +818,9 @@ impl<S: Store> Engine<S> {
         }
         self.store.apply(batch)?;
         self.ids.changed = false;
+        for n in &removed {
+            self.forget_node(*n);
+        }
         Ok(())
     }
 
@@ -890,6 +934,7 @@ impl<S: Store> Engine<S> {
         };
         take(self.next_rescan_ns);
         take(self.next_problem_retry_ns);
+        take(self.next_missing_confirm_ns());
         take(self.remote_retry_at);
         if self.orphan_temps_pending {
             take(self.orphan_retry_ns);
@@ -903,6 +948,9 @@ impl<S: Store> Engine<S> {
         }
         for op in ops {
             take(op.next_try_ns);
+            if op.state == OpState::Planned {
+                take(self.mismatches.get(&op.node).map(|m| m.retry_at_ns));
+            }
         }
         Ok(t)
     }
@@ -956,6 +1004,10 @@ impl<S: Store> Engine<S> {
                 &mut self.orphan_retry_ns,
             ] {
                 *t = t.map(|x| x.min(now));
+            }
+            // A missing item's quiet period runs from now at the latest.
+            for m in self.missing.values_mut() {
+                m.since_ns = m.since_ns.min(now);
             }
             // A timer that came due this way is set anew from now by
             // `fire_timers`, which runs after this.

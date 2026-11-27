@@ -42,6 +42,14 @@ pub struct Config {
     pub backoff_cap_ms: u64,
     /// The safety-net full scan's interval, in seconds (3.3: six hours).
     pub rescan_interval_s: u64,
+    /// How long an item a read found gone from its folder is held as
+    /// missing before the quiet rule may confirm it gone, in seconds: the
+    /// watcher gathers a folder's events for at most 5 s (3.3), so the
+    /// news of the folder a moved item entered can come up to that long
+    /// after the news of the folder it left. A full scan begun after it
+    /// went missing confirms it sooner (docs/core-design.md, "Missing,
+    /// not yet confirmed").
+    pub missing_confirm_s: u64,
     /// How often items listed as "wait for a change" are tried anyway, in
     /// seconds (3.10's slow timer).
     pub problem_retry_s: u64,
@@ -84,6 +92,7 @@ impl Config {
             backoff_base_ms: 1000,
             backoff_cap_ms: 300_000,
             rescan_interval_s: 6 * 3600,
+            missing_confirm_s: 10,
             problem_retry_s: 3600,
             hash_attempts: 5,
             max_ops_in_flight: 1000,

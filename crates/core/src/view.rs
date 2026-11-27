@@ -21,6 +21,25 @@ pub struct Place {
     pub name: String,
 }
 
+/// The first node of `set` met going up the local tree from `start`
+/// (itself included): where an item missing, not yet confirmed, stands on
+/// the way to a node's place on disk. The planner and the executor both
+/// ask it, so neither acts on a place the disk may no longer have.
+pub fn local_ancestor_in(
+    store: &dyn Store,
+    start: NodeId,
+    set: &BTreeSet<NodeId>,
+) -> StoreResult<Option<NodeId>> {
+    let mut cur = Some(start);
+    while let Some(c) = cur {
+        if set.contains(&c) {
+            return Ok(Some(c));
+        }
+        cur = store.node(c)?.and_then(|r| r.local).and_then(|l| l.parent);
+    }
+    Ok(None)
+}
+
 /// The node of the folder at a path of text components under the sync
 /// root, by the local tree, if every component is held locally.
 pub fn local_node_at(
