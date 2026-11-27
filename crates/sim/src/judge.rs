@@ -550,7 +550,11 @@ fn i1_and_i2(
 /// Hearth) with its content, or in `recovered/` with it. Gone from the
 /// device altogether is I1; changed or moved anywhere else is I10
 /// ("nothing outside sync is changed by an engine step").
-fn persons_engine_names_untouched(f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Found>) {
+fn persons_engine_names_untouched(
+    f: &StepFacts<'_>,
+    on_disk: &BTreeSet<Hash>,
+    out: &mut Vec<Found>,
+) {
     // A root that left or came back is the world's act, not the engine's:
     // the files the disk lists then are another volume's, or none.
     if f.root_before != RootState::Present || f.disk.root_state() != RootState::Present {
@@ -1220,7 +1224,8 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::Recovered
         | ProblemKind::HashMismatch
         | ProblemKind::StillChanging
-        | ProblemKind::Stuck => Below::Nothing,
+        | ProblemKind::Stuck
+        | ProblemKind::NoSpace => Below::Nothing,
     }
 }
 
@@ -1344,6 +1349,18 @@ fn listing_untrue(
             untrue(
                 refusal_seen(&[Refusal::Quota]) || f.hearth.quota_refuses(&any_path, size),
                 "no quota stands in the way",
+            )
+        }
+        // F4: a download that does not fit waits for space. True while
+        // the disk is full, or while the item's bytes on Hearth would not
+        // fit in what is free now. (The engine also counts what downloads
+        // under way have still to write; at a settled point, where
+        // listings are judged, none is under way.)
+        ProblemKind::NoSpace => {
+            let size = node.and_then(|n| n.remote.as_ref()).map_or(0, |x| x.size);
+            untrue(
+                f.disk.free_now() < size.max(1),
+                "the disk has room for the item",
             )
         }
         ProblemKind::Infected => untrue(

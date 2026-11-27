@@ -386,7 +386,7 @@ words, which the model does not know:
     expect sent|never-sent "<device>" <request name>
     expect paused "<device>" <word>         root, instance, mass_change,
                                             signed_out, client_refused,
-                                            api_version, disk_full
+                                            api_version
     expect hearth-ids-unique|hearth-id-reused
     expect epochs-renewed                   every storage's epoch differs from
                                             the one before the last restore

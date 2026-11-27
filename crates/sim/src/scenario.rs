@@ -540,7 +540,8 @@ pub enum Expect {
     EpochsRenewed,
     /// A device's engine is paused now, for this reason (the runner's
     /// word of a pause: `root`, `instance`, `mass_change`, `signed_out`,
-    /// `client_refused`, `api_version`, `disk_full`). That an engine
+    /// `client_refused`, `api_version`; a full disk is no pause since F4,
+    /// its items are listed `NoSpace`). That an engine
     /// pauses when it must is stated by the scenario, not taken from the
     /// engine's own counts (review N9).
     Paused(String, String),

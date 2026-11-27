@@ -871,7 +871,8 @@ fn disk_tree(
         // With no observation (a dead process) there is no journal to
         // name it: it is shown.
         !engine_path(p)
-            || (disk.persons_at_engine_name(p) && !obs.is_some_and(|o| named_by_journal(p, Some(o))))
+            || (disk.persons_at_engine_name(p)
+                && !obs.is_some_and(|o| named_by_journal(p, Some(o))))
     };
     let mut t = PathTree::default();
     for f in files.iter().filter(|f| shown(&f.path)) {
