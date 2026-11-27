@@ -27,6 +27,34 @@ moved. Not merged; waits for its review.
   `all_hashes` and `keeps` are what Hearth holds at that moment. Every
   core test still passes on it (204). Regression:
   `faults::the_test_kits_hearth_holds_only_what_is_there_now`.
+- The lead's kill stage, F1 (a file the person deleted came back): a
+  new file's create reached Hearth and the device stopped before the
+  answer; the person then removed the file. After the restart the upload
+  was dropped because the file was gone, and the entry Hearth had made
+  was taken for somebody else's new file and downloaded. Now a write
+  that may have been sent is settled before anything else, whatever the
+  file became since (contract 8.5): the operation waits for a feed round
+  begun after its first ask, finds its own echo (the kind made, the name
+  and folder sent, the hash sent) and pairs it with its node; the
+  person's delete, rename or edit is then planned against that base.
+  While it is unsettled, the planner leaves such an echo alone
+  (`possible_own_echoes`), so it is not downloaded meanwhile. The same
+  gap is closed for every write whose answer a stop can lose: a session
+  whose finish was sent asks the finish again before the session is
+  given up; a folder's creation and a move on Hearth are now kept across
+  a restart as possibly sent (`start_recover`), the folder settled like
+  a file, the move confirmed when Hearth's picture or its 412 shows the
+  entry at the place sent, so a rename made since is sent and not undone
+  by row C. An answer whose entry the feed already brought as an echo
+  node joins that node (`remote_answer_writes`) instead of leaving two
+  nodes and a `Stuck` listing. A base made for a file no longer on disk
+  records `FileId::NOT_ON_DISK` (nothing reads a base's identity).
+  Regressions in faults.rs: `a_file_deleted_after_its_create_answer_was_
+  lost_stays_deleted`, `..._renamed_..._is_moved_on_hearth`,
+  `..._edited_..._is_uploaded_to_its_entry`, `a_folder_deleted_after_its_
+  mkdir_answer_was_lost_stays_deleted`, `a_folder_renamed_after_its_mkdir_
+  answer_was_lost_is_moved_on_hearth`, `a_rename_after_a_moves_answer_
+  was_lost_is_kept`.
 
 ## 2026-11-27: the review's blocking faults and the lost file of the kill stage (core-fix)
 

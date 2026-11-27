@@ -20,6 +20,10 @@
 //!   else happens: the check is the same step's next action (R24).
 //! - An upload whose session was started never leaves the journal before
 //!   the session is aborted on Hearth, unless it succeeded (R26).
+//! - A write that may have reached Hearth with its answer lost (tried
+//!   before, or a finish sent) is settled from Hearth's side before the
+//!   item's present state decides anything: its own echo is paired with
+//!   its node (8.5), never downloaded as somebody else's.
 //! - No entry leaves the remote picture because of a 404 (R22 part 4), and
 //!   an answer that cannot be true is not applied (part 3).
 //! - "Hearth's trash has it" is recorded for a held file only when a
@@ -36,7 +40,7 @@ use super::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
 use crate::fs::{FsError, layout};
-use crate::ids::{Hash, Kind, NodeId, RemoteId};
+use crate::ids::{FileId, Hash, Kind, NodeId, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
     Entry, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest, RemoteError,
@@ -717,31 +721,50 @@ impl<S: Store> Engine<S> {
         }
     }
 
-    /// Writes for a remote picture from an answer, unless the feed already
-    /// brought a newer one, or the id belongs to another node (then the
-    /// planner pairs the two).
+    /// Writes for a remote picture from an answer (the feed's picture where
+    /// it already brought a newer one). False when the id belongs to
+    /// another node that is more than the device's own echo of this write.
     fn remote_answer_writes(
         &self,
         rec: &NodeRecord,
         e: &Entry,
         b: &mut Batch,
     ) -> EngineResult<bool> {
+        let mut held = rec.remote.clone().filter(|r| r.id == e.id);
         if let Some(o) = self.store.node_by_remote(&e.id)?
             && o != rec.node
         {
-            return Ok(false);
+            // Another node holds the entry. Only the device's own echo
+            // may: a node with nothing but Hearth's picture, which the
+            // feed brought before this answer (a creation repeated after
+            // a lost answer, 8.5). It is the same entry, so it joins this
+            // node; anything else is not this answer's to change.
+            let Some(orec) = self.store.node(o)? else {
+                return Ok(false);
+            };
+            let echo = orec.local.is_none()
+                && orec.synced.is_none()
+                && !self.store.ops()?.iter().any(|op| op.node == o);
+            let Some(orow) = orec.remote.filter(|_| echo) else {
+                return Ok(false);
+            };
+            b.push(Write::DelRemote(o));
+            b.push(Write::DelNode(o));
+            held = Some(orow);
         }
         let mount = rec
             .remote
             .as_ref()
             .map(|r| r.mount.clone())
             .unwrap_or(rec.mount.clone());
-        let newer = rec
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.id == e.id && r.seq > e.seq);
-        if !newer {
-            b.push(Write::PutRemote(Self::remote_from(rec.node, &mount, e)));
+        match held {
+            // The feed already holds a newer state of the entry than the
+            // answer: that one stays (on this node).
+            Some(mut r) if r.seq > e.seq => {
+                r.node = rec.node;
+                b.push(Write::PutRemote(r));
+            }
+            _ => b.push(Write::PutRemote(Self::remote_from(rec.node, &mount, e))),
         }
         Ok(true)
     }
@@ -1305,21 +1328,32 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
-        let Some(l) = rec.local.clone() else {
-            return fail(Fail::replan());
-        };
-        if l.hash.is_none() || l.hash != op.expect_hash {
-            // The file changed since this was planned. If the write may
-            // already have reached Hearth (its answer was lost, or the
-            // process stopped), what Hearth then holds is this device's
-            // own earlier content, not somebody else's: settle that
-            // first, or the newer edit would be taken for one of two
-            // unrelated versions and end as a conflict copy.
+        let as_planned = rec
+            .local
+            .clone()
+            .filter(|l| l.hash.is_some() && l.hash == op.expect_hash);
+        let Some(l) = as_planned else {
+            // The file changed or went since this was planned. If the
+            // write may already have reached Hearth (its answer was lost,
+            // or the process stopped), what Hearth then holds is this
+            // device's own content, not somebody else's: settle that
+            // first. Otherwise a newer edit would be taken for one of two
+            // unrelated versions and end as a conflict copy, and a file
+            // the person removed meanwhile would come back as somebody
+            // else's new file.
             if op.state == OpState::Planned && op.attempt > 0 {
-                return self.settle_own_upload(&op, &rec, &l);
+                return self.settle_own_upload(&op, &rec, rec.local.as_ref());
+            }
+            // A finish was sent: its answer (asked again, 8.5) says
+            // whether the file was made, before the session is given up.
+            if op.state == OpState::Finishing
+                && let Some(expect) = op.expect_hash
+            {
+                let session = self.session_id(&op)?;
+                return self.upload_finish(env, op, &rec, rec.local.as_ref(), &session, expect);
             }
             return fail(Fail::replan());
-        }
+        };
         self.awaiting_echo.remove(&op.id);
         let Some(expect) = op.expect_hash else {
             return fail(Fail::replan());
@@ -1424,7 +1458,14 @@ impl<S: Store> Engine<S> {
                     match env.remote.upload_status(&session) {
                         Ok(s) => match s.state {
                             UploadState::Finished(entry) => {
-                                return self.upload_answered(&op, &rec, &l, &entry, expect, true);
+                                return self.upload_answered(
+                                    &op,
+                                    &rec,
+                                    Some(&l),
+                                    &entry,
+                                    expect,
+                                    true,
+                                );
                             }
                             UploadState::Finishing => {
                                 op.state = OpState::Finishing;
@@ -1501,44 +1542,39 @@ impl<S: Store> Engine<S> {
                 }
                 op.state = OpState::Finishing;
                 self.commit(vec![Write::PutOp(op.clone())])?;
-                self.upload_finish(env, op, &rec, &l, &session, expect)
+                self.upload_finish(env, op, &rec, Some(&l), &session, expect)
             }
-            OpState::Finishing => self.upload_finish(env, op, &rec, &l, &session, expect),
+            OpState::Finishing => self.upload_finish(env, op, &rec, Some(&l), &session, expect),
             _ => fail(Fail::replan()),
         }
     }
 
-    /// An upload in one request may have reached Hearth without this
-    /// device hearing of it, and the file was changed since. The feed
-    /// says what happened (the device's own writes come back through it
-    /// like anyone's): once it has been read to `more: false`, an entry
-    /// at the place with exactly the hash that was sent is this device's
-    /// own upload (contract 8.5: "if the entry's hash is the one it sent:
-    /// done, adopt the id"). It becomes the base, which both the device's
-    /// file and Hearth's entry had (R27), and the change made since is
-    /// then a plain edit. Anything else: the node goes back to the
-    /// planner as it is.
+    /// A write that may have reached Hearth without this device hearing
+    /// of it (its answer was lost, or the process stopped), and the item
+    /// on the device changed or went since. The feed says what happened
+    /// (the device's own writes come back through it like anyone's): this
+    /// waits until a feed round that began after the first ask has been
+    /// read to `more: false`, so the write's echo, if there is one, is in
+    /// the remote picture. Then contract 8.5 decides: an entry of the
+    /// kind made, at the place sent, with exactly the hash sent, is this
+    /// device's own write ("done, adopt the id"). It becomes the base,
+    /// which both the device's item and Hearth's entry had (R27), and the
+    /// person's change made since (an edit, a rename, a delete) is then
+    /// planned against it like any other. Anything else: the node goes
+    /// back to the planner as it is, and nothing was made.
     fn settle_own_upload(
         &mut self,
         op: &OpRow,
         rec: &NodeRecord,
-        l: &LocalRow,
+        l: Option<&LocalRow>,
     ) -> EngineResult<Outcome> {
-        let Some(expect) = op.expect_hash else {
-            return fail(Fail::replan());
-        };
-        let Some(m) = self.mount_of(rec)? else {
-            return fail(Fail::replan());
-        };
-        let asked_at = *self.awaiting_echo.entry(op.id).or_insert(self.ids.round);
-        if !(m.caught_up && m.listing.is_none() && m.caught_up_round > asked_at) {
-            self.wake.insert(m.id.clone());
+        if !self.feed_read_since_asked(op, rec)? {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         }
-        self.awaiting_echo.remove(&op.id);
         match op.kind {
             OpKind::Upload => {
-                let (Some(r), Some(s)) = (&rec.remote, &rec.synced) else {
+                let (Some(expect), Some(r), Some(s)) = (op.expect_hash, &rec.remote, &rec.synced)
+                else {
                     return fail(Fail::replan());
                 };
                 if r.hash != Some(expect) || r.etag == s.remote_etag {
@@ -1550,58 +1586,98 @@ impl<S: Store> Engine<S> {
                 base.remote_etag = r.etag.clone();
                 Ok(Outcome::Done(vec![Write::PutSynced(base)]))
             }
-            OpKind::UploadNew => {
-                let (Some(parent), Some(name)) =
-                    (self.remote_id(op.target_parent)?, op.target_name.clone())
-                else {
-                    return fail(Fail::replan());
-                };
-                if rec.remote.is_some() {
-                    return fail(Fail::replan());
-                }
-                let busy: std::collections::BTreeSet<NodeId> =
-                    self.store.ops()?.iter().map(|o| o.node).collect();
-                for c in self.store.remote_children(&parent)? {
-                    let Some(crec) = self.store.node(c)? else {
-                        continue;
-                    };
-                    let Some(r) = &crec.remote else { continue };
-                    let own = c != op.node
-                        && r.name == name
-                        && r.kind == Kind::File
-                        && r.hash == Some(expect)
-                        && crec.local.is_none()
-                        && crec.synced.is_none()
-                        && !busy.contains(&c);
-                    if !own {
-                        continue;
-                    }
-                    let mut row = r.clone();
-                    row.node = op.node;
-                    let base = SyncedRow {
-                        node: op.node,
-                        parent: op.target_parent,
-                        name,
-                        kind: Kind::File,
-                        size: r.size,
-                        hash: Some(expect),
-                        remote_etag: r.etag.clone(),
-                        local_file_id: l.file_id,
-                        local_mtime_ns: l.mtime_ns,
-                        exec: r.exec,
-                        trashed: None,
-                    };
-                    return Ok(Outcome::Done(vec![
-                        Write::DelRemote(c),
-                        Write::DelNode(c),
-                        Write::PutRemote(row),
-                        Write::PutSynced(base),
-                    ]));
-                }
-                fail(Fail::replan())
-            }
+            OpKind::UploadNew => self.adopt_own_creation(op, rec, l, Kind::File),
+            OpKind::MkdirRemote => self.adopt_own_creation(op, rec, l, Kind::Folder),
             _ => fail(Fail::replan()),
         }
+    }
+
+    /// Whether the feed of the node's mount has been read to its end in a
+    /// round that began after this operation first asked (8.5: the echo
+    /// of a write is in the remote picture by then). When not, the mount
+    /// is woken and the caller tries again.
+    fn feed_read_since_asked(&mut self, op: &OpRow, rec: &NodeRecord) -> EngineResult<bool> {
+        let Some(m) = self.mount_of(rec)? else {
+            return Ok(false);
+        };
+        let asked_at = *self.awaiting_echo.entry(op.id).or_insert(self.ids.round);
+        if !(m.caught_up && m.listing.is_none() && m.caught_up_round > asked_at) {
+            self.wake.insert(m.id.clone());
+            return Ok(false);
+        }
+        self.awaiting_echo.remove(&op.id);
+        Ok(true)
+    }
+
+    /// The creation's echo, found after `feed_read_since_asked`: a node
+    /// with nothing but Hearth's picture of an entry of the kind made,
+    /// named as sent, in the folder sent to (and, for a file, with the
+    /// hash sent). It joins the creating node, and the base is the place
+    /// and content sent. The base's local identity is the device item's
+    /// if it is still there (a rename keeps it), else `NOT_ON_DISK`.
+    fn adopt_own_creation(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+        kind: Kind,
+    ) -> EngineResult<Outcome> {
+        let (Some(parent), Some(name)) =
+            (self.remote_id(op.target_parent)?, op.target_name.clone())
+        else {
+            return fail(Fail::replan());
+        };
+        if rec.remote.is_some() {
+            return fail(Fail::replan());
+        }
+        let name = to_nfc(&name);
+        let expect = match kind {
+            Kind::File => match op.expect_hash {
+                Some(h) => Some(h),
+                None => return fail(Fail::replan()),
+            },
+            Kind::Folder => None,
+        };
+        let busy: std::collections::BTreeSet<NodeId> =
+            self.store.ops()?.iter().map(|o| o.node).collect();
+        for c in self.store.remote_children(&parent)? {
+            let Some(crec) = self.store.node(c)? else {
+                continue;
+            };
+            let Some(r) = &crec.remote else { continue };
+            let own = c != op.node
+                && r.name == name
+                && r.kind == kind
+                && r.hash == expect
+                && crec.local.is_none()
+                && crec.synced.is_none()
+                && !busy.contains(&c);
+            if !own {
+                continue;
+            }
+            let mut row = r.clone();
+            row.node = op.node;
+            let base = SyncedRow {
+                node: op.node,
+                parent: op.target_parent,
+                name,
+                kind,
+                size: r.size,
+                hash: expect,
+                remote_etag: r.etag.clone(),
+                local_file_id: l.map_or(FileId::NOT_ON_DISK, |l| l.file_id),
+                local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
+                exec: r.exec,
+                trashed: None,
+            };
+            return Ok(Outcome::Done(vec![
+                Write::DelRemote(c),
+                Write::DelNode(c),
+                Write::PutRemote(row),
+                Write::PutSynced(base),
+            ]));
+        }
+        fail(Fail::replan())
     }
 
     /// A file up to the one-request size: read, hashed again, sent with its
@@ -1666,7 +1742,7 @@ impl<S: Store> Engine<S> {
             }
         };
         match res {
-            Ok(entry) => self.upload_answered(op, rec, l, &entry, expect, false),
+            Ok(entry) => self.upload_answered(op, rec, Some(l), &entry, expect, false),
             Err(e) => self.upload_refused(op, rec, &e, expect),
         }
     }
@@ -1705,7 +1781,7 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         mut op: OpRow,
         rec: &NodeRecord,
-        l: &LocalRow,
+        l: Option<&LocalRow>,
         session: &str,
         expect: Hash,
     ) -> EngineResult<Outcome> {
@@ -1758,16 +1834,15 @@ impl<S: Store> Engine<S> {
         e: &RemoteError,
         expect: Hash,
     ) -> EngineResult<Outcome> {
-        let Some(l) = rec.local.clone() else {
-            return fail(Fail::replan());
-        };
         match e.code() {
             Some(ErrorCode::Exists | ErrorCode::Precondition) => {
                 if let Some(entry) = e.entry()
                     && entry.hash == Some(expect)
                     && entry.kind == Kind::File
                 {
-                    return self.upload_done(op, rec, &l, entry, expect);
+                    // The repeat of a write that had succeeded (8.5),
+                    // whatever the file on the device has become since.
+                    return self.upload_done(op, rec, rec.local.as_ref(), entry, expect);
                 }
                 fail(Fail::remote(e))
             }
@@ -1788,7 +1863,7 @@ impl<S: Store> Engine<S> {
         &mut self,
         op: &OpRow,
         rec: &NodeRecord,
-        l: &LocalRow,
+        l: Option<&LocalRow>,
         entry: &Entry,
         expect: Hash,
         may_be_repeat: bool,
@@ -1864,7 +1939,7 @@ impl<S: Store> Engine<S> {
         &mut self,
         op: &OpRow,
         rec: &NodeRecord,
-        l: &LocalRow,
+        l: Option<&LocalRow>,
         entry: &Entry,
         expect: Hash,
     ) -> EngineResult<Outcome> {
@@ -1895,9 +1970,10 @@ impl<S: Store> Engine<S> {
             remote_etag: entry.etag.clone(),
             // The local file the content was read from. Its metadata
             // tells the scan whether it changed since; a later edit has
-            // another hash than the one sent, which the plan sees.
-            local_file_id: l.file_id,
-            local_mtime_ns: l.mtime_ns,
+            // another hash than the one sent, which the plan sees. A file
+            // the person removed before the answer came has none.
+            local_file_id: l.map_or(FileId::NOT_ON_DISK, |l| l.file_id),
+            local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
             exec: entry.exec,
             trashed: None,
         }));
@@ -1936,12 +2012,23 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
-        let Some(l) = rec.local.clone() else {
-            return fail(Fail::replan());
-        };
         let (Some(parent), Some(name)) =
             (self.remote_id(op.target_parent)?, op.target_name.clone())
         else {
+            return fail(Fail::replan());
+        };
+        // Tried before (a lost answer, or a stop: `start_recover` keeps the
+        // operation): the folder may exist on Hearth already. If the
+        // person removed or moved the folder since, what Hearth made is
+        // settled first (8.5), so it is never taken for somebody else's
+        // new folder and made again on the device.
+        let at_target = rec.local.as_ref().is_some_and(|l| {
+            l.parent == op.target_parent && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name))
+        });
+        if op.attempt > 0 && !at_target {
+            return self.settle_own_upload(op, &rec, rec.local.as_ref());
+        }
+        let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
         };
         match env.remote.make_folder(&parent, &name) {
@@ -2090,6 +2177,15 @@ impl<S: Store> Engine<S> {
                 None => return fail(Fail::replan()),
             },
         };
+        // Tried before (a lost answer, or a stop: `start_recover` keeps the
+        // operation): when Hearth's picture already shows the entry at the
+        // place sent, the move was made, and it is this device's own
+        // (8.5). The base moves there, so a rename the person made since
+        // is a local move to send, never a move "made on Hearth" that
+        // would undo it (3.5, C).
+        if op.attempt > 0 && r.parent.as_ref() == Some(&parent) && r.name == to_nfc(&name) {
+            return Ok(Outcome::Done(Self::own_move_base(op, &rec, &name, r.etag.clone())));
+        }
         let req = MoveRequest {
             parent,
             name,
@@ -2118,6 +2214,24 @@ impl<S: Store> Engine<S> {
                 }
                 Ok(Outcome::Done(b))
             }
+            // A repeat of a move that had been made (8.5): its condition
+            // no longer holds because the move itself changed the entry,
+            // which Hearth's refusal shows at the place sent.
+            Err(e) if op.attempt > 0
+                && e.code() == Some(&ErrorCode::Precondition)
+                && e.entry().is_some_and(|x| {
+                    x.id == r.id && x.parent.as_ref() == Some(&req.parent) && x.name == to_nfc(&req.name)
+                }) =>
+            {
+                let mut b = Vec::new();
+                match e.entry() {
+                    Some(entry) if self.remote_answer_writes(&rec, entry, &mut b)? => {
+                        b.extend(Self::own_move_base(op, &rec, &req.name, entry.etag.clone()));
+                        Ok(Outcome::Done(b))
+                    }
+                    _ => fail(Fail::replan()),
+                }
+            }
             Err(e) if e.code() == Some(&ErrorCode::NoPermission) => {
                 // Refused for lack of rights (they changed meanwhile): the
                 // local move is undone (R18), and the mounts read again.
@@ -2127,6 +2241,25 @@ impl<S: Store> Engine<S> {
             }
             Err(e) => fail(Fail::remote(&e)),
         }
+    }
+
+    /// The base of a node whose move on Hearth is confirmed: at the place
+    /// sent, with the entry's new etag where the content did not change.
+    fn own_move_base(
+        op: &OpRow,
+        rec: &NodeRecord,
+        name: &str,
+        etag: Option<crate::ids::Etag>,
+    ) -> Batch {
+        let Some(mut s) = rec.synced.clone() else {
+            return Vec::new();
+        };
+        s.parent = op.target_parent;
+        s.name = to_nfc(name);
+        if rec.remote.as_ref().is_some_and(|r| r.etag == s.remote_etag) {
+            s.remote_etag = etag;
+        }
+        vec![Write::PutSynced(s)]
     }
 
     // ----- removals (3.7, contract 9.7) -----
