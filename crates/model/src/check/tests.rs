@@ -1575,3 +1575,34 @@ fn mi3_a_request_is_judged_by_what_the_device_held_when_its_step_began() {
         "the device's synced content for that entry",
     );
 }
+
+/// The lead's ruling on sim-crash-in-the-quiet-steps-then-a-network-change:
+/// R25's "a new wait and nothing else" holds for an engine that kept
+/// running since it settled. One that died (`EngineAction::Died`) starts
+/// a new life, whose hello and feed are allowed; without the death the
+/// same hello after a network change is reported.
+fn hello_after_a_network_change(died: bool) -> Trace {
+    let f = synced_f();
+    let mut steps = vec![(Event::Settled, f.clone())];
+    if died {
+        steps.push((engine(EngineAction::Died), f.clone()));
+    }
+    steps.extend([
+        (fault(FaultOp::NetworkChange), f.clone()),
+        (sends(RequestKind::Other("hello".into())), f.clone()),
+        (sends(RequestKind::Mounts), f.clone()),
+        (sends(RequestKind::Changes), f.clone()),
+        (sends(RequestKind::Wait), f.clone()),
+        (Event::Settled, f.clone()),
+    ]);
+    trace(&f, steps)
+}
+
+#[test]
+fn r25_a_dead_engine_starts_a_new_life() {
+    clean(&hello_after_a_network_change(true), Guarantee::I7);
+    assert!(
+        !found(&hello_after_a_network_change(false), Guarantee::I7).is_empty(),
+        "a hello of a settled engine after a network change must be reported"
+    );
+}

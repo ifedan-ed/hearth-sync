@@ -1866,18 +1866,7 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         format!("{since_outside} engine steps"),
                     ));
                 }
-                for (name, d) in &step.after.devices {
-                    if let Some(why) = &d.paused {
-                        out.push(violation(
-                            Guarantee::Runner,
-                            i,
-                            Some(name),
-                            None,
-                            "no device paused at Settled (confirm first)".into(),
-                            format!("paused: {why}"),
-                        ));
-                    }
-                }
+                out.extend(paused_at_settled(i, &step.after));
                 quiet.settle(step.after.devices.keys().cloned());
             }
             // The runner's own bound was passed before the engines came
@@ -1893,6 +1882,12 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
             )),
             Event::Engine { device, action } => {
                 since_outside += 1;
+                // A death ends the settled life (not the bound): R25 again
+                // from the next settled point.
+                if matches!(action, EngineAction::Died) {
+                    quiet.on.remove(device);
+                    continue;
+                }
                 let before = trace.before(i);
                 // A change on Hearth by one device's engine is news every
                 // other device must fetch.
@@ -1917,7 +1912,9 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         found
                     }
                     EngineAction::Disk(_) => Some("no change on disk once settled"),
-                    EngineAction::Note(_) => None,
+                    // (A death is handled above: a dead engine is not
+                    // quiet.)
+                    EngineAction::Note(_) | EngineAction::Died => None,
                 };
                 if let Some(expected) = problem {
                     out.push(violation(
@@ -1954,6 +1951,27 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// A device still paused at `Settled`: the runner's fault (it must
+/// confirm first, docs/model-needs.md).
+fn paused_at_settled(i: usize, after: &Snapshot) -> Vec<Violation> {
+    after
+        .devices
+        .iter()
+        .filter_map(|(name, d)| {
+            d.paused.as_ref().map(|why| {
+                violation(
+                    Guarantee::Runner,
+                    i,
+                    Some(name),
+                    None,
+                    "no device paused at Settled (confirm first)".into(),
+                    format!("paused: {why}"),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Whether a path is outside sync by the default ignore rules: any name

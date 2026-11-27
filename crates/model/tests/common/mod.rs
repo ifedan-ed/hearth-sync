@@ -1305,7 +1305,7 @@ impl World {
                 d.crash_next_round = false;
                 d.after_crash = true;
             }
-            self.engine(name, EngineAction::Note("crash".into()));
+            self.engine(name, EngineAction::Died);
             if self.mutant == Mutant::ReuploadAfterCrash {
                 for (path, hash) in uploads {
                     let entry = self.server.to_paths_with_ids().id_at(&path);

@@ -306,6 +306,15 @@ pub enum EngineAction {
     /// Anything else the runner wants in the record (a scan, a commit).
     /// Never a request: every request is [`EngineAction::Request`].
     Note(String),
+    /// The engine's process died here (a `crash` fault took effect). What
+    /// the device's engine does next is a new life: its start-up (hello,
+    /// mounts, the feed from its cursor) is no request of a settled
+    /// engine. R25's "a new wait and nothing else" holds only for an
+    /// engine that kept running since it settled; it ends at a death and
+    /// starts again at the next settled point, and the start-up's
+    /// requests count against I7's bound to that point (the lead's
+    /// ruling on sim-crash-in-the-quiet-steps-then-a-network-change).
+    Died,
 }
 
 /// One request.

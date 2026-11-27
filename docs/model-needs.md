@@ -49,6 +49,12 @@ runner records a step for:
   (I3 reads the synced tree before and after each engine step, R27). A
   `Note` never carries a request: every request is a
   `EngineAction::Request` (the review's note 28);
+- the death of an engine's process (`EngineAction::Died`), at the
+  moment a `crash` fault takes effect, as a step of that device's
+  engine. What the engine does after it is a new life: its start-up
+  (hello, mounts, the feed from its cursor) is not judged as a request
+  of a settled engine (R25 ends at a death and starts again at the next
+  settled point), and it counts against I7's bound of engine steps;
 - for every request whose engine step also wrote what the snapshot
   shows of its device (a new synced row, say, and a replace conditioned
   on the old one), `Step::held`: that device as the engine held it when
