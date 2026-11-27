@@ -816,7 +816,7 @@ fn device_view(
     mt::DeviceView {
         tree: shared(
             before.map(|b| &b.tree),
-            disk_tree(&files, &d.disk.folders(), names),
+            disk_tree(d.disk, d.obs, &files, &d.disk.folders(), names),
         ),
         // The temporary places while an operation of the journal names
         // them (R24; docs/model-needs.md), saved content only: a file the
@@ -855,11 +855,26 @@ fn device_view(
 }
 
 /// The synced folder as a person lists it: names as on disk, without the
-/// engine's own folder and temp names. Names that are not UTF-8 are shown
-/// lossily (the model only compares them with listings).
-fn disk_tree(files: &[DiskFile], folders: &[LocalPath], names: &Names) -> PathTree {
+/// engine's own folder and temp names. A person's own item at an engine
+/// name is the person's, not the engine's, and is shown, unless an
+/// operation of the journal names its path (docs/model-needs.md,
+/// `devices[d].tree`; the lead's ruling MQ5). Names that are not UTF-8
+/// are shown lossily (the model only compares them with listings).
+fn disk_tree(
+    disk: &SimDisk,
+    obs: Option<&Observation>,
+    files: &[DiskFile],
+    folders: &[LocalPath],
+    names: &Names,
+) -> PathTree {
+    let shown = |p: &LocalPath| {
+        // With no observation (a dead process) there is no journal to
+        // name it: it is shown.
+        !engine_path(p)
+            || (disk.persons_at_engine_name(p) && !obs.is_some_and(|o| named_by_journal(p, Some(o))))
+    };
     let mut t = PathTree::default();
-    for f in files.iter().filter(|f| !engine_path(&f.path)) {
+    for f in files.iter().filter(|f| shown(&f.path)) {
         t.entries.insert(
             f.path.display(),
             MKind::File {
@@ -868,7 +883,7 @@ fn disk_tree(files: &[DiskFile], folders: &[LocalPath], names: &Names) -> PathTr
             },
         );
     }
-    for p in folders.iter().filter(|p| !engine_path(p)) {
+    for p in folders.iter().filter(|p| shown(p)) {
         t.entries.insert(p.display(), MKind::Folder);
     }
     t

@@ -94,6 +94,11 @@ one confirmation than once per mount and side is found (`pause[World]`).
   another volume with the same files.
 - The disk's own contract: the engine may remove only its temp files and
   holding-area entries; any other removal is recorded as a breach of I1.
+- Every item remembers whether the act that put it at its present name
+  was a person's or the engine's, so a person's own file at an engine
+  name (`n1.hearthtmp`, or anything below a folder a person so named) is
+  told from the engine's temporary files (`persons_at_engine_name`; the
+  lead's ruling MQ5).
 
 ### Hearth (`hearth/`)
 
@@ -271,7 +276,7 @@ Rules of the judging that the review of 2026-11-27 asked for:
 
 | | Engine's functions | World (`judge.rs`) | Model |
 | --- | --- | --- | --- |
-| I1 | | every step, the dying step and the first after a lost database included: a saved content that was on the device (at a real name, or held after having been at one) is still on it or on Hearth; a content a device's write removed from Hearth for good is still on that device unless its person removed it there; the disk's own contract | every step; "the last copy everywhere" |
+| I1 | | every step, the dying step and the first after a lost database included: a saved content that was on the device (at a real name, or held after having been at one) is still on it or on Hearth; a content a device's write removed from Hearth for good is still on that device unless its person removed it there; a person's own file at an engine name is still on the device, unless an operation of the journal names its path (MQ5); the disk's own contract | every step; "the last copy everywhere" |
 | I2 | | every step: a content not recorded as synced stays at a real name, or waits under a temporary name (R24), never in `held/`; at every settled point it is at a real name again | every step |
 | I3 | `i3_condition_seen` at every conditional write (R27: "not the guarantee") | every write Hearth carried out: what it removed from Hearth's current files is the device's synced content for that entry, by the entry's id (R27), for every file of a deleted folder too; and the synced content of an entry changes only to one the device's disk and Hearth both had | every write |
 | I4 | every step: a file at a real name holds a content that was whole somewhere | (Hearth is atomic by construction) | every step |
@@ -280,7 +285,7 @@ Rules of the judging that the review of 2026-11-27 asked for:
 | I7 | | the settle bound (20,000 steps), or sooner one request for one path answered the same way a thousand times in a row (a loop); four quiet steps after every settle; quiet after a network change at a settled point (R25); an error or pause in those steps | after each settled point |
 | I8 | settle: the engine's three pictures | settle: every disk against Hearth's tree; a person's move or rename on a device since the last settled point is not undone (the item back at its old place, by file id), unless somebody else may have moved it or a move was refused 403 (R18) | settle |
 | I9 | settle: the engine's own conflict rows | settle, on Hearth's tree: no copy of a copy, no losing version copied twice, no copy equal to its file | settle |
-| I10 | settle: derived from its I8 | settle: every listing is checked against the world by kind, and only a true one excuses its path from I8 | settle and every step |
+| I10 | settle: derived from its I8 | settle: every listing is checked against the world by kind, and only a true one excuses its path from I8; every step: a person's own file at an engine name is not changed or moved by the engine, except into `recovered/` (MQ5; removed is I1) | settle and every step |
 | I11 | store consistency after every crash and at settle | the dying step's I1, I2, I3, I5, I6 | no completed transfer redone |
 | I12 | | the step after a deleted database is judged with nothing recorded as synced | no transfer of content both sides hold |
 | I13 | | tests/determinism.rs, `hearth-sim determinism` | `check_i13` |
@@ -636,6 +641,9 @@ should know:
   `HearthState::kept`. Retention takes nothing out of the record, a
   restore puts back the backup's, an act behind Hearth's back adds
   nothing (`hearth::tests::what_hearths_writes_kept_is_recorded_per_entry`).
+- A device's tree. What the disk holds, without `.hearthsync/` and the
+  engine's temporary names; a person's own item at an engine name is
+  shown unless an operation of the journal names its path (MQ5).
 - A device's places (R52). `recovered` is what is under
   `.hearthsync/recovered/`, and what this engine still keeps in its
   holding area and lists `recovered` (where it kept such a content
