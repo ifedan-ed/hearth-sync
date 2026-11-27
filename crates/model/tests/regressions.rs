@@ -2670,3 +2670,374 @@ admin share-leave "Team"
 settle"#,
     );
 }
+
+/// Seed 5760 (I1 reported). A checker fault made by this work (seed 2178's answer): what a rule let stay was counted as often as it was visible, listed items included, and a listed item stands for Hearth's own file. Only files outside sync are counted beside Hearth's.
+#[test]
+fn seed_5760_a_listed_item_is_no_second_file() {
+    passes(
+        r#"device "Lap" hfsplus -18000
+device "Desk" ext4 -18000
+device "Phone-1" ext4 +3600"#,
+        r#"web mkdir "d2"
+web create "d2/n2" c1
+fault "Phone-1" root-replaced
+"Lap" rename "d2/n2" "d2/tab\u{9}name"
+confirm "Phone-1"
+settle
+"Desk" delete "d2/n2"
+settle"#,
+    );
+}
+
+/// Seed 6580 (I1 reported, as seed 5760 (a rename kept back under a refused path, then the folder renamed and the file deleted)).
+#[test]
+fn seed_6580_a_rename_kept_back_then_deleted() {
+    passes(
+        r#"device "Lap" fat -18000"#,
+        r#"web mkdir "d3"
+"Lap" create "d3/n2" c6
+admin refuse "d3/n2" virus
+"Lap" rename "d3/n2" "d3/n3"
+settle
+"Lap" rename "d3" "D3"
+"Lap" delete "D3/n3"
+settle"#,
+    );
+}
+
+/// Seed 7114 (I1 reported, as seed 5760 (a rename to a name Hearth refuses while another root was replaced)).
+#[test]
+fn seed_7114_a_refused_rename_beside_a_replaced_root() {
+    passes(
+        r#"device "Lap" ext4 -18000
+device "Desk" apfs +3600"#,
+        r#"web mkdir "d1"
+web create "d1/n2" c1
+fault "Desk" root-replaced
+"Lap" rename "d1/n2" ".htaccess"
+confirm "Desk"
+settle
+"Desk" edit "d1/n2" c14
+"Lap" mkdir "d12"
+"Lap" mkdir "d12/n5"
+"Lap" mkdir "d12/n5/n6"
+"Lap" mkdir "d12/n5/n6/n7"
+"Lap" mkdir "d12/n5/n6/n7/n8"
+"Lap" mkdir "d12/n5/n6/n7/n8/n9"
+"Lap" rename "d12" "d13"
+"Desk" rename "d1/n2" "d13/n5/n6/n7/n8/n9/n2"
+settle"#,
+    );
+}
+
+/// Seed 7180 (I1 reported). A checker fault made by this work (MQ7): root-back gave the original disk's contents back as live although the web had replaced one meanwhile. Only what the replacement took out of the live counts comes back.
+#[test]
+fn seed_7180_a_root_back_gives_back_only_what_the_replacement_took() {
+    passes(
+        r#"device "Lap" ntfs +46800"#,
+        r#"web create "n1" c2
+fault "Lap" root-replaced
+web edit "n1" c7
+fault "Lap" root-back
+settle"#,
+    );
+}
+
+// What the run of seeds 0 to 15999 found last and this branch leaves open:
+// each shrunk scenario kept by name, ignored with what is known of it.
+// docs/progress.md lists them; `cargo test -- --ignored` runs them.
+
+/// Seed 7525, open: I10: both sides moved a file, the web also edited it, on a computer without a trash; the device item kept back `no_trash` stands at its new local place while its synced row is at the old one, and the listing rule looks for the row by the item's path. The rule should follow the person's renames to the row.
+#[test]
+#[ignore = "open: seed 7525, I10: both sides moved a file, the web also edited it, on a computer without a trash; the device item kept back `no_trash` stands at its new local place while its synced row is at the old one, and the listing rule looks for the row by the item's path. The rule should follow the person's renames to the row."]
+fn open_seed_7525_2() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" fat +0
+mount "Team" trash=no versions=no perms=31 at-start=yes"#,
+        r#"web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d1/n4" c4
+"My:PC|with a name over thirty characters" rename "d1" "Team/d1"
+fault "My:PC|with a name over thirty characters" offline
+web edit "Team/d1/n4" c6
+web rename "Team/d1/n4" "d2/n6"
+"My:PC|with a name over thirty characters" rename "Team/d1/n4" "d3/n7"
+fault "My:PC|with a name over thirty characters" no-trash
+settle"#,
+    );
+}
+
+/// Seed 10544, open: I10: a folder kept `holds_listed` for an item with a name Hearth refuses, while Hearth makes a new folder of the same name; the two should be one folder (3.5 "folder and folder").
+#[test]
+#[ignore = "open: seed 10544, I10: a folder kept `holds_listed` for an item with a name Hearth refuses, while Hearth makes a new folder of the same name; the two should be one folder (3.5 \"folder and folder\")."]
+fn open_seed_10544() {
+    passes(
+        r#"device "Desk" fat -18000
+device "Phone-1" fat +19800"#,
+        r#"web mkdir "d1"
+web create "d1/n2" c3
+"Desk" copy "d1/n2" "d1/\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+fault "Phone-1" offline
+"Phone-1" create "d1/n4" c6
+web delete "d1"
+settle"#,
+    );
+}
+
+/// Seed 11162, open: I10: as seed 10544 (a folder made a file and a folder again on another device).
+#[test]
+#[ignore = "open: seed 11162, I10: as seed 10544 (a folder made a file and a folder again on another device)."]
+fn open_seed_11162() {
+    passes(
+        r#"device "Desk" apfs -18000
+device "Phone-1" hfsplus +46800"#,
+        r#"web mkdir "d2"
+"Desk" create "d2/.PART" c7
+"Phone-1" retype "d2" c8
+"Phone-1" retype "d2" c10
+settle"#,
+    );
+}
+
+/// Seed 11245, open: I10: an item listed `no_trash` was taken off the disk afterwards.
+#[test]
+#[ignore = "open: seed 11245, I10: an item listed `no_trash` was taken off the disk afterwards."]
+fn open_seed_11245() {
+    passes(
+        r#"device "Lap" hfsplus +0
+device "Desk" ntfs +46800
+device "Phone-1" apfs +0"#,
+        r#"web mkdir "d2"
+web create "d2/n2" c1
+web mkdir "d9"
+web mkdir "d9/n4"
+web mkdir "d9/n4/n5"
+web mkdir "d9/n4/n5/n6"
+web mkdir "d9/n4/n5/n6/n7"
+web mkdir "d9/n4/n5/n6/n7/n8"
+web mkdir "d9/n4/n5/n6/n7/n8/n9"
+web mkdir "d9/n4/n5/n6/n7/n8/n9/n10"
+web mkdir "d9/n4/n5/n6/n7/n8/n9/n10/n11"
+web mkdir "d9/n4/n5/n6/n7/n8/n9/n10/n11/n12"
+web mkdir "d9/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13"
+"Lap" rename "d9" "d10"
+fault "Lap" no-trash
+admin backend-delete "d2/n2"
+"Desk" rename "d2" "d10/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/d2"
+settle"#,
+    );
+}
+
+/// Seed 11410, open: I1 and I2: a conflict copy taken off the disk.
+#[test]
+#[ignore = "open: seed 11410, I1 and I2: a conflict copy taken off the disk."]
+fn open_seed_11410() {
+    passes(
+        r#"device "Lap" ext4 +19800
+device "Desk" ntfs +3600"#,
+        r#"web mkdir "d2"
+web create "d2/n2" c2
+"Desk" rename "d2/n2" "d2/.PART"
+"Lap" edit "d2/n2" c14
+"Desk" mkdir "d2/n2"
+settle"#,
+    );
+}
+
+/// Seed 12047, open: I10: as seed 10544.
+#[test]
+#[ignore = "open: seed 12047, I10: as seed 10544."]
+fn open_seed_12047() {
+    passes(
+        r#"device "Lap" ext4 +46800
+device "Desk" apfs +0
+device "Phone-1" ntfs +0"#,
+        r#"web mkdir "d1"
+"Phone-1" mkdir "d1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"Lap" delete "d1"
+"Lap" create "d1" c23
+"Desk" retype "d1" c24
+settle"#,
+    );
+}
+
+/// Seed 12923, open: I10: an item listed `no_trash` deep in a folder tree was taken off the disk afterwards.
+#[test]
+#[ignore = "open: seed 12923, I10: an item listed `no_trash` deep in a folder tree was taken off the disk afterwards."]
+fn open_seed_12923() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" ext4 +0
+device "Desk" apfs +0"#,
+        r#"fault "My:PC|with a name over thirty characters" no-trash
+"Desk" mkdir "d7"
+"Desk" mkdir "d7/n2"
+"Desk" mkdir "d7/n2/n3"
+"Desk" mkdir "d7/n2/n3/n4"
+"Desk" mkdir "d7/n2/n3/n4/n5"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8/n9"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8/n9/n10"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14"
+"Desk" mkdir "d7/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15"
+"Desk" create "d7/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16" c7
+"My:PC|with a name over thirty characters" rename "d7" "d8"
+fault "My:PC|with a name over thirty characters" offline
+admin backend-retype "d8/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16" c9
+"Desk" rename "d8/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15" "d8/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n18"
+"My:PC|with a name over thirty characters" create "d8/n19" c12
+settle"#,
+    );
+}
+
+/// Seed 14321, open: I10: as seed 11245.
+#[test]
+#[ignore = "open: seed 14321, I10: as seed 11245."]
+fn open_seed_14321() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" ntfs +46800
+device "Desk" hfsplus -18000
+device "Phone-1" hfsplus +3600"#,
+        r#"web mkdir "d1"
+fault "Phone-1" no-trash
+"Desk" create "d1/n2" c13
+admin backend-delete "d1/n2"
+"My:PC|with a name over thirty characters" rename "d1" "n3"
+settle"#,
+    );
+}
+
+/// Seed 14383, open: I7: a content a person deleted came back on Hearth.
+#[test]
+#[ignore = "open: seed 14383, I7: a content a person deleted came back on Hearth."]
+fn open_seed_14383() {
+    passes(
+        r#"device "Lap" apfs +0"#,
+        r#"web mkdir "d1"
+web mkdir "d2"
+web create "d2/n3" c1
+"Lap" rename "d2" "n4"
+web mkdir "d10"
+web create "d10/n6" c12
+web create "d10/n7" c13
+web create "d10/n8" c14
+web create "d10/n9" c15
+web create "d10/n10" c16
+web create "d10/n11" c17
+web create "d10/n12" c18
+web create "d10/n13" c27
+web create "d10/n14" c28
+web create "d10/n15" c29
+web create "d10/n16" c30
+web create "d10/n17" c31
+web create "d10/n18" c32
+web create "d10/n19" c33
+web create "d10/n20" c34
+web create "d10/n21" c35
+web create "d10/n22" c36
+web create "d10/n23" c37
+web create "d10/n24" c38
+web create "d10/n25" c39
+web create "d10/n26" c40
+web create "d10/n27" c41
+web create "d10/n28" c42
+web create "d10/n29" c43
+web create "d10/n30" c44
+web create "d10/n31" c45
+web create "d10/n32" c46
+web create "d10/n33" c47
+web create "d10/n34" c48
+web create "d10/n35" c49
+web create "d10/n36" c50
+web create "d10/n37" c51
+web create "d10/n38" c52
+web create "d10/n39" c53
+web create "d10/n40" c54
+web create "d10/n41" c55
+web create "d10/n42" c56
+web create "d10/n43" c57
+web create "d10/n44" c58
+web create "d10/n45" c59
+web create "d10/n46" c60
+web create "d10/n47" c61
+web create "d10/n48" c62
+web create "d10/n49" c63
+web create "d10/n50" c64
+web create "d10/n51" c65
+web create "d10/n52" c66
+web create "d10/n53" c67
+web create "d10/n54" c68
+web create "d10/n55" c69
+web create "d10/n56" c70
+"Lap" delete "d10"
+"Lap" delete "n4/n3"
+web rename "n4/n3" "d1/n57"
+"Lap" delete "n4"
+confirm "Lap"
+settle"#,
+    );
+}
+
+/// Seed 15595, open: I1 and I8: a name the device cannot hold ("time 10:30") and its pair.
+#[test]
+#[ignore = "open: seed 15595, I1 and I8: a name the device cannot hold (\"time 10:30\") and its pair."]
+fn open_seed_15595() {
+    passes(
+        r#"device "Lap" fat +46800"#,
+        r#"web create "n1" c3
+fault "Lap" deny "n1"
+"Lap" edit "n1" c11
+web rename "n1" "time 10:30"
+settle"#,
+    );
+}
+
+/// Seed 8668, open: I8: as seed 15595.
+#[test]
+#[ignore = "open: seed 8668, I8: as seed 15595."]
+fn open_seed_8668() {
+    passes(
+        r#"device "Desk" ntfs +3600"#,
+        r#"web mkdir "d1"
+web create "d1/n2" c4
+web rename "d1/n2" "d1/time 10:30"
+admin refuse "d1/time 10:30" forbidden
+admin backend-edit "d1/time 10:30" c6
+settle"#,
+    );
+}
+
+/// Seed 9245, open: I8: a folder renamed to a name too long for Hearth while the web renamed a file in it to a name the device cannot hold (two listings of one item).
+#[test]
+#[ignore = "open: seed 9245, I8: a folder renamed to a name too long for Hearth while the web renamed a file in it to a name the device cannot hold (two listings of one item)."]
+fn open_seed_9245() {
+    passes(
+        r#"device "Lap" ntfs +46800"#,
+        r#"web mkdir "d6"
+web create "d6/n2" c35
+"Lap" rename "d6" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+web rename "d6/n2" "d6/COM1"
+settle"#,
+    );
+}
+
+/// Seed 9779, open: the exact outcome: a conflict copy of a name the volume spells otherwise.
+#[test]
+#[ignore = "open: seed 9779, the exact outcome: a conflict copy of a name the volume spells otherwise."]
+fn open_seed_9779() {
+    passes(
+        r#"device "Lap" ext4 +3600"#,
+        r#"web mkdir "d1"
+settle
+fault "Lap" offline
+"Lap" create "d1/\u{212b}ngstr\u{f6}m" c9
+"Lap" create "d1/\u{c5}ngstr\u{f6}m" c10
+web create "d1/\u{c5}ngstr\u{f6}m" c11
+settle"#,
+    );
+}

@@ -552,6 +552,24 @@ fn recovered(d: &crate::trace::DeviceView) -> impl Iterator<Item = &Hash> {
 /// was live but not counted) and its listed `recovered/` contents. The
 /// computer's trash is not among them: a content only there is no
 /// version anybody kept (R52 puts there only what Hearth let go).
+/// The files on the devices outside sync (ignored names, engine names),
+/// by content: each a file of its own beside whatever Hearth holds.
+fn outside_sync_files(trace: &Trace, after: &Snapshot) -> BTreeMap<Hash, usize> {
+    let mut out = BTreeMap::new();
+    for (name, d) in &after.devices {
+        for (p, k) in &d.tree.entries {
+            let outside = match trace.scenario.device(name) {
+                Some(spec) => crate::check::outside_sync(&d.tree, p, spec.volume),
+                None => crate::check::ignored_path(&d.tree, p),
+            };
+            if outside && let Some(h) = k.hash() {
+                *out.entry(h.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    out
+}
+
 fn visible(trace: &Trace, after: &Snapshot) -> BTreeMap<Hash, usize> {
     let mut seen = after.server.tree.hash_counts();
     for (name, d) in &after.devices {
@@ -636,7 +654,8 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut lost_db: BTreeSet<String> = BTreeSet::new();
     // The original disks of replaced roots, until they come back or the
     // person confirms the new root (MQ7).
-    let mut replaced: BTreeMap<String, Shared> = BTreeMap::new();
+    // What each replacement took out of the live counts, to give back.
+    let mut replaced: BTreeMap<String, BTreeMap<Hash, usize>> = BTreeMap::new();
     // The disks as their databases were lost, until the settled point.
     let mut lost_disks: BTreeMap<String, LostDisk> = BTreeMap::new();
     // What each departed share held that was live, for its return.
@@ -801,10 +820,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             } if replaced.contains_key(device) => {
                 // The original disk is back with everything it held (the
                 // lead's ruling MQ7): what was saved there is live again.
-                if let Some(disk) = replaced.remove(device) {
-                    for (h, n) in disk.hash_counts() {
-                        let e = live.entry(h).or_insert(0);
-                        *e = (*e).max(n);
+                // What the replacement took out of the live counts comes
+                // back; what people replaced meanwhile stays replaced (seed
+                // 7180: the web edited the file while the root was away).
+                if let Some(taken) = replaced.remove(device) {
+                    for (h, n) in taken.into_iter().filter(|(_, n)| *n > 0) {
+                        *live.entry(h).or_insert(0) += n;
                     }
                 }
             }
@@ -817,11 +838,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 device,
                 fault: FaultOp::RootReplaced,
             } => {
-                if let Some(old) = last_disk.get(device) {
-                    replaced
-                        .entry(device.clone())
-                        .or_insert_with(|| old.clone());
-                }
+                let taken = replaced.entry(device.clone()).or_default();
                 // The files of the old root went with it, by an act
                 // outside the engine (an unplugged disk, a folder
                 // replaced). Each content that disk held stays live only
@@ -849,7 +866,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             .max()
                             .unwrap_or(0);
                         if let Some(n) = live.get_mut(&h) {
+                            let was = *n;
                             *n = (*n).min(elsewhere);
+                            *taken.entry(h.clone()).or_insert(0) += was - *n;
                             if *n == 0 {
                                 live.remove(&h);
                             }
@@ -1053,10 +1072,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // a folder renamed to an ignored name after a lost database;
                 // Hearth's copy stayed and came down again, and deleting the
                 // ignored one leaves Hearth's live).
-                for h in on_hearth.keys() {
+                // (Outside sync only: a listed item stands for Hearth's own
+                // file and is no second one; seed 6580.)
+                let outside = outside_sync_files(trace, after);
+                for (h, n) in &on_hearth {
                     if may.get(h).copied().unwrap_or(0) > 0 && !waiting.contains(h) {
                         let e = live.entry(h.clone()).or_insert(0);
-                        *e = (*e).max(seen.get(h).copied().unwrap_or(0));
+                        *e = (*e).max(n + outside.get(h).copied().unwrap_or(0));
                     }
                 }
                 for (h, n) in &mut live {
