@@ -1699,3 +1699,176 @@ fn regression_a_failed_step_is_failed_from_the_point_it_reached() {
     );
     assert_converged(&w, &e);
 }
+
+// ----- found by the first runs of the real client -----
+
+/// Delivers watcher hints for folders, by path, and runs to idle. No full
+/// scan is asked for: only what the hints lead to is read.
+fn hinted(w: &mut World, e: &mut Engine<MemStore>, folders: &[&[&str]]) {
+    for f in folders {
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(f)));
+    }
+    settle(w, e);
+}
+
+/// Found by the first end-to-end runs of the real client: files made or
+/// changed inside a folder shortly after that folder was renamed stayed
+/// unsynced until the six-hour scan. The watcher's hint named the folder
+/// by its new path, which the tree did not know yet; it fell on the
+/// folder above, whose scan found the renamed folder and did not look
+/// inside it. Whatever order the hints come in, what changed inside is
+/// read.
+#[test]
+fn regression_a_hint_for_a_folder_just_renamed_is_not_lost() {
+    let orders: [&[&[&str]]; 3] = [&[&["e"]], &[&[], &["e"]], &[&["e"], &[]]];
+    for hints in orders {
+        let (mut w, mut e) = synced(340, VolumeRules::LINUX, &[(&["d", "f"], b"f")]);
+        w.fs.rename(&["d"], &["e"]);
+        w.fs.write(&["e", "g"], b"made after the rename");
+        w.fs.write(&["e", "f"], b"changed after the rename");
+        hinted(&mut w, &mut e, hints);
+        assert_eq!(
+            remote_names(&w),
+            vec!["e/f".to_owned(), "e/g".to_owned()],
+            "hints {hints:?}"
+        );
+        assert_converged(&w, &e);
+    }
+}
+
+/// The same for a folder moved to another folder, with the change deep
+/// inside it and the hint for that deep folder alone.
+#[test]
+fn regression_a_hint_below_a_folder_just_moved_is_not_lost() {
+    let (mut w, mut e) = synced(
+        341,
+        VolumeRules::LINUX,
+        &[(&["p1", "d", "sub", "f"], b"f"), (&["p2", "keep"], b"k")],
+    );
+    w.fs.rename(&["p1", "d"], &["p2", "d"]);
+    w.fs.write(&["p2", "d", "sub", "g"], b"made after the move");
+    let before = w.remote.log.len();
+    hinted(&mut w, &mut e, &[&["p2", "d", "sub"]]);
+    assert_eq!(
+        remote_names(&w),
+        vec![
+            "p2/d/sub/f".to_owned(),
+            "p2/d/sub/g".to_owned(),
+            "p2/keep".to_owned()
+        ]
+    );
+    assert_eq!(
+        count(&w, before, "move"),
+        1,
+        "the folder's move is one request"
+    );
+    assert_converged(&w, &e);
+}
+
+/// And for two folders that swap names, with a change inside one and
+/// the hint for that one alone. The folder at a hinted path is checked to
+/// be the folder the tree has there before it is read; here it is not, so
+/// the folder above is read and finds both where they are. Without that,
+/// the files of the one were taken for deleted and deleted on Hearth.
+///
+/// What this does not show is the two names swapped on Hearth: a swap
+/// needs a third name there for a moment, and the plan gives the engine
+/// none it may invent on Hearth (R15). The two folders are listed and
+/// everything in them goes on syncing by identity
+/// (docs/contract-questions.md, Q8).
+#[test]
+fn regression_a_hint_in_one_of_two_folders_that_swapped_names_is_not_lost() {
+    let (mut w, mut e) = synced(
+        342,
+        VolumeRules::LINUX,
+        &[(&["x", "in-x"], b"x"), (&["y", "in-y"], b"y")],
+    );
+    w.fs.rename(&["x"], &["t"]);
+    w.fs.rename(&["y"], &["x"]);
+    w.fs.rename(&["t"], &["y"]);
+    w.fs.write(&["y", "new"], b"made after the swap");
+    let before = w.remote.log.len();
+    hinted(&mut w, &mut e, &[&["y"]]);
+    assert_eq!(
+        count(&w, before, "delete_file") + count(&w, before, "delete_folder"),
+        0,
+        "nothing is taken for deleted"
+    );
+    // The new file is with the folder it was made in, by identity.
+    let remote = w.remote.files();
+    assert_eq!(remote.len(), 3, "{:?}", remote.keys());
+    let with_new = remote
+        .keys()
+        .find(|k| k.ends_with("/new"))
+        .and_then(|k| k.split('/').next())
+        .expect("the new file is uploaded")
+        .to_owned();
+    assert!(
+        remote.contains_key(&format!("{with_new}/in-x")),
+        "{:?}",
+        remote.keys()
+    );
+    // The disk is as the person left it.
+    assert_eq!(
+        local_names(&w),
+        vec!["x/in-y".to_owned(), "y/in-x".to_owned(), "y/new".to_owned()]
+    );
+    assert_eq!(obs(&e).problems.len(), 2, "the two folders are listed");
+    assert!(obs(&e).held.is_empty());
+}
+
+// ----- R27: what a refusal's entry may be used for -----
+
+/// R27 (rename-then-edit): the web renames a file and the device edits it
+/// before reading the feed. One 412, whose entry is applied; the content
+/// on Hearth is still the device's base, so the edit goes up under the
+/// new etag, and the file takes Hearth's new name. No conflict copy.
+#[test]
+fn r27_an_edit_refused_for_a_rename_goes_up_under_the_new_etag() {
+    let (mut w, mut e) = synced(350, VolumeRules::LINUX, &[(&["a.txt"], b"base")]);
+    w.remote.client_move(&["a.txt"], &["b.txt"]);
+    w.fs.write(&["a.txt"], b"edited here");
+    e.notify(Event::WatcherOverflow);
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(
+        count(&w, before, "replace_content"),
+        2,
+        "one refused, one under the new etag: {:?}",
+        &w.remote.log[before..]
+    );
+    assert_eq!(remote_names(&w), vec!["b.txt".to_owned()]);
+    assert_eq!(
+        w.remote.read_path(&["b.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert!(conflict_copies(&w).is_empty());
+    assert_converged(&w, &e);
+}
+
+/// R27, the other half: refused because the content on Hearth is no
+/// longer the device's base, the write is never sent again with the
+/// refusal's etag. Hearth's content keeps the name and the device's edit
+/// becomes a conflict copy (3.5, cell A).
+#[test]
+fn r27_an_edit_refused_for_another_content_is_never_sent_again() {
+    let (mut w, mut e) = synced(351, VolumeRules::LINUX, &[(&["a.txt"], b"base")]);
+    w.remote.client_write(&["a.txt"], b"edited on Hearth");
+    w.fs.write(&["a.txt"], b"edited here");
+    e.notify(Event::WatcherOverflow);
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(
+        count(&w, before, "replace_content"),
+        1,
+        "{:?}",
+        &w.remote.log[before..]
+    );
+    assert_eq!(
+        w.remote.read_path(&["a.txt"]).as_deref(),
+        Some(&b"edited on Hearth"[..])
+    );
+    assert_eq!(conflict_copies(&w).len(), 1);
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"base", b"edited here", b"edited on Hearth"]);
+}

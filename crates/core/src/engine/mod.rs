@@ -682,12 +682,15 @@ impl<S: Store> Engine<S> {
             })
             .collect();
         let mut targets: BTreeSet<NodeId> = BTreeSet::new();
+        let mut changed: BTreeSet<NodeId> = BTreeSet::new();
         for w in &batch {
             match w {
                 Write::MarkDirty(n) => {
                     targets.insert(*n);
+                    changed.insert(*n);
                 }
                 Write::DelNode(n) => {
+                    changed.insert(*n);
                     targets.insert(*n);
                     targets.insert(crate::store::WAIT_ANY);
                 }
@@ -716,9 +719,13 @@ impl<S: Store> Engine<S> {
         for t in &targets {
             let mut ws = self.store.waiters_on(*t)?;
             ws.extend(parked.iter().filter(|(_, pt)| pt == t).map(|(n, _)| *n));
-            // Nodes listed as clashing with this one's name look again:
-            // the clash may be over.
-            if let Some(listed) = self.blocked_on.remove(t) {
+            // Nodes listed as clashing with this one's name look again when
+            // it changed or went: the clash may be over. Not when it was
+            // merely listed itself: two nodes that hold each other's names
+            // would then wake each other for ever.
+            if changed.contains(t)
+                && let Some(listed) = self.blocked_on.remove(t)
+            {
                 ws.extend(listed);
             }
             for w in ws {
