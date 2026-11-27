@@ -1667,3 +1667,123 @@ fn e20_a_listed_twin_turned_into_a_folder_on_hearth_stops_nothing() {
         }
     }
 }
+
+/// Whether a problem of this kind is listed.
+fn listed(e: &Engine<MemStore>, kind: crate::tree::ProblemKind) -> bool {
+    e.observe()
+        .expect("ok")
+        .problems
+        .iter()
+        .any(|p| p.kind == kind)
+}
+
+/// E13 from the simulator (quick seed 67): a download whose bytes were
+/// altered once on the way was listed `HashMismatch` and never read
+/// again, because the one retry from zero was allowed only while the
+/// operation's count of tries was 0, and a refused read had already
+/// raised it. One mismatch is a transfer fault, not a verdict: the
+/// download is read again from the start after the transfer backoff.
+#[test]
+fn e13_a_download_altered_twice_after_an_earlier_failure_is_read_again() {
+    let (mut w, mut e) = setup(9190, VolumeRules::LINUX);
+    w.remote.client_write(&["a.txt"], b"whole content");
+    w.remote
+        .faults
+        .push_back(crate::testkit::remote::Fault::RefuseRequest(
+            "read".into(),
+            500,
+            "internal".into(),
+        ));
+    // Twice in a row, below the count that lists it: the old rule (one
+    // retry, and only on a first try) listed it at the first or second.
+    w.remote.corrupt_reads = 2;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!listed(&e, crate::tree::ProblemKind::HashMismatch));
+}
+
+/// The upload side of E13 (quick seed 50): bytes altered once on the
+/// way to Hearth, after an earlier refusal, for a one-request upload and
+/// for one in a session (a chunk altered), twice in a row. Sent again,
+/// the session a new one; nothing listed.
+#[test]
+fn e13_an_upload_altered_twice_after_an_earlier_failure_is_sent_again() {
+    for (seed, size) in [(9191u64, 6usize), (9192, 40)] {
+        let mut cfg = World::config(VolumeRules::LINUX);
+        cfg.small_file_max = 16;
+        cfg.chunk_size = 16;
+        let mut w = World::new(seed, VolumeRules::LINUX);
+        let mut e = Engine::new(MemStore::new(), cfg).expect("ok");
+        settle(&mut w, &mut e);
+        let body = vec![b'u'; size];
+        w.fs.write(&["u.bin"], &body);
+        let request = if size > 16 {
+            "upload_chunk"
+        } else {
+            "create_file"
+        };
+        w.remote
+            .faults
+            .push_back(crate::testkit::remote::Fault::RefuseRequest(
+                request.into(),
+                500,
+                "internal".into(),
+            ));
+        w.remote.corrupt_writes = 2;
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(w.remote.read_path(&["u.bin"]), Some(body), "size {size}");
+        assert!(!listed(&e, crate::tree::ProblemKind::HashMismatch));
+    }
+}
+
+/// E13's other half: a download that fails its hash every time is listed
+/// after `MISMATCHES_BEFORE_LISTING` reads of the same etag, never shown,
+/// and read again on the slow timer, which brings it once the fault is
+/// gone; an upload likewise, which a change of its content sends again.
+#[test]
+fn e13_a_transfer_altered_every_time_is_listed_and_tried_again() {
+    let (mut w, mut e) = setup(9193, VolumeRules::LINUX);
+    w.remote.client_write(&["bad.txt"], b"bbbb");
+    w.remote.corrupt_reads = 1000;
+    let before = w.remote.log.len();
+    let mut steps = 0;
+    while !listed(&e, crate::tree::ProblemKind::HashMismatch) {
+        let _ = step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "listed in the end");
+    }
+    let reads = w.remote.log[before..]
+        .iter()
+        .filter(|r| *r == "read")
+        .count();
+    assert_eq!(reads, 3, "listed after three reads of the same etag");
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["bad.txt"]));
+    w.remote.corrupt_reads = 0;
+    let retry = e.config().problem_retry_s;
+    w.clock
+        .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!listed(&e, crate::tree::ProblemKind::HashMismatch));
+
+    let (mut w, mut e) = setup(9194, VolumeRules::LINUX);
+    settle(&mut w, &mut e);
+    w.fs.write(&["up.txt"], b"one");
+    w.remote.corrupt_writes = 1000;
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(listed(&e, crate::tree::ProblemKind::HashMismatch));
+    assert_eq!(w.remote.read_path(&["up.txt"]), None);
+    w.remote.corrupt_writes = 0;
+    w.fs.write(&["up.txt"], b"two");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["up.txt"]).as_deref(),
+        Some(&b"two"[..])
+    );
+}

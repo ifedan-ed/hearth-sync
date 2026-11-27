@@ -536,12 +536,17 @@ impl ProblemKind {
 
     /// Whether the slow timer tries such an item again (3.10, R25): only
     /// one that waits for something Hearth alone can end and no change on
-    /// the device announces, a lock or a full quota. Every other listed
+    /// the device announces, a lock or a full quota, and a transfer whose
+    /// bytes failed their hash check again and again (E13: the fault may
+    /// be on the way and pass, with no change to tell). Every other listed
     /// item is planned again when it, or what it waits for, changes; an
     /// upload refused as `infected` is never sent again unchanged, and a
     /// name Hearth refuses never again (sync-api.md 14.2).
     pub fn retried_by_slow_timer(self) -> bool {
-        matches!(self, ProblemKind::Locked | ProblemKind::Quota)
+        matches!(
+            self,
+            ProblemKind::Locked | ProblemKind::Quota | ProblemKind::HashMismatch
+        )
     }
 }
 

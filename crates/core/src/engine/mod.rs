@@ -53,7 +53,7 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::{ConflictRow, ProblemKind, ProblemRow, Subject};
+use crate::tree::{ConflictRow, OpState, ProblemKind, ProblemRow, Subject};
 
 /// What one step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +284,11 @@ pub struct Engine<S: Store> {
     hash_queue: BTreeSet<NodeId>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
+    /// Transfers whose bytes did not hash to what they should, per node:
+    /// what was being moved and how often in a row (`exec::Mismatch`).
+    /// In memory: after a restart the count starts again, which costs at
+    /// most a few more transfers before the item is listed.
+    mismatches: BTreeMap<NodeId, exec::Mismatch>,
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
@@ -353,6 +358,7 @@ impl<S: Store> Engine<S> {
             hash_queue: BTreeSet::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
+            mismatches: BTreeMap::new(),
             ignored: BTreeMap::new(),
             with_problem: BTreeSet::new(),
             blocked_on: BTreeMap::new(),
@@ -700,6 +706,7 @@ impl<S: Store> Engine<S> {
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.split_deletes.remove(&n);
+        self.mismatches.remove(&n);
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes
@@ -941,6 +948,9 @@ impl<S: Store> Engine<S> {
         }
         for op in ops {
             take(op.next_try_ns);
+            if op.state == OpState::Planned {
+                take(self.mismatches.get(&op.node).map(|m| m.retry_at_ns));
+            }
         }
         Ok(t)
     }

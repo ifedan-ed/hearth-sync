@@ -137,6 +137,37 @@ fn fail(f: Fail) -> EngineResult<Outcome> {
     Ok(Outcome::Fail(Box::new(f)))
 }
 
+/// How many transfers of the same content in a row may fail their hash
+/// check before the item is listed `HashMismatch`. One altered transfer
+/// is a fault on the way (a proxy, a flaky network card, the disk under
+/// a temp file), not a verdict on Hearth's or the device's copy (E13);
+/// three in a row of the same content are more likely the copy itself,
+/// and the person should see it. A listed item is tried again on the
+/// slow timer and at once when its content changes on either side.
+pub(super) const MISMATCHES_BEFORE_LISTING: u32 = 3;
+
+/// The content a transfer that failed its hash check was moving: the
+/// count of failures in a row starts again when it changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Transferred {
+    /// A download of Hearth's content at this etag, which should hash so.
+    Download(crate::ids::Etag, Hash),
+    /// An upload of the device's content with this hash.
+    Upload(Hash),
+}
+
+/// Transfers of one node that failed their hash check in a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mismatch {
+    /// What was being moved.
+    pub(super) what: Transferred,
+    /// How many in a row failed.
+    pub(super) count: u32,
+    /// When the next transfer of the node may begin (the transfer
+    /// backoff; a new operation is held until then).
+    pub(super) retry_at_ns: i64,
+}
+
 /// Whether an upload's session exists on Hearth, as far as the journal
 /// says: from the durable point after its start until it is done.
 pub(super) fn has_session(op: &OpRow) -> bool {
@@ -225,6 +256,17 @@ impl<S: Store> Engine<S> {
             }
             ready = free;
         }
+        if !self.mismatches.is_empty() {
+            // A node whose last transfer failed its hash check begins the
+            // next one after the transfer backoff (`hash_mismatch`).
+            ready.retain(|o| {
+                o.state != OpState::Planned
+                    || self
+                        .mismatches
+                        .get(&o.node)
+                        .is_none_or(|m| m.retry_at_ns <= now)
+            });
+        }
         if !self.mount_holds.is_empty() {
             let mut free = Vec::with_capacity(ready.len());
             for op in ready {
@@ -282,6 +324,8 @@ impl<S: Store> Engine<S> {
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
             Outcome::Done(w) => {
+                // A transfer that verified ends the count of failed ones.
+                self.mismatches.remove(&op.node);
                 let mut b = vec![Write::DelOp(op.id)];
                 let gone = w
                     .iter()
@@ -498,6 +542,54 @@ impl<S: Store> Engine<S> {
             Failure::Stop(r) => self.stop(r),
         }
         Ok(())
+    }
+
+    /// A transfer of `what` whose bytes failed their hash check (I5 holds:
+    /// nothing of them became visible). Below `MISMATCHES_BEFORE_LISTING`
+    /// failures in a row of the same content, the node is planned again
+    /// and its next transfer, a new download read from the start or a new
+    /// upload (a new session; R26 aborts the old one first), waits for the
+    /// transfer backoff. At the count it is listed `HashMismatch`; the
+    /// slow timer and any change of the content try it again.
+    fn hash_mismatch(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        what: Transferred,
+        why: String,
+    ) -> EngineResult<Outcome> {
+        let now = env.clock.now_ns();
+        let m = self.mismatches.entry(op.node).or_insert(Mismatch {
+            what: what.clone(),
+            count: 0,
+            retry_at_ns: now,
+        });
+        if m.what != what {
+            *m = Mismatch {
+                what,
+                count: 0,
+                retry_at_ns: now,
+            };
+        }
+        m.count = m.count.saturating_add(1);
+        if m.count >= MISMATCHES_BEFORE_LISTING {
+            m.retry_at_ns = now;
+            let why = format!("{why} ({} times in a row)", m.count);
+            return fail(Fail::new(Failure::WaitForChange(
+                ProblemKind::HashMismatch,
+                why,
+            )));
+        }
+        let ms = backoff_ms(
+            m.count,
+            self.cfg.backoff_base_ms,
+            self.cfg.backoff_cap_ms,
+            env.random.next_u64(),
+            None,
+        );
+        let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
+        m.retry_at_ns = now.saturating_add(ms * 1_000_000);
+        fail(Fail::replan())
     }
 
     /// A 507 says whose quota is used up: uploads that count against that
@@ -926,6 +1018,12 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(n)? else {
             return fail(Fail::replan());
         };
+        if matches!(op.state, OpState::Swapping | OpState::Swapped) {
+            // R24: from the swap on, the check of what it replaced runs
+            // whatever Hearth's picture has become since; only before the
+            // swap does a change there send the plan back.
+            return self.download_in_window(env, op, &rec);
+        }
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
@@ -1013,23 +1111,14 @@ impl<S: Store> Engine<S> {
                 if let Some(want) = r.hash
                     && want != got
                 {
-                    if op.attempt == 0 {
-                        // Once more from zero, then it is Hearth's
-                        // problem to report (3.6).
-                        let _ = env.fs.truncate(&temp, 0);
-                        t.done = 0;
-                        op.attempt = 1;
-                        return Ok(Outcome::Continue(vec![
-                            Write::PutOp(op),
-                            Write::PutTransfer(t),
-                        ]));
-                    }
-                    return fail(Fail::new(Failure::WaitForChange(
-                        crate::tree::ProblemKind::HashMismatch,
+                    return self.hash_mismatch(
+                        env,
+                        &op,
+                        Transferred::Download(etag, want),
                         format!(
                             "Hearth's copy does not match its hash: expected {want}, read {got}"
                         ),
-                    )));
+                    );
                 }
                 let now = env.clock.now_ns();
                 let mtime_ns = if r.mtime_us > 0 {
@@ -1059,37 +1148,53 @@ impl<S: Store> Engine<S> {
                 ]))
             }
             OpState::Verified => self.download_swap(env, op, &rec),
-            OpState::Swapping => {
-                // After a crash: did the swap or rename happen? The file ids
-                // say, without trusting the row.
-                let Some(t) = self.store.transfer(op.id)? else {
-                    return fail(Fail::replan());
-                };
-                let target = if op.target_name.is_some() {
-                    self.target_path(&op)?
-                } else {
-                    self.path(n)?
-                };
-                let Some(target) = target else {
-                    return fail(Fail::replan());
-                };
-                let at_target = env.fs.stat(&target).ok().flatten().map(|m| m.file_id);
-                let at_temp = env.fs.stat(&temp).ok().flatten().map(|m| m.file_id);
-                if at_target.is_some() && at_target == t.new_file_id {
-                    if op.target_name.is_some() {
-                        return self.download_new_done(env, &op, &rec, &target);
-                    }
-                    op.state = OpState::Swapped;
-                    Ok(Outcome::Continue(vec![Write::PutOp(op)]))
-                } else if at_temp.is_some() && at_temp == t.new_file_id {
-                    op.state = OpState::Verified;
-                    Ok(Outcome::Continue(vec![Write::PutOp(op)]))
-                } else {
-                    fail(Fail::replan().rescan(rec.local.and_then(|l| l.parent)))
-                }
-            }
-            OpState::Swapped => self.download_examine(env, op, &rec),
+            OpState::Swapping | OpState::Swapped => self.download_in_window(env, op, &rec),
             OpState::Finishing | OpState::Aborting => fail(Fail::replan()),
+        }
+    }
+
+    /// A download between its swap and the check of what it replaced
+    /// (R24): after a crash at `Swapping`, the file ids say whether the
+    /// swap happened; at `Swapped`, the replaced file is examined.
+    fn download_in_window(
+        &mut self,
+        env: &mut Env<'_>,
+        mut op: OpRow,
+        rec: &NodeRecord,
+    ) -> EngineResult<Outcome> {
+        if op.state == OpState::Swapped {
+            return self.download_examine(env, op, rec);
+        }
+        let n = op.node;
+        let temp = layout::temp_for(op.id);
+        {
+            // After a crash: did the swap or rename happen? The file ids
+            // say, without trusting the row.
+            let Some(t) = self.store.transfer(op.id)? else {
+                return fail(Fail::replan());
+            };
+            let target = if op.target_name.is_some() {
+                self.target_path(&op)?
+            } else {
+                self.path(n)?
+            };
+            let Some(target) = target else {
+                return fail(Fail::replan());
+            };
+            let at_target = env.fs.stat(&target).ok().flatten().map(|m| m.file_id);
+            let at_temp = env.fs.stat(&temp).ok().flatten().map(|m| m.file_id);
+            if at_target.is_some() && at_target == t.new_file_id {
+                if op.target_name.is_some() {
+                    return self.download_new_done(env, &op, rec, &target);
+                }
+                op.state = OpState::Swapped;
+                Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+            } else if at_temp.is_some() && at_temp == t.new_file_id {
+                op.state = OpState::Verified;
+                Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+            } else {
+                fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)))
+            }
         }
     }
 
@@ -1559,7 +1664,7 @@ impl<S: Store> Engine<S> {
                             Write::PutTransfer(t),
                         ]))
                     }
-                    Err(e) => self.upload_refused(&op, &rec, &e, expect),
+                    Err(e) => self.upload_refused(env, &op, &rec, &e, expect),
                 }
             }
             OpState::Transferring => {
@@ -1633,6 +1738,16 @@ impl<S: Store> Engine<S> {
                             self.runtime.remove(&op.id);
                             op.state = OpState::Planned;
                             return Ok(Outcome::Continue(vec![Write::PutOp(op)]));
+                        }
+                        if e.code() == Some(&ErrorCode::HashMismatch) {
+                            // The chunk arrived altered: the whole file is
+                            // sent again in a new session (E13).
+                            return self.hash_mismatch(
+                                env,
+                                &op,
+                                Transferred::Upload(expect),
+                                "Hearth received a chunk with other bytes than were sent".into(),
+                            );
                         }
                         return fail(Fail::remote(&e));
                     }
@@ -1858,7 +1973,7 @@ impl<S: Store> Engine<S> {
         };
         match res {
             Ok(entry) => self.upload_answered(op, rec, Some(l), &entry, expect, false),
-            Err(e) => self.upload_refused(op, rec, &e, expect),
+            Err(e) => self.upload_refused(env, op, rec, &e, expect),
         }
     }
 
@@ -1936,7 +2051,7 @@ impl<S: Store> Engine<S> {
             // Refused (10.5's table): the session stays open on Hearth.
             // When the operation is given up for it, `fail_op` aborts the
             // session before the node is planned again (R26).
-            Err(e) => self.upload_refused(&op, rec, &e, expect),
+            Err(e) => self.upload_refused(env, &op, rec, &e, expect),
         }
     }
 
@@ -1944,6 +2059,7 @@ impl<S: Store> Engine<S> {
     /// succeeded), then the ordinary classes.
     fn upload_refused(
         &mut self,
+        env: &mut Env<'_>,
         op: &OpRow,
         rec: &NodeRecord,
         e: &RemoteError,
@@ -1962,11 +2078,15 @@ impl<S: Store> Engine<S> {
                 fail(Fail::remote(e))
             }
             Some(ErrorCode::HashMismatch) => {
-                if op.attempt == 0 {
-                    fail(Fail::new(Failure::Retry { after_s: None }))
-                } else {
-                    fail(Fail::remote(e))
-                }
+                // What reached Hearth does not hash to what was read from
+                // disk: bytes altered on the way. Sent again from the start.
+                let why = match e {
+                    RemoteError::Api(api) => {
+                        format!("Hearth received other bytes: {}", api.message)
+                    }
+                    _ => "Hearth received other bytes than were sent".into(),
+                };
+                self.hash_mismatch(env, op, Transferred::Upload(expect), why)
             }
             _ => fail(Fail::remote(e)),
         }

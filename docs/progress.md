@@ -2,6 +2,65 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: E13, one hash mismatch is not final (core-fix)
+
+Next, in the lead's order (none begun): E21, E22, E23 (the brief's items
+0d to 0f below, unchanged), then F4 (below), then R52, R53's journalled
+operation (before the merge), R42 to R51, findings 18, 19, 41 and the
+notes, then 15. For the simulator's replays: a scratch worktree of
+sim-fix with this branch merged was used and removed; replay with
+`ci/cargo.sh run -p hearth-sync-sim --features model --release --
+replay <file> --model` from sim-fix once it has merged this branch.
+
+F4, from the lead (strict disk-full stage, core-fix 3e1ecb2 with the
+client; evidence in the kill-trace-run worktree, run sync-e2e-2840374:
+c.trace, c-home/state.db, acts.log, c-root-listing.txt): a device on a
+small volume downloads 6 of 11 files of 64 MiB, then stops with "the
+disk is too full for the next download; it is tried again every minute"
+(`StopReason::DiskFull`, a pause). The files are then deleted on
+another device; for 30 minutes the trace shows no request at all (no
+feed, no wait), only a local check of the 4 stale planned downloads, and
+`resume` changed nothing. Rules (I10): a full disk holds back only the
+downloads that do not fit, never the engine; the feed, the wait,
+uploads, moves and removals go on; a held-back download is planned
+again when its entry changes or goes and when free space is measured
+again; removals the feed asks for go ahead (under R52, the checked
+delete) and free the room; it shows as a listed state ("waiting for
+space"), not a pause. Named tests: a full disk, then the waiting files
+are deleted on Hearth: the device removes its copies and settles; a full
+disk, then room is made on the device: the downloads resume with no act
+of the person.
+
+- The cause of E13: the one retry after a mismatch was allowed only
+  while the operation's count of tries was 0, and any earlier failure
+  (a refused read, a refused create) had raised it, so one altered
+  transfer listed the item for good; and `HashMismatch` was not among
+  what the slow timer tries again. Now a mismatch on either side plans
+  the node again, and its next transfer (a download read from the start,
+  an upload in a new session after R26's abort) waits for the transfer
+  backoff (`Engine::hash_mismatch`, `exec::Mismatch`). Listed only after
+  `MISMATCHES_BEFORE_LISTING` = 3 in a row of the same content; a change
+  of the content on either side starts the count again; the slow timer
+  retries a listed one (`ProblemKind::retried_by_slow_timer`).
+- The note confirmed and fixed: a download at `Swapping` whose remote
+  picture had gone was sent back to the planner before its state check,
+  which could leave the replaced file under its temporary name past the
+  check R24 requires. The window states (`Swapping`, `Swapped`) now run
+  first, whatever Hearth's picture is (`download_in_window`).
+- The test kit's Hearth gains `corrupt_writes` (bodies altered on the
+  way in, as `corrupt_reads` does for reads).
+- Regressions in faults.rs: `e13_a_download_altered_twice_after_an_
+  earlier_failure_is_read_again`, `e13_an_upload_altered_twice_after_an_
+  earlier_failure_is_sent_again` (one request and a session),
+  `e13_a_transfer_altered_every_time_is_listed_and_tried_again` (three
+  reads, then listed; the slow timer brings it; an upload sent again
+  after a change). Without the fix the upload test and the repeated
+  one fail; the download test passes on the old code too (the earlier
+  refusal in it does not raise the count of tries as the simulator's
+  did), and is kept as the guard. The seed (sim-fix crates/sim/seeds/
+  e13-download-altered-once-never-read-again.txt) replays `ok` with this
+  change (scratch worktree of sim-fix with this branch's core).
+
 ## 2026-11-27, night: E20, a dirty mark for a node the store dropped (core-fix)
 
 - E20 still reproduced on 3e1ecb2 (all three seeds, replayed from

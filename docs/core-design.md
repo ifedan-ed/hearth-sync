@@ -201,6 +201,22 @@ nothing and the node is planned again. A folder made on disk after
 Hearth's entry had gone would have no base, be taken for the person's
 new folder and be made again on Hearth (the kill stage's F3).
 
+A transfer whose bytes fail their hash check (a download whose temp file
+does not hash to Hearth's hash, an upload Hearth answers 422
+`hash_mismatch`) is a fault on the way, not a verdict (E13). Nothing of
+it becomes visible (I5); the node is planned again, and its next
+transfer, a download read from the start or an upload in a new session
+(R26 aborts the old one first), waits for the transfer backoff. Only
+after `exec::MISMATCHES_BEFORE_LISTING` (3) failures in a row of the
+same content (the same etag and hash from Hearth, the same hash from
+the disk) is the item listed `HashMismatch`; the count starts again when
+the content changes on either side, and the slow timer tries a listed
+item again. The count is in memory: a restart costs a few more tries.
+
+From a download's swap to the check of what it replaced (R24), the step
+runs whatever Hearth's picture became meanwhile: a change there sends a
+download back to the planner only before its swap.
+
 A pass that ends in a change of the store alone (a `Record`: a split, a
 merge, an agreement) commits the decisions it made before that record
 first and the record after them, so a node the record changes stays
