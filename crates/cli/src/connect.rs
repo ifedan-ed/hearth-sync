@@ -150,38 +150,35 @@ pub(crate) fn connect(home: &Home, args: &ConnectArgs<'_>) -> CliResult<()> {
 /// Hearth's page in this machine's browser; for a code grant, shows the
 /// page's address and the code.
 fn ask_the_person(grant: &Grant) -> CliResult<()> {
-    match &grant.code {
-        Some(code) => {
-            println!("To connect this device, open this page in a browser and sign in:");
-            println!();
-            println!("    {}", grant.verify_url);
-            println!();
-            println!("and type this code there:");
-            println!();
-            println!("    {code}");
+    if let Some(code) = &grant.code {
+        println!("To connect this device, open this page in a browser and sign in:");
+        println!();
+        println!("    {}", grant.verify_url);
+        println!();
+        println!("and type this code there:");
+        println!();
+        println!("    {code}");
+    } else {
+        // The page is for this machine's browser only: it is never
+        // offered as something to carry to another machine (3.1).
+        let opened = std::process::Command::new("xdg-open")
+            .arg(&grant.verify_url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !opened {
+            return Err(CliError::new(
+                "no browser could be opened on this machine. Run connect again with --code \
+                 to approve with a short code from another machine",
+            ));
         }
-        None => {
-            // The page is for this machine's browser only: it is never
-            // offered as something to carry to another machine (3.1).
-            let opened = std::process::Command::new("xdg-open")
-                .arg(&grant.verify_url)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
-            if !opened {
-                return Err(CliError::new(
-                    "no browser could be opened on this machine. Run connect again with --code \
-                     to approve with a short code from another machine",
-                ));
-            }
-            println!("Hearth's page was opened in your browser: sign in there and press Allow.");
-            println!(
-                "(You have {} seconds. If no page appeared, run connect again with --code.)",
-                grant.expires_in_s
-            );
-        }
+        println!("Hearth's page was opened in your browser: sign in there and press Allow.");
+        println!(
+            "(You have {} seconds. If no page appeared, run connect again with --code.)",
+            grant.expires_in_s
+        );
     }
     println!();
     println!("Waiting for you to confirm ...");

@@ -775,9 +775,24 @@ fn a_device_is_connected_by_grant_and_verifier() {
     });
     let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
     let grant = sign_in
-        .start("Laptop", "linux", "hearth-sync/0.0.0")
+        .start("Laptop", "linux", "hearth-sync/0.0.0", Approval::Code)
         .unwrap();
-    assert_eq!(grant.code, "KXTR-4492");
+    assert_eq!(grant.code.as_deref(), Some("KXTR-4492"));
+    // A server without the feature is not sent the field it would refuse,
+    // and is not asked for what it does not offer.
+    assert!(!sign_in.offers_browser_approval());
+    assert!(
+        server.to("/api/v1/sync/device/grants")[0]
+            .json()
+            .get("approval")
+            .is_none()
+    );
+    assert!(
+        sign_in
+            .start("Laptop", "linux", "c", Approval::Browser)
+            .is_err()
+    );
+    assert_eq!(server.to("/api/v1/sync/device/grants").len(), 1);
     let Poll::Connected(c) = sign_in.poll(&grant).unwrap() else {
         panic!("not connected");
     };
@@ -807,7 +822,9 @@ fn a_grant_pending_denied_and_expired() {
         _ => Reply::json(202, r#"{"state":"pending"}"#),
     });
     let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
-    let grant = sign_in.start("Laptop", "linux", "c", Approval::Code).unwrap();
+    let grant = sign_in
+        .start("Laptop", "linux", "c", Approval::Code)
+        .unwrap();
     assert!(matches!(sign_in.poll(&grant), Ok(Poll::Pending)));
     for (status, code, want) in [
         (403, "grant_denied", GrantError::Denied),
@@ -826,7 +843,9 @@ fn a_grant_pending_denied_and_expired() {
             ),
         });
         let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
-        let grant = sign_in.start("Laptop", "linux", "c", Approval::Code).unwrap();
+        let grant = sign_in
+            .start("Laptop", "linux", "c", Approval::Code)
+            .unwrap();
         assert_eq!(sign_in.poll(&grant).unwrap_err(), want);
     }
 }
@@ -850,12 +869,18 @@ fn a_grant_approved_in_the_browser_has_no_code_and_its_own_interval() {
     });
     let sign_in = SignIn::new(server.origin.clone(), UA).unwrap();
     assert!(sign_in.offers_browser_approval());
-    let grant = sign_in.start("Laptop", "linux", "c", Approval::Browser).unwrap();
+    let grant = sign_in
+        .start("Laptop", "linux", "c", Approval::Browser)
+        .unwrap();
     assert_eq!(grant.code, None);
     assert_eq!(grant.expires_in_s, 120);
     assert_eq!(grant.interval(), Duration::from_secs(2));
     assert_eq!(server.seen()[1].json()["approval"], "browser");
     // An answer of the other kind is not taken for the grant asked for.
-    assert!(sign_in.start("Laptop", "linux", "c", Approval::Code).is_err());
+    assert!(
+        sign_in
+            .start("Laptop", "linux", "c", Approval::Code)
+            .is_err()
+    );
     assert_eq!(server.seen()[2].json()["approval"], "code");
 }
