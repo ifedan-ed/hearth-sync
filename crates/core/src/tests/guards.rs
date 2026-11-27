@@ -89,7 +89,7 @@ fn another_instance_pauses_and_loses_nothing_when_confirmed() {
     let (mut w, e) = synced(73, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
     w.fs.write(&["local-only.txt"], b"mine");
     // A rebuilt Hearth: new instance, empty.
-    w.remote = crate::testkit::FakeRemote::new();
+    w.remote = crate::testkit::Watched::new(crate::testkit::FakeRemote::new());
     w.remote.instance = "instance-2".into();
     let mut e2 = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     let r = run_to_idle(&mut e2, &mut w, BOUND).expect("ok");

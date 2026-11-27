@@ -6,6 +6,7 @@
 
 pub mod fs;
 pub mod remote;
+pub mod watch;
 
 use std::cell::Cell;
 
@@ -17,6 +18,7 @@ use crate::store::Store;
 
 pub use fs::FakeFs;
 pub use remote::{FakeRemote, Fault};
+pub use watch::Watched;
 
 /// A clock that moves only when told (or when the runner jumps to a timer).
 #[derive(Debug)]
@@ -86,8 +88,9 @@ impl Scheduler for SeededRandom {
 pub struct World {
     /// The disk.
     pub fs: FakeFs,
-    /// Hearth.
-    pub remote: FakeRemote,
+    /// Hearth, with the engine's requests watched for refused ones sent
+    /// again unchanged (`Watched::repeated`).
+    pub remote: Watched<FakeRemote>,
     /// Time.
     pub clock: FakeClock,
     /// Randomness.
@@ -101,7 +104,7 @@ impl World {
     pub fn new(seed: u64, rules: VolumeRules) -> World {
         World {
             fs: FakeFs::new(rules),
-            remote: FakeRemote::new(),
+            remote: Watched::new(FakeRemote::new()),
             clock: FakeClock::at(1_795_615_402_000_000_000),
             random: SeededRandom(seed),
             scheduler: SeededRandom(seed ^ 0x5EED),

@@ -2004,3 +2004,70 @@ fn e22_an_edit_under_a_refused_path_is_read_again() {
         assert!(e.observe().expect("ok").problems.is_empty());
     }
 }
+
+/// A refusal with no entry, as Hearth sends it when the entry it holds
+/// could not be told (or a restore made its answer look old).
+fn refuse_412(request: &str) -> crate::testkit::remote::Fault {
+    crate::testkit::remote::Fault::RefuseWith(
+        request.into(),
+        412,
+        "precondition".into(),
+        Box::default(),
+    )
+}
+
+/// E23 from the simulator (quick seed 177; also 20 and 73): after an
+/// admin restore, a read with the etag of before it was refused 412 and
+/// sent again unchanged a thousand times; neither the feed nor the entry
+/// was read again. A request refused for the state it assumed now makes
+/// the mount's feed be read before the next plan, and an operation that
+/// would send the same request reads the entry instead: a refusal that
+/// the entry does not explain cannot be true, and the mount is resynced
+/// (rule 9). Checked for each kind of conditioned request: a download's
+/// read, a replace, a delete and a move; the watch on the requests says
+/// none was sent twice in a row.
+#[test]
+fn e23_a_refused_request_is_never_sent_again_unchanged() {
+    for (seed, request) in [
+        (9231u64, "read"),
+        (9232, "replace_content"),
+        (9233, "delete_file"),
+        (9234, "move_entry"),
+    ] {
+        let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["d1", "f8.txt"], b"c5")]);
+        for _ in 0..3 {
+            w.remote.faults.push_back(refuse_412(request));
+        }
+        match request {
+            "read" => {
+                w.remote.client_write(&["d1", "f8.txt"], b"c6");
+                e.notify(Event::RemoteHint);
+            }
+            "replace_content" => {
+                w.fs.write(&["d1", "f8.txt"], b"c7");
+                e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+                    "d1",
+                ])));
+            }
+            "delete_file" => {
+                w.fs.remove(&["d1", "f8.txt"]);
+                e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+                    "d1",
+                ])));
+            }
+            _ => {
+                w.fs.rename(&["d1", "f8.txt"], &["d1", "g8.txt"]);
+                e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+                    "d1",
+                ])));
+            }
+        }
+        settle(&mut w, &mut e);
+        assert!(
+            w.remote.repeated.is_empty(),
+            "{request}: sent again unchanged: {:?}",
+            w.remote.repeated
+        );
+        assert_converged(&w, &e);
+    }
+}

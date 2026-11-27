@@ -439,6 +439,13 @@ fn check_settled(
     seed: u64,
 ) -> Result<(), TestCaseError> {
     let obs = e.observe().expect("ok");
+    // E23: no request Hearth refused for the state it assumed went out
+    // again unchanged before Hearth's state was read.
+    prop_assert!(
+        w.remote.repeated.is_empty(),
+        "refused requests sent again unchanged: {:?}",
+        w.remote.repeated
+    );
     if strict {
         let problems: Vec<_> = obs
             .problems
@@ -914,4 +921,24 @@ fn regression_a_folder_waiting_to_enter_one_inside_it_is_freed_by_a_third() {
         )
         .expect("settles with nothing stuck");
     }
+}
+
+/// Found by the 20,000-case run after E23 (older than it: it fails on
+/// 3082fbc too): the person edits `b/f.txt` while Hearth deletes `b`,
+/// and deletes the file four steps into the sync, before it is hashed.
+/// The folder was decided "not ready" while the file's content was not
+/// known, which nothing wakes; the file then went unhashed, and the empty
+/// folder stayed on the device with a base and no entry on Hearth. The
+/// folder now waits for the child whose content is unknown.
+#[test]
+fn regression_an_edit_in_a_folder_hearth_deleted_then_deleted_here() {
+    midway_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::Write(1, 0, 0)],
+        &[Change::DeleteFolder(1)],
+        &[Change::Delete(1, 0)],
+        4,
+    )
+    .expect("converges and loses nothing");
 }
