@@ -2,6 +2,7 @@
 
 Choices with lasting effect, and why. Newest first.
 
+<<<<<<< HEAD
 ## 2026-11-27: the simulator after its review (sync-sim)
 
 - The world has a judge of its own (`crates/sim/src/judge.rs`). The
@@ -225,6 +226,23 @@ Choices with lasting effect, and why. Newest first.
   there is never edited to pass.
 - Clippy's pedantic lints are on in crates/model (the library and its
   tests), each exception at its item with the reason.
+=======
+## 2026-11-27: a circle of waits on Hearth's side is broken by R53's transient name
+
+- A member of a circle of waits on Hearth's side steps aside there by a
+  move to R53's transient name (3.17, point 2), planned like any move;
+  the base then records the transient place. R53 point 3 says the
+  transient name is never recorded as a synced place, because its
+  operation names every member in one journal row and plans none of them
+  alone meanwhile. That operation is not built yet (the brief's R53
+  item). Recording the place is what lets the step stand alone: with
+  the base left at the old name, the next pass would see Hearth's entry
+  moved and the device's moved too, take Hearth's place (3.5, C) and
+  move the person's folder to the transient name on the device. When the
+  journalled operation is built this choice is revisited.
+- With it, a two-name swap made on the device is carried through on
+  Hearth (three moves) instead of listed (Q8 is answered by R53).
+>>>>>>> origin/core-fix
 
 ## 2026-11-27: the engine follows R20 to R41 and contract (f), (g)
 

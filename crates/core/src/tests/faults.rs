@@ -606,6 +606,7 @@ fn one_file_share_decision(
         NodeId(1),
         &next,
         BTreeMap::new(),
+        0,
     );
     let rec = store.node(NodeId(2)).expect("ok").expect("there");
     assert!(rec.synced.is_none());
@@ -1232,5 +1233,154 @@ fn nested_folder_moves_with_steps_between_them_are_sent() {
         }
         settle(&mut w, &mut e);
         assert_f2_end(&w, &e);
+    }
+}
+
+/// The open circle of 389cfcf (`props::regression_folders_moved_into_new_
+/// folders_of_their_old_names`), driven without counting steps: the
+/// person moves `b` into `a`, makes a new `b`, moves `a` into it and makes
+/// a new `a`. Read by name first (3.4, rule 2), the new folders keep the
+/// old nodes' names, so the old `b` (now `b/moved/moved`) waits for
+/// `b/moved` to be made on Hearth, that for the new `b`, and the new `b`
+/// for the old one to leave its name on Hearth: a circle across Hearth's
+/// side, which ended every member `Stuck`. The old `b` now steps aside on
+/// Hearth under R53's transient name, and moves on once its folder exists.
+/// The later moves come after 0 to 7 steps of the engine; every run must
+/// converge, and at least one must have met the circle.
+#[test]
+fn folders_moved_into_new_folders_of_their_old_names_step_aside_on_hearth() {
+    let mut asides = Vec::new();
+    for steps in 0..8 {
+        let (mut w, mut e) = synced(
+            9160,
+            VolumeRules::LINUX,
+            &[(&["a", "f.txt"], b"a1"), (&["b", "f.txt"], b"b1")],
+        );
+        rename_on_device(&mut w, &mut e, &["b"], &["a", "moved"]);
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "a",
+        ])));
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("ok");
+        }
+        w.fs.write(&["b", "f.txt"], b"b2");
+        w.fs.rename(&["a"], &["b", "moved"]);
+        w.fs.write(&["a", "f.txt"], b"a2");
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        let mut aside_seen = false;
+        for _ in 0..400 {
+            let _ = e.step(&mut w.env()).expect("ok");
+            aside_seen |= w
+                .remote
+                .files()
+                .keys()
+                .any(|p| p.starts_with("b (swap ") && p.ends_with("/f.txt"));
+        }
+        settle(&mut w, &mut e);
+        let obs = e.observe().expect("ok");
+        assert!(obs.problems.is_empty(), "steps {steps}: {:?}", obs.problems);
+        assert_eq!(w.fs.user_files(), w.remote.files(), "steps {steps}");
+        assert_eq!(
+            w.remote.files().keys().cloned().collect::<Vec<_>>(),
+            ["a/f.txt", "b/f.txt", "b/moved/f.txt", "b/moved/moved/f.txt"],
+            "steps {steps}"
+        );
+        if aside_seen {
+            asides.push(steps);
+        }
+    }
+    // The circle forms when the first move is planned but not yet sent
+    // (two or three steps in); the scene must meet it.
+    assert!(!asides.is_empty(), "the circle was met and broken");
+}
+
+/// Steps the engine until the journal holds an operation of `kind` whose
+/// target name is `name` (and, when given, that has reached `state`).
+fn step_until_op(
+    w: &mut World,
+    e: &mut Engine<MemStore>,
+    kind: crate::tree::OpKind,
+    name: &str,
+    state: Option<crate::tree::OpState>,
+) {
+    for _ in 0..200 {
+        let found = e.store().ops().expect("ok").iter().any(|o| {
+            o.kind == kind
+                && o.target_name.as_deref() == Some(name)
+                && state.is_none_or(|s| o.state == s)
+        });
+        if found {
+            return;
+        }
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    panic!("no {kind:?} for {name} was planned");
+}
+
+/// F3 from the lead's kill stage: a folder's `MkdirLocal`, planned from
+/// Hearth's picture, ran after the feed had brought the folder's removal.
+/// The folder made on disk had no base, was taken for the person's new
+/// folder, and was made again on Hearth (with the folder above it), so
+/// folders deleted on Hearth came back, empty, everywhere. The step now
+/// checks that Hearth's picture still holds the entry where it goes, and
+/// is planned again otherwise.
+#[test]
+fn a_folder_removed_on_hearth_between_its_plan_and_its_mkdir_is_not_made() {
+    let (mut w, mut e) = synced(9170, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+    w.remote.client_mkdir(&["d"]);
+    w.remote.client_mkdir(&["d", "sub"]);
+    e.notify(Event::RemoteHint);
+    step_until_op(&mut w, &mut e, crate::tree::OpKind::MkdirLocal, "sub", None);
+    assert!(w.fs.exists(&["d"]), "the folder above was made first");
+    w.remote.client_delete(&["d"]);
+    e.notify(Event::RemoteHint);
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d"]), "neither folder stays on the device");
+    assert!(
+        !w.remote.log[before..].iter().any(|r| r == "make_folder"),
+        "nothing is made on Hearth: {:?}",
+        &w.remote.log[before..]
+    );
+    assert!(w.remote.id_at(&["d"]).is_none());
+    let problems = e.observe().expect("ok").problems;
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+/// F3 for a file: the removal arrives between a download's plan and its
+/// first step, and between two of its reads. The file is never shown on
+/// the device, and nothing is sent to Hearth.
+#[test]
+fn a_file_removed_on_hearth_during_its_download_is_never_shown() {
+    for state in [None, Some(crate::tree::OpState::Transferring)] {
+        let (mut w, mut e) = synced(9171, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+        w.remote.client_mkdir(&["d"]);
+        w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+        e.notify(Event::RemoteHint);
+        step_until_op(
+            &mut w,
+            &mut e,
+            crate::tree::OpKind::Download,
+            "f.txt",
+            state,
+        );
+        w.remote.client_delete(&["d"]);
+        e.notify(Event::RemoteHint);
+        let before = w.remote.log.len();
+        for _ in 0..200 {
+            assert!(!w.fs.exists(&["d", "f.txt"]), "{state:?}: never shown");
+            let _ = e.step(&mut w.env()).expect("ok");
+        }
+        settle(&mut w, &mut e);
+        assert!(!w.fs.exists(&["d"]), "{state:?}");
+        assert!(
+            !w.remote.log[before..]
+                .iter()
+                .any(|r| r == "make_folder" || r == "create_file"),
+            "{state:?}: {:?}",
+            &w.remote.log[before..]
+        );
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{problems:?}");
     }
 }

@@ -1,6 +1,6 @@
 //! Names: how a name on disk relates to a name on Hearth, which names each
-//! side refuses, and how conflict copies are named (docs/sync.md 3.8 and
-//! 3.5.1, sync-api.md 13).
+//! side refuses, and how conflict copies and transient names are made
+//! (docs/sync.md 3.8, 3.5.1 and 3.17 R53; sync-api.md 13).
 //!
 //! Why this is one module: every decision about names in the engine goes
 //! through these few functions, so the corpus of nasty names (7.7) tests
@@ -493,16 +493,67 @@ pub fn conflict_name(
     number: u32,
     max_bytes: usize,
 ) -> Option<String> {
-    let (mut stem, mut ext) = split_extension(original);
+    marked_name(
+        original,
+        "conflict",
+        true,
+        device,
+        local_time_s,
+        number,
+        max_bytes,
+    )
+}
+
+/// The transient name an item takes on Hearth while it steps out of a
+/// circle of names (docs/sync.md 3.17, R53, point 2): 3.5.1's form with
+/// the word `swap`, and the time the step was planned, in local time:
+/// `Photos (swap Daniels-Laptop, 2026-11-27 14.03.22)`. A file keeps its
+/// extension after the marker (R2); a folder has none, so its whole name
+/// is the stem. The arguments are `conflict_name`'s; the caller checks
+/// the result against Hearth's rules, the root's ignore rules and the
+/// names taken in the folder, and asks again with the next `number`.
+pub fn swap_name(
+    original: &str,
+    is_file: bool,
+    device: &str,
+    planned_local_s: i64,
+    number: u32,
+    max_bytes: usize,
+) -> Option<String> {
+    marked_name(
+        original,
+        "swap",
+        is_file,
+        device,
+        planned_local_s,
+        number,
+        max_bytes,
+    )
+}
+
+/// The one shape behind `conflict_name` and `swap_name`:
+/// `<stem> (<word> <device>, <time>[ n])<.ext>`, cut to `max_bytes` by
+/// shortening the stem only.
+fn marked_name(
+    original: &str,
+    word: &str,
+    keep_extension: bool,
+    device: &str,
+    local_time_s: i64,
+    number: u32,
+    max_bytes: usize,
+) -> Option<String> {
+    let (mut stem, mut ext) = if keep_extension {
+        split_extension(original)
+    } else {
+        (original, "")
+    };
     let n = if number > 1 {
         format!(" {number}")
     } else {
         String::new()
     };
-    let marker = format!(
-        " (conflict {device}, {}{n})",
-        format_local_time(local_time_s)
-    );
+    let marker = format!(" ({word} {device}, {}{n})", format_local_time(local_time_s));
     // An "extension" so long that the marker cannot fit beside it is not
     // an extension anyone relies on: the whole name is then the stem.
     if marker.len() + ext.len() > max_bytes {
