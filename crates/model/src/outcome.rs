@@ -634,6 +634,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut with_folder: Vec<(Hash, String)> = Vec::new();
     // Devices that lost their database, until their disk is seen again.
     let mut lost_db: BTreeSet<String> = BTreeSet::new();
+    // The original disks of replaced roots, until they come back or the
+    // person confirms the new root (MQ7).
+    let mut replaced: BTreeMap<String, Shared> = BTreeMap::new();
     // The disks as their databases were lost, until the settled point.
     let mut lost_disks: BTreeMap<String, LostDisk> = BTreeMap::new();
     // What each departed share held that was live, for its return.
@@ -696,6 +699,15 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             }
             _ => None,
         };
+        // An edit that leaves the bytes as they are is no change: an edit
+        // is decided by hash, never by time (the lead's ruling MQ6, quick
+        // seed 74: an unchanged "edit" does not beat Hearth's delete).
+        let acted = acted.filter(|(side, act)| match act {
+            Act::Edit { content, .. } => !superseded(&trace.scenario.devices, act, side, before)
+                .iter()
+                .any(|f| f.hash == *content),
+            _ => true,
+        });
         if let Some((side, act)) = acted {
             let (volume, made_here) = match &side {
                 Side::Device(d) => (
@@ -705,17 +717,6 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 Side::Web => (None, None),
             };
             for file in superseded(&trace.scenario.devices, &act, &side, before) {
-                // A file outside sync on the device is the device's own:
-                // where Hearth holds the same content, that is another
-                // file, which this act does not touch (seed 2178: a folder
-                // renamed to an ignored name after a lost database, the
-                // file inside deleted; Hearth's copy stays live).
-                let outside = matches!(&side, Side::Device(d) if before.device(d).is_some_and(|dv| {
-                    volume.is_some_and(|v| crate::check::outside_sync(&dv.tree, &file.path, v))
-                }));
-                if outside && before.server.tree.holds(&file.hash) {
-                    continue;
-                }
                 let place = replaced_file(&side, &file, before, made_here, volume);
                 let h = file.hash;
                 if let Side::Device(d) = &side {
@@ -735,6 +736,26 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
             }
             if let Side::Device(d) = &side {
+                // A file the person moves out of a departed share's folder
+                // is theirs again and goes up from where it is (R6: "until
+                // ... the person acts in it"; seed 12827): live again.
+                if let Act::Rename { from, to } = &act
+                    && away
+                        .keys()
+                        .any(|m| is_within(&nfc_path(from), &nfc_path(m)))
+                    && !away.keys().any(|m| is_within(&nfc_path(to), &nfc_path(m)))
+                    && let Some(dv) = step.after.device(d)
+                {
+                    let to = nfc_path(to);
+                    for (q, k) in &dv.tree.entries {
+                        if let Some(h) = k.hash()
+                            && is_within(&nfc_path(q), &to)
+                        {
+                            let e = live.entry(h.clone()).or_insert(0);
+                            *e = (*e).max(1);
+                        }
+                    }
+                }
                 if let Act::Rename { from, to } = &act {
                     unsent
                         .entry(d.clone())
@@ -776,8 +797,31 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             }
             Event::Fault {
                 device,
+                fault: FaultOp::RootBack,
+            } if replaced.contains_key(device) => {
+                // The original disk is back with everything it held (the
+                // lead's ruling MQ7): what was saved there is live again.
+                if let Some(disk) = replaced.remove(device) {
+                    for (h, n) in disk.hash_counts() {
+                        let e = live.entry(h).or_insert(0);
+                        *e = (*e).max(n);
+                    }
+                }
+            }
+            Event::Confirm { device } => {
+                // "Go on" with a replaced root: the new, empty root is the
+                // root from now on; the old disk does not come back.
+                replaced.remove(device);
+            }
+            Event::Fault {
+                device,
                 fault: FaultOp::RootReplaced,
             } => {
+                if let Some(old) = last_disk.get(device) {
+                    replaced
+                        .entry(device.clone())
+                        .or_insert_with(|| old.clone());
+                }
                 // The files of the old root went with it, by an act
                 // outside the engine (an unplugged disk, a folder
                 // replaced). Each content that disk held stays live only
@@ -874,13 +918,18 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let folder = nfc_path(path);
                 // A file a person had moved out of the share on a device,
                 // not yet sent, is theirs and goes up from where it is
-                // (seed 7525): its content stays live.
+                // (seed 7525): its content stays live. Known as a file
+                // outside the share that the device's synced tree does not
+                // record there (a copy still where Hearth had it before the
+                // web moved it in is no such file: seed 15003).
                 let moved_out = |h: &Hash| {
                     before.devices.values().any(|d| {
-                        d.tree
-                            .entries
-                            .iter()
-                            .any(|(q, k)| k.hash() == Some(h) && !is_within(&nfc_path(q), &folder))
+                        d.tree.entries.iter().any(|(q, k)| {
+                            let q = nfc_path(q);
+                            k.hash() == Some(h)
+                                && !is_within(&q, &folder)
+                                && d.synced.hash_at(&q) != Some(h)
+                        })
                     })
                 };
                 for (p, k) in &before.server.tree.entries {
@@ -998,10 +1047,16 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // hash: adopt as one node"): from here on each content is
                 // live as often as it is visible, so deleting that one
                 // file retires it.
-                for (h, n) in &on_hearth {
+                // Counted where it is visible, not only on Hearth: a file a
+                // rule let stay may stand beside one outside sync on a disk
+                // that the resync did not know for the same file (seed 2178:
+                // a folder renamed to an ignored name after a lost database;
+                // Hearth's copy stayed and came down again, and deleting the
+                // ignored one leaves Hearth's live).
+                for h in on_hearth.keys() {
                     if may.get(h).copied().unwrap_or(0) > 0 && !waiting.contains(h) {
                         let e = live.entry(h.clone()).or_insert(0);
-                        *e = (*e).max(*n);
+                        *e = (*e).max(seen.get(h).copied().unwrap_or(0));
                     }
                 }
                 for (h, n) in &mut live {
@@ -1409,7 +1464,12 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
                 // items took the name first is timing, not a rule (seed
                 // 781: `KK` with a Kelvin sign made first, then `kk`
                 // renamed to `KK`). Such a window is not exact.
-                Ok(s) if w.online_acted && s.listed.values().any(by_names) => return None,
+                // (Any listing at all: an item kept back by one rule or
+                // another, met act by act, may already be on Hearth where
+                // the merge of the window keeps it local; seeds 10114 and
+                // 13404, a rename to a name Hearth refuses after the item
+                // went up.)
+                Ok(s) if w.online_acted && !s.listed.is_empty() => return None,
                 // Likewise a mount whose rights refuse some act: an edit
                 // after a create, synced one by one, is refused where the
                 // merged create is not (seeds 2544, 2829).
