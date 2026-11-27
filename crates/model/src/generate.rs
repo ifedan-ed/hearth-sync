@@ -7,6 +7,16 @@
 //! exist; an act whose target is gone when it runs is skipped, so the
 //! picture does not need to be exact. The weights are in [`WEIGHTS`],
 //! one table, and docs/model.md shows them.
+//!
+//! Invariants of this module:
+//!
+//! - A seed and a configuration give one scenario, on every machine and
+//!   for ever: the only randomness is [`Rng`], and no map with a random
+//!   order is walked.
+//! - Every scenario ends in `settle`, and every `settle` that follows a
+//!   pattern that pauses a device (a mass delete, a replaced root) is
+//!   preceded by every device's confirmation.
+//! - A root that vanished is back before the round's `settle`.
 
 use crate::apply::{Namespace, apply_act};
 use crate::corpus::{CLASH_PAIRS, NAMES, long_names};
@@ -30,6 +40,7 @@ pub struct GenConfig {
 
 impl GenConfig {
     /// Small scenarios: fast to run, easy to read when they fail.
+    #[must_use]
     pub fn small() -> Self {
         GenConfig {
             max_devices: 3,
@@ -133,6 +144,7 @@ struct Gen {
 }
 
 /// A random scenario for `seed`.
+#[must_use]
 pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
     let mut g = Gen {
         rng: Rng::new(seed),
@@ -242,16 +254,16 @@ impl Gen {
         self.plain_name(folder)
     }
 
-    /// A name for an act on `side`: names like the engine's own are
-    /// made only on the web (a person's own `x.hearthtmp` on a disk is
-    /// left alone by the engine, docs/contract-questions.md M14).
+    /// A name for an act on `side`. Names like the engine's own are made
+    /// only on the web: a trace leaves such files out of a device's tree
+    /// (docs/model-needs.md), so an act on one could not be followed.
+    /// Ignored names are made and renamed into and out of on every side
+    /// (3.17, R21 part 2 says what each means).
     fn name_for(&mut self, side: &Side, folder: bool) -> String {
         let n = self.name(folder);
-        if matches!(side, Side::Device(_)) && crate::name::is_engine_name(&n, true) {
-            self.plain_name(folder)
-        } else {
-            n
-        }
+        let engine =
+            matches!(side, Side::Device(_)) && crate::name::is_engine_name(&n, true, Volume::Ext4);
+        if engine { self.plain_name(folder) } else { n }
     }
 
     fn side(&mut self) -> Side {
@@ -286,6 +298,7 @@ impl Gen {
         self.rng.pick(&folders).cloned().unwrap_or_default()
     }
 
+    /// An existing item to act on.
     fn existing(&mut self, folders: bool) -> Option<String> {
         let all = self.paths(folders);
         self.rng.pick(&all).cloned()
@@ -298,6 +311,13 @@ impl Gen {
         self.ops.push(Op::Person { side, act });
     }
 
+    /// A fault's position: the device's n-th request or disk call from
+    /// now, n in 1 to `most`.
+    fn position(&mut self, most: u32) -> u32 {
+        let n = self.rng.below(usize::try_from(most).unwrap_or(1));
+        1 + u32::try_from(n).unwrap_or(0)
+    }
+
     fn fault(&mut self, device: &str, fault: FaultOp) {
         self.ops.push(Op::Fault {
             device: device.to_string(),
@@ -306,7 +326,7 @@ impl Gen {
     }
 
     fn setup(&mut self) {
-        for _ in 0..1 + self.rng.below(3) {
+        for _ in 0..=self.rng.below(3) {
             let path = self.plain_name(true);
             self.push(Side::Web, Act::Mkdir { path });
         }
@@ -337,7 +357,7 @@ impl Gen {
         }
         let mut vanished: Vec<String> = Vec::new();
         let weights: Vec<u32> = WEIGHTS.iter().map(|(_, w)| *w).collect();
-        for _ in 0..1 + self.rng.below(self.cfg.max_patterns.max(1)) {
+        for _ in 0..=self.rng.below(self.cfg.max_patterns.max(1)) {
             let Some(i) = self.rng.weighted(&weights) else {
                 break;
             };
@@ -355,6 +375,13 @@ impl Gen {
             self.fault(&d, FaultOp::RootBack);
         }
         self.settle();
+        // Now and then the network changes under a device that has
+        // nothing to do: it may answer only with a new wait (3.17, R25).
+        if self.rng.chance(15) {
+            let d = self.device();
+            self.fault(&d, FaultOp::NetworkChange);
+            self.settle();
+        }
     }
 
     /// `settle`, after the confirmations a pause waits for.
@@ -368,6 +395,9 @@ impl Gen {
         self.ops.push(Op::Settle);
     }
 
+    // One arm per pattern of the weights table, in its order: a reader
+    // checks a pattern against docs/model.md in one place.
+    #[allow(clippy::too_many_lines)]
     fn pattern(&mut self, p: Pattern) -> After {
         match p {
             Pattern::Create => {
@@ -486,7 +516,7 @@ impl Gen {
                     let fault = match self.rng.below(3) {
                         0 => FaultOp::LoseAnswer(1),
                         1 => FaultOp::Stall(1),
-                        _ => FaultOp::Crash(1 + self.rng.below(4) as u32),
+                        _ => FaultOp::Crash(self.position(4)),
                     };
                     self.fault(&d, fault);
                     let c2 = self.content();
@@ -543,7 +573,15 @@ impl Gen {
             Pattern::ClashPair => {
                 if let Some(&(a, b)) = self.rng.pick(CLASH_PAIRS) {
                     let folder = self.folder();
-                    let (s1, s2) = (self.side(), Side::Web);
+                    // The second name on the web, or, now and then, on
+                    // the same device: a volume that keeps bytes as given
+                    // then holds both spellings of one name (3.17, R4).
+                    let s1 = self.side();
+                    let s2 = if matches!(s1, Side::Device(_)) && self.rng.chance(40) {
+                        s1.clone()
+                    } else {
+                        Side::Web
+                    };
                     let (c1, c2) = (self.content(), self.content());
                     self.push(
                         s1,
@@ -563,14 +601,15 @@ impl Gen {
             }
             Pattern::Fault => {
                 let d = self.device();
-                let n = 1 + self.rng.below(8) as u32;
-                let fault = match self.rng.below(7) {
+                let n = self.position(8);
+                let fault = match self.rng.below(8) {
                     0 => FaultOp::Drop(n),
                     1 => FaultOp::Stall(n),
                     2 => FaultOp::LoseAnswer(n),
                     3 => FaultOp::Crash(n),
                     4 => FaultOp::DiskFull(n),
                     5 => FaultOp::Corrupt(n),
+                    6 => FaultOp::NetworkChange,
                     _ => FaultOp::Skew(
                         *self
                             .rng
@@ -610,7 +649,13 @@ impl Gen {
                             path,
                             code: self
                                 .rng
-                                .pick(&["locked", "quota", "virus", "forbidden"])
+                                .pick(&[
+                                    "locked",
+                                    "quota",
+                                    "virus",
+                                    "forbidden",
+                                    "scan_unavailable",
+                                ])
                                 .copied()
                                 .unwrap_or("locked")
                                 .to_string(),
@@ -673,6 +718,17 @@ enum After {
     RootBack(String),
 }
 
+/// Whether any name on `path` is one the default rules ignore (sync.md
+/// 3.14); `is_folder` says what the last name is.
+#[cfg(test)]
+fn has_ignored_name(path: &str, is_folder: bool) -> bool {
+    let names: Vec<&str> = path.split('/').collect();
+    names
+        .iter()
+        .enumerate()
+        .any(|(i, name)| crate::name::is_ignored(name, i == 0, i + 1 < names.len() || is_folder))
+}
+
 fn join(parent: &str, name: &str) -> String {
     crate::tree::join(parent, name)
 }
@@ -719,6 +775,7 @@ fn scenario_words(line: &str) -> Vec<String> {
 }
 
 /// How often each kind of op appears in `scenarios`.
+#[must_use]
 pub fn op_histogram(scenarios: &[Scenario]) -> std::collections::BTreeMap<String, usize> {
     let mut out = std::collections::BTreeMap::new();
     for s in scenarios {
@@ -739,6 +796,28 @@ mod tests {
         let b = generate(42, &GenConfig::small());
         assert_eq!(a, b);
         assert_ne!(a, generate(43, &GenConfig::small()));
+    }
+
+    /// R21 part 2 rules on renames into and out of ignored names, so the
+    /// generator makes them: some scenario of the first thousands does
+    /// each (the cases the ruling's tests a to c are about).
+    #[test]
+    fn renames_into_and_out_of_ignored_names_are_generated() {
+        let (mut into, mut out_of) = (0, 0);
+        for seed in 0..3000 {
+            for op in &generate(seed, &GenConfig::small()).ops {
+                if let Op::Person {
+                    act: Act::Rename { from, to },
+                    ..
+                } = op
+                {
+                    let ignored = |p: &str| has_ignored_name(p, false) || has_ignored_name(p, true);
+                    into += usize::from(!ignored(from) && ignored(to));
+                    out_of += usize::from(ignored(from) && !ignored(to));
+                }
+            }
+        }
+        assert!(into > 0 && out_of > 0, "into {into}, out of {out_of}");
     }
 
     #[test]

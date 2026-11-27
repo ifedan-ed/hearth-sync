@@ -119,6 +119,110 @@ Not done, or not proven:
   reading.
 - Not simulated: see docs/sim.md.
 
+## 2026-11-27: the model follows R1 to R41 (sync-model, branch model-3, not merged)
+
+Built against the plan and the contract as they stand in the Hearth
+repository at 64ab0a8b (docs/sync.md 3.17 with R1 to R41;
+docs/sync-api.md with changelog (f) and (g)). `CONTRACT` is not moved
+here: it pins what the engine and the simulated server implement.
+
+Done (crates/model; docs/model.md has each rule, and a table of R20 to
+R41 with what the model does about each or why it is not touched):
+
+- R21: names outside sync (the ignore list and the engine's own names)
+  are left out of both trees in the merge and in every comparison; an
+  engine name on Hearth must be listed; nothing outside sync is the
+  subject of a request or changed by an engine step; a folder's delete
+  is judged by R27 for every file in it and takes along nothing the
+  device lists as kept; a folder made again for what Hearth holds in it
+  is listed `kept_for_ignored`.
+- R22 (and R13): from a restore, or a lost database, to the next settled
+  point a device is judged as one without history: it takes away only
+  what later news justify (I6, I12).
+- R24: I2's window: an unsynced content at no real name only under a
+  journalled temporary name, never at a settled point, never in `held/`
+  unless listed `recovered`; no rest while it waits, no request after a
+  crash before it is out. `DeviceView::temporary` apart from `holding`.
+- R25: what a settled device sends, counted; `fault <device>
+  network-change` as a scenario op, generated.
+- R27: I3 from `Write.before`, Hearth's tree before the step and the
+  device's synced tree before the step; the synced tree takes only what
+  both sides had.
+- R31, R37: a folder is listed `no_longer_shared` only for a mount that
+  left; a held copy is judged by what Hearth's trash holds, never by a
+  mount's flag.
+- The six findings of 2026-11-24 are settled, each with its shrunk
+  scenario under the seed's name in tests/regressions.rs: 1359 and 1383
+  the stand-in, 1300 a checker, 1439 the merge (R18) and then a checker,
+  1883 the stand-in and a checker, 1311 the trace's format (a listing
+  did not name its side) and the checker that read it.
+- Found by the long runs of this work and kept the same way: seeds 562,
+  563, 219, 3588, 408, 1662, 1240, 1137, 2621, 8451, 8712, 9168 and
+  9809. The merge was at fault in three. In 8712 an item left on Hearth
+  alone, inside a folder that waits for its name, stayed in the synced
+  tree, and the next merge deleted it on Hearth as if the person had.
+  In 9809 a name the disk holds for an ignored file was taken for free.
+  In 9168 a folder kept for its ignored files was held apart from
+  Hearth's new folder of the same name. A checker was at
+  fault in 562, 563, 219 and 3588 (one fault), 408, 1137, 2621 (these
+  three in rules this work had just added, cut back to what R21 says)
+  and 8451; the stand-in in 562, 408, 1662 and 1240.
+- The draft left on this branch by the stopped attempt was read against
+  the plan and the contract. Kept: the listings module, the sides of a
+  listing, the shared trees of a trace, the bounded runner, the
+  regression archive. Changed: engine names on Hearth are filtered like
+  ignored names (the draft kept an R10 pair for them, and its own
+  checker then forbade what its merge did); the folder delete check and
+  the swap-window check asked more than their rulings; R27's second
+  rule read "both had" at one step only; a mount that left by a restore
+  was not known to have left; the stand-in sent writes in an order
+  Hearth would refuse and recorded its commit at no step of its own.
+- ci/cargo.sh passes MODEL_SEEDS, MODEL_FIRST_SEED and the model's other
+  settings into its container.
+- Clippy's pedantic lints hold for the library and for the tests (they
+  were switched on by the draft but not followed: 172 findings in the
+  library).
+
+The generator changed (a network change now and then, one more fault
+kind, one more refusal code), so a seed names another scenario than it
+did; the archive keeps scenarios as text and is not affected.
+
+Proof, at commit ff7e58c, every command through ci/cargo.sh (the pinned
+container, under the load guard):
+
+- `cargo test -p hearth-sync-model --locked`: 33 unit tests (9 of
+  them the checker rules shown on traces written by hand, broken and
+  kept), 79 decision-table tests (one per cell, and the rulings), 40
+  mutants (each caught by the checker meant for it, on a scenario the
+  unbroken stand-in passes), 62 regression scenarios, 10 scenarios the
+  rulings name as their tests, the property test on seeds 0 to 99 and
+  its determinism test, the replay tool: all pass.
+- The property run, release build, `MODEL_SEEDS=1000` with
+  `MODEL_FIRST_SEED` 0, 1000, and so on to 9000 (ten runs): 10,000
+  scenarios, 2,266,442 steps checked, 43,173 settled points, 17,093 of
+  them against the exact outcome, no violation and no panic. 83 to 122
+  seconds per thousand seeds on the loaded build server; the longest
+  run is 3,060 steps (seed 9509).
+- `cargo clippy -p hearth-sync-model --all-targets --locked -- -D
+  warnings` with the pedantic lints on in the library and in every
+  test file, and `cargo fmt -p hearth-sync-model --check`: clean.
+
+Not proven: seeds above 9999. The long runs kept finding one rare case
+per thousand seeds or so up to 9999 (thirteen in all, listed above);
+the same should be expected above it, and each is a fault to settle,
+not noise.
+
+Open: the readings M18 and M19 of docs/contract-questions.md (the hash
+check once settled; the slow retry; R24 (b) for a judge; what a resync
+without history may still take away; how long a kept folder stays
+listed; entries by path; a waiting item that steps aside). Not done:
+the exact outcome is not computed for windows with a restore or a lost
+database (the general checks judge them); a trace has no entry ids
+(M19 (f)).
+
+Waiting: the reviewer's reading before merge. The simulator adapts to
+the public changes listed in the hand-over.
+
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
 Docs only; nothing built here. The questions of
@@ -174,6 +278,30 @@ Not done or not proven:
   (docs/sim.md).
 
 Next: triage the quick set; run tools/mutants.py; longer campaigns.
+
+## 2026-11-25: the model follows the rulings (sync-model, branch model-rulings, not merged)
+
+Done (crates/model): R1 (mass change counts deletes and overwrites, per
+side and mount, against the synced tree), R3 (device label), R4 (device
+trees kept by names on disk; the keeper rule; the `name_clash` truth),
+R6 (a left mount's folder stays, unsynced, listed `no_longer_shared`),
+R7 (Unicode 18.0.0 named and tested), R8 (moved out of a deleted
+folder survives), R10 (only the name stays behind; I8 maps through
+`other_name:<Hearth path>`), R14 (engine names compared as the volume
+compares), R16 (the default ignore list; ignored names outside every
+comparison and never listed; a folder kept for ignored files listed
+once), R17 (holding covers `.hearthsync/tmp` and `*.hearthtmp`, in
+docs/model-needs.md), R18 (refused moves undone, listed only when they
+cannot go back). Also: a read-only copy is uploaded when the person may
+create; no conflict copies of an item kept local by a refused name.
+
+Tests: 21 unit, 66 decision-table (rulings included), 18 mutants (all
+caught), fmt and clippy clean. Not clean: the property run (see
+docs/model.md, "Open findings"), including the CI default seeds.
+
+Waiting: a reviewer's reading before merge (AGENTS.md, "How the sync
+work is done"); M17 (engine names against the ignore list; renames into
+or out of ignored names).
 ## 2026-11-25: block-level transfer designed (contract section 21)
 
 Docs only; nothing built here. Decided in the Hearth repository:

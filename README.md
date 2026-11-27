@@ -76,7 +76,14 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
+<<<<<<< HEAD
 - `docs/model.md`: the model's rules, the scenario format, open findings.
+=======
+- `crates/fs`, `crates/remote`, `crates/sim`, `crates/cli`, `crates/ffi`
+  and `crates/desktop` are placeholders so far.
+- `docs/model.md`: the model's rules, the checkers, the scenario format,
+  the seed archive.
+>>>>>>> origin/model-3
 - `docs/model-needs.md`: what a runner must observe for the checkers.
 - `crates/fs`, `crates/remote`, `crates/cli`, `crates/ffi` and
   `crates/desktop` are placeholders so far.
@@ -121,6 +128,10 @@ and the protocol alone.
   script that is kept and replayed for ever.
 - Deliberately broken variants prove that each checker catches what it
   is meant to.
+- Every failure a random run found is kept as a named test with its
+  shrunk script (`crates/model/tests/regressions.rs`).
+- The scenarios the plan's rulings name as their tests are played with
+  the outcome each ruling states (`crates/model/tests/rulings.rs`).
 
 See `docs/model.md`.
 
@@ -146,6 +157,10 @@ The random tests take their size from the environment:
 | `STORE_SEEDS` | 200 | Random batches compared between the SQLite store and the in-memory one |
 | `MODEL_SEEDS` | 100 | Seeds the model's property run tries |
 | `MODEL_FIRST_SEED` | 0 | The first of them, to spread long runs |
+| `MODEL_REPORT_EVERY` | unset | `1`: shrink and print every failing seed, not only the first of each kind |
+| `MODEL_REPLAY` | unset | A scenario file, or a folder of them, to replay and judge by hand (`--test replay`) |
+| `MODEL_REPLAY_SEED` | unset | A seed whose scenario to replay instead |
+| `MODEL_REPLAY_TRACE` | unset | `1`: print every step of the replay with what it changed |
 
 For `PROPTEST_CASES`, the CI on every push uses 2,048 and the nightly
 run 200,000; a failing case prints its seed and shrunk input, and is kept

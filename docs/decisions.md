@@ -72,6 +72,98 @@ Choices with lasting effect, and why. Newest first.
   take the paths of large ones and a run of small scenarios stays fast.
 - Each share is a top-level mount on a storage of its own; overlapping
   mounts are not simulated yet (docs/sim.md lists what is not).
+
+## 2026-11-27: the model follows R20 to R41 (sync-model)
+
+- A checker asks what a ruling says and no more. Two checks of the
+  draft asked more than their ruling and were cut back: a folder's
+  delete was held to the same relative paths in the synced tree (R27
+  asks for the files' contents "for that entry", and a renamed file is
+  still that entry), and no request at all was allowed while a replaced
+  file waits under its temporary name (R24: "other operations may run
+  in between"). The stand-in passing a check is no proof the check is
+  sound for an engine: each rule is read against the ruling's words.
+- The engine's own names are left out of Hearth's tree as well as the
+  device's (R21: the two patterns are in every root's list), and listed
+  where Hearth has them. An item Hearth renames to one is deleted on
+  Hearth for this device, like one renamed to any ignored name; it is
+  not an R10 pair.
+- A trace names entries by path. Where a ruling speaks of an entry
+  (R27), the checker looks for the content in the device's whole synced
+  tree, and reads "both had" over the run so far: sound for every
+  engine, blind only where equal contents sit in two places
+  (docs/model.md says so; contract-questions M19 (f) asks for ids).
+- One new scenario op, `fault <device> network-change` (R25: "a
+  network change is a recorded op"), because I7 must know that the
+  event gives a device nothing to do. A restore the server does not
+  notice, an act behind Hearth's back and a storage that is down need
+  no event of the model: a judge sees them as `admin restore`, as the
+  web person's act and as nothing (docs/model-needs.md).
+- From a restore or a lost database to the next settled point a device
+  is judged as one without history (R22, R13): it takes away only what
+  later news justify. What that lets it do is a reading
+  (contract-questions M19 (d)).
+- Rules the stand-in cannot provoke (a crash inside the swap, a holding
+  area emptied, the slow timer) are proven on traces written by hand,
+  once broken and once kept, in the unit tests of check.rs; the
+  scenarios the rulings name as tests are in tests/rulings.rs, with the
+  outcome each ruling states.
+- The stand-in sends a write only when Hearth can take it, deletes a
+  folder child by child unless nothing below it changed since the base
+  (3.5), and records each round's commit as a step, so that the synced
+  tree is seen to change at an engine's step.
+- The merge hands on a synced state for a listed item only while the
+  device holds the item. An item the outcome leaves on Hearth alone
+  (moved there into a folder that waits for its name) has none, or the
+  next merge deletes it on Hearth as if the person had (seed 8712).
+- Names outside sync are left out of what is compared (R21), not out
+  of the disk: an ignored file holds its name on the volume, and an
+  item of Hearth's that wants that name waits or keeps the name it has
+  (seed 9809). And a folder kept for its ignored files is one folder
+  with Hearth's new folder of that name (seed 9168; 3.5, "folder and
+  folder").
+- In the stand-in a file whose entry Hearth has deleted is a new entry
+  when it is sent again (R22 part 1: no id twice). Its trees share ids
+  between devices and Hearth, so this has to be said; an engine gets it
+  from Hearth.
+- After a replaced root or a lost database the version check counts as
+  "still somewhere" only what Hearth's files hold or a device holds as
+  a file of its own: another device's synced copy stands for Hearth's
+  file and nothing more.
+
+## 2026-11-25: the model's listings name their side; a trace is bounded (sync-model)
+
+- A listing in a trace is an item on a side (`trace::ListedAt`), not a
+  path. A device may hold another item at the very path of the Hearth
+  item it lists, and the checkers that had to guess the side from a
+  path had been loosened until they excused too much. An item that is
+  on both sides under two paths is a pair: the reason on the side
+  where the obstacle is, `other_name:<path>` on the other
+  (docs/model-needs.md).
+- What a reason explains and when it is true is one module
+  (`listing`), used by I8, I10 and the version check. A reason explains
+  only what its own rule says; one on the wrong side, or unknown, is
+  untrue. A checker is never relaxed because a case is hard to judge:
+  every allowance names its rule or ruling beside it.
+- A person's act meets a device's disk as the volume itself compares
+  names (`name::volume_key`, the table of sync.md 3.8). The engine's
+  key (`name::name_key`) is its estimate (R7) and is used only where
+  the plan has the engine decide by it. The two differ exactly where
+  R4 arises, which no generated scenario could reach before.
+- A runner is bounded by design: it ends a run that does not come to
+  rest with `Event::Stuck`, which I7 reports, and the trees of a
+  trace's snapshots are shared (`trace::Shared`), so a trace costs
+  memory for what changed. No run is cut silently or by a memory cap.
+- The test stand-in is held to the documents like an engine: where a
+  seed shows it breaking one, it is fixed. Without its history it
+  forgets which of its files are Hearth's entries elsewhere (its trees
+  share node ids, an engine's do not).
+- Every failure of a random run is kept in
+  crates/model/tests/regressions.rs as its shrunk scenario; a scenario
+  there is never edited to pass.
+- Clippy's pedantic lints are on in crates/model (the library and its
+  tests), each exception at its item with the reason.
+
 ## 2026-11-24: the core follows the rulings R1 to R19 (sync.md 3.17)
 
 - Case folding (R7): Unicode simple case folding, statuses C and S of
@@ -106,6 +198,13 @@ seed archive), and the archive keeps scenario text that anyone can read,
 edit and replay with this crate alone. The model does not call the
 core's `guarantees` functions (docs/observation.md 4): two independent
 judgements are the check.
+
+The model's name keys follow Unicode 18.0.0 (sync.md 3.17, R7): case
+folding from the pinned compiler's lower-case mapping (Rust 1.100.0)
+plus the table of characters whose simple folding differs, and NFC from
+unicode-normalization 0.1.26; both are that version, and a test in
+crates/model fails if either changes. The core's keys must use the same
+version (R7); a change is a migration of its database.
 
 ## 2026-11-24: crash dumps, large files, the mirror's one route
 

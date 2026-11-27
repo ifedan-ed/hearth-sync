@@ -8,6 +8,13 @@
 //! caller's test still fails. It is not proptest's shrinker: the
 //! scenario's own text form is what is shrunk and saved, so the archive
 //! needs nothing but this crate to replay.
+//!
+//! Invariants of this module:
+//!
+//! - The result always fails the caller's test when the input did, and
+//!   is the input itself when it did not.
+//! - The caller's test is run at most `budget` times beyond the first.
+//! - Every candidate ends in `settle` when the input does.
 
 use crate::scenario::{Act, AdminOp, FaultOp, Op, Scenario, Side};
 
@@ -121,8 +128,9 @@ fn mentions_device(op: &Op, device: &str) -> bool {
         Op::Person {
             side: Side::Device(d),
             ..
-        } => d == device,
-        Op::Fault { device: d, .. } | Op::Confirm { device: d } => d == device,
+        }
+        | Op::Fault { device: d, .. }
+        | Op::Confirm { device: d } => d == device,
         _ => false,
     }
 }

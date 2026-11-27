@@ -5,6 +5,24 @@
 //! Sources: docs/sync-api.md section 13 (Hearth's rules), docs/sync.md
 //! 3.8 (devices, case, Unicode, Windows) and 3.5.1 (conflict copy names).
 //! Each rule below names its sentence. Nothing here asks the engine.
+//!
+//! Invariants of this module:
+//!
+//! - Every function is pure: the same name gives the same answer, with
+//!   no state and no input but its arguments.
+//! - Hearth's names are judged in the form given; a device's name is
+//!   judged in NFC, the form the engine writes ([`hearth_refuses_local`],
+//!   [`device_refuses`]).
+//! - [`name_key`] is the engine's estimate of when a volume holds two
+//!   names as one (NFC, plus simple case folding on case-insensitive
+//!   volumes, sync.md 3.17 R7); [`volume_key`] is what the volume itself
+//!   does (3.8, the table). Names the volume holds as one have one
+//!   `name_key` too; the reverse does not hold (R4).
+//! - [`conflict_name`] and [`parse_conflict_name`] are inverses for every
+//!   name the first makes, and a made name never passes the byte limit
+//!   it was given unless the marker and extension alone do.
+//! - The Unicode version is pinned ([`UNICODE_VERSION`]); a test fails
+//!   when the compiler or the normalisation crate moves it.
 
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
@@ -15,12 +33,14 @@ pub const HEARTH_NAME_BYTES_MAX: usize = 250;
 /// A name in Unicode Normalization Form C. Hearth stores and compares
 /// names in this form (sync-api 13); devices are compared to it by it
 /// (sync.md 3.8, I8).
+#[must_use]
 pub fn nfc(name: &str) -> String {
     name.nfc().collect()
 }
 
 /// The same name decomposed (NFD): what an HFS+ volume hands back for a
 /// composed name (sync.md 3.8, the volume table).
+#[must_use]
 pub fn nfd(name: &str) -> String {
     name.nfd().collect()
 }
@@ -54,6 +74,7 @@ pub enum HearthRefusal {
 impl HearthRefusal {
     /// The reason's wire name (sync-api 13), used in listings and the
     /// scenario text.
+    #[must_use]
     pub fn code(self) -> &'static str {
         match self {
             HearthRefusal::NotNfc => "not_nfc",
@@ -103,6 +124,7 @@ pub fn hearth_refuses(name: &str) -> Option<HearthRefusal> {
 /// the engine sends the NFC form (sync.md 3.8: "A local file created in
 /// NFD is uploaded under its NFC name"), so normalisation itself is never
 /// the reason.
+#[must_use]
 pub fn hearth_refuses_local(name: &str) -> Option<HearthRefusal> {
     hearth_refuses(&nfc(name))
 }
@@ -137,6 +159,7 @@ impl Volume {
     ];
 
     /// The name used in the scenario text.
+    #[must_use]
     pub fn code(self) -> &'static str {
         match self {
             Volume::Ext4 => "ext4",
@@ -148,17 +171,20 @@ impl Volume {
     }
 
     /// The volume named `code`, the inverse of [`Volume::code`].
+    #[must_use]
     pub fn from_code(code: &str) -> Option<Volume> {
         Volume::ALL.into_iter().find(|v| v.code() == code)
     }
 
     /// Whether `a` and `A` are one name here (sync.md 3.8 table).
+    #[must_use]
     pub fn case_insensitive(self) -> bool {
         !matches!(self, Volume::Ext4)
     }
 
     /// Whether names Windows refuses are refused here (sync.md 3.8,
     /// "Names Windows refuses"; NTFS and FAT are the Windows volumes).
+    #[must_use]
     pub fn windows_names(self) -> bool {
         matches!(self, Volume::Ntfs | Volume::Fat)
     }
@@ -194,6 +220,7 @@ pub enum DeviceRefusal {
 
 impl DeviceRefusal {
     /// The reason's name in listings and the scenario text.
+    #[must_use]
     pub fn code(self) -> &'static str {
         match self {
             DeviceRefusal::WindowsCharacter => "windows_character",
@@ -207,6 +234,7 @@ impl DeviceRefusal {
 /// Whether `volume` cannot hold `name` (sync.md 3.8 "Names Windows
 /// refuses" and "Long paths"). The name is the one written locally, which
 /// is the NFC form (3.8: "Locally the engine writes the NFC form").
+#[must_use]
 pub fn device_refuses(volume: Volume, name: &str) -> Option<DeviceRefusal> {
     if volume.windows_names() {
         if name.chars().any(|c| {
@@ -265,6 +293,25 @@ pub fn name_key(volume: Volume, name: &str) -> String {
     }
 }
 
+/// The key a volume itself holds two names as one by: what its file
+/// system does, by the table of sync.md 3.8. It is not [`name_key`]: that
+/// one is the engine's estimate, "never the truth" (3.17, R7), and the
+/// two differ exactly where R4 arises. A volume that keeps bytes as
+/// given (ext4; NTFS and FAT apart from case) holds a composed and a
+/// decomposed spelling as two names, which the engine's key calls one.
+///
+/// - ext4: case sensitive, bytes as given: the name itself.
+/// - NTFS, FAT: case insensitive, bytes as given: case folded, not
+///   normalised.
+/// - APFS, HFS+: case insensitive, compare normalised: NFC, case folded.
+pub fn volume_key(volume: Volume, name: &str) -> String {
+    match volume {
+        Volume::Ext4 => name.to_string(),
+        Volume::Ntfs | Volume::Fat => name.chars().map(simple_fold).collect(),
+        Volume::Apfs | Volume::HfsPlus => nfc(name).chars().map(simple_fold).collect(),
+    }
+}
+
 /// Unicode simple case folding of one character (sync.md 3.8 names
 /// "Unicode simple folding"). For almost every character this is its
 /// lower case when that is one character; the exceptions below are the
@@ -301,12 +348,15 @@ fn simple_fold(c: char) -> char {
 
 /// Whether the engine keeps `name` for itself in a folder (`at_root`:
 /// the sync root itself) and never syncs an entry so named there
-/// (sync-api 13, "The engine's own names"; sync.md 3.7): `.hearthsync` at
-/// the root, and anything ending `.hearthtmp` in any folder, since the
-/// engine's temporary files sit beside their targets wherever those are
-/// (docs/contract-questions.md M14).
-pub fn is_engine_name(name: &str, at_root: bool) -> bool {
-    (at_root && name == ".hearthsync") || name.ends_with(".hearthtmp")
+/// (sync-api 13; sync.md 3.17, R14): `.hearthsync` at the root, and
+/// anything ending `.hearthtmp` in any folder, compared as `volume`
+/// compares names.
+#[must_use]
+pub fn is_engine_name(name: &str, at_root: bool, volume: Volume) -> bool {
+    // "Compared as the volume compares names" (3.17, R14).
+    let key = name_key(volume, name);
+    (at_root && key == name_key(volume, ".hearthsync"))
+        || key.ends_with(&name_key(volume, ".hearthtmp"))
 }
 
 /// A name split into stem and extension for a conflict copy. The
@@ -314,6 +364,7 @@ pub fn is_engine_name(name: &str, at_root: bool) -> bool {
 /// the last character (".bashrc" and "notes." have none). The documents do
 /// not define the split; docs/contract-questions.md M2 records this
 /// reading.
+#[must_use]
 pub fn split_extension(name: &str) -> (&str, &str) {
     match name.rfind('.') {
         Some(i) if i > 0 && i + 1 < name.len() => (&name[..i], &name[i..]),
@@ -321,13 +372,13 @@ pub fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
-/// The device name as it appears in a conflict copy: "cut to 30
-/// characters and cleaned of characters any OS refuses" (sync.md 3.5.1).
-/// Cleaning removes the Windows characters and controls (the union of
-/// what the volumes of 3.8 refuse) and then trailing dots and spaces;
-/// cutting is by characters, after cleaning.
+/// The device name as it appears in a conflict copy (sync.md 3.17, R3):
+/// the name in NFC; `< > : " / \ | ? *` and control characters removed;
+/// cut to 30 characters (Unicode scalar values); leading spaces and
+/// trailing dots and spaces removed; `device` when nothing is left.
+#[must_use]
 pub fn conflict_device_label(device: &str) -> String {
-    let cleaned: String = device
+    let cleaned: String = nfc(device)
         .chars()
         .filter(|c| {
             !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
@@ -336,7 +387,78 @@ pub fn conflict_device_label(device: &str) -> String {
         })
         .collect();
     let cut: String = cleaned.chars().take(30).collect();
-    cut.trim_end_matches(['.', ' ']).to_string()
+    let trimmed = cut.trim_start_matches(' ').trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "device".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// The Unicode version the name keys follow: 18.0.0 (sync.md 3.17, R7:
+/// the engine and the model use one version, and changing it is a
+/// migration of the engine's database). Case folding comes from the
+/// standard library's lower-case mapping plus the table in `simple_fold`,
+/// so it is the pinned compiler's version (Rust 1.100.0); NFC comes from
+/// unicode-normalization 0.1.26, the same version. A test fails when
+/// either changes, so the change is made on purpose.
+pub const UNICODE_VERSION: (u8, u8, u8) = char::UNICODE_VERSION;
+
+/// The ignore rules every root starts with (sync.md 3.14, exactly), in
+/// gitignore syntax, matched against names with exact case. Ignored names
+/// are outside sync in both directions (3.17, R16).
+pub const DEFAULT_IGNORES: &[&str] = &[
+    "~$*",
+    ".~lock.*#",
+    "*.tmp",
+    ".DS_Store",
+    "Thumbs.db",
+    "desktop.ini",
+    "*.hearthtmp",
+    "/.hearthsync/",
+];
+
+/// Whether a name at a place is ignored by the default rules (sync.md
+/// 3.14). `at_root`: the item is directly in the sync root; `is_folder`:
+/// it is a folder (the rule `/.hearthsync/` names a folder at the root).
+/// The patterns are matched as gitignore matches a single name: `*`
+/// stands for any run of characters, everything else is literal, case
+/// exact.
+#[must_use]
+pub fn is_ignored(name: &str, at_root: bool, is_folder: bool) -> bool {
+    DEFAULT_IGNORES
+        .iter()
+        .any(|pattern| match pattern.strip_prefix('/') {
+            Some(rooted) => {
+                let (body, dir_only) = match rooted.strip_suffix('/') {
+                    Some(b) => (b, true),
+                    None => (rooted, false),
+                };
+                at_root && (!dir_only || is_folder) && glob(body, name)
+            }
+            None => glob(pattern, name),
+        })
+}
+
+/// A gitignore single-name match with `*` as the only wildcard (the
+/// default list uses no other).
+fn glob(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || name.len() < first.len() + last.len() || !name.ends_with(last) {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for middle in &parts[1..parts.len() - 1] {
+        match rest.find(middle) {
+            Some(i) => rest = &rest[i + middle.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 /// A civil date and time, for the stamp of a conflict copy.
@@ -361,22 +483,27 @@ impl Stamp {
     /// change (microseconds since 1970 UTC, sync-api 1.6) and
     /// `utc_offset_secs` the device's offset from UTC. "The time is the
     /// local file's last change, in local time" (sync.md 3.5.1).
+    #[must_use]
     pub fn local(unix_micros: i64, utc_offset_secs: i64) -> Stamp {
         let secs = unix_micros.div_euclid(1_000_000) + utc_offset_secs;
         let days = secs.div_euclid(86_400);
         let rem = secs.rem_euclid(86_400);
         let (year, month, day) = civil_from_days(days);
+        // `rem` is in 0..86400, so each part fits (the zero is never
+        // taken).
+        let part = |n: i64| u32::try_from(n).unwrap_or(0);
         Stamp {
             year,
             month,
             day,
-            hour: (rem / 3600) as u32,
-            minute: (rem % 3600 / 60) as u32,
-            second: (rem % 60) as u32,
+            hour: part(rem / 3600),
+            minute: part(rem % 3600 / 60),
+            second: part(rem % 60),
         }
     }
 
     /// `yyyy-MM-dd HH.mm.ss`: "with dots, never colons" (3.5.1).
+    #[must_use]
     pub fn text(&self) -> String {
         format!(
             "{:04}-{:02}-{:02} {:02}.{:02}.{:02}",
@@ -386,7 +513,7 @@ impl Stamp {
 }
 
 /// Days since 1970-01-01 to (year, month, day) in the proleptic Gregorian
-/// calendar (H. Hinnant's public-domain algorithm "civil_from_days").
+/// calendar (H. Hinnant's public-domain algorithm `civil_from_days`).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -395,8 +522,10 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    // A day of 1 to 31 and a month of 1 to 12 by the algorithm, so both
+    // fit (the zero is never taken).
+    let d = u32::try_from(doy - (153 * mp + 2) / 5 + 1).unwrap_or(0);
+    let m = u32::try_from(if mp < 10 { mp + 3 } else { mp - 9 }).unwrap_or(0);
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
@@ -409,6 +538,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// `max_bytes` is the tighter of Hearth's 250 bytes and the device's own
 /// limit; the model passes Hearth's, because a copy is uploaded and must
 /// be a name Hearth keeps (I9: copies sync as ordinary files).
+#[must_use]
 pub fn conflict_name(
     original: &str,
     device: &str,
@@ -453,6 +583,7 @@ pub struct ConflictName {
 /// Reads `name` as a conflict copy name, or `None` when it is not one.
 /// Used by the checkers to find copies in an observed tree whatever the
 /// engine's clock said.
+#[must_use]
 pub fn parse_conflict_name(name: &str) -> Option<ConflictName> {
     let open = name.rfind(" (conflict ")?;
     let close = open + name[open..].find(')')?;
@@ -503,6 +634,7 @@ fn is_stamp(s: &str) -> bool {
 
 /// Whether `copy` is a well-formed conflict copy name of `original` made
 /// by `device` (any stamp, any number). The stem may be shortened.
+#[must_use]
 pub fn is_conflict_copy_of(copy: &str, original: &str, device: &str) -> bool {
     let Some(parsed) = parse_conflict_name(copy) else {
         return false;
@@ -630,6 +762,49 @@ mod tests {
         assert_eq!(conflict_device_label("My:PC|"), "MyPC");
         assert_eq!(conflict_device_label(&"x".repeat(40)).len(), 30);
         assert_eq!(conflict_device_label("Laptop. "), "Laptop");
+        assert_eq!(conflict_device_label("  Lap"), "Lap");
+        assert_eq!(conflict_device_label("::"), "device");
+        assert_eq!(conflict_device_label("Cafe\u{301}"), "Caf\u{E9}");
+        assert_eq!(
+            conflict_device_label(&"\u{E9}".repeat(31)).chars().count(),
+            30
+        );
+    }
+
+    /// R7: one Unicode version, changed on purpose only. Raising the
+    /// compiler changes it: update this, docs/decisions.md, and tell the
+    /// core (its database's name keys migrate).
+    #[test]
+    fn unicode_version_is_the_named_one() {
+        assert_eq!(UNICODE_VERSION, (18, 0, 0));
+        // NFC's tables come from the normalisation crate: the same version.
+        assert_eq!(unicode_normalization::UNICODE_VERSION, UNICODE_VERSION);
+    }
+
+    #[test]
+    fn default_ignores() {
+        for (name, root, folder) in [
+            ("~$Budget.xlsx", false, false),
+            (".~lock.a.odt#", false, false),
+            ("x.tmp", false, false),
+            (".DS_Store", false, false),
+            ("Thumbs.db", false, false),
+            ("desktop.ini", false, false),
+            ("a.hearthtmp", false, false),
+            (".hearthsync", true, true),
+        ] {
+            assert!(is_ignored(name, root, folder), "{name}");
+        }
+        for (name, root, folder) in [
+            ("thumbs.db", false, false),
+            ("x.TMP", false, false),
+            (".hearthsync", false, true),
+            (".hearthsync", true, false),
+            ("tmp", false, false),
+            (".~lock.a.odt", false, false),
+        ] {
+            assert!(!is_ignored(name, root, folder), "{name}");
+        }
     }
 
     #[test]
