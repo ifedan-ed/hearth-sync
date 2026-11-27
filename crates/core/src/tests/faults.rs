@@ -2273,3 +2273,133 @@ fn e31_one_file_planned_again_and_again_is_counted_once() {
     assert!(w.remote.files().is_empty());
     assert!(e.store().mass_counts().expect("ok").is_empty(), "settled");
 }
+
+/// E24 from the simulator (quick seed 93): the device's synced, unchanged
+/// `d2/f7.txt` was turned into a folder on Hearth; the engine moved the
+/// file into the holding area and flushed only the folder it left, then
+/// a power cut came (with the root's vanishing, in the simulator). A file
+/// system commits a rename with the folder it enters, so the cut put the
+/// file back at its name, while the store had already forgotten it: the
+/// next scan found a new file beside Hearth's folder of its name, and it
+/// was sent up as a conflict copy holding content nobody had any more.
+/// Every rename now flushes both folders before it is recorded (E28).
+#[test]
+fn e24_a_synced_file_hearth_retyped_is_never_sent_up_after_a_power_cut() {
+    use crate::tree::OpKind;
+    let (mut w, mut e) = synced(
+        9241,
+        VolumeRules::LINUX,
+        &[(&["d2", "f7.txt"], b"c5"), (&["f6.txt"], b"c4")],
+    );
+    w.remote.client_delete(&["d2", "f7.txt"]);
+    w.remote.client_write(&["d2", "f7.txt", "in.txt"], b"c9");
+    e.notify(Event::RemoteHint);
+    // Step until the file's removal from the device is done.
+    let mut seen = false;
+    let mut steps = 0;
+    loop {
+        step_or_wake(&mut w, &mut e);
+        let deleting = e
+            .store()
+            .ops()
+            .expect("ok")
+            .iter()
+            .any(|o| o.kind == OpKind::DeleteLocal);
+        seen |= deleting;
+        if seen && !deleting {
+            break;
+        }
+        steps += 1;
+        assert!(steps < BOUND, "the file is taken off the device");
+    }
+    let undone = w.fs.power_cut();
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let copies: Vec<String> = w
+        .remote
+        .files()
+        .into_keys()
+        .filter(|k| k.contains(" (conflict "))
+        .collect();
+    assert!(copies.is_empty(), "sent up as a copy: {copies:?}");
+    assert_eq!(undone, 0, "a rename recorded done was not durable");
+    assert_eq!(
+        w.fs.read_file(&["d2", "f7.txt", "in.txt"]).as_deref(),
+        Some(&b"c9"[..])
+    );
+}
+
+/// E24's date: a conflict copy made on Hearth was named after Hearth's
+/// modification time, and an entry Hearth dated zero or 1970 (as the test
+/// kit's Hearth dates every file it makes) gave a copy named
+/// "1970-01-01". Such a time is replaced by the clock's now (3.15), for
+/// the copy's name as for a downloaded file.
+#[test]
+fn e24_a_copy_of_an_entry_hearth_dated_1970_is_named_by_the_clock() {
+    let (mut w, mut e) = setup(9242, VolumeRules::LINUX);
+    w.remote.client_write(&["x"], b"from hearth");
+    w.fs.mkdir_all(&["x"]);
+    w.fs.write(&["x", "in.txt"], b"from the disk");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let copies: Vec<String> = w
+        .remote
+        .files()
+        .into_keys()
+        .filter(|k| k.contains(" (conflict "))
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(
+        !copies[0].contains("1970"),
+        "named from a zero time: {copies:?}"
+    );
+    let today = crate::names::format_date(
+        w.clock.now_ns().div_euclid(1_000_000_000)
+            + i64::from(w.clock.utc_offset_s(w.clock.now_ns())),
+    );
+    assert!(copies[0].contains(&today), "{copies:?} not dated {today}");
+}
+
+/// E28 from the simulator (quick seed 165): another device deleted the
+/// folder `d12`; this device took its three files away, each moved into
+/// the holding area with only the folder it left flushed, and settled.
+/// A power cut then undid two of the moves, and the rescan sent
+/// `d12/m0.txt` up again, a content the other person had deleted. Every
+/// rename now flushes the folder it enters as well as the one it left,
+/// before it is recorded; here also a move that follows Hearth's.
+#[test]
+fn e28_removals_and_moves_survive_a_power_cut_after_they_are_recorded() {
+    let (mut w, mut e) = synced(
+        9281,
+        VolumeRules::LINUX,
+        &[
+            (&["d12", "m0.txt"], b"c71"),
+            (&["d12", "m1.txt"], b"c72"),
+            (&["d12", "m2.txt"], b"c73"),
+            (&["a", "f.txt"], b"moved"),
+            (&["b", "keep.txt"], b"k"),
+        ],
+    );
+    w.remote.client_delete(&["d12"]);
+    w.remote.client_move(&["a", "f.txt"], &["b", "f.txt"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let undone = w.fs.power_cut();
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(
+        !w.remote.files().keys().any(|k| k.starts_with("d12")),
+        "sent up again: {:?}",
+        w.remote.files().keys().collect::<Vec<_>>()
+    );
+    assert_eq!(w.remote.read_path(&["a", "f.txt"]), None);
+    assert_eq!(
+        w.fs.read_file(&["b", "f.txt"]).as_deref(),
+        Some(&b"moved"[..])
+    );
+    assert_eq!(undone, 0, "a rename recorded done was not durable");
+}

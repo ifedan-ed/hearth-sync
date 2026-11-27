@@ -52,7 +52,7 @@ use super::scan::read_hash;
 use super::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
-use crate::fs::{FsError, layout};
+use crate::fs::{FsError, FsResult, layout};
 use crate::ids::{FileId, Hash, Kind, NodeId, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
@@ -244,6 +244,47 @@ pub(super) fn is_removal(kind: OpKind) -> bool {
             | OpKind::DeleteRemote
             | OpKind::DeleteRemoteFolder
     )
+}
+
+/// Makes a rename durable (E28): flushes the folder it entered and, when
+/// it is another, the folder it left. A file system commits a rename with
+/// the folder it enters (ext4's directory journal; the simulator's disk
+/// does the same), so a flush of the folder left alone lets a power cut
+/// undo the rename after the journal recorded it done: a file moved into
+/// the holding area came back at its old name with no node, and was sent
+/// up again as somebody's new file (E24, E28). The caller records the
+/// rename as done only after this returns `Ok`; on an error the operation
+/// stays as it was and its next try flushes again.
+pub(super) fn flush_rename(env: &mut Env<'_>, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
+    let entered = to.parent();
+    if let Some(d) = &entered {
+        env.fs.sync_dir(d)?;
+    }
+    let left = from.parent();
+    if left != entered
+        && let Some(d) = &left
+    {
+        env.fs.sync_dir(d)?;
+    }
+    Ok(())
+}
+
+/// The end of 1970 in microseconds: a time from Hearth at or before it is
+/// "zero or 1970" (3.15).
+const END_OF_1970_US: i64 = 365 * 86_400 * 1_000_000;
+
+/// A modification time Hearth gave (µs), as the engine uses it: written
+/// on a downloaded file, or dated into the name of a conflict copy made on
+/// Hearth. Zero or 1970 is no real time (a client that never set one, the
+/// Nextcloud client's history in the plan's section 9), so it is replaced
+/// by the clock's now (3.15): never a file dated 1970, never a copy named
+/// "1970-01-01" (E24).
+fn hearth_mtime_ns(mtime_us: i64, now_ns: i64) -> i64 {
+    if mtime_us > END_OF_1970_US {
+        mtime_us.saturating_mul(1000)
+    } else {
+        now_ns
+    }
 }
 
 /// The contract's file condition from the planner's condition.
@@ -1428,13 +1469,7 @@ impl<S: Store> Engine<S> {
                     );
                 }
                 let now = env.clock.now_ns();
-                let mtime_ns = if r.mtime_us > 0 {
-                    r.mtime_us.saturating_mul(1000)
-                } else {
-                    // A zero or 1970 time from Hearth is replaced by now
-                    // (3.15).
-                    now
-                };
+                let mtime_ns = hearth_mtime_ns(r.mtime_us, now);
                 if let Err(e) = env.fs.set_meta(&temp, mtime_ns, r.exec) {
                     return fail(Fail::fs(&e));
                 }
@@ -1575,8 +1610,10 @@ impl<S: Store> Engine<S> {
         let Some(name) = target.file_name().cloned() else {
             return fail(Fail::replan());
         };
-        if let Some(dir) = target.parent() {
-            let _ = env.fs.sync_dir(&dir);
+        // The temp file's rename into place is durable before the file is
+        // recorded as synced there.
+        if let Err(e) = flush_rename(env, &layout::temp_for(op.id), target) {
+            return fail(Fail::fs(&e));
         }
         let l = match self.fresh_local(
             env,
@@ -1758,8 +1795,15 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        if let Some(dir) = target.parent() {
-            let _ = env.fs.sync_dir(&dir);
+        // Both renames durable before the new file is recorded as synced
+        // and the old one as kept aside: the swap (the temp folder and the
+        // target's) and the old file's move from the temp name to its place
+        // aside (E28).
+        let temp = layout::temp_for(op.id);
+        if let Err(e) =
+            flush_rename(env, &temp, &target).and_then(|()| flush_rename(env, &temp, &aside))
+        {
+            return fail(Fail::fs(&e));
         }
         let new_l = match self.fresh_local(
             env,
@@ -2625,8 +2669,10 @@ impl<S: Store> Engine<S> {
                 s.local_file_id = new_l.file_id;
                 b.push(Write::PutSynced(s));
             }
-            if let Some(d) = to.parent() {
-                let _ = env.fs.sync_dir(&d);
+            // The rename is durable before its new place is recorded
+            // (E28): both folders, when it crossed from one to another.
+            if let Err(e) = flush_rename(env, &from, &to) {
+                return fail(Fail::fs(&e));
             }
             Ok(Outcome::Done(b))
         };
@@ -2836,6 +2882,15 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         let done = |me: &mut Self, env: &mut Env<'_>, held: LocalPath| -> EngineResult<Outcome> {
+            // The file leaves its folder for good only once the rename is
+            // durable in both (E24, E28): before, a power cut could put it
+            // back at its name after the node was forgotten, to be found
+            // as a new file and sent up as a conflict copy. On a failed
+            // flush the operation stays at its rename, whose next try
+            // finds the file aside and flushes again.
+            if let Err(e) = flush_rename(env, &path, &held) {
+                return fail(Fail::fs(&e));
+            }
             // R37: "Hearth's trash has it" only when a `trashed` marker
             // took the entry, never from the mount's `trash` flag: what
             // left any other way (removed behind Hearth's back, a name
@@ -2931,12 +2986,7 @@ impl<S: Store> Engine<S> {
         };
         self.commit(vec![Write::PutOp(op.clone()), Write::PutTransfer(t)])?;
         match env.fs.rename_noreplace(&path, &held) {
-            Ok(()) => {
-                if let Some(d) = path.parent() {
-                    let _ = env.fs.sync_dir(&d);
-                }
-                done(self, env, held)
-            }
+            Ok(()) => done(self, env, held),
             Err(e) => fail(Fail::fs(&e).rescan(l.parent)),
         }
     }
@@ -3132,7 +3182,12 @@ impl<S: Store> Engine<S> {
             Err(FsError::Exists) => return fail(Fail::new(Failure::Retry { after_s: None })),
             Err(e) => return fail(Fail::fs(&e).rescan(Some(parent))),
         }
-        let _ = env.fs.sync_dir(&dir);
+        // Not yet recorded under its new name: a failed flush leaves the
+        // node at its old name in the store, and the scan finds the file
+        // where it is (E28).
+        if let Err(e) = flush_rename(env, &path, &to) {
+            return fail(Fail::fs(&e).rescan(Some(parent)));
+        }
         let mut nl = l.clone();
         nl.name = LocalName::from_str_nfc(&name);
         nl.key = key_of_str(&name, &self.cfg.volume);
@@ -3178,7 +3233,7 @@ impl<S: Store> Engine<S> {
                     .map(|x| x.name)
             })
             .collect();
-        let at = r.mtime_us.saturating_mul(1000);
+        let at = hearth_mtime_ns(r.mtime_us, env.clock.now_ns());
         let local = at.div_euclid(1_000_000_000) + i64::from(env.clock.utc_offset_s(at));
         let max = self.name_limit();
         let mut name = None;

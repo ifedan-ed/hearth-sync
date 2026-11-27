@@ -136,6 +136,13 @@ pub trait Fs {
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Renames, failing with `Exists` if the target is taken (in any case
     /// or normalisation the volume treats as the same name).
+    ///
+    /// Not durable by itself: a file system commits a rename with the
+    /// folder it enters, so until that folder is flushed a power cut may
+    /// undo it. The engine records a rename across folders as done only
+    /// after `sync_dir` of the folder it entered and of the folder it left
+    /// (`engine::exec::flush_rename`, E28); an implementation must not
+    /// make either flush a no-op where the system has one.
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()>;
     /// Swaps two existing items atomically (RENAME_EXCHANGE, RENAME_SWAP,
     /// ReplaceFileW with a backup name).

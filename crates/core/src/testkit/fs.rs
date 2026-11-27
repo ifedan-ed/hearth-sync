@@ -1,8 +1,11 @@
 //! A small disk in memory, enough for the core's own tests: folders,
 //! files with inodes, times that move on every change, case-insensitive
-//! volumes, atomic exchange, and one injectable failure. The simulator's
-//! disk (hearth-sync-sim) is the full one, with power loss and per-OS
-//! behaviour.
+//! volumes, atomic exchange, one injectable failure, and the one part of
+//! power loss the engine's renames depend on: an engine's rename is
+//! durable only once the folder it entered is flushed, and `power_cut`
+//! undoes the ones that are not (as the simulator's disk and ext4's
+//! directory journal do). The simulator's disk (hearth-sync-sim) is the
+//! full one, with every kind of power loss and per-OS behaviour.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +19,17 @@ enum Content {
     File(Vec<u8>),
     Dir(BTreeMap<Vec<u8>, u128>),
     Link(String),
+}
+
+/// An engine's rename not yet durable: its arrival folder was not
+/// flushed since. A power cut puts the item back.
+#[derive(Clone, Debug)]
+struct Unflushed {
+    item: u128,
+    from_dir: u128,
+    from_name: Vec<u8>,
+    to_dir: u128,
+    to_name: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +69,9 @@ pub struct FakeFs {
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
     pub denied: Vec<LocalPath>,
+    /// The engine's renames whose arrival folder is not flushed yet,
+    /// oldest first.
+    unflushed: Vec<Unflushed>,
 }
 
 impl FakeFs {
@@ -84,7 +101,31 @@ impl FakeFs {
             fail_at: None,
             fail_call: None,
             denied: Vec::new(),
+            unflushed: Vec::new(),
         }
+    }
+
+    /// A power cut: every rename of the engine whose arrival folder was
+    /// not flushed since is undone, newest first (the item goes back to
+    /// the name it left, if that name is free). Returns how many.
+    pub fn power_cut(&mut self) -> usize {
+        let mut undone = 0;
+        for u in std::mem::take(&mut self.unflushed).into_iter().rev() {
+            let here = match self.inodes.get(&u.to_dir).map(|n| &n.content) {
+                Some(Content::Dir(m)) => m.get(&u.to_name) == Some(&u.item),
+                _ => false,
+            };
+            let free = match self.inodes.get(&u.from_dir).map(|n| &n.content) {
+                Some(Content::Dir(m)) => !m.contains_key(&u.from_name),
+                _ => false,
+            };
+            if here && free {
+                self.dir_mut(u.to_dir).remove(&u.to_name);
+                self.dir_mut(u.from_dir).insert(u.from_name, u.item);
+                undone += 1;
+            }
+        }
+        undone
     }
 
     fn now(&mut self) -> i64 {
@@ -305,9 +346,12 @@ impl FakeFs {
         }
     }
 
-    /// Renames or moves an item (the person's own rename).
+    /// Renames or moves an item (the person's own rename, durable at
+    /// once: the tests' power cuts are about the engine's).
     pub fn rename(&mut self, from: &[&str], to: &[&str]) {
+        let pending = self.unflushed.len();
         let _ = Fs::rename_noreplace(self, &LocalPath::from_strs(from), &LocalPath::from_strs(to));
+        self.unflushed.truncate(pending);
     }
 
     /// Makes a symbolic link.
@@ -503,7 +547,9 @@ impl Fs for FakeFs {
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("sync_dir")?;
-        self.resolve(path)?.ok_or(FsError::NotFound).map(|_| ())
+        let d = self.resolve(path)?.ok_or(FsError::NotFound)?;
+        self.unflushed.retain(|u| u.to_dir != d);
+        Ok(())
     }
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
@@ -528,7 +574,14 @@ impl Fs for FakeFs {
             });
         }
         self.dir_mut(fp).remove(&real);
-        self.dir_mut(tp).insert(tname, i);
+        self.dir_mut(tp).insert(tname.clone(), i);
+        self.unflushed.push(Unflushed {
+            item: i,
+            from_dir: fp,
+            from_name: real,
+            to_dir: tp,
+            to_name: tname,
+        });
         let t = self.now();
         if let Some(n) = self.inodes.get_mut(&i) {
             n.ctime_ns = t;

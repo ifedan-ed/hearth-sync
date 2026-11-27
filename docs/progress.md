@@ -2,6 +2,56 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, late night: E24 and E28, every rename durable before it is recorded (core-fix)
+
+- E24's cause (quick seed 93) is E28's (quick seed 165). The
+  simulator's root-vanish comes with a power cut of that disk. The engine
+  took a synced file away by a rename into the holding area and flushed
+  only the folder it left. A file system commits a rename with the
+  folder it enters (ext4's directory journal; the simulator's disk:
+  `commits_with` of a rename is its arrival folder). So the cut put the
+  file back at its name after the store had forgotten the node. The next
+  scan found a new file there and sent it up: in E24 as a conflict copy
+  beside the folder Hearth had made of its name, in E28 as a new file
+  that the other person had deleted.
+- Now every rename is flushed in the folder it entered and the folder it
+  left (`exec::flush_rename`) before it is recorded done: a download's
+  swap or rename into place, the old content's move aside, a local move
+  and its two steps, a delete into the holding area, a conflict copy set
+  aside, and an orphan taken into the holding area. A failed flush fails
+  the step, and its next try flushes again. The one exception is
+  `hold_recovered`, where both outcomes keep the file. `Fs::
+  rename_noreplace` says the same.
+- The copy's date (3.15): a conflict copy made on Hearth was named after
+  Hearth's mtime, so an entry Hearth dated zero or 1970 gave
+  "1970-01-01". Such a time is now replaced by the clock's now
+  (`hearth_mtime_ns`, also for a downloaded file's mtime, which before
+  took only an exact zero as no time).
+- The test kit's disk models the one part of power loss this depends on:
+  an engine's rename stays undoable until its arrival folder is flushed,
+  and `FakeFs::power_cut` undoes it.
+- Regressions in faults.rs: `e24_a_synced_file_hearth_retyped_is_never_
+  sent_up_after_a_power_cut` (with only the folder left flushed it fails
+  with "sent up as a copy: d2/f7 (conflict Laptop, 2026-11-25
+  14.03.22).txt"), `e24_a_copy_of_an_entry_hearth_dated_1970_is_named_
+  by_the_clock`, and `e28_removals_and_moves_survive_a_power_cut_after_
+  they_are_recorded` (a folder of three deleted on Hearth, and a move
+  that follows Hearth's; with only the folder left flushed it fails,
+  the folder's files sent up again).
+- The E24 and E28 seeds replay `ok` (scratch worktree of sim-fix 1c57f27
+  with this change). 20,000 cases of the four random-run properties
+  pass; 244 core tests; clippy clean. E28 is done with this; E29 and MQ9
+  are next in item 5.
+- E32 (quick seed 43), replayed: Lap downloaded c9 (Desk's replace,
+  whose answer was lost) before the restore, and holds it when the
+  resync compares, so its conflict copy is what contract 6.8 asks for.
+  Desk's copy holds its c10. The lead ruled it a model finding; nothing
+  is changed in the engine for it.
+
+For the owner of crates/fs: an `Fs` implementation must make `sync_dir`
+a real flush where the system has one; the engine now relies on it after
+every rename, in both folders.
+
 ## 2026-11-27, late night: E31, the mass-change guard counts each item once (core-fix)
 
 - E31's seeds (quick 101 and 85, "51 of 1") pass on 14d1f06 already.

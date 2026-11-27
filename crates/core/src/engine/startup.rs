@@ -279,6 +279,12 @@ impl<S: Store> Engine<S> {
         if env.fs.rename_noreplace(place, &held).is_err() {
             return Ok(false);
         }
+        // Flushed before it is recorded held (E28). A failed flush does
+        // not stop the record: the file is in the holding area now, and a
+        // power cut that undoes the rename puts it back at the temp place,
+        // which the next start takes in again as an orphan. Either way it
+        // is kept and listed, never removed.
+        let _ = super::exec::flush_rename(env, place, &held);
         let now = env.clock.now_ns();
         let hash = super::scan::read_hash(env, &held, meta.size, self.cfg.range_size).ok();
         let mut b = vec![Write::PutHeld(crate::tree::HeldRow {
