@@ -50,7 +50,7 @@ Done:
 Results, on the engine and model of main with this simulator (commands
 through `ci/cargo.sh`, build volume of this worktree):
 
-- `test --release -p hearth-sync-sim --features model`: unit 67 (the
+- `test --release -p hearth-sync-sim --features model`: unit 68 (the
   server's table tests, the judge's, the disk's, the scenario reader's,
   the lists'), archive 1 (4 seeds: 3 fixed, 1 open, each as its file
   says), corpus 1 (208 named scenarios, 41,663 engine steps, 112
@@ -73,14 +73,19 @@ through `ci/cargo.sh`, build volume of this worktree):
   warnings` with the pedantic set (the crate's own lint table): clean.
   `fmt --all --check`: clean.
 - `determinism --count 50 --model`: 50 seeds run twice, 0 differed.
-  The quick set run three times in separate processes gave the same
+  The quick set run four times in separate processes gave the same
   outcomes and step counts.
 - `clippy --workspace --all-targets -- -D warnings` (the build without
   the feature, as CI runs it): clean.
 - The mutation check (`MUTANT_SEEDS=30 tools/mutants.py`, 208 named
   scenarios and 30 seeds per mutant): the unmutated engine NOT CAUGHT;
   five of seven mutants CAUGHT AS MEANT (three of them were not caught
-  at all at the review); MUTANTSLINE
+  at all at the review); a sixth, skip-upload-rehash, was caught only
+  by I8, which showed that no judge looked at what an upload announces:
+  the link now does (I5), and the mutant is CAUGHT AS MEANT; the
+  seventh, missing-root-as-empty, is NOT CAUGHT because it does no harm
+  (the engine's other root guards hold), as the review found. The table
+  is in docs/sim-findings.md.
 
 Waiting for the other two branches (then: rebase, adapt, run the full
 sets, rewrite the three lists):
