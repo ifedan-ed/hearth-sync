@@ -719,7 +719,15 @@ impl Gen {
                     }
                     _ => AdminOp::Restart,
                 };
+                // A restore brings Hearth back to an older day, which reads
+                // to every device as a mass change (3.11, R22): the person
+                // answers each pause before the round settles, as the
+                // simulator's generator does (the lead's MG1).
+                let restored = op == AdminOp::Restore;
                 self.ops.push(Op::Admin(op));
+                if restored {
+                    return After::Confirm;
+                }
             }
             Pattern::MassDelete => {
                 let side = Side::Web;
@@ -1012,6 +1020,42 @@ mod tests {
             }
         }
         assert!(into > 0 && out_of > 0, "into {into}, out of {out_of}");
+    }
+
+    /// The lead's MG1 (the simulator's quick seeds 119 and 147): a
+    /// restore reads as a mass change to every device, so every device
+    /// is confirmed after it and before the round's `settle`.
+    #[test]
+    fn mg1_every_device_is_confirmed_after_a_restore() {
+        let mut restores = 0;
+        for seed in 0..3000 {
+            let s = generate(seed, &GenConfig::small());
+            let mut waiting: Option<std::collections::BTreeSet<String>> = None;
+            for op in &s.ops {
+                match op {
+                    Op::Admin(AdminOp::Restore) => {
+                        restores += 1;
+                        waiting = Some(
+                            s.devices
+                                .iter()
+                                .map(|d| d.name.clone())
+                                .collect::<std::collections::BTreeSet<_>>(),
+                        );
+                    }
+                    Op::Confirm { device } => {
+                        if let Some(w) = waiting.as_mut() {
+                            w.remove(device);
+                        }
+                    }
+                    Op::Settle => {
+                        let left = waiting.take().unwrap_or_default();
+                        assert!(left.is_empty(), "seed {seed}: {left:?} not confirmed");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(restores > 0);
     }
 
     #[test]
