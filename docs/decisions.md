@@ -386,6 +386,13 @@ edit and replay with this crate alone. The model does not call the
 core's `guarantees` functions (docs/observation.md 4): two independent
 judgements are the check.
 
+The model's name keys follow Unicode 18.0.0 (sync.md 3.17, R7): case
+folding from the pinned compiler's lower-case mapping (Rust 1.100.0)
+plus the table of characters whose simple folding differs, and NFC from
+unicode-normalization 0.1.26; both are that version, and a test in
+crates/model fails if either changes. The core's keys must use the same
+version (R7); a change is a migration of its database.
+
 ## 2026-11-24: crash dumps, large files, the mirror's one route
 
 - Two crash dumps (13 MB each) were committed in crates/core. Removed in
