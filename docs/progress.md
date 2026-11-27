@@ -2,6 +2,83 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27: the review's blocking faults and the lost file of the kill stage (core-fix)
+
+Branch core-fix from core-rulings at a6e7a02 (f6d546f, the uncompiled
+WIP, is left alone). Built against the same contract text as
+core-rulings; `CONTRACT` is not moved. Not merged; waits for its review.
+Each fix has a regression test named after it in
+crates/core/src/tests/faults.rs.
+
+Done, from docs/reviews/2026-11-27-core.md (branch review-core):
+
+- 1: a folder's pending listing (`list: true`, or a folder from another
+  mount) is a row (`FolderListRow`, store schema 3, both stores), written
+  in the batch that moves the cursor past its upsert and removed in the
+  batch that applies its last page. Planning and every removal not yet
+  begun wait for it; rule 7 waits for it too. A stop at any step between
+  the feed page and the listing's end loses nothing.
+- 2: the root marker and volume are checked at every read of the root,
+  before a pass journals a removal, a replace or a move on Hearth, and
+  before each step of one (I6); a root emptied under a running engine
+  pauses with nothing sent.
+- 3: the mass-change count spans passes and stops (`MassCountRow`), from
+  the last settle or the person's approval of that mount and side, so
+  R1 holds for any tree size; the denominator is kept for the counting.
+- 5: a folder restored from the trash, found again by its trash mark, is
+  listed; so is a folder held only as departed that comes back.
+- 6: the slow timer retries only what waits for a lock or a quota (R25);
+  an `infected` upload is not sent again unchanged.
+- 8: an answer of the feed or the tree under another epoch than the
+  mount's is not applied and starts the resync without the base.
+- 9: a local removal names Hearth's side as planned (none, or the
+  content for a folder no longer synced) and is planned again when that
+  changed before it ran.
+- 10: the adoption of orphan temps stays pending, with a backoff, until
+  the temp folder was read and every orphan moved; no download starts
+  meanwhile.
+- 11: a file at a mount's root with no base is adopted only on two
+  known, equal hashes.
+- 14 and note 21: the host's loop in docs/core-design.md never waits
+  past `wake_at`; `NotAsked` says to sleep until `wake_at`.
+
+The lead's fault from the strict kill stage (the cause of its "lost
+file"): a base records as agreed only what Hearth confirmed. After an
+upload the base is at the place sent (the old base's for a replace, the
+target for a new file), with the content sent; after a move on Hearth
+and a folder made there, at the place sent; after a download over a
+synced file, at the old base's place, with the etag the read was
+conditioned on. A rename by the person between planning and the step
+is then a local move sent to Hearth, never undone.
+
+A delete on Hearth (file or folder) is not sent when the item is on the
+device again (made again or put back after the plan): the step hands it
+back to the planner.
+
+A new random-run property, `random_changes_during_a_sync_converge_and_
+lose_nothing`, applies a second batch of the person's changes after a
+random number of steps of the sync (between a plan and its steps). It
+found the open fault below.
+
+OPEN, found by that property and kept as the failing test
+`props::regression_a_folder_made_again_before_its_delete_is_sent`: the
+person deletes folder `b`, and two steps into the sync makes `b/f.txt`
+again. The run settles with `b/f.txt` on the device only, and no node
+for `b` or `b/f.txt` in the store (Hearth's `b` was deleted, its content
+in Hearth's trash). The check before the folder's delete is not enough:
+the scan made new nodes for the remade folder, and something removed
+them. Not yet found. The property fails on it at 2,000 cases; the three
+older properties pass at 2,000.
+
+Not done here, and why:
+
+- 4, 7, 12, 13, 16, 17 and the holding area's other findings rest on
+  the holding area, which R52 (Hearth 87046eee, 8102312a) removes: they
+  are redone with R52.
+- 15 (clippy's pedantic group for the workspace) stays the separate
+  commit the hand-off names.
+- 18, 19 and the notes: open.
+
 ## 2026-11-27: the engine follows R20 to R41 and contract (f), (g) (core-rulings)
 
 Built against the contract's working text in the Hearth repository with

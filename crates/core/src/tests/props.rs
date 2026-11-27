@@ -382,6 +382,62 @@ fn random_case(
     e.notify(Event::WatcherOverflow);
     e.notify(Event::RemoteHint);
     let e = run_checked(&mut w, e, crash, rules)?;
+    check_settled(&mut w, e, &saved, strict, seed)
+}
+
+/// Random changes, then more changes by the person after `after` steps of
+/// the sync they started: renames, edits and deletes land between a
+/// plan and its steps, and the scans that see them run between the two
+/// (the end-to-end kill stage's lost file: a base written at the local
+/// row's new place, and the person's rename undone).
+fn midway_case(
+    rules: VolumeRules,
+    seed: u64,
+    locals: &[Change],
+    remotes: &[Change],
+    later: &[Change],
+    after: usize,
+) -> Result<(), TestCaseError> {
+    let strict = !rules.case_insensitive;
+    let mut w = World::new(seed, rules);
+    let mut saved = initial(&mut w);
+    let e = Engine::new(MemStore::new(), World::config(rules)).expect("ok");
+    let mut e = run_checked(&mut w, e, None, rules)?;
+    let mut written = Vec::new();
+    for c in locals {
+        apply_local(&mut w, c, &mut written);
+    }
+    // Saved is what the engine saw at rest; what the person wrote now and
+    // removes again before the engine looked is not (I1's "saved"). So
+    // only what is still on disk after the later changes counts.
+    for c in remotes {
+        apply_remote(&mut w, c, &mut saved);
+    }
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    for _ in 0..after {
+        if e.step(&mut w.env()).expect("ok") != crate::engine::StepOutcome::Worked {
+            break;
+        }
+    }
+    for c in later {
+        apply_local(&mut w, c, &mut written);
+    }
+    saved.extend(w.fs.user_files().into_values());
+    e.notify(Event::WatcherOverflow);
+    let e = run_checked(&mut w, e, None, rules)?;
+    check_settled(&mut w, e, &saved, strict, seed)
+}
+
+/// What a settled run must show: converged (or, on a case-insensitive
+/// volume, every difference listed), nothing saved lost, and quiet.
+fn check_settled(
+    w: &mut World,
+    e: Engine<MemStore>,
+    saved: &[Vec<u8>],
+    strict: bool,
+    seed: u64,
+) -> Result<(), TestCaseError> {
     let obs = e.observe().expect("ok");
     if strict {
         let problems: Vec<_> = obs
@@ -390,7 +446,14 @@ fn random_case(
             .map(|p| (p.kind, p.path.clone()))
             .collect();
         prop_assert!(problems.is_empty(), "problems: {:?}", problems);
-        prop_assert_eq!(w.fs.user_files(), w.remote.files(), "seed {}", seed);
+        prop_assert_eq!(
+            w.fs.user_files(),
+            w.remote.files(),
+            "seed {}\n{:#?}\n{:#?}",
+            seed,
+            obs.nodes,
+            obs.ops
+        );
         let v = guarantees::i8_converged(&obs);
         prop_assert!(v.is_empty(), "I8: {:?}", v);
     } else {
@@ -452,6 +515,20 @@ proptest! {
         random_case(VolumeRules::WINDOWS, seed, &locals, &remotes, crash)?;
     }
 
+    /// Random changes, and more by the person while the sync they started
+    /// runs (between a plan and its steps): converge and lose nothing.
+    /// (That a rename then stays is the named tests' in tests/faults.rs.)
+    #[test]
+    fn random_changes_during_a_sync_converge_and_lose_nothing(
+        seed in any::<u64>(),
+        locals in proptest::collection::vec(change(), 0..6),
+        remotes in proptest::collection::vec(change(), 0..6),
+        later in proptest::collection::vec(change(), 1..6),
+        after in 1usize..60,
+    ) {
+        midway_case(VolumeRules::LINUX, seed, &locals, &remotes, &later, after)?;
+    }
+
     /// Random changes with a name the rules ignore and a share on another
     /// storage (the rulings R21 and R23, and moves between mounts).
     #[test]
@@ -500,6 +577,26 @@ proptest! {
 /// case-insensitive volume, the second onto a name the first one left
 /// (`b/F.txt` is `b/f.txt` there). Both nodes changed names in one read
 /// of the folder, and the store refused the batch (a name key held twice).
+/// Shrunk from `random_changes_during_a_sync_converge_and_lose_nothing`:
+/// the person deletes folder `b`, and makes `b/f.txt` again two steps into
+/// the sync. The folder's delete was sent although the scan had found the
+/// folder on the device again, and the new file never reached Hearth.
+/// OPEN: the check before the delete is made (`op_delete_remote_folder`),
+/// and the case still fails: the nodes the scan made for the remade
+/// folder and its file are gone from the store when the run settles.
+#[test]
+fn regression_a_folder_made_again_before_its_delete_is_sent() {
+    midway_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::DeleteFolder(1)],
+        &[],
+        &[Change::Write(1, 0, 0)],
+        2,
+    )
+    .expect("converges and loses nothing");
+}
+
 #[test]
 fn regression_two_moves_pass_a_name_in_one_read() {
     let r = random_case(

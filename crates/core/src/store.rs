@@ -20,8 +20,8 @@ use std::fmt;
 use crate::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use crate::names::NameKey;
 use crate::tree::{
-    ConflictRow, HeldRow, LocalRow, MountRow, NodeRecord, OpRow, ProblemRow, RemoteRow, Subject,
-    SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, HeldRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow,
+    ProblemRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
 };
 
 #[cfg(any(test, feature = "testkit"))]
@@ -162,6 +162,15 @@ pub enum Write {
     Unselect(NodeId),
     /// The person chose to sync it again.
     Reselect(NodeId),
+    /// Insert or replace a folder's pending listing (by mount and folder).
+    PutFolderList(FolderListRow),
+    /// Remove a folder's pending listing: it was read to its last page, or
+    /// is not needed any more.
+    DelFolderList(MountId, RemoteId),
+    /// Insert or replace the mass-change count of a mount and side.
+    PutMassCount(MassCountRow),
+    /// Remove the mass-change count of a mount and side.
+    DelMassCount(MountId, Side),
 }
 
 /// A list of writes applied all or nothing.
@@ -256,6 +265,10 @@ pub trait Store {
     fn synced_trashed(&self) -> StoreResult<Vec<NodeId>>;
     /// Folders the person chose not to sync.
     fn unselected(&self) -> StoreResult<Vec<NodeId>>;
+    /// Every folder listing not yet read to its end, by mount and folder.
+    fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>>;
+    /// Every mass-change count, by mount and side.
+    fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
     /// Applies a batch: every write or none.
     fn apply(&mut self, batch: Batch) -> StoreResult<()>;
     /// Makes the next `apply` calls fail at their `n`-th write (counting
