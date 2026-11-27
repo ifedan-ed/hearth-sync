@@ -40,6 +40,13 @@ import os, shutil, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXEC = "crates/core/src/engine/exec.rs"
 SCAN = "crates/core/src/engine/scan.rs"
+STARTUP = "crates/core/src/engine/startup.rs"
+OVERLAY = "crates/core/src/engine/overlay.rs"
+ROOT_AS_EMPTY = (
+    SCAN,
+    "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.pause = Some(PauseReason::RootUnavailable);\n                return Ok(());",
+    "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.mark_missing(dir)?;\n                return Ok(());",
+)
 
 # name: (what the defect is, the guarantees meant to catch it, [(file, old, new)])
 MUTANTS = {
@@ -52,14 +59,32 @@ MUTANTS = {
     "drop-conflict-copy": (
         "a replaced local file that differs from the base is held, not kept as a conflict copy",
         ["I2", "I9"],
-        [(EXEC, "let aside = if synced_old || old_hash == new_hash {",
-                "let aside = if true || synced_old || old_hash == new_hash {")],
+        [(EXEC, "let aside = if is_synced || old_hash == new_hash {",
+                "let aside = if true || is_synced || old_hash == new_hash {")],
     ),
     "missing-root-as-empty": (
         "a sync root that cannot be listed is read as a folder whose contents were deleted",
         ["I6"],
-        [(SCAN, "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.pause = Some(PauseReason::RootUnavailable);\n                return Ok(());",
-                "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.mark_missing(dir)?;\n                return Ok(());")],
+        [ROOT_AS_EMPTY],
+    ),
+    "no-root-guard": (
+        "as missing-root-as-empty, and the check of the root's marker and volume always says the root is ours",
+        ["I6", "I1"],
+        [ROOT_AS_EMPTY,
+         (STARTUP, "    pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {\n",
+                   "    pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {\n        if env.fs.volume().is_ok() || env.fs.volume().is_err() {\n            return Ok(true);\n        }\n")],
+    ),
+    "blind-retry-after-412": (
+        "a replace refused 412 is sent again at once with the etag the refusal carried (R27)",
+        ["I3"],
+        [(EXEC, "                env.remote\n                    .replace_content(&r.id, &cond, &body, expect, mtime_us)\n            }\n        };",
+                "                match env.remote.replace_content(&r.id, &cond, &body, expect, mtime_us) {\n                    Err(e) if e.code() == Some(&ErrorCode::Precondition) => {\n                        match e.entry().and_then(|x| x.etag.clone()) {\n                            Some(etag) => env.remote.replace_content(\n                                &r.id,\n                                &FileCondition::IfMatch(etag),\n                                &body,\n                                expect,\n                                mtime_us,\n                            ),\n                            None => Err(e),\n                        }\n                    }\n                    other => other,\n                }\n            }\n        };")],
+    ),
+    "synced-from-the-feed": (
+        "what Hearth reports for a file is taken as the synced content without a download (R27, second rule)",
+        ["I3", "I5"],
+        [(OVERLAY, "        rec.remote = Some(row.clone());\n        self.nodes.insert(n, Some(rec));\n        self.writes.push(Write::PutRemote(row));",
+                   "        if let (Some(s), Some(h)) = (rec.synced.as_mut(), row.hash) {\n            if s.kind == row.kind {\n                s.hash = Some(h);\n                s.remote_etag = row.etag.clone();\n                self.writes.push(Write::PutSynced(s.clone()));\n            }\n        }\n        rec.remote = Some(row.clone());\n        self.nodes.insert(n, Some(rec));\n        self.writes.push(Write::PutRemote(row));")],
     ),
     "ignore-precondition": (
         "a 412 on an upload is taken as success whatever Hearth holds",
@@ -83,8 +108,8 @@ MUTANTS = {
     "folder-delete-ignores-412": (
         "a folder delete refused because something below changed is taken as done",
         ["I8", "I1", "I3"],
-        [(EXEC, "// Something below changed since the cursor: child by child.\n                self.split_deletes.insert(op.node);\n                return fail(Fail::remote(&e));",
-                "// MUTANT: taken as done.")],
+        [(EXEC, "                self.split_deletes.insert(op.node);\n                self.wake.insert(rec.mount.clone());\n                return fail(Fail::remote(&e));",
+                "                // MUTANT: taken as done.")],
     ),
 }
 

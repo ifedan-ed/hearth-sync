@@ -122,7 +122,10 @@ impl Hearth {
                     return Some(refuse0(422, "infected"));
                 }
                 Refusal::Quota if covers && kind == WriteKind::Content => {
-                    return Some(refuse0(507, "quota"));
+                    let storage = self
+                        .split_path(path)
+                        .map_or("home:1", |(m, _)| m.storage.as_str());
+                    return Some(super::over_quota(storage));
                 }
                 _ => {}
             }
@@ -144,7 +147,7 @@ impl Hearth {
     pub(crate) fn quota_check(&self, storage: &str, adding: u64) -> RemoteResult<()> {
         match self.quota {
             Some(q) if storage == "home:1" && self.used().saturating_add(adding) > q => {
-                Err(refuse0(507, "quota"))
+                Err(super::over_quota(storage))
             }
             _ => Ok(()),
         }

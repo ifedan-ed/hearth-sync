@@ -60,6 +60,9 @@ impl Store for SimStore {
     fn node(&self, node: NodeId) -> StoreResult<Option<NodeRecord>> {
         self.inner.node(node)
     }
+    fn synced_trashed(&self) -> StoreResult<Vec<NodeId>> {
+        self.inner.synced_trashed()
+    }
     fn node_by_remote(&self, id: &RemoteId) -> StoreResult<Option<NodeId>> {
         self.inner.node_by_remote(id)
     }

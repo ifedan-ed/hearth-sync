@@ -382,7 +382,8 @@ fn swap_window_named(
 /// that is a rename of the person's file, never a replace, and it is
 /// allowed while the node exists.) When the observation after the step
 /// could not be read, nothing can be said and the place is allowed.
-fn named_by_journal(p: &LocalPath, after: Option<&Observation>) -> bool {
+#[must_use]
+pub fn named_by_journal(p: &LocalPath, after: Option<&Observation>) -> bool {
     let Some(obs) = after else { return true };
     let folder = p.parent().unwrap_or_else(LocalPath::root);
     if obs

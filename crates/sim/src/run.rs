@@ -53,7 +53,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use hearth_sync_core::engine::{EngineError, Event, PauseReason, StepOutcome};
+use hearth_sync_core::engine::{EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::guarantees::{self, DiskFile, Violation};
 use hearth_sync_core::ids::Hash;
 use hearth_sync_core::names::LocalPath;
@@ -237,6 +237,9 @@ struct Device {
     quiet: bool,
     /// The last step was idle and a wait followed it.
     waited: bool,
+    /// The time (ns on the device's clock) the last wait said Hearth may
+    /// be asked again, when it could not be asked or did not answer.
+    retry_at: Option<i64>,
     /// A cut inside the n-th write of the database is armed.
     store_cut: Option<u32>,
     /// The watcher misses the next change.
@@ -391,6 +394,7 @@ impl<'r> World<'r> {
                     paused: None,
                     quiet: false,
                     waited: false,
+                    retry_at: None,
                     store_cut: None,
                     watcher_miss: false,
                     missed_until: None,
@@ -535,16 +539,65 @@ impl<'r> World<'r> {
             random: &mut dev.random,
             scheduler: &mut dev.sched,
         };
-        let out = engine.step(&mut env);
+        let mut out = engine.step(&mut env);
         let mut newly_paused = None;
+        // The host's half of an idle engine (docs/core-design.md, "What a
+        // host must do"): ask the wait once, then sleep until the earliest
+        // of the engine's timer and the time the wait named, never calling
+        // either again before one of them has blocked.
+        let mut wait_line = None;
+        if matches!(out, Ok(StepOutcome::Idle { .. })) && !dev.waited {
+            let mut env = Env {
+                fs: &mut dev.disk,
+                remote: &mut dev.link,
+                clock: &*dev.clock,
+                random: &mut dev.random,
+                scheduler: &mut dev.sched,
+            };
+            dev.waited = true;
+            dev.retry_at = None;
+            wait_line = Some(match engine.wait_remote(&mut env, 0) {
+                Ok(WaitOutcome::Answered { news: true }) => {
+                    dev.waited = false;
+                    "idle, waited: news"
+                }
+                Ok(WaitOutcome::Answered { news: false }) => "idle, waited",
+                Ok(WaitOutcome::NotAsked) => "idle, not asked",
+                Ok(WaitOutcome::BackingOff { until_ns }) => {
+                    dev.retry_at = Some(until_ns);
+                    "idle, backing off"
+                }
+                Ok(WaitOutcome::Unreachable { retry_at_ns }) => {
+                    dev.retry_at = Some(retry_at_ns);
+                    "idle, waited: unreachable"
+                }
+                Ok(WaitOutcome::Paused(p)) => {
+                    out = Ok(StepOutcome::Paused(p));
+                    "idle, waited: paused"
+                }
+                // The state database failed: as from `step`.
+                Err(e) => {
+                    out = Err(e);
+                    "idle, the wait failed"
+                }
+            });
+        }
         let line = match &out {
             Ok(StepOutcome::Worked) => {
                 dev.waited = false;
                 "worked".to_owned()
             }
+            Ok(StepOutcome::Idle { .. }) if wait_line.is_some() => {
+                wait_line.unwrap_or_default().to_owned()
+            }
             Ok(StepOutcome::Idle { wake_at }) => {
-                let wake_at = *wake_at;
-                if dev.waited {
+                // The earliest of the engine's timer and the retry time
+                // the last wait named.
+                let wake_at = match (*wake_at, dev.retry_at.take()) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                {
                     // Idle twice with a wait between: quiet, unless a timer
                     // of a retry is near (within the longest backoff, five
                     // minutes: docs/sync.md 3.10); then time moves on to
@@ -563,20 +616,6 @@ impl<'r> World<'r> {
                             dev.quiet = true;
                             "quiet".to_owned()
                         }
-                    }
-                } else {
-                    let mut env = Env {
-                        fs: &mut dev.disk,
-                        remote: &mut dev.link,
-                        clock: &*dev.clock,
-                        random: &mut dev.random,
-                        scheduler: &mut dev.sched,
-                    };
-                    let r = engine.wait_remote(&mut env, 0);
-                    dev.waited = true;
-                    match r {
-                        Ok(()) => "idle, waited".to_owned(),
-                        Err(e) => format!("idle, wait failed: {e}"),
                     }
                 }
             }
@@ -664,12 +703,6 @@ impl<'r> World<'r> {
         // each is that device's write, recorded now and judged with that
         // device's next step.
         self.note_joins();
-        for l in &logged {
-            self.record(SimEvent::Request {
-                device: name.clone(),
-                logged: l.clone(),
-            });
-        }
         let power_cut = death == Some(Death::PowerCut);
         self.sabotage(d, death.is_some());
         if let Some(death) = death {
@@ -687,8 +720,24 @@ impl<'r> World<'r> {
                 }
             }
         }
+        // The step is recorded with the engine's state after it: what a
+        // step committed (its synced tree, its listings) shows at a step
+        // of that engine, never first at somebody else's
+        // (docs/model-needs.md, "One step").
+        for l in &logged {
+            self.record(SimEvent::Request {
+                device: name.clone(),
+                logged: l.clone(),
+            });
+        }
         let after_files = self.devices[d].disk.files();
-        self.record_disk(d, &before_files, &after_files);
+        let disk_changed = self.record_disk(d, &before_files, &after_files);
+        if logged.is_empty() && !disk_changed && before_obs != self.devices[d].obs {
+            self.record(SimEvent::Note {
+                device: name.clone(),
+                what: "commit".to_owned(),
+            });
+        }
         let mut requests = std::mem::take(&mut self.devices[d].joined);
         requests.extend(logged);
         let seen = StepSeen {
@@ -761,10 +810,11 @@ impl<'r> World<'r> {
         }
     }
 
-    /// Records what a step changed on a device's disk.
-    fn record_disk(&mut self, d: usize, before: &[DiskFile], after: &[DiskFile]) {
+    /// Records what a step changed on a device's disk; whether it
+    /// changed anything.
+    fn record_disk(&mut self, d: usize, before: &[DiskFile], after: &[DiskFile]) -> bool {
         if before == after {
-            return;
+            return false;
         }
         let name = self.devices[d].spec.name.clone();
         // An entry of the holding area that is on the disk no more was
@@ -782,6 +832,7 @@ impl<'r> World<'r> {
             device: name,
             what: judge::disk_change(before, after),
         });
+        true
     }
 
     /// Reads the engine's observation of device `d`.
@@ -899,6 +950,12 @@ impl<'r> World<'r> {
                 "{name}: the state database is lost before the restart"
             ));
             self.lose_database(d);
+            // The second half of `crash-db-lost`, at the moment it
+            // happens: a recorder is told of it as of a deleted database.
+            self.record(SimEvent::Fault {
+                device: name,
+                fault: Fault::DbDeleted,
+            });
         }
     }
 
@@ -991,7 +1048,10 @@ impl<'r> World<'r> {
                 let applied = self.admin(a);
                 self.log(format!("  applied {applied}"));
                 self.note_hearth_contents();
-                self.record(SimEvent::Admin(a.clone()));
+                self.record(SimEvent::Admin {
+                    op: a.clone(),
+                    applied,
+                });
             }
             Op::Fault { device, fault } => {
                 self.fault(device, fault, &op_text(op));
@@ -1340,7 +1400,10 @@ impl<'r> World<'r> {
                 *dev.fired.entry("watcher-miss").or_default() += 1;
                 dev.missed_until = Some(now_ns.saturating_add(rescan_ns));
             } else if let Some(e) = dev.engine.as_mut() {
-                for p in touched {
+                // A host drops what its watcher says of the engine's own
+                // folder (docs/core-design.md, "What a host must do").
+                let own = |p: &LocalPath| p.0.first().is_some_and(|n| n.0 == b".hearthsync");
+                for p in touched.into_iter().filter(|p| !own(p)) {
                     e.notify(Event::FolderChanged(
                         p.parent().unwrap_or_else(LocalPath::root),
                     ));
@@ -1686,6 +1749,9 @@ impl<'r> World<'r> {
                 break;
             }
             if let Some(looping) = self.proven_loop() {
+                self.record(SimEvent::Stuck {
+                    reason: looping.detail.clone(),
+                });
                 self.find(Judge::World, None, looping);
                 return;
             }
@@ -1711,6 +1777,9 @@ impl<'r> World<'r> {
                     .take(4)
                     .map(|(n, what)| format!("{n} x {what}"))
                     .collect();
+                self.record(SimEvent::Stuck {
+                    reason: format!("not settled within {bound} steps"),
+                });
                 self.find(
                     Judge::World,
                     None,
@@ -1868,11 +1937,13 @@ impl<'r> World<'r> {
                     scheduler: &mut dev.sched,
                 };
                 match e.step(&mut env) {
-                    Ok(StepOutcome::Idle { .. }) => {
-                        if let Err(err) = e.wait_remote(&mut env, 0) {
-                            errors.push(format!("the wait failed: {err}"));
+                    Ok(StepOutcome::Idle { .. }) => match e.wait_remote(&mut env, 0) {
+                        Ok(WaitOutcome::Paused(p)) => {
+                            errors.push(format!("paused ({})", pause_word(&p)));
                         }
-                    }
+                        Ok(_) => {}
+                        Err(err) => errors.push(format!("the wait failed: {err}")),
+                    },
                     Ok(StepOutcome::Worked) => {}
                     Ok(StepOutcome::Paused(p)) => {
                         errors.push(format!("paused ({})", pause_word(&p)));
@@ -1980,7 +2051,6 @@ pub fn pause_word(p: &PauseReason) -> &'static str {
         PauseReason::ClientRefused(_) => "client_refused",
         PauseReason::ApiVersion => "api_version",
         PauseReason::DiskFull => "disk_full",
-        PauseReason::NoHomeMount => "no_home_mount",
     }
 }
 

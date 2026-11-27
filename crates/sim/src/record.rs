@@ -40,8 +40,14 @@ pub enum SimEvent {
         /// Whether it happened.
         applied: bool,
     },
-    /// The operator acted.
-    Admin(Admin),
+    /// The operator acted; `applied` is false when the act changed
+    /// nothing (its target was not there).
+    Admin {
+        /// What.
+        op: Admin,
+        /// Whether it changed anything.
+        applied: bool,
+    },
     /// A fault was set or happened.
     Fault {
         /// Which device.
@@ -73,8 +79,23 @@ pub enum SimEvent {
         /// Which device.
         device: String,
     },
+    /// An engine committed something that changes what it shows of
+    /// itself (its synced tree, its listings) in a step with no request
+    /// and no change on disk.
+    Note {
+        /// Which device.
+        device: String,
+        /// For people reading a counterexample.
+        what: String,
+    },
     /// The run is settled: faults stopped, every device quiet.
     Settled,
+    /// The run passed a bound (a settle that does not end, a proven
+    /// loop) and stops here.
+    Stuck {
+        /// Which bound, for people.
+        reason: String,
+    },
 }
 
 /// One device as a recorder may see it.

@@ -281,24 +281,53 @@ fills the new fields.
 
 ## Questions for the contract
 
-### C1. A backup restored twice gives ids out twice
+### C1. A backup restored twice gives ids out twice (sections 1.4 and 6.8)
 
-6.8 moves the id sequences on by 2^32 from the value the restore brought
-back. Restore one backup, let the server make entries, and restore the
-same backup again: the sequence is moved to the same place both times,
-and the second lineage is given the ids of the first. 1.4 promises that
-never happens, a restore included. The simulated server keeps 1.4 (it
-leaps from the highest id any lineage was given); the real server can
-only do so if what it leaps from is kept where a restore does not reach,
-as the lineage value is.
+- The text. 1.4: an id the server gave out before a restore "is not
+  given to another entry after it". 6.8: making new epochs "moves on
+  every sequence that entry ids, mount ids and device ids are made
+  from, by 2^32", and the bound stated is that the lost lineage "would
+  have had to make more than 2^32 entries between the backup and the
+  restore to be reached".
+- The case. A backup B holds the sequence at s. Restore B: the sequence
+  becomes s + 2^32, and the server gives out s + 2^32, s + 2^32 + 1 and
+  so on. Restore the same B again (the first restore did not help, or a
+  second fault): the sequence is s again, and new epochs move it to
+  s + 2^32 again. The third lineage is given the ids of the second.
+- Reading one: 6.8's mechanism is the rule, and 1.4 holds only for one
+  restore of any one backup. Then 1.4 and 6.6 rule 9 should say so, and
+  a device must expect an id it holds to name another entry after any
+  epoch change (it does drop its ids then: R22 part 2; what is left is
+  an id held in another mount whose epoch did not change).
+- Reading two: 1.4 is the rule. Then what the sequence leaps from must
+  be kept where a restore does not reach, as the lineage value is (the
+  highest id ever given, or a count of restores, beside the outside
+  lineage value), and 6.8 should say "from the highest value any
+  lineage reached".
+- The simulated server meanwhile: reading two. It leaps from the highest
+  id any lineage was given (`Hearth::new_epochs`), so `admin restore`
+  never gives an id twice. Ids given twice are produced only by
+  `admin restore-by-hand`, in the window 6.8 itself names.
 
-### C2. The order of the checks before a join
+### C2. The order of the checks at a finish with chunks missing (section 10.5)
 
-10.5: the errors are checked in the table's order, "except that the
-target and the conditions are first checked before the chunks are
-joined". With chunks missing and a condition that no longer holds, is
-the answer 409 `upload_incomplete` or 412? The simulated server checks
-the target and conditions first.
+- The text. "Errors (in the order they are checked, except that the
+  target and the conditions are first checked before the chunks are
+  joined, as at the start ...)": the table then lists 404 `upload_gone`,
+  409 `upload_incomplete`, 422 `hash_mismatch`, 422 `infected`, and the
+  target's and conditions' errors.
+- The case. A session with chunks missing whose condition no longer
+  holds (the file was replaced meanwhile) is asked to finish.
+- Reading one: the early check of the target and conditions comes
+  before everything but `upload_gone`. The answer is 412, and the
+  device plans again and aborts (R26).
+- Reading two: the early check comes before the join only; a session
+  that cannot be joined yet is told so first. The answer is 409
+  `upload_incomplete` with the missing numbers; the device sends them
+  and learns of the 412 at its next finish, after sending bytes that
+  can no longer be used.
+- The simulated server meanwhile: reading one (`upload_finish` checks
+  the target and conditions, then the chunks).
 
 ## What the observation does not carry
 

@@ -24,8 +24,12 @@
 //! Invariants:
 //!
 //! - The trace is built from the world alone: the simulated disk and
-//!   Hearth, the requests, and the engine's documented observation. No
-//!   sentence of the engine or of a judge is read.
+//!   Hearth, the requests, and the engine's documented observation. Of
+//!   the engine's words one thing is read, the word a listing's reason
+//!   begins with, which docs/observation.md documents; no sentence of a
+//!   judge is read.
+//! - Every step is recorded with the state after it, and a tree that did
+//!   not change is the previous snapshot's own (`trace::share`).
 //! - A scenario the model has no words for is run without it and counted
 //!   as unjudged, with the reason; a scenario it should read and cannot
 //!   is a finding. No run loses its second judge silently.
@@ -33,8 +37,9 @@
 use std::collections::BTreeMap;
 
 use hearth_sync_core::guarantees::DiskFile;
-use hearth_sync_core::ids::Hash;
-use hearth_sync_core::observe::{NodeView, Observation};
+use hearth_sync_core::ids::{Hash, Kind as CoreKind, NodeId};
+use hearth_sync_core::names::LocalPath;
+use hearth_sync_core::observe::{NodeView, Observation, ProblemView};
 use hearth_sync_core::tree::ProblemKind;
 use hearth_sync_model::check::{CheckConfig, check_trace};
 use hearth_sync_model::generate::{GenConfig, generate};
@@ -44,7 +49,7 @@ use hearth_sync_model::tree::{Kind as MKind, PathTree};
 
 use crate::disk::{RootState, SimDisk};
 use crate::hearth::name_refusal;
-use crate::judge::{engine_path, holds_saved_content};
+use crate::judge::{engine_path, in_held, in_tmp, is_temp_name, named_by_journal};
 use crate::link::{CondFacts, Logged, Outcome, WriteFacts};
 use crate::record::{Recorder, SimEvent, WorldView};
 use crate::run::{Finding, Judge, RunConfig, RunReport, run};
@@ -65,19 +70,25 @@ pub fn model_scenario(seed: u64) -> Scenario {
         .unwrap_or_else(|e| panic!("the model's scenario text does not parse here: {e}\n{text}"))
 }
 
-/// Translates a fault the model does not know into one it does, if any.
-fn model_fault(f: &Fault) -> Option<Fault> {
-    Some(match f {
-        Fault::PowerCut(n) | Fault::StoreCut(n) | Fault::KillAtRequest(n) => {
-            Fault::Crash((*n).max(1))
-        }
-        Fault::Throttle(n) | Fault::Unavailable(n) | Fault::Draining(n) => Fault::Drop(*n),
-        Fault::ServerError(n) => Fault::LoseAnswer(*n),
-        Fault::Bitrot(n) => Fault::Corrupt(*n),
-        Fault::InUse(p) => Fault::Deny(p.clone()),
-        Fault::Duplicate(_) | Fault::WatcherOverflow | Fault::WatcherMiss => return None,
-        other => other.clone(),
-    })
+/// Translates a fault into the model's words: the faults it knows as
+/// they are, the simulator's own where the model has an equivalent, none
+/// where the fault leaves nothing for the model to see.
+fn model_faults(f: &Fault) -> Vec<Fault> {
+    match f {
+        // The process dies (and with `crash-db-lost` its database is lost
+        // before it starts again, which is told when it happens, as a
+        // deleted database).
+        Fault::PowerCut(n)
+        | Fault::StoreCut(n)
+        | Fault::KillAtRequest(n)
+        | Fault::CrashDbLost(n) => vec![Fault::Crash((*n).max(1))],
+        Fault::Throttle(n) | Fault::Unavailable(n) | Fault::Draining(n) => vec![Fault::Drop(*n)],
+        Fault::ServerError(n) => vec![Fault::LoseAnswer(*n)],
+        Fault::Bitrot(n) => vec![Fault::Corrupt(*n)],
+        Fault::InUse(p) => vec![Fault::Deny(p.clone())],
+        Fault::Duplicate(_) | Fault::WatcherOverflow | Fault::WatcherMiss => Vec::new(),
+        other => vec![other.clone()],
+    }
 }
 
 /// Whether the model can judge a scenario.
@@ -106,23 +117,21 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Admin::NewInstance | Admin::NewInstanceEmpty => Some("a rebuilt instance"),
             Admin::Unrefuse(_) => Some("a refusal lifted"),
             Admin::Quota(_) => Some("a quota"),
-            Admin::BackendChange(..)
-            | Admin::HashAll
-            | Admin::BackendRemove(_)
-            | Admin::BackendRetype(..) => Some("a change behind Hearth's back"),
-            Admin::StorageDown(_) | Admin::StorageUp(_) => Some("a storage that is down"),
-            Admin::ShareTopRename(..) => Some("a share's top renamed by its owner"),
-            Admin::RestoreByHand => Some("a restore without new epochs"),
+            // A file's bytes changed on the backend, its hash unknown
+            // until the hashing job runs: the model has delete and retype
+            // for the backend's acts (docs/model-needs.md), no word for
+            // this one.
+            Admin::BackendChange(..) | Admin::HashAll => {
+                Some("a file changed behind Hearth's back")
+            }
             Admin::ShareMove(..) | Admin::SharePerms(..) => Some("a mount changed"),
             Admin::Maintenance(_) => Some("maintenance"),
-            Admin::Wait(_) => Some("time passing"),
             // A right taken back is the mount's rights changing (contract
             // 5.2), which the model's `refuse ... forbidden` does not say.
             Admin::Refuse(_, crate::scenario::RefuseCode::Forbidden) => Some("a right taken back"),
             _ => None,
         },
         Op::Fault { fault, .. } => match fault {
-            Fault::NetworkChange => Some("a network change"),
             Fault::SignedOut
             | Fault::Revoked
             | Fault::ClientRefused
@@ -132,11 +141,36 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Fault::CorruptUpload(_) => Some("an upload altered in flight"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
             Fault::VolumeChanged => Some("another volume at the root"),
-            Fault::CrashDbLost(_) => Some("a crash with the database lost"),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// An operator's act in the model's words (docs/model-needs.md, "One
+/// step"): a restore is `admin restore` whether the server notices it or
+/// not; an act on the backend behind Hearth's back is the web person's
+/// `delete` or `retype`; a storage that is down, the owner's rename of a
+/// shared top and time passing change nothing a snapshot shows and are
+/// no event.
+fn model_op(a: &Admin) -> Option<Op> {
+    let web = |act: Act| Op::Person {
+        side: Side::Web,
+        act,
+    };
+    Some(match a {
+        Admin::RestoreByHand => Op::Admin(Admin::Restore),
+        Admin::BackendRemove(path) => web(Act::Delete { path: path.clone() }),
+        Admin::BackendRetype(path, content) => web(Act::Retype {
+            path: path.clone(),
+            content: content.clone(),
+        }),
+        Admin::StorageDown(_)
+        | Admin::StorageUp(_)
+        | Admin::ShareTopRename(..)
+        | Admin::Wait(_) => return None,
+        other => Op::Admin(other.clone()),
+    })
 }
 
 /// The scenario as the model can read it.
@@ -152,13 +186,20 @@ pub fn model_view(sc: &Scenario) -> ModelView {
             // a named scenario expects of the world at a point.
             Op::Run(_) | Op::Expect(_) => {}
             Op::Fault { device, fault } => {
-                if let Some(f) = model_fault(fault) {
+                ops.extend(model_faults(fault).into_iter().map(|f| Op::Fault {
+                    device: device.clone(),
+                    fault: f,
+                }));
+                // The lost database of `crash-db-lost` belongs in the
+                // model's scenario too, after the crash.
+                if matches!(fault, Fault::CrashDbLost(_)) {
                     ops.push(Op::Fault {
                         device: device.clone(),
-                        fault: f,
+                        fault: Fault::DbDeleted,
                     });
                 }
             }
+            Op::Admin(a) => ops.extend(model_op(a)),
             other => ops.push(other.clone()),
         }
     }
@@ -245,10 +286,6 @@ impl Names {
         Names(m)
     }
 
-    fn known(&self, h: &Hash) -> bool {
-        self.0.contains_key(h)
-    }
-
     fn name(&self, h: &Hash) -> String {
         self.0.get(h).cloned().unwrap_or_else(|| h.hex())
     }
@@ -286,14 +323,17 @@ impl TraceRecorder {
     }
 
     fn push(&mut self, event: mt::Event, world: &WorldView<'_>) {
-        let after = snapshot(world, &self.names);
+        // Trees are shared with the snapshot before (`trace::share`): a
+        // trace costs memory for what changed, not a world per step.
+        let previous = self.steps.last().map(|s| &s.after).or(self.start.as_ref());
+        let after = snapshot(world, &self.names, previous);
         self.steps.push(mt::Step { event, after });
     }
 }
 
 impl Recorder for TraceRecorder {
     fn start(&mut self, world: &WorldView<'_>) {
-        self.start = Some(snapshot(world, &self.names));
+        self.start = Some(snapshot(world, &self.names, None));
     }
 
     fn event(&mut self, e: SimEvent, world: &WorldView<'_>) {
@@ -309,18 +349,36 @@ impl Recorder for TraceRecorder {
                     world,
                 );
             }
-            SimEvent::Admin(a) => {
-                if let Some(a) = model_admin(&a) {
-                    self.push(mt::Event::Admin(a), world);
+            SimEvent::Admin { op, applied } => match model_op(&op) {
+                Some(Op::Admin(a)) => {
+                    if let Some(a) = model_admin(&a) {
+                        self.push(mt::Event::Admin(a), world);
+                    }
                 }
-            }
+                Some(Op::Person { side, act }) => {
+                    if let Some(act) = model_act(&act) {
+                        let side = model_side(&side);
+                        self.push(mt::Event::Person { side, act, applied }, world);
+                    }
+                }
+                _ => {}
+            },
             SimEvent::Fault { device, fault } => {
-                if let Some(f) = model_fault(&fault).and_then(|f| model_fault_op(&f)) {
+                for f in model_faults(&fault).iter().filter_map(model_fault_op) {
+                    let device = device.clone();
                     self.push(mt::Event::Fault { device, fault: f }, world);
                 }
             }
             SimEvent::Confirm { device } => self.push(mt::Event::Confirm { device }, world),
             SimEvent::Settled => self.push(mt::Event::Settled, world),
+            SimEvent::Stuck { reason } => self.push(mt::Event::Stuck { reason }, world),
+            SimEvent::Note { device, what } => self.push(
+                mt::Event::Engine {
+                    device,
+                    action: mt::EngineAction::Note(what),
+                },
+                world,
+            ),
             SimEvent::Disk { device, what } => self.push(
                 mt::Event::Engine {
                     device,
@@ -394,6 +452,7 @@ fn model_fault_op(f: &Fault) -> Option<ms::FaultOp> {
     Some(match f.clone() {
         Fault::Offline => ms::FaultOp::Offline,
         Fault::Online => ms::FaultOp::Online,
+        Fault::NetworkChange => ms::FaultOp::NetworkChange,
         Fault::Drop(n) => ms::FaultOp::Drop(n),
         Fault::Stall(n) => ms::FaultOp::Stall(n),
         Fault::LoseAnswer(n) => ms::FaultOp::LoseAnswer(n),
@@ -491,24 +550,36 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
     }
 }
 
-/// The model's snapshot of the whole world.
-fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
+/// The model's snapshot of the whole world. `previous` is the snapshot
+/// before it, whose trees are handed on where nothing changed in them.
+fn snapshot(
+    world: &WorldView<'_>,
+    names: &Names,
+    previous: Option<&mt::Snapshot>,
+) -> mt::Snapshot {
+    let shared = |before: Option<&mt::Shared>, tree: PathTree| match before {
+        Some(b) => mt::share(b, tree),
+        None => mt::Shared::new(tree),
+    };
     let h = world.hearth.borrow();
-    let mut server = mt::ServerView::default();
+    let mut tree = PathTree::default();
     for (p, v) in h.person_tree() {
-        server.tree.entries.insert(
-            p,
-            match v {
-                Some((hash, mtime)) => MKind::File {
-                    hash: names.name(&hash),
-                    mtime,
-                },
-                None => MKind::Folder,
+        let kind = match v {
+            Some((hash, mtime)) => MKind::File {
+                hash: names.name(&hash),
+                mtime,
             },
-        );
+            None => MKind::Folder,
+        };
+        tree.entries.insert(p, kind);
     }
-    server.versions = h.state.versions.iter().map(|x| names.name(x)).collect();
-    server.trash = h.trash_hashes().iter().map(|x| names.name(x)).collect();
+    let mut server = mt::ServerView {
+        tree: shared(previous.map(|p| &p.server.tree), tree),
+        versions: h.state.versions.iter().map(|x| names.name(x)).collect(),
+        // What the trash truly holds, whatever a mount's flag says (R37).
+        trash: h.trash_hashes().iter().map(|x| names.name(x)).collect(),
+        mounts: BTreeMap::new(),
+    };
     for m in h.state.mounts.iter().filter(|m| m.present) {
         server.mounts.insert(
             m.path.clone(),
@@ -524,24 +595,35 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
     drop(h);
     let mut devices = BTreeMap::new();
     for d in &world.devices {
+        let before = previous.and_then(|p| p.devices.get(d.name));
         let files = d.disk.files();
-        let mut v = mt::DeviceView {
-            tree: disk_tree(&files, &d.disk.folders(), names),
-            // The engine's holding area for I1 (sync.md 3.17, R17):
-            // `.hearthsync/held/`, `.hearthsync/tmp/` and a `*.hearthtmp`
-            // file beside a target, for files that were once at a real
-            // name (`judge::holds_saved_content`: a download in progress,
-            // an empty one just begun included, is no one's saved
-            // content). R24 asks the model to tell the temporary places
-            // from `held/`; the model on main has one list, so both are
-            // in it until the model's rework merges.
+        let (synced, remote_view, listed, paused) = match d.obs {
+            Some(obs) => from_observation(obs, d.disk, &files, names),
+            None => Default::default(),
+        };
+        let v = mt::DeviceView {
+            tree: shared(
+                before.map(|b| &b.tree),
+                disk_tree(&files, &d.disk.folders(), names),
+            ),
+            // The holding area proper, and apart from it the temporary
+            // places while an operation of the journal names them (R24;
+            // docs/model-needs.md).
             holding: files
                 .iter()
+                .filter(|f| in_held(&f.path))
+                .map(|f| names.name(&f.hash))
+                .collect(),
+            temporary: files
+                .iter()
                 .filter(|f| {
-                    engine_path(&f.path) && names.known(&f.hash) && holds_saved_content(d.disk, f)
+                    (in_tmp(&f.path) || is_temp_name(&f.path)) && named_by_journal(&f.path, d.obs)
                 })
                 .map(|f| names.name(&f.hash))
                 .collect(),
+            listed,
+            synced: shared(before.map(|b| &b.synced), synced),
+            remote_view: shared(before.map(|b| &b.remote_view), remote_view),
             root: match d.disk.root_state() {
                 RootState::Present => mt::RootState::Present,
                 // The model has no word for another volume; such a
@@ -550,11 +632,8 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
                 RootState::Replaced => mt::RootState::Replaced,
             },
             online: d.online,
-            ..mt::DeviceView::default()
+            paused,
         };
-        if let Some(obs) = d.obs {
-            fill_from_observation(&mut v, obs, d.disk, names);
-        }
         devices.insert(d.name.to_owned(), v);
     }
     mt::Snapshot {
@@ -567,11 +646,7 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
 /// The synced folder as a person lists it: names as on disk, without the
 /// engine's own folder and temp names. Names that are not UTF-8 are shown
 /// lossily (the model only compares them with listings).
-fn disk_tree(
-    files: &[DiskFile],
-    folders: &[hearth_sync_core::names::LocalPath],
-    names: &Names,
-) -> PathTree {
+fn disk_tree(files: &[DiskFile], folders: &[LocalPath], names: &Names) -> PathTree {
     let mut t = PathTree::default();
     for f in files.iter().filter(|f| !engine_path(&f.path)) {
         t.entries.insert(
@@ -588,70 +663,54 @@ fn disk_tree(
     t
 }
 
-/// The engine's synced tree, view of Hearth, listings and pause, from its
-/// observation (docs/model-needs.md, "Filling it from the engine").
-fn fill_from_observation(v: &mut mt::DeviceView, obs: &Observation, disk: &SimDisk, names: &Names) {
-    let kind = disk.kind();
-    v.paused = crate::run::paused_word(obs).map(str::to_owned);
+/// What the model takes from the engine's observation.
+type Observed = (
+    PathTree,
+    PathTree,
+    BTreeMap<mt::ListedAt, String>,
+    Option<String>,
+);
+
+/// The engine's synced tree, its view of Hearth, its listings and its
+/// pause, from its observation (docs/model-needs.md, "Filling it from the
+/// engine").
+fn from_observation(
+    obs: &Observation,
+    disk: &SimDisk,
+    files: &[DiskFile],
+    names: &Names,
+) -> Observed {
+    let file = |hash: Option<Hash>, mtime: i64| MKind::File {
+        hash: hash.map_or_default(|h| names.name(&h)),
+        mtime,
+    };
     let by_id: BTreeMap<_, _> = obs.nodes.iter().map(|n| (n.node, n)).collect();
     let roots: BTreeMap<_, _> = obs
         .mounts
         .iter()
         .map(|m| (m.root_node, m.local_path.join("/")))
         .collect();
+    let (mut synced, mut remote_view) = (PathTree::default(), PathTree::default());
     for n in &obs.nodes {
         if let Some(rp) = &n.remote_path
             && let Some(r) = &n.remote
             && r.parent.is_some()
         {
-            v.remote_view.entries.insert(
-                rp.join("/"),
-                match r.kind {
-                    hearth_sync_core::ids::Kind::File => MKind::File {
-                        hash: r.hash.map_or_default(|h| names.name(&h)),
-                        mtime: r.mtime_us,
-                    },
-                    hearth_sync_core::ids::Kind::Folder => MKind::Folder,
-                },
-            );
+            let kind = match r.kind {
+                CoreKind::File => file(r.hash, r.mtime_us),
+                CoreKind::Folder => MKind::Folder,
+            };
+            remote_view.entries.insert(rp.join("/"), kind);
         }
-        // The synced path: the base's names up its parents.
-        let mut parts = Vec::new();
-        let mut cur = Some(n);
-        let mut ok = false;
-        let mut guard = 0;
-        while let Some(x) = cur {
-            guard += 1;
-            if guard > 10_000 {
-                break;
-            }
-            if let Some(root) = roots.get(&x.node) {
-                if !root.is_empty() {
-                    parts.push(root.clone());
-                }
-                ok = true;
-                break;
-            }
-            let Some(s) = &x.synced else { break };
-            parts.push(s.name.clone());
-            cur = s.parent.and_then(|p| by_id.get(&p).copied());
-        }
-        if ok
-            && !parts.is_empty()
+        if let Some(s) = &n.synced
             && !roots.contains_key(&n.node)
-            && let Some(s) = &n.synced
+            && let Some(path) = synced_path(n, &by_id, &roots)
         {
-            parts.reverse();
-            v.synced.entries.insert(
-                parts.join("/"),
-                match s.kind {
-                    hearth_sync_core::ids::Kind::File => MKind::File {
-                        hash: s.hash.map_or_default(|h| names.name(&h)),
-                        mtime: 0,
-                    },
-                    hearth_sync_core::ids::Kind::Folder => MKind::Folder,
-                },
-            );
+            let kind = match s.kind {
+                CoreKind::File => file(s.hash, 0),
+                CoreKind::Folder => MKind::Folder,
+            };
+            synced.entries.insert(path, kind);
         }
     }
     // A mount's folder is part of the synced tree once the mount is
@@ -659,69 +718,146 @@ fn fill_from_observation(v: &mut mt::DeviceView, obs: &Observation, disk: &SimDi
     for m in &obs.mounts {
         let path = m.local_path.join("/");
         if !path.is_empty() && by_id.get(&m.root_node).is_some_and(|n| n.synced.is_some()) {
-            v.synced.entries.insert(path, MKind::Folder);
+            synced.entries.insert(path, MKind::Folder);
         }
     }
     let mut listed = BTreeMap::new();
     for p in &obs.problems {
         let node = p.node.and_then(|id| by_id.get(&id).copied());
-        let local = node.and_then(|n| {
-            n.local_path
-                .as_ref()
-                .map(hearth_sync_core::names::LocalPath::display)
-        });
-        let remote = node.and_then(|n| n.remote_path.as_ref().map(|rp| rp.join("/")));
-        match (local, remote) {
-            // One item under two names (docs/model-needs.md, `other_name`):
-            // the name one side cannot take is listed with the reason, the
-            // other with `other_name`.
-            (Some(l), Some(r)) if l != r => {
-                let rname = r.rsplit('/').next().unwrap_or("").to_owned();
-                let lname = l.rsplit('/').next().unwrap_or("").to_owned();
-                let code = listing_code(p.kind, &rname, node, kind, disk.was_blocked_text(&l));
-                if matches!(p.kind, ProblemKind::NameRefused) {
-                    let lcode = listing_code(p.kind, &lname, node, kind, disk.was_blocked_text(&l));
-                    listed.insert(l, lcode);
-                    listed.insert(r, "other_name".into());
-                } else {
-                    listed.insert(r, code);
-                    listed.insert(l, "other_name".into());
-                }
+        list_one(&mut listed, p, node, disk, files, names);
+    }
+    let paused = crate::run::paused_word(obs).map(str::to_owned);
+    (synced, remote_view, listed, paused)
+}
+
+/// A node's path in the synced tree: the base's names up its parents to
+/// its mount's folder; none when the chain does not reach a mount.
+fn synced_path(
+    n: &NodeView,
+    by_id: &BTreeMap<NodeId, &NodeView>,
+    roots: &BTreeMap<NodeId, String>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut cur = Some(n);
+    // A chain longer than the tree is a cycle: no path.
+    for _ in 0..=by_id.len() {
+        let x = cur?;
+        if let Some(root) = roots.get(&x.node) {
+            if !root.is_empty() {
+                parts.push(root.clone());
             }
-            (l, r) => {
-                let path = l.or(r).unwrap_or_else(|| p.path.clone());
-                let name = path.rsplit('/').next().unwrap_or("").to_owned();
-                let blocked = disk.was_blocked_text(&path);
-                listed.insert(path, listing_code(p.kind, &name, node, kind, blocked));
+            parts.reverse();
+            return (!parts.is_empty()).then(|| parts.join("/"));
+        }
+        parts.push(x.synced.as_ref()?.name.clone());
+        cur = x.synced.as_ref()?.parent.and_then(|p| by_id.get(&p).copied());
+    }
+    None
+}
+
+/// One listing of the engine as the model's: each item on its side
+/// (docs/model-needs.md, "Listing reason codes" and "One item under two
+/// paths").
+fn list_one(
+    listed: &mut BTreeMap<mt::ListedAt, String>,
+    p: &ProblemView,
+    node: Option<&NodeView>,
+    disk: &SimDisk,
+    files: &[DiskFile],
+    names: &Names,
+) {
+    let local = node.and_then(|n| n.local_path.as_ref().map(LocalPath::display));
+    let remote = node.and_then(|n| n.remote_path.as_ref().map(|rp| rp.join("/")));
+    // A content found in the temporary places with nothing naming it,
+    // now in the holding area: listed by what it holds (R24 (e)).
+    if p.kind == ProblemKind::Recovered {
+        let held = local.as_deref().unwrap_or(p.path.as_str());
+        if let Some(f) = files.iter().find(|f| f.path.display() == held) {
+            listed.insert(mt::ListedAt::Held(names.name(&f.hash)), "recovered".into());
+        } else {
+            listed.insert(mt::ListedAt::Device(held.to_owned()), "recovered".into());
+        }
+        return;
+    }
+    let name_of = |path: &str| path.rsplit('/').next().unwrap_or("").to_owned();
+    let at_root = |path: &str| !path.contains('/');
+    match (local, remote) {
+        // One item under two paths: the reason on the side where the
+        // obstacle is, the pointer on the other.
+        (Some(l), Some(r)) if l != r => {
+            let blocked = disk.was_blocked_text(&l);
+            let on_device = matches!(p.kind, ProblemKind::NameRefused | ProblemKind::ReadOnly)
+                || (p.kind == ProblemKind::Refused && blocked);
+            let (reason_name, top) = if on_device {
+                (name_of(&l), at_root(&l))
+            } else {
+                (name_of(&r), at_root(&r))
+            };
+            let code = listing_code(p, &reason_name, top, node, disk.kind(), blocked);
+            if on_device {
+                listed.insert(mt::ListedAt::Hearth(r), format!("other_name:{l}"));
+                listed.insert(mt::ListedAt::Device(l), code);
+            } else {
+                listed.insert(mt::ListedAt::Device(l), format!("other_name:{r}"));
+                listed.insert(mt::ListedAt::Hearth(r), code);
             }
         }
+        (l, r) => {
+            // A name this device cannot hold, or one of the engine's
+            // own, is Hearth's item; everything else is the device's
+            // where the device has it.
+            let hearth_side = p.kind == ProblemKind::NameNotHoldable || l.is_none();
+            let path = if hearth_side { r.or(l) } else { l.or(r) }.unwrap_or_else(|| p.path.clone());
+            let blocked = disk.was_blocked_text(&path);
+            let code = listing_code(p, &name_of(&path), at_root(&path), node, disk.kind(), blocked);
+            let at = if hearth_side && p.kind != ProblemKind::NameRefused {
+                mt::ListedAt::Hearth(path)
+            } else {
+                mt::ListedAt::Device(path)
+            };
+            listed.insert(at, code);
+        }
     }
-    v.listed = listed;
+}
+
+/// The word a listing's reason begins with, where the engine's
+/// observation documents one (docs/observation.md: "it begins with the
+/// ruling's word where one names it"). The one thing read from the
+/// engine's words: the word is the engine's own account of which case of
+/// its kind this is, which the adapter otherwise had to work out for it.
+fn leading_word(reason: &str) -> &str {
+    reason
+        .split(|c: char| !(c.is_ascii_lowercase() || c == '_'))
+        .next()
+        .unwrap_or_default()
 }
 
 /// The model's reason code for a problem (docs/model-needs.md, the table,
 /// which asks the adapter for this mapping by `ProblemKind`).
 ///
-/// The engine's observation carries the kind and a sentence for people,
-/// no code. So where the model's code says more than the kind (which
-/// Windows rule, which of Hearth's name rules, which read-only case,
-/// denied by the device or refused by Hearth), the rest is worked out
-/// here from the world: the name, the volume, the node's pictures, and
-/// whether a fault of the run blocked the path (`blocked`). The sentence
-/// is never read. What this cannot check is that the engine's own reason
-/// is the right one of its kind: docs/sim-findings.md, O1, asks for the
-/// code in the observation.
+/// Where the engine's reason begins with a documented word that is one of
+/// the model's codes (`engine_name`, `read_only_edit`, `read_only_move`,
+/// `read_only_create`), the code is that word: the engine's own. Where
+/// the model's code says more than the kind and the engine gives no word
+/// (which Windows rule, which of Hearth's name rules, denied by the
+/// device or refused by Hearth), the rest is worked out here from the
+/// world: the name, the volume, the node's pictures, and whether a fault
+/// of the run blocked the path (`blocked`). What that cannot check is
+/// that the engine's reason is the right one of its kind:
+/// docs/sim-findings.md, O1.
 fn listing_code(
-    k: ProblemKind,
+    p: &ProblemView,
     name: &str,
+    at_root: bool,
     node: Option<&NodeView>,
     volume: VolumeKind,
     blocked: bool,
 ) -> String {
-    match k {
+    let word = leading_word(&p.reason);
+    match p.kind {
         ProblemKind::NameNotHoldable => {
-            if hearth_sync_core::names::is_engine_name(name, true, &volume.rules())
-                || hearth_sync_core::names::is_engine_name(name, false, &volume.rules())
+            if word == "engine_name"
+                || hearth_sync_core::names::is_engine_name(name, at_root, &volume.rules())
             {
                 "engine_name".into()
             } else {
@@ -733,6 +869,9 @@ fn listing_code(
         }
         ProblemKind::NameClash => "name_clash".into(),
         ProblemKind::ReadOnly => {
+            if matches!(word, "read_only_edit" | "read_only_move" | "read_only_create") {
+                return word.to_owned();
+            }
             let code = match node {
                 Some(n) if n.remote.is_none() => "read_only_create",
                 Some(n)
@@ -758,8 +897,12 @@ fn listing_code(
             }
         }
         ProblemKind::MountGone => "no_longer_shared".into(),
+        ProblemKind::KeptForIgnored => "kept_for_ignored".into(),
+        ProblemKind::Recovered => "recovered".into(),
         ProblemKind::HashMismatch => "transient:hash_mismatch".into(),
         ProblemKind::StillChanging => "transient:still_changing".into(),
+        // Kinds the model has no code for: reported as they are, unknown
+        // to it.
         other => format!("{other:?}").to_lowercase(),
     }
 }

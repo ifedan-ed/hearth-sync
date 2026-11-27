@@ -461,6 +461,68 @@ results of the last run are in docs/sim-findings.md.
    `model.rs` (`model_fault`); if not, name it in `no_words`.
 6. Write it into this document.
 
+## What reaches the model's trace
+
+The model's adapter (`model.rs`) builds the trace docs/model-needs.md
+asks for. What its author asked about, and what a reader of a trace
+should know:
+
+- Requests. `wait`, `changes`, `tree`, `mounts` are the model's own
+  kinds. A download is `Download`; a one-request create or replace is an
+  `Upload` and a `Write` (two steps, one request); a session's finish
+  that makes the file is the same pair; a move, a delete and a folder
+  made are a `Write`. Everything else is `Other(<name>)` with the
+  request's name here: `hello`, `entry` (one entry, 6.5), `hashes-have`,
+  `copy`'s source check aside (a copy is a `Write` that creates), and of
+  an upload session `upload-start`, `upload-chunk`, `upload-status`,
+  `upload-abort`, and a finish answered 202 or repeated after the file
+  was made (`upload-finish`, no write). A join Hearth carries out after
+  a 202 while the device is away is recorded at that moment as the
+  device's `Upload` and `Write` with the outcome `AnswerLost` (Hearth
+  acted; the device has not been told). The engine has no `ack` and no
+  token rotation in its `Remote`, so `Ack` and `TokenRotation` never
+  appear.
+- So once settled, `hashes-have` and the session requests of a slow
+  retry would be `Other`, which the model forbids there. No run reaches
+  that today (a settle does not wait for the hourly retry). If one does,
+  the right record is the model's to choose: this adapter can put the
+  session's parts in as `EngineAction::Note`, as docs/model-needs.md
+  offers. Nothing for the model to change now.
+- The simulator's own scenario words:
+
+  | Word | In the model's scenario | In the trace |
+  | --- | --- | --- |
+  | `admin restore-by-hand` | `admin restore` | `Event::Admin(Restore)` |
+  | `admin backend-remove <path>` | `web delete <path>` | `Event::Person` (web, delete); nothing goes to the trash |
+  | `admin backend-retype <path> <content>` | `web retype <path> <content>` | `Event::Person` (web, retype) |
+  | `admin storage-down`, `storage-up`, `share-top-rename`, `wait` | left out | no event: nothing a snapshot shows changes (the time in the next snapshot has moved) |
+  | `fault power-cut`, `store-cut`, `kill-at-request` | `fault crash` | `Event::Fault(Crash)` |
+  | `fault crash-db-lost <n>` | `fault crash <n>`, `fault db-deleted` | `Event::Fault(Crash)` when armed, `Event::Fault(DbDeleted)` when the database is lost |
+  | `fault throttle`, `unavailable`, `draining` | `fault drop` | `Event::Fault(Drop)` |
+  | `fault server-error` | `fault lose-answer` | `Event::Fault(LoseAnswer)` |
+  | `fault bitrot` | `fault corrupt` | `Event::Fault(Corrupt)` |
+  | `fault in-use <path>` | `fault deny <path>` | `Event::Fault(Deny)` |
+  | `fault network-change` | the same | `Event::Fault(NetworkChange)` |
+  | `fault duplicate`, `watcher-overflow`, `watcher-miss` | left out | no event |
+  | `run <n>`, `expect ...` | left out | no event |
+  | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `share-perms`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed` | the model has no words | the run is not judged by the model and is counted so |
+
+- Two of these could be first-class in the model if its author wants
+  them judged: `admin backend-change` with `hash-all` (a file's bytes
+  changed behind Hearth's back, its hash unknown for a while: R19), and
+  `fault watcher-miss` (a change the device learns of only by its next
+  scan; today it is left out, so the model sees a person's act and a
+  device that is slow to follow, which it allows).
+- Steps. A request, a change on disk and a commit that only changes the
+  engine's own state (`EngineAction::Note("commit")`) are each recorded
+  with the engine's state after that step. A run that passes a bound
+  ends with `Event::Stuck`.
+- Listings. `ProblemKind` maps to the model's codes as
+  docs/model-needs.md says, each on its side (`ListedAt`). Where the
+  engine's reason begins with a documented word that is one of the
+  model's codes (`engine_name`, `read_only_edit`, `read_only_move`,
+  `read_only_create`), the code is the engine's word.
+
 ## The review of 2026-11-25: what was done about each finding
 
 docs/reviews/2026-11-25-sim.md reviewed the simulator at ccf9a58. Per
@@ -486,7 +548,7 @@ crates/sim/scenarios; "judges" is crates/sim/tests/judges.rs.
 | 13: I3 could hardly fail | Ruled (R27): what a request removes from Hearth must be the device's synced content for that entry, by id; the synced content changes only to one both sides had | `judge::tests::a_version_the_device_never_agreed_on_may_not_be_removed`, `what_leaves_hearth_for_good_must_be_on_the_device_or_the_persons_doing` |
 | 14: the server checked by nothing | Table tests per section of the contract, from its own rules | `hearth::tests`, one group per section |
 | 15: the holding area's exception too wide | The exception is narrowed to the plan's own limit: an entry of the holding area whose last copy on Hearth a person removed by emptying the trash. A content that left Hearth by a device's write, or behind Hearth's back, is never excused; a content saved again is no longer excused. (The first rework removed the exception whole, and could not see an emptied entry at all: it asked the disk about the removed file after the step that removed it) | `judge::tests::an_emptied_holding_area_entry_must_exist_elsewhere`; `world/holding-area-after-the-holding-time`, `world/holding-area-without-a-trash`, `rulings/r37-removed-behind-hearths-back` |
-| 16: the power cut too kind | Names are durable only after `sync_dir` of a folder the change adds a name to or takes one from; a file's flush flushes that file; a person's save flushes nothing of the engine's; a vanishing root is a cut; changes are lost one by one in one of two patterns. One point of the review's fix is answered, not followed: it asked that a rename across folders need both folders flushed. A flush of the folder the name arrives in makes that entry durable on every file system that honours a directory flush, and it is the flush the plan's 3.7 asks for; requiring the other folder too made a correctly flushed download vanish at a power cut, a fault of the simulator's, not the engine's. A rename here is durable with the flush of the folder it arrives in, and whole | `disk::tests::only_what_was_flushed_is_certain_to_survive_a_power_cut`, `a_rename_is_durable_once_the_folder_it_arrives_in_is_flushed`, `a_persons_save_does_not_flush_the_engines_changes`, `a_vanishing_root_is_a_power_cut_for_that_disk`, `unflushed_changes_are_lost_one_by_one_but_never_out_of_order` |
+| 16: the power cut too kind | Names are durable only after `sync_dir` of a folder the change adds a name to or takes one from; a file's flush flushes that file; a person's save flushes nothing of the engine's; a vanishing root is a cut; changes are lost one by one in one of two patterns. One point of the review's fix is answered, not followed: it asked that a rename across folders need both folders flushed. A flush of the folder the name arrives in makes that entry durable on every file system that honours a directory flush, and it is the flush the plan's 3.7 asks for in step 6 ("Flush the folder", the target's, before the trees are committed); requiring the other folder too made a correctly flushed download vanish at a power cut, a fault of the simulator's, not the engine's. A rename here is durable with the flush of the folder it arrives in, and whole | `disk::tests::only_what_was_flushed_is_certain_to_survive_a_power_cut`, `a_rename_is_durable_once_the_folder_it_arrives_in_is_flushed`, `a_persons_save_does_not_flush_the_engines_changes`, `a_vanishing_root_is_a_power_cut_for_that_disk`, `unflushed_changes_are_lost_one_by_one_but_never_out_of_order` |
 | 17a (blocking): an empty temp file as content `c0` | A file the engine made in its own places and that never was at a real name is nobody's saved content, for both judges | `regressions/sim-empty-download-is-not-a-held-copy`; `judge::tests::a_download_in_progress_is_not_saved_content` |
 | 17b (blocking): settling poked settled engines | An engine is told nothing the scenario does not say (R25); a network change is an op, `fault network-change` | `regressions/sim-settling-twice-pokes-nobody`; `rulings/r25-network-change-at-a-settled-point` |
 | 17c (blocking): an early `confirm` lost | A `confirm` answers the present pause or is kept for the next one up to the end of the next settle | judges: `a_confirmation_given_early_answers_the_pause_when_it_comes`; `regressions/sim-confirm-before-the-pause` |

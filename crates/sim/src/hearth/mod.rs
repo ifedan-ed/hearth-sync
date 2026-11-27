@@ -828,6 +828,8 @@ impl Hearth {
                     storage: m.storage.clone(),
                     epoch: self.state.storages[&m.storage].epoch.clone(),
                     root: rid(m.root),
+                    owner: owner_of(&m.storage).0,
+                    owner_name: owner_of(&m.storage).1,
                     root_type: "folder".into(),
                     path: m.path.clone(),
                     perms: m.perms,
@@ -1510,11 +1512,37 @@ impl Hearth {
 }
 
 /// The `details` of a 503 that names the mount whose storage is down
-/// (section 4; R31). The engine's `Details` has no field for the mount
-/// yet, so the answer carries the code alone until it has (docs/sim.md,
-/// "Waiting for the engine").
-fn unavailable_mount(_mount: &str) -> Details {
-    Details::default()
+/// (section 4, 14.1; R31).
+fn unavailable_mount(mount: &str) -> Details {
+    Details {
+        mount: Some(MountId(mount.to_owned())),
+        ..Details::default()
+    }
+}
+
+/// Whose quota the writes of a storage count against, and that owner's
+/// name for showing (section 4; R35): every storage here is a person's
+/// own (`home:<n>`), so the key is that person's username. The first is
+/// the person whose devices sync; each share is another person's.
+pub(crate) fn owner_of(storage: &str) -> (String, String) {
+    let n = storage.strip_prefix("home:").unwrap_or(storage);
+    if n == "1" {
+        ("me".to_owned(), "Me".to_owned())
+    } else {
+        (format!("person{n}"), format!("Person {n}"))
+    }
+}
+
+/// A 507 `quota` naming whose quota it is (14.2; R35).
+pub(crate) fn over_quota(storage: &str) -> RemoteError {
+    refuse(
+        507,
+        "quota",
+        Details {
+            owner: Some(owner_of(storage).0),
+            ..Details::default()
+        },
+    )
 }
 
 /// The marker reason of a removal on a mount.
