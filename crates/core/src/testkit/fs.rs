@@ -49,6 +49,8 @@ pub struct FakeFs {
     pub calls: Vec<&'static str>,
     /// The call with this index in `calls` fails with this error, once.
     pub fail_at: Option<(usize, FsError)>,
+    /// The next call of this name fails with this error, once.
+    pub fail_call: Option<(&'static str, FsError)>,
 }
 
 impl FakeFs {
@@ -76,6 +78,7 @@ impl FakeFs {
             fail_next: None,
             calls: Vec::new(),
             fail_at: None,
+            fail_call: None,
         }
     }
 
@@ -108,6 +111,11 @@ impl FakeFs {
         if let Some((at, _)) = &self.fail_at
             && *at + 1 == self.calls.len()
             && let Some((_, e)) = self.fail_at.take()
+        {
+            return Err(e);
+        }
+        if self.fail_call.as_ref().is_some_and(|(n, _)| *n == name)
+            && let Some((_, e)) = self.fail_call.take()
         {
             return Err(e);
         }

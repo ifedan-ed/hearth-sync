@@ -1887,3 +1887,73 @@ fn f4_a_full_disk_then_room_made_on_the_device_resumes_the_downloads() {
     assert_eq!(on_disk, F4_FILES);
     assert!(!listed(&e, crate::tree::ProblemKind::NoSpace));
 }
+
+/// E21 from the simulator (quick seed 103): a file made just before the
+/// sync root vanished was never sent. The folder's read found it and
+/// queued its hash; the hash then met the missing root, counted it as a
+/// file that keeps changing, gave up after `hash_attempts`, and nothing
+/// read the file again once the root was back. A disk read that meets a
+/// missing root now pauses (I6) and keeps its work queued; the start
+/// after `resume` scans everything, with no watcher event needed.
+#[test]
+fn e21_a_file_made_just_before_the_root_vanished_is_sent() {
+    let (mut w, mut e) = synced(9211, VolumeRules::LINUX, &[(&["d9", "keep.txt"], b"k")]);
+    w.fs.write(&["d9", "f12.txt"], b"c18");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d9",
+    ])));
+    // The read of d9 finds the file; then the root goes.
+    assert_eq!(
+        e.step(&mut w.env()).expect("ok"),
+        crate::engine::StepOutcome::Worked
+    );
+    w.fs.set_root_present(false);
+    let mut steps = 0;
+    let paused = loop {
+        match e.step(&mut w.env()).expect("ok") {
+            crate::engine::StepOutcome::Worked => {}
+            other => break other,
+        }
+        steps += 1;
+        assert!(steps < BOUND, "stops in the end");
+    };
+    assert_eq!(
+        paused,
+        crate::engine::StepOutcome::Paused(crate::engine::PauseReason::RootUnavailable)
+    );
+    // The root is back; the host resumes, and no event tells of the file.
+    w.fs.set_root_present(true);
+    e.resume();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["d9", "f12.txt"]).as_deref(),
+        Some(&b"c18"[..])
+    );
+}
+
+/// E21's other half: a folder whose read the disk refused (not for a
+/// missing root) used up its hint, so a file made in it was never read.
+/// The folder is listed, kept, and read again on the slow timer.
+#[test]
+fn e21_a_folder_whose_read_failed_is_read_again_on_the_slow_timer() {
+    let (mut w, mut e) = synced(9212, VolumeRules::LINUX, &[(&["d9", "keep.txt"], b"k")]);
+    w.fs.write(&["d9", "f12.txt"], b"c18");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d9",
+    ])));
+    w.fs.fail_call = Some(("list_dir", crate::fs::FsError::Io("a bad sector".into())));
+    settle(&mut w, &mut e);
+    assert!(listed(&e, crate::tree::ProblemKind::Refused));
+    assert_eq!(w.remote.read_path(&["d9", "f12.txt"]), None);
+    let retry = e.config().problem_retry_s;
+    w.clock
+        .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(
+        !listed(&e, crate::tree::ProblemKind::Refused),
+        "{:#?}",
+        e.observe().expect("ok").problems
+    );
+}

@@ -280,6 +280,11 @@ pub struct Engine<S: Store> {
     /// The number of the last full scan that read every folder.
     full_scans_done: u64,
     hash_queue: BTreeSet<NodeId>,
+    /// Folders the disk refused to list (not for a missing root), with
+    /// whether the read was to go through everything below: listed, and
+    /// read again on the slow timer or a hint, so a change inside them
+    /// is not lost with the hint (E21). Rebuilt by a start's full scan.
+    unread: BTreeMap<NodeId, bool>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
@@ -358,6 +363,7 @@ impl<S: Store> Engine<S> {
             full_scan_running: None,
             full_scans_done: 0,
             hash_queue: BTreeSet::new(),
+            unread: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
@@ -707,6 +713,7 @@ impl<S: Store> Engine<S> {
         self.scan_queue.remove(&n);
         self.missing.remove(&n);
         self.hash_queue.remove(&n);
+        self.unread.remove(&n);
         self.hash_tries.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
@@ -976,6 +983,7 @@ impl<S: Store> Engine<S> {
             // whose quota was full (14.2: "until the quota or the usage
             // changes", which only a write's answer tells).
             self.quota_full.clear();
+            self.read_unread_again();
             let mut b = Vec::new();
             for p in self.store.problems()? {
                 if let Subject::Node(n) = p.subject

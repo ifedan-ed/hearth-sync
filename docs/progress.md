@@ -2,6 +2,32 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: E21, no read loses its work when the root goes (core-fix)
+
+- E21's cause (quick seed 103, reproduced in the core test kit first):
+  a folder read found the new file and queued its hash; the root then
+  went, and `hash_file` took each `RootUnavailable` as a file that keeps
+  changing, gave up after `hash_attempts` without a pause, and nothing
+  read the file again once the root was back (the engine had never
+  paused, so no `resume` and no full scan followed). Now a read or a
+  hash that meets a missing root pauses with `RootUnavailable` (I6) and
+  stays queued, not counted as a try (`root_away_keeping`,
+  `root_away_hashing`); the start after `resume` scans everything, so
+  nothing depends on a watcher event. A folder the disk refuses to list
+  for another reason is listed and kept in `Engine::unread`, read again
+  on the slow timer or a hint, and its listing goes when a read
+  succeeds. The scanner's header says so.
+- The test kit's disk gains `fail_call` (the next call of one name
+  fails once).
+- Regressions in faults.rs: `e21_a_file_made_just_before_the_root_
+  vanished_is_sent` (fails on the old code: no pause), `e21_a_folder_
+  whose_read_failed_is_read_again_on_the_slow_timer` (fails with the
+  slow timer's re-read taken out). The seed replays `ok` (a scratch
+  worktree of sim-fix with this branch: ../
+  hearth-sync-wt/core-fix-sim, nothing pushed from it; the sim there
+  needs two small changes for F4's removed `PauseReason::DiskFull` and
+  the new `ProblemKind::NoSpace`, which are the sim author's to make).
+
 ## 2026-11-27, night: F4, a full disk holds back items, not the engine (core-fix)
 
 Continues core-fix from 3082fbc. Same contract text; `CONTRACT` is not
