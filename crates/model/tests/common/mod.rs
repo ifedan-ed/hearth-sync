@@ -186,6 +186,11 @@ struct Dev {
     /// The mutant `RemovesDepartedShare`'s nodes to take off the disk at
     /// its engine's next step.
     pending_removal: BTreeSet<NodeId>,
+    /// The original disk while another folder stands at the root's place
+    /// (root-replaced): it was never touched, and `root-back` brings it
+    /// back with everything it held (the lead's ruling MQ7). Dropped when
+    /// the person confirms the new root.
+    replaced_disk: Option<Box<ReplacedDisk>>,
     /// For the mutant `RecordsStaleContent`: each file's content before
     /// its person's last edit.
     before_edit: BTreeMap<NodeId, Kind>,
@@ -345,6 +350,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
                 trash: BTreeSet::new(),
                 no_trash: false,
                 remove_allowed: BTreeSet::new(),
+                replaced_disk: None,
                 before_edit: BTreeMap::new(),
                 answer_lost: BTreeSet::new(),
                 pending_removal: BTreeSet::new(),
@@ -572,6 +578,7 @@ impl World {
                         d.root = RootState::Present;
                         d.tree = IdTree::new();
                         d.base = IdTree::new();
+                        d.replaced_disk = None;
                     }
                     d.paused = None;
                 }
@@ -614,6 +621,31 @@ impl World {
                     _ => false,
                 };
                 self.next_id = next;
+                // What the person moves out of a departed share's folder is
+                // theirs again and syncs from where it is (R6: "until ...
+                // the person acts in it"; seed 12827). The folder itself,
+                // renamed, stays the departed share's.
+                if applied
+                    && let Act::Rename { from, to } = act
+                    && let Some(d) = self.devs.get_mut(name)
+                {
+                    let ns = Namespace::Device(d.ctx.volume);
+                    let root = d
+                        .listed
+                        .get(&ListedAt::Device(from.clone()))
+                        .is_some_and(|r| r == "no_longer_shared");
+                    if let Some(id) = lookup(&d.tree, ns, to)
+                        && !root
+                        && d.local_only.contains(&id)
+                        && d.tree
+                            .get(id)
+                            .is_some_and(|n| !d.local_only.contains(&n.parent))
+                    {
+                        for gone in d.tree.subtree(id) {
+                            d.local_only.remove(&gone);
+                        }
+                    }
+                }
                 applied
             }
         };
@@ -954,9 +986,31 @@ impl World {
                     if d.root == RootState::Missing {
                         d.root = RootState::Present;
                         d.tree = d.saved_tree.take().unwrap_or_default();
+                    } else if d.root == RootState::Replaced
+                        && let Some(old) = d.replaced_disk.take()
+                    {
+                        d.root = RootState::Present;
+                        d.paused = None;
+                        d.tree = old.tree;
+                        d.local_only = old.local_only;
+                        d.recovered = old.recovered;
+                        d.listed = old.listed;
                     }
                 }
                 FaultOp::RootReplaced => {
+                    let tree = if d.root == RootState::Missing {
+                        d.saved_tree.take().unwrap_or_default()
+                    } else {
+                        std::mem::take(&mut d.tree)
+                    };
+                    if d.replaced_disk.is_none() {
+                        d.replaced_disk = Some(Box::new(ReplacedDisk {
+                            tree,
+                            local_only: d.local_only.clone(),
+                            recovered: d.recovered.clone(),
+                            listed: d.listed.clone(),
+                        }));
+                    }
                     d.root = RootState::Replaced;
                     d.tree = IdTree::new();
                     d.saved_tree = None;
@@ -3172,4 +3226,14 @@ fn drop_orphan_rows(base: &mut IdTree) {
             base.nodes.remove(&id);
         }
     }
+}
+
+/// The original disk of a replaced root, as it was (see
+/// `Dev::replaced_disk`).
+#[derive(Debug, Clone)]
+struct ReplacedDisk {
+    tree: IdTree,
+    local_only: BTreeSet<NodeId>,
+    recovered: BTreeSet<Hash>,
+    listed: BTreeMap<ListedAt, String>,
 }

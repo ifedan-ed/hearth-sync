@@ -2556,3 +2556,117 @@ fault "My:PC|with a name over thirty characters" no-trash
 settle"#,
     );
 }
+
+/// The lead's ruling MQ6 (the simulator's quick seed 74): a device's
+/// "edit" that leaves the bytes as they are is no change (an edit is
+/// decided by hash), so Hearth's later delete wins and the content is in
+/// Hearth's trash, kept for that entry.
+#[test]
+fn mq6_an_edit_with_the_same_bytes_does_not_beat_a_delete() {
+    passes(
+        "device \"Desk\" ext4 +0",
+        "web create \"n1\" c1\n\
+         web retype \"n1\" c2\n\
+         web edit \"n1\" c0\n\
+         settle\n\
+         \"Desk\" edit \"n1\" c0\n\
+         web delete \"n1\"\n\
+         settle",
+    );
+}
+
+/// The lead's ruling MQ5 (the simulator's quick seed 126): a person's own
+/// file at an engine name stays in the device's tree. It is outside sync
+/// (R21), never sent or listed, and I1 holds for it on the device.
+#[test]
+fn mq5_a_persons_file_at_an_engine_name_stays_on_the_device() {
+    passes(
+        "device \"Desk\" ext4 +0",
+        "\"Desk\" create \"n4.hearthtmp\" c2\n\
+         settle\n\
+         web create \"n5\" c3\n\
+         settle",
+    );
+}
+
+/// The lead's ruling MQ7 (the simulator's quick seed 60): `root-replaced`
+/// puts another folder at the root's place for a while and never touches
+/// the original disk; `root-back` brings that disk back with all it held,
+/// so a file made there offline is the person's saved content and goes up.
+#[test]
+fn mq7_the_original_disk_comes_back_after_a_replaced_root() {
+    passes(
+        "device \"Lap\" ext4 +0",
+        "fault \"Lap\" offline\n\
+         \"Lap\" create \"n2.txt\" c2\n\
+         fault \"Lap\" root-replaced\n\
+         fault \"Lap\" root-back\n\
+         fault \"Lap\" online\n\
+         settle",
+    );
+}
+
+/// Seed 9149 (I1 reported). A checker fault made by this work (seed 2178's first rule): a file renamed to an ignored name and then edited is the person's file taken out of sync, and the edit retires its old content. Seed 2178 is now answered by counting what a rule let stay as often as it is visible.
+#[test]
+fn seed_9149_a_file_renamed_out_of_sync_then_edited() {
+    passes(
+        r#"device "Lap" fat -18000"#,
+        r#"web create "n1" c1
+fault "Lap" offline
+"Lap" rename "n1" ".DS_Store"
+"Lap" edit ".DS_Store" c6
+settle"#,
+    );
+}
+
+/// Seed 10114 (the exact outcome reported). A checker fault made by this work (ruling Q2): a folder made online and then renamed to a name Hearth refuses is on Hearth already when the rename is met; merged at once it would stay local. Any listing leaves a window with online acts inexact.
+#[test]
+fn seed_10114_a_rename_to_a_refused_name_after_the_folder_went_up() {
+    passes(
+        r#"device "Lap" ext4 +19800"#,
+        r#""Lap" mkdir "n1"
+"Lap" rename "n1" "tab\u{9}name"
+settle"#,
+    );
+}
+
+/// Seed 13404 (the exact outcome reported, as seed 10114 (an edit then a rename to a name too long for Hearth)).
+#[test]
+fn seed_13404_an_edit_then_a_rename_hearth_refuses() {
+    passes(
+        r#"device "Lap" ext4 +3600"#,
+        r#"web create "n1" c1
+settle
+"Lap" edit "n1" c4
+"Lap" rename "n1" "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+settle"#,
+    );
+}
+
+/// Seed 15003 (I1 reported). A checker fault made by this work (seed 7525's rule): a device's file outside a leaving share counts as moved out by its person only when its synced tree does not record it there; a copy still where Hearth had it before the web moved it into the share is no such file.
+#[test]
+fn seed_15003_a_file_the_web_moved_into_a_leaving_share() {
+    passes(
+        r#"device "Desk" ext4 +0
+mount "Team" trash=no versions=yes perms=31 at-start=yes"#,
+        r#"web create "n1" c2
+fault "Desk" offline
+web rename "n1" "Team/n3"
+admin share-leave "Team"
+settle"#,
+    );
+}
+
+/// Seed 12827 (I8 reported, then I7). A stand-in fault and a checker fault: a file the person moves out of a departed share's folder is theirs again (R6, "until ... the person acts in it"); the stand-in kept it shut out, and the checker had retired its content with the share.
+#[test]
+fn seed_12827_a_file_moved_out_of_a_departed_share_goes_up() {
+    passes(
+        r#"device "Desk" apfs +19800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes"#,
+        r#"web mkdir "d1"
+web create "Team/n3" c4
+admin share-leave "Team"
+"Desk" rename "Team/n3" "d1/n4"
+settle"#,
+    );
+}
