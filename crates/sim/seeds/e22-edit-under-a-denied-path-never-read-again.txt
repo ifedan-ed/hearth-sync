@@ -2,7 +2,8 @@
 # a file edited while the engine was denied reading it: once the denial is lifted the engine never reads it again and settles with the old content's picture, listing nothing.
 # outcome: I8[Engine]+I10[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
 # detail: n4 not converged: local Some("f5.txt") None, remote "f5.txt" Some(sha256:d65045da6e43..), base Some(sha256:d65045da6e43..)
-# status: open
+# status: fixed
+# fixed: passes with every judge on core-fix 2c4572a (E22)
 hearth-sync-scenario 1
 seed 125
 device "Lap" ext4 +0
