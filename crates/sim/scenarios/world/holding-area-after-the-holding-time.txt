@@ -3,7 +3,8 @@
 # person emptied themselves may be emptied too: the proof recorded when it
 # was held stands, and a person emptying Hearth's trash is the plan's own
 # stated limit (section 2). Nothing else may go: the judge of I1 looks at
-# every entry that is emptied.
+# every entry that is emptied. Both entries are emptied by the end (review
+# N16: the premise stated).
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
@@ -23,3 +24,5 @@ settle
 admin wait 700000
 settle
 expect trash c1
+expect not-held "Lap" c1
+expect not-held "Lap" c3

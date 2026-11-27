@@ -80,6 +80,9 @@ and with the engine's author:
 - The quick set on core-fix 14d1f06: 44 of 200 (R52 27, E10 5, R51 2,
   E29 2, E30 2, E24, E25, E27, E28, E32, R42 1 each); 23 passes there
   (its shrunk seed still shows MQ9). The named corpus: 22 of 388.
+- E10's five quick seeds (185, 70, 15, 171, 8) shrunk on core-fix 14d1f06
+  and archived (`seeds/e10-*`); 185, 70 and 15 share one shape: a folder
+  made a file while Hearth holds a child the device does not have.
 - Passing now: 20 and 73 (E23), 126 (MQ5), 60 (MQ7), 74 (MQ6), 27's earlier class, 115
   (the simulator's own), `rulings/r21e-engine-names` (MQ5),
   `names/from-apfs-to-hearth`; the archived E21 and E22 seeds (core-fix

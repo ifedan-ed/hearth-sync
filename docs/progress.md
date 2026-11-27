@@ -49,7 +49,8 @@ Next: (l) in the simulated server when the lead sends its commit (a
 restore between the device's plan and its write; E30's seeds must
 pass); E10's seeds shrunk on the latest core-fix; R52 in the simulated
 disk once core-fix puts the trash on `Fs` (not there at 14d1f06); the
-review's notes N6, N8 and N11 to N32 not yet done (done: N14, N21);
+review's notes N6, N8 and N11 to N32 not yet done (done: N14, N21,
+N16 (r29 already stated its premise; the holding area's now does));
 tools/mutants.py run once in full.
 
 ## 2026-11-27, late night: where core-fix stands, and the queue (core-fix)
