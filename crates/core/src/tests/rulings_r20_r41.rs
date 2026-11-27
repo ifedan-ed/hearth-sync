@@ -1872,3 +1872,82 @@ fn r27_an_edit_refused_for_another_content_is_never_sent_again() {
     assert_converged(&w, &e);
     assert_nothing_lost(&w, &[b"base", b"edited here", b"edited on Hearth"]);
 }
+
+/// The same at depth: the hint that matters names a folder two or three
+/// levels below anything the tree knows under that name, and comes
+/// before or after the hint for the folder above the renamed one. For a
+/// rename, a move to another folder, and a move whose new parent is then
+/// renamed as well.
+#[test]
+fn regression_a_hint_deep_below_a_renamed_or_moved_folder_is_not_lost() {
+    // (what is done on disk after the sync, the deep folder as it is then)
+    type Act = fn(&mut World);
+    let cases: [(&str, Act, &[&'static str]); 3] = [
+        (
+            "rename",
+            |w| w.fs.rename(&["t2"], &["t2r"]),
+            &["t2r", "sub", "deep"],
+        ),
+        (
+            "move",
+            |w| w.fs.rename(&["t2"], &["t4", "t3m"]),
+            &["t4", "t3m", "sub", "deep"],
+        ),
+        (
+            "move, then the parent renamed",
+            |w| {
+                w.fs.rename(&["t2"], &["t4", "t3m"]);
+                w.fs.rename(&["t4"], &["t5"]);
+            },
+            &["t5", "t3m", "sub", "deep"],
+        ),
+    ];
+    for (what, act, deep) in cases {
+        for depth in [2usize, 3] {
+            for parent_first in [true, false] {
+                let (mut w, mut e) = synced(
+                    343,
+                    VolumeRules::LINUX,
+                    &[
+                        (&["t2", "sub", "old"], b"old"),
+                        (&["t2", "sub", "deep", "old"], b"old, deeper"),
+                        (&["t4", "keep"], b"k"),
+                    ],
+                );
+                act(&mut w);
+                // The folder the changes are in: `sub` (two levels below
+                // the renamed folder's parent) or `sub/deep` (three).
+                let dir = &deep[..deep.len() - (3 - depth)];
+                let at = |name: &'static str| -> Vec<&'static str> {
+                    let mut p = dir.to_vec();
+                    p.push(name);
+                    p
+                };
+                w.fs.write(&at("new"), b"made after");
+                w.fs.write(&at("old"), b"changed after");
+                // What the watcher tells: the folder above the renamed
+                // one, and the folder the changes are in, as they are on
+                // disk now, in either order.
+                let above: &[&str] = &deep[..deep.len() - 3];
+                let hints: [&[&str]; 2] = if parent_first {
+                    [above, dir]
+                } else {
+                    [dir, above]
+                };
+                hinted(&mut w, &mut e, &hints);
+                let tag = format!("{what}, depth {depth}, parent first {parent_first}");
+                assert_eq!(
+                    w.remote.read_path(&at("new")).as_deref(),
+                    Some(&b"made after"[..]),
+                    "{tag}"
+                );
+                assert_eq!(
+                    w.remote.read_path(&at("old")).as_deref(),
+                    Some(&b"changed after"[..]),
+                    "{tag}"
+                );
+                assert_eq!(w.fs.user_files(), w.remote.files(), "{tag}");
+            }
+        }
+    }
+}
