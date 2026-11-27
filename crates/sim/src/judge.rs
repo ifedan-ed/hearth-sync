@@ -136,6 +136,22 @@ pub fn held_saved_content(disk: &SimDisk, files: &[DiskFile]) -> BTreeSet<u128> 
         .collect()
 }
 
+/// A person's own file at an engine name, as it was before a step: its
+/// path and content (`SimDisk::persons_at_engine_name`, MQ5).
+pub type PersonsFile = (LocalPath, Hash);
+
+/// The files of a disk that are a person's own at an engine name, by file
+/// id. Taken before a step, like `held_saved_content`: what the step does
+/// to them is the question.
+#[must_use]
+pub fn persons_at_engine_names(disk: &SimDisk, files: &[DiskFile]) -> BTreeMap<u128, PersonsFile> {
+    files
+        .iter()
+        .filter(|f| disk.persons_at_engine_name(&f.path))
+        .map(|f| (f.file_id.id, (f.path.clone(), f.hash)))
+        .collect()
+}
+
 // ----- what the judge remembers of one device --------------------------------
 
 /// What the world showed about one device, kept between steps.
@@ -248,6 +264,9 @@ pub struct StepFacts<'a> {
     /// Which of those in the engine's own places held bytes once a
     /// person's (`held_saved_content`, taken before the step).
     pub before_held: &'a BTreeSet<u128>,
+    /// The person's own files at engine names before the step
+    /// (`persons_at_engine_names`).
+    pub before_persons: &'a BTreeMap<u128, PersonsFile>,
     /// Whether the step ended in a power cut.
     pub power_cut: bool,
     /// Every file after it (after the power cut, if the step ended in one).
@@ -295,6 +314,7 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
         .collect();
     swap_window_waits_for_nothing(w, f, &mut out);
     i1_and_i2(w, f, &on_disk, &at_real_name, &mut out);
+    persons_engine_names_untouched(f, &on_disk, &mut out);
     swap_window_named(w, f, &at_real_name, &mut out);
     i3(w, f, &on_disk, &mut out);
     abort_after_a_refused_finish(w, f, &mut out);
@@ -517,6 +537,58 @@ fn i1_and_i2(
             ));
         }
     }
+}
+
+/// The lead's ruling MQ5: a person's own file at an engine name
+/// (`*.hearthtmp`) is outside sync (R21: never sent, never listed) and the
+/// engine never removes it, unless an operation of its journal names that
+/// very path (then the engine cannot tell it from its own temporary file,
+/// and the operation's rules hold). One move is allowed: an orphan the
+/// engine finds in its temporary places may go to `.hearthsync/recovered/`
+/// (R52), which keeps it. Judged by file id: after the step the file is
+/// still under its own name (a folder above it may have moved with
+/// Hearth) with its content, or in `recovered/` with it. Gone from the
+/// device altogether is I1; changed or moved anywhere else is I10
+/// ("nothing outside sync is changed by an engine step").
+fn persons_engine_names_untouched(f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Found>) {
+    // A root that left or came back is the world's act, not the engine's:
+    // the files the disk lists then are another volume's, or none.
+    if f.root_before != RootState::Present || f.disk.root_state() != RootState::Present {
+        return;
+    }
+    for (id, (path, hash)) in f.before_persons {
+        let named = named_by_journal(path, Some(f.before_obs))
+            || f.after_obs.is_some_and(|o| named_by_journal(path, Some(o)));
+        // Another program replaced it while the engine read it: the
+        // person's act (plan 7.3).
+        if named || f.replaced_meanwhile.contains(hash) {
+            continue;
+        }
+        let kept = f.after.iter().any(|y| {
+            y.file_id.id == *id
+                && y.hash == *hash
+                && ((y.path.file_name() == path.file_name() && !engine_dir_path(&y.path))
+                    || in_recovered(&y.path))
+        });
+        if kept {
+            continue;
+        }
+        let (guarantee, what) = if on_disk.contains(hash) {
+            ("I10", "was changed or moved by the engine")
+        } else {
+            ("I1", "was removed by the engine")
+        };
+        out.push(found(
+            guarantee,
+            Some(path.display()),
+            format!("a person's own file at an engine name (content {hash}) {what} (R21, MQ5)"),
+        ));
+    }
+}
+
+/// Whether a path is inside the engine's folder `.hearthsync/`.
+fn engine_dir_path(p: &LocalPath) -> bool {
+    p.0.first().is_some_and(|n| n.0 == ENGINE_DIR.as_bytes())
 }
 
 /// I3 as R27 words it for a judge: every file content that a device's
@@ -1828,6 +1900,7 @@ mod tests {
             &StepFacts {
                 before,
                 before_held: &before_held,
+                before_persons: &persons_at_engine_names(d, before),
                 power_cut,
                 after: &after,
                 before_obs,

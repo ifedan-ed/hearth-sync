@@ -90,6 +90,11 @@ pub enum Sabotage {
     /// the holding area as an engine that never makes the conflict copy
     /// would move it.
     HoldAfter(u64, String),
+    /// In the first engine step after this tick, this file is removed as
+    /// a faulty engine would remove it: for a person's own file at an
+    /// engine name, only the MQ5 judge sees it (an ordinary file's
+    /// removal is the death sabotages' case).
+    RemoveAfter(u64, String),
     /// At every settled point, the device's observation also lists this
     /// path with a reason nothing in the world gives (`NotSelected`): an
     /// untrue listing only I10 sees (review N37).
@@ -401,6 +406,7 @@ pub struct World<'r> {
 /// What one step left for its judges, beside the files.
 struct StepSeen {
     before_held: BTreeSet<u128>,
+    before_persons: BTreeMap<u128, judge::PersonsFile>,
     power_cut: bool,
     root_before: RootState,
     requests: Vec<Logged>,
@@ -635,6 +641,7 @@ impl<'r> World<'r> {
         let tick = self.tick;
         let before_files = self.devices[d].disk.files();
         let before_held = judge::held_saved_content(&self.devices[d].disk, &before_files);
+        let before_persons = judge::persons_at_engine_names(&self.devices[d].disk, &before_files);
         let before_obs = self.devices[d].obs.clone();
         let root_before = self.devices[d].disk.root_state();
         let was_paused = self.devices[d].paused.is_some();
@@ -914,6 +921,7 @@ impl<'r> World<'r> {
         }
         let seen = StepSeen {
             before_held,
+            before_persons,
             power_cut,
             root_before,
             requests,
@@ -1218,6 +1226,7 @@ impl<'r> World<'r> {
             Some(Sabotage::RemoveAtDeath(p)) if died => (p.clone(), false),
             Some(Sabotage::RemoveAfterLostDatabase(p)) if lost_database => (p.clone(), false),
             Some(Sabotage::HoldAfter(t, p)) if self.tick > *t => (p.clone(), true),
+            Some(Sabotage::RemoveAfter(t, p)) if self.tick > *t => (p.clone(), false),
             _ => return,
         };
         let disk = &mut self.devices[d].disk;
@@ -1281,6 +1290,7 @@ impl<'r> World<'r> {
         let facts = judge::StepFacts {
             before,
             before_held: &seen.before_held,
+            before_persons: &seen.before_persons,
             power_cut: seen.power_cut,
             after,
             before_obs,

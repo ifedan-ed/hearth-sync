@@ -109,6 +109,32 @@ fn an_unsynced_file_parked_in_the_holding_area_is_found() {
     assert_eq!(first.path.as_deref(), Some("a"));
 }
 
+/// The lead's ruling MQ5: a person's own file at an engine name is
+/// outside sync, and an engine that removes it is found (I1), as is one
+/// that moves it anywhere but `recovered/` (I10). The same file left
+/// alone passes: never sent, never listed, still on the device.
+#[test]
+fn a_persons_own_file_at_an_engine_name_is_never_removed() {
+    let sc = scenario(
+        "\"Lap\" create \"n1.hearthtmp\" c1\nsettle\nrun 4\nexpect device \"Lap\" \"n1.hearthtmp\" file c1\nexpect hearth \"n1.hearthtmp\" absent\nexpect lists-nothing \"Lap\"\nsettle\n",
+    );
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    for (sabotage, guarantee) in [
+        (Sabotage::RemoveAfter(0, "n1.hearthtmp".into()), "I1"),
+        (Sabotage::HoldAfter(0, "n1.hearthtmp".into()), "I10"),
+    ] {
+        let broken = play(&sc, Some(sabotage));
+        let first = broken.findings.first().expect("the breach is found");
+        assert_eq!(
+            (first.guarantee.as_str(), first.judge, first.path.as_deref()),
+            (guarantee, Judge::World, Some("n1.hearthtmp")),
+            "{}",
+            broken.summary(5)
+        );
+    }
+}
+
 /// Finding 28 of the review: a numbered fault that never happens is a
 /// finding of a named scenario, and is only counted in a generated one.
 #[test]

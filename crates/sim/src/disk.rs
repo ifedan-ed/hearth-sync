@@ -41,6 +41,11 @@
 //!   outside the engine's own places and stays true: it tells a replaced
 //!   or held file (once a person's) from a file the engine made for
 //!   itself (`judge::holds_saved_content`).
+//! - `placed_by_person` of an item is whether the act that put it at its
+//!   present name was a person's (made, or renamed there); an engine's
+//!   rename or exchange clears it. A file a person made at an engine name
+//!   is so told from the engine's own temporary files
+//!   (`persons_at_engine_name`, the lead's ruling MQ5).
 //! - The engine may remove only its temp files and holding-area entries
 //!   (`Fs::remove_temp`, `Fs::remove_held`); a call outside those places
 //!   changes nothing and is recorded as a breach (I1).
@@ -82,6 +87,13 @@ enum Body {
 }
 
 /// One item on the volume.
+/// Who places an item at a name: a person's act or the engine's call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    Person,
+    Engine,
+}
+
 // Not comparable on purpose: the remembered hash is no part of what an
 // item is.
 #[derive(Clone, Debug)]
@@ -92,6 +104,11 @@ struct Inode {
     exec: bool,
     /// Whether it has ever been at a name outside the engine's places.
     was_real: bool,
+    /// Whether the act that put it at its present name was a person's
+    /// (a creation or a rename), not the engine's. It tells a person's
+    /// own file at an engine name (MQ5: outside sync, never removed by
+    /// the engine) from the engine's temporary files.
+    placed_by_person: bool,
     /// The hash of a file's bytes, kept from the last time it was asked
     /// for and forgotten whenever the bytes change (`apply_data`, the one
     /// place that writes them). The judges ask for every file's hash
@@ -130,6 +147,8 @@ enum MetaOp {
         to_name: Vec<u8>,
         ino: u64,
         to_real: bool,
+        /// Whether a person renamed it (`Inode::placed_by_person`).
+        by_person: bool,
         ctime_ns: i64,
     },
     /// Two names swap their items (`a_ino` was at name a, `b_ino` at b;
@@ -389,6 +408,7 @@ impl SimDisk {
                 ctime_ns: now,
                 exec: false,
                 was_real: true,
+                placed_by_person: false,
                 hash: Cell::new(None),
             },
         );
@@ -483,6 +503,30 @@ impl SimDisk {
             .is_some_and(|n| n.was_real)
     }
 
+    /// Whether the item at `path` is a person's own at an engine name
+    /// (the lead's ruling MQ5): outside the engine's folder, below or at
+    /// a `*.hearthtmp` name, and the first such name on the way down was
+    /// put there by a person's act (made or renamed so), not by the
+    /// engine. Such an item is outside sync (R21): the engine never sends,
+    /// lists or removes it, unless an operation of its journal names it.
+    #[must_use]
+    pub fn persons_at_engine_name(&self, path: &LocalPath) -> bool {
+        if path.0.first().is_some_and(|n| n.0 == ENGINE_DIR.as_bytes()) {
+            return false;
+        }
+        let Some(i) = path
+            .0
+            .iter()
+            .position(|n| n.0.ends_with(TEMP_SUFFIX.as_bytes()))
+        else {
+            return false;
+        };
+        let named = LocalPath(path.0[..=i].to_vec());
+        self.lookup(&named)
+            .and_then(|ino| self.cur.inodes.get(&ino))
+            .is_some_and(|n| n.placed_by_person)
+    }
+
     /// Whether a symbolic link is at a path given as text.
     #[must_use]
     pub fn is_symlink_text(&self, path: &str) -> bool {
@@ -537,12 +581,12 @@ impl SimDisk {
         let dir = LocalPath::from_strs(&[ENGINE_DIR]);
         let held = LocalPath::from_strs(&[ENGINE_DIR, "held"]);
         for p in [&dir, &held] {
-            if self.lookup(p).is_none() && self.do_create(p, Body::Dir(BTreeMap::new())).is_err() {
+            if self.lookup(p).is_none() && self.do_create(p, Body::Dir(BTreeMap::new()), By::Engine).is_err() {
                 return false;
             }
         }
         let to = held.join(&LocalName(format!("rogue-{}", self.calls).into_bytes()));
-        let done = self.do_rename(path, &to).is_ok();
+        let done = self.do_rename(path, &to, By::Engine).is_ok();
         self.person_done(mark);
         done
     }
@@ -639,6 +683,7 @@ impl SimDisk {
                 ctime_ns: now,
                 exec: false,
                 was_real: true,
+                placed_by_person: false,
                 hash: Cell::new(None),
             },
         );
@@ -890,7 +935,7 @@ impl SimDisk {
             self.replaced.insert(Hash::of(&old));
         }
         if self.lookup(path).is_none() {
-            self.do_create(path, Body::File(Vec::new()))?;
+            self.do_create(path, Body::File(Vec::new()), By::Person)?;
         }
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         if !matches!(
@@ -954,7 +999,7 @@ impl SimDisk {
         if self.lookup(path).is_some() {
             return Err(FsError::Exists);
         }
-        self.do_create(path, Body::Dir(BTreeMap::new()))?;
+        self.do_create(path, Body::Dir(BTreeMap::new()), By::Person)?;
         self.person_done(mark);
         Ok(())
     }
@@ -970,7 +1015,7 @@ impl SimDisk {
         if self.lookup(path).is_some() {
             return Err(FsError::Exists);
         }
-        self.do_create(path, Body::Link(target.to_owned()))?;
+        self.do_create(path, Body::Link(target.to_owned()), By::Person)?;
         self.person_done(mark);
         Ok(())
     }
@@ -985,7 +1030,7 @@ impl SimDisk {
     pub fn person_rename(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.person_check()?;
         let mark = self.log.len();
-        let r = self.do_rename(from, to);
+        let r = self.do_rename(from, to, By::Person);
         self.person_done(mark);
         r
     }
@@ -1145,7 +1190,7 @@ impl SimDisk {
         i
     }
 
-    fn do_create(&mut self, path: &LocalPath, body: Body) -> FsResult<()> {
+    fn do_create(&mut self, path: &LocalPath, body: Body, by: By) -> FsResult<()> {
         let name = path.file_name().ok_or(FsError::Exists)?;
         if !self.kind.holds(&name.0) {
             return Err(FsError::NameNotHoldable);
@@ -1169,13 +1214,14 @@ impl SimDisk {
                 ctime_ns: now,
                 exec: false,
                 was_real: !crate::judge::engine_path(path),
+                placed_by_person: by == By::Person,
                 hash: Cell::new(None),
             },
         }));
         Ok(())
     }
 
-    fn do_rename(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
+    fn do_rename(&mut self, from: &LocalPath, to: &LocalPath, by: By) -> FsResult<()> {
         let src = self.lookup(from).ok_or(FsError::NotFound)?;
         if src == self.cur.root {
             return Err(FsError::PermissionDenied);
@@ -1210,6 +1256,7 @@ impl SimDisk {
             to_name: self.kind.stored(&to_name.0),
             ino: src,
             to_real: !crate::judge::engine_path(to),
+            by_person: by == By::Person,
             ctime_ns: self.clock.now_ns(),
         }));
         Ok(())
@@ -1326,11 +1373,11 @@ impl Fs for SimDisk {
         self.enter(None, Access::Grow)?;
         let dir = LocalPath::from_strs(&[ENGINE_DIR]);
         if self.lookup(&dir).is_none() {
-            self.do_create(&dir, Body::Dir(BTreeMap::new()))?;
+            self.do_create(&dir, Body::Dir(BTreeMap::new()), By::Engine)?;
         }
         let p = dir.join(&LocalName(b"root".to_vec()));
         if self.lookup(&p).is_none() {
-            self.do_create(&p, Body::File(Vec::new()))?;
+            self.do_create(&p, Body::File(Vec::new()), By::Engine)?;
         }
         let ino = self.lookup(&p).ok_or(FsError::NotFound)?;
         let now = self.clock.now_ns();
@@ -1407,7 +1454,7 @@ impl Fs for SimDisk {
 
     fn create(&mut self, path: &LocalPath) -> FsResult<()> {
         self.enter(Some(path), Access::Grow)?;
-        self.do_create(path, Body::File(Vec::new()))
+        self.do_create(path, Body::File(Vec::new()), By::Engine)
     }
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
@@ -1489,7 +1536,7 @@ impl Fs for SimDisk {
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.enter(Some(from), Access::Change)?;
         self.enter_path_only(to)?;
-        self.do_rename(from, to)
+        self.do_rename(from, to, By::Engine)
     }
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
@@ -1520,7 +1567,7 @@ impl Fs for SimDisk {
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.enter(Some(path), Access::Grow)?;
-        self.do_create(path, Body::Dir(BTreeMap::new()))
+        self.do_create(path, Body::Dir(BTreeMap::new()), By::Engine)
     }
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
@@ -1654,6 +1701,7 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
             to_name,
             ino: _,
             to_real,
+            by_person,
             ctime_ns,
         } => {
             let taken = match v.inodes.get_mut(from_dir) {
@@ -1668,7 +1716,7 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
                         body: Body::Dir(d), ..
                     }) => {
                         d.insert(to_key.clone(), (to_name.clone(), ino));
-                        touch_moved(v, ino, *to_real, *ctime_ns);
+                        touch_moved(v, ino, *to_real, *by_person, *ctime_ns);
                     }
                     // The target folder is not there in this state: the
                     // item stays where it was.
@@ -1691,8 +1739,8 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
             if let (Some((an, ai)), Some((bn, bi))) = (a, b) {
                 dir_put(v, *a_dir, a_key, an, bi);
                 dir_put(v, *b_dir, b_key, bn, ai);
-                touch_moved(v, bi, *a_real, *ctime_ns);
-                touch_moved(v, ai, *b_real, *ctime_ns);
+                touch_moved(v, bi, *a_real, false, *ctime_ns);
+                touch_moved(v, ai, *b_real, false, *ctime_ns);
             }
         }
         MetaOp::Unlink { dir, key } => {
@@ -1719,11 +1767,14 @@ fn apply_meta(v: &mut Volume, m: &MetaOp) {
 }
 
 /// An item arrived at a new name: its change time moves (as on Linux,
-/// macOS and Windows), and it has been at a real name if this one is.
-fn touch_moved(v: &mut Volume, ino: u64, real: bool, ctime_ns: i64) {
+/// macOS and Windows), it has been at a real name if this one is, and it
+/// is a person's placing or the engine's as the rename was (an exchange
+/// is always the engine's).
+fn touch_moved(v: &mut Volume, ino: u64, real: bool, by_person: bool, ctime_ns: i64) {
     if let Some(n) = v.inodes.get_mut(&ino) {
         n.ctime_ns = ctime_ns;
         n.was_real |= real;
+        n.placed_by_person = by_person;
     }
 }
 
@@ -2006,6 +2057,32 @@ mod tests {
         d.rename_noreplace(&p("doc"), &p(".hearthsync/tmp/2"))
             .unwrap();
         assert!(d.was_at_real_name(id), "once a person's, always");
+    }
+
+    /// MQ5: a file a person made at an engine name, or put there by a
+    /// rename, and everything below a folder a person so named, is the
+    /// person's; the engine's own temporary files are not, and an
+    /// engine's rename makes an item the engine's.
+    #[test]
+    fn a_persons_item_at_an_engine_name_is_told_from_the_engines() {
+        let mut d = disk(VolumeKind::Ext4);
+        d.person_write(&p("a.hearthtmp"), b"1", 0).unwrap();
+        assert!(d.persons_at_engine_name(&p("a.hearthtmp")));
+        d.person_write(&p("b"), b"2", 0).unwrap();
+        assert!(!d.persons_at_engine_name(&p("b")), "a real name");
+        d.person_rename(&p("b"), &p("b.hearthtmp")).unwrap();
+        assert!(d.persons_at_engine_name(&p("b.hearthtmp")));
+        d.person_mkdir(&p("f")).unwrap();
+        d.person_write(&p("f/x"), b"3", 0).unwrap();
+        d.person_rename(&p("f"), &p("f.hearthtmp")).unwrap();
+        assert!(d.persons_at_engine_name(&p("f.hearthtmp/x")), "below a person's engine name");
+        d.create(&p(".c.7.hearthtmp")).unwrap();
+        assert!(!d.persons_at_engine_name(&p(".c.7.hearthtmp")), "the engine's own");
+        d.rename_noreplace(&p("a.hearthtmp"), &p(".a.8.hearthtmp")).unwrap();
+        assert!(!d.persons_at_engine_name(&p(".a.8.hearthtmp")), "the engine moved it");
+        d.person_mkdir(&p(".hearthsync")).unwrap();
+        d.person_write(&p(".hearthsync/z.hearthtmp"), b"4", 0).unwrap();
+        assert!(!d.persons_at_engine_name(&p(".hearthsync/z.hearthtmp")), "the engine's folder");
     }
 
     #[test]
