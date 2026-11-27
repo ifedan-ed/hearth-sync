@@ -772,14 +772,33 @@ impl World {
     fn share_left_on(&mut self, name: &str, root: NodeId) {
         let mutant = self.mutant;
         let mut next = self.next_id;
+        let server = &self.server;
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
         // The mount's whole subtree leaves the synced tree, also what the
         // device does not hold (an item of the mount it deleted or never
         // got would otherwise stay there without its folder: seed 1359).
-        for id in d.base.subtree(root) {
-            d.base.nodes.remove(&id);
+        // But an entry Hearth moved out of the mount before it left is not
+        // the mount's: its row stays, at the place the feed reports for it
+        // (seed 7746: another device had moved the file out; dropping the
+        // row made this device's own move of it a second file).
+        let inside: BTreeSet<NodeId> = d.base.subtree(root).into_iter().collect();
+        for &id in &inside {
+            let stays = server.get(id).filter(|n| {
+                (n.parent == ROOT || d.base.has(n.parent)) && !inside.contains(&n.parent)
+            });
+            match stays {
+                Some(n) if id != root => {
+                    if let Some(row) = d.base.nodes.get_mut(&id) {
+                        row.parent = n.parent;
+                        row.name.clone_from(&n.name);
+                    }
+                }
+                _ => {
+                    d.base.nodes.remove(&id);
+                }
+            }
         }
         // The folder is on the disk also while the root is away (seed
         // 3934: a share that left while the disk was unplugged was

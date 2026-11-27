@@ -2460,3 +2460,67 @@ confirm "Lap"
 settle"#,
     );
 }
+
+/// Seed 6017 (I1 reported). A checker fault made by this work (`LostDisk`, seed 3486): a lost database's disk was compared with Hearth after the device had resynced, so the web's later delete of the matched file read as a file kept for the resync. The comparison ends at the device's next engine step.
+#[test]
+fn seed_6017_a_resynced_device_has_history_again() {
+    passes(
+        r#"device "Lap" apfs +19800
+device "Desk" hfsplus +46800"#,
+        r#""Desk" create "n1" c5
+fault "Lap" db-deleted
+web delete "n1"
+settle"#,
+    );
+}
+
+/// Seed 6809 (I10 reported). A merge fault, in `reconcile` stage 3: two names swapped on a read-only mount, one of them then edited; the move was listed `read_only_move` (its old name taken), yet its edit was restored and copied. A listed item stays exactly as the person left it.
+#[test]
+fn seed_6809_a_listed_move_on_a_read_only_mount_keeps_its_edit() {
+    passes(
+        r#"device "Desk" ext4 +46800
+mount "Team" trash=yes versions=yes perms=1 at-start=yes"#,
+        r#"web create "Team/n2" c3
+web create "Team/n3" c4
+fault "Desk" offline
+"Desk" rename "Team/n2" "Team/n4"
+"Desk" rename "Team/n3" "Team/n2"
+"Desk" rename "Team/n4" "Team/n3"
+"Desk" edit "Team/n2" c7
+settle"#,
+    );
+}
+
+/// Seed 7525 (I7 reported). A checker fault, in `check_versions`: a file a person had moved out of a share on a device, offline, went up from its new place after the share left; its content had been retired with the share. Such a content stays live.
+#[test]
+fn seed_7525_a_file_moved_out_of_a_leaving_share_stays_live() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" fat +0
+mount "Team" trash=no versions=no perms=31 at-start=yes"#,
+        r#"web mkdir "d1"
+web mkdir "d3"
+web create "d1/n3" c4
+"My:PC|with a name over thirty characters" rename "d1" "Team/d1"
+fault "My:PC|with a name over thirty characters" offline
+"My:PC|with a name over thirty characters" rename "Team/d1/n3" "d3/n5"
+admin share-leave "Team"
+settle"#,
+    );
+}
+
+/// Seed 7746 (I9 reported). A stand-in fault, in `share_left_on`: another device had moved the file out of the share before it left, but this device's synced row was dropped with the share, so its own move of the file went up as a second file. The row of an entry Hearth moved out stays, at the place the feed reports.
+#[test]
+fn seed_7746_a_row_of_an_entry_moved_out_of_a_leaving_share_stays() {
+    passes(
+        r#"device "Lap" ext4 +0
+device "Desk" ntfs +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes"#,
+        r#"web mkdir "d2"
+web create "Team/n3" c1
+fault "Lap" offline
+"Lap" rename "Team/n3" "d2/n4"
+"Desk" rename "Team/n3" "d2/n5"
+admin share-leave "Team"
+settle"#,
+    );
+}

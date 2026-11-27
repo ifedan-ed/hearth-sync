@@ -479,8 +479,8 @@ fn differing(
 /// are live again. The disk is the one at the loss (never a step later:
 /// the next step may be the person's own edit, whose new content would
 /// then be counted here and once more as the edit, seed 17); Hearth is
-/// compared at every step until the settled point, since what differs
-/// grows when Hearth changes before the device resyncs (seed 3486: the
+/// compared at every step until the device's engine acts again, since
+/// what differs grows when Hearth changes before the device resyncs (seed 3486: the
 /// web moved the file away, and the disk's file went up again).
 struct LostDisk {
     disk: Shared,
@@ -871,10 +871,23 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // Its files left the person's view; they are the owner's
                 // and still on the owner's Hearth (sync-api 4).
                 let mut kept: Live = Live::new();
+                let folder = nfc_path(path);
+                // A file a person had moved out of the share on a device,
+                // not yet sent, is theirs and goes up from where it is
+                // (seed 7525): its content stays live.
+                let moved_out = |h: &Hash| {
+                    before.devices.values().any(|d| {
+                        d.tree
+                            .entries
+                            .iter()
+                            .any(|(q, k)| k.hash() == Some(h) && !is_within(&nfc_path(q), &folder))
+                    })
+                };
                 for (p, k) in &before.server.tree.entries {
-                    if is_within(p, &nfc_path(path))
+                    if is_within(p, &folder)
                         && let Some(h) = k.hash()
                         && live.contains_key(h)
+                        && !moved_out(h)
                     {
                         *kept.entry(h.clone()).or_insert(0) += 1;
                         retire(&mut live, h);
@@ -1003,6 +1016,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // is now (Hearth may have moved on since the loss).
         if matches!(step.event, Event::Settled) {
             lost_disks.clear();
+        }
+        // Only until the device's engine acts again: its resync reads
+        // Hearth as it is then, and from there on it has history again
+        // (seed 6017: Hearth's later delete of a file the resync had
+        // matched is an ordinary delete).
+        if let Some(dev) = crate::check::engine_device(&step.event) {
+            lost_disks.remove(dev);
         }
         for (dev, lost) in &mut lost_disks {
             let now = step.after.device(dev).map(|d| &*d.tree);
