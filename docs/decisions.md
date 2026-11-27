@@ -21,11 +21,14 @@ Choices with lasting effect, and why. Newest first.
 - The cutter is four short loops, one per phase of a chunk's length,
   rather than one loop that tests the length at every byte: the plain
   form ran at 732 MB/s alone and 290 MB/s for the whole pass, under the
-  budget of 400; the phased form 1,450 and about 400. A property test
-  holds it to a plain transcription of 21.3 on every run.
+  budget of 400; the four loops ran at 1,352 and 330. A property test
+  holds them to a plain transcription of 21.3 on every run, and a test
+  feeds the edge cases in pieces of 1 to 7 bytes.
 - `Chunker::update` works in 64 KiB blocks so the three passes over each
-  byte (whole hash, cut, chunk hash) read it from cache: 330 MB/s to
-  about 400 for large slices.
+  byte (whole hash, cut, chunk hash) read it from cache: the whole pass
+  over large slices went from 330 to 399 MB/s (370 in the review's
+  run). The budget is still not met on this machine
+  (docs/performance.md).
 - The manifest has two forms: `ManifestParts`, as the wire carries it,
   unchecked; and `Manifest`, made only by `build` or `validate`, which
   share one set of checks. JSON stays in the HTTP crate, so this crate

@@ -24,18 +24,20 @@ server implement section 21). New crate `crates/chunk`
   (`chunker`, `hash`, `lengths`, `chunks`, `size`, `total`, `small`);
   which one comes back when several rules break is not promised. No
   JSON here: that is the HTTP crate's.
-- Tests (32): vectors.json (all 11 vectors, the gear table and the
+- Tests (33): vectors.json (all 11 vectors, the gear table and the
   parameters, and the table in 21.3's text) and fuzz.json (all 70
   cases, the six "hex" edge recipes among them), both copied byte for
   byte and held to their SHA-256 from `git show`; 5 properties (read
   sizes, exact cover and hashes, the bounds and the cuts against a plain
   transcription of 21.3, edits keep the chunks away from them, built
-  manifests validate and round-trip); 13 manifest rule tests; 10 unit
+  manifests validate and round-trip); the six edge cases and 20 MiB of
+  zeros cut in pieces of 1 to 7 bytes; 13 manifest rule tests; 10 unit
   tests. A deliberate off-by-one at NORMAL fails fuzz-68, in both forms
   the cutter had (see docs/decisions.md).
-- Speed: about 400 MB/s a core for the whole pass on the shared server
-  under load, the budget's figure; details and what is unproven in
-  docs/performance.md.
+- Speed: the whole pass at 399 MB/s here and 370 in the review, on the
+  loaded shared server: under the 400 budget, within 7.9's tenth, not
+  met until measured on a quiet machine; memory 3 MB, met
+  (docs/performance.md).
 
 Not reviewed yet; not merged. Next: the review; then the engine's use
 (the local chunk index, upload and download by manifest in crates/core,
