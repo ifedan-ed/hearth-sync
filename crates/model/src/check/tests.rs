@@ -1665,3 +1665,82 @@ fn mr27_a_row_is_judged_by_the_file_followed_through_the_persons_renames() {
     clean(&row_at_the_sent_place("c1"), Guarantee::I3);
     one(&row_at_the_sent_place("c9"), Guarantee::I3, "both had it");
 }
+
+/// The sequel to MR27 (races/upload-edit-12, upload-delete-12): the upload
+/// read `big.bin` with c28, the person then edited (or deleted) it, and
+/// Hearth confirmed c28. The row takes c28: the item held it in the
+/// window from the read to the record. A content it never held there is
+/// still reported.
+fn row_after_a_later_change(delete: bool, content: &'static str) -> Trace {
+    let start = World {
+        disk: vec![("big.bin", "c28")],
+        ..World::default()
+    };
+    let changed = World {
+        disk: if delete {
+            vec![]
+        } else {
+            vec![("big.bin", "c90")]
+        },
+        ..start.clone()
+    };
+    let made = World {
+        hearth: vec![("big.bin", "c28", 5)],
+        ..changed.clone()
+    };
+    let recorded = World {
+        synced: vec![("big.bin", content, 5)],
+        ..made.clone()
+    };
+    let act = if delete {
+        Act::Delete {
+            path: "big.bin".into(),
+        }
+    } else {
+        Act::Edit {
+            path: "big.bin".into(),
+            content: "c90".into(),
+        }
+    };
+    trace(
+        &start,
+        vec![
+            (sends(upload("big.bin", "c28")), start.clone()),
+            (
+                Event::Person {
+                    side: Side::Device(DEVICE.into()),
+                    act,
+                    applied: true,
+                },
+                changed,
+            ),
+            (
+                sends(write(
+                    WriteOp::CreateFile,
+                    "big.bin",
+                    None,
+                    Some(Condition::Absent),
+                    None,
+                )),
+                made,
+            ),
+            (commit(), recorded),
+        ],
+    )
+}
+
+#[test]
+fn mr27_a_row_takes_what_the_item_held_from_the_read_to_the_record() {
+    clean(&row_after_a_later_change(false, "c28"), Guarantee::I3);
+    clean(&row_after_a_later_change(true, "c28"), Guarantee::I3);
+    one(
+        &row_after_a_later_change(false, "c77"),
+        Guarantee::I3,
+        "both had it",
+    );
+    one(
+        &row_after_a_later_change(true, "c77"),
+        Guarantee::I3,
+        "both had it",
+    );
+}

@@ -52,6 +52,10 @@ pub(crate) enum Mutant {
     KeepsCopies,
     /// I10 (R6): takes a departed share's folder off the disk.
     RemovesDepartedShare,
+    /// I3 (R27, the lead's sequel to MR27): records as synced the content
+    /// a file held before its person's last edit, not the one the upload
+    /// read and Hearth confirmed.
+    RecordsStaleContent,
     /// The exact outcome (the simulator's base-at-current-place, the
     /// kill stage's fault): after a new file's upload whose answer was
     /// lost, records the base at the file's present place on the disk
@@ -182,6 +186,9 @@ struct Dev {
     /// The mutant `RemovesDepartedShare`'s nodes to take off the disk at
     /// its engine's next step.
     pending_removal: BTreeSet<NodeId>,
+    /// For the mutant `RecordsStaleContent`: each file's content before
+    /// its person's last edit.
+    before_edit: BTreeMap<NodeId, Kind>,
     /// Hearth's paths of new entries whose upload's answer was lost (for
     /// the mutant `BaseAtCurrentPlace`).
     answer_lost: BTreeSet<Vec<String>>,
@@ -338,6 +345,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
                 trash: BTreeSet::new(),
                 no_trash: false,
                 remove_allowed: BTreeSet::new(),
+                before_edit: BTreeMap::new(),
                 answer_lost: BTreeSet::new(),
                 pending_removal: BTreeSet::new(),
                 aliases: BTreeMap::new(),
@@ -589,6 +597,12 @@ impl World {
                 let applied = match self.devs.get_mut(name) {
                     Some(d) if d.root == RootState::Present => {
                         let mtime = time + d.skew * 1_000_000;
+                        if let Act::Edit { path, .. } = act
+                            && let Some(id) = lookup(&d.tree, Namespace::Device(d.ctx.volume), path)
+                            && let Some(n) = d.tree.get(id)
+                        {
+                            d.before_edit.insert(id, n.kind.clone());
+                        }
                         apply_act(
                             &mut d.tree,
                             Namespace::Device(d.ctx.volume),
@@ -1468,10 +1482,25 @@ impl World {
     /// round leaves them, recorded as a step of the engine when either
     /// changed (the checkers read the synced tree before and after each
     /// engine step: I3's second rule, R27).
-    fn commit(&mut self, name: &str, base: IdTree, listed: BTreeMap<ListedAt, String>) {
+    fn commit(&mut self, name: &str, mut base: IdTree, listed: BTreeMap<ListedAt, String>) {
+        let stale = self.mutant == Mutant::RecordsStaleContent;
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
+        if stale {
+            for (id, row) in &mut base.nodes {
+                let new_row = d
+                    .base
+                    .get(*id)
+                    .is_none_or(|was| !was.kind.same_content(&row.kind));
+                if let Some(old) = d.before_edit.get(id)
+                    && new_row
+                    && !old.same_content(&row.kind)
+                {
+                    row.kind = old.clone();
+                }
+            }
+        }
         let changed = d.base != base || d.listed != listed;
         d.base = base;
         d.listed = listed;

@@ -884,21 +884,49 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut held = EverHeld::default();
     held.note(&trace.start);
-    // Per device, the person's renames since the last settled point, in
-    // order: the file a row stands for is followed through them (MR27).
-    let mut renames: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    // Per device, since the last settled point: the person's renames, in
+    // order, and every (path, content) its disk held (the lead's rulings
+    // MR27 and its sequel).
+    let mut windows: BTreeMap<&str, ItemWindow> = BTreeMap::new();
+    for name in trace.start.devices.keys() {
+        windows.insert(name.as_str(), ItemWindow::default());
+    }
     for (i, step) in trace.steps.iter().enumerate() {
         held.note(&step.after);
         match &step.event {
-            Event::Settled => renames.clear(),
+            Event::Settled => {
+                for w in windows.values_mut() {
+                    *w = ItemWindow::default();
+                }
+            }
             Event::Person {
                 side: Side::Device(d),
                 act: Act::Rename { from, to },
                 applied: true,
-            } => renames
-                .entry(d.as_str())
-                .or_default()
-                .push((nfc_path(from), nfc_path(to))),
+            } => {
+                if let Some(w) = windows.get_mut(d.as_str()) {
+                    w.renames.push((nfc_path(from), nfc_path(to)));
+                }
+            }
+            Event::Engine {
+                device,
+                action:
+                    EngineAction::Request(Request {
+                        kind,
+                        outcome: Outcome::Done | Outcome::AnswerLost,
+                    }),
+            } => {
+                let read = match kind {
+                    RequestKind::Upload { path, entry, hash }
+                    | RequestKind::Download { path, entry, hash } => {
+                        Some((nfc_path(path), *entry, hash.clone()))
+                    }
+                    _ => None,
+                };
+                if let (Some(read), Some(w)) = (read, windows.get_mut(device.as_str())) {
+                    w.reads.push(read);
+                }
+            }
             _ => {}
         }
         let Some(dev) = engine_device(&step.event) else {
@@ -912,7 +940,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             before,
             &step.after,
             &held,
-            renames.get(dev).map_or(&[][..], Vec::as_slice),
+            windows.get(dev),
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         let changed =
@@ -953,6 +981,30 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
         out.extend(removed_unsynced(i, dev, w, before, trace.held(i, dev)));
     }
     out
+}
+
+/// What a device did since the last settled point, for judging a synced
+/// row by its item (R27; the lead's ruling MR27 and its sequel): the
+/// person's renames in order, and the contents its requests read or
+/// fetched (an upload's hash, a download's), each with the item's path on
+/// Hearth and entry. The window of a row runs from the latest such read
+/// of its item to the step that records it.
+#[derive(Default)]
+struct ItemWindow {
+    renames: Vec<(String, String)>,
+    reads: Vec<(String, Option<EntryId>, Hash)>,
+}
+
+impl ItemWindow {
+    /// The content of the latest read of the item that stands at one of
+    /// `places` or is entry `id`.
+    fn last_read(&self, places: &[String], id: EntryId) -> Option<&Hash> {
+        self.reads
+            .iter()
+            .rev()
+            .find(|(p, entry, _)| *entry == Some(id) || places.contains(p))
+            .map(|(_, _, h)| h)
+    }
 }
 
 /// `path` and every place the renames `renames`, in order, took what was
@@ -1133,7 +1185,7 @@ fn synced_without_both(
     before: &Snapshot,
     after: &Snapshot,
     held: &EverHeld<'_>,
-    renames: &[(String, String)],
+    window: Option<&ItemWindow>,
 ) -> Vec<Violation> {
     let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) else {
         return Vec::new();
@@ -1177,7 +1229,7 @@ fn synced_without_both(
         // may record the place it sent (P) after a rename raced it and
         // moved the file to Q; the file at Q, unchanged, held the content
         // when the upload read it.
-        let places = followed(path, renames);
+        let places = followed(path, window.map_or(&[][..], |w| w.renames.as_slice()));
         let holds = |tree: &PathTree| {
             tree.entries.iter().any(|(q, k)| {
                 k.hash() == Some(hash) && {
@@ -1186,8 +1238,15 @@ fn synced_without_both(
                 }
             })
         };
+        // Or the item held it when its latest read in the window took it,
+        // the read being what Hearth then confirmed (the sequel to MR27,
+        // races/upload-edit-12 and upload-delete-12): a later edit or
+        // delete is the person's new change, judged at the next settled
+        // point; an older content of the file is no such read.
+        let in_window = window.is_some_and(|w| w.last_read(&places, id) == Some(hash));
         let file_has = holds(&a.tree)
             || holds(&b.tree)
+            || in_window
             || uploaded.is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
         if !(hearth_had && file_has) {
             out.push(violation(
