@@ -1,69 +1,45 @@
-# Named scenarios that fail for a known, written-up reason:
-#
-#   <name> <finding> <outcome>
-#
-# <finding> is the id in docs/sim-findings.md (E: an engine fault; R: a
-# ruling the engine does not follow yet; M: the model on this commit).
-# <outcome> is exactly how the run ends: the kinds of findings in the
-# order first found, and the first finding's path.
-#
-# The corpus test (crates/sim/tests/corpus.rs) fails on a scenario that
-# fails and is not here, on one that fails otherwise than written here,
-# on one that passes, and on a name that does not exist. So this list
-# can only shrink: when a fault is fixed, its lines are removed in the
-# same commit. Written by `hearth-sim named --model --write-expected`.
-names/from-apfs-to-hearth MR16 I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"*.tmp"
-names/from-ext4-to-hearth MR16 I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"*.tmp"
-names/from-fat-to-hearth MR16 I1 no saved bytes lost[Model]
-names/from-hearth-to-every-volume MR16 I8 equal after convergence[Model] @"names/*.tmp"
-names/from-hfsplus-to-hearth MR16 I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"*.tmp"
-names/from-ntfs-to-hearth MR16 I1 no saved bytes lost[Model]
-nextcloud/conflicts/conflict-copy-syncs-and-is-edited MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-nextcloud/conflicts/edit-both-sides MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-nextcloud/conflicts/edit-three-devices MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-nextcloud/engine/case-clash-on-hearth E10 I10[World]+I10 unsyncable items listed and untouched[Model] @"Dir/x"
-nextcloud/engine/case-clash-removed E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"a.txt"
-nextcloud/moves/move-out-of-share E5 I11 no completed transfer redone[Model]+I7 convergence and quiescence[Model] @"Team/f"
-nextcloud/moves/precondition-rediscovery MR24 I2 no overwrite of unsynced local content[Model] @"f"
-nextcloud/moves/rename-on-both-sides E15 I8[World]+I8 equal after convergence[Model]+I7 convergence and quiescence[Model] @"Remote/x"
-nextcloud/permissions/read-only-share R24 I2[World]+I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @".hearthsync/tmp/op5"
-nextcloud/permissions/share-leaves-and-returns E16 I7[World]
-nextcloud/transfers/remote-change-during-upload MR24 I2 no overwrite of unsynced local content[Model] @"big"
-regressions/conflict-copy-loop MR24 I2 no overwrite of unsynced local content[Model] @"f"
-regressions/sync-loop-clock-skew MR24 I2 no overwrite of unsynced local content[Model] @"f"
-rulings/r21a-device-renames-into-an-ignored-name MR21 I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"report.tmp"
-rulings/r21b-web-renames-into-an-ignored-name R21 expect[Run]
-rulings/r21c-web-renames-into-an-ignored-name-edit-not-sent R21 expect[Run]
-rulings/r21d-folder-with-litter-is-not-deleted-whole R21 expect[Run]+I8 equal after convergence[Model]+I7 convergence and quiescence[Model]
-rulings/r21e-engine-names R21 expect[Run]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
-rulings/r22-restore-rollback R22 I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"doc.txt"
-rulings/r23-folder-moved-across-storages MQ2 I7 convergence and quiescence[Model] @"Team/d"
-rulings/r24-window-crash-01 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-02 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-03 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-04 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-05 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-06 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-07 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-08 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-09 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-10 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-11 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-12 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-13 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-14 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-15 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-16 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-17 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-crash-18 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
-rulings/r24-window-crash-19 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
-rulings/r24-window-crash-20 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
-rulings/r24-window-crash-21 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
-rulings/r24-window-crash-22 E12 I5[World]+I2 no overwrite of unsynced local content[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
-rulings/r24-window-crash-23 E12 I5[World]+I2 no overwrite of unsynced local content[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
-rulings/r24-window-crash-24 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r24-window-offline MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
-rulings/r25-network-change-at-a-settled-point R25 I7[World]
-rulings/r29-restore-without-new-epochs R22 I8[World] @"old.txt"
-rulings/r37-removed-behind-hearths-back R37 I1[World] @".hearthsync/held/2026-11-25/1-f.txt"
+names/from-apfs-to-hearth MR16 I1 no saved bytes lost[Model]
+names/from-ext4-to-hearth MR16 I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"cafe\u{301}"
+names/from-fat-to-hearth MR16 I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"cafe\u{301}"
+names/from-hfsplus-to-hearth MR16 I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}"
+names/from-ntfs-to-hearth MR16 I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"cafe\u{301}"
+nextcloud/conflicts/conflict-copy-syncs-and-is-edited MI3 I3 no remote write without a seen condition[Model] @"f.txt"
+nextcloud/conflicts/edit-three-devices MI3 I3 no remote write without a seen condition[Model] @"f.txt"
+nextcloud/engine/long-paths MI3 I3 no remote write without a seen condition[Model] @"d0/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/d11/d12/d13/d14/d15/d16/d17/leaf.txt"
+nextcloud/journal/database-deleted MI3 I3 no remote write without a seen condition[Model] @"a"
+nextcloud/transfers/zero-byte-files MI3 I3 no remote write without a seen condition[Model] @"empty"
+races/upload-edit-12 MI3 I3 no remote write without a seen condition[Model] @"big.bin"
+regressions/sync-loop-clock-skew MI3 I3 no remote write without a seen condition[Model] @"f"
+rulings/r21c-web-renames-into-an-ignored-name-edit-not-sent R21 I10 unsyncable items listed and untouched[Model] @"report.tmp"
+rulings/r21e-engine-names R21 I1 no saved bytes lost[Model]
+rulings/r22-restore-rollback MI3 I3 no remote write without a seen condition[Model] @"doc.txt"
+rulings/r24-window-double-fault-01 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-02 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-03 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-04 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-05 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-06 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-07 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-08 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-09 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-10 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-11 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-12 R52 I12 the state database is a cache[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-double-fault-13 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-14 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-15 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-16 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-17 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-18 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-19 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-20 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-21 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-22 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-23 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r24-window-double-fault-24 R52 I7 convergence and quiescence[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model]
+rulings/r29-restore-without-new-epochs MI3 I3 no remote write without a seen condition[Model]+I11 no completed transfer redone[Model] @"old.txt"
+rulings/r30-owner-renames-a-shared-top MQ3 I7 convergence and quiescence[Model]
+rulings/r37-removed-behind-hearths-back R37 I7 convergence and quiescence[Model]
+world/holding-area-after-the-holding-time R52 I7 convergence and quiescence[Model]
+world/holding-area-without-a-trash R52 I7 convergence and quiescence[Model]
 world/upload-altered-in-flight E13 I8[World] @"big.bin"

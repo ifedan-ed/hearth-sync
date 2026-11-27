@@ -2,6 +2,69 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27: the simulator's review answered, and races (sim-fix)
+
+Branch sim-fix from sim-3 (5279f38), with core-fix merged through
+9b41be7 and the model of model-3 (c48af85; model-fix had no commit of its
+own yet). Built against the contract's working text with changelog (f),
+(g) and the plan at 4f31298d (R52 as the owner decided); `CONTRACT` is
+not moved. Not merged; answers docs/reviews/2026-11-27-sim.md (branch
+review-sim) and waits for a second review.
+
+Done, by finding of the review:
+
+- N35, races: `fault "<d>" race edit|rename|move|delete|remake <n>`
+  puts a person's change between the planning pass that made an
+  operation and the step that carries it out (the watcher's word comes
+  after the step). In the generator at random, in `scenarios/races/`
+  (one per removal and transfer path) and in two generated families,
+  one scenario per step of an upload and of a download
+  (`races/upload-<kind>-<n>`, `races/download-<kind>-<n>`). The mutant
+  `local-delete-unchecked` (the last look before a local removal taken
+  out) is caught by the world's I2 in three race scenarios; tools/
+  mutants.py has it, and `base-at-current-place`, the kill stage's fault
+  that core-fix fixed.
+- N2: a name clash is judged by the items' ids, not their paths
+  (`regressions/sim-name-clash-file-against-folder`, seed 101 cut down).
+- N3: a listing excuses its own item and, below it, only what its kind
+  names; `ReadOnly`, `Quota` and `MountGone` are tested against the item
+  (unit tests per kind in judge.rs).
+- N4, N31, N36: the run's pageMax is 2, 3, 5, 8 or 16 by seed; table
+  tests for the page edge between equal numbers and the join's whole
+  hash; `expect hearth-ids-unique`, `hearth-id-reused`, `epochs-renewed`
+  in R22's and R29's scenarios.
+- N5: the quiet steps are ordinary steps. N7: the world's I7 names its
+  loop or hang in the outcome, and the shrinker keeps it. N9: `expect
+  paused`. N10: `admin restore-unseen`, in the generator and
+  `rulings/r22-restore-unseen`. N25: an act a named scenario cannot carry
+  out is `scenario[Run]`; the twelve scenarios fixed. N34: the root
+  scenarios make the engine read the root while it is gone (watcher
+  overflow) and state the pause; the generator does the same. N37: each
+  judge shown called by the runner (tests/judges.rs: I10, I9, I5 added).
+- Found and fixed in the simulator on the way: the model's temporary
+  places held a download's empty temp file as saved content (every run
+  failed I1 by the model on this engine); R27's second rule looked at the
+  disk of the step only, not "a content both sides had" at some moment
+  (the race at an upload's finish); a folder kept for ignored items was
+  judged by the device's items only (R21 (d): Hearth's `Thumbs.db`).
+
+Not done: R52 in the simulated disk and server (core-fix has no trash
+interface yet to follow); N6, N8 (partly), N11 to N32 notes.
+
+Results (through ci/cargo.sh, volume hearth-sync-target-sim-fix):
+`test --release -p hearth-sync-sim --features model` lib 75, archive 1
+(E8 now fixed), judges 10, determinism 2, all pass (before the last
+judge edits; the corpus test with the new lists not yet run); clippy
+pedantic clean; `named --model`: 305 scenarios, 45 failing, all listed,
+0 differences; quick set 200 seeds, 103 failing, written to the list;
+determinism 30 seeds, 0 differed. The classes are in
+docs/sim-findings.md; 22 quick seeds are not yet classed (`U-`), and the
+engine's candidates among them are not shrunk or archived yet.
+
+Next: shrink and replay the `U-` seeds, archive the engine ones and send
+them; R52 once core-fix has the trash interface; the base-at-current-
+place mutant against the race families; MI3 with the model's author.
+
 ## 2026-11-27, later: the open fault, then R52 (core-fix, continued)
 
 Continues core-fix from 8fabad3. Same contract text; `CONTRACT` is not

@@ -7,277 +7,151 @@ author reads this page).
 
 Each finding has an id that the lists of expected failures use
 (`crates/sim/scenarios/known-failures.txt`,
-`crates/sim/quick-expected.txt`, and the `# outcome:` line of an
-archived seed). By class:
-
-- E: an engine fault.
-- R: a ruling of the plan's 3.17 (R20 to R41) that the engine on this
-  commit does not follow yet. The engine's author is building them; the
-  scenario is the ruling's own test and its line goes when it passes.
-- M: the reference model on this commit judges otherwise than a ruling,
-  or reads something another way. Not the engine's.
-- C: a question for the contract.
-- O: something the engine's observation does not carry, so a judge
-  cannot check it.
-
-The simulator's own faults are fixed, never listed; those found since
-the review are at the end.
+`crates/sim/quick-expected.txt`, an archived seed's `# outcome:`). By
+cause: E an engine fault; R a ruling the engine does not follow yet; M
+the reference model or its adapter; C a question for the contract; O
+something the observation does not carry. The simulator's own faults
+are fixed, never listed (last section).
 
 Replay a named scenario with `hearth-sim replay
-crates/sim/scenarios/<name>.txt`, a generated one by its name
-(`hearth-sim replay rulings/r24-window-crash-22`), an archived one with
-`hearth-sim replay crates/sim/seeds/<file>.txt`, a seed of a set with
-`hearth-sim seeds <n>` (add `--from-model` for an odd seed); add
-`--model` for the second judge; all through `ci/cargo.sh run -p
+crates/sim/scenarios/<name>.txt` (a generated one by its name, `hearth-sim
+replay races/upload-edit-12`), a seed of a set with `hearth-sim seeds
+<n>`; add `--model` for the second judge; all through `ci/cargo.sh run -p
 hearth-sync-sim --features model --release --`.
 
-Everything below was run on the engine of main at de5a4c7 (the core as
-merged in ae4c094) with the simulator of this branch.
+What ran: branch sim-fix, the engine of core-fix through 9b41be7 and the
+model of model-3 (c48af85). The generator changed on this branch (races,
+roots read while gone, restores never found, small pages), so a seed
+number of the quick set is not the scenario it was on 6a7efbc, and the
+quick set's classes below are this tree's own.
 
-## Engine faults
+## On 6a7efbc, as the review's replays showed (N1)
 
-### E1. A case clash stays listed after the other name leaves Hearth
+What the page said of four findings on 6a7efbc did not match the
+replays; this is what the replays show, from the review
+(docs/reviews/2026-11-27-sim.md, N1):
 
-`nextcloud/engine/case-clash-removed`. Hearth holds `A.txt` and `a.txt`;
-the NTFS device holds `A.txt` and lists `a.txt` as a name clash (true).
-Then `A.txt` is deleted on Hearth. After settling the device still lists
-`a.txt` as clashing, although nothing has that name any more, and
-`a.txt` never arrives.
+- E6. Seeds 41, 113, 163 stop at the first settled point after `admin
+  share-leave "Team"`, the share's folder (and in 41 and 113 every file
+  in it) listed `NotSelected`, "in a mount not synced"; in 113 the
+  share's return is never reached. No run on 6a7efbc showed a share that
+  comes back and is never synced again. What they show is a wrong kind
+  against R6 (listed once as `no_longer_shared`) and, in 41 and 113, one
+  listing per file.
+- E7. Open, not "not reproduced": seeds 37, 107 and 137 each end
+  `run[Run]`, the engine stopped by `Store(Constraint("name key
+  NameKey("straße") ... already held"))`. The two archived E7 seeds pass.
+- E16. A request answered 404 sent again for ever, reached by ordinary
+  use: in all twelve seeds (0 8 15 39 40 44 51 57 99 133 172 198) the
+  looping request's path was deleted or replaced by a folder while a
+  device held an edit of it: by `web delete` (0, 39, 51, 57, 133), by
+  `web retype` (8, 15, 40, 172, 198), by another device's delete (44,
+  99). None has a share leaving, a restore or a backend act.
+- E17. Seed 134 ends at step 5,102 by the loop proof, 1,005 reads of
+  `Team/n1.txt` from step 107. Before it: a FAT device whose root
+  vanishes and comes back, `bitrot 1`, `drop 5` (the first read fails at
+  step 96), and another device's `change-during-read` of the same file.
+  The refused client and the renamed `.hearthsync` belong to seed 50
+  (E18).
 
-Guarantees: I10 (the listing is untrue: the world's judge, step 32) and
-I8 (`a.txt` on Hearth, not on the device). Suspected cause: a clash,
-once listed, is not looked at again when the other name's entry leaves.
+## On this tree: the named corpus
 
-### E5. A move on Hearth out of a share into home is undone by the devices
+305 named scenarios (the 208 of before, `races/` (15), two race
+families (80), `regressions/sim-name-clash-file-against-folder`,
+`rulings/r22-restore-unseen`). The failures by cause (each line in
+known-failures.txt):
 
-`nextcloud/moves/move-out-of-share`. `Team/f` (in a share) is moved on
-the web to `g` in home; Hearth keeps its id, and the feeds say `gone
-moved` in the share and an upsert in home (sync-api.md 6.3, 6.6 rule 4).
-The devices put it back: after settling Hearth and both devices hold
-`Team/f` and no `g`. The person's move is reversed. No bytes are lost.
+- E13 (engine): `world/upload-altered-in-flight`, one chunk altered in
+  flight leaves the file unsent (I8 by the world).
+- R21 (engine, ruling not followed): `rulings/r21c-...-edit-not-sent`
+  (the model sees the ignored `report.tmp` uploaded), `rulings/r21e-
+  engine-names` (the model's I1).
+- R37 (engine, ruling not followed): `rulings/r37-removed-behind-
+  hearths-back` (the model's I7).
+- R52 (engine and model, ruling not built on either branch yet): the
+  `rulings/r24-window-double-fault` family (24: the holding area emptied
+  after the settled point, a held entry listed `recovered`, I12 and I7
+  by the model) and `world/holding-area-after-the-holding-time`,
+  `world/holding-area-without-a-trash` (I7 by the model). R52 removes
+  the holding area; these go with it.
+- MI3 (the model or its adapter; not decided): nine scenarios end on
+  the model's I3 alone ("content which this request removes from Hearth
+  to be the device's synced content"), the world's I3, which judges the
+  same writes by entry id against the observation from before the step,
+  passing: `conflict-copy-syncs-and-is-edited`, `edit-three-devices`,
+  `long-paths`, `database-deleted`, `zero-byte-files`,
+  `sync-loop-clock-skew`, `r22-restore-rollback`,
+  `r29-restore-without-new-epochs`, `races/upload-edit-12`. In
+  `zero-byte-files` the device's replace of `empty` (c1 by c0) is
+  conditioned on the etag of c1, which it had downloaded; the model's
+  snapshot before the request already shows the base c0. On core-fix the
+  base is written in the step of the request; whether the trace must
+  carry the state between them (the adapter) or the model must read
+  the base from before the step (the model) is the question for the
+  model's author.
+- MR16 (the model): the five `names/from-*-to-hearth` scenarios
+  (ignored and engine names, R14, R16).
+- MQ3 (the model; not examined): `rulings/r30-owner-renames-a-shared-top`
+  ends on the model's I7 alone; the world's judges pass.
 
-Guarantees: I7 (the settled outcome reverses a person's move) and I11 (a
-content uploaded again that Hearth already held). Found by the model
-alone: every side agrees at the end, so the comparison of trees has
-nothing to see. Suspected cause, from the review's replay: after rule 4
-the node belongs to home while its local folder is still the share's,
-and that is read as a local move in the other direction.
+Gone from the list on this tree (they pass with every judge): E1, E5,
+E10, E15, E16 in the named corpus, R22, R24 and R25 there, and
+`rulings/r23-folder-moved-across-storages` (N33, below).
 
-### E6. A share that leaves and comes back is never synced again
+### N33: r23 on this tree
 
-Found on ae4c094 in `nextcloud/permissions/share-leaves-and-returns`:
-while the share is gone its items are listed as "in a mount not synced",
-and when the same share returns they stay listed and nothing in it syncs
-again. On this commit the scenario does not get that far: it ends in E16
-first. Seeds of the quick set still show the listing (a share's folder
-listed `NotSelected`, which nothing in the scenario makes true).
+With every act now required (N25), `rulings/r23-folder-moved-across-
+storages` passes with every judge, its acts all carried out: the web's move of `d` into `Team` is followed by both
+devices, the later `web edit "Team/d/a.txt" c4` and `web rename "Team/d"
+"back"` are carried out, and every side ends with `back` and its
+contents. The reversal the review replayed (both devices putting `d`
+back in home and deleting `Team/d`) was main's engine at 6a7efbc, an
+engine fault of the E5 kind; it does not happen on core-fix. Nothing to
+send to the lead for it; the scenario stays as its regression.
 
-### E7. Two remote names that one volume folds together stopped the engine (not reproduced)
+## On this tree: races (N35)
 
-`seeds/e7-store-constraint-sigma.txt` (APFS: `Σοφίας` and `σοφίασ` in
-one folder) and `seeds/e7-store-constraint-sharp-s.txt` (NTFS: `Straße`
-and `STRAẞE`). On 800be6e the engine stopped with a store error ("name
-key ... already held"). Both seeds pass on this commit and are kept as
-regression tests (`status: fixed`): the second name is listed as a name
-clash. Two things changed on the simulator's side and are said here
-because they are part of why: the simulated APFS now folds case as APFS
-does (the review's finding 20), so it holds one of the sigma names, as
-the engine expects; and a listed clash is judged true when the names are
-one under the volume's own rules or under the estimate R7 gives the
-engine (`ß` and `ẞ` are two letters to NTFS and one to the estimate; R7:
-"a clash it saw wrongly costs one listed item"). Whether the store error
-can still be reached another way is answered only as far as the sets
-below were run.
+The race scenarios and families pass on core-fix, but for
+`races/upload-edit-12` (MI3 above). Two mutants: `local-delete-unchecked`
+(the look at the disk before a local removal taken out) is caught by the
+world's I2 in `races/edit-before-local-delete`, `remake-before-local-
+delete` and `remake-before-folder-delete`. `base-at-current-place` (the
+kill stage's fault, a new file's base at its present place) was not
+caught by the hand-written scenarios: a rename during the session's
+chunks is read as missing and the upload starts again under the new
+name; only a rename after the last chunk and before the finish meets it,
+which is what the families' one scenario per step is for. Its run against
+the families is owed (below).
 
-### E8. After the device's clock moves back, a file made offline is never uploaded
+## On this tree: the quick set
 
-`seeds/e8-offline-upload-after-clock-back.txt`: a device offline makes
-`Team/n1.pdf` in a share; its clock is moved back two hours; the network
-returns. The file is never uploaded: at the settled point it is on the
-device and not on Hearth, and nothing is listed.
+`quick --model --count 200 --first 0 --shrink 0`: 200 seeds, 71,972
+engine steps, 27,578 requests, 108 crashes, 708 settles; 103 failed; the
+model judged 165 and had no words for 35; 453 numbered faults armed, 372
+happened. Determinism: 30 seeds twice, 0 differed. By cause
+(quick-expected.txt):
 
-Guarantees: I7 and I8 (the engine's own I8, the world's comparison and
-the model agree). Suspected cause: the pending upload's retry time, set
-before the clock moved back, lies hours in the device's future and is
-not brought forward when the network returns.
+- MI3, 78 seeds: the model's I3 alone (as in the named corpus).
+- MX, 5 seeds (9 33 60 74 169): the model's other checkers alone; not
+  classed.
+- Not yet classed on this tree, each with what the run shows (ids `U-`,
+  by the first finding not the model's). Candidates for the engine, to
+  be shrunk and replayed before they are sent as faults:
+  - U-run-Run (27, 158, 173): the engine stops, `Store(Constraint("dirty
+    mark on missing nN"))`.
+  - U-I6-Engine (183): a delete in flight while the root is missing
+    (E19's kind).
+  - U-I9-World (41): a conflict copy of a conflict copy on Hearth.
+  - U-I8-Engine (103, 125), U-I8-World (50, 67): not converged.
+  - U-I7-World (177): a loop, `read d1/f8.txt` refused 412 a thousand
+    times; (65, 179): `changes` sent at a settled point.
+  - U-I10-World (3, 8, 31, 43, 57): untrue listings (31: `Stuck`, E10's
+    kind; 3: a `NameClash` the judge finds no other item for, which may
+    be this branch's judge (N2) or the engine).
+  - U-scenario-Run (20, 119, 147): a mass-change pause at the settled
+    point that the generated scenario does not confirm (the generator
+    or core-fix's count across passes; open).
 
-### E10. An item listed as "stuck"
-
-`nextcloud/engine/case-clash-on-hearth`: two folders on Hearth whose
-names differ only in case, each with a file `x`. On the NTFS and the
-APFS device `Dir/x` ends listed with the kind `Stuck`. That kind is by
-its own definition "the engine found no way forward": not a reason the
-plan gives a person, so no world makes it true.
-
-Guarantee: I10 (the world's judge and the model, step 130). The review
-saw the same listing in seeds of the quick set.
-
-### E12. A file is recorded as synced with content it does not hold
-
-`rulings/r24-window-crash-22` and `-23` (the device killed at its 22nd
-or 23rd disk call after it comes online with an unsent edit that
-conflicts with Hearth's). After the restart the conflict copy `f
-(conflict Lap, ...).txt` is on the disk with the device's edit, as it
-should be; the engine records that file as synced with the content of
-Hearth's version, which the file does not hold and never held. Its size
-and times are the conflict copy's own.
-
-Guarantee: I5 (a file recorded as synced, unchanged since, holds other
-bytes than recorded: the world's judge, step 58), and I11 (the state
-after a crash). What follows from it was not run further: a file
-recorded as synced is not uploaded.
-
-Seeds 20 and 145 of the quick set show the same without a crash before
-it: a file is recorded as synced with a content the device's disk never
-held (I5, and R27's second rule: the synced content may change only to
-one both sides had).
-
-### E13. One chunk altered in flight leaves the file unsent
-
-`world/upload-altered-in-flight`: a file larger than one request is
-uploaded in a session; one chunk is altered on the way and Hearth
-refuses it (422 `hash_mismatch`), storing nothing. The device lists the
-file `HashMismatch` at once and sends nothing more: at the settled point
-the file is on the device and not on Hearth. A one-request upload
-refused the same way is sent again after its backoff and arrives.
-
-Guarantees: I7 and I8 (the world's comparison, step 36; the listing is
-true, and of a kind that passes on its own, so it excuses nothing at a
-settled point). Suspected cause: a refused chunk is counted as the
-second mismatch of the file, not sent again.
-
-### E15. A folder renamed on both sides, and a file renamed inside it
-
-`nextcloud/moves/rename-on-both-sides`: offline, the device renames
-folder `F` to `Local` and `Local/x` to `Local/y`; the web renames `F`
-to `Remote`. Online again, the device's move of the folder is refused
-412 (the folder changed) and the device takes Hearth's name. It then
-stops: the device holds `Remote/y`, Hearth holds `Remote/x`, nothing is
-listed, and the rename of the file is never sent.
-
-Guarantees: I7 and I8 (the world's comparison, step 84; the model
-agrees).
-
-### E16. A request answered 404 is sent again for ever
-
-`nextcloud/permissions/share-leaves-and-returns`: the device makes a
-file larger than one request in a share, and the share leaves before it
-is sent. The device then asks to start the upload session again and
-again, every second step, each time answered 404 `not_found`, with no
-backoff: 10,003 times in 20,000 steps. It never settles, and the
-scenario never reaches the share's return.
-
-The same loop in seeds of the quick set, on other requests: `mkdir`,
-`replace` and the read of a file's content, each answered 404 thousands
-of times (after a share left, after a restore, after the entry was
-removed behind Hearth's back). The finding's text names the request and
-its count ("most of it: 10000 x Lap upload-start Refused(404 ...)").
-
-Guarantee: I7 (not settled within 20,000 steps; a sync loop). The
-contract's 6.6, rule 9: "It never repeats the request in a loop". By R6
-nothing in the folder of a share that left is uploaded anywhere.
-
-### E17. A download repeated for ever
-
-Seed 134 of the quick set: the device reads the content of one file
-(`Team/n1.txt`) every fifth step, each read answered, 3,998 times in
-20,000 steps, and never puts it in place. Not shrunk. Before it in the
-scenario: the device was refused as a client (403), then served again,
-and a person renamed the share's `.hearthsync` folder.
-
-Guarantee: I7.
-
-### E18. An engine that reports work for ever and does nothing
-
-Seeds 23 and 50 of the quick set. The device's `step` answers "worked"
-20,000 times in a row and in all that time sends no request (seed 23:
-four waits at the start; seed 50: nothing after the third answer to its
-finish). It never goes idle, so it never waits for Hearth and is never
-settled. In seed 50 the device had been answered 202 three times for
-the finish of an upload session; in seed 23 another device had just
-moved a file the first device also held. Not shrunk.
-
-Guarantee: I7.
-
-### E19. A delete is sent to Hearth while the sync root is replaced
-
-Seed 47 of the quick set (the model's generator): a person deletes
-`f3.txt` on the device; the sync root is then replaced by an empty
-folder without the marker; in its next step the device sends the delete
-of `f3.txt` to Hearth. The person did delete that file, so no data is
-wrong here; but the request was sent while the root was not the root,
-which the plan forbids whatever the delete came from (3.11: "nothing is
-deleted anywhere"). Seed 183: the engine's own I6 function reports a
-remote delete in flight while the root is missing.
-
-Guarantee: I6 (the world's judge from the request sent; the engine's own
-function).
-
-## Rulings the engine does not follow yet
-
-Each is the ruling's own test, with its outcome written as `expect`
-lines where the ruling states one.
-
-- R21 (ignored names filtered from both pictures; no folder delete over
-  what is not held). `rulings/r21b`: the web renames a synced file to
-  `report.tmp`; the device's `report.txt` should leave through the
-  holding area and does not. `r21c`: with an edit not sent, the edit
-  should become a new `report.txt`; it is uploaded into the renamed
-  entry instead (Hearth's `report.tmp` then holds the edit). `r21d`: the
-  folder kept alive by `Thumbs.db` is not listed `KeptForIgnored`.
-  `r21e`: a web-made `x.hearthtmp` is not listed. (`r21a`, the device's
-  rename into an ignored name, already ends as the ruling says.)
-- R22 (a restored server). `rulings/r22-restore-rollback` and
-  `rulings/r29-restore-without-new-epochs`: after the restore the device
-  holds its newer content and Hearth the older, nothing is listed and
-  nothing is done about it (I8). By the ruling both contents are kept,
-  one as a conflict copy.
-- R24 (the swap window). `nextcloud/permissions/read-only-share`: a
-  request is made while a replaced, unsynced content waits under its
-  temporary name ((b)). `rulings/r24-window-crash-18` to `-21`: after a
-  crash inside the window the restarted engine sends `hello` before the
-  content is back at a real name ((d): "before any request").
-- R25 (what a settled device sends). `rulings/r25-network-change-at-a-settled-point`:
-  told only that the network changed, the device reads `/sync/changes`.
-- R37 (a removal behind Hearth's back). `rulings/r37-removed-behind-hearths-back`:
-  the file is removed on the storage of a mount that has a trash; the
-  feed says `deleted`. The device holds its copy aside, and after the
-  holding time empties it: the last copy is gone (I1, the world's judge,
-  step 27).
-
-R26 (the abort after a refused finish) is followed already:
-`rulings/r26-refused-finish-is-aborted` passes.
-
-## The model on this commit
-
-Not engine faults. The model's author is following the rulings on
-another branch; these lines go when that is merged and the adapter
-fills the new fields.
-
-- MR24: the model's I2 allows no swap window (R24 does, bounded). Every
-  scenario in which a download replaces an unsynced edit ends on the
-  model's I2 alone, the world's judge passing: the seven conflict
-  scenarios of `nextcloud/` and `regressions/`, and the
-  `r24-window-crash` family. In the same family the model has no word
-  for a listing `recovered`.
-- MR16: ignored names and the engine's own names are outside sync (R14,
-  R16) and the model still expects them synced or listed: the six
-  scenarios of `names/`.
-- MR21: the device renames a synced file into an ignored name; the model
-  expects the file under its ignored name on Hearth
-  (`rulings/r21a-device-renames-into-an-ignored-name`; the world's judge
-  and the scenario's own expectations pass).
-- MX: seeds of the quick set whose only findings are the model's, of
-  other kinds than I2 (its I8, I1, I10, I7, I12, I3, I11), on scenarios
-  with ignored names, conflicts, restores and lost databases. They are
-  not split further here: every one of the model's checkers concerned
-  is being changed by a ruling (R16, R21, R22, R24, R27), and a seed's
-  class can only be told against the model that follows them. Some may
-  hide an engine fault that only the model can see, as E5 is.
-- MQ2: `rulings/r23-folder-moved-across-storages`: a folder is moved on
-  the web into a share and out again under another name. Every side ends
-  with the folder at its last place; the model's settled outcome still
-  has it in the share. A question for the model's author.
 
 ## Questions for the contract
 
@@ -340,67 +214,6 @@ fills the new fields.
 - O3: `guarantees::i10_problems_listed` reads a node's id out of the
   sentence of `i8_converged`. It works; a field would not break
   silently.
-
-## The quick set
-
-`hearth-sim quick --model --count 200 --first 0 --shrink 0` on the
-engine of main (de5a4c7) with this simulator: 200 seeds (the even ones
-from the simulator's generator, the odd ones from the model's), 135,462
-engine steps, 43,539 requests, 123 crashes and power cuts, 636 settles.
-The model judged 153 runs and had no words for 47. Of 426 numbered
-faults armed, 341 happened (a generated scenario arms them blindly; in a
-named one every fault must happen).
-
-88 seeds fail. Each is in `crates/sim/quick-expected.txt` with its
-finding and its outcome, and CI fails on any other result.
-
-| Class | Seeds | Which |
-| --- | --- | --- |
-| Engine faults | 36 | E1: 7 35 87 101 157. E6: 41 113 163. E7: 37 107 137. E8: 12 93. E10: 31 92. E12: 20 145. E13: 76 108. E16: 0 8 15 39 40 44 51 57 99 133 172 198. E17: 134. E18: 23 50. E19: 47 183 |
-| Rulings the engine does not follow yet | 9 | R22: 9 33 73 177 187. R24: 67 155 173 179 |
-| The model on this commit | 43 | MR24 (the model's I2 alone): 17 21 34 49 83 85 91 117 147 165 170 190 193 199. MX (other findings of the model alone): 1 4 26 36 45 53 66 81 96 103 120 121 122 124 126 140 146 151 153 154 156 158 159 166 167 169 185 188 191 |
-| The simulator's own faults | 0 | |
-
-How the classes were told, and how far that goes:
-
-- A seed's class is read from its first finding: the judge, the
-  guarantee, and what the finding says (the listing's kind, the request
-  that loops, the store error). 35 of the 88 were replayed and the end
-  of their logs read against their scenarios: 0 8 12 20 40 44 50 76 92
-  108 134 172 198 (the simulator's generator) and 7 9 15 23 33 35 39 47
-  51 57 73 87 93 99 101 103 133 145 157 177 183 187 (the model's). The
-  rest were classed by the same reading of the first finding, not
-  replayed one by one.
-- E7 is open again by seeds 37, 107 and 137: the engine stops with a
-  store error ("name key NameKey("straße") ... already held"). The two
-  archived seeds of E7 were shrunk from an earlier simulator and no
-  longer reach it; these three do. Not shrunk yet.
-- R22 here means: after a restore (or a lost database) the device
-  replaces or deletes a file on Hearth for which it holds no agreed
-  content (I3 by the world's judge), or ends with its content differing
-  from Hearth's and nothing listed (I8). Seeds 73 and 187 were read: a
-  restore, then the device's delete or replace of the restored file.
-  Seed 9 has both a restore and a lost database, so the cause is one of
-  the two.
-- A run stops at the first finding of the world's or the engine's
-  judge, so a seed listed for one finding may hold others behind it.
-- The 43 seeds of the model's alone cannot be split into "the model
-  before a ruling" and "an engine fault only the model sees" on this
-  commit. That is the work of the second stage, on the merged model.
-- No seed ends in a finding traced to the simulator. Fifteen such
-  faults were found on the way to this run and fixed (the last section);
-  the first run of this set on this branch had 91 failing seeds, among
-  them four that were the adapter's (`model[Run]`), one the judge of
-  I9's, one a pause the runner left unanswered.
-
-Not run: the merge set (2,000 seeds) and the nightly set. On an engine
-that does not follow the rulings yet they would list the same classes
-many times over; they belong to the second stage.
-
-Determinism (I13): `hearth-sim determinism --count 50 --model` (each of
-50 seeds run twice, both judges): 0 differed. The quick set itself was
-run four times in separate processes on the last code: the same 88
-seeds, the same outcomes, the same 135,462 engine steps.
 
 ## The mutation check
 

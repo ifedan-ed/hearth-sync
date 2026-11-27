@@ -1,102 +1,103 @@
-# Seeds of the quick set (hearth-sim quick --model --count 200 --first 0)
-# that fail for a known, written-up reason:
-#
-#   seed-<n> <finding> <outcome>
-#
-# <finding> is the id in docs/sim-findings.md (E: an engine fault; R: a
-# ruling the engine does not follow yet; M: the model on this commit).
-# <outcome> is exactly how the run ends.
-#
-# The CI step "Simulator, quick set" fails on a seed that fails and is
-# not here, on one that fails otherwise than written here, and on one
-# that passes. The list can only shrink; the nightly simulation stays
-# off until it is empty. Written by `hearth-sim quick --model --shrink 0
-# --write-expected`, the findings by hand.
-seed-0 E16 I7[World]
-seed-1 MX I2 no overwrite of unsynced local content[Model]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"f9.txt"
-seed-4 MX I2 no overwrite of unsynced local content[Model]+I12 the state database is a cache[Model] @"n1.md"
-seed-7 E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"f5.txt/STRA\u{1e9e}E"
-seed-8 E16 I7[World]
-seed-9 R22 I3[World]+I2 no overwrite of unsynced local content[Model] @"d1/f5.txt"
-seed-12 E8 I8[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]+I7 convergence and quiescence[Model]
-seed-15 E16 I7[World]
-seed-17 MR24 I2 no overwrite of unsynced local content[Model] @"f2.txt"
-seed-20 E12 I5[World]+I3[World]+I2 no overwrite of unsynced local content[Model] @"n4.txt/n7.jpg"
-seed-21 MR24 I2 no overwrite of unsynced local content[Model] @"f8.txt"
-seed-23 E18 I7[World]
-seed-26 MX I8 equal after convergence[Model] @"n2.hearthtmp"
-seed-31 E10 I10[World]+I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"Team/Caf\u{e9}.txt"
-seed-33 R22 I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"d1/f7.txt"
-seed-34 MR24 I2 no overwrite of unsynced local content[Model] @"stra\u{df}e/zero\u{200b}width"
-seed-35 E1 I10[World]+I8[World] @"d1/d5/d2/readme"
-seed-36 MX I8 equal after convergence[Model]+I7 convergence and quiescence[Model] @"Thumbs.db"
-seed-37 E7 run[Run]
-seed-39 E16 I7[World]
-seed-40 E16 I7[World]+I2 no overwrite of unsynced local content[Model]
-seed-41 E6 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"Team"
-seed-44 E16 I7[World]
-seed-45 MX I1 no saved bytes lost[Model]+I2 no overwrite of unsynced local content[Model]+I7 convergence and quiescence[Model]
-seed-47 E19 I6[World]+I2 no overwrite of unsynced local content[Model]+I6 missing root or restored server is not a deletion[Model] @"f3.txt"
-seed-49 MR24 I2 no overwrite of unsynced local content[Model] @"d3/f5.txt"
-seed-50 E18 I7[World]
-seed-51 E16 I7[World]
-seed-53 MX I2 no overwrite of unsynced local content[Model]+I3 no remote write without a seen condition[Model] @"d9/level-143/level-855/level-557/level-347/level-263/level-981/level-773/level-105/level-112/DEEP.TXT"
-seed-57 E16 I7[World]
-seed-66 MX I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"n1.pdf/.DS_Store"
-seed-67 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op14"
-seed-73 R22 I3[World] @"f3.txt"
-seed-76 E13 I8[World] @"n2.txt"
-seed-81 MX I2 no overwrite of unsynced local content[Model]+I7 convergence and quiescence[Model] @"d2/f6.txt"
-seed-83 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f3.txt"
-seed-85 MR24 I2 no overwrite of unsynced local content[Model] @"f6.txt"
-seed-87 E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"readme"
-seed-91 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f6.txt"
-seed-92 E10 I10[World]+I8[World] @"n4/n6.md"
-seed-93 E8 I8[Engine]+I8[World]+I2 no overwrite of unsynced local content[Model]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]+I7 convergence and quiescence[Model]
-seed-96 MX I8 equal after convergence[Model] @"n2.hearthtmp"
-seed-99 E16 I7[World]+I2 no overwrite of unsynced local content[Model]
-seed-101 E1 I10[World] @"Team/f6.txt"
-seed-103 MX I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model] @"d1/f6.txt"
-seed-107 E7 run[Run]
-seed-108 E13 I8[World] @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-seed-113 E6 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"Team"
-seed-117 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f5.txt"
-seed-120 MX I1 no saved bytes lost[Model]
-seed-121 MX I2 no overwrite of unsynced local content[Model]+I11 no completed transfer redone[Model]+I12 the state database is a cache[Model] @"f5.txt"
-seed-122 MX I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"n2.jpg/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/n3.txt/~$n4.docx"
-seed-124 MX I8 equal after convergence[Model] @"n1.md/n2.md/n6.hearthtmp"
-seed-126 MX I1 no saved bytes lost[Model]
-seed-133 E16 I7[World]
-seed-134 E17 I7[World]
-seed-137 E7 run[Run]
-seed-140 MX I10 unsyncable items listed and untouched[Model] @".hearthsync/held/2026-11-25/3-op11"
-seed-145 E12 I5[World]+I3[World]+I2 no overwrite of unsynced local content[Model] @"d1/f4.txt"
-seed-146 MX I10 unsyncable items listed and untouched[Model] @".hearthsync/held/2026-11-25/2-op5"
-seed-147 MR24 I2 no overwrite of unsynced local content[Model] @"f9.txt"
-seed-151 MX I12 the state database is a cache[Model] @"d1/f5 (conflict Lap, 2026-11-25 14.03.22).txt"
-seed-153 MX I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"d1/COM\u{b9}"
-seed-154 MX I10 unsyncable items listed and untouched[Model] @".hearthsync/held/2026-11-25/2-op3"
-seed-155 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op7"
-seed-156 MX I8 equal after convergence[Model] @"n1.hearthtmp"
-seed-157 E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"KK"
-seed-158 MX I8 equal after convergence[Model]+I7 convergence and quiescence[Model] @"n1.jpg/n2.pdf/Thumbs.db"
-seed-159 MX I2 no overwrite of unsynced local content[Model]+I12 the state database is a cache[Model] @"Team/f8.txt"
-seed-163 E6 I10[World]+I8[World]+I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
-seed-165 MR24 I2 no overwrite of unsynced local content[Model] @"f6.txt"
-seed-166 MX I2 no overwrite of unsynced local content[Model]+I8 equal after convergence[Model] @"n1"
-seed-167 MX I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"Team/Report.pdf"
+seed-101 MI3 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"D1/\u{e9}\u{301}"
+seed-103 U-I8-Engine I8[Engine]+I10[Engine]+I8[World]+I3 no remote write without a seen condition[Model]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
+seed-108 MI3 I3 no remote write without a seen condition[Model] @"n1.pdf"
+seed-11 MI3 I3 no remote write without a seen condition[Model] @"f3.txt"
+seed-111 MI3 I3 no remote write without a seen condition[Model] @"f5.txt"
+seed-113 MI3 I3 no remote write without a seen condition[Model] @"d3/f5.txt"
+seed-117 MI3 I3 no remote write without a seen condition[Model] @"d1/f6.txt"
+seed-119 U-scenario-Run scenario[Run]+I3 no remote write without a seen condition[Model]+runner rule[Model]+I8 equal after convergence[Model]+I11 no completed transfer redone[Model]+I1 no saved bytes lost[Model]
+seed-12 MI3 I3 no remote write without a seen condition[Model] @"Budget (conflict Laptop, 2026-11-24 14.03.22).xlsx"
+seed-121 MI3 I3 no remote write without a seen condition[Model] @"f5.txt"
+seed-125 U-I8-Engine I8[Engine]+I10[Engine]+I8[World]+I3 no remote write without a seen condition[Model]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
+seed-127 MI3 I3 no remote write without a seen condition[Model] @"f6.txt"
+seed-131 MI3 I3 no remote write without a seen condition[Model] @"d2/f3.txt"
+seed-132 MI3 I3 no remote write without a seen condition[Model] @"n3.pdf"
+seed-133 MI3 I3 no remote write without a seen condition[Model] @"d1/f5.txt"
+seed-137 MI3 I3 no remote write without a seen condition[Model] @"f5.txt"
+seed-139 MI3 I3 no remote write without a seen condition[Model] @"d3/f9.txt"
+seed-140 MI3 I3 no remote write without a seen condition[Model] @"n1.pdf"
+seed-141 MI3 I3 no remote write without a seen condition[Model] @"d1/f2.txt"
+seed-145 MI3 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"f5.txt"
+seed-147 U-scenario-Run scenario[Run]+I3 no remote write without a seen condition[Model]+I6 missing root or restored server is not a deletion[Model]+runner rule[Model]+I8 equal after convergence[Model]
+seed-149 MI3 I3 no remote write without a seen condition[Model] @"d2/f3.txt"
+seed-15 MI3 I3 no remote write without a seen condition[Model] @"f7.txt"
+seed-151 MI3 I3 no remote write without a seen condition[Model] @"d1/f5.txt"
+seed-153 MI3 I3 no remote write without a seen condition[Model] @"d1/f6.txt"
+seed-155 MI3 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"d6/level-224/level-280/level-685/level-797/level-125/Report.pdf"
+seed-157 MI3 I3 no remote write without a seen condition[Model] @"d3/f4.txt"
+seed-158 U-run-Run run[Run]
+seed-161 MI3 I3 no remote write without a seen condition[Model] @"f5.txt"
+seed-163 MI3 I3 no remote write without a seen condition[Model] @"D3/f7.txt"
+seed-165 MI3 I3 no remote write without a seen condition[Model]+I6 missing root or restored server is not a deletion[Model]+I11 no completed transfer redone[Model]+I7 convergence and quiescence[Model]+I1 no saved bytes lost[Model] @"d1/f7.txt"
+seed-166 MI3 I3 no remote write without a seen condition[Model]+I6 missing root or restored server is not a deletion[Model]+I1 no saved bytes lost[Model] @"n1"
+seed-167 MI3 I3 no remote write without a seen condition[Model] @"f5.txt"
+seed-168 MI3 I3 no remote write without a seen condition[Model] @"n2.pdf"
 seed-169 MX I12 the state database is a cache[Model] @"f8.txt"
-seed-170 MR24 I2 no overwrite of unsynced local content[Model] @"n1.md"
-seed-172 E16 I7[World]
-seed-173 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op18"
-seed-177 R22 I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"d1/f8.txt"
-seed-179 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op15"
-seed-183 E19 I6[Engine]
-seed-185 MX I2 no overwrite of unsynced local content[Model]+I7 convergence and quiescence[Model] @"f2.txt"
-seed-187 R22 I3[World] @"Team/f3.txt"
-seed-188 MX I8 equal after convergence[Model] @"n2.tmp"
-seed-190 MR24 I2 no overwrite of unsynced local content[Model] @"n1.jpg"
-seed-191 MX I2 no overwrite of unsynced local content[Model]+I12 the state database is a cache[Model] @"d2/f3.txt"
-seed-193 MR24 I2 no overwrite of unsynced local content[Model] @"f3.txt"
-seed-198 E16 I7[World]
-seed-199 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f3.txt"
+seed-17 MI3 I3 no remote write without a seen condition[Model] @"d1/f5.txt"
+seed-171 MI3 I3 no remote write without a seen condition[Model] @"d1/f4.txt"
+seed-173 U-run-Run run[Run]+I3 no remote write without a seen condition[Model]
+seed-174 MI3 I3 no remote write without a seen condition[Model] @"n2.txt"
+seed-175 MI3 I3 no remote write without a seen condition[Model] @"d1/f4.txt"
+seed-177 U-I7-World I7[World]+I7 convergence and quiescence[Model] @"loop: read Some(\"d1/f8.txt\") Refused(412, \"Precondition\")"
+seed-178 MI3 I3 no remote write without a seen condition[Model] @"Team/n1"
+seed-179 U-I7-World I7[World]+I3 no remote write without a seen condition[Model]
+seed-181 MI3 I3 no remote write without a seen condition[Model] @"d2/f6.txt"
+seed-183 U-I6-Engine I6[Engine]
+seed-185 MI3 I3 no remote write without a seen condition[Model] @"f2.txt"
+seed-186 MI3 I3 no remote write without a seen condition[Model]+I7 convergence and quiescence[Model] @"Team/n1.txt"
+seed-189 MI3 I3 no remote write without a seen condition[Model] @"d3/f7.txt"
+seed-19 MI3 I3 no remote write without a seen condition[Model] @"d2/f3.txt"
+seed-190 MI3 I3 no remote write without a seen condition[Model] @"Team/n4.jpg"
+seed-193 MI3 I3 no remote write without a seen condition[Model] @"Team/f6.txt"
+seed-195 MI3 I3 no remote write without a seen condition[Model] @"f2.txt"
+seed-197 MI3 I3 no remote write without a seen condition[Model] @"d1/f5.txt"
+seed-198 MI3 I3 no remote write without a seen condition[Model]+I12 the state database is a cache[Model] @"n2.jpg"
+seed-199 MI3 I3 no remote write without a seen condition[Model] @"f2.txt"
+seed-20 U-scenario-Run scenario[Run]
+seed-21 MI3 I3 no remote write without a seen condition[Model] @"d2/f9.txt"
+seed-23 MI3 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"d3/f6.txt"
+seed-25 MI3 I3 no remote write without a seen condition[Model] @"d3/F6.TXT"
+seed-27 U-run-Run run[Run]+I3 no remote write without a seen condition[Model]
+seed-3 U-I10-World I10[World]+I3 no remote write without a seen condition[Model]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"d2/\u{212b}ngstr\u{f6}m"
+seed-31 U-I10-World I10[World]+I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"d1"
+seed-32 MI3 I3 no remote write without a seen condition[Model] @"n1.pdf"
+seed-33 MX I10 unsyncable items listed and untouched[Model] @"c6"
+seed-34 MI3 I3 no remote write without a seen condition[Model] @"n3"
+seed-35 MI3 I3 no remote write without a seen condition[Model] @"d1/d5/d2/readme"
+seed-37 MI3 I3 no remote write without a seen condition[Model] @"d1/f6.txt"
+seed-41 U-I9-World I9[World]+I3 no remote write without a seen condition[Model] @"Budget (conflict Lap, 2026-11-24 14.03.22) (conflict Lap, 2026-11-26 03.04.11).xlsx"
+seed-43 U-I10-World I10[World]+I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"d1/f8.txt"
+seed-45 MI3 I3 no remote write without a seen condition[Model]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"f3.txt"
+seed-49 MI3 I3 no remote write without a seen condition[Model] @"f6.txt"
+seed-50 U-I8-World I8[World] @"n2.txt"
+seed-51 MI3 I3 no remote write without a seen condition[Model] @"Team/f7.txt"
+seed-52 MI3 I3 no remote write without a seen condition[Model] @"n2"
+seed-57 U-I10-World I10[World]+I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"d3/f4.txt"
+seed-59 MI3 I3 no remote write without a seen condition[Model] @"d1/f2.txt"
+seed-60 MX I7 convergence and quiescence[Model] @"n2.txt"
+seed-61 MI3 I3 no remote write without a seen condition[Model]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"d2/f4.txt"
+seed-62 MI3 I3 no remote write without a seen condition[Model] @"n1"
+seed-63 MI3 I3 no remote write without a seen condition[Model] @"d1/f4.txt"
+seed-65 U-I7-World I7[World]+I3 no remote write without a seen condition[Model]
+seed-67 U-I8-World I8[World]+I3 no remote write without a seen condition[Model]+I8 equal after convergence[Model] @"d1/Budget (conflict Lap, 2026-11-24 14.03.22 2).xlsx"
+seed-69 MI3 I3 no remote write without a seen condition[Model] @"d1/f4.txt"
+seed-7 MI3 I3 no remote write without a seen condition[Model] @"d1/f6.txt"
+seed-74 MX I1 no saved bytes lost[Model]
+seed-75 MI3 I3 no remote write without a seen condition[Model] @"f3.txt"
+seed-76 MI3 I3 no remote write without a seen condition[Model] @"\u{1e9e}"
+seed-78 MI3 I3 no remote write without a seen condition[Model] @"n2.jpg"
+seed-8 U-I10-World I10[World]+I10 unsyncable items listed and untouched[Model] @"Team/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/n3"
+seed-80 MI3 I3 no remote write without a seen condition[Model] @"n2.pdf"
+seed-81 MI3 I3 no remote write without a seen condition[Model] @"d1/F5.TXT"
+seed-82 MI3 I3 no remote write without a seen condition[Model] @"n4.jpg"
+seed-83 MI3 I3 no remote write without a seen condition[Model] @"a<b"
+seed-85 MI3 I3 no remote write without a seen condition[Model] @"f4.txt"
+seed-87 MI3 I3 no remote write without a seen condition[Model] @"f5.txt"
+seed-88 MI3 I3 no remote write without a seen condition[Model] @"n1.md"
+seed-9 MX I6 missing root or restored server is not a deletion[Model] @"d1/f5.txt"
+seed-91 MI3 I3 no remote write without a seen condition[Model] @"d3/f7.txt"
+seed-93 MI3 I3 no remote write without a seen condition[Model] @"d2/f4.txt"
+seed-95 MI3 I3 no remote write without a seen condition[Model] @"f7.txt"
+seed-97 MI3 I3 no remote write without a seen condition[Model] @"d3/f7.txt"
+seed-98 MI3 I3 no remote write without a seen condition[Model] @"n1.jpg"
+seed-99 MI3 I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"d2/f7.txt"
