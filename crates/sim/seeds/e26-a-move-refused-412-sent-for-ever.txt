@@ -2,7 +2,8 @@
 # The device renames f4.txt to d1/a<b while the web moves f4.txt into the share Team (a new etag); the device sends its move with the old etag, is answered 412 with the current entry, and sends the same move again for ever without reading the feed (I7).
 # outcome: I7[World]+I7 convergence and quiescence[Model] @"loop: move Some(\"Team/f6.txt\") Refused(412, \"Precondition\")"
 # detail: a sync loop: My:PC|with a name over thirty characters sent move Some("Team/f6.txt") Refused(412, "Precondition") 1000 times in a row while settling
-# status: open
+# status: fixed
+# fixed: passes with every judge on core-fix 14d1f06 (E23)
 hearth-sync-scenario 1
 seed 73
 device "My:PC|with a name over thirty characters" hfsplus +46800

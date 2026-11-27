@@ -2,7 +2,8 @@
 # After Hearth is restored from its backup (d13/m0.txt back to c11), Desk pauses for a mass change counting d13/m0.txt 51 times in a mount of two files; confirmed, it pauses so again.
 # outcome: pause[World]
 # detail: paused for a mass change counting 51 files of a mount that has 2: ["d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt", "d13/m0.txt"]
-# status: open
+# status: fixed
+# fixed: passes with every judge on core-fix 14d1f06 (E23)
 hearth-sync-scenario 1
 seed 85
 device "Lap" ext4 +19800
