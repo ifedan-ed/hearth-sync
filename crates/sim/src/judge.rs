@@ -1739,6 +1739,7 @@ mod tests {
             left_for_good: Vec::new(),
             session: None,
             outcome: Outcome::Done,
+            after: None,
         }
     }
 

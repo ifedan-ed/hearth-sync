@@ -437,6 +437,26 @@ pub struct Storage {
     pub floor: u64,
 }
 
+/// Hearth as a recorder sees it at one moment: the person's tree with
+/// each entry's id, what Hearth's writes kept of each entry, and the
+/// mounts present. Taken after each request when a recorder asks for it
+/// (`Link::pictures`), so a request's step shows Hearth as that request
+/// left it, not as the whole engine step left it (docs/model-needs.md:
+/// Hearth's tree changes at an engine's step only at a carried-out write).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// `Hearth::person_tree`.
+    pub tree: BTreeMap<String, Option<(Hash, i64)>>,
+    /// `Hearth::person_ids`.
+    pub ids: BTreeMap<String, u64>,
+    /// `HearthState::kept`.
+    pub kept: BTreeMap<u64, BTreeSet<Hash>>,
+    /// The mounts present, as the person has them.
+    pub mounts: Vec<MountDef>,
+    /// Hearth's clock, µs.
+    pub time_us: i64,
+}
+
 /// A mount as the person has it (sync-api.md 4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountDef {
@@ -1117,6 +1137,24 @@ impl Hearth {
             }
         }
         out
+    }
+
+    /// Hearth as a recorder sees it now (`Picture`).
+    #[must_use]
+    pub fn picture(&self) -> Picture {
+        Picture {
+            tree: self.person_tree(),
+            ids: self.person_ids(),
+            kept: self.state.kept.clone(),
+            mounts: self
+                .state
+                .mounts
+                .iter()
+                .filter(|m| m.present)
+                .cloned()
+                .collect(),
+            time_us: self.time.now_us(),
+        }
     }
 
     /// Every file at or below a path of the person's tree: its id, its

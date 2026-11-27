@@ -454,7 +454,11 @@ impl<'r> World<'r> {
                 let store = SimStore::new(MemStore::new(), dead.clone());
                 Device {
                     disk: SimDisk::new(spec.volume, volume_id, clock.clone(), dead.clone()),
-                    link: Link::new(hearth.clone(), sc.seed, &spec.name, dead.clone()),
+                    link: {
+                        let mut link = Link::new(hearth.clone(), sc.seed, &spec.name, dead.clone());
+                        link.pictures = recorder.wants_pictures();
+                        link
+                    },
                     engine: Some(
                         Engine::new(store, cfg.clone())
                             .expect("the simulator's settings are valid"),
@@ -743,7 +747,7 @@ impl<'r> World<'r> {
             _ => None,
         };
         let still_paused = matches!(out, Ok(StepOutcome::Paused(_)));
-        let logged = dev.link.take_log();
+        let sent = dev.link.take_log();
         let i3 = dev.link.take_i3();
         let breaches = dev.disk.take_breaches();
         let misannounced = dev.link.take_misannounced();
@@ -758,6 +762,34 @@ impl<'r> World<'r> {
         }
         if !replaced.is_empty() {
             dev.witness.altered();
+        }
+        // The step's requests in the order Hearth received them, with the
+        // joins Hearth carried out while handling them (sessions answered
+        // 202): a join is the write of its session's device, judged with
+        // that device's step (this one, for its own) and recorded in its
+        // place among this step's requests.
+        let mut logged = Vec::new();
+        let mut sequence = Vec::new();
+        for l in sent {
+            if l.name != "upload-join" {
+                logged.push(l.clone());
+                sequence.push((d, l));
+                continue;
+            }
+            let session = l.session.clone().unwrap_or_default();
+            let Some(owner) = self
+                .devices
+                .iter()
+                .position(|x| x.link.started_session(&session))
+            else {
+                continue;
+            };
+            self.log(format!(
+                "  {} -> upload-join {:?} (after a 202)",
+                self.devices[owner].spec.name, l.path
+            ));
+            self.devices[owner].joined.push(l.clone());
+            sequence.push((owner, l));
         }
         // How the step ended, in one word, for the tally of a settle
         // that does not end.
@@ -794,10 +826,6 @@ impl<'r> World<'r> {
                 found("run", format!("the engine stopped: {e}")),
             );
         }
-        // Joins Hearth carried out for sessions whose device was away:
-        // each is that device's write, recorded now and judged with that
-        // device's next step.
-        self.note_joins();
         let power_cut = death == Some(Death::PowerCut);
         self.sabotage(d, death.is_some());
         if let Some(death) = death {
@@ -819,10 +847,12 @@ impl<'r> World<'r> {
         // step committed (its synced tree, its listings) shows at a step
         // of that engine, never first at somebody else's
         // (docs/model-needs.md, "One step").
-        for l in &logged {
+        let count = sequence.len();
+        for (i, (owner, l)) in sequence.into_iter().enumerate() {
             self.record(SimEvent::Request {
-                device: name.clone(),
-                logged: l.clone(),
+                device: self.devices[owner].spec.name.clone(),
+                logged: l,
+                last: i + 1 == count,
             });
         }
         let after_files = self.devices[d].disk.files();
@@ -1086,29 +1116,6 @@ impl<'r> World<'r> {
             return;
         };
         self.tell_watcher(d, late.paths);
-    }
-
-    /// Attributes the joins Hearth carried out to the devices that
-    /// started their sessions.
-    fn note_joins(&mut self) {
-        let joins = self.hearth.borrow_mut().take_joins();
-        for j in joins {
-            let Some(owner) = self
-                .devices
-                .iter()
-                .position(|x| x.link.started_session(&j.session))
-            else {
-                continue;
-            };
-            let logged = Logged::of_join(&j);
-            let device = self.devices[owner].spec.name.clone();
-            self.log(format!(
-                "  {device} -> upload-join {:?} (after a 202)",
-                j.path
-            ));
-            self.devices[owner].joined.push(logged.clone());
-            self.record(SimEvent::Request { device, logged });
-        }
     }
 
     /// Carries out the configured sabotage, if this is its moment.

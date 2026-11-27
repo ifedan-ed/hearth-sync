@@ -593,7 +593,12 @@ should know:
   device that is slow to follow, which it allows).
 - Steps. A request, a change on disk and a commit that only changes the
   engine's own state (`EngineAction::Note("commit")`) are each recorded
-  with the engine's state after that step. A request is judged against
+  with the engine's state after that step, and a request with Hearth as
+  that request left it (`hearth::Picture`, taken by the link after each
+  request when a recorder asks: an engine step's second request is not
+  shown Hearth as its third left it). A join Hearth carries out for a
+  session answered 202 is recorded, as its session's device's write, at
+  the request during which it went on, before that request. A request is judged against
   the device as its engine step found it: the recorder is told when a
   step begins (`Recorder::step_begins`) and gives that view as
   `Step::held` to each request of the step whose snapshot before no
