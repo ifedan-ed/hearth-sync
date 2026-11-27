@@ -1744,3 +1744,33 @@ fn mr27_a_row_takes_what_the_item_held_from_the_read_to_the_record() {
         "both had it",
     );
 }
+
+/// The lead's ruling MQ9 (the simulator's quick 23): after a lost
+/// database, a non-empty orphan of the engine's temporary place goes to
+/// `recovered/` and is listed, even when its bytes were never saved (a
+/// download in progress). Without a lost database such a listing is
+/// still untrue (E29's case).
+fn stub_recovered(lost: bool) -> Trace {
+    let start = synced_f();
+    let kept = World {
+        recovered: vec!["c9"],
+        listed: vec![(ListedAt::Recovered("c9".into()), "recovered")],
+        ..synced_f()
+    };
+    let mut steps = Vec::new();
+    if lost {
+        steps.push((fault(FaultOp::DbDeleted), start.clone()));
+    }
+    steps.push((disk_step("recovered"), kept.clone()));
+    steps.push((Event::Settled, kept));
+    trace(&start, steps)
+}
+
+#[test]
+fn mq9_after_a_lost_database_any_orphan_may_be_listed_recovered() {
+    clean(&stub_recovered(true), Guarantee::I10);
+    assert!(
+        !found(&stub_recovered(false), Guarantee::I10).is_empty(),
+        "a recovered listing without a lost database must be reported"
+    );
+}

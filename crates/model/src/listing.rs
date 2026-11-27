@@ -185,9 +185,7 @@ pub struct History {
     denied: BTreeSet<(String, String)>,
     /// The paths of mounts that left at some point.
     left: BTreeSet<String>,
-    /// The devices that crashed at some point, and those that lost
-    /// their database.
-    crashed: BTreeSet<String>,
+    /// The devices that lost their database at some point.
     lost_database: BTreeSet<String>,
     /// The devices whose computer has no trash for the root's volume
     /// (`fault <device> no-trash`; it lasts to the end of the run).
@@ -216,12 +214,6 @@ impl History {
                 fault: FaultOp::Deny(path),
             } => {
                 self.denied.insert((device.clone(), nfc_path(path)));
-            }
-            Event::Fault {
-                device,
-                fault: FaultOp::Crash(_),
-            } => {
-                self.crashed.insert(device.clone());
             }
             Event::Fault {
                 device,
@@ -468,9 +460,12 @@ pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
         // and the database lost before recovery; the content is in
         // `.hearthsync/recovered/` (R17, R52).
         ListedAt::Recovered(hash) => {
+            // After a lost database the engine cannot tell its own
+            // download stub from a person's file: any non-empty orphan of
+            // its temporary place is kept and listed, saved content or not
+            // (the lead's ruling MQ9). Never without a lost database.
             reason == Reason::Recovered
                 && facts.device.recovered.contains(hash)
-                && facts.history.crashed.contains(facts.device_name)
                 && facts.history.lost_database.contains(facts.device_name)
         }
     }
