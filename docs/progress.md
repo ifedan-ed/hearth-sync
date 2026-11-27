@@ -2,6 +2,72 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, late night: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Done on this branch
+since 3082fbc, each with its named tests, the seed replayed `ok` and
+20,000 cases of the random-run properties: F4 (01fb35d), E21 (265931a),
+E22 (2c4572a), the folder that waits for an unhashed child (dd7f380),
+E23 with E26 and quick seeds 20 and 177 (0faaa95). Note: dd7f380 alone
+does not build its tests (its props.rs already asserts `w.remote.
+repeated`, which 0faaa95 adds); history is not rewritten.
+
+Replays: a scratch worktree of sim-fix c80e074 with this branch merged
+was used (core-fix-sim, removed). The sim on sim-fix needs, for F4,
+`PauseReason::DiskFull` taken out of run.rs (two places) and
+`ProblemKind::NoSpace` added to judge.rs's two matches (the sim
+author's to make); seeds are copied into the scratch tree's seeds
+folder, since the container sees only that checkout.
+
+The queue, in the lead's order (none begun but as said):
+
+1. E30 (a real loss; first). Quick 166 and 149: after a restore the
+   device replaces Hearth's content with its own. Cause, read but not
+   fixed: the replace goes out before the engine has read the feed that
+   would answer 410 `epoch` (166: planned while offline from the old
+   picture, sent on reconnecting; 149: the edit is planned and sent
+   while the engine's open wait has not yet reported the restore). The
+   contract has no epoch condition on writes (8.1), so the engine must
+   read the feed first. Tried and reverted (17 tests fail on exact
+   request orders, unreviewed): a flag `local_news` set when a scan or
+   hash changes the local picture, which makes `ready_to_plan` mark
+   every followed mount `caught_up = false` (one `changes` request per
+   batch of local changes); after any retryable failure the same; and
+   `op_work` holds back writes to Hearth not yet begun while their
+   mount is not caught up. The patch is kept on disk at
+   ../hearth-sync-wt/scratch-core-fix/e30.py. Whether
+   that cost (a feed request before each plan after local news) is
+   acceptable is the lead's to rule; the failing tests then need their
+   expected request orders reviewed one by one, not loosened blindly.
+2. E25 (quick 27, with E21): `guarantees::i6_no_deletion_from_missing_
+   root` to say exactly the ruling: nothing sent while the root is
+   missing, nothing planned from a scan that met it; a delete waiting
+   in a paused engine's journal allowed. Needs the observation before
+   and after a step (a new argument: list it for crates/sim). Named test
+   with the seed.
+3. E31 (quick 101, 85): the mass-change count counts one file once per
+   pass; count distinct items since the last settle or approval, never
+   above the mount's files (finding 3's `MassCountRow`).
+4. E24 and E32 (quick 93, 43; one family with E30): a conflict copy
+   holds only content the device still has unsynced; a replaced or
+   synced content is never sent up as a copy. Check E24 again first:
+   it was found before E21's pause, which may change it. Also check the
+   copy's date comes from the clock (3.15), not an mtime dated zero.
+5. E27 (quick 187): a file moved out of a share into home, the share
+   gone or its replace answered 404, is uploaded as new where it sits
+   (4.3), never left unsent and unlisted.
+6. E28 and E29 (quick 165; 13, 147, 23): every rename across folders
+   flushes the folder it enters as well as the one it left (say so on
+   `Fs::rename_noreplace`), and an operation leaves the journal only
+   after its temp file's removal is durable (the temp folder flushed).
+   Named test: a cut of the disk alone between the temp file's removal
+   and the journal's commit leaves no orphan. MQ9: after a lost
+   database an empty orphan temp is removed and not listed (with R52's
+   `recovered/`).
+7. R52 at 4f31298d, R53's journalled operation (before the merge), R42
+   to R51, findings 18, 19, 41 and the notes, then 15, as in the brief
+   below.
+
 ## 2026-11-27, night: a folder Hearth deleted waits for the child it cannot judge yet (core-fix)
 
 - Found by the 20,000-case run after E23, older than it (fails on
