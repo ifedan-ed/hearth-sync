@@ -1,0 +1,14 @@
+# found: on sim-fix 2d0aab5 with core-fix 14d1f06 and model-fix 3945bdd (quick set, seed 70, shrunk 15 -> 5 ops), as E10 in docs/sim-findings.md:
+# The web makes n3.md/n4; Lap's person makes the folder n3.md a file; Lap's delete of the folder is refused 412 (n4 is unseen), and Lap settles listing n3.md a name clash on both sides and n3.md/n4 Stuck (I10).
+# outcome: I10[World]+I10 unsyncable items listed and untouched[Model] @"n3.md/n4"
+# detail: listed Stuck, which is not so: nothing in this world gives that reason
+# status: open
+hearth-sync-scenario 1
+seed 70
+device "Lap" ext4 +19800
+---
+web create "n1.pdf" c1
+web create "n2.pdf" c2
+web mkdir "n3.md"
+web mkdir "n3.md/n4"
+"Lap" retype "n3.md" c7
