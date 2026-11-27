@@ -49,6 +49,17 @@ runner records a step for:
   (I3 reads the synced tree before and after each engine step, R27). A
   `Note` never carries a request: every request is a
   `EngineAction::Request` (the review's note 28);
+- for every request whose engine step also wrote what the snapshot
+  shows of its device (a new synced row, say, and a replace conditioned
+  on the old one), `Step::held`: that device as the engine held it when
+  the step began, its synced tree and its local and remote pictures
+  (`DeviceView`, same fields as the snapshot's), taken from the
+  observation before that engine step. A request is judged against that,
+  never against a state the same step wrote (the lead's ruling MI3: I3's
+  "removes only synced content", I2's waiting temporary file and I7's
+  quiet rules read it; `Trace::held`). `None` when the snapshot before
+  the request's trace step is that state, as it is for a step that wrote
+  nothing before its request;
 - the person's "Remove" on an item listed `no_trash` (`Event::Remove`):
   from then to the next settled point the engine may remove that file
   for good (sync.md 3.7, R52);

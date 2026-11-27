@@ -140,10 +140,7 @@ fn trace(start: &World, steps: Vec<(Event, World)>) -> Trace {
         start: start.snapshot(),
         steps: steps
             .into_iter()
-            .map(|(event, after)| Step {
-                event,
-                after: after.snapshot(),
-            })
+            .map(|(event, after)| Step::new(event, after.snapshot()))
             .collect(),
         log: Vec::new(),
     }
@@ -1526,4 +1523,55 @@ fn r53_a_transient_name_at_rest_must_be_listed_swap_interrupted() {
         found(&transient_name_at_rest(false), Guarantee::I10)
     );
     clean(&transient_name_at_rest(true), Guarantee::I10);
+}
+
+/// The lead's ruling MI3: a request is judged against what the device
+/// held when the engine step that sent it began. Here the step wrote the
+/// row `f` = c2 and sent the replace of c1 on c1's version; the snapshot
+/// before the request already shows c2. With the runner's `held` (the
+/// row still c1) the replace removes the synced content; without it the
+/// same trace reads as removing content that was never synced.
+fn replace_after_the_row_was_written(held: bool) -> Trace {
+    let start = World {
+        hearth: vec![("f", "c1", 1)],
+        disk: vec![("f", "c2")],
+        synced: vec![("f", "c2", 1)],
+        ..World::default()
+    };
+    let replaced = World {
+        hearth: vec![("f", "c2", 1)],
+        kept: vec![(1, "c1")],
+        ..start.clone()
+    };
+    let mut t = trace(
+        &start,
+        vec![(
+            sends(write(
+                WriteOp::Replace,
+                "f",
+                Some(1),
+                Some(version("c1")),
+                Some("c1"),
+            )),
+            replaced,
+        )],
+    );
+    if held {
+        let as_held = World {
+            synced: vec![("f", "c1", 1)],
+            ..start
+        };
+        t.steps[0].held = as_held.snapshot().devices.remove(DEVICE);
+    }
+    t
+}
+
+#[test]
+fn mi3_a_request_is_judged_by_what_the_device_held_when_its_step_began() {
+    clean(&replace_after_the_row_was_written(true), Guarantee::I3);
+    one(
+        &replace_after_the_row_was_written(false),
+        Guarantee::I3,
+        "the device's synced content for that entry",
+    );
 }

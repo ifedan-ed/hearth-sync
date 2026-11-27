@@ -1552,7 +1552,7 @@ mod tests {
         let present = RootState::Present;
         let both: &[(&str, &str)] = &[("f", "c1"), ("g", "c2")];
         let only_f: &[(&str, &str)] = &[("f", "c1")];
-        let step = |event, after| Step { event, after };
+        let step = Step::new;
         let trace = Trace {
             scenario: Scenario {
                 seed: 0,

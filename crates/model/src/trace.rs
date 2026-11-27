@@ -80,6 +80,29 @@ pub struct Step {
     pub event: Event,
     /// The state after it.
     pub after: Snapshot,
+    /// For a request: the device as its engine held it when the engine
+    /// step that sent the request began (its synced tree, and its local
+    /// and remote pictures), when that differs from the device in the
+    /// snapshot before this trace step. An engine step may write a new
+    /// synced row and send a request that depends on the old one; the
+    /// trace shows the new row first, but the request is judged against
+    /// what the device held when the step began, never a state that same
+    /// step wrote (the lead's ruling MI3: a replace of `c1` on `c1`'s
+    /// etag after the row already says `c0`). `None`: the snapshot before
+    /// this trace step is that state.
+    pub held: Option<DeviceView>,
+}
+
+impl Step {
+    /// A step whose requests are judged against the snapshot before it.
+    #[must_use]
+    pub fn new(event: Event, after: Snapshot) -> Step {
+        Step {
+            event,
+            after,
+            held: None,
+        }
+    }
 }
 
 /// The state of everything at one moment.
@@ -432,5 +455,17 @@ impl Trace {
         } else {
             self.steps.get(i - 1).map_or(&self.start, |s| &s.after)
         }
+    }
+
+    /// Device `dev` as its engine held it when the engine step that made
+    /// trace step `i` began: [`Step::held`] when the runner gave it, else
+    /// the device in the snapshot before step `i`. Every check that
+    /// judges a request reads the device through this (ruling MI3).
+    #[must_use]
+    pub fn held(&self, i: usize, dev: &str) -> Option<&DeviceView> {
+        self.steps
+            .get(i)
+            .and_then(|s| s.held.as_ref())
+            .or_else(|| self.before(i).device(dev))
     }
 }

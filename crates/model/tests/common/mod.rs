@@ -501,7 +501,7 @@ impl World {
             .log
             .push(format!("{} {:?}", self.trace.steps.len(), event));
         let after = self.snapshot();
-        self.trace.steps.push(Step { event, after });
+        self.trace.steps.push(Step::new(event, after));
     }
 
     fn engine(&mut self, device: &str, action: EngineAction) {

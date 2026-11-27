@@ -730,8 +730,11 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
             let before = trace.before(i);
             if let (Some(b), Some(a)) = (before.device(dev), step.after.device(dev)) {
                 let waiting = swapped.entry(dev).or_default();
+                // A request is judged by what the device held when the
+                // step that sent it began (ruling MI3).
+                let held = trace.held(i, dev).unwrap_or(b);
                 if let Some((_, r)) = request(&step.event)
-                    && let Some(h) = waiting.iter().find(|h| b.temporary.contains(*h))
+                    && let Some(h) = waiting.iter().find(|h| held.temporary.contains(*h))
                 {
                     let expected = if r.kind == RequestKind::Wait {
                         Some("the device not to go idle")
@@ -922,7 +925,7 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
                 problem.1,
             ));
         }
-        out.extend(removed_unsynced(i, dev, w, before));
+        out.extend(removed_unsynced(i, dev, w, before, trace.held(i, dev)));
     }
     out
 }
@@ -1004,8 +1007,16 @@ fn removed_by_write(w: &Write, hearth: &PathTree) -> Vec<(String, Option<EntryId
 /// A path the disk denies or Hearth refuses is not that: the person's
 /// delete of a folder is still theirs to send (seed 2621). What is
 /// outside sync below the folder is I10's ([`outside_sync_touched`]).
-fn removed_unsynced(step: usize, dev: &str, w: &Write, before: &Snapshot) -> Vec<Violation> {
-    let Some(device) = before.device(dev) else {
+fn removed_unsynced(
+    step: usize,
+    dev: &str,
+    w: &Write,
+    before: &Snapshot,
+    held: Option<&crate::trace::DeviceView>,
+) -> Vec<Violation> {
+    // The device as it was when the engine step that sent `w` began
+    // (ruling MI3), not a row the same step wrote.
+    let Some(device) = held else {
         return Vec::new();
     };
     let hearth = &before.server.tree;
@@ -1897,7 +1908,7 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         let found = quiet.problem(
                             device,
                             r,
-                            before.device(device),
+                            trace.held(i, device),
                             before.server.mounts.len(),
                             step.after.time,
                             cfg,
