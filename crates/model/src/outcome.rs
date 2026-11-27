@@ -1096,6 +1096,32 @@ impl Window {
         }
     }
 
+    /// A person's act on device `d` in the window.
+    fn device_act(&mut self, trace: &Trace, d: &str, act: &Act, after: &Snapshot) {
+        if !self.offline_early.contains(d) || self.came_online.contains(d) {
+            // Synced act by act: exact only while Hearth's side does
+            // nothing in the window.
+            if self.web_acted {
+                self.clean = false;
+            }
+            self.online_acted = true;
+        }
+        self.changed.insert(d.to_string());
+        let (Some(spec), Some(seen)) = (trace.scenario.device(d), after.device(d)) else {
+            self.clean = false;
+            return;
+        };
+        let mtime = written_mtime(act, &seen.tree, Some(spec.volume));
+        let next_id = &mut self.next_id;
+        let ok = self
+            .local
+            .get_mut(d)
+            .is_some_and(|t| apply_act(t, Namespace::Device(spec.volume), act, mtime, next_id));
+        if !ok {
+            self.clean = false;
+        }
+    }
+
     /// A change on Hearth's side in the window: a web person's act, or a
     /// backend act the scanner reports the same way (R37).
     fn hearth_act(&mut self, act: &Act, after: &Snapshot) {
@@ -1144,36 +1170,7 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 }
                 match side {
                     Side::Web => w.hearth_act(act, &step.after),
-                    Side::Device(d) => {
-                        if !w.offline_early.contains(d) || w.came_online.contains(d) {
-                            // Synced act by act: exact only while Hearth's
-                            // side does nothing in the window.
-                            if w.web_acted {
-                                w.clean = false;
-                            }
-                            w.online_acted = true;
-                        }
-                        w.changed.insert(d.clone());
-                        let (Some(spec), Some(after)) =
-                            (trace.scenario.device(d), step.after.device(d))
-                        else {
-                            w.clean = false;
-                            continue;
-                        };
-                        let mtime = written_mtime(act, &after.tree, Some(spec.volume));
-                        let ok = w.local.get_mut(d).is_some_and(|t| {
-                            apply_act(
-                                t,
-                                Namespace::Device(spec.volume),
-                                act,
-                                mtime,
-                                &mut w.next_id,
-                            )
-                        });
-                        if !ok {
-                            w.clean = false;
-                        }
-                    }
+                    Side::Device(d) => w.device_act(trace, d, act, &step.after),
                 }
             }
             Event::Fault { device, fault } => match fault {
@@ -1224,11 +1221,13 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 }
             }
             Event::Settled => {
-                if w.clean && !blocked_ever && w.changed.len() <= 1 {
-                    if let Some(found) = compare_exact(trace, &w, i) {
-                        compared += 1;
-                        out.extend(found);
-                    }
+                if w.clean
+                    && !blocked_ever
+                    && w.changed.len() <= 1
+                    && let Some(found) = compare_exact(trace, &w, i)
+                {
+                    compared += 1;
+                    out.extend(found);
                 }
                 w = Window::from(&step.after);
             }
