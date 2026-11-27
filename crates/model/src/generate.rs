@@ -152,6 +152,10 @@ struct Gen {
     /// A pause is waiting for the person (a mass change, a replaced
     /// root): every `settle` is preceded by the confirmations.
     pending_confirm: bool,
+    /// Roots made to vanish in this round, to come back before the next
+    /// `settle` (seed 2552: a mass pattern's own settle came while a root
+    /// was away, and its confirmation answered nothing).
+    away: Vec<String>,
 }
 
 /// A random scenario for `seed`.
@@ -169,6 +173,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         mount_present: false,
         has_mount: false,
         pending_confirm: false,
+        away: Vec::new(),
     };
     let n_devices = 1 + g.rng.below(cfg.max_devices.max(1));
     let mut devices = Vec::new();
@@ -367,7 +372,6 @@ impl Gen {
                 }
             }
         }
-        let mut vanished: Vec<String> = Vec::new();
         let weights: Vec<u32> = WEIGHTS.iter().map(|(_, w)| *w).collect();
         for _ in 0..=self.rng.below(self.cfg.max_patterns.max(1)) {
             let Some(i) = self.rng.weighted(&weights) else {
@@ -377,14 +381,11 @@ impl Gen {
             match self.pattern(pattern) {
                 After::Nothing => {}
                 After::Confirm => self.pending_confirm = true,
-                After::RootBack(d) => vanished.push(d),
+                After::RootBack(d) => self.away.push(d),
             }
         }
         for d in offline {
             self.fault(&d, FaultOp::Online);
-        }
-        for d in vanished {
-            self.fault(&d, FaultOp::RootBack);
         }
         self.settle();
         // Now and then the network changes under a device that has
@@ -398,6 +399,11 @@ impl Gen {
 
     /// `settle`, after the confirmations a pause waits for.
     fn settle(&mut self) {
+        // A root comes back first, so that a pause it brings is one the
+        // confirmations answer.
+        for d in std::mem::take(&mut self.away) {
+            self.fault(&d, FaultOp::RootBack);
+        }
         if self.pending_confirm {
             for d in self.devices.clone() {
                 self.ops.push(Op::Confirm { device: d });
@@ -864,12 +870,12 @@ impl Gen {
         After::Nothing
     }
 
-    /// Whether `act` takes away more files at once than the mass-change
-    /// guard lets go unasked (sync.md 3.11: 50): a folder of many files
-    /// deleted, replaced by a file, or renamed to a name outside sync, by
-    /// any pattern (seed 239: an ordinary delete of a folder that a mass
-    /// pattern had filled paused the device, and nobody confirmed). Then
-    /// every device confirms before the round's `settle`.
+    /// Whether `act` may take away more files at once than the mass-change
+    /// guard lets go unasked (sync.md 3.11: 50): a folder deleted, replaced
+    /// by a file, or renamed to a name outside sync, by any pattern (seed
+    /// 239: an ordinary delete of a folder that a mass pattern had filled
+    /// paused the device, and nobody confirmed). Then every device
+    /// confirms before the round's `settle`.
     fn note_mass_change(&mut self, act: &Act) {
         let path = match act {
             Act::Delete { path } | Act::Retype { path, .. } => path,
@@ -879,13 +885,12 @@ impl Gen {
         let Some(id) = crate::apply::lookup(&self.world, Namespace::Hearth, path) else {
             return;
         };
-        let files = self
-            .world
-            .subtree(id)
-            .iter()
-            .filter(|n| self.world.get(**n).is_some_and(|n| !n.kind.is_folder()))
-            .count();
-        if files > 50 {
+        // Any folder: the generator's picture follows its own acts, not
+        // the merge's outcome, and a folder it counts small may hold more
+        // on Hearth (seed 4050: a folder another device's edit kept alive
+        // was in it). A confirmation with no pause to answer changes
+        // nothing.
+        if self.world.get(id).is_some_and(|n| n.kind.is_folder()) {
             self.pending_confirm = true;
         }
     }
@@ -1056,6 +1061,37 @@ mod tests {
             }
         }
         assert!(restores > 0);
+    }
+
+    /// Seed 2552: a confirmation answers a pause only when the device's
+    /// root is there to pause; every root made to vanish comes back before
+    /// the next confirmation and `settle`, also a mass pattern's own.
+    #[test]
+    fn seed_2552_no_confirmation_while_a_root_is_away() {
+        for seed in 0..3000 {
+            let s = generate(seed, &GenConfig::small());
+            let mut away: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for op in &s.ops {
+                match op {
+                    Op::Fault {
+                        device,
+                        fault: FaultOp::RootVanish,
+                    } => {
+                        away.insert(device);
+                    }
+                    Op::Fault {
+                        device,
+                        fault: FaultOp::RootBack,
+                    } => {
+                        away.remove(device.as_str());
+                    }
+                    Op::Confirm { .. } | Op::Settle => {
+                        assert!(away.is_empty(), "seed {seed}: {away:?} away at {op:?}");
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]

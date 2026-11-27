@@ -238,6 +238,10 @@ struct World {
     /// Per entry, every content Hearth's own writes put into its versions
     /// or its trash (R52; retention does not take it out).
     kept: BTreeMap<NodeId, BTreeSet<Hash>>,
+    /// (entry, content) a backend edit replaced behind Hearth's back on a
+    /// mount with versions: R52's accepted risk, the only replaced content
+    /// a device may unlink although Hearth kept nothing of it.
+    backend_replaced: BTreeSet<(NodeId, Hash)>,
     mounts: Vec<Mount>,
     refused: BTreeMap<String, String>,
     backup: Backup,
@@ -293,6 +297,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
             })
             .collect(),
         refused: BTreeMap::new(),
+        backend_replaced: BTreeSet::new(),
         backup: Backup {
             server: IdTree::new(),
             kept: BTreeMap::new(),
@@ -740,6 +745,15 @@ impl World {
             // Behind Hearth's back: the tree changes and nothing is kept
             // (R37, R52); for a change of kind the old entry goes and a
             // new one comes with a new id, which `apply_act` gives.
+            AdminOp::BackendEdit { path, .. } if self.keeps_versions(&nfc(path)) => {
+                let paths = self.server.to_paths_with_ids();
+                if let (Some(id), Some(h)) = (paths.id_at(&nfc(path)), paths.hash_at(&nfc(path))) {
+                    self.backend_replaced.insert((id, h.clone()));
+                }
+                if let Some(act) = hearth_sync_model::check::backend_act(a) {
+                    self.hearth_act(&act);
+                }
+            }
             AdminOp::BackendEdit { .. }
             | AdminOp::BackendDelete { .. }
             | AdminOp::BackendRetype { .. } => {
@@ -758,14 +772,33 @@ impl World {
     fn share_left_on(&mut self, name: &str, root: NodeId) {
         let mutant = self.mutant;
         let mut next = self.next_id;
+        let server = &self.server;
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
         // The mount's whole subtree leaves the synced tree, also what the
         // device does not hold (an item of the mount it deleted or never
         // got would otherwise stay there without its folder: seed 1359).
-        for id in d.base.subtree(root) {
-            d.base.nodes.remove(&id);
+        // But an entry Hearth moved out of the mount before it left is not
+        // the mount's: its row stays, at the place the feed reports for it
+        // (seed 7746: another device had moved the file out; dropping the
+        // row made this device's own move of it a second file).
+        let inside: BTreeSet<NodeId> = d.base.subtree(root).into_iter().collect();
+        for &id in &inside {
+            let stays = server.get(id).filter(|n| {
+                (n.parent == ROOT || d.base.has(n.parent)) && !inside.contains(&n.parent)
+            });
+            match stays {
+                Some(n) if id != root => {
+                    if let Some(row) = d.base.nodes.get_mut(&id) {
+                        row.parent = n.parent;
+                        row.name.clone_from(&n.name);
+                    }
+                }
+                _ => {
+                    d.base.nodes.remove(&id);
+                }
+            }
         }
         // The folder is on the disk also while the root is away (seed
         // 3934: a share that left while the disk was unplugged was
@@ -976,6 +1009,9 @@ impl World {
             .map(|(name, _)| name.clone())
             .collect();
         for name in away {
+            // Its return concerns the device: a confirmation given while
+            // the root was away answered nothing (seed 2552).
+            self.end_confirmations(Some(&name));
             if let Some(d) = self.devs.get_mut(&name) {
                 d.root = RootState::Present;
                 d.tree = d.saved_tree.take().unwrap_or_default();
@@ -1110,6 +1146,9 @@ impl World {
         }
         self.forget_identities(name);
         self.base_at_current_place(name);
+        if let Some(d) = self.devs.get_mut(name) {
+            drop_orphan_rows(&mut d.base);
+        }
         let Some(dev) = self.devs.get(name).cloned() else {
             return false;
         };
@@ -1322,7 +1361,7 @@ impl World {
 
     /// "file and file, equal hash -> adopt as one node, no transfer" (3.5):
     /// where the outcome adopts, at a path the disk holds with that very
-    /// content (or a folder at that path), a node of Hearth's other than
+    /// content (a file), a node of Hearth's other than
     /// the disk's own, the disk's node takes that id before anything is
     /// done, so that nothing on the disk moves (seed 131: after a restore
     /// the adopted files were taken off the disk for one step and put
@@ -1339,10 +1378,16 @@ impl World {
             let Some(y) = dev.tree.at_path(&path) else {
                 continue;
             };
-            let same = dev
-                .tree
-                .get(y)
-                .is_some_and(|here| here.kind.same_content(&n.kind));
+            // Files only: a folder of the disk that Hearth's new folder of
+            // that name meets is merged by the round itself, children and
+            // all (seed 3183: adopting the folder's id ahead of the round
+            // cut its files off their synced rows, and they went up again
+            // as new).
+            let same = !n.kind.is_folder()
+                && dev
+                    .tree
+                    .get(y)
+                    .is_some_and(|here| here.kind.same_content(&n.kind));
             if same && !s.device.has(y) && !adopted.contains_key(&y) {
                 adopted.insert(y, *x);
             }
@@ -1909,18 +1954,21 @@ impl World {
         kept_back: &[NodeId],
     ) {
         // Each pass sends one newcomer back; there are fewer of them than
-        // nodes.
+        // nodes. A newcomer sent back holds its own old name in turn: what
+        // the round meant to move onto that name waits too (seed 2844: a
+        // rotation of three names around a denied path).
+        let mut holders: Vec<NodeId> = kept_back.to_vec();
         for _ in 0..=s.server.nodes.len() {
-            let held: BTreeSet<(NodeId, String)> = kept_back
+            let held: BTreeSet<(NodeId, String)> = holders
                 .iter()
                 .filter_map(|id| s.server.get(*id))
                 .map(|n| (n.parent, n.name.clone()))
                 .collect();
             let newcomer = s.server.nodes.iter().find_map(|(id, n)| {
-                (!kept_back.contains(id) && held.contains(&(n.parent, n.name.clone())))
-                    .then_some(*id)
+                (!holders.contains(id) && held.contains(&(n.parent, n.name.clone()))).then_some(*id)
             });
             let Some(id) = newcomer else { return };
+            holders.push(id);
             match self.server.get(id) {
                 Some(there) => {
                     s.server.nodes.insert(id, there.clone());
@@ -2320,7 +2368,10 @@ impl World {
                 asides += 1;
                 assert!(
                     asides <= pending.len() + 1,
-                    "the stand-in's moves wait for each other for good"
+                    "the stand-in's moves wait for each other for good: {:?}\nHearth {:?}\noutcome {:?}",
+                    pending.iter().map(|(_, _, c)| c).collect::<Vec<_>>(),
+                    self.server.nodes,
+                    s.server.nodes
                 );
                 // Moves that wait for each other (two names swapped, three
                 // rotated): one member steps aside under the swap's
@@ -2368,6 +2419,7 @@ impl World {
         let before = self.server.clone();
         change.apply(&mut self.server);
         self.keep_displaced(&before);
+
         if outcome == Outcome::AnswerLost
             && let Change::Insert(id, _) = change
             && let Some(path) = self.server.path(*id)
@@ -2525,18 +2577,16 @@ impl World {
     /// of entry `id` would lose (sync.md 3.7, 3.17 R52), so that the copy
     /// goes to the computer's trash instead of being unlinked: not among
     /// Hearth's current files, not what Hearth's write kept of that entry,
-    /// and, for a replace, a mount without versions (on a mount with
-    /// versions a content replaced behind Hearth's back is the accepted
-    /// risk: unlinked).
+    /// and not, for a replace, a content a backend edit replaced on a mount
+    /// with versions (the accepted risk: unlinked).
     fn hearth_keeps_nothing(&self, id: NodeId, h: &Hash, replace: bool) -> bool {
         if self.server.to_paths().holds(h) || self.kept.get(&id).is_some_and(|k| k.contains(h)) {
             return false;
         }
-        if replace {
-            let place = self.server.path(id).map_or_default(|p| p.join("/"));
-            return !self.keeps_versions(&place);
-        }
-        true
+        // By the record, never by a mount's flag: the file may have been
+        // replaced on a mount without versions and moved to one with them
+        // since (seed 5373).
+        !(replace && self.backend_replaced.contains(&(id, h.clone())))
     }
 
     /// sync.md 3.7 and R52: where the computer has no trash for the root
@@ -2700,9 +2750,17 @@ impl World {
             }
             let trashed = trash_of(self, &dev.tree, &removed, false);
             let mutant = self.mutant;
+            let on_hearth = &self.ever_on_hearth;
             if let Some(d) = self.devs.get_mut(name) {
                 d.tree = kept;
                 d.base = moved_base;
+                // The rows written here are of the round's outcome: a node
+                // that is an entry of Hearth's by now is that entry (its
+                // alias ends with this write of its row, not at the commit
+                // after it; seed 5492: an edit under a name Hearth moved out
+                // of sync went up as a new entry, and its row, shown at this
+                // step, still named the old one).
+                d.aliases.retain(|new, _| !on_hearth.contains(new));
                 d.trash.extend(trashed);
                 if mutant == Mutant::KeepsCopies {
                     d.recovered.extend(removed.iter().map(|(_, h)| h.clone()));
@@ -3008,6 +3066,7 @@ fn list_item(
 }
 
 /// One write's effect on Hearth's tree.
+#[derive(Debug)]
 enum Change {
     Insert(NodeId, Node),
     Remove(NodeId),
@@ -3045,5 +3104,28 @@ fn mtime(k: &Kind) -> i64 {
     match k {
         Kind::File { mtime, .. } => *mtime,
         Kind::Folder => 0,
+    }
+}
+
+/// Takes out of a synced tree every row whose folder row is gone: the
+/// synced row of an item renamed to an ignored name (R21 part 2, kept by
+/// `aliases`) outlives the row of its folder when Hearth replaces that
+/// folder (seed 3183: a folder made a file twice while another device
+/// renamed a file in it to `.htaccess`). Such a row stands for nothing
+/// the merge can place; the item is outside sync on the disk anyway.
+fn drop_orphan_rows(base: &mut IdTree) {
+    loop {
+        let orphans: Vec<NodeId> = base
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.parent != ROOT && !base.nodes.contains_key(&n.parent))
+            .map(|(id, _)| *id)
+            .collect();
+        if orphans.is_empty() {
+            return;
+        }
+        for id in orphans {
+            base.nodes.remove(&id);
+        }
     }
 }

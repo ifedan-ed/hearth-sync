@@ -187,17 +187,27 @@ outcome is a set. The model describes it by versions:
   copy is a second live file with the same content, and editing one of
   the two retires only that one. One file two people replace is retired
   once: it is known by Hearth's entry (R50; the review's finding 2, two
-  spellings of one path, seed 14340). At each settled point the counts
+  spellings of one path, seed 14340), for a device's file the entry of
+  the oldest place the person moved it from since the last settled
+  point (seed 3744). A device's act on a file outside sync retires
+  nothing of Hearth's where Hearth holds the same content: that is
+  another file (seed 2178). At each settled point the counts
   are brought down to what is visible, since two equal files made apart
   may have become one ("equal hash: adopt as one node"). A restore
   makes live exactly what is on any disk (a disk whose root is away as
   it was last seen: the review's finding 17) or in the restored Hearth;
-  a lost database makes everything on that disk live (I12: differing
-  files become conflict copies).
+  a lost database makes live every file of that disk, as it was at the
+  loss, that differs from Hearth (I12: differing files become conflict
+  copies or go up again), compared with Hearth at every step until
+  the device's engine acts again (its resync, seed 6017), while the disk
+  still holds the file as it was (seed
+  3486: the web moved the file away before the device resynced; seed
+  17: a file the person edited since is the edit's).
 - A content a person replaced or deleted may still stay on Hearth by a
-  named rule: the act was one Hearth refuses (rights, a refused path, a
-  denied path, a name Hearth refuses: the review's finding 6, seed
-  10717), R8, or a resync without history (a lost database, a restore,
+  named rule: the act was one Hearth refuses (rights, a refused path,
+  also where the person moved the file away from it first, seeds 3554
+  and 3563, a denied path, a name Hearth refuses: the review's finding
+  6, seed 10717), R8, or a resync without history (a lost database, a restore,
   a replaced root, a mount that returns). Such an allowance lasts to the
   next settled point and no longer (the review's finding 12): what is on
   Hearth by a rule at that point is from then on an ordinary live file.
@@ -224,7 +234,7 @@ step, device, path, what was expected and what was found.
 
 | Guarantee | What is checked | Where |
 | --- | --- | --- |
-| I1 | At every engine step, "for that entry" (R52): a content that leaves the device's own places (its real names, its temporary names, `recovered/`) is, after the step, among Hearth's current files, or in what Hearth's own writes put into the versions or trash of the entry the device held it for (its synced rows with that content, by id; whatever retention did since), or new in the computer's trash under the file's own name and place (or a place in the engine's own folder). A coincidence elsewhere does not count. Passed apart: what the person removed with "Remove" on a `no_trash` listing, and R52's accepted risk, the content a backend edit replaced on a mount with versions, taken away by the download of what it wrote (`outside_changes`, counted, no violation). No engine step removes a content's last copy everywhere, except a write the contract makes final (a delete without trash, a replace without versions). A content only ever under a temporary name (a download being written) was never saved (the review's finding 10). At every settled point: every live version is visible. | `check_i1`, `outside_changes`, `outcome::check_versions` |
+| I1 | At every engine step, "for that entry" (R52): a content that leaves the device's own places (its real names, its temporary names, `recovered/`) is, after the step, among Hearth's current files, or in what Hearth's own writes put into the versions or trash of the entry the device held it for (its synced rows with that content, by id; whatever retention did since), or new in the computer's trash under the file's own name and place (or a place in the engine's own folder). A coincidence elsewhere does not count. Passed apart: what the person removed with "Remove" on a `no_trash` listing, and R52's accepted risk, the content a backend edit replaced on a mount with versions, taken away by the download of what it wrote, at the entry's synced row or where Hearth has the entry now (seed 3342) (`outside_changes`, counted, no violation). No engine step removes a content's last copy everywhere, except a write the contract makes final (a delete without trash, a replace without versions). A content only ever under a temporary name (a download being written) was never saved (the review's finding 10). At every settled point: every live version is visible. | `check_i1`, `outside_changes`, `outcome::check_versions` |
 | I2 | At every engine step: a file replaced or removed whose content the synced tree does not record (anywhere: a file the person only renamed is still the synced file) keeps that content at a real name on the device or among Hearth's current files (a conflict copy), or under a journalled temporary name (R24), or in `recovered/` listed `recovered`; never only in the computer's trash. While it waits there the device does not go idle (no `/sync/wait`, R24 (b), R47) and, after a crash, sends no request at all before it is out (R24 (d)). At `Settled` no replaced, unsynced content is in the temporary places. A download being written is not a replaced file (finding 10). | `check_i2` |
 | I3 | By Hearth's ids (R50). Every write Hearth carried out had its operation's condition (sync-api 8.1), and a file condition named the version Hearth held for that entry. Every file content the write removed from Hearth's current files (a replace, a delete, a move's target, every file of a deleted folder) is the content of the device's synced row for that entry by id, as it stood before the step (R27); a folder's delete takes along nothing the device lists as a name it cannot hold or the second of a name clash (R21 part 3). At every engine step, a synced row that takes a content takes one that Hearth's entry of that id has held and the device's file at that row's path holds (R27's second rule as R50 states it); and Hearth's files change only at a write Hearth carried out (an upload commits nothing: the review's finding 11). A write's `before` must be what Hearth's tree held for its entry, and a synced row must carry its id, or the runner is reported (note 30). | `check_i3` |
 | I4, I5 | At every step, every file at a real name on any disk and on Hearth holds a content some person saved (or a backend act wrote): on Hearth, otherwise I5; on a device, I5 after an injected corruption, else I4. | `check_i4_i5` |
