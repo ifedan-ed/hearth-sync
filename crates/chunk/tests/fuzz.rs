@@ -1,5 +1,5 @@
 //! The contract's cross-check set (docs/sync-blocks/fuzz.json at
-//! f821cf63, copied to tests/data): 70 inputs described by recipes, and
+//! ec0b0e5a, copied to tests/data): 70 inputs described by recipes, and
 //! the cuts the reference makes of them. The chunker must make the same.
 
 mod common;
@@ -10,9 +10,9 @@ use hearth_sync_chunk::chunk_reader;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// SHA-256 of `git show f821cf63:docs/sync-blocks/fuzz.json`, recorded
-/// when it was copied.
-const FUZZ_SHA256: &str = "fb32de5ddea0b54cff8f94af24de2655ec9628b3403439c453e94c493ba4e3c8";
+/// SHA-256 of `git show ec0b0e5a:docs/sync-blocks/fuzz.json`, recorded
+/// when it was copied (changelog (k) changed its `about` text only).
+const FUZZ_SHA256: &str = "e8a57e5688c4278e69f316b2ee3ee9e7a3597f97d73ff4b80be423f245ca41a6";
 
 /// The bytes of one part of a recipe (cdc1.py `fuzz_part`):
 ///
@@ -22,10 +22,9 @@ const FUZZ_SHA256: &str = "fb32de5ddea0b54cff8f94af24de2655ec9628b3403439c453e94
 /// - `["byte", n, v]`: n bytes of value v.
 /// - `["repeat", n, period, s]`: the first `period` bytes of
 ///   `["stream", period, s]`, repeated to n bytes.
-/// - `["hex", n, digits]`: the n bytes the hexadecimal digits write.
-///   The reference decodes the digits and does not look at n; here n
-///   must equal their length, so a recipe that says otherwise fails
-///   loudly instead of giving other bytes than it claims.
+/// - `["hex", n, digits]`: the n bytes the 2n hexadecimal digits write;
+///   n must equal the number of bytes the digits give, or the recipe is
+///   wrong (changelog (k); cdc1.py refuses such a part too).
 fn part(p: &[Value]) -> Vec<u8> {
     let n = len(&p[1]);
     match text(&p[0]) {

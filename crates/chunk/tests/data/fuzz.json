@@ -1,6 +1,6 @@
 {
  "chunker": "cdc1",
- "about": "The cross-check set: recipes chosen once by a seeded generator and See fuzz_part for the recipes.",
+ "about": "The cross-check set: recipes chosen once by a seeded generator and written out whole, so no implementation needs this generator. See fuzz_part for the recipes.",
  "cases": [
   {
    "name": "fuzz-00",

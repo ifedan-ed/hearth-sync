@@ -1,4 +1,4 @@
-//! The contract's vectors (docs/sync-blocks/vectors.json at f821cf63,
+//! The contract's vectors (docs/sync-blocks/vectors.json at ec0b0e5a,
 //! copied to tests/data): the chunker is right when it reproduces every
 //! one (sync-api.md 21.3).
 
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 const MIB: usize = 1024 * 1024;
 
-/// SHA-256 of `git show f821cf63:docs/sync-blocks/vectors.json`,
+/// SHA-256 of `git show ec0b0e5a:docs/sync-blocks/vectors.json`,
 /// recorded when it was copied.
 const VECTORS_SHA256: &str = "211ad26d2e99f8ed0570efb014ce3e5f2d2b82560b43ad74bc90a2e3a7bc6169";
 

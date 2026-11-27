@@ -3,11 +3,11 @@
 //!
 //! The two files in tests/data are byte-for-byte copies of
 //! docs/sync-blocks/vectors.json and fuzz.json in the Hearth repository
-//! at commit f821cf63 (contract changelog (h)); `check_copy` holds them
-//! to the SHA-256 of `git show f821cf63:docs/sync-blocks/<name>`,
+//! at commit ec0b0e5a (contract changelog (k)); `read_data` holds them
+//! to the SHA-256 of `git show ec0b0e5a:docs/sync-blocks/<name>`,
 //! recorded in vectors.rs and fuzz.rs when they were copied. Their git blob ids there are
 //! 613c3568207996e6d30547a2aad5a5a5625fd3b7 (vectors.json) and
-//! a173fe0a692d78af1822fa0fe0e5cb6a721601ee (fuzz.json).
+//! 3e00aafb000f6c48a93c40d3918c44fdd4a0c5ee (fuzz.json).
 
 use std::path::PathBuf;
 
@@ -23,7 +23,7 @@ pub(crate) fn read_data(name: &str, sha256: &str) -> serde_json::Value {
     assert_eq!(
         format!("{:x}", Sha256::digest(&bytes)),
         sha256,
-        "{name} is no longer the contract's copy at f821cf63"
+        "{name} is no longer the contract's copy at ec0b0e5a"
     );
     serde_json::from_slice(&bytes).unwrap()
 }

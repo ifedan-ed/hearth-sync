@@ -11,7 +11,7 @@
 //! keeps whole files, and a manifest is an index into one.
 //!
 //! Built against the contract (docs/sync-api.md in the Hearth
-//! repository) at commit f821cf63, changelog entry (h). The repository's
+//! repository) at commit ec0b0e5a, changelog entries (h) and (k). The repository's
 //! `CONTRACT` pin does not move for this crate alone; it moves when the
 //! engine and the simulated server implement section 21.
 //!
