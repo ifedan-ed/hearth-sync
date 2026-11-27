@@ -1,0 +1,23 @@
+# found: on sim-fix 55c9d7d with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 27, shrunk 49 -> 13 ops), as E25 in docs/sim-findings.md:
+# Desk's person makes the synced folder d3 (three files) a file; Desk deletes the files on Hearth one by one, and after the first the root vanishes: in the next step the engine, not paused, still holds a DeleteRemote in its journal (the engine's own I6; no delete is sent, so the world's I6 passes).
+# outcome: I6[Engine]
+# detail: DeleteRemote in flight while the root is missing
+# status: open
+hearth-sync-scenario 1
+seed 27
+device "Lap" apfs +19800
+device "Desk" apfs -18000
+---
+web mkdir "d1"
+web mkdir "d3"
+web create "d3/f4.txt" c1
+web create "d3/f5.txt" c2
+web create "d3/f7.txt" c4
+settle
+fault "Lap" offline
+web edit "d3/f7.txt" c5
+web edit "d3/f7.txt" c6
+"Desk" retype "d3" c7
+"Desk" mkdir "d8"
+fault "Desk" root-vanish
+"Lap" rename "D3" "f10.txt"
