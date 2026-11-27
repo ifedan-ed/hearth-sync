@@ -2,6 +2,55 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: missing, not yet confirmed (core-fix)
+
+Continues core-fix from 3e1ecb2. Same contract text; `CONTRACT` is not
+moved. Not merged; waits for its review.
+
+- The lead's item 0 (after F2): an item a read of one folder does not
+  find is held as missing, not yet confirmed, and is not deleted on
+  Hearth, nor anything below it, until a quiet period
+  (`Config::missing_confirm_s`, new, 10 s) has passed with every hinted
+  folder read and the (volume, file id) index showing no other node
+  that rule 3 would pair it with, or a full scan begun after it went
+  missing has read every folder. Found anywhere before that, it is a
+  move. The planner is no longer held back while something is missing:
+  it leaves the item, what is below it, what would go into it and what
+  would take its name waiting (`Planner::unconfirmed`); the executor
+  does not step operations on them (but the R24 window and R26's
+  abort); the stuck check does not fire while something is missing. The
+  condition is in docs/core-design.md ("Missing, not yet confirmed"),
+  the choice in docs/decisions.md, the cost in docs/performance.md. The
+  scanner's header no longer promises more than `hint_folder` does: a
+  hint reads the folder it names; a folder below it that is not told is
+  read at the next full scan.
+- Named test: `faults::f2_with_a_hint_for_the_root_alone_deletes_nothing_
+  before_the_folder_entered_is_told` (each F2 move told first for the
+  folder left alone, the last one for the root alone, thirty steps, then
+  the folder entered). With it: `faults::an_item_missing_with_no_other_
+  news_is_deleted_only_after_the_quiet_period` (and `wake_at` is the
+  quiet period's end), `faults::a_full_scan_after_an_item_went_missing_
+  finds_it_as_a_move`, `faults::a_missing_folder_found_again_unchanged_
+  wakes_what_waited_for_it`. With the quiet period set to 0 (the old
+  behaviour) the named test, the full-scan test and the wake test fail
+  (run and seen failing).
+- Found by the 20,000-case run of this change:
+  `props::regression_a_new_file_deleted_while_hearth_made_one_of_its_
+  name` (both sides make `a/g.txt`, the person deletes theirs three
+  steps in): Hearth's file was decided `NotReady` waiting for the
+  missing local file's hash and was never woken. A node from Hearth's
+  side whose name on disk is held by a missing item now waits for it.
+- Tests that step a fixed number of times until a removal is planned
+  now let the clock reach the engine's timer (`tests::step_or_wake`).
+
+For the owners of crates/fs, crates/remote and crates/sim: `Config`
+gains `missing_confirm_s` (10 in `Config::recommended`). A deletion on
+the device now reaches Hearth only after that quiet period (or a full
+scan), and `Idle { wake_at }` names its end: a host or the simulator
+that does not move its clock to `wake_at` will not see the delete.
+`plan::Planner::new` takes one more argument (the unconfirmed set);
+`view::local_ancestor_in` is new.
+
 ## 2026-11-27, evening: the circle on Hearth's side, F3, and a lost dirty mark (core-fix)
 
 Continues core-fix from aa99037. Same contract text; `CONTRACT` is not

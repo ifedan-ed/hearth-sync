@@ -272,7 +272,15 @@ pub struct Engine<S: Store> {
     // The disk's side.
     scan_queue: BTreeMap<NodeId, bool>,
     full_scan_wanted: bool,
-    missing: BTreeSet<NodeId>,
+    /// Items a read found gone from their folder, not yet confirmed gone
+    /// (`scan::Missing` says when they are).
+    missing: BTreeMap<NodeId, scan::Missing>,
+    /// Full scans begun since the start, numbered from 1.
+    full_scans_begun: u64,
+    /// The number of the full scan under way, if one is.
+    full_scan_running: Option<u64>,
+    /// The number of the last full scan that read every folder.
+    full_scans_done: u64,
     hash_queue: BTreeSet<NodeId>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
@@ -338,7 +346,10 @@ impl<S: Store> Engine<S> {
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
-            missing: BTreeSet::new(),
+            missing: BTreeMap::new(),
+            full_scans_begun: 0,
+            full_scan_running: None,
+            full_scans_done: 0,
             hash_queue: BTreeSet::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
@@ -890,6 +901,7 @@ impl<S: Store> Engine<S> {
         };
         take(self.next_rescan_ns);
         take(self.next_problem_retry_ns);
+        take(self.next_missing_confirm_ns());
         take(self.remote_retry_at);
         if self.orphan_temps_pending {
             take(self.orphan_retry_ns);
@@ -956,6 +968,10 @@ impl<S: Store> Engine<S> {
                 &mut self.orphan_retry_ns,
             ] {
                 *t = t.map(|x| x.min(now));
+            }
+            // A missing item's quiet period runs from now at the latest.
+            for m in self.missing.values_mut() {
+                m.since_ns = m.since_ns.min(now);
             }
             // A timer that came due this way is set anew from now by
             // `fire_timers`, which runs after this.

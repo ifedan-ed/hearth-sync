@@ -59,8 +59,41 @@ determined by the store's rows, which are always read in key order.
 
 The planner runs only when every followed mount has answered `more:
 false`, no listing or departed entry waits (contract 6.6 rule 7), and no
-scan is half done (so an item moved between two folders is never seen as
-deleted from one before it is found in the other).
+folder or file waits to be read.
+
+### Missing, not yet confirmed
+
+An item that a read of its folder does not find is not deleted on Hearth,
+nor is anything below it, until it is confirmed gone. A watcher tells the
+two folders of a move through a debounce, one news item per folder (3.3:
+at most 5 s), so the folder a moved item entered can be told after the
+folder it left was read. Until it is confirmed, the item keeps its local
+picture and is held in the scanner's `missing` set with the time it went
+missing; the planner leaves it, everything below it on disk, and
+everything that would go into it from Hearth's side waiting for it
+(`Planner::unconfirmed`), and no step runs of an operation whose node or
+target folder is on the way below it (but the replaced file's window,
+R24, and an abort, R26). Everything else is planned and synced as usual.
+
+The condition. An item is confirmed gone when either holds:
+
+1. Quiet: `Config::missing_confirm_s` (10 s, twice the watcher's longest
+   gathering) have passed since a read first missed it, every folder
+   hinted until then has been read (the scan queue is empty), and no
+   other node's local picture holds its file id as rule 3 of 3.4 would
+   pair them (of its kind; a file with its size and mtime; a folder
+   holding one of its known children), asked of the store's (volume,
+   file id) index. If one does, the quiet rule does not decide: a full
+   scan is queued and decides.
+2. A full scan, begun after it went missing, has read every folder.
+
+If a read finds it anywhere before that (rule 3, or rules 1 and 2 at its
+own place), it is a move (or nothing happened), it leaves `missing`, and
+its dirty mark wakes what waited for it. Once confirmed, its picture and
+those below it go, and the ordinary rows send the delete. The set is in
+memory: a start scans everything, which finds the item missing again.
+The timer shows in `Idle { wake_at }`; a clock that moves back brings
+each quiet period's start back to now.
 
 For each dirty node it decides one step. The table (plan::table) names
 the cell from how each side changed against the base; the planner turns
@@ -274,7 +307,7 @@ facts: the engine looks for itself.
 
 | Event | When | What the engine does |
 | --- | --- | --- |
-| `FolderChanged(path)` | the watcher names a folder, or an item in it (a path under the sync root, as name components) | reads that folder again (or the nearest folder it knows above it) |
+| `FolderChanged(path)` | the watcher names a folder, or an item in it (a path under the sync root, as name components) | reads that folder again (or the nearest folder it knows above it); an item no longer there is held as missing, not yet confirmed (above) |
 | `WatcherOverflow` | the watcher lost events, was restarted without a resume point, or the host was not watching for a while | scans everything |
 | `RemoteHint` | the event stream sent `files` or `mounts`, or a push arrived (their data is not read: R36) | reads `/sync/changes` of every mount |
 | `NetworkChanged` | the network came back or changed | tries now what was backing off; a settled engine then sends its wait and nothing else (R25) |
@@ -288,8 +321,10 @@ facts: the engine looks for itself.
   path as it is on disk when told, in any order with other hints, and
   need not hold it back until the folders above are known. What a host
   must still do: tell a hint for every folder in which something
-  changed (or `WatcherOverflow` when it cannot), and compute the path
-  when the hint is told, not when the change was seen.
+  changed (or `WatcherOverflow` when it cannot), the two folders of a
+  move within `Config::missing_confirm_s` of each other, and compute the
+  path when the hint is told, not when the change was seen. A folder
+  that is not told is not read before the next full scan.
 - The host should drop watcher events whose path begins with
   `.hearthsync`: that is the engine's own folder, and its temp files
   would otherwise have the root read again for nothing.

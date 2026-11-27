@@ -172,6 +172,11 @@ pub struct Planner<'a> {
     pub unselected: &'a BTreeSet<NodeId>,
     /// Mount roots found missing on disk (their mounts are left alone).
     pub absent_roots: &'a BTreeSet<NodeId>,
+    /// Items a read found gone from their folder and not yet confirmed
+    /// gone (the scanner's "missing, not yet confirmed"): neither they,
+    /// nor what is below them, nor what would go into them on disk is
+    /// planned until they are found or confirmed gone.
+    pub unconfirmed: &'a BTreeSet<NodeId>,
     /// The compiled ignore rules.
     pub ignore: &'a IgnoreRules,
     /// Nodes with an operation in flight, and those given one in this
@@ -243,6 +248,7 @@ impl<'a> Planner<'a> {
         mounts: &'a BTreeMap<MountId, MountRow>,
         unselected: &'a BTreeSet<NodeId>,
         absent_roots: &'a BTreeSet<NodeId>,
+        unconfirmed: &'a BTreeSet<NodeId>,
         ignore: &'a IgnoreRules,
         in_flight: BTreeSet<NodeId>,
         split_deletes: &'a BTreeSet<NodeId>,
@@ -260,6 +266,7 @@ impl<'a> Planner<'a> {
             mounts,
             unselected,
             absent_roots,
+            unconfirmed,
             ignore,
             in_flight: RefCell::new(in_flight),
             split_deletes,
@@ -278,6 +285,40 @@ impl<'a> Planner<'a> {
             engine_names: crate::names::EngineNames::new(&cfg.volume),
             planned_local_s,
         }
+    }
+
+    /// The missing, not yet confirmed node that this node waits for: the
+    /// node itself or a folder above it on disk; or, for where a step from
+    /// Hearth's side would put it, the item holding its name on disk, the
+    /// folder on disk its entry on Hearth is in, or one above that. Its
+    /// local picture still stands for a place the disk may no longer have,
+    /// so nothing is decided from it (a clash with a missing holder would
+    /// wait for that holder's hash, which never comes once it is gone).
+    fn unconfirmed_on_the_way(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
+        if self.unconfirmed.is_empty() {
+            return Ok(None);
+        }
+        let mut starts = vec![rec.node];
+        if let Some(r) = &rec.remote
+            && let Some(p) = &r.parent
+            && let Some(pn) = self.store.node_by_remote(p)?
+        {
+            if let Some(holder) = self
+                .store
+                .local_child_by_key(pn, &crate::names::key_of_str(&r.name, &self.cfg.volume))?
+                && holder != rec.node
+                && self.unconfirmed.contains(&holder)
+            {
+                return Ok(Some(holder));
+            }
+            starts.push(pn);
+        }
+        for start in starts {
+            if let Some(m) = view::local_ancestor_in(self.store, start, self.unconfirmed)? {
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
     }
 
     /// The nodes listed in this pass because of another node's name, each
@@ -327,6 +368,11 @@ impl<'a> Planner<'a> {
         };
         if rec.local.is_none() && rec.remote.is_none() && rec.synced.is_none() {
             return self.drop_node(&rec);
+        }
+        if let Some(m) = self.unconfirmed_on_the_way(&rec)? {
+            // Found again or confirmed gone, that node is marked dirty,
+            // which wakes this one.
+            return Ok(Decision::Wait(Some(m)));
         }
         let Some(mount) = self.mounts.get(&rec.mount) else {
             return Ok(Decision::Clean);

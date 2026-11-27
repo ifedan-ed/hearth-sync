@@ -158,6 +158,7 @@ impl<S: Store> Engine<S> {
         let unselected: BTreeSet<NodeId> = self.store.unselected()?.into_iter().collect();
         let name_max = self.hello.as_ref().map_or(250, |h| h.limits.name_bytes_max);
         let next_node = Cell::new(self.ids.node);
+        let unconfirmed: BTreeSet<NodeId> = self.missing.keys().copied().collect();
         // The time in a transient name on Hearth (R53), in local time.
         let planned_at = env.clock.now_ns();
         let planned_local_s =
@@ -174,6 +175,7 @@ impl<S: Store> Engine<S> {
                 &mounts,
                 &unselected,
                 &self.absent_roots,
+                &unconfirmed,
                 &self.ignore,
                 in_flight,
                 &self.split_deletes,
@@ -324,15 +326,23 @@ impl<S: Store> Engine<S> {
         }
         let changed = !writes.is_empty();
         self.commit(writes)?;
-        if !progressed && self.store.ops()?.is_empty() && !self.store.waiting(1)?.is_empty() {
+        // Waiting while an item is missing, not yet confirmed, is not
+        // stuck: the scanner finds it or confirms it gone, and that wakes
+        // what waits for it.
+        if !progressed
+            && self.missing.is_empty()
+            && self.store.ops()?.is_empty()
+            && !self.store.waiting(1)?.is_empty()
+        {
             self.list_stuck(now)?;
             return Ok(true);
         }
         Ok(progressed || changed)
     }
 
-    /// Nodes that wait for something no operation in flight will bring: a
-    /// fault in the engine's reasoning. They are listed (I10) instead of
+    /// Nodes that wait for something no operation in flight and no item
+    /// missing, not yet confirmed, will bring: a fault in the engine's
+    /// reasoning. They are listed (I10) instead of
     /// spinning, and planned again when anything about them changes.
     fn list_stuck(&mut self, now: i64) -> EngineResult<()> {
         let stuck = self.store.waiting(usize::MAX)?;

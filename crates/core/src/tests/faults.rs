@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::env::Clock;
 use crate::ids::RemoteId;
 use crate::store::Store;
 
@@ -235,7 +236,7 @@ fn a_root_emptied_after_a_removal_was_planned_sends_nothing() {
     e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
     let mut planned = false;
     for _ in 0..100 {
-        let _ = e.step(&mut w.env()).expect("ok");
+        let _ = step_or_wake(&mut w, &mut e);
         if e.observe()
             .expect("ok")
             .ops
@@ -379,7 +380,7 @@ fn the_mass_change_count_spans_passes_and_stops_and_ends_at_settle() {
     // Step until the first count is written, then stop and start again.
     let mut steps = 0;
     while e.store().mass_counts().expect("ok").is_empty() {
-        let _ = e.step(&mut w.env()).expect("ok");
+        let _ = step_or_wake(&mut w, &mut e);
         steps += 1;
         assert!(steps < 10_000, "something was counted");
     }
@@ -595,6 +596,7 @@ fn one_file_share_decision(
         &store,
         &cfg,
         &mounts,
+        &none,
         &none,
         &none,
         &ignore,
@@ -1383,4 +1385,155 @@ fn a_file_removed_on_hearth_during_its_download_is_never_shown() {
         let problems = e.observe().expect("ok").problems;
         assert!(problems.is_empty(), "{problems:?}");
     }
+}
+
+/// The folders each F2 move leaves and enters, as a watcher names them.
+fn f2_left_and_entered(
+    from: &[&str],
+    to: &[&str],
+) -> (crate::names::LocalPath, crate::names::LocalPath) {
+    (
+        crate::names::LocalPath::from_strs(&from[..from.len() - 1]),
+        crate::names::LocalPath::from_strs(&to[..to.len() - 1]),
+    )
+}
+
+/// Whether Hearth was asked to delete anything since `from` in its log.
+fn deletes_sent(w: &World, from: usize) -> Vec<String> {
+    w.remote.log[from..]
+        .iter()
+        .filter(|r| r.starts_with("delete_"))
+        .cloned()
+        .collect()
+}
+
+/// Seen while writing F2's test (docs/progress.md): a watcher tells the
+/// two folders of a move through a debounce, so the news of the folder a
+/// moved item entered can come after the folder it left was read. The
+/// F2 moves are told that way: each first with a hint for the folder
+/// left alone (for the last move, a hint for the root alone, while `a`
+/// went into `top`, which is unchanged at the root), the engine steps
+/// thirty times, and only then the folder entered is told. Before the
+/// missing item was held unconfirmed, the root's read settled `a` as
+/// deleted and its delete went to Hearth before `top` was read. Now
+/// nothing is deleted, every move is found as one, and the end is F2's.
+#[test]
+fn f2_with_a_hint_for_the_root_alone_deletes_nothing_before_the_folder_entered_is_told() {
+    let (mut w, mut e) = nested_for_f2(9170);
+    let before = w.remote.log.len();
+    for (from, to) in F2_MOVES {
+        let (left, entered) = f2_left_and_entered(from, to);
+        w.fs.rename(from, to);
+        e.notify(Event::FolderChanged(left));
+        for _ in 0..30 {
+            let _ = e.step(&mut w.env()).expect("ok");
+        }
+        // Within the watcher's gathering: less than the quiet period.
+        w.clock.advance(3_000_000_000);
+        assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+        e.notify(Event::FolderChanged(entered));
+    }
+    settle(&mut w, &mut e);
+    assert_f2_end(&w, &e);
+    assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+}
+
+/// The other end of the quiet rule: an item gone from its folder with
+/// no news of any other folder is confirmed gone once the quiet period
+/// has passed, and only then is its delete sent. (Here the person had
+/// moved it into an unchanged folder and the watcher never said so: the
+/// next full scan finds it there as new, and nothing is lost: Hearth's
+/// trash holds the old entry.)
+#[test]
+fn an_item_missing_with_no_other_news_is_deleted_only_after_the_quiet_period() {
+    let (mut w, mut e) = synced(
+        9171,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"f"), (&["top", "k.txt"], b"k")],
+    );
+    let before = w.remote.log.len();
+    w.fs.rename(&["a"], &["top", "a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let quiet_ns = 10_000_000_000;
+    let start = w.clock.now_ns();
+    for _ in 0..200 {
+        if let crate::engine::StepOutcome::Idle { wake_at } = e.step(&mut w.env()).expect("ok") {
+            assert_eq!(
+                wake_at,
+                Some(start + quiet_ns),
+                "the host wakes at the end of the quiet period"
+            );
+            break;
+        }
+    }
+    assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+    settle(&mut w, &mut e);
+    assert!(w.clock.now_ns() >= start + quiet_ns);
+    assert_eq!(deletes_sent(&w, before), ["delete_folder"]);
+    assert_eq!(w.remote.read_path(&["a", "f.txt"]), None);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["top", "a", "f.txt"]).as_deref(),
+        Some(&b"f"[..])
+    );
+}
+
+/// A full scan begun after an item went missing confirms it sooner than
+/// the quiet period, and finds it where it went if it went anywhere: the
+/// item moved into an unchanged folder with only the root told is a
+/// move once a full scan runs (`WatcherOverflow`), with no delete sent.
+#[test]
+fn a_full_scan_after_an_item_went_missing_finds_it_as_a_move() {
+    let (mut w, mut e) = synced(
+        9172,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"f"), (&["top", "k.txt"], b"k")],
+    );
+    let id = w.remote.id_at(&["a"]).expect("there");
+    let before = w.remote.log.len();
+    w.fs.rename(&["a"], &["top", "a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    for _ in 0..30 {
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(deletes_sent(&w, before), Vec::<String>::new());
+    assert_eq!(
+        w.remote.id_at(&["top", "a"]),
+        Some(id),
+        "moved on Hearth, the same entry"
+    );
+}
+
+/// What waited for a missing item wakes when a read finds it again
+/// unchanged at its place (a folder briefly not seen): a change Hearth
+/// made to a file inside it while it was missing is still brought.
+#[test]
+fn a_missing_folder_found_again_unchanged_wakes_what_waited_for_it() {
+    let (mut w, mut e) = synced(
+        9173,
+        VolumeRules::LINUX,
+        &[(&["a", "f.txt"], b"f1"), (&["top", "k.txt"], b"k")],
+    );
+    // Into an unchanged folder nobody tells of: `a` is missing.
+    w.fs.rename(&["a"], &["top", "a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    for _ in 0..5 {
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    // Hearth's change arrives while `a` is missing; the planner leaves it.
+    w.remote.client_write(&["a", "f.txt"], b"f2");
+    e.notify(Event::RemoteHint);
+    for _ in 0..30 {
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    w.fs.rename(&["top", "a"], &["a"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["a", "f.txt"]).as_deref(), Some(&b"f2"[..]));
 }

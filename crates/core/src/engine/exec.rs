@@ -32,6 +32,10 @@
 //!   root marker and the volume are the ones set up at that moment (I6).
 //! - While a folder listing is pending, no removal that has not begun
 //!   runs (contract 6.3).
+//! - No step runs of an operation whose node, or the folder it goes into,
+//!   is an item missing but not yet confirmed gone or below one (the
+//!   scanner's "missing, not yet confirmed"), except in the replaced
+//!   file's window (R24) and an abort (R26).
 
 use super::overlay::Overlay;
 use super::remote_sync::Upserted;
@@ -52,7 +56,7 @@ use crate::tree::{
     ProblemKind, PurgeBasis, RemoteRow, Subject, SyncedRow, TransferRow,
 };
 use crate::view;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What one step of an operation came to.
 enum Outcome {
@@ -193,6 +197,34 @@ impl<S: Store> Engine<S> {
                     && o.kind == OpKind::Download)
             })
             .collect();
+        if !self.missing.is_empty() {
+            // An operation whose node, or the folder it goes into, is on
+            // the way below an item missing, not yet confirmed, waits until
+            // the scanner finds the item or confirms it gone: its answer
+            // would otherwise be recorded on pictures that are about to
+            // change (a creation's answer joined to its echo would carry
+            // the missing local picture to a node the scanner no longer
+            // follows). Not the replaced file's window (R24), which nothing
+            // may hold, nor an abort (R26), which touches no picture.
+            let missing: BTreeSet<NodeId> = self.missing.keys().copied().collect();
+            let mut free = Vec::with_capacity(ready.len());
+            for op in ready {
+                let holdable = !matches!(
+                    op.state,
+                    OpState::Swapping | OpState::Swapped | OpState::Aborting
+                );
+                let mut on_the_way = view::local_ancestor_in(&self.store, op.node, &missing)?;
+                if on_the_way.is_none()
+                    && let Some(p) = op.target_parent
+                {
+                    on_the_way = view::local_ancestor_in(&self.store, p, &missing)?;
+                }
+                if !(holdable && on_the_way.is_some()) {
+                    free.push(op);
+                }
+            }
+            ready = free;
+        }
         if !self.mount_holds.is_empty() {
             let mut free = Vec::with_capacity(ready.len());
             for op in ready {

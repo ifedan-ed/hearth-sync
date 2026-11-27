@@ -507,7 +507,8 @@ fn r22_a_repeated_delete_answered_404_waits_for_the_feed() {
     e.notify(Event::WatcherOverflow);
     let before = w.remote.log.len();
     while count(&w, before, "delete_file") == 0 {
-        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+        // The scan's missing `a.txt` waits out its quiet period first.
+        assert_eq!(step_or_wake(&mut w, &mut e), StepOutcome::Worked);
     }
     // Its retry comes due before the device has heard anything of Hearth.
     let retry = obs(&e).ops[0].next_try.expect("a retry time");
