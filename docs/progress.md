@@ -2,6 +2,56 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27 (evening): model-fix and core-fix merged, the adapter rebuilt, races in the kill stage's order (sim-fix)
+
+Continues sim-fix from 6119ea6. Merged: model-fix through a7fee7d (entry
+ids, `ServerView::kept`, `recovered/` and the computer's trash, `Step::held`,
+`EngineAction::Died`, MG1, MR27) and core-fix through aa99037 (389cfcf).
+Built against the same contract text; `CONTRACT` is not moved.
+
+- The adapter fills the model's new trace (3d551ac): entry ids in every
+  tree and request (`Logged::entry`; a synced row's id is the one its
+  node last showed), the server's per-entry record of what its writes
+  kept (`HearthState::kept`, `hearth::tests::what_hearths_writes_kept_is_recorded_per_entry`),
+  `recovered/` (and the engine's holding-area entries it lists
+  `recovered`, until core-fix moves them), an empty computer's trash
+  (the engine has no trash operation yet), `Died` after a dying step and
+  before a database lost with it, `Step::held` from
+  `Recorder::step_begins`. The backend's acts are the model's own words
+  (`admin backend-delete`, renamed from `backend-remove`).
+- The model's new words read and run (79e6faf): `admin backend-edit`,
+  `fault no-trash`, `remove` (recorded; the engine has neither trash nor
+  Remove yet).
+- Each request shows Hearth as it left it and its device as the step
+  found it (6ec5571): 199 named scenarios failed the model's I3 because
+  every record of a step showed the whole step's world. Joins Hearth
+  carries out are logged in the request that made them go on.
+- `race ... then-scan` (f622839), the lead's correction to N35: change,
+  watcher's word, the engine's scan, then the raced step. Counted only
+  when seen in that order. Every race family scenario in both orders; in
+  the generator at random. tools/mutants.py's REQUIRED takes a pattern:
+  `base-at-current-place` must be caught by a `-then-scan` family
+  scenario too. And `Settled` is recorded before the quiet steps (quick
+  148 and 153 were the simulator's, not MR25).
+
+Results (ci/cargo.sh, volume hearth-sync-target-sim-fix): clippy pedantic
+with `--features model` clean (with the model's crate, since ddbf01c);
+`test --release --features model` lib 83, judges 11, determinism 2 pass;
+named 387 scenarios, 25 failing, all listed (was 307 and 45; MI3's nine
+gone; R52 16, MR16 5, R21 2, MQ3 1, E13 1); quick set 200 seeds, 52 failing, all listed and classed by first finding (was 104; MI3 0 of 82; R52 25, E10 6, R51 2, R42 1, E20 1, E23 1, and 16 `U-` in nine kinds);
+determinism 30 seeds, 0 differed. The classes are in docs/sim-findings.md
+(the first section).
+
+Sent to the lead: model-fix's clippy faults (fixed in ddbf01c); MR27
+(answered in 9721433 and a7fee7d); the quick set's classes and its `U-`
+seeds.
+
+Next: shrink seed 20 and decide it by replay; recheck E10's seeds (now
+new scenario numbers) on core-fix; class the `U-` seeds; R52 in the disk
+and server when core-fix has the trash operation (then the R52 lines
+must go); N6, N8, the notes N11 to N32; the archive's `# outcome:` lines
+on the new model.
+
 ## 2026-11-27 (later): N35 proved, the quick set's unclassed seeds classed (sim-fix)
 
 Continues the entry below on the same branch, with origin/core-fix

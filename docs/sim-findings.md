@@ -19,11 +19,86 @@ replay races/upload-edit-12`), a seed of a set with `hearth-sim seeds
 <n>`; add `--model` for the second judge; all through `ci/cargo.sh run -p
 hearth-sync-sim --features model --release --`.
 
-What ran: branch sim-fix, the engine of core-fix through 67ef797 and the
-model of model-3 (c48af85). The generator changed on this branch (races,
+What ran (the sections below the next one): branch sim-fix, the engine
+of core-fix through 67ef797 and the model of model-3 (c48af85). The generator changed on this branch (races,
 roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
+
+## On sim-fix with model-fix and core-fix merged (latest)
+
+What ran: sim-fix with core-fix through aa99037 (389cfcf) and model-fix
+through a7fee7d (MR27's final form). The model's generator changed with
+MG1 (ddbf01c), so every quick seed of the model's generator (the odd
+ones) is a new scenario; the simulator's own generator changed with the
+`then-scan` races, so the even ones are new too. The sections further
+down describe the trees before this one and are kept as the record.
+
+The adapter's own faults, found by the new model and fixed (each with a
+test in `model::tests`):
+
+- Every record of an engine step showed the world after the whole step,
+  so an upload's record showed Hearth with the file its write made, and
+  a synced row a step wrote showed before the step's request: 199 of the
+  named scenarios failed the model's I3 on that alone. Each request now
+  shows Hearth as that request left it (`hearth::Picture`), an upload as
+  before its write, and the device as the step found it until the
+  step's last request (`a_plain_upload_and_replace_pass_the_model`).
+- `Settled` was recorded after the quiet steps that follow it: a death in
+  them came before the settled point and the restart's hello was judged
+  a settled engine's (quick 148, 153; "MR25" was this)
+  (`the_quiet_steps_follow_the_settled_point`).
+- The model's new words (`admin backend-edit`, `fault no-trash`,
+  `remove`) could not be read: the determinism test failed on the
+  model's scenario text.
+
+MI3, the question of the last tree, is gone: of the nine named
+scenarios eight pass and `races/upload-edit-12` passes on MR27's final
+form; of the 82 quick lines none is left as I3 alone.
+
+MR27 (the model, ruled by the lead): R27 was judged by the path at the
+end of the step, so a base at the place sent while a raced rename had
+moved the file (core-fix's ruled behaviour) was taken for a row of a
+content the file never held. Answered on model-fix 9721433 and a7fee7d;
+every race family scenario passes now.
+
+### The named corpus
+
+387 scenarios (the 80 race family scenarios now in both orders), 25
+failing, all listed: R52 16 (the engine keeps what it takes away in
+`held/`, which the model's I1 does not count: R52 is not built in the
+engine yet; and the double fault's family, `recovered/`), MR16 5, R21
+2, MQ3 1, E13 1. Every `-then-scan` race happened in its order (no
+`never happened`).
+
+### The quick set
+
+200 seeds; the classes are in quick-expected.txt by first finding:
+
+- R52 (engine, not built yet), the largest: a removal Hearth kept
+  nothing of (a file the backend retyped or deleted behind Hearth's
+  back, a delete reported `deleted`, a mount without trash or versions)
+  goes to the engine's holding area; the model, which follows R52,
+  finds the content nowhere (I1). The world's judges pass these runs.
+  To be run again when core-fix lands R52 (its plan's item 1).
+- E10 (engine): an item listed `Stuck` that nothing in the world causes,
+  still there on core-fix aa99037 (the seeds of the earlier E10 list
+  are new scenarios now; the class is the same).
+- R51 and R42 (engine, rulings not built yet): an item listed
+  `name_clash` on Hearth's side is the one the engine moves aside on
+  Hearth (R51: the device's own entry steps aside); a device item
+  listed `name_clash` that no other item clashes with (R42).
+- E20, E23 (engine, as before): a dirty mark on a missing node; a read
+  refused 412 sent for ever.
+- MR27: one seed left for the model, sent.
+- `U-` (not yet classed, each named by what it shows): content back on
+  Hearth after a person removed it (3), content no person removed
+  found nowhere (2), `recovered` listed on a device that never lost its
+  database (2), a file on the device only at a settled point (2), a
+  third pause under one confirmation (2, seed 20's kind), a delete sent
+  at a settled point, an unconfirmed pause, a restored Hearth's content
+  replaced (R22), a delete in flight while the root is missing (the
+  engine's own I6), a move refused 412 sent for ever.
 
 ## On 6a7efbc, as the review's replays showed (N1)
 
