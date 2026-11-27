@@ -378,7 +378,9 @@ fn a_hint_names_the_folder_where_it_is_when_told_not_where_it_was() {
     assert!(told.contains(&p(&["other", "z", "sub"])), "{told:?}");
     assert!(told.contains(&p(&["other"])), "{told:?}");
     assert!(
-        !told.iter().any(|t| t.0.first().is_some_and(|n| n.0 == b"a" || n.0 == b"z")),
+        !told
+            .iter()
+            .any(|t| t.0.first().is_some_and(|n| n.0 == b"a" || n.0 == b"z")),
         "{told:?}"
     );
     // A folder removed with a hint untold: the folder that held it is told.

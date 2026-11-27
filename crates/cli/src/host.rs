@@ -27,7 +27,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hearth_sync_core::Config;
-use hearth_sync_core::engine::{Engine, Event, PauseReason, StepOutcome};
+use hearth_sync_core::engine::{Engine, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::env::{Clock, Env, FirstReady, Random};
 use hearth_sync_core::ids::{Kind, MountId, NodeId};
 use hearth_sync_core::names::{LocalPath, VolumeRules};
@@ -158,7 +158,6 @@ fn stop_words(reason: &PauseReason) -> String {
         PauseReason::DiskFull => {
             "the disk is too full for the next download; it is tried again every minute".into()
         }
-        PauseReason::NoHomeMount => "Hearth lists no files of your own; trying again later".into(),
     }
 }
 
@@ -325,12 +324,7 @@ impl Host {
                     }
                     let timed_out = self.wait_for_news(STOPPED_RETRY);
                     if timed_out
-                        && matches!(
-                            reason,
-                            PauseReason::RootUnavailable
-                                | PauseReason::DiskFull
-                                | PauseReason::NoHomeMount
-                        )
+                        && matches!(reason, PauseReason::RootUnavailable | PauseReason::DiskFull)
                     {
                         self.engine.resume();
                     }
@@ -374,7 +368,7 @@ impl Host {
             News::Watch(WatchEvent::Limit) => {
                 log("the system's limit of watched folders is reached \
                  (fs.inotify.max_user_watches); changes in the folders beyond it are found \
-                 by the periodic scan only")
+                 by the periodic scan only");
             }
             News::Asked((request, reply)) => {
                 let stop = request == Request::Stop;
@@ -404,42 +398,63 @@ impl Host {
     }
 
     /// Nothing to do: wait for Hearth, a timer or news, whichever is
-    /// first.
+    /// first (docs/core-design.md, "What a host must do").
     fn idle_turn(&mut self, wake_at: Option<i64>) -> CliResult<()> {
         let started = Instant::now();
-        let until_timer = wake_at.map(|t| {
+        let until = |t: i64| {
             let ns = t.saturating_sub(SystemClock.now_ns()).max(0);
             Duration::from_nanos(ns.unsigned_abs())
-        });
-        match until_timer {
-            // A timer within the floor: sleep to it rather than open a
-            // wait that would be ended at once.
-            Some(d) if d < IDLE_FLOOR => {
-                self.wait_for_news(d);
-                return Ok(());
-            }
-            _ => {
-                let wait_s = self.engine.config().wait_s;
-                let wait_s = until_timer.map_or(wait_s, |d| {
-                    wait_s.min(u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
-                });
-                let mut env = Env {
-                    fs: &mut self.fs,
-                    remote: &mut self.remote,
-                    clock: &SystemClock,
-                    random: &mut SystemRandom,
-                    scheduler: &mut FirstReady,
-                };
-                self.engine
-                    .wait_remote(&mut env, wait_s.max(1))
-                    .map_err(context("the engine stopped on its state database"))?;
-            }
+        };
+        let until_timer = wake_at.map(until);
+        // A timer within the floor: sleep to it rather than open a wait
+        // that would be ended at once.
+        if let Some(d) = until_timer
+            && d < IDLE_FLOOR
+        {
+            self.wait_for_news(d);
+            return Ok(());
         }
-        // The floor: a wait that came back at once (Hearth unreachable,
-        // nothing to wait on yet) must not turn this loop into a spin.
-        let spent = started.elapsed();
-        if spent < IDLE_FLOOR {
-            self.wait_for_news(IDLE_FLOOR.saturating_sub(spent));
+        let wait_s = self.engine.config().wait_s;
+        let wait_s = until_timer.map_or(wait_s, |d| {
+            wait_s.min(u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
+        });
+        let mut env = Env {
+            fs: &mut self.fs,
+            remote: &mut self.remote,
+            clock: &SystemClock,
+            random: &mut SystemRandom,
+            scheduler: &mut FirstReady,
+        };
+        let outcome = self
+            .engine
+            .wait_remote(&mut env, wait_s.max(1))
+            .map_err(context("the engine stopped on its state database"))?;
+        // No request can be made before this time: sleep to it, or to the
+        // engine's own timer, or until news.
+        let sleep_to = match outcome {
+            WaitOutcome::Answered { .. } | WaitOutcome::Paused(_) => None,
+            WaitOutcome::NotAsked => Some(until_timer),
+            WaitOutcome::BackingOff { until_ns: t }
+            | WaitOutcome::Unreachable { retry_at_ns: t } => {
+                Some(Some(until_timer.map_or(until(t), |d| d.min(until(t)))))
+            }
+        };
+        match sleep_to {
+            Some(Some(d)) => {
+                self.wait_for_news(d.max(IDLE_FLOOR.saturating_sub(started.elapsed())));
+            }
+            // No time at all to wait for: only news can change anything.
+            Some(None) => {
+                self.wait_for_news(STOPPED_RETRY);
+            }
+            // The floor: an answer that came at once must not turn this
+            // loop into a spin.
+            None => {
+                let spent = started.elapsed();
+                if spent < IDLE_FLOOR {
+                    self.wait_for_news(IDLE_FLOOR.saturating_sub(spent));
+                }
+            }
         }
         Ok(())
     }

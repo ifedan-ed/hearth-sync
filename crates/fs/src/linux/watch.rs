@@ -464,7 +464,9 @@ impl State {
         } else if mask.contains(ReadFlags::MOVED_TO) {
             let moved = moved_from
                 .remove(&cookie)
-                .and_then(|(old_parent, old_name)| self.by_name.get(&(old_parent, old_name)).copied());
+                .and_then(|(old_parent, old_name)| {
+                    self.by_name.get(&(old_parent, old_name)).copied()
+                });
             let watch = match moved {
                 // A folder moved inside the tree: its watches stay, under
                 // the new parent and name.

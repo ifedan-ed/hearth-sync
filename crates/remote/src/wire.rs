@@ -284,6 +284,9 @@ struct WMount {
     root_type: String,
     path: String,
     perms: u32,
+    /// The quota key (R35): required, never invented here.
+    owner: String,
+    owner_name: String,
     trash: bool,
     versions: bool,
     prompt: String,
@@ -310,6 +313,9 @@ impl WMounts {
             if !matches!(m.prompt.as_str(), "always" | "ask") {
                 return bad("not a prompt", &m.prompt);
             }
+            if m.owner.is_empty() {
+                return bad("a mount without an owner", &m.id);
+            }
             mounts.push(MountInfo {
                 id: mount_id(&m.id)?,
                 kind: m.kind,
@@ -319,6 +325,8 @@ impl WMounts {
                 root_type: m.root_type,
                 path: m.path,
                 perms: m.perms,
+                owner: m.owner,
+                owner_name: m.owner_name,
                 trash: m.trash,
                 versions: m.versions,
                 prompt: m.prompt,
@@ -637,6 +645,10 @@ struct WDetails {
     lock: Option<WLock>,
     #[serde(default)]
     missing: Vec<u64>,
+    /// The mount whose storage is down (503 `unavailable`, R31).
+    mount: Option<String>,
+    /// Whose quota is full (507 `quota`, 14.2).
+    owner: Option<String>,
 }
 
 impl WProblem {
@@ -649,6 +661,8 @@ impl WProblem {
             reason: d.reason,
             lock: d.lock.map(WLock::read),
             missing: d.missing,
+            mount: d.mount.as_deref().map(mount_id).transpose()?,
+            owner: d.owner,
         })
     }
 }
