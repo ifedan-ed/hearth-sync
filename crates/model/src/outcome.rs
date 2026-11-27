@@ -1225,8 +1225,10 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
             }
             Event::Settled => {
                 if w.clean && !blocked_ever && w.changed.len() <= 1 {
-                    compared += 1;
-                    out.extend(compare_exact(trace, &w, i));
+                    if let Some(found) = compare_exact(trace, &w, i) {
+                        compared += 1;
+                        out.extend(found);
+                    }
                 }
                 w = Window::from(&step.after);
             }
@@ -1288,7 +1290,9 @@ fn context(
 
 /// Compares the observed settled state at step `i` with the exact
 /// outcome of window `w`.
-fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Vec<Violation> {
+/// `None` where the window's outcome turns out not to be fixed after all
+/// (see `by_names` below).
+fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> {
     let after = &trace.steps[i].after;
     let mut out = Vec::new();
     let mut next_id = w.next_id;
@@ -1297,16 +1301,22 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Vec<Violation> {
         Some(d) => {
             let (Some(ctx), Some(local)) = (context(trace, d, after, &w.remote), w.local.get(d))
             else {
-                return out;
+                return Some(out);
             };
             match reconcile(&w.base, local, &w.remote, &ctx, next_id) {
+                // Acts synced one by one meet a name Hearth or the volume
+                // refuses or clashes as they come: which of two clashing
+                // items took the name first is timing, not a rule (seed
+                // 781: `KK` with a Kelvin sign made first, then `kk`
+                // renamed to `KK`). Such a window is not exact.
+                Ok(s) if w.online_acted && s.listed.values().any(by_names) => return None,
                 Ok(s) => {
                     next_id = next_id.max(s.server.next_id()).max(s.device.next_id());
                     (s.server.clone(), BTreeMap::from([(d.clone(), s)]))
                 }
                 Err(e) => {
                     out.push(model_error(i, d, &e));
-                    return out;
+                    return Some(out);
                 }
             }
         }
@@ -1342,15 +1352,8 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Vec<Violation> {
         // left to the general checks. Other listings (a folder kept for
         // its ignored files, seed 11305) do not depend on timing.
         let online_through = changed != Some(name);
-        let by_names = s.listed.values().any(|l| {
-            matches!(
-                l,
-                crate::reconcile::Listing::DeviceRefused(_)
-                    | crate::reconcile::Listing::NameClash
-                    | crate::reconcile::Listing::SecondSpelling
-            )
-        });
-        if online_through && (by_names || !s.device_alternatives.is_empty()) {
+        let named = s.listed.values().any(by_names);
+        if online_through && (named || !s.device_alternatives.is_empty()) {
             continue;
         }
         let Some(observed) = after.device(name) else {
@@ -1368,7 +1371,17 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Vec<Violation> {
             ));
         }
     }
-    out
+    Some(out)
+}
+
+/// A listing whose outcome depends on which name arrived first.
+fn by_names(l: &crate::reconcile::Listing) -> bool {
+    matches!(
+        l,
+        crate::reconcile::Listing::DeviceRefused(_)
+            | crate::reconcile::Listing::NameClash
+            | crate::reconcile::Listing::SecondSpelling
+    )
 }
 
 fn model_error(i: usize, device: &str, e: &crate::reconcile::ModelError) -> Violation {

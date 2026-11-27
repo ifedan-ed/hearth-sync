@@ -2116,3 +2116,23 @@ fn seed_131_an_adoption_moves_nothing_on_the_disk() {
         &ops,
     );
 }
+
+/// Seed 781 (the exact outcome reported). A checker fault, made by this
+/// work (the lead's ruling Q2, the exact outcome for a device that synced
+/// act by act): a file `KK` with a Kelvin sign goes up, then `kk` is made
+/// and renamed to `KK`, the same name key on Hearth. Synced one by one,
+/// the first item keeps the name; merged at once, the order of names
+/// decides. Which of two clashing items came first is timing, so such a
+/// window is left to the general statement.
+#[test]
+fn seed_781_a_name_clash_met_act_by_act_is_not_exact() {
+    passes(
+        "device \"Lap\" ext4 -18000",
+        "web mkdir \"d1\"\n\
+         settle\n\
+         \"Lap\" create \"d1/K\\u{212a}\" c4\n\
+         \"Lap\" create \"d1/kk\" c5\n\
+         \"Lap\" rename \"d1/kk\" \"d1/KK\"\n\
+         settle",
+    );
+}
