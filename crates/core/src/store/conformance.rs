@@ -69,6 +69,14 @@ pub fn dump(store: &dyn Store) -> String {
     out.push_str(&format!("unselected {:?}\n", store.unselected()));
     out.push_str(&format!("folder lists {:?}\n", store.folder_lists()));
     out.push_str(&format!("mass counts {:?}\n", store.mass_counts()));
+    for m in ["home", "share"] {
+        for side in [Side::Local, Side::Remote] {
+            out.push_str(&format!(
+                "mass counted {m} {side:?} {:?}\n",
+                store.mass_counted_nodes(&MountId(m.into()), side)
+            ));
+        }
+    }
     out.push_str(&format!("departed {:?}\n", store.remote_departed()));
     out.push_str(&format!("trashed {:?}\n", store.synced_trashed()));
     out
@@ -302,6 +310,27 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         examples: vec![String::new(), "a/b\u{e9}.txt".into(), "x\ny".into()],
         ..mass_count("home", Side::Local, u64::MAX >> 1, Some(40))
     }));
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Local,
+        NodeId(4),
+    ));
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Local,
+        NodeId(2),
+    ));
+    // Counting an item twice records it once.
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Local,
+        NodeId(4),
+    ));
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Remote,
+        NodeId(3),
+    ));
     s.apply(b.clone()).expect("batch applies");
 
     let rec = s.node(NodeId(3)).unwrap().unwrap();
@@ -350,6 +379,25 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         ]
     );
     assert_eq!(counts[1], mass_count("home", Side::Remote, 7, None));
+    let home = MountId("home".into());
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Local).unwrap(),
+        vec![NodeId(2), NodeId(4)]
+    );
+    assert!(s.mass_counted(&home, Side::Local, NodeId(4)).unwrap());
+    assert!(!s.mass_counted(&home, Side::Remote, NodeId(4)).unwrap());
+    assert!(
+        !s.mass_counted(&MountId("share".into()), Side::Local, NodeId(4))
+            .unwrap()
+    );
+    // Ending a count removes its items, and only its own.
+    s.apply(vec![Write::DelMassCount(home.clone(), Side::Local)])
+        .expect("applies");
+    assert!(s.mass_counted_nodes(&home, Side::Local).unwrap().is_empty());
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Remote).unwrap(),
+        vec![NodeId(3)]
+    );
     assert_eq!(
         s.node_by_remote(&RemoteId("r4".into())).unwrap(),
         Some(NodeId(4))
@@ -380,6 +428,9 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     // The same batch on the reference store gives the same dump.
     let mut reference = MemStore::new();
     reference.apply(b).unwrap();
+    reference
+        .apply(vec![Write::DelMassCount(home, Side::Local)])
+        .unwrap();
     assert_eq!(dump(&s), dump(&reference));
 }
 
@@ -582,6 +633,11 @@ fn random_write(rng: &mut Rng) -> Write {
                 [Side::Local, Side::Remote][rng.below(2) as usize],
             ),
         },
+        16 if rng.below(2) == 0 => Write::PutMassCounted(
+            MountId(["home", "share"][rng.below(2) as usize].into()),
+            [Side::Local, Side::Remote][rng.below(2) as usize],
+            NodeId(n),
+        ),
         _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
     }
 }

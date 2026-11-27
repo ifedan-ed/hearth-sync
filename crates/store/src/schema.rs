@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 3;
+pub(crate) const CURRENT: i64 = 4;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -241,6 +241,20 @@ CREATE TABLE mass_count(
 ) WITHOUT ROWID;
 ";
 
+/// Version 4: the items each mass-change count has counted (E31), so that
+/// an item planned again is not counted again ("51 of 1"). A count of
+/// version 3 is kept without its items: what it counted may be counted
+/// once more, which can only make the guard ask sooner, and the counting
+/// ends at the next settle.
+const V4: &str = "
+CREATE TABLE mass_counted(
+    mount TEXT NOT NULL,
+    side INTEGER NOT NULL,
+    node INTEGER NOT NULL,
+    PRIMARY KEY(mount, side, node)
+) WITHOUT ROWID;
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -266,6 +280,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 3 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V3} PRAGMA user_version = 3; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 4 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V4} PRAGMA user_version = 4; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

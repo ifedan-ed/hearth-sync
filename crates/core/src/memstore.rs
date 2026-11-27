@@ -46,6 +46,7 @@ pub struct MemStore {
     unselected: BTreeSet<NodeId>,
     folder_lists: BTreeMap<(MountId, RemoteId), FolderListRow>,
     mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
+    mass_counted: BTreeSet<(MountId, Side, NodeId)>,
     fail_after: Option<usize>,
 }
 
@@ -69,6 +70,7 @@ enum Undo {
     Unselected(NodeId, bool),
     FolderList((MountId, RemoteId), Option<FolderListRow>),
     MassCount((MountId, Side), Option<MassCountRow>),
+    MassCounted((MountId, Side, NodeId), bool),
 }
 
 fn constraint<T>(msg: String) -> StoreResult<T> {
@@ -397,9 +399,24 @@ impl MemStore {
                 undo.push(Undo::MassCount(k.clone(), self.mass_counts.insert(k, c)));
             }
             Write::DelMassCount(m, side) => {
+                let items: Vec<_> = self
+                    .mass_counted
+                    .iter()
+                    .filter(|(im, is, _)| *im == m && *is == side)
+                    .cloned()
+                    .collect();
+                for k in items {
+                    self.mass_counted.remove(&k);
+                    undo.push(Undo::MassCounted(k, true));
+                }
                 let k = (m, side);
                 let old = self.mass_counts.remove(&k);
                 undo.push(Undo::MassCount(k, old));
+            }
+            Write::PutMassCounted(m, side, n) => {
+                let k = (m, side, n);
+                let was = !self.mass_counted.insert(k.clone());
+                undo.push(Undo::MassCounted(k, was));
             }
         }
         Ok(())
@@ -487,6 +504,13 @@ impl MemStore {
                         Some(v) => self.mass_counts.insert(k, v),
                         None => self.mass_counts.remove(&k),
                     };
+                }
+                Undo::MassCounted(k, was) => {
+                    if was {
+                        self.mass_counted.insert(k);
+                    } else {
+                        self.mass_counted.remove(&k);
+                    }
                 }
             }
         }
@@ -640,6 +664,19 @@ impl Store for MemStore {
 
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
         Ok(self.mass_counts.values().cloned().collect())
+    }
+
+    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool> {
+        Ok(self.mass_counted.contains(&(mount.clone(), side, node)))
+    }
+
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        Ok(self
+            .mass_counted
+            .iter()
+            .filter(|(m, s, _)| m == mount && *s == side)
+            .map(|(_, _, n)| *n)
+            .collect())
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

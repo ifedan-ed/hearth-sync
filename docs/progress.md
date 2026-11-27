@@ -2,6 +2,46 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, late night: E31, the mass-change guard counts each item once (core-fix)
+
+- E31's seeds (quick 101 and 85, "51 of 1") pass on 14d1f06 already.
+  Replayed on sim-fix 66beee5 (core 2c4572a) they fail, and with dd7f380
+  merged onto it they still fail: 0faaa95 (E23, no refused request sent
+  again unchanged) ended them, by ending the loop that planned the same
+  read again and again. The guard's own fault stayed: an item planned
+  again (an operation dropped at a restart, a refusal, a resync) was
+  counted once per pass that planned it (its doc said so: "can only make
+  the guard ask sooner").
+- Now each item is counted once from the last settle or approval: the
+  items counted are kept with the count (`Write::PutMassCounted`, the
+  store's new table `mass_counted`, schema 4; `Store::mass_counted`,
+  `Store::mass_counted_nodes`), and `DelMassCount` removes them with the
+  count. A folder's delete on Hearth counts the files below it, each
+  once. An approval sets the number to zero and keeps the items, so what
+  was approved is not asked about again before the next settle. The
+  denominator, taken when the count first passes the absolute
+  threshold, is the mount's synced files then plus the counted items no
+  longer among them (`mass_denominator`), raised later only by an item
+  that became a file since: the count never exceeds the mount's files.
+  docs/core-design.md says so.
+- Regression: `faults::e31_one_file_planned_again_and_again_is_counted_
+  once` (the person's delete of a mount's one file, the engine stopped
+  before it is sent sixty times: the count stays 1 and the delete goes
+  through with no question). With the check of counted items taken out
+  it fails at the second start ("count: 2, examples: a.txt, a.txt").
+  Store: `a_version_3_database_migrates_with_its_mass_count_kept` and the
+  conformance suite (counted items, once each, removed with their count,
+  in the random batches against the reference).
+- Both seeds replay `ok` with this change (scratch worktree of sim-fix
+  1c57f27, removed afterwards). 20,000 cases of the four random-run
+  properties pass; 241 core tests; clippy clean.
+
+For the owners of crates/sim and crates/store's users: the `Store` trait
+gains `mass_counted` and `mass_counted_nodes` (the sim's `SimStore`
+delegates them to its `MemStore`), and `Write` gains `PutMassCounted`.
+The SQLite store is schema 4; a schema 3 database keeps its counts
+without items.
+
 ## 2026-11-27, late night: E25, I6 judged over a step as ruled (core-fix)
 
 - E25 (quick seed 27): the person made the synced folder `d3` a file;

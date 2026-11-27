@@ -50,6 +50,9 @@ const MASS_EXAMPLES: usize = 10;
 struct MassCounted {
     view: Option<MassChangeView>,
     rows: Vec<MassCountRow>,
+    /// The items counted for the first time by this pass, to be recorded
+    /// with the counts (`Write::PutMassCounted`).
+    items: Vec<(MountId, Side, NodeId)>,
 }
 
 /// Whether an operation's creation on Hearth may have been made without
@@ -322,8 +325,15 @@ impl<S: Store> Engine<S> {
                 return Ok(true);
             }
         }
-        // The counts go in the batch that journals what they count.
+        // The counts and their items go in the batch that journals what
+        // they count.
         writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
+        writes.extend(
+            counted
+                .items
+                .into_iter()
+                .map(|(m, side, n)| Write::PutMassCounted(m, side, n)),
+        );
         let progressed = !writes.is_empty() || !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
@@ -392,17 +402,25 @@ impl<S: Store> Engine<S> {
     /// budget, so a count of one pass never reaches a quarter of a mount
     /// four times that size, and a large removal would go through pass by
     /// pass without a question. The count is kept in the store, so a stop
-    /// does not reset it either; an operation dropped at a restart and
-    /// planned again is counted twice, which can only make the guard ask
-    /// sooner.
+    /// does not reset it either.
     ///
-    /// The denominator is the mount's synced files when the count first
-    /// goes over the absolute threshold (R1: "when the plan is made"), and
-    /// it is kept until the counting ends, so that removals carried out
-    /// meanwhile do not shrink it. Removals of the same counting before
-    /// that moment (at most the absolute threshold) have already left the
-    /// synced tree, so the guard can only ask sooner than against the
-    /// count at the counting's start, never later.
+    /// Each item is counted once from the last settle (E31): an item
+    /// planned again (a refused request, an operation dropped at a
+    /// restart, a resync) was counted once per pass, and one file of a
+    /// mount of one paused the engine as "51 of 1". The items counted are
+    /// kept with the count (`Write::PutMassCounted`); an approval starts
+    /// the number afresh but keeps them, so what the person approved is
+    /// not asked about again before the next settle. For a folder's delete
+    /// on Hearth the items are the files below it.
+    ///
+    /// The denominator is the mount's files when the count first goes over
+    /// the absolute threshold (R1: "when the plan is made"): those in the
+    /// synced tree then, and those counted since the counting began that
+    /// have left it (removals carried out meanwhile, files on Hearth the
+    /// device did not hold). It is kept until the counting ends, so that
+    /// removals carried out later do not shrink it, and it grows by any
+    /// item counted later that was not yet a file when it was taken. So the
+    /// count is never more than the mount's files.
     fn mass_change(
         &self,
         planned: &[(NodeId, PlannedOp)],
@@ -415,12 +433,14 @@ impl<S: Store> Engine<S> {
             .map(|r| ((r.mount.clone(), r.side), r))
             .collect();
         let mut touched: BTreeSet<(MountId, Side)> = BTreeSet::new();
+        // The items this pass counts for the first time, by mount and side.
+        let mut new_items: BTreeMap<(MountId, Side), BTreeSet<NodeId>> = BTreeMap::new();
         for (n, op) in planned {
             let Some(rec) = self.store.node(*n)? else {
                 continue;
             };
-            let (side, weight) = match op.kind {
-                OpKind::DeleteLocal => (Side::Local, 1),
+            let (side, items) = match op.kind {
+                OpKind::DeleteLocal => (Side::Local, vec![*n]),
                 // A plain overwrite of a synced file counts; a replace that
                 // keeps the local version as a conflict copy does not (R1).
                 OpKind::Download
@@ -428,9 +448,9 @@ impl<S: Store> Engine<S> {
                         l.hash.is_some() && rec.synced.as_ref().is_some_and(|s| s.hash == l.hash)
                     }) =>
                 {
-                    (Side::Local, 1)
+                    (Side::Local, vec![*n])
                 }
-                OpKind::DeleteRemote | OpKind::Upload => (Side::Remote, 1),
+                OpKind::DeleteRemote | OpKind::Upload => (Side::Remote, vec![*n]),
                 OpKind::DeleteRemoteFolder => (Side::Remote, self.remote_files_below(*n)?),
                 _ => continue,
             };
@@ -442,15 +462,22 @@ impl<S: Store> Engine<S> {
                 total: None,
                 examples: Vec::new(),
             });
-            row.count = row.count.saturating_add(weight);
-            if row.examples.len() < MASS_EXAMPLES {
-                let p = view::local_path(&self.store, *n)?
-                    .map(|p| p.display())
-                    .or(view::remote_path(&self.store, mounts, *n)?.map(|v| v.join("/")))
-                    .unwrap_or_default();
-                row.examples.push(p);
+            let fresh = new_items.entry(key.clone()).or_default();
+            for item in items {
+                if fresh.contains(&item) || self.store.mass_counted(&rec.mount, side, item)? {
+                    continue;
+                }
+                fresh.insert(item);
+                row.count = row.count.saturating_add(1);
+                if row.examples.len() < MASS_EXAMPLES {
+                    let p = view::local_path(&self.store, item)?
+                        .map(|p| p.display())
+                        .or(view::remote_path(&self.store, mounts, item)?.map(|v| v.join("/")))
+                        .unwrap_or_default();
+                    row.examples.push(p);
+                }
+                touched.insert(key.clone());
             }
-            touched.insert(key);
         }
         let mut items = Vec::new();
         let mut rows = Vec::new();
@@ -460,8 +487,15 @@ impl<S: Store> Engine<S> {
             };
             if row.count > self.cfg.mass_change_count {
                 let total = match row.total {
-                    Some(t) => t,
-                    None => self.synced_files(&row.mount)?,
+                    // Only an item that became a file of the mount after
+                    // the denominator was taken (made and synced since, then
+                    // counted) can take the count past it; it joins it.
+                    Some(t) => t.max(row.count),
+                    None => self.mass_denominator(
+                        &row.mount,
+                        row.side,
+                        new_items.get(&key).unwrap_or(&BTreeSet::new()),
+                    )?,
                 };
                 row.total = Some(total);
                 if row.count.saturating_mul(1000)
@@ -478,8 +512,16 @@ impl<S: Store> Engine<S> {
             }
             rows.push(row);
         }
+        let counted: Vec<(MountId, Side, NodeId)> = new_items
+            .into_iter()
+            .flat_map(|((m, side), set)| set.into_iter().map(move |n| (m.clone(), side, n)))
+            .collect();
         if items.is_empty() {
-            return Ok(MassCounted { view: None, rows });
+            return Ok(MassCounted {
+                view: None,
+                rows,
+                items: counted,
+            });
         }
         // The token names exactly these counts, so an approval does not
         // carry over to a different plan.
@@ -499,6 +541,7 @@ impl<S: Store> Engine<S> {
         Ok(MassCounted {
             view: Some(MassChangeView { token, items }),
             rows,
+            items: counted,
         })
     }
 
@@ -522,37 +565,64 @@ impl<S: Store> Engine<S> {
         )
     }
 
-    /// The files of a mount in the synced tree: the guard's denominator
-    /// (R1). Read only when a plan's count is over the absolute threshold.
-    fn synced_files(&self, mount: &MountId) -> EngineResult<u64> {
-        let mut n = 0;
-        for x in self.store.mount_nodes(mount)? {
-            if self
+    /// The guard's denominator (R1), read when a count first goes over
+    /// the absolute threshold: the mount's files in the synced tree, and
+    /// the items counted since the counting began (`fresh` are this pass's,
+    /// not yet in the store) that are not among them: files removed
+    /// meanwhile, files on Hearth below a folder's delete that the device
+    /// did not hold. Every counted item is in it, so the count never
+    /// exceeds it.
+    fn mass_denominator(
+        &self,
+        mount: &MountId,
+        side: Side,
+        fresh: &BTreeSet<NodeId>,
+    ) -> EngineResult<u64> {
+        let is_synced_file = |x: NodeId| -> EngineResult<bool> {
+            Ok(self
                 .store
                 .node(x)?
                 .and_then(|r| r.synced)
-                .is_some_and(|s| s.kind == crate::ids::Kind::File)
-            {
+                .is_some_and(|s| s.kind == crate::ids::Kind::File))
+        };
+        let mut n = 0;
+        for x in self.store.mount_nodes(mount)? {
+            if is_synced_file(x)? {
+                n += 1;
+            }
+        }
+        let mut counted: BTreeSet<NodeId> = self
+            .store
+            .mass_counted_nodes(mount, side)?
+            .into_iter()
+            .collect();
+        counted.extend(fresh.iter().copied());
+        for x in counted {
+            // A node of another mount now (moved since it was counted) is
+            // not among this mount's synced files.
+            let here = self.store.node(x)?.is_some_and(|r| &r.mount == mount);
+            if !(here && is_synced_file(x)?) {
                 n += 1;
             }
         }
         Ok(n)
     }
 
-    /// Files on Hearth below a folder (for the mass-change count).
-    fn remote_files_below(&self, n: NodeId) -> EngineResult<u64> {
-        let mut count = 0;
+    /// The files on Hearth below a folder (the mass-change guard's items
+    /// for the folder's delete).
+    fn remote_files_below(&self, n: NodeId) -> EngineResult<Vec<NodeId>> {
+        let mut files = Vec::new();
         let mut stack = vec![n];
         while let Some(x) = stack.pop() {
             let Some(r) = self.store.node(x)?.and_then(|r| r.remote) else {
                 continue;
             };
             if r.kind == crate::ids::Kind::File {
-                count += 1;
+                files.push(x);
             }
             stack.extend(self.store.remote_children(&r.id)?);
         }
-        Ok(count)
+        Ok(files)
     }
 
     /// Empties one holding-area entry whose days are over, when its bytes

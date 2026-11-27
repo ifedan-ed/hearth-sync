@@ -4,10 +4,12 @@
 //! migrations, and a whole engine run on SQLite.
 
 use hearth_sync_core::engine::Engine;
+use hearth_sync_core::ids::{MountId, NodeId};
 use hearth_sync_core::names::VolumeRules;
 use hearth_sync_core::store::conformance;
 use hearth_sync_core::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use hearth_sync_core::testkit::{Settled, World, run_to_idle};
+use hearth_sync_core::tree::{MassCountRow, Side};
 use hearth_sync_store::SqliteStore;
 
 fn mem() -> SqliteStore {
@@ -69,7 +71,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 3);
+        assert_eq!(s.schema_version().expect("ok"), 4);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -119,7 +121,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 3);
+    assert_eq!(s.schema_version().expect("ok"), 4);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -138,7 +140,52 @@ fn a_version_1_database_migrates_to_the_current_version() {
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 3);
+    assert_eq!(s.schema_version().expect("ok"), 4);
+}
+
+/// A database of schema version 3 (a mass-change count with no items, as
+/// version 3 kept it) is brought to version 4 with its count kept and no
+/// item recorded: the items it counted may be counted once more, which can
+/// only make the guard ask sooner (E31).
+#[test]
+fn a_version_3_database_migrates_with_its_mass_count_kept() {
+    let dir = Scratch::new("migrate-3-4");
+    let path = dir.0.join("state.db");
+    let home = MountId("home".into());
+    {
+        let mut s = SqliteStore::open(&path).expect("opens");
+        s.apply(vec![Write::PutMassCount(MassCountRow {
+            mount: home.clone(),
+            side: Side::Local,
+            count: 12,
+            total: None,
+            examples: vec!["a.txt".into()],
+        })])
+        .expect("applies");
+    }
+    {
+        // What version 3 was: the same tables but the items' one.
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch("DROP TABLE mass_counted; PRAGMA user_version = 3;")
+            .expect("a version 3 database");
+    }
+    let mut s = SqliteStore::open(&path).expect("migrates");
+    assert_eq!(s.schema_version().expect("ok"), 4);
+    let counts = s.mass_counts().expect("ok");
+    assert_eq!(counts.len(), 1);
+    assert_eq!(counts[0].count, 12);
+    assert!(
+        s.mass_counted_nodes(&home, Side::Local)
+            .expect("ok")
+            .is_empty()
+    );
+    s.apply(vec![Write::PutMassCounted(
+        home.clone(),
+        Side::Local,
+        NodeId(5),
+    )])
+    .expect("the new table is there");
+    assert!(s.mass_counted(&home, Side::Local, NodeId(5)).expect("ok"));
 }
 
 /// Sets `user_version` through a second connection (as a newer engine

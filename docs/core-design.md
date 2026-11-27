@@ -158,13 +158,19 @@ every completed download.
   planned left to do, nothing dirty) or the person approved that mount
   and side. A pass is cut at `max_ops_in_flight` operations, so a count
   of one pass would never reach a quarter of a mount four times that
-  size; the count of every pass since the counting began does. The
-  denominator is the mount's synced files when the count first passes
-  the absolute threshold, kept until the counting ends. An approval
-  covers exactly the counts shown; the counting of those mounts and
-  sides then starts again, so between two confirmations no more than the
-  thresholds is removed or replaced. An operation dropped at a restart
-  and planned again is counted twice: the guard can only ask sooner.
+  size; the count of every pass since the counting began does. Each item
+  is counted once (E31): the items counted are kept with the count
+  (`Write::PutMassCounted`, schema 4), so an item planned again after a
+  refusal, a restart or a resync is not counted again; a folder's delete
+  on Hearth counts the files below it. The denominator is taken when the
+  count first passes the absolute threshold: the mount's synced files
+  then and the counted items no longer among them, kept until the
+  counting ends (raised only by an item that became a file since), so
+  the count never exceeds the mount's files. An approval covers exactly
+  the counts shown; the number of those mounts and sides then starts
+  again from zero, and what was approved is not counted again before the
+  next settle, so between two confirmations no more than the thresholds
+  is removed or replaced.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies

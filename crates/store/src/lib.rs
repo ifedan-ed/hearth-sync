@@ -44,7 +44,7 @@ use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
     ConflictRow, FolderListRow, HeldRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    TransferRow,
+    Side, TransferRow,
 };
 
 use codec::*;
@@ -278,10 +278,22 @@ impl SqliteStore {
                 params![m.0, f.0],
             ),
             Write::PutMassCount(c) => put_mass_count(tx, c),
-            Write::DelMassCount(m, side) => Self::exec(
+            Write::DelMassCount(m, side) => {
+                Self::exec(
+                    tx,
+                    "DELETE FROM mass_counted WHERE mount = ?1 AND side = ?2",
+                    params![m.0, side_code(*side)],
+                )?;
+                Self::exec(
+                    tx,
+                    "DELETE FROM mass_count WHERE mount = ?1 AND side = ?2",
+                    params![m.0, side_code(*side)],
+                )
+            }
+            Write::PutMassCounted(m, side, n) => Self::exec(
                 tx,
-                "DELETE FROM mass_count WHERE mount = ?1 AND side = ?2",
-                params![m.0, side_code(*side)],
+                "INSERT OR IGNORE INTO mass_counted(mount, side, node) VALUES (?1, ?2, ?3)",
+                params![m.0, side_code(*side), n.0 as i64],
             ),
         }
     }
@@ -554,6 +566,35 @@ impl Store for SqliteStore {
         let mut v = Vec::new();
         for r in rows {
             v.push(r.map_err(sql_err)??);
+        }
+        Ok(v)
+    }
+
+    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool> {
+        self.conn
+            .prepare_cached(
+                "SELECT 1 FROM mass_counted WHERE mount = ?1 AND side = ?2 AND node = ?3",
+            )
+            .map_err(sql_err)?
+            .query_row(params![mount.0, side_code(side), node.0 as i64], |_| Ok(()))
+            .optional()
+            .map(|r| r.is_some())
+            .map_err(sql_err)
+    }
+
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT node FROM mass_counted WHERE mount = ?1 AND side = ?2 ORDER BY node",
+            )
+            .map_err(sql_err)?;
+        let rows = st
+            .query_map(params![mount.0, side_code(side)], |r| r.get::<_, i64>(0))
+            .map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(NodeId(r.map_err(sql_err)? as u64));
         }
         Ok(v)
     }

@@ -169,8 +169,13 @@ pub enum Write {
     DelFolderList(MountId, RemoteId),
     /// Insert or replace the mass-change count of a mount and side.
     PutMassCount(MassCountRow),
-    /// Remove the mass-change count of a mount and side.
+    /// Remove the mass-change count of a mount and side, and every item
+    /// recorded as counted in it.
     DelMassCount(MountId, Side),
+    /// Record a node as counted in the mass-change count of a mount and
+    /// side, so that a later pass does not count it again (E31: a file
+    /// planned again and again was counted once per pass, "51 of 1").
+    PutMassCounted(MountId, Side, NodeId),
 }
 
 /// A list of writes applied all or nothing.
@@ -269,6 +274,13 @@ pub trait Store {
     fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>>;
     /// Every mass-change count, by mount and side.
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
+    /// Whether a node is already counted in the mass-change count of a
+    /// mount and side (`Write::PutMassCounted`).
+    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool>;
+    /// Every node counted in the mass-change count of a mount and side,
+    /// lowest first. Read only when the count first goes over the absolute
+    /// threshold (the guard's denominator).
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
     /// Applies a batch: every write or none.
     fn apply(&mut self, batch: Batch) -> StoreResult<()>;
     /// Makes the next `apply` calls fail at their `n`-th write (counting

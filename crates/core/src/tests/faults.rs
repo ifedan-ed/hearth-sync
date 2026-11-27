@@ -2212,3 +2212,64 @@ fn e25_the_checker_finds_a_removal_planned_or_done_while_the_root_is_missing() {
     }
     assert!(guarantees::i6_no_deletion_from_missing_root(&planned, &done, false).is_empty());
 }
+
+/// E31 from the simulator (quick seeds 101 and 85): the mass-change guard
+/// counted an item once per pass that planned it, so one file of a mount
+/// of one, planned again and again, paused the engine as "51 of 1". Here
+/// the person's delete of the mount's one file is planned, and the engine
+/// is stopped before it is sent, sixty times: each start drops the
+/// operation and plans it again. Each item is now counted once from the
+/// last settle, so the count is 1 and the delete goes through with no
+/// question.
+#[test]
+fn e31_one_file_planned_again_and_again_is_counted_once() {
+    use crate::tree::{OpKind, Side};
+    let (mut w, mut e) = synced(9311, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.fs.remove(&["a.txt"]);
+    e.notify(Event::FolderChanged(
+        crate::names::LocalPath::from_strs(&[]),
+    ));
+    for start in 0..60 {
+        // The new engine's start drops the operation (`start_recover`),
+        // and a pass plans it again.
+        let mut dropped = start == 0;
+        let mut steps = 0;
+        loop {
+            let out = step_or_wake(&mut w, &mut e);
+            assert!(
+                !matches!(out, crate::engine::StepOutcome::Paused(_)),
+                "start {start}: {out:?}"
+            );
+            let planned = e
+                .store()
+                .ops()
+                .expect("ok")
+                .iter()
+                .any(|o| o.kind == OpKind::DeleteRemote);
+            dropped |= !planned;
+            if planned && dropped {
+                break;
+            }
+            steps += 1;
+            assert!(steps < BOUND, "the delete is planned");
+        }
+        let counts = e.store().mass_counts().expect("ok");
+        assert!(
+            counts.iter().all(|c| c.count <= 1),
+            "start {start}: {counts:?}"
+        );
+        e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    }
+    let home = e.store().mounts().expect("ok")[0].id.clone();
+    assert_eq!(
+        e.store()
+            .mass_counted_nodes(&home, Side::Remote)
+            .expect("ok")
+            .len(),
+        1
+    );
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(w.remote.files().is_empty());
+    assert!(e.store().mass_counts().expect("ok").is_empty(), "settled");
+}
