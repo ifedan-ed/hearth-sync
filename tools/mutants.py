@@ -93,8 +93,8 @@ MUTANTS = {
         ["I1", "I2", "I3", "I8"],
         [(EXEC, "if let Some(entry) = e.entry()\n                    && entry.hash == Some(expect)\n                    && entry.kind == Kind::File",
                 "if let Some(entry) = e.entry()\n                    && entry.kind == Kind::File"),
-         (EXEC, "if entry.hash != Some(expect) {\n            return fail(Fail::replan());\n        }\n        let mut b = Vec::new();\n        if !self.remote_answer_writes",
-                "let mut b = Vec::new();\n        if !self.remote_answer_writes")],
+         (EXEC, "if entry.hash != Some(expect) {\n            return fail(Fail::replan());\n        }\n        // A new entry (also row B's",
+                "// A new entry (also row B's")],
     ),
     "no-fsync-before-swap": (
         "a download is renamed into place without flushing its bytes first",
@@ -122,9 +122,14 @@ MUTANTS = {
     "base-at-current-place": (
         "a new file's base after its upload is the local row's present place, not the place sent"
         " (the kill stage's lost file, fixed in core-fix 8fabad3: a rename between plan and step undone)",
-        ["I8", "I7"],
+        # Met only by races/rename-before-finish-answer-lost (the finish's
+        # answer lost after a rename, so the repeated finish sees the
+        # local row at its new place). The undone rename converges, so
+        # neither the world's I8 nor the model sees it today; the
+        # scenario's `expect` lines do (docs/sim-findings.md, N35).
+        ["expect", "I8", "I7"],
         [(EXEC, "            (_, OpKind::UploadNew) => match &op.target_name {\n                Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),\n                _ => return fail(Fail::replan()),\n            },",
-                "            (_, OpKind::UploadNew) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),")],
+                "            (_, OpKind::UploadNew) => match l {\n                Some(l) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),\n                None => return fail(Fail::replan()),\n            },")],
     ),
 }
 

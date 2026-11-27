@@ -1301,8 +1301,12 @@ fn listing_untrue(
                     && path != &any_path
                     && ignore.is_ignored(&path.split('/').collect::<Vec<_>>(), folder)
             };
-            let holds_ignored = local.iter().any(|(path, h)| ignored_below(path, h.is_none()))
-                || tree.iter().any(|(path, v)| ignored_below(path, v.is_none()));
+            let holds_ignored = local
+                .iter()
+                .any(|(path, h)| ignored_below(path, h.is_none()))
+                || tree
+                    .iter()
+                    .any(|(path, v)| ignored_below(path, v.is_none()));
             untrue(holds_ignored, "no ignored item is in that folder")
         }
         ProblemKind::Recovered => untrue(

@@ -116,12 +116,41 @@ The race scenarios and families pass on core-fix, but for
 (the look at the disk before a local removal taken out) is caught by the
 world's I2 in `races/edit-before-local-delete`, `remake-before-local-
 delete` and `remake-before-folder-delete`. `base-at-current-place` (the
-kill stage's fault, a new file's base at its present place) was not
-caught by the hand-written scenarios: a rename during the session's
-chunks is read as missing and the upload starts again under the new
-name; only a rename after the last chunk and before the finish meets it,
-which is what the families' one scenario per step is for. Its run against
-the families is owed (below).
+kill stage's fault, a new file's base at its present place) is caught by
+one scenario only, and by its `expect` lines only:
+
+- Not by the families (run: the 80 of `races/upload-*` and
+  `races/download-*` on the mutant end as on the unmutated tree). A
+  rename during the session's chunks is read as missing and the upload
+  starts again under the new name. A rename just before the finish
+  (`races/upload-rename-12`) does not meet it either: the finish runs in
+  the same step, before the watcher's word, with the local row still at
+  the planned place, so the base is the planned place on both engines.
+- The fault needs the finish's answer to come after the scan has seen
+  the rename: a finish answered 202, or its answer lost, or the process
+  stopped after Hearth joined (the kill stage's case).
+  `races/rename-before-finish-answer-lost` arms the race before the
+  finish and loses the finish's answer; the repeated finish answers with
+  the entry while the local row is at the new name. On core-fix (through
+  67ef797) the rename is then sent (`move`) and every side ends with the
+  new name. On the mutant the person's rename is undone and every side
+  ends with `big.bin`.
+- What sees it: the scenario's `expect` lines (`expect[Run]`). The
+  world's judges and the model both pass the mutant's run. The undone
+  rename converges, so I8 holds, and the model reads the base from the
+  engine's snapshot, where the mutant's base makes Hearth's place look
+  like a move made on Hearth. A world rule that the engine moves a local
+  item only to follow a move made on Hearth by somebody else (with R18's
+  rollback and concurrent moves as its exceptions) would see it without
+  an `expect`; it is owed, with N33's rule of the same kind. The
+  model's side is a question for the model's author (sent with MI3).
+- Found on the way: on core-fix before 14f384a (the tree at 9b41be7)
+  the same scenario fails on the unmutated engine. After the lost answer
+  the engine takes its own upload for a new file of Hearth's, downloads
+  it beside the renamed one and uploads the renamed file again: Hearth
+  and both devices end with `c28` twice (the model's I9). That is the
+  kill stage's F1, fixed by 14f384a and 8e53e76; the scenario is its
+  regression too.
 
 ## On this tree: the quick set
 

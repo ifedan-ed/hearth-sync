@@ -440,14 +440,21 @@ fn command(args: &[String]) -> Result<(), Failed> {
                 .filter(|a| !a.starts_with("--"))
                 .cloned()
                 .collect();
+            // A file, or a generated named scenario by its name (the names
+            // corpus, the rulings' and the races' families): asked of the
+            // generator itself, so a new family needs no change here.
+            let generated: Vec<String> = hearth_sync_sim::generate::generated_named()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect();
             if files.is_empty()
-                || files.iter().any(|f| {
-                    !Path::new(f).exists()
-                        && !f.starts_with("names/")
-                        && !f.starts_with("rulings/r24-window-")
-                })
+                || files
+                    .iter()
+                    .any(|f| !Path::new(f).exists() && !generated.contains(f))
             {
-                return Err(usage(format!("{cmd} needs scenario files that exist")));
+                return Err(usage(format!(
+                    "{cmd} needs scenario files, or names of generated scenarios, that exist"
+                )));
             }
             run_files(&files, model, cmd == "replay")
         }

@@ -394,7 +394,10 @@ model's trace as the person's own, and the watcher's word is held until
 the operation has moved to another durable point or left, the step did no
 work, or eight steps passed. `scenarios/races/` has one scenario per
 removal and transfer path (local delete, folder removal, the download's
-swap, upload, local move), and the generator arms races of every kind.
+swap, upload, local move), and one where a rename before an upload's
+finish meets a lost answer, so the repeated finish is answered after the
+engine has seen the rename (`races/rename-before-finish-answer-lost`, the
+end-to-end kill stage's case); the generator arms races of every kind.
 The content a race saves is `c90000` for the scenario's first race,
 `c90001` for its second, and so on (`scenario::race_content`).
 
