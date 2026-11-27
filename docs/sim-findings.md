@@ -41,7 +41,8 @@ and with the engine's author:
   paused, and the core's checker is made exact.
 - E26 (quick 73): a move refused 412 (the etag moved on with a web move
   into a share) is sent again for ever, the feed never read.
-  `seeds/e26-a-move-refused-412-sent-for-ever`.
+  `seeds/e26-a-move-refused-412-sent-for-ever`. Fixed with E23 (core-fix
+  14d1f06).
 - E27 (quick 187): a file moved out of a share, offline, just before the
   share leaves stays on the device only, never uploaded and not listed.
   `seeds/e27-a-file-moved-out-of-a-share-that-leaves-is-never-sent`.
@@ -65,7 +66,8 @@ and with the engine's author:
 - E31 (quick 101, 85): the mass-change guard counts one file once per
   pass (51 of a mount of one or two files) and pauses.
   `seeds/e31-one-file-counted-51-times-by-the-mass-change-guard`,
-  `seeds/e31-after-a-restore-one-file-counted-51-times`.
+  `seeds/e31-after-a-restore-one-file-counted-51-times`. Both pass on
+  core-fix 14d1f06; 101 and 85 now first show R52.
 - E32 (quick 43): after a restore, a content the device's own person had
   replaced (an upload whose answer was lost, then another edit) is sent
   up as a conflict copy (the model's I7).
@@ -75,7 +77,10 @@ and with the engine's author:
   model will accept it); an empty one is removed and not listed (the
   engine, under R52). Listed as MQ9 until both land.
   `seeds/mq9-an-empty-download-listed-recovered-after-a-lost-database`.
-- Passing now: 126 (MQ5), 60 (MQ7), 74 (MQ6), 27's earlier class, 115
+- The quick set on core-fix 14d1f06: 44 of 200 (R52 27, E10 5, R51 2,
+  E29 2, E30 2, E24, E25, E27, E28, E32, R42 1 each); 23 passes there
+  (its shrunk seed still shows MQ9). The named corpus: 22 of 388.
+- Passing now: 20 and 73 (E23), 126 (MQ5), 60 (MQ7), 74 (MQ6), 27's earlier class, 115
   (the simulator's own), `rulings/r21e-engine-names` (MQ5),
   `names/from-apfs-to-hearth`; the archived E21 and E22 seeds (core-fix
   265931a, 2c4572a).
