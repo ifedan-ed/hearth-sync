@@ -90,6 +90,132 @@ moved. Not merged; waits for its review.
   `all_hashes` and `keeps` are what Hearth holds at that moment. Every
   core test still passes on it (204). Regression:
   `faults::the_test_kits_hearth_holds_only_what_is_there_now`.
+- The lead's kill stage, F1 (a file the person deleted came back): a
+  new file's create reached Hearth and the device stopped before the
+  answer; the person then removed the file. After the restart the upload
+  was dropped because the file was gone, and the entry Hearth had made
+  was taken for somebody else's new file and downloaded. Now a write
+  that may have been sent is settled before anything else, whatever the
+  file became since (contract 8.5): the operation waits for a feed round
+  begun after its first ask, finds its own echo (the kind made, the name
+  and folder sent, the hash sent) and pairs it with its node; the
+  person's delete, rename or edit is then planned against that base.
+  While it is unsettled, the planner leaves such an echo alone: it
+  waits for the creating node (`possible_own_echoes`), so it is not
+  downloaded meanwhile and is planned as soon as the creation settles. The same
+  gap is closed for every write whose answer a stop can lose: a session
+  whose finish was sent asks the session's status before it is given up
+  (finished: the device's own file; still joining: aborted, R26); a folder's creation and a move on Hearth are now kept across
+  a restart as possibly sent (`start_recover`), the folder settled like
+  a file, the move confirmed when Hearth's picture or its 412 shows the
+  entry at the place sent, so a rename made since is sent and not undone
+  by row C. An answer whose entry the feed already brought as an echo
+  node joins that node (`remote_answer_writes`) instead of leaving two
+  nodes and a `Stuck` listing. A base made for a file no longer on disk
+  records `FileId::NOT_ON_DISK` (nothing reads a base's identity).
+  Regressions in faults.rs: `a_file_deleted_after_its_create_answer_was_
+  lost_stays_deleted`, `..._renamed_..._is_moved_on_hearth`,
+  `..._edited_..._is_uploaded_to_its_entry`, `a_folder_deleted_after_its_
+  mkdir_answer_was_lost_stays_deleted`, `a_folder_renamed_after_its_mkdir_
+  answer_was_lost_is_moved_on_hearth`, `a_rename_after_a_moves_answer_
+  was_lost_is_kept`.
+- The lead's kill stage, F2 (nested folder moves ended `Stuck`, folders
+  made again): a deep folder `f` taken out to the top, then an ancestor
+  `d` of its old place put inside it, then the old top folder `a` put
+  inside it too. Planned before `f`'s move reached Hearth, the moves of
+  `d` and `a` would put each into itself on Hearth, and the planner took
+  every such cycle for row C (a move against a move, Hearth's place
+  wins) and undid the person's moves on the device. A cycle on Hearth is
+  row C only when a folder on the way up moved on Hearth since the base;
+  otherwise a folder on the way that the person moved elsewhere holds
+  the target inside the moving one for now, and the move waits for that
+  folder's move (`remote_cycle`, `RemoteCycle::WaitsFor`). The device's
+  tree has no cycle, so such a folder always exists and its move goes
+  first. Regressions: `faults::nested_folder_moves_out_and_back_in_are_
+  sent_in_an_order_that_exists` (fails on 14f384a: the moves were undone)
+  and `nested_folder_moves_with_steps_between_them_are_sent` (steps of
+  the engine between the moves: 1, 2, 3, 5, 8, 13). The `Stuck` rows and
+  the folders made again by `mkdir` on the device in the lead's trace
+  were not reproduced apart from this; whether they were this fault's
+  consequence under continued churn is for the lead's rerun to show.
+
+For the owners of crates/fs, crates/remote and crates/sim: one public
+addition, `ids::FileId::NOT_ON_DISK` (what a base records as the local
+identity of a file no longer on disk when the device's own write is
+settled); no trait, answer or observation changed.
+
+Seen while writing F2's test, not changed: a hint for the root alone
+(`FolderChanged` of the root, not recursive) after the person moved a
+folder `a` into an existing, unchanged folder `top` reads the root, finds
+`a` missing and settles it as deleted, because nothing reads `top`; the
+folder's delete then goes to Hearth (into its trash) and the moved copy
+is only found at the next full scan. A real watcher names the folder
+entered as well (the test now does), but the module's promise ("whatever
+changed at or below the path it names is read") is wider than what
+`hint_folder` does for a non-recursive read. To be ruled or fixed.
+
+Next, in order (the brief's items 3 to 5; nothing of them is begun):
+
+1. R52 at Hearth 4f31298d (plan 3.7 "Taking a file away", 3.17 R52).
+   One commit per step, each with its tests:
+   a. The `Fs` interface gains one operation, `move_to_computer_trash
+      (at, original)`, and `FsError::NoTrash(reason)`; the core's fake
+      disk gets a trash (name, original path, bytes) and a "no trash"
+      switch; `guarantees::WorldHashes` gains the device's trash as a
+      place (a public type: list it for crates/sim and crates/model).
+      crates/fs on this branch is a placeholder (the real one is on
+      `client-int`): the freedesktop trash goes in as a module of its
+      own (`crates/fs/src/linux/trash.rs`: `$topdir/.Trash/$uid` or
+      `.Trash-$uid`, the home trash on the same volume, `.trashinfo`
+      made with O_EXCL and flushed, then `renameat2(RENAME_NOREPLACE)`
+      into `files/`, never a copy across volumes), for the client's
+      author to wire into its `Fs`.
+   b. The holding area goes: `HeldRow`, `HeldReason`, `PurgeBasis`,
+      `held` table, `purge_held` and its hash checks, `remove_held`,
+      `held_days`, `MetaKey::LastPurge`/`NextHeld`. A `recovered` table
+      (schema 4, migration from 3 drops `held` rows) and
+      `.hearthsync/recovered/`; `hold_recovered` (startup.rs) and
+      `clear_window_temp` (exec.rs) move there. At the first start an
+      old `.hearthsync/held/` is moved into `recovered/`, listed once,
+      nothing removed (test held-migrated).
+   c. Taking away: `download_examine` unlinks the synced old content on
+      a mount with `versions` (or an identical replacement) and trashes
+      it otherwise; `op_delete_local` renames to the operation's temp
+      name first, examines it like a replace (an edit: renamed back
+      without replacing, or beside as a conflict copy, row B), then
+      unlinks when the base carries a `trashed` marker
+      (`SyncedRow::trashed`, R37) and trashes in every other case
+      (`deleted`, a listing that lacked it, a mount without trash); an
+      unselected folder's files are current on Hearth (unlink). A
+      `NoTrash` answer: the item stays, listed `no_trash`, with
+      `Engine::remove_without_trash(node)` as the person's Remove; for
+      a replace the swap is undone and the new file dropped. The step
+      to the trash is a journalled state. The R1 guard pauses before
+      the plan's first removal (check it does). I1 and I2 in AGENTS.md
+      and the module headers change in the same commit.
+   d. With it, the findings: 4 (the `RemoteFile` basis goes with the
+      area), 7 (a single fault in the check after a swap keeps the file
+      under its journalled temp name and tries again; only R24 (e)'s
+      double fault goes to `recovered/`), 9 with T10c (the old content
+      in the computer's trash when the mount has no versions), 12 (the
+      v2 migration's `held` rows: moot once the table goes; the
+      migration test opens a database with `held` rows), 13 (no hash
+      checks remain), 17 (the second temp place beside a target on
+      another volume, or such a target listed), and 10 under R52 (a
+      temp folder that cannot be read pauses the engine with a listed
+      reason).
+2. R42 to R51 and R53 as each states the engine's part (sync.md
+   2011-2520 and 2739 on): R42 (`name_clash` with `other_name`; a
+   holder never moves; pairing by exact NFC name first after a lost
+   database), R43 (a folder kept for ignored files joins a folder of its
+   name from Hearth; a file waits), R44 (`holds_listed`; the kept folder
+   is never uploaded), R46 (the slow retry: writes only, once per period,
+   a lock's `until`), R47 (no wait opened in a swap's window), R48 and
+   R50 (nothing if R22 and R27 hold: check), R49 (the listing's cause),
+   R51 (the device's item steps aside under a conflict copy's name by a
+   rename of its own entry; two entries are never made one), R53.
+3. Findings 18, 19 and 41, the notes, then 15 (clippy pedantic for
+   crates/core and crates/store) in a commit of its own.
 
 ## 2026-11-27: the review's blocking faults and the lost file of the kill stage (core-fix)
 

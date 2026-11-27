@@ -52,10 +52,68 @@ struct MassCounted {
     rows: Vec<MassCountRow>,
 }
 
+/// Whether an operation's creation on Hearth may have been made without
+/// this device hearing the answer: a one-request upload tried before (a
+/// stop or a lost answer, `start_recover` marks it), or a session whose
+/// finish was sent. Until it is settled, an entry of that name that the
+/// feed brings may be the device's own.
+fn creation_possibly_sent(o: &OpRow) -> Option<crate::ids::Kind> {
+    let tried = (o.state == OpState::Planned && o.attempt > 0) || o.state == OpState::Finishing;
+    match o.kind {
+        OpKind::UploadNew if tried => Some(crate::ids::Kind::File),
+        OpKind::MkdirRemote if tried => Some(crate::ids::Kind::Folder),
+        _ => None,
+    }
+}
+
 /// How many dirty nodes are read from the store at a time.
 const DIRTY_PAGE: usize = 1024;
 
 impl<S: Store> Engine<S> {
+    /// Nodes (each with the creating node) that hold only Hearth's picture
+    /// of an item at the place a
+    /// creation of this device's may already have made (contract 8.5):
+    /// the device's own echo, not somebody else's new file. They are not
+    /// planned (no download) until the creation's operation has settled
+    /// what Hearth holds (`settle_own_upload` pairs the entry with the
+    /// device's node, or finds none and lets go). Without this, a file
+    /// the person removed after the request went out came back from
+    /// Hearth as a new file.
+    fn possible_own_echoes(&self, ops: &[OpRow]) -> EngineResult<BTreeMap<NodeId, NodeId>> {
+        let mut out = BTreeMap::new();
+        for o in ops {
+            let Some(kind) = creation_possibly_sent(o) else {
+                continue;
+            };
+            let (Some(parent), Some(name)) = (o.target_parent, &o.target_name) else {
+                continue;
+            };
+            let Some(pid) = self
+                .store
+                .node(parent)?
+                .and_then(|r| r.remote)
+                .map(|r| r.id)
+            else {
+                continue;
+            };
+            let name = crate::names::to_nfc(name);
+            for c in self.store.remote_children(&pid)? {
+                let Some(rec) = self.store.node(c)? else {
+                    continue;
+                };
+                if let Some(r) = &rec.remote
+                    && r.kind == kind
+                    && r.name == name
+                    && rec.local.is_none()
+                    && rec.synced.is_none()
+                {
+                    out.insert(c, o.node);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// One planning pass. True when it changed anything (or paused).
     pub(super) fn plan_pass(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let ops = self.store.ops()?;
@@ -67,6 +125,7 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         };
         let in_flight: BTreeSet<NodeId> = ops.iter().map(|o| o.node).collect();
+        let echoes = self.possible_own_echoes(&ops)?;
         // The names on disk that operations in flight are about to take.
         let mut claimed = BTreeMap::new();
         for o in &ops {
@@ -129,6 +188,13 @@ impl<S: Store> Engine<S> {
                 };
                 after = Some(last);
                 for n in page {
+                    if let Some(creator) = echoes.get(&n) {
+                        // Possibly the device's own echo: it waits for the
+                        // creation's operation, whose end makes the
+                        // creating node dirty and so wakes it.
+                        writes.push(Write::Wait(n, *creator));
+                        continue;
+                    }
                     let decision = planner.plan(n)?;
                     // R10: a name this device cannot hold is listed while
                     // everything else about the item syncs.

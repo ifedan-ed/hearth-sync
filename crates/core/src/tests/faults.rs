@@ -976,3 +976,261 @@ fn the_test_kits_hearth_holds_only_what_is_there_now() {
     assert!(!w.remote.all_hashes().contains(&first));
     assert!(!w.remote.all_hashes().contains(&Hash::of(b"second")));
 }
+
+/// The person's change after a creation whose answer a stop lost.
+#[derive(Clone, Copy)]
+enum AfterLostCreate {
+    Delete,
+    Rename,
+    Edit,
+}
+
+/// The lead's kill stage, F1: a new file's create reached Hearth, the
+/// device stopped before the answer, and the person then removed (or
+/// renamed, or edited) the file. After the restart the entry Hearth made
+/// was taken for somebody else's new file and downloaded: a file the
+/// person deleted came back. The creation is now settled first (8.5, the
+/// own write met again): the entry is the device's own, paired with its
+/// node, and the person's change is then sent to it.
+fn a_lost_create_answer_then(change: AfterLostCreate, seed: u64) {
+    let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+    w.fs.write(&["a.txt"], b"new file");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    // The create takes effect on Hearth; its answer is lost, and the
+    // device stops before it hears anything more.
+    let store = lose_answer_and_stop(&mut w, e, "create_file");
+    assert!(
+        w.remote.read_path(&["a.txt"]).is_some(),
+        "the create took effect"
+    );
+    match change {
+        AfterLostCreate::Delete => w.fs.remove(&["a.txt"]),
+        AfterLostCreate::Rename => w.fs.rename(&["a.txt"], &["b.txt"]),
+        AfterLostCreate::Edit => w.fs.write(&["a.txt"], b"edited"),
+    }
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    let restart = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let sent = &w.remote.log[restart..];
+    assert!(
+        !sent.iter().any(|r| r == "read"),
+        "the device's own file is not fetched back: {sent:?}"
+    );
+    match change {
+        AfterLostCreate::Delete => {
+            assert!(!w.fs.exists(&["a.txt"]), "the deleted file came back");
+            assert!(w.remote.read_path(&["a.txt"]).is_none());
+            assert!(w.remote.keeps(&Hash::of(b"new file")), "in Hearth's trash");
+        }
+        AfterLostCreate::Rename => {
+            assert!(!w.fs.exists(&["a.txt"]));
+            assert_eq!(
+                w.remote.read_path(&["b.txt"]).as_deref(),
+                Some(&b"new file"[..])
+            );
+            assert!(w.remote.read_path(&["a.txt"]).is_none());
+        }
+        AfterLostCreate::Edit => {
+            assert_eq!(
+                w.remote.read_path(&["a.txt"]).as_deref(),
+                Some(&b"edited"[..])
+            );
+            assert!(
+                e.observe().expect("ok").nodes.len() == 3,
+                "no conflict copy of the device's own content"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_file_deleted_after_its_create_answer_was_lost_stays_deleted() {
+    a_lost_create_answer_then(AfterLostCreate::Delete, 9140);
+}
+
+#[test]
+fn a_file_renamed_after_its_create_answer_was_lost_is_moved_on_hearth() {
+    a_lost_create_answer_then(AfterLostCreate::Rename, 9141);
+}
+
+#[test]
+fn a_file_edited_after_its_create_answer_was_lost_is_uploaded_to_its_entry() {
+    a_lost_create_answer_then(AfterLostCreate::Edit, 9142);
+}
+
+/// Steps until the request named `req` has been sent once since the log
+/// stood at `before`, its effect made on Hearth and its answer lost; then
+/// the engine is dropped (a stop) and its store returned.
+fn lose_answer_and_stop(w: &mut World, mut e: Engine<MemStore>, req: &str) -> MemStore {
+    let before = w.remote.log.len();
+    w.remote
+        .faults
+        .push_back(crate::testkit::remote::Fault::LostAfter);
+    for _ in 0..BOUND {
+        if w.remote.log[before..].iter().any(|r| r == req) {
+            return e.into_store();
+        }
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    panic!("no {req} was sent: {:?}", &w.remote.log[before..]);
+}
+
+/// F1 for a folder: its creation reached Hearth, the answer was lost to a
+/// stop, and the person removed the folder: it is not made again on the
+/// device; it leaves Hearth.
+#[test]
+fn a_folder_deleted_after_its_mkdir_answer_was_lost_stays_deleted() {
+    let (mut w, mut e) = synced(9143, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+    w.fs.mkdir_all(&["d"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let store = lose_answer_and_stop(&mut w, e, "make_folder");
+    assert!(w.remote.id_at(&["d"]).is_some(), "the folder was made");
+    w.fs.remove(&["d"]);
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(
+        !w.fs.exists(&["d"]),
+        "the folder the person removed came back"
+    );
+    assert!(w.remote.id_at(&["d"]).is_none());
+}
+
+/// The same, renamed: Hearth's folder takes the person's new name; no
+/// second folder is made on either side. (The folder holds a file, by
+/// which the scanner knows the renamed folder as the same one, 3.4 rule
+/// 3; an empty folder renamed while the engine was stopped is found as a
+/// new folder, and the old one leaves Hearth.)
+#[test]
+fn a_folder_renamed_after_its_mkdir_answer_was_lost_is_moved_on_hearth() {
+    let (mut w, mut e) = synced(9144, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+    w.fs.write(&["d", "x.txt"], b"x");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let store = lose_answer_and_stop(&mut w, e, "make_folder");
+    let id = w.remote.id_at(&["d"]).expect("the folder was made");
+    w.fs.rename(&["d"], &["e"]);
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["d"]));
+    assert_eq!(w.remote.id_at(&["e"]), Some(id), "the same entry, renamed");
+}
+
+/// A move on Hearth whose answer a stop lost, then a second rename by the
+/// person: the second rename is sent; Hearth's place (the first rename,
+/// made by this device) does not win over it (3.5, C).
+#[test]
+fn a_rename_after_a_moves_answer_was_lost_is_kept() {
+    let (mut w, mut e) = synced(
+        9145,
+        VolumeRules::LINUX,
+        &[(&["a.txt"], b"a"), (&["k.txt"], b"k")],
+    );
+    rename_on_device(&mut w, &mut e, &["a.txt"], &["b.txt"]);
+    let store = lose_answer_and_stop(&mut w, e, "move");
+    assert!(
+        w.remote.read_path(&["b.txt"]).is_some(),
+        "the move was made"
+    );
+    w.fs.rename(&["b.txt"], &["c.txt"]);
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["c.txt"]).as_deref(),
+        Some(&b"a"[..]),
+        "the person's rename was undone"
+    );
+    assert_eq!(w.remote.read_path(&["c.txt"]).as_deref(), Some(&b"a"[..]));
+}
+
+/// The folders of the lead's kill stage, F2, by their roles: `a` (the old
+/// top folder) holds `b/c/d`; `d` holds `e/f`; `f` holds `g/h`, and `h`
+/// a file. Returns the world and an engine with all of it synced.
+fn nested_for_f2(seed: u64) -> (World, Engine<MemStore>) {
+    synced(
+        seed,
+        VolumeRules::LINUX,
+        &[
+            (&["a", "b", "c", "d", "e", "f", "g", "h", "x.txt"], b"x"),
+            (&["a", "b", "c", "k.txt"], b"k"),
+        ],
+    )
+}
+
+/// The three moves of F2, in the person's order: a deep folder taken out
+/// to the top (`f` becomes `top`); an ancestor of its old place put inside
+/// it (`d` becomes `top/g/h/d2`); the old top folder put inside it too
+/// (`a` becomes `top/a2`).
+const F2_MOVES: [(&[&str], &[&str]); 3] = [
+    (&["a", "b", "c", "d", "e", "f"], &["top"]),
+    (&["a", "b", "c", "d"], &["top", "g", "h", "d2"]),
+    (&["a"], &["top", "a2"]),
+];
+
+/// The tree both sides must end with after the three moves.
+fn assert_f2_end(w: &World, e: &Engine<MemStore>) {
+    assert_converged(w, e);
+    let stuck: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .filter(|p| p.kind == crate::tree::ProblemKind::Stuck)
+        .collect();
+    assert!(stuck.is_empty(), "{stuck:?}");
+    assert!(
+        !w.fs.exists(&["a"]),
+        "a folder the person moved away was made again"
+    );
+    assert_eq!(
+        w.remote.read_path(&["top", "g", "h", "x.txt"]).as_deref(),
+        Some(&b"x"[..])
+    );
+    assert_eq!(
+        w.remote
+            .read_path(&["top", "a2", "b", "c", "k.txt"])
+            .as_deref(),
+        Some(&b"k"[..])
+    );
+    assert!(w.remote.id_at(&["top", "g", "h", "d2", "e"]).is_some());
+}
+
+/// F2 from the lead's kill stage: the three moves made before the engine
+/// reads any of them. They ended `Stuck` ("waiting for another item that
+/// cannot change"), the old top folder was never moved on Hearth, and
+/// folders the person had moved away were made again on the device. A
+/// plan exists: moves on Hearth in an order that never puts a folder
+/// inside itself (`f` out first, then `d` into it, then `a`).
+#[test]
+fn nested_folder_moves_out_and_back_in_are_sent_in_an_order_that_exists() {
+    let (mut w, mut e) = nested_for_f2(9150);
+    for (from, to) in F2_MOVES {
+        w.fs.rename(from, to);
+    }
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_f2_end(&w, &e);
+}
+
+/// F2 with the engine's steps between the person's moves: after each
+/// move, a few steps, so the moves meet plans at every stage.
+#[test]
+fn nested_folder_moves_with_steps_between_them_are_sent() {
+    for steps in [1usize, 2, 3, 5, 8, 13] {
+        let (mut w, mut e) = nested_for_f2(9151);
+        for (from, to) in F2_MOVES {
+            // A watcher tells both folders: the one left and the one
+            // entered.
+            rename_on_device(&mut w, &mut e, from, to);
+            let entered = crate::names::LocalPath::from_strs(&to[..to.len() - 1]);
+            e.notify(Event::FolderChanged(entered));
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("ok");
+            }
+        }
+        settle(&mut w, &mut e);
+        assert_f2_end(&w, &e);
+    }
+}

@@ -1472,10 +1472,17 @@ impl<'a> Planner<'a> {
         {
             return self.undo_move(rec);
         }
-        // A move that would put a folder into itself on Hearth: Hearth's
-        // place wins (C, the cycle case).
-        if self.remote_cycle(rec.node, place.parent)? {
-            return self.move_local(rec);
+        // A move that would put a folder into itself on Hearth now. If a
+        // folder between the two moved on Hearth too, the two moves meet:
+        // Hearth's place wins (C, the cycle case). If not, the folder that
+        // holds the target inside this one on Hearth is itself waiting to
+        // move out, by a move the person made on the device: this one
+        // waits for that one (the device's tree has no cycle, so such a
+        // folder is always there, and its move goes first).
+        match self.remote_cycle(rec.node, place.parent)? {
+            RemoteCycle::None => {}
+            RemoteCycle::MovedOnHearth => return self.move_local(rec),
+            RemoteCycle::WaitsFor(n) => return Ok(Decision::Wait(Some(n))),
         }
         match self.check_remote_target(rec, &place)? {
             Target::Free => {}
@@ -2091,30 +2098,71 @@ impl<'a> Planner<'a> {
     }
 
     /// Whether putting `node` into `parent` on Hearth would put a folder
-    /// into itself.
-    fn remote_cycle(&self, node: NodeId, parent: Option<NodeId>) -> StoreResult<bool> {
+    /// into itself, and if so what the folders on the way up from
+    /// `parent` to `node` (in Hearth's picture) say about it: one that
+    /// Hearth moved since the base makes it a move against a move; else
+    /// the nearest one that the device moved elsewhere is the one to wait
+    /// for.
+    fn remote_cycle(&self, node: NodeId, parent: Option<NodeId>) -> StoreResult<RemoteCycle> {
+        let mut chain = Vec::new();
         let mut cur = parent;
-        let mut guard = 0;
+        let mut found = false;
         while let Some(p) = cur {
             if p == node {
-                return Ok(true);
+                found = true;
+                break;
             }
-            guard += 1;
-            if guard > 100_000 {
-                return Ok(true);
+            if chain.len() > 100_000 {
+                // A remote picture this deep is broken; treat it as the
+                // cycle case, which moves nothing on Hearth.
+                return Ok(RemoteCycle::MovedOnHearth);
             }
-            cur = match self
-                .store
-                .node(p)?
-                .and_then(|r| r.remote)
-                .and_then(|r| r.parent)
+            let rec = self.store.node(p)?;
+            let rparent = match rec
+                .as_ref()
+                .and_then(|r| r.remote.as_ref())
+                .and_then(|r| r.parent.clone())
             {
                 Some(rid) => self.store.node_by_remote(&rid)?,
                 None => None,
             };
+            chain.push((p, rec, rparent));
+            cur = rparent;
         }
-        Ok(false)
+        if !found {
+            return Ok(RemoteCycle::None);
+        }
+        if chain.iter().any(|(_, rec, rp)| {
+            rec.as_ref()
+                .and_then(|r| r.synced.as_ref())
+                .is_some_and(|s| s.parent != *rp)
+        }) {
+            return Ok(RemoteCycle::MovedOnHearth);
+        }
+        for (p, rec, rp) in &chain {
+            if rec
+                .as_ref()
+                .and_then(|r| r.local.as_ref())
+                .is_some_and(|l| l.parent != *rp)
+            {
+                return Ok(RemoteCycle::WaitsFor(*p));
+            }
+        }
+        Ok(RemoteCycle::MovedOnHearth)
     }
+}
+
+/// What stands between a local move and Hearth when the move would put a
+/// folder into itself there (`Planner::remote_cycle`).
+enum RemoteCycle {
+    /// No cycle: the move can be sent.
+    None,
+    /// A folder on the way moved on Hearth since the base (or nothing on
+    /// the device explains the cycle): Hearth's place wins (3.5, C).
+    MovedOnHearth,
+    /// This folder, moved by the person on the device, still holds the
+    /// target inside the moving one on Hearth: its move goes first.
+    WaitsFor(NodeId),
 }
 
 /// Edit and move flags to the table's change kind.
