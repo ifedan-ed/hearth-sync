@@ -67,9 +67,48 @@ device under another name, `recovered/` and the computer's trash; R52's
 accepted risk is counted apart (`check::outside_changes`). Entry ids are
 in every trace (R50).
 
-Proof: in the closing commit of this branch (the seed runs are long on a shared machine).
+The lead's rulings taken in on the way, each in its own commit with
+its test: Q2 (the expected outcome from the people's acts alone, mutant
+`BaseAtCurrentPlace`), MI3 (`Step::held`), the crash in the quiet steps
+(`EngineAction::Died`), MG1 (the generator confirms after a restore),
+MR27 and its sequel (R27 judged by the item, from its latest read to the
+record; mutant `RecordsStaleContent`), MQ5 (a person's file at an engine
+name stays in the device's tree), MQ6 (an edit is decided by hash), MQ7
+(root-back after root-replaced brings the original disk back) and MQ9
+(after a lost database any orphan may be listed `recovered`).
 
-Not done, and why: in the closing commit of this branch.
+Proof, on 5d67eed: seeds 0 to 15999 in eight spans of 2000, one process
+each: 16000 scenarios, 5,267,847 steps checked, 70,653 settled points,
+32,355 of them against the exact outcome; 3,038 removals passed as R52's
+accepted risk; every cell of the files and folders table reached in at
+least one span (40 of 40 in five; `folder:move/move` or
+`folder:move/delete` missed in three). Seeds 0 to 5999 pass. Sixteen
+seeds fail (listed below). Determinism: seeds 0 to 499 twice, in two
+processes, digests compared. Fixed tests: lib 69, decision_table 85,
+mutants 44, regressions 118 (and 13 ignored, the open seeds), rulings
+26; clippy pedantic and rustfmt clean. Earlier spans ran on earlier
+heads while fixes went in; only the run on 5d67eed is the proof.
+
+Not done, and why:
+
+- Sixteen seeds of 16000 still fail on 5d67eed, each a deep meeting of
+  two rules the stand-in or a checker does not yet compose: 7525 (a
+  `no_trash` item moved by both sides; the listing looks for its row by
+  path), 10544, 11162, 12047 (a folder kept `holds_listed` meets a new
+  folder of Hearth's of the same name), 11245, 12923, 14321 (a `no_trash`
+  item later taken off the disk), 11410 (a conflict copy taken off the
+  disk), 14383 (a deleted content back on Hearth), 15595, 8668, 9245
+  (names the device cannot hold, and pairs), 9779 (a conflict copy's
+  name as the volume spells it), 15003 (a file moved into a share that
+  leaves; its first shape is fixed), 8424 and 15506 (a mass change after
+  a restore or a mass delete; their shrunk forms lose the confirmation
+  and read as runner slips, so they are open at seed level). Thirteen
+  are kept as ignored regressions (`open_seed_*`), with what is known.
+- Notes 36 (a second mount, a rights change during a run) and 40 (the
+  seventeen older checker-fault regressions without companions).
+- Contract questions M20, M21 and M22 wait for the plan's owner.
+- An empty orphan in the engine's temporary place after a lost database
+  is the engine's to fix (MQ9).
 
 ## 2026-11-27: the model follows R1 to R41 (sync-model, branch model-3, not merged)
 

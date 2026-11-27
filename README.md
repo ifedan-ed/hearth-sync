@@ -110,8 +110,11 @@ and the protocol alone.
   own trash hold it: a device keeps no copies of its own.
 - Deliberately broken variants prove that each checker catches what it
   is meant to.
+- The expected outcome is worked out from what people and the server
+  did, never from the engine's own record of what it synced.
 - Every failure a random run found is kept as a named test with its
-  shrunk script (`crates/model/tests/regressions.rs`).
+  shrunk script (`crates/model/tests/regressions.rs`); the few still
+  open are kept the same way, marked ignored (`cargo test -- --ignored`).
 - The scenarios the plan's rulings name as their tests are played with
   the outcome each ruling states (`crates/model/tests/rulings.rs`).
 
