@@ -1165,10 +1165,10 @@ impl World {
                 }
             }
         }
+        Self::adopt_identities(name, &mut self.devs, &mut dev, &s);
         self.mutate(&dev, &mut s);
         let mut listed: BTreeMap<ListedAt, String> = BTreeMap::new();
         let mut kept_back = self.hold_back(&dev, &mut s, &mut listed);
-        kept_back.extend(self.keep_without_trash(&dev, &mut s, &mut listed));
         // The merge's listings, by the paths the items have once what is
         // kept back is kept back (a conflict copy that is not made is not
         // listed: seed 2455).
@@ -1223,6 +1223,8 @@ impl World {
                 s.device.nodes.insert(*id, n.clone());
             }
         }
+        // (After the shut-out items are back in the outcome: seed 1685.)
+        kept_back.extend(self.keep_without_trash(&dev, &mut s, &mut listed));
         let holders: BTreeSet<NodeId> = kept_back.iter().chain(&shut_out).copied().collect();
         Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders);
 
@@ -1305,6 +1307,42 @@ impl World {
             }
         }
         true
+    }
+
+    /// "file and file, equal hash -> adopt as one node, no transfer" (3.5):
+    /// where the outcome adopts, at a path the disk holds with that very
+    /// content (or a folder at that path), a node of Hearth's other than
+    /// the disk's own, the disk's node takes that id before anything is
+    /// done, so that nothing on the disk moves (seed 131: after a restore
+    /// the adopted files were taken off the disk for one step and put
+    /// back the next).
+    fn adopt_identities(name: &str, devs: &mut BTreeMap<String, Dev>, dev: &mut Dev, s: &Settled) {
+        let mut adopted: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+        for (x, n) in &s.device.nodes {
+            if dev.tree.has(*x) {
+                continue;
+            }
+            let Some(path) = s.device.path(*x) else {
+                continue;
+            };
+            let Some(y) = dev.tree.at_path(&path) else {
+                continue;
+            };
+            let same = dev
+                .tree
+                .get(y)
+                .is_some_and(|here| here.kind.same_content(&n.kind));
+            if same && !s.device.has(y) && !adopted.contains_key(&y) {
+                adopted.insert(y, *x);
+            }
+        }
+        if adopted.is_empty() {
+            return;
+        }
+        dev.tree.renumber(&adopted);
+        if let Some(d) = devs.get_mut(name) {
+            d.tree.renumber(&adopted);
+        }
     }
 
     /// R22 part 1: "No id is given out twice". An item the outcome puts on

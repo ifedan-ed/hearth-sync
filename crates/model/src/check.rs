@@ -2149,7 +2149,19 @@ fn synced_rows_unexplained(
         if on_hearth && on_device {
             continue;
         }
-        let explained = here.iter().any(|q| listings.explains_device(q))
+        // A row whose entry Hearth no longer has, with nothing of the
+        // device's at its path, can remove nothing: the danger is a row
+        // of an entry Hearth still has, which reads as the person's
+        // delete (seed 8712). Such rows stay for a listed item that the
+        // person renamed (the merge keeps its old synced state: seed
+        // 1367, a name Hearth refuses).
+        let harmless = d
+            .synced
+            .id_at(row)
+            .is_some_and(|id| server.path_of(id).is_none())
+            && here.is_empty();
+        let explained = harmless
+            || here.iter().any(|q| listings.explains_device(q))
             || listings.explains_hearth(row)
             || hearth_path.is_some_and(|p| listings.explains_hearth(p));
         if !explained {

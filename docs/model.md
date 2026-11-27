@@ -593,10 +593,37 @@ failure stays. The shrunk scenario's text is what the archive keeps.
    every engine the documents allow, not only for the stand-in.
 6. Add its row to the tables above.
 
+## What is left
+
+Of the model's review (docs/reviews/2026-11-27-model.md on the branch
+review-model), every finding that blocked or had to be fixed soon is
+answered; of its notes these remain, each said here so that nobody takes
+the gap for strength:
+
+- Note 36, in part: the generator has one mount besides home (`Team`),
+  so nothing generated meets R1's count across two shares or a move
+  between two mounts; and a mount's rights never change during a run (a
+  403 after the rights changed, R18, 7.3). Both need the stand-in to
+  learn them first.
+- Note 40, in part: the seventeen checker faults archived before this
+  work are still held by `passes` alone; companions one change away are
+  written for the faults of this work (findings 1, 2, 6; seed 60).
+- Note 23's last point is ended by R50; note 32's limits are listed
+  above.
+- The readings M20 (a conflict name that cannot fit), M21 (a move into
+  a folder Hearth refuses) and M22 (R52's accepted risk with a later
+  content) wait for the plan's owner (docs/contract-questions.md).
+- I1's "the computer's trash" is a record of what entered it; how long
+  it keeps a file is outside the model (sync.md 2, the limits).
+- R46's "only for a cursor that moved since the last ack" and the
+  rotation's age, and R19's unknown hashes, are not in a trace.
+
 ## Running
 
     /usr/local/bin/loadwait cargo test -p hearth-sync-model -j 4
     MODEL_SEEDS=5000 MODEL_FIRST_SEED=0 cargo test -p hearth-sync-model --release --test properties
+    MODEL_SEEDS=2000 MODEL_REQUIRE_CELLS=1 cargo test -p hearth-sync-model --release --test properties
+    MODEL_DIGESTS=/src/digests-1.txt ... ; MODEL_DIGESTS=/src/digests-2.txt ... ; cmp digests-1.txt digests-2.txt
 
 (Here through `ci/cargo.sh`, which passes these settings on.) The
 property test shrinks and prints the first failing seed of each kind;

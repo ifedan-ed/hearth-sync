@@ -509,18 +509,30 @@ fn visible(trace: &Trace, after: &Snapshot) -> BTreeMap<Hash, usize> {
     seen
 }
 
+/// The disk of device `d` named `name` as a restore finds it: as it is
+/// when its root is there; as it was last seen when the root is away,
+/// since its files come back with it (the review's finding 17); none
+/// when the root was replaced, since those files went with the old root
+/// (seeds 387, 869).
+fn disk_at_restore<'a>(
+    name: &str,
+    d: &'a crate::trace::DeviceView,
+    last_disk: &'a BTreeMap<String, Shared>,
+) -> Option<&'a Shared> {
+    match d.root {
+        RootState::Present => Some(&d.tree),
+        RootState::Missing => last_disk.get(name),
+        RootState::Replaced => None,
+    }
+}
+
 /// The live files after a restore: what the restored Hearth holds and
-/// every disk holds, each counted as the most any one side holds it; a
-/// disk whose root is away is counted as it was last seen, since its
-/// files come back with it (the review's finding 17).
+/// every disk holds ([`disk_at_restore`]), each counted as the most any
+/// one side holds it.
 fn live_after_restore(after: &Snapshot, last_disk: &BTreeMap<String, Shared>) -> Live {
     let mut live = after.server.tree.hash_counts();
     for (name, d) in &after.devices {
-        let disk = if d.root == RootState::Present {
-            Some(&d.tree)
-        } else {
-            last_disk.get(name)
-        };
+        let disk = disk_at_restore(name, d, last_disk);
         for (h, n) in disk.map_or_default(|t| t.hash_counts()) {
             let e = live.entry(h).or_insert(0);
             *e = (*e).max(n);
@@ -810,11 +822,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // per disk that holds it (seed 56).
                 let mut copies = step.after.server.tree.hash_counts();
                 for (name, d) in &step.after.devices {
-                    let disk = if d.root == RootState::Present {
-                        Some(&d.tree)
-                    } else {
-                        last_disk.get(name)
-                    };
+                    let disk = disk_at_restore(name, d, &last_disk);
                     for (h, n) in disk.map_or_default(|t| t.hash_counts()) {
                         *copies.entry(h).or_insert(0) += n;
                     }

@@ -1209,9 +1209,13 @@ fn i8_judges_the_synced_tree_and_both_sides() {
         Guarantee::I8,
         "the device to hold",
     );
+    // A row of an entry Hearth has (7, at `g` with c2) that the device
+    // does not hold: at the next merge it reads as the person's delete.
     let extra = World {
-        synced: vec![("f", "c1", 1), ("gone", "c1", 7)],
-        ..synced_f()
+        hearth: vec![("f", "c1", 1), ("g", "c2", 7)],
+        disk: vec![("f", "c1"), ("g", "c2")],
+        synced: vec![("f", "c1", 1), ("g", "c2", 7), ("old-g", "c2", 7)],
+        ..World::default()
     };
     one(
         &trace(&extra, vec![(Event::Settled, extra.clone())]),

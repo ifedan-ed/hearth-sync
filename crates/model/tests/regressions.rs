@@ -2026,3 +2026,93 @@ fn seed_924_a_new_id_only_in_a_round_that_goes_ahead() {
          settle",
     );
 }
+
+/// Seeds 387 and 869 (I1 reported wrongly). A checker fault, in
+/// `outcome::check_versions`, made by this work: a restore counted the
+/// disk of a root that had been replaced as coming back (as finding 17
+/// asks for a root that is away); but a replaced root's files went with
+/// it, by an act outside the engine. Fixed: only a missing root's disk
+/// comes back.
+#[test]
+fn seed_387_869_a_replaced_roots_files_do_not_come_back_with_a_restore() {
+    passes(
+        "device \"Phone-1\" ext4 -18000",
+        "\"Phone-1\" create \"n1\" c17\n\
+         fault \"Phone-1\" root-replaced\n\
+         admin restore\n\
+         confirm \"Phone-1\"\n\
+         settle",
+    );
+    passes(
+        "device \"Desk\" ntfs -18000",
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c6\n\
+         fault \"Desk\" root-replaced\n\
+         admin restore\n\
+         confirm \"Desk\"\n\
+         settle",
+    );
+}
+
+/// Seed 1367 (I8 reported wrongly). A checker fault, in `check_i8`, made
+/// by this work (finding 18's rule): an edited file the person renamed to
+/// a name Hearth refuses keeps its old synced row (the merge keeps a
+/// listed item's synced state), and Hearth then deleted the entry; the
+/// row was called unexplained. A row of an entry Hearth no longer has,
+/// with nothing of the device's at its path, can remove nothing; the rule
+/// is for rows of entries Hearth still has (seed 8712).
+#[test]
+fn seed_1367_a_row_of_an_entry_hearth_no_longer_has() {
+    passes(
+        "device \"Lap\" ext4 +19800\n\
+         device \"Desk\" ntfs +3600",
+        &format!(
+            "web mkdir \"d1\"\n\
+             web mkdir \"d6\"\n\
+             web create \"d6/n3\" c33\n\
+             fault \"Desk\" offline\n\
+             \"Desk\" edit \"d6/n3\" c136\n\
+             \"Desk\" rename \"d6/n3\" \"d6/{}\"\n\
+             \"Lap\" rename \"d6/n3\" \"d1/n5\"\n\
+             web retype \"d1\" c139\n\
+             settle",
+            "a".repeat(251)
+        ),
+    );
+}
+
+/// Seed 1685 (I10 reported). A stand-in fault, made by this work: the
+/// files of a departed share were put back into the round's outcome only
+/// after the no-trash keep-back had looked at it, which took them for
+/// removals and listed them `no_trash`. Fixed: the keep-back comes after.
+#[test]
+fn seed_1685_a_departed_share_is_no_removal() {
+    passes(
+        "device \"Lap\" ntfs +3600\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+        "\"Lap\" create \"Team/n2\" c67\n\
+         admin share-leave \"Team\"\n\
+         fault \"Lap\" no-trash\n\
+         settle",
+    );
+}
+
+/// Seed 131 (the mass-change guard reported). A stand-in fault: after a
+/// restore two devices hold the same files, and the one that syncs
+/// second adopts Hearth's (3.5: "equal hash -> adopt as one node, no
+/// transfer"); the stand-in took its own files off the disk for one step
+/// and put Hearth's ids back the next, which a reader would see, and the
+/// guard counted as sixty deletes. Fixed: the disk's node takes the
+/// adopted id, and nothing on the disk moves.
+#[test]
+fn seed_131_an_adoption_moves_nothing_on_the_disk() {
+    let mut ops = String::from("web mkdir \"d9\"\n");
+    for i in 2..62 {
+        let _ = writeln!(ops, "web create \"d9/n{i}\" c{i}");
+    }
+    ops.push_str("admin restore\nsettle");
+    passes(
+        "device \"Lap\" ntfs +3600\ndevice \"Desk\" apfs +19800",
+        &ops,
+    );
+}
