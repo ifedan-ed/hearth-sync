@@ -55,6 +55,25 @@ moved. Not merged; waits for its review.
   mkdir_answer_was_lost_stays_deleted`, `a_folder_renamed_after_its_mkdir_
   answer_was_lost_is_moved_on_hearth`, `a_rename_after_a_moves_answer_
   was_lost_is_kept`.
+- The lead's kill stage, F2 (nested folder moves ended `Stuck`, folders
+  made again): a deep folder `f` taken out to the top, then an ancestor
+  `d` of its old place put inside it, then the old top folder `a` put
+  inside it too. Planned before `f`'s move reached Hearth, the moves of
+  `d` and `a` would put each into itself on Hearth, and the planner took
+  every such cycle for row C (a move against a move, Hearth's place
+  wins) and undid the person's moves on the device. A cycle on Hearth is
+  row C only when a folder on the way up moved on Hearth since the base;
+  otherwise a folder on the way that the person moved elsewhere holds
+  the target inside the moving one for now, and the move waits for that
+  folder's move (`remote_cycle`, `RemoteCycle::WaitsFor`). The device's
+  tree has no cycle, so such a folder always exists and its move goes
+  first. Regressions: `faults::nested_folder_moves_out_and_back_in_are_
+  sent_in_an_order_that_exists` (fails on 14f384a: the moves were undone)
+  and `nested_folder_moves_with_steps_between_them_are_sent` (steps of
+  the engine between the moves: 1, 2, 3, 5, 8, 13). The `Stuck` rows and
+  the folders made again by `mkdir` on the device in the lead's trace
+  were not reproduced apart from this; whether they were this fault's
+  consequence under continued churn is for the lead's rerun to show.
 
 ## 2026-11-27: the review's blocking faults and the lost file of the kill stage (core-fix)
 

@@ -1125,3 +1125,88 @@ fn a_rename_after_a_moves_answer_was_lost_is_kept() {
     assert_eq!(w.fs.read_file(&["c.txt"]).as_deref(), Some(&b"a"[..]), "the person's rename was undone");
     assert_eq!(w.remote.read_path(&["c.txt"]).as_deref(), Some(&b"a"[..]));
 }
+
+/// The folders of the lead's kill stage, F2, by their roles: `a` (the old
+/// top folder) holds `b/c/d`; `d` holds `e/f`; `f` holds `g/h`, and `h`
+/// a file. Returns the world and an engine with all of it synced.
+fn nested_for_f2(seed: u64) -> (World, Engine<MemStore>) {
+    synced(
+        seed,
+        VolumeRules::LINUX,
+        &[
+            (&["a", "b", "c", "d", "e", "f", "g", "h", "x.txt"], b"x"),
+            (&["a", "b", "c", "k.txt"], b"k"),
+        ],
+    )
+}
+
+/// The three moves of F2, in the person's order: a deep folder taken out
+/// to the top (`f` becomes `top`); an ancestor of its old place put inside
+/// it (`d` becomes `top/g/h/d2`); the old top folder put inside it too
+/// (`a` becomes `top/a2`).
+const F2_MOVES: [(&[&str], &[&str]); 3] = [
+    (&["a", "b", "c", "d", "e", "f"], &["top"]),
+    (&["a", "b", "c", "d"], &["top", "g", "h", "d2"]),
+    (&["a"], &["top", "a2"]),
+];
+
+/// The tree both sides must end with after the three moves.
+fn assert_f2_end(w: &World, e: &Engine<MemStore>) {
+    assert_converged(w, e);
+    let stuck: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .filter(|p| p.kind == crate::tree::ProblemKind::Stuck)
+        .collect();
+    assert!(stuck.is_empty(), "{stuck:?}");
+    assert!(!w.fs.exists(&["a"]), "a folder the person moved away was made again");
+    assert_eq!(
+        w.remote.read_path(&["top", "g", "h", "x.txt"]).as_deref(),
+        Some(&b"x"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["top", "a2", "b", "c", "k.txt"]).as_deref(),
+        Some(&b"k"[..])
+    );
+    assert!(w.remote.id_at(&["top", "g", "h", "d2", "e"]).is_some());
+}
+
+/// F2 from the lead's kill stage: the three moves made before the engine
+/// reads any of them. They ended `Stuck` ("waiting for another item that
+/// cannot change"), the old top folder was never moved on Hearth, and
+/// folders the person had moved away were made again on the device. A
+/// plan exists: moves on Hearth in an order that never puts a folder
+/// inside itself (`f` out first, then `d` into it, then `a`).
+#[test]
+fn nested_folder_moves_out_and_back_in_are_sent_in_an_order_that_exists() {
+    let (mut w, mut e) = nested_for_f2(9150);
+    for (from, to) in F2_MOVES {
+        w.fs.rename(from, to);
+    }
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_f2_end(&w, &e);
+}
+
+/// F2 with the engine's steps between the person's moves: after each
+/// move, a few steps, so the moves meet plans at every stage.
+#[test]
+fn nested_folder_moves_with_steps_between_them_are_sent() {
+    for steps in [1usize, 2, 3, 5, 8, 13] {
+        let (mut w, mut e) = nested_for_f2(9151);
+        for (from, to) in F2_MOVES {
+            // A watcher tells both folders: the one left and the one
+            // entered.
+            rename_on_device(&mut w, &mut e, from, to);
+            let entered = crate::names::LocalPath::from_strs(&to[..to.len() - 1]);
+            e.notify(Event::FolderChanged(entered));
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("ok");
+            }
+        }
+        settle(&mut w, &mut e);
+        assert_f2_end(&w, &e);
+    }
+}
