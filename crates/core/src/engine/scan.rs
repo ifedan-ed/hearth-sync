@@ -44,7 +44,10 @@
 //! was away waits for a watcher event. A folder the disk refuses to list
 //! for another reason is listed and kept (`Engine::unread`), and read
 //! again on the slow timer or a hint until a read succeeds, which takes
-//! the listing away.
+//! the listing away. A file the system refuses the engine reading is
+//! listed at once and read again the same way (E22); its picture keeps no
+//! hash meanwhile, and a picture with no hash is never planned as clean:
+//! a pass that meets one makes sure its read is queued or listed.
 //!
 //! Matching, in the plan's order: same folder and name key is the same
 //! node, whatever its file id (rule 1 and 2: editors save by rename); a
@@ -854,6 +857,7 @@ impl<S: Store> Engine<S> {
                 self.root_away_hashing(n);
                 return Ok(());
             }
+            Err(FsError::PermissionDenied) => return self.read_refused(n, now),
             Err(_) => {
                 self.retry_hash(n, now)?;
                 return Ok(());
@@ -865,6 +869,7 @@ impl<S: Store> Engine<S> {
                 self.root_away_hashing(n);
                 return Ok(());
             }
+            Err(FsError::PermissionDenied) => return self.read_refused(n, now),
             Err(_) => {
                 self.retry_hash(n, now)?;
                 return Ok(());
@@ -883,6 +888,7 @@ impl<S: Store> Engine<S> {
         row.exec = before.exec;
         row.hash = Some(hash);
         self.hash_tries.remove(&n);
+        self.refused_reads.remove(&n);
         let mut b = vec![Write::PutLocal(row), Write::MarkDirty(n)];
         self.clear_problem(n, &mut b);
         self.commit(b)?;
@@ -910,6 +916,23 @@ impl<S: Store> Engine<S> {
         self.pause = Some(PauseReason::RootUnavailable);
     }
 
+    /// The system refused the engine reading a file (E22): it is listed at
+    /// once, its picture keeps no hash (so the planner never takes it for
+    /// clean), and it is read again on the slow timer and whenever its
+    /// folder is read, until it is read or gone. Not a try of a file that
+    /// keeps changing: the refusal says nothing about that.
+    fn read_refused(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
+        self.hash_tries.remove(&n);
+        self.refused_reads.insert(n);
+        let w = self.problem_write(
+            Subject::Node(n),
+            ProblemKind::Refused,
+            "the system refused access to this item: it is read again when it may be".into(),
+            now,
+        )?;
+        self.commit(vec![w])
+    }
+
     /// Folders whose read the disk refused (`unread`) go back into the
     /// scan queue: the slow timer's turn for them. They stay in `unread`
     /// until a read succeeds, which takes their listing away.
@@ -920,6 +943,8 @@ impl<S: Store> Engine<S> {
                 .and_modify(|r| *r |= recursive)
                 .or_insert(recursive);
         }
+        // And the files the system refused (E22).
+        self.hash_queue.extend(self.refused_reads.iter().copied());
     }
 
     fn retry_hash(&mut self, n: NodeId, now: i64) -> EngineResult<()> {

@@ -285,6 +285,10 @@ pub struct Engine<S: Store> {
     /// read again on the slow timer or a hint, so a change inside them
     /// is not lost with the hint (E21). Rebuilt by a start's full scan.
     unread: BTreeMap<NodeId, bool>,
+    /// Files the system refused the engine reading (E22): listed, and
+    /// read again on the slow timer or a read of their folder. Rebuilt
+    /// by a start's full scan, which reads every file with no hash.
+    refused_reads: BTreeSet<NodeId>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
@@ -364,6 +368,7 @@ impl<S: Store> Engine<S> {
             full_scans_done: 0,
             hash_queue: BTreeSet::new(),
             unread: BTreeMap::new(),
+            refused_reads: BTreeSet::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
@@ -714,6 +719,7 @@ impl<S: Store> Engine<S> {
         self.missing.remove(&n);
         self.hash_queue.remove(&n);
         self.unread.remove(&n);
+        self.refused_reads.remove(&n);
         self.hash_tries.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);

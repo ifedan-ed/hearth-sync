@@ -1957,3 +1957,50 @@ fn e21_a_folder_whose_read_failed_is_read_again_on_the_slow_timer() {
         e.observe().expect("ok").problems
     );
 }
+
+/// E22 from the simulator (quick seed 125): a file edited while the
+/// system refused the engine reading it was never read again once the
+/// refusal was lifted: each refused read counted as a file still being
+/// written, the planner took the picture with no hash as "not ready" and
+/// cleared its listing, and nothing queued another read. Now the refusal
+/// is listed at once, the file is read again on the slow timer and on a
+/// read of its folder, and its edit reaches Hearth.
+#[test]
+fn e22_an_edit_under_a_refused_path_is_read_again() {
+    for by_hint in [false, true] {
+        let (mut w, mut e) = synced(9221, VolumeRules::LINUX, &[(&["t", "f5.txt"], b"c2")]);
+        let f5 = crate::names::LocalPath::from_strs(&["t", "f5.txt"]);
+        w.fs.denied.push(f5);
+        w.fs.write(&["t", "f5.txt"], b"c5");
+        let t = crate::names::LocalPath::from_strs(&["t"]);
+        e.notify(Event::FolderChanged(t.clone()));
+        settle(&mut w, &mut e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(
+            problems.iter().any(|p| p.path == "t/f5.txt"
+                && p.kind == crate::tree::ProblemKind::Refused
+                && p.reason.starts_with("the system refused access")),
+            "listed at once: {problems:#?}"
+        );
+        assert_eq!(
+            w.remote.read_path(&["t", "f5.txt"]).as_deref(),
+            Some(&b"c2"[..])
+        );
+        w.fs.denied.clear();
+        if by_hint {
+            e.notify(Event::FolderChanged(t));
+        } else {
+            let retry = e.config().problem_retry_s;
+            w.clock
+                .advance(i64::try_from(retry).expect("small") * 1_000_000_000 + 1);
+        }
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.remote.read_path(&["t", "f5.txt"]).as_deref(),
+            Some(&b"c5"[..]),
+            "by hint: {by_hint}"
+        );
+        assert!(e.observe().expect("ok").problems.is_empty());
+    }
+}

@@ -2,6 +2,28 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: E22, a file the engine may not read is listed and read again (core-fix)
+
+- E22's cause (quick seed 125): with the system refusing the engine
+  reading `f5.txt`, each refused hash counted as a file still being
+  written; the planner took the picture with no hash as `NotReady`,
+  cleared the node's listing with its dirty mark, and nothing queued
+  another read, so the edit was never sent once the refusal ended. Now
+  a hash refused `PermissionDenied` lists the file at once (`Refused`,
+  "the system refused access to this item: ..."), keeps it in
+  `Engine::refused_reads`, and reads it again on the slow timer and on
+  any read of its folder, until it is read or gone (`read_refused`). A
+  `NotReady` decision no longer clears the node's listing, and a file
+  of the device with no hash and no listing has its read queued by the
+  pass that meets it: a picture without a hash never settles clean.
+- The test kit's disk gains `denied` (paths refused `PermissionDenied`
+  for listings, looks and reads).
+- Regression: `faults::e22_an_edit_under_a_refused_path_is_read_again`
+  (listed at once; read again by the slow timer, and by a hint for its
+  folder). Fails on the old engine ("listed at once: []"). The seed
+  replays `ok` in the scratch worktree. 20,000 cases of the random-run
+  properties pass (also after E21 and F4).
+
 ## 2026-11-27, night: E21, no read loses its work when the root goes (core-fix)
 
 - E21's cause (quick seed 103, reproduced in the core test kit first):

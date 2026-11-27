@@ -51,6 +51,10 @@ pub struct FakeFs {
     pub fail_at: Option<(usize, FsError)>,
     /// The next call of this name fails with this error, once.
     pub fail_call: Option<(&'static str, FsError)>,
+    /// Paths the engine may not read: a listing, a look at or a read of
+    /// one of them or anything below is refused `PermissionDenied`, as a
+    /// system's access rules refuse it, until it is taken out again.
+    pub denied: Vec<LocalPath>,
 }
 
 impl FakeFs {
@@ -79,6 +83,7 @@ impl FakeFs {
             calls: Vec::new(),
             fail_at: None,
             fail_call: None,
+            denied: Vec::new(),
         }
     }
 
@@ -104,6 +109,14 @@ impl FakeFs {
             }
         }
         used
+    }
+
+    /// `PermissionDenied` for a path at or below one of `denied`.
+    fn check_denied(&self, path: &LocalPath) -> FsResult<()> {
+        if self.denied.iter().any(|d| path.0.starts_with(&d.0)) {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(())
     }
 
     fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
@@ -393,6 +406,7 @@ impl Fs for FakeFs {
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
         self.check_fault("list_dir")?;
+        self.check_denied(dir)?;
         let i = self.resolve(dir)?.ok_or(FsError::NotFound)?;
         let Content::Dir(m) = &self.inodes[&i].content else {
             return Err(FsError::NotAFolder);
@@ -407,6 +421,7 @@ impl Fs for FakeFs {
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
         self.check_fault("stat")?;
+        self.check_denied(path)?;
         match self.resolve(path) {
             Ok(Some(i)) => Ok(Some(self.meta_of(i))),
             Ok(None) | Err(FsError::NotAFolder) => Ok(None),
@@ -416,6 +431,7 @@ impl Fs for FakeFs {
 
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
         self.check_fault("read")?;
+        self.check_denied(path)?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         match &self.inodes[&i].content {
             Content::File(b) => {
