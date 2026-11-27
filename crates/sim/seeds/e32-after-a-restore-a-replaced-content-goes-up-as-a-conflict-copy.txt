@@ -1,0 +1,25 @@
+# found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 43, shrunk 52 -> 15 ops), as E32 in docs/sim-findings.md:
+# Desk's person edits d1/f5.txt to c9, its upload's answer is lost, then edits it to c10; Hearth is restored from its backup; Desk then sends c9 up as a conflict copy, a content its own person had replaced (the model's I7).
+# outcome: I7 convergence and quiescence[Model] @"d1/f5 (conflict Lap, 2026-11-25 09.03.22).txt"
+# detail: expected content c9 gone: a person replaced or deleted it after seeing it; found it is on Hearth again
+# status: open
+hearth-sync-scenario 1
+seed 43
+device "Lap" apfs -18000
+device "Desk" apfs +3600
+---
+web mkdir "d1"
+web create "d1/f2.txt" c1
+web create "d1/f3.txt" c2
+web create "f4.txt" c3
+web create "d1/f5.txt" c4
+web create "f6.txt" c5
+settle
+"Desk" edit "d1/f3.txt" c6
+"Lap" edit "d1/f2.txt" c7
+web rename "d1" "d1/d1"
+web delete "d1/f2.txt"
+"Desk" edit "d1/f5.txt" c9
+fault "Desk" lose-answer 1
+"Desk" edit "d1/f5.txt" c10
+admin restore
