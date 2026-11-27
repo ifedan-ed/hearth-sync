@@ -53,6 +53,10 @@
 //! - kill: the device's process dies at this request, half the time after
 //!   Hearth acted.
 //!
+//! The link is also where an upload's announced hash is compared with the
+//! bytes the engine handed over (I5), before anything on the way can
+//! alter them.
+//!
 //! The link also keeps what the engine was told, so the engine's own I3
 //! function can be asked: an etag or hash the engine conditions a write
 //! on must be one an answer gave it. What I3 means for the world (which
@@ -319,6 +323,9 @@ pub struct Link {
     seen_etags: BTreeSet<(RemoteId, Etag)>,
     seen_hashes: BTreeSet<(RemoteId, Hash)>,
     i3: Vec<Violation>,
+    /// Requests whose announced hash was not the hash of the bytes the
+    /// engine handed over (I5), by path, until taken.
+    misannounced: Vec<(Option<String>, String)>,
 }
 
 fn lost(why: &str) -> RemoteError {
@@ -371,6 +378,7 @@ impl Link {
             seen_etags: BTreeSet::new(),
             seen_hashes: BTreeSet::new(),
             i3: Vec::new(),
+            misannounced: Vec::new(),
         }
     }
 
@@ -382,6 +390,12 @@ impl Link {
     /// Takes the I3 violations found since the last call.
     pub fn take_i3(&mut self) -> Vec<Violation> {
         std::mem::take(&mut self.i3)
+    }
+
+    /// Takes the uploads found since the last call whose announced hash
+    /// was not that of their bytes: the path, and what was found.
+    pub fn take_misannounced(&mut self) -> Vec<(Option<String>, String)> {
+        std::mem::take(&mut self.misannounced)
     }
 
     /// The numbered faults that happened since the last call, by word.
@@ -726,6 +740,24 @@ impl Link {
         };
         // What left Hearth for good before this request is not its doing.
         let _ = self.hearth.borrow_mut().take_gone_for_good();
+        // I5, the upload's half: the hash announced is the hash of the
+        // bytes handed over. Judged here, on what the engine gave the
+        // link, before any fault of the way alters the body: Hearth would
+        // refuse a wrong one too (which is why no wrong version arrives),
+        // but an engine that announces one hash and sends other bytes has
+        // broken the guarantee whether or not anything stops it.
+        if let Some((body, hash)) = req.announced()
+            && Hash::of(body) != hash
+        {
+            self.misannounced.push((
+                log.path.clone(),
+                format!(
+                    "{} announced {hash} for bytes that hash to {}",
+                    log.name,
+                    Hash::of(body)
+                ),
+            ));
+        }
         let (r, fate) = self.deliver(n, req);
         log.left_for_good = self.hearth.borrow_mut().take_gone_for_good();
         log.outcome = match (&r, fate) {
@@ -1181,5 +1213,29 @@ impl Remote for Link {
             }),
             Answer::Have
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::WorldTime;
+    use crate::hearth::rid;
+
+    /// I5, the upload's half: an upload announced with another hash than
+    /// its bytes' is found at the link, whether or not Hearth refuses it.
+    #[test]
+    fn an_upload_announced_with_another_hash_is_found() {
+        let hearth = Rc::new(RefCell::new(Hearth::new(WorldTime::new(), 1, &[])));
+        let root = rid(hearth.borrow().at_path("").expect("the home root"));
+        let mut link = Link::new(hearth, 1, "Lap", Rc::new(Cell::new(false)));
+        let right = link.create_file(&root, "a", b"bytes", Hash::of(b"bytes"), 0, false);
+        assert!(right.is_ok());
+        crate::testing::assert_none(&link.take_misannounced());
+        let wrong = link.create_file(&root, "b", b"other bytes", Hash::of(b"bytes"), 0, false);
+        assert!(wrong.is_err(), "Hearth refuses it too");
+        let found = link.take_misannounced();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0.as_deref(), Some("b"));
     }
 }

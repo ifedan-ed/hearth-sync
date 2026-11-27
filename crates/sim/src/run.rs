@@ -612,6 +612,7 @@ impl<'r> World<'r> {
         let logged = dev.link.take_log();
         let i3 = dev.link.take_i3();
         let breaches = dev.disk.take_breaches();
+        let misannounced = dev.link.take_misannounced();
         let replaced = dev.disk.take_replaced();
         for word in dev
             .link
@@ -643,6 +644,14 @@ impl<'r> World<'r> {
         self.find_engine(&name, i3);
         for b in breaches {
             self.find(Judge::World, Some(&name), found("I1", b));
+        }
+        for (path, detail) in misannounced {
+            let x = Found {
+                guarantee: "I5",
+                path,
+                detail,
+            };
+            self.find(Judge::World, Some(&name), x);
         }
         if let Some(e) = other_error {
             self.find(

@@ -368,11 +368,38 @@ Not run: the merge set (2,000 seeds) and the nightly set. On an engine
 that does not follow the rulings yet they would list the same classes
 many times over; they belong to the second stage.
 
-Determinism (I13): DETERMINISM
+Determinism (I13): `hearth-sim determinism --count 50 --model` (each of
+50 seeds run twice, both judges): 0 differed. The quick set itself was
+run three times in separate processes on the last code: the same 88
+seeds, the same outcomes, the same 135,462 engine steps.
 
 ## The mutation check
 
-MUTANTS
+`MUTANT_SEEDS=30 tools/mutants.py` on this branch (the engine of main):
+every named scenario (208) and 30 seeds, both judges, each mutant's
+outcomes compared with a baseline taken on the unmutated tree (238
+scenarios, 68 of them failing there for the reasons above).
+
+| Mutant | Meant for | Verdict | Caught by |
+| --- | --- | --- | --- |
+| the unmutated engine | | NOT CAUGHT, as it must be | |
+| skip-download-hash (a download is put in place unverified) | I5, I4 | CAUGHT AS MEANT | `nextcloud/engine/checksum-validation` and seeds 2, 4, 19, 27: R27's second rule by the world's judge (the synced content became one the disk never held), the world's I5, the engine's I4, the model's I5 |
+| drop-conflict-copy (the replaced, unsynced file is held, never made a conflict copy) | I2, I9 | CAUGHT AS MEANT | the world's I2 in six scenarios (`nextcloud/engine/server-mtime-only`, `world/offline-for-a-month`, two of the double-fault family, a seed): content not recorded as synced moved to the holding area |
+| ignore-precondition (a 412 on an upload taken as success) | I1, I2, I3, I8 | CAUGHT AS MEANT | the world's I3 in 51 scenarios, every conflict scenario among them (`edit-both-sides`, `edit-three-devices`, `precondition-rediscovery`, ...): a write removed a version the device had not agreed on |
+| no-fsync-before-swap (a download renamed into place unflushed) | I4, I1, I8 | CAUGHT AS MEANT | `nextcloud/guards/root-vanishes` and seeds 5, 23: the engine's I4 and the model's I4 (a torn file at a real name after the disk was cut) |
+| folder-delete-ignores-412 | I8, I1, I3 | CAUGHT AS MEANT | `nextcloud/deletes/delete-dir-with-new-file`: I8 by the world's comparison and by the model |
+| skip-upload-rehash (an upload not compared with the hash taken at rest) | I5 | CAUGHT OTHERWISE in the first run: by I8 alone (`world/file-changes-while-it-is-read`, seed 18: the file never arrives, because Hearth refuses bytes that do not match their announced hash). No judge looked at what the engine announced. One does now: the link compares every upload's announced hash with the bytes handed over (I5, `link::tests::an_upload_announced_with_another_hash_is_found`). RERUN | |
+| missing-root-as-empty (a root that cannot be listed read as emptied) | I6 | NOT CAUGHT | nothing: no outcome changes. As the review found, this mutant does no harm: the engine pauses by its other guards (at start-up and in the scan of the root) and sends no delete. It says nothing about the judge of I6 either way. That judge is shown otherwise: by its unit test (`judge::tests::no_delete_is_sent_while_the_root_is_not_there`) and by firing on the real engine in seeds 47 and 183 (E19). A mutant that takes out every guard is owed, on the merged engine |
+
+Three of these were not caught at all at the review (skip-download-hash,
+drop-conflict-copy, no-fsync-before-swap); what changed is the judges
+(R27's second rule, the world's I2) and that the scenarios written for
+them now meet their faults.
+
+Owed on the merged engine: the tool's patches match engine source text
+and stop loudly when it no longer applies; the mutant that removes every
+root guard; and the two the rulings name (R27: a blind retry with the
+refusal's etag; the synced hash set from the feed without a download).
 
 ## Closed
 

@@ -72,7 +72,15 @@ through `ci/cargo.sh`, build volume of this worktree):
 - `clippy -p hearth-sync-sim --features model --all-targets -- -D
   warnings` with the pedantic set (the crate's own lint table): clean.
   `fmt --all --check`: clean.
-- FINALCHECKS
+- `determinism --count 50 --model`: 50 seeds run twice, 0 differed.
+  The quick set run three times in separate processes gave the same
+  outcomes and step counts.
+- `clippy --workspace --all-targets -- -D warnings` (the build without
+  the feature, as CI runs it): clean.
+- The mutation check (`MUTANT_SEEDS=30 tools/mutants.py`, 208 named
+  scenarios and 30 seeds per mutant): the unmutated engine NOT CAUGHT;
+  five of seven mutants CAUGHT AS MEANT (three of them were not caught
+  at all at the review); MUTANTSLINE
 
 Waiting for the other two branches (then: rebase, adapt, run the full
 sets, rewrite the three lists):

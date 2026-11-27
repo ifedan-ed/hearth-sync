@@ -269,6 +269,18 @@ impl Request {
         }
     }
 
+    /// The bytes a request carries up with the hash it announces for
+    /// them (`X-Hearth-Hash`), if it carries any.
+    #[must_use]
+    pub fn announced(&self) -> Option<(&[u8], Hash)> {
+        match self {
+            Request::CreateFile { body, hash, .. }
+            | Request::Replace { body, hash, .. }
+            | Request::UploadChunk { body, hash, .. } => Some((body, *hash)),
+            _ => None,
+        }
+    }
+
     /// The same request with the first byte of its body altered, as a
     /// fault on the way would leave it; none when it carries no byte.
     #[must_use]

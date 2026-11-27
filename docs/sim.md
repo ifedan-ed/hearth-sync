@@ -234,7 +234,7 @@ Three, and a fourth voice for the run itself:
 | I2 | | every step: a content not recorded as synced stays at a real name, or waits under a temporary name (R24), never in `held/`; at every settled point it is at a real name again | every step |
 | I3 | `i3_condition_seen` at every conditional write (R27: "not the guarantee") | every write Hearth carried out: what it removed from Hearth's current files is the device's synced content for that entry, by the entry's id (R27), for every file of a deleted folder too; and the synced content of an entry changes only to one the device's disk and Hearth both had | every write |
 | I4 | every step: a file at a real name holds a content that was whole somewhere | (Hearth is atomic by construction) | every step |
-| I5 | | every step: a file recorded as synced and unchanged since (id, size, both times) holds the recorded content | with I4 |
+| I5 | | every step: a file recorded as synced and unchanged since (id, size, both times) holds the recorded content; every upload: the hash announced is the hash of the bytes the engine handed over | with I4 |
 | I6 | every step: no delete in flight while the root is missing | every step: no delete sent while the root is missing, replaced or another volume's | while the root is missing |
 | I7 | | the settle bound (20,000 steps), or sooner one request for one path answered the same way a thousand times in a row (a loop); four quiet steps after every settle; quiet after a network change at a settled point (R25); an error or pause in those steps | after each settled point |
 | I8 | settle: the engine's three pictures | settle: every disk against Hearth's tree | settle |
@@ -382,7 +382,7 @@ scenarios.
     ci/cargo.sh run -p hearth-sync-sim --features model --release -- quick --model --shrink 0 --expect crates/sim/quick-expected.txt
     ci/cargo.sh run -p hearth-sync-sim --features model --release -- merge --model
     ci/cargo.sh run -p hearth-sync-sim --features model --release -- replay crates/sim/seeds/<file>.txt --model
-    ci/cargo.sh run -p hearth-sync-sim --features model --release -- seeds 17 --model --from-model
+    ci/cargo.sh run -p hearth-sync-sim --features model --release -- seeds 17 --model --from-model --tail 30
     ci/cargo.sh run -p hearth-sync-sim --features model --release -- determinism --count 50 --model
     tools/mutants.py                         the mutation check
 
@@ -431,7 +431,11 @@ keeps its guarantee and judge, replayed twice to prove the replay is
 exact, and with `--archive DIR` saved there with the commit, its outcome
 and `# status: open`. `hearth-sim replay <file>` prints its whole log.
 When the fault is fixed, the file's status becomes `fixed` and it is a
-regression test for ever (tests/archive.rs).
+regression test for ever (tests/archive.rs). `hearth-sim seeds <n>
+--tail <k>` runs a seed and prints its findings, its scenario and the
+last k telling lines of its log: what led to the first finding. A run
+that does not settle says in its finding what it was busy with (the
+request that repeats, or how its steps ended).
 
 ## The mutation check
 
