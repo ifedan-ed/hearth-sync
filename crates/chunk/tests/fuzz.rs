@@ -114,8 +114,8 @@ fn chunk_in_tiny_pieces(data: &[u8]) -> hearth_sync_chunk::ChunkedFile {
     chunker.finish()
 }
 
-/// The cutter's four phases end at HASH_START, MIN - 1, NORMAL - 1 and
-/// MAX; a piece that ends exactly on one of them is where a fault in
+/// The cutter's four phases end at `HASH_START`, `MIN - 1`, `NORMAL - 1` and
+/// `MAX`; a piece that ends exactly on one of them is where a fault in
 /// working out a phase's length would show. The six edge cases (cuts at
 /// MIN, NORMAL - 1, NORMAL and MAX - 1, and none at MIN - 1) and a run
 /// of zeros (cuts at MAX only, 21.3's table) are cut a byte at a time by
