@@ -189,13 +189,14 @@ outcome is a set. The model describes it by versions:
   once: it is known by Hearth's entry (R50; the review's finding 2, two
   spellings of one path, seed 14340), for a device's file the entry of
   the oldest place the person moved it from since the last settled
-  point (seed 3744). A device's act on a file outside sync retires
-  nothing of Hearth's where Hearth holds the same content: that is
-  another file (seed 2178). At each settled point the counts
+  point (seed 3744). What a rule let stay is live from the settled point as often as it is
+  visible, outside sync on a disk included (seed 2178). At each settled point the counts
   are brought down to what is visible, since two equal files made apart
   may have become one ("equal hash: adopt as one node"). A restore
   makes live exactly what is on any disk (a disk whose root is away as
   it was last seen: the review's finding 17) or in the restored Hearth;
+  a replaced root's original disk, back by `root-back`, brings back
+  everything it held (MQ7);
   a lost database makes live every file of that disk, as it was at the
   loss, that differs from Hearth (I12: differing files become conflict
   copies or go up again), compared with Hearth at every step until

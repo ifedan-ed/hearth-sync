@@ -156,6 +156,10 @@ struct Gen {
     /// `settle` (seed 2552: a mass pattern's own settle came while a root
     /// was away, and its confirmation answered nothing).
     away: Vec<String>,
+    /// The picture as of the last `settle`: what `admin restore` brings
+    /// Hearth back to (seed 6756: a folder made a file, then restored,
+    /// held its sixty files again, and their delete went unconfirmed).
+    at_settle: IdTree,
 }
 
 /// A random scenario for `seed`.
@@ -174,6 +178,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         has_mount: false,
         pending_confirm: false,
         away: Vec::new(),
+        at_settle: IdTree::new(),
     };
     let n_devices = 1 + g.rng.below(cfg.max_devices.max(1));
     let mut devices = Vec::new();
@@ -360,6 +365,7 @@ impl Gen {
             );
         }
         self.ops.push(Op::Settle);
+        self.at_settle = self.world.clone();
     }
 
     fn round(&mut self) {
@@ -730,6 +736,9 @@ impl Gen {
                 // answers each pause before the round settles, as the
                 // simulator's generator does (the lead's MG1).
                 let restored = op == AdminOp::Restore;
+                if restored {
+                    self.world = self.at_settle.clone();
+                }
                 self.ops.push(Op::Admin(op));
                 if restored {
                     return After::Confirm;
