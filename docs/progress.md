@@ -76,6 +76,84 @@ moved. Not merged; waits for its review.
   were not reproduced apart from this; whether they were this fault's
   consequence under continued churn is for the lead's rerun to show.
 
+For the owners of crates/fs, crates/remote and crates/sim: one public
+addition, `ids::FileId::NOT_ON_DISK` (what a base records as the local
+identity of a file no longer on disk when the device's own write is
+settled); no trait, answer or observation changed.
+
+Seen while writing F2's test, not changed: a hint for the root alone
+(`FolderChanged` of the root, not recursive) after the person moved a
+folder `a` into an existing, unchanged folder `top` reads the root, finds
+`a` missing and settles it as deleted, because nothing reads `top`; the
+folder's delete then goes to Hearth (into its trash) and the moved copy
+is only found at the next full scan. A real watcher names the folder
+entered as well (the test now does), but the module's promise ("whatever
+changed at or below the path it names is read") is wider than what
+`hint_folder` does for a non-recursive read. To be ruled or fixed.
+
+Next, in order (the brief's items 3 to 5; nothing of them is begun):
+
+1. R52 at Hearth 4f31298d (plan 3.7 "Taking a file away", 3.17 R52).
+   One commit per step, each with its tests:
+   a. The `Fs` interface gains one operation, `move_to_computer_trash
+      (at, original)`, and `FsError::NoTrash(reason)`; the core's fake
+      disk gets a trash (name, original path, bytes) and a "no trash"
+      switch; `guarantees::WorldHashes` gains the device's trash as a
+      place (a public type: list it for crates/sim and crates/model).
+      crates/fs on this branch is a placeholder (the real one is on
+      `client-int`): the freedesktop trash goes in as a module of its
+      own (`crates/fs/src/linux/trash.rs`: `$topdir/.Trash/$uid` or
+      `.Trash-$uid`, the home trash on the same volume, `.trashinfo`
+      made with O_EXCL and flushed, then `renameat2(RENAME_NOREPLACE)`
+      into `files/`, never a copy across volumes), for the client's
+      author to wire into its `Fs`.
+   b. The holding area goes: `HeldRow`, `HeldReason`, `PurgeBasis`,
+      `held` table, `purge_held` and its hash checks, `remove_held`,
+      `held_days`, `MetaKey::LastPurge`/`NextHeld`. A `recovered` table
+      (schema 4, migration from 3 drops `held` rows) and
+      `.hearthsync/recovered/`; `hold_recovered` (startup.rs) and
+      `clear_window_temp` (exec.rs) move there. At the first start an
+      old `.hearthsync/held/` is moved into `recovered/`, listed once,
+      nothing removed (test held-migrated).
+   c. Taking away: `download_examine` unlinks the synced old content on
+      a mount with `versions` (or an identical replacement) and trashes
+      it otherwise; `op_delete_local` renames to the operation's temp
+      name first, examines it like a replace (an edit: renamed back
+      without replacing, or beside as a conflict copy, row B), then
+      unlinks when the base carries a `trashed` marker
+      (`SyncedRow::trashed`, R37) and trashes in every other case
+      (`deleted`, a listing that lacked it, a mount without trash); an
+      unselected folder's files are current on Hearth (unlink). A
+      `NoTrash` answer: the item stays, listed `no_trash`, with
+      `Engine::remove_without_trash(node)` as the person's Remove; for
+      a replace the swap is undone and the new file dropped. The step
+      to the trash is a journalled state. The R1 guard pauses before
+      the plan's first removal (check it does). I1 and I2 in AGENTS.md
+      and the module headers change in the same commit.
+   d. With it, the findings: 4 (the `RemoteFile` basis goes with the
+      area), 7 (a single fault in the check after a swap keeps the file
+      under its journalled temp name and tries again; only R24 (e)'s
+      double fault goes to `recovered/`), 9 with T10c (the old content
+      in the computer's trash when the mount has no versions), 12 (the
+      v2 migration's `held` rows: moot once the table goes; the
+      migration test opens a database with `held` rows), 13 (no hash
+      checks remain), 17 (the second temp place beside a target on
+      another volume, or such a target listed), and 10 under R52 (a
+      temp folder that cannot be read pauses the engine with a listed
+      reason).
+2. R42 to R51 and R53 as each states the engine's part (sync.md
+   2011-2520 and 2739 on): R42 (`name_clash` with `other_name`; a
+   holder never moves; pairing by exact NFC name first after a lost
+   database), R43 (a folder kept for ignored files joins a folder of its
+   name from Hearth; a file waits), R44 (`holds_listed`; the kept folder
+   is never uploaded), R46 (the slow retry: writes only, once per period,
+   a lock's `until`), R47 (no wait opened in a swap's window), R48 and
+   R50 (nothing if R22 and R27 hold: check), R49 (the listing's cause),
+   R51 (the device's item steps aside under a conflict copy's name by a
+   rename of its own entry; two entries are never made one), R53.
+3. Findings 18, 19 and 41, the notes, then 15 (clippy pedantic for
+   crates/core and crates/store) in a commit of its own.
+
 ## 2026-11-27: the review's blocking faults and the lost file of the kill stage (core-fix)
 
 Branch core-fix from core-rulings at a6e7a02 (f6d546f, the uncompiled
