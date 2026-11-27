@@ -4,6 +4,17 @@ Choices with lasting effect, and why. Newest first.
 
 ## 2026-11-27: the chunker and the manifest (chunk)
 
+- Two pins for a while. `crates/chunk` is built against the contract
+  at Hearth ec0b0e5a (changelog (h) and (k)), and its test data is
+  copied from there; `CONTRACT` still names 5a7281a, which has no
+  section 21, because nothing that talks to a server implements
+  section 21 yet. The rule: no crate of the engine (crates/core,
+  crates/remote, crates/sim) uses `hearth-sync-chunk` until `CONTRACT`
+  names the crate's contract commit (ec0b0e5a or later), and the first
+  commit that adds such a use moves `CONTRACT` in the same commit. If
+  the contract moves on first, the crate's pin, its copied data and
+  this note move with it.
+
 - The gear table is derived at first use (`LazyLock`) from the rule
   21.3 states, not written as 256 literals: the source says what the
   contract says, and the vectors' `tableSha256` checks it.
