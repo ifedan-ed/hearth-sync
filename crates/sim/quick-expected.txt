@@ -1,0 +1,102 @@
+# Seeds of the quick set (hearth-sim quick --model --count 200 --first 0)
+# that fail for a known, written-up reason:
+#
+#   seed-<n> <finding> <outcome>
+#
+# <finding> is the id in docs/sim-findings.md (E: an engine fault; R: a
+# ruling the engine does not follow yet; M: the model on this commit).
+# <outcome> is exactly how the run ends.
+#
+# The CI step "Simulator, quick set" fails on a seed that fails and is
+# not here, on one that fails otherwise than written here, and on one
+# that passes. The list can only shrink; the nightly simulation stays
+# off until it is empty. Written by `hearth-sim quick --model --shrink 0
+# --write-expected`, the findings by hand.
+seed-0 E16 I7[World]
+seed-1 MX I2 no overwrite of unsynced local content[Model]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"f9.txt"
+seed-4 MX I2 no overwrite of unsynced local content[Model]+I12 the state database is a cache[Model] @"n1.md"
+seed-7 E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"f5.txt/STRA\u{1e9e}E"
+seed-8 E16 I7[World]
+seed-9 R22 I3[World]+I2 no overwrite of unsynced local content[Model] @"d1/f5.txt"
+seed-12 E8 I8[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]+I7 convergence and quiescence[Model]
+seed-15 E16 I7[World]
+seed-17 MR24 I2 no overwrite of unsynced local content[Model] @"f2.txt"
+seed-20 E12 I5[World]+I3[World]+I2 no overwrite of unsynced local content[Model] @"n4.txt/n7.jpg"
+seed-21 MR24 I2 no overwrite of unsynced local content[Model] @"f8.txt"
+seed-23 E18 I7[World]
+seed-26 MX I8 equal after convergence[Model] @"n2.hearthtmp"
+seed-31 E10 I10[World]+I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"Team/Caf\u{e9}.txt"
+seed-33 R22 I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"d1/f7.txt"
+seed-34 MR24 I2 no overwrite of unsynced local content[Model] @"stra\u{df}e/zero\u{200b}width"
+seed-35 E1 I10[World]+I8[World] @"d1/d5/d2/readme"
+seed-36 MX I8 equal after convergence[Model]+I7 convergence and quiescence[Model] @"Thumbs.db"
+seed-37 E7 run[Run]
+seed-39 E16 I7[World]
+seed-40 E16 I7[World]+I2 no overwrite of unsynced local content[Model]
+seed-41 E6 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"Team"
+seed-44 E16 I7[World]
+seed-45 MX I1 no saved bytes lost[Model]+I2 no overwrite of unsynced local content[Model]+I7 convergence and quiescence[Model]
+seed-47 E19 I6[World]+I2 no overwrite of unsynced local content[Model]+I6 missing root or restored server is not a deletion[Model] @"f3.txt"
+seed-49 MR24 I2 no overwrite of unsynced local content[Model] @"d3/f5.txt"
+seed-50 E18 I7[World]
+seed-51 E16 I7[World]
+seed-53 MX I2 no overwrite of unsynced local content[Model]+I3 no remote write without a seen condition[Model] @"d9/level-143/level-855/level-557/level-347/level-263/level-981/level-773/level-105/level-112/DEEP.TXT"
+seed-57 E16 I7[World]
+seed-66 MX I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"n1.pdf/.DS_Store"
+seed-67 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op14"
+seed-73 R22 I3[World] @"f3.txt"
+seed-76 E13 I8[World] @"n2.txt"
+seed-81 MX I2 no overwrite of unsynced local content[Model]+I7 convergence and quiescence[Model] @"d2/f6.txt"
+seed-83 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f3.txt"
+seed-85 MR24 I2 no overwrite of unsynced local content[Model] @"f6.txt"
+seed-87 E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"readme"
+seed-91 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f6.txt"
+seed-92 E10 I10[World]+I8[World] @"n4/n6.md"
+seed-93 E8 I8[Engine]+I8[World]+I2 no overwrite of unsynced local content[Model]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]+I7 convergence and quiescence[Model]
+seed-96 MX I8 equal after convergence[Model] @"n2.hearthtmp"
+seed-99 E16 I7[World]+I2 no overwrite of unsynced local content[Model]
+seed-101 E1 I10[World] @"Team/f6.txt"
+seed-103 MX I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model]+I12 the state database is a cache[Model] @"d1/f6.txt"
+seed-107 E7 run[Run]
+seed-108 E13 I8[World] @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+seed-113 E6 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"Team"
+seed-117 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f5.txt"
+seed-120 MX I1 no saved bytes lost[Model]
+seed-121 MX I2 no overwrite of unsynced local content[Model]+I11 no completed transfer redone[Model]+I12 the state database is a cache[Model] @"f5.txt"
+seed-122 MX I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"n2.jpg/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/n3.txt/~$n4.docx"
+seed-124 MX I8 equal after convergence[Model] @"n1.md/n2.md/n6.hearthtmp"
+seed-126 MX I1 no saved bytes lost[Model]
+seed-133 E16 I7[World]
+seed-134 E17 I7[World]
+seed-137 E7 run[Run]
+seed-140 MX I10 unsyncable items listed and untouched[Model] @".hearthsync/held/2026-11-25/3-op11"
+seed-145 E12 I5[World]+I3[World]+I2 no overwrite of unsynced local content[Model] @"d1/f4.txt"
+seed-146 MX I10 unsyncable items listed and untouched[Model] @".hearthsync/held/2026-11-25/2-op5"
+seed-147 MR24 I2 no overwrite of unsynced local content[Model] @"f9.txt"
+seed-151 MX I12 the state database is a cache[Model] @"d1/f5 (conflict Lap, 2026-11-25 14.03.22).txt"
+seed-153 MX I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"d1/COM\u{b9}"
+seed-154 MX I10 unsyncable items listed and untouched[Model] @".hearthsync/held/2026-11-25/2-op3"
+seed-155 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op7"
+seed-156 MX I8 equal after convergence[Model] @"n1.hearthtmp"
+seed-157 E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"KK"
+seed-158 MX I8 equal after convergence[Model]+I7 convergence and quiescence[Model] @"n1.jpg/n2.pdf/Thumbs.db"
+seed-159 MX I2 no overwrite of unsynced local content[Model]+I12 the state database is a cache[Model] @"Team/f8.txt"
+seed-163 E6 I10[World]+I8[World]+I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
+seed-165 MR24 I2 no overwrite of unsynced local content[Model] @"f6.txt"
+seed-166 MX I2 no overwrite of unsynced local content[Model]+I8 equal after convergence[Model] @"n1"
+seed-167 MX I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @"Team/Report.pdf"
+seed-169 MX I12 the state database is a cache[Model] @"f8.txt"
+seed-170 MR24 I2 no overwrite of unsynced local content[Model] @"n1.md"
+seed-172 E16 I7[World]
+seed-173 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op18"
+seed-177 R22 I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"d1/f8.txt"
+seed-179 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op15"
+seed-183 E19 I6[Engine]
+seed-185 MX I2 no overwrite of unsynced local content[Model]+I7 convergence and quiescence[Model] @"f2.txt"
+seed-187 R22 I3[World] @"Team/f3.txt"
+seed-188 MX I8 equal after convergence[Model] @"n2.tmp"
+seed-190 MR24 I2 no overwrite of unsynced local content[Model] @"n1.jpg"
+seed-191 MX I2 no overwrite of unsynced local content[Model]+I12 the state database is a cache[Model] @"d2/f3.txt"
+seed-193 MR24 I2 no overwrite of unsynced local content[Model] @"f3.txt"
+seed-198 E16 I7[World]
+seed-199 MR24 I2 no overwrite of unsynced local content[Model] @"d1/f3.txt"

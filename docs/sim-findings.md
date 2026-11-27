@@ -314,7 +314,61 @@ the target and conditions first.
 
 ## The quick set
 
-QUICKSET
+`hearth-sim quick --model --count 200 --first 0 --shrink 0` on the
+engine of main (de5a4c7) with this simulator: 200 seeds (the even ones
+from the simulator's generator, the odd ones from the model's), 135,462
+engine steps, 43,539 requests, 123 crashes and power cuts, 636 settles.
+The model judged 153 runs and had no words for 47. Of 426 numbered
+faults armed, 341 happened (a generated scenario arms them blindly; in a
+named one every fault must happen).
+
+88 seeds fail. Each is in `crates/sim/quick-expected.txt` with its
+finding and its outcome, and CI fails on any other result.
+
+| Class | Seeds | Which |
+| --- | --- | --- |
+| Engine faults | 36 | E1: 7 35 87 101 157. E6: 41 113 163. E7: 37 107 137. E8: 12 93. E10: 31 92. E12: 20 145. E13: 76 108. E16: 0 8 15 39 40 44 51 57 99 133 172 198. E17: 134. E18: 23 50. E19: 47 183 |
+| Rulings the engine does not follow yet | 9 | R22: 9 33 73 177 187. R24: 67 155 173 179 |
+| The model on this commit | 43 | MR24 (the model's I2 alone): 17 21 34 49 83 85 91 117 147 165 170 190 193 199. MX (other findings of the model alone): 1 4 26 36 45 53 66 81 96 103 120 121 122 124 126 140 146 151 153 154 156 158 159 166 167 169 185 188 191 |
+| The simulator's own faults | 0 | |
+
+How the classes were told, and how far that goes:
+
+- A seed's class is read from its first finding: the judge, the
+  guarantee, and what the finding says (the listing's kind, the request
+  that loops, the store error). 35 of the 88 were replayed and the end
+  of their logs read against their scenarios: 0 8 12 20 40 44 50 76 92
+  108 134 172 198 (the simulator's generator) and 7 9 15 23 33 35 39 47
+  51 57 73 87 93 99 101 103 133 145 157 177 183 187 (the model's). The
+  rest were classed by the same reading of the first finding, not
+  replayed one by one.
+- E7 is open again by seeds 37, 107 and 137: the engine stops with a
+  store error ("name key NameKey("straße") ... already held"). The two
+  archived seeds of E7 were shrunk from an earlier simulator and no
+  longer reach it; these three do. Not shrunk yet.
+- R22 here means: after a restore (or a lost database) the device
+  replaces or deletes a file on Hearth for which it holds no agreed
+  content (I3 by the world's judge), or ends with its content differing
+  from Hearth's and nothing listed (I8). Seeds 73 and 187 were read: a
+  restore, then the device's delete or replace of the restored file.
+  Seed 9 has both a restore and a lost database, so the cause is one of
+  the two.
+- A run stops at the first finding of the world's or the engine's
+  judge, so a seed listed for one finding may hold others behind it.
+- The 43 seeds of the model's alone cannot be split into "the model
+  before a ruling" and "an engine fault only the model sees" on this
+  commit. That is the work of the second stage, on the merged model.
+- No seed ends in a finding traced to the simulator. Fifteen such
+  faults were found on the way to this run and fixed (the last section);
+  the first run of this set on this branch had 91 failing seeds, among
+  them four that were the adapter's (`model[Run]`), one the judge of
+  I9's, one a pause the runner left unanswered.
+
+Not run: the merge set (2,000 seeds) and the nightly set. On an engine
+that does not follow the rulings yet they would list the same classes
+many times over; they belong to the second stage.
+
+Determinism (I13): DETERMINISM
 
 ## The mutation check
 
