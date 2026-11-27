@@ -42,9 +42,13 @@ impl Judge {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
     /// `I1` to `I13`; `pause` (a paused engine did something: plan 3.11,
-    /// contract 14.1); `run` (the engine stopped); `scenario` (the
-    /// scenario did not do what it says); `model` (the reference model
-    /// could not read a scenario it should be able to).
+    /// contract 14.1); `R26` (a session not aborted after its finish was
+    /// refused: contract 10.5, a duty with no invariant of its own);
+    /// `run` (the engine stopped); `scenario` (the scenario did not do
+    /// what it says: an armed fault that never happened, an unanswered
+    /// pause); `expect` (a named scenario's stated outcome is not so);
+    /// `model` (the reference model could not read a scenario it should
+    /// be able to).
     pub guarantee: String,
     /// Who found it.
     pub judge: Judge,

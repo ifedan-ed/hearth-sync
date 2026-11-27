@@ -5,6 +5,6 @@ device "Lap" ext4 +0
 device "Desk" ntfs +3600
 ---
 settle
-"Lap" create "big" c8
+"Lap" create "big" c11
 fault "Lap" drop 2
 settle

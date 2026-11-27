@@ -3,10 +3,13 @@
 //! words for (power cuts, torn writes, store failures inside a commit,
 //! killed requests, throttling, duplicated requests, server errors, bit
 //! rot, files in use, watcher overflows and misses, a rebuilt instance,
-//! quota, files changed behind Hearth's back, time passing, a device
-//! signed out, a restore without new epochs, a share moved, a file
+//! quota, files changed, removed or turned into folders behind Hearth's
+//! back, time passing, a device signed out, a restore without new epochs,
+//! a storage that is down, a share's top renamed by its owner, a file
 //! changing while it is read), mixed with people's changes on every side,
-//! the nasty names of docs/sync.md 7.7 and several mounts.
+//! the nasty names of docs/sync.md 7.7, names the default ignore rules
+//! match (so that items are made under, renamed into and renamed out of
+//! ignored names on every side: R21) and several mounts.
 //!
 //! The model's generator (crates/model, `generate`) is the other source of
 //! scenarios; both write the same text format.
@@ -24,9 +27,7 @@
 use std::collections::BTreeSet;
 
 use crate::rng::SimRng;
-use crate::scenario::{
-    Act, Admin, DeviceSpec, Fault, MountSpec, Op, RefuseCode, Scenario, Side,
-};
+use crate::scenario::{Act, Admin, DeviceSpec, Fault, MountSpec, Op, RefuseCode, Scenario, Side};
 use crate::volume::VolumeKind;
 
 /// The corpus file every layer reads (docs/sync.md 7.7).
@@ -148,6 +149,56 @@ pub struct GenConfig {
     pub fault_percent: u64,
 }
 
+/// The scenarios the rulings ask for that are one scenario per point of
+/// a fault (plan 3.17, R24): the device killed at every disk call around
+/// the swap of a conflicting download (`window-crash`: after the restart
+/// the replaced, unsynced content must be at a real name again before
+/// any request), and the same with the state database lost before the
+/// restart (`window-double-fault`: the content is in the holding area,
+/// listed `recovered`, and still there after the holding time).
+#[must_use]
+pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
+    const CALLS: u32 = 24;
+    let text = |fault: &str, n: u32, tail: &str| {
+        format!(
+            "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\n\
+             web create \"f.txt\" c1\nsettle\nfault \"Lap\" offline\n\"Lap\" edit \"f.txt\" c3\n\
+             web edit \"f.txt\" c4\nrun 4\nfault \"Lap\" {fault} {n}\nfault \"Lap\" online\nsettle\n{tail}",
+            crate::scenario::HEADER
+        )
+    };
+    let parse = |t: String| Scenario::parse(&t).expect("the ruling scenarios parse");
+    let mut out = Vec::new();
+    for n in 1..=CALLS {
+        out.push((
+            format!("rulings/r24-window-crash-{n:02}"),
+            parse(text(
+                "crash",
+                n,
+                "expect hearth \"f.txt\" file c4\nexpect hearth-holds c3\nexpect device-holds \"Lap\" c3\n",
+            )),
+        ));
+        out.push((
+            format!("rulings/r24-window-double-fault-{n:02}"),
+            parse(text(
+                "crash-db-lost",
+                n,
+                "admin wait 700000\nsettle\nexpect hearth \"f.txt\" file c4\n",
+            )),
+        ));
+    }
+    out
+}
+
+/// Every named scenario that is generated, not a file: the names corpus
+/// and the rulings' families.
+#[must_use]
+pub fn generated_named() -> Vec<(String, Scenario)> {
+    let mut all = names_scenarios();
+    all.extend(ruling_scenarios());
+    all
+}
+
 impl GenConfig {
     /// Small scenarios: fast, and readable when they fail.
     pub fn small() -> GenConfig {
@@ -248,6 +299,20 @@ impl Gen {
             return n;
         }
         self.next_name += 1;
+        // R21: about one name in twelve is one the default ignore rules
+        // match or one of the engine's own, so that creations, and the
+        // renames that take a name from this same pool, go into and out
+        // of ignored names on the devices and on Hearth.
+        if self.rng.chance(8) {
+            let n = self.next_name;
+            return match self.rng.below(5) {
+                0 => format!("n{n}.tmp"),
+                1 => format!("~$n{n}.docx"),
+                2 => "Thumbs.db".to_owned(),
+                3 => ".DS_Store".to_owned(),
+                _ => format!("n{n}.hearthtmp"),
+            };
+        }
         let ext = *self
             .rng
             .pick(&["txt", "pdf", "md", "jpg", ""])
@@ -596,8 +661,48 @@ impl Gen {
     }
 
     fn admin(&mut self) {
-        let a = match self.rng.below(15) {
+        let a = match self.rng.below(19) {
             0 => Admin::Restart,
+            // R37: removed, or of another kind, behind Hearth's back.
+            15 => match self.any_item() {
+                Some(p) => {
+                    self.forget(&p);
+                    Admin::BackendRemove(p)
+                }
+                None => Admin::Restart,
+            },
+            16 => match self.any_item() {
+                Some(p) => {
+                    let c = self.content();
+                    let was_folder = self.folders.contains(&p);
+                    self.forget(&p);
+                    if was_folder {
+                        self.files.insert(p.clone())
+                    } else {
+                        self.folders.insert(p.clone())
+                    };
+                    Admin::BackendRetype(p, c)
+                }
+                None => Admin::Restart,
+            },
+            // R31: a storage is down for a while, a share's or home's.
+            17 => {
+                let m = match self.mounts.first().cloned() {
+                    Some(m) if self.rng.chance(70) => m,
+                    _ => String::new(),
+                };
+                self.ops.push(Op::Admin(Admin::StorageDown(m.clone())));
+                self.ops.push(Op::Run(self.rng.range(1, 40) as u32));
+                Admin::StorageUp(m)
+            }
+            // R30: the owner renames the shared folder's top.
+            18 => match self.mounts.first().cloned() {
+                Some(m) => {
+                    self.next_name += 1;
+                    Admin::ShareTopRename(m, format!("top{}", self.next_name))
+                }
+                None => Admin::Restart,
+            },
             1 => Admin::CursorExpire,
             2 => Admin::EmptyTrash,
             3 => match self.any_item() {
@@ -639,7 +744,12 @@ impl Gen {
             8 => Admin::RestoreByHand,
             // Days pass: the holding time, an upload session's life, the
             // slow timers (finding 22 of the review).
-            9 => Admin::Wait(*self.rng.pick(&[3_700, 22_000, 90_000, 700_000, 2_700_000]).unwrap_or(&3_700)),
+            9 => Admin::Wait(
+                *self
+                    .rng
+                    .pick(&[3_700, 22_000, 90_000, 700_000, 2_700_000])
+                    .unwrap_or(&3_700),
+            ),
             10 => match self.any_item() {
                 Some(p) => {
                     self.files.remove(&p);

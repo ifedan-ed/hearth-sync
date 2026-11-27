@@ -183,6 +183,20 @@ pub enum Admin {
     BackendChange(String, String),
     /// sim: the hashing job runs.
     HashAll,
+    /// sim: a file or folder is removed on the storage behind Hearth's
+    /// back (a `deleted` marker, also where there is a trash: R37).
+    BackendRemove(String),
+    /// sim: the storage is found to hold a folder where a file was, or a
+    /// file with this content where a folder was (a new id: R37).
+    BackendRetype(String, String),
+    /// sim: the storage of the share at this path (`""`: home) is down:
+    /// the mount stays listed, contents are answered 503 (R31).
+    StorageDown(String),
+    /// sim: it answers again.
+    StorageUp(String),
+    /// sim: the owner of the share at this path renames its top folder
+    /// to this name, or with the same name moves it (R30).
+    ShareTopRename(String, String),
 }
 
 /// Why Hearth refuses writes at a path.
@@ -304,6 +318,10 @@ pub enum Fault {
     /// sim: another volume with the same files answers at the root's
     /// path, until `root-back`.
     VolumeChanged,
+    /// sim: the process is killed at the n-th disk call and the state
+    /// database is lost before it starts again (the double fault of the
+    /// plan's 3.17, R24 (e)).
+    CrashDbLost(u32),
 }
 
 impl Fault {
@@ -316,7 +334,7 @@ impl Fault {
             Fault::Drop(_) => "drop",
             Fault::Stall(_) => "stall",
             Fault::LoseAnswer(_) => "lose-answer",
-            Fault::Crash(_) => "crash",
+            Fault::Crash(_) | Fault::CrashDbLost(_) => "crash",
             Fault::DiskFull(_) => "disk-full",
             Fault::Corrupt(_) => "corrupt",
             Fault::PowerCut(_) => "power-cut",
@@ -365,6 +383,48 @@ pub enum Op {
     /// sim: the engines run this many steps before the next op (in place
     /// of a random number).
     Run(u32),
+    /// sim: something that must be so at this point of the run, checked
+    /// against the world; if it is not, the run has a finding
+    /// (`expect[Run]`). For the outcomes a ruling's test names.
+    Expect(Expect),
+}
+
+/// What an item at a path must be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// A file with this content token.
+    File(String),
+    /// A folder.
+    Folder,
+    /// Nothing there.
+    Absent,
+}
+
+/// One expectation of a scenario (`Op::Expect`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expect {
+    /// Hearth's tree, as the person sees it, at a path.
+    Hearth(String, Item),
+    /// Hearth's trash holds (true) or does not hold this content.
+    Trash(String, bool),
+    /// A device's synced folder at a path.
+    Device(String, String, Item),
+    /// A device's holding area (`.hearthsync/held/`) holds (true) or does
+    /// not hold this content.
+    Held(String, String, bool),
+    /// A device lists this path with this kind of problem (the engine's
+    /// `ProblemKind`, as its name is written).
+    Listed(String, String, String),
+    /// A device lists nothing.
+    ListsNothing(String),
+    /// A device has sent (true) or has not sent a request of this name
+    /// in the whole run so far.
+    Sent(String, String, bool),
+    /// Some current file on Hearth holds this content, under any name
+    /// (a conflict copy's name carries a time, so it cannot be written).
+    HearthHolds(String),
+    /// Some file at a real name on a device holds this content.
+    DeviceHolds(String, String),
 }
 
 /// A whole scenario.
@@ -601,6 +661,32 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
     Ok(match w {
         ["settle"] => Op::Settle,
         ["run", n] => Op::Run(num(n)?),
+        ["expect", rest @ ..] => {
+            let item = |w: &[&str]| match w {
+                ["file", c] => Ok(Item::File((*c).to_owned())),
+                ["folder"] => Ok(Item::Folder),
+                ["absent"] => Ok(Item::Absent),
+                _ => Err(format!(
+                    "expected file <content>, folder or absent, got {w:?}"
+                )),
+            };
+            let s = |x: &str| x.to_owned();
+            Op::Expect(match rest {
+                ["hearth", p, what @ ..] => Expect::Hearth(s(p), item(what)?),
+                ["trash", c] => Expect::Trash(s(c), true),
+                ["no-trash", c] => Expect::Trash(s(c), false),
+                ["held", d, c] => Expect::Held(device(d)?, s(c), true),
+                ["not-held", d, c] => Expect::Held(device(d)?, s(c), false),
+                ["listed", d, p, kind] => Expect::Listed(device(d)?, s(p), s(kind)),
+                ["lists-nothing", d] => Expect::ListsNothing(device(d)?),
+                ["never-sent", d, name] => Expect::Sent(device(d)?, s(name), false),
+                ["sent", d, name] => Expect::Sent(device(d)?, s(name), true),
+                ["hearth-holds", c] => Expect::HearthHolds(s(c)),
+                ["device-holds", d, c] => Expect::DeviceHolds(device(d)?, s(c)),
+                ["device", d, p, what @ ..] => Expect::Device(device(d)?, s(p), item(what)?),
+                _ => return Err(format!("unknown expectation {rest:?}")),
+            })
+        }
         ["confirm", d] => Op::Confirm { device: device(d)? },
         ["admin", rest @ ..] => Op::Admin(match rest {
             ["share-arrive", p] => Admin::ShareArrive((*p).to_owned()),
@@ -628,6 +714,11 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
             ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), (*c).to_owned()),
             ["hash-all"] => Admin::HashAll,
+            ["backend-remove", p] => Admin::BackendRemove((*p).to_owned()),
+            ["backend-retype", p, c] => Admin::BackendRetype((*p).to_owned(), (*c).to_owned()),
+            ["storage-down", p] => Admin::StorageDown((*p).to_owned()),
+            ["storage-up", p] => Admin::StorageUp((*p).to_owned()),
+            ["share-top-rename", p, n] => Admin::ShareTopRename((*p).to_owned(), (*n).to_owned()),
             _ => return Err(format!("unknown admin op {rest:?}")),
         }),
         ["fault", d, rest @ ..] => Op::Fault {
@@ -671,6 +762,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                     Fault::ChangeDuringRead((*p).to_owned(), (*c).to_owned())
                 }
                 ["volume-changed"] => Fault::VolumeChanged,
+                ["crash-db-lost", n] => Fault::CrashDbLost(num(n)?),
                 _ => return Err(format!("unknown fault {rest:?}")),
             },
         },
@@ -765,6 +857,13 @@ pub fn op_text(op: &Op) -> String {
             Admin::Quota(n) => format!("admin quota {n}"),
             Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
             Admin::HashAll => "admin hash-all".into(),
+            Admin::BackendRemove(p) => format!("admin backend-remove {}", quote(p)),
+            Admin::BackendRetype(p, c) => format!("admin backend-retype {} {c}", quote(p)),
+            Admin::StorageDown(p) => format!("admin storage-down {}", quote(p)),
+            Admin::StorageUp(p) => format!("admin storage-up {}", quote(p)),
+            Admin::ShareTopRename(p, n) => {
+                format!("admin share-top-rename {} {}", quote(p), quote(n))
+            }
         },
         Op::Fault { device, fault } => {
             let d = quote(device);
@@ -807,11 +906,35 @@ pub fn op_text(op: &Op) -> String {
                     format!("fault {d} change-during-read {} {c}", quote(p))
                 }
                 Fault::VolumeChanged => format!("fault {d} volume-changed"),
+                Fault::CrashDbLost(n) => format!("fault {d} crash-db-lost {n}"),
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
         Op::Settle => "settle".into(),
         Op::Run(n) => format!("run {n}"),
+        Op::Expect(e) => {
+            let item = |i: &Item| match i {
+                Item::File(c) => format!("file {c}"),
+                Item::Folder => "folder".to_owned(),
+                Item::Absent => "absent".to_owned(),
+            };
+            match e {
+                Expect::Hearth(p, i) => format!("expect hearth {} {}", quote(p), item(i)),
+                Expect::Trash(c, true) => format!("expect trash {c}"),
+                Expect::Trash(c, false) => format!("expect no-trash {c}"),
+                Expect::Device(d, p, i) => {
+                    format!("expect device {} {} {}", quote(d), quote(p), item(i))
+                }
+                Expect::Held(d, c, true) => format!("expect held {} {c}", quote(d)),
+                Expect::Held(d, c, false) => format!("expect not-held {} {c}", quote(d)),
+                Expect::Listed(d, p, k) => format!("expect listed {} {} {k}", quote(d), quote(p)),
+                Expect::ListsNothing(d) => format!("expect lists-nothing {}", quote(d)),
+                Expect::Sent(d, n, false) => format!("expect never-sent {} {n}", quote(d)),
+                Expect::Sent(d, n, true) => format!("expect sent {} {n}", quote(d)),
+                Expect::HearthHolds(c) => format!("expect hearth-holds {c}"),
+                Expect::DeviceHolds(d, c) => format!("expect device-holds {} {c}", quote(d)),
+            }
+        }
     }
 }
 
@@ -855,7 +978,14 @@ mod tests {
              web restore \"a\"\nadmin refuse \"Team/x\" forbidden\nadmin new-instance empty\nadmin restore-by-hand\n\
              admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nadmin wait 604800\n\
              fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
-             fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nsettle\n",
+             fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\n\
+             admin backend-remove \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\
+             admin share-top-rename \"Crew\" \"Their name\"\nsettle\n\
+             expect hearth \"a b\" file c7\nexpect hearth \"d\" folder\nexpect hearth \"x\" absent\nexpect trash c1\n\
+             expect no-trash c2\nexpect device \"Lap\" \"a\" absent\nexpect held \"Lap\" c1\nexpect not-held \"Lap\" c2\n\
+             expect listed \"Lap\" \"x.hearthtmp\" NameNotHoldable\nexpect lists-nothing \"Lap\"\n\
+             expect never-sent \"Lap\" delete-folder\nexpect sent \"Lap\" upload-abort\nexpect hearth-holds c3\n\
+             expect device-holds \"Lap\" c3\n",
             quote("Cafe\u{301} \"x\"\\.txt")
         );
         let sc = Scenario::parse(&text).unwrap();
@@ -884,6 +1014,9 @@ mod tests {
             "\"Lap\" restore \"a\"",
             "admin maintenance perhaps",
             "fault \"Lap\" sleep",
+            "expect hearth \"a\" file",
+            "expect held \"Desk\" c1",
+            "expect nothing",
         ] {
             assert!(
                 Scenario::parse(&format!("{head}{line}\n")).is_err(),

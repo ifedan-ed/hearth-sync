@@ -40,7 +40,10 @@ fn the_step_a_process_dies_in_is_judged() {
     assert_eq!(clean.deaths.len(), 1, "the process dies once");
     let broken = play(&sc, Some(Sabotage::RemoveAtDeath("a".into())));
     let first = broken.findings.first().expect("the breach is found");
-    assert_eq!((first.guarantee.as_str(), first.judge), ("I1", Judge::World));
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge),
+        ("I1", Judge::World)
+    );
     assert_eq!(first.path.as_deref(), Some("a"));
     assert_eq!(
         Some(&first.tick),
@@ -63,7 +66,10 @@ fn the_step_the_power_is_cut_in_is_judged() {
     assert!(!clean.failed(), "{}", clean.summary(5));
     let broken = play(&sc, Some(Sabotage::RemoveAtDeath("a".into())));
     let first = broken.findings.first().expect("the breach is found");
-    assert_eq!((first.guarantee.as_str(), first.judge), ("I1", Judge::World));
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge),
+        ("I1", Judge::World)
+    );
     assert_eq!(Some(&first.tick), broken.deaths.first());
 }
 
@@ -77,7 +83,10 @@ fn the_first_step_after_a_deleted_database_is_judged() {
     assert!(!clean.failed(), "{}", clean.summary(5));
     let broken = play(&sc, Some(Sabotage::RemoveAfterLostDatabase("a".into())));
     let first = broken.findings.first().expect("the breach is found");
-    assert_eq!((first.guarantee.as_str(), first.judge), ("I1", Judge::World));
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge),
+        ("I1", Judge::World)
+    );
     assert_eq!(first.path.as_deref(), Some("a"));
 }
 
@@ -91,7 +100,10 @@ fn an_unsynced_file_parked_in_the_holding_area_is_found() {
     assert!(!clean.failed(), "{}", clean.summary(5));
     let broken = play(&sc, Some(Sabotage::HoldAfter(0, "a".into())));
     let first = broken.findings.first().expect("the breach is found");
-    assert_eq!((first.guarantee.as_str(), first.judge), ("I2", Judge::World));
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge),
+        ("I2", Judge::World)
+    );
     assert_eq!(first.path.as_deref(), Some("a"));
 }
 
@@ -102,7 +114,10 @@ fn a_fault_that_never_happens_is_found_in_a_named_scenario() {
     let sc = scenario("settle\nfault \"Lap\" power-cut 5000\nsettle\n");
     let named = play(&sc, None);
     let first = named.findings.first().expect("the unmet fault is found");
-    assert_eq!((first.guarantee.as_str(), first.judge), ("scenario", Judge::Run));
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge),
+        ("scenario", Judge::Run)
+    );
     assert_eq!((named.faults_armed, named.faults_fired), (1, 0));
     let generated = run(&sc, &RunConfig::generated(), &mut NoRecorder);
     assert!(!generated.failed());
@@ -137,5 +152,8 @@ fn a_confirmation_given_early_answers_the_pause_when_it_comes() {
     // scenario's defect, not the engine's.
     let unconfirmed = play(&scenario(&ops.replace("confirm \"Lap\"\n", "")), None);
     let first = unconfirmed.findings.first().expect("the pause is reported");
-    assert_eq!((first.guarantee.as_str(), first.judge), ("scenario", Judge::Run));
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge),
+        ("scenario", Judge::Run)
+    );
 }

@@ -15,7 +15,7 @@
 //! - Every candidate is a well-formed scenario: ops are only removed or
 //!   simplified, devices and mounts only dropped when no op names them.
 
-use crate::scenario::{Act, Fault, Op, Scenario, Side};
+use crate::scenario::{Act, Expect, Fault, Op, Scenario, Side};
 
 /// Shrinks `sc` while `fails` holds, within `budget` runs of `fails`.
 pub fn shrink(sc: &Scenario, mut fails: impl FnMut(&Scenario) -> bool, budget: usize) -> Scenario {
@@ -90,7 +90,15 @@ fn names_device(sc: &Scenario, d: &str) -> bool {
             ..
         }
         | Op::Fault { device: x, .. }
-        | Op::Confirm { device: x } => x == d,
+        | Op::Confirm { device: x }
+        | Op::Expect(
+            Expect::Device(x, ..)
+            | Expect::Held(x, ..)
+            | Expect::Listed(x, ..)
+            | Expect::ListsNothing(x)
+            | Expect::Sent(x, ..)
+            | Expect::DeviceHolds(x, _),
+        ) => x == d,
         _ => false,
     })
 }
@@ -105,6 +113,7 @@ fn earlier_fault(sc: &Scenario, i: usize) -> Option<Scenario> {
         Fault::Stall(n) => Fault::Stall(one(n)?),
         Fault::LoseAnswer(n) => Fault::LoseAnswer(one(n)?),
         Fault::Crash(n) => Fault::Crash(one(n)?),
+        Fault::CrashDbLost(n) => Fault::CrashDbLost(one(n)?),
         Fault::PowerCut(n) => Fault::PowerCut(one(n)?),
         Fault::StoreCut(n) => Fault::StoreCut(n.checked_sub(1).filter(|_| *n > 0)?),
         Fault::KillAtRequest(n) => Fault::KillAtRequest(one(n)?),

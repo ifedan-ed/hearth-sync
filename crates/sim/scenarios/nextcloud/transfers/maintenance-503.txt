@@ -5,8 +5,12 @@ device "Lap" ext4 +0
 device "Desk" ntfs +3600
 ---
 web create "f" c1
+run 0
 fault "Lap" unavailable 1
+run 0
 fault "Lap" unavailable 2
+run 0
 fault "Lap" unavailable 3
+run 0
 fault "Lap" throttle 4
 settle

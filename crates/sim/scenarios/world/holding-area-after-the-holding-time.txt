@@ -1,19 +1,25 @@
-# R12 and finding 22 of the review: eight days pass. A held file whose bytes
-# Hearth's trash still has may be emptied; one whose bytes are nowhere else
-# (the trash was emptied) stays.
+# R12, R20 and finding 22 of the review: eight days pass. A held file whose
+# bytes Hearth's trash still has may be emptied. One whose trash copy a
+# person emptied themselves may be emptied too: the proof recorded when it
+# was held stands, and a person emptying Hearth's trash is the plan's own
+# stated limit (section 2). Nothing else may go: the judge of I1 looks at
+# every entry that is emptied.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
 ---
 web create "kept-in-trash.txt" c1
-web create "only-in-holding.txt" c2
+web create "trash-emptied.txt" c3
 settle
-web delete "only-in-holding.txt"
+web delete "trash-emptied.txt"
 settle
+expect held "Lap" c3
 admin empty-trash
 web delete "kept-in-trash.txt"
 settle
+expect held "Lap" c1
 admin wait 700000
 settle
 admin wait 700000
 settle
+expect trash c1

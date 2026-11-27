@@ -20,7 +20,7 @@ use hearth_sync_sim::run::RunConfig;
 /// The fewest scenarios this test must have run. Raise it when scenarios
 /// are added; never lower it: a corpus that silently lost files would
 /// otherwise pass.
-const AT_LEAST: usize = 126;
+const AT_LEAST: usize = 208;
 
 #[test]
 fn every_named_scenario() {

@@ -21,8 +21,18 @@
 //!   Hearth held before it acted; a request the dead process never sent
 //!   is not logged.
 //! - Whatever the faults do, Hearth sees a request at most once per
-//!   delivery, and what it answered is what the log's outcome says:
-//!   `Done` and `Refused` only when that answer reached the engine.
+//!   delivery, and the log's outcome says what Hearth did, not what the
+//!   engine was told: `Done` when Hearth carried the request out and the
+//!   answer arrived, `AnswerLost` only when Hearth carried it out and the
+//!   answer did not arrive, `Refused` when Hearth (or the way to it)
+//!   refused and the engine was told so, `Failed` when nothing happened
+//!   on Hearth and the engine was told nothing true about it. A write
+//!   Hearth refused whose refusal was then lost is `Failed`, never
+//!   `AnswerLost`: it removed nothing (the I3 judge reads `removed` of
+//!   requests carried out only).
+//! - `removed` names each content by the id of its entry, the one thing
+//!   that stays with an entry while its path changes (R27: "for that
+//!   entry").
 //!
 //! The faults are those of docs/sync.md 7.3, "network", each at a
 //! numbered request:
@@ -229,14 +239,27 @@ pub struct Logged {
     /// For writes: what Hearth held at `path` when it arrived.
     pub before: Option<Hash>,
     /// Every file content the request, if carried out, takes out of
-    /// Hearth's current files, by the entry's path: the file a replace or
-    /// a delete names, and every file below a folder a delete names.
-    pub removed: Vec<(String, Hash)>,
+    /// Hearth's current files: the file a replace or a delete names, and
+    /// every file below a folder a delete names.
+    pub removed: Vec<Removed>,
     /// Contents that are on Hearth nowhere any more because of this
     /// request (a delete without trash, a replace without versions).
     pub left_for_good: Vec<Hash>,
+    /// The upload session the request belongs to, if it belongs to one.
+    pub session: Option<String>,
     /// How it ended.
     pub outcome: Outcome,
+}
+
+/// One file content a write takes out of Hearth's current files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removed {
+    /// The entry's id.
+    pub id: String,
+    /// Its path in the person's tree when the request arrived.
+    pub path: String,
+    /// The content it held.
+    pub hash: Hash,
 }
 
 impl Logged {
@@ -254,15 +277,25 @@ impl Logged {
             } else {
                 WriteFacts::CreateFile
             }),
-            condition: None,
+            // The session's conditions were fixed at its start and held
+            // at the join (10.5): no entry at the name for a create; for
+            // a replace the version the file had, which is `before`.
+            condition: Some(if j.replaced {
+                CondFacts::Version(j.before)
+            } else {
+                CondFacts::Absent
+            }),
             before: j.before,
             removed: j
-                .path
+                .replaced_entry
                 .clone()
+                .zip(j.path.clone())
                 .zip(j.before)
+                .map(|((id, path), hash)| Removed { id, path, hash })
                 .into_iter()
                 .collect(),
             left_for_good: j.gone.clone(),
+            session: Some(j.session.clone()),
             outcome: Outcome::AnswerLost,
         }
     }
@@ -302,9 +335,21 @@ fn api(status: u16, code: &str, retry: Option<u64>) -> RemoteError {
     }))
 }
 
-/// How a delivery ended: the answer, or the error with whether Hearth
-/// acted before it.
-type Delivery = Result<Answer, (RemoteError, bool)>;
+/// What Hearth itself did with a request, whatever the engine was told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// It never reached Hearth.
+    NotReached,
+    /// Hearth refused it: nothing changed there.
+    Refused,
+    /// Hearth carried it out.
+    Done,
+    /// A finish Hearth answered 202: nothing is written yet (10.5).
+    Joining,
+}
+
+/// How a delivery ended: what the engine is told, and what Hearth did.
+type Delivery = (RemoteResult<Answer>, Fate);
 
 impl Link {
     /// A link for one device. `dead` is the device's process-death flag.
@@ -365,12 +410,16 @@ impl Link {
 
     /// Alters the `k`-th download from now.
     pub fn arm_corrupt_read(&mut self, k: u64) {
-        self.faults.corrupt_read_at.insert(self.downloads + k.max(1));
+        self.faults
+            .corrupt_read_at
+            .insert(self.downloads + k.max(1));
     }
 
     /// Alters the `k`-th upload from now.
     pub fn arm_corrupt_upload(&mut self, k: u64) {
-        self.faults.corrupt_upload_at.insert(self.uploads + k.max(1));
+        self.faults
+            .corrupt_upload_at
+            .insert(self.uploads + k.max(1));
     }
 
     fn note_entry(&mut self, e: &Entry) {
@@ -474,6 +523,10 @@ impl Link {
             FileCondition::IfMatch(t) => CondFacts::Version(h.etag_hash(&t.0)),
             FileCondition::IfHash(x) => CondFacts::Version(Some(*x)),
         };
+        let target_path = |t: &UploadTarget| match t {
+            UploadTarget::Create { parent, name } => child(parent, name),
+            UploadTarget::Replace { file, .. } => path_of(file),
+        };
         match req {
             Request::Read { id, etag, .. } => (path_of(id), h.etag_hash(&etag.0), None, None, None),
             Request::CreateFile {
@@ -557,6 +610,9 @@ impl Link {
                     b,
                 )
             }
+            // A finish of a session already finished only repeats the
+            // remembered answer (10.5): it writes nothing.
+            Request::UploadFinish(id) if h.session_finished(id) => (None, None, None, None, None),
             Request::UploadFinish(id) => match h.session_start(id) {
                 Some(UploadStart {
                     target: UploadTarget::Create { parent, name },
@@ -590,6 +646,16 @@ impl Link {
                 }
                 None => (None, None, None, None, None),
             },
+            // The other requests of a session: the path it writes, so a
+            // reader of the log, and the judge of R26, can tell which
+            // file a session is for.
+            Request::UploadStart(s) => (target_path(&s.target), None, None, None, None),
+            Request::UploadChunk { id, .. }
+            | Request::UploadStatus(id)
+            | Request::UploadAbort(id) => {
+                let p = h.session_start(id).and_then(|s| target_path(&s.target));
+                (p, None, None, None, None)
+            }
             _ => (None, None, None, None, None),
         }
     }
@@ -619,10 +685,22 @@ impl Link {
             before,
         } = self.facts(&self.hearth.borrow(), &req);
         let removed = match (&write, &path, before) {
-            (Some(WriteFacts::DeleteFolder), Some(p), _) => self.hearth.borrow().files_below(p),
-            (Some(WriteFacts::Replace | WriteFacts::DeleteFile), Some(p), Some(h)) => {
-                vec![(p.clone(), h)]
-            }
+            (Some(WriteFacts::DeleteFolder), Some(p), _) => self
+                .hearth
+                .borrow()
+                .files_below(p)
+                .into_iter()
+                .map(|(id, path, hash)| Removed { id, path, hash })
+                .collect(),
+            (Some(WriteFacts::Replace | WriteFacts::DeleteFile), Some(p), Some(h)) => self
+                .written_entry(&req)
+                .map(|id| Removed {
+                    id,
+                    path: p.clone(),
+                    hash: h,
+                })
+                .into_iter()
+                .collect(),
             _ => Vec::new(),
         };
         let mut log = Logged {
@@ -635,38 +713,59 @@ impl Link {
             before,
             removed,
             left_for_good: Vec::new(),
+            session: match &req {
+                Request::UploadStart(s) => Some(s.id.clone()),
+                Request::UploadChunk { id, .. }
+                | Request::UploadStatus(id)
+                | Request::UploadFinish(id)
+                | Request::UploadAbort(id) => Some(id.clone()),
+                _ => None,
+            },
             outcome: Outcome::Failed,
         };
         // What left Hearth for good before this request is not its doing.
         let _ = self.hearth.borrow_mut().take_gone_for_good();
-        let r = self.deliver(n, &req);
+        let (r, fate) = self.deliver(n, &req);
         log.left_for_good = self.hearth.borrow_mut().take_gone_for_good();
-        log.outcome = match &r {
-            Ok(_) => Outcome::Done,
-            Err((RemoteError::Api(e), false)) => {
+        log.outcome = match (&r, fate) {
+            (Ok(_), _) => Outcome::Done,
+            (Err(_), Fate::Done | Fate::Joining) => Outcome::AnswerLost,
+            // The engine was told of a refusal, Hearth's own or the
+            // way's (429, 503, a device not served).
+            (Err(RemoteError::Api(e)), Fate::Refused | Fate::NotReached) if e.status != 500 => {
                 Outcome::Refused(e.status, format!("{:?}", e.code))
             }
-            Err((_, true)) => Outcome::AnswerLost,
-            Err((_, false)) => Outcome::Failed,
+            (Err(_), Fate::Refused | Fate::NotReached) => Outcome::Failed,
         };
-        // A finish answered 202 has written nothing yet (10.5): the join
-        // is logged when Hearth carries it out (`Logged::of_join`).
-        if matches!(r, Ok(Answer::Finish(FinishAnswer::Finishing(_)))) {
+        // A finish answered 202 has written nothing yet (10.5), whether
+        // or not the 202 arrived: the join is logged when Hearth carries
+        // it out (`Logged::of_join`).
+        if fate == Fate::Joining {
             log.write = None;
             log.condition = None;
             log.before = None;
             log.removed.clear();
         }
         self.log.push(log);
-        match r {
-            Ok(a) => {
-                self.note_answer(&a);
-                Ok(a)
+        match &r {
+            Ok(a) => self.note_answer(a),
+            Err(e) => self.note_error(e),
+        }
+        r
+    }
+
+    /// The id of the file a replace or a file's delete names (for a
+    /// session's finish, the file its start named).
+    fn written_entry(&self, req: &Request) -> Option<String> {
+        match req {
+            Request::Replace { id, .. } | Request::DeleteFile { id, .. } => Some(id.0.clone()),
+            Request::UploadFinish(session) => {
+                match &self.hearth.borrow().session_start(session)?.target {
+                    UploadTarget::Replace { file, .. } => Some(file.0.clone()),
+                    UploadTarget::Create { .. } => None,
+                }
             }
-            Err((e, _)) => {
-                self.note_error(&e);
-                Err(e)
-            }
+            _ => None,
         }
     }
 
@@ -703,15 +802,16 @@ impl Link {
         }
     }
 
-    /// The faults, then Hearth. The error side says whether Hearth acted.
+    /// The faults, then Hearth: what the engine is told, and what Hearth
+    /// did.
     fn deliver(&mut self, n: u64, req: &Request) -> Delivery {
         if self.faults.offline {
             self.postpone(n);
-            return Err((lost("offline"), false));
+            return (Err(lost("offline")), Fate::NotReached);
         }
         if let Some(standing) = self.faults.refused {
             self.postpone(n);
-            return Err((standing.refusal(), false));
+            return (Err(standing.refusal()), Fate::NotReached);
         }
         let (fault, duplicate) = self.due_fault(n);
         if let Some(f) = fault {
@@ -732,17 +832,16 @@ impl Link {
             // duplicate waits for the next request.
             self.arm(NetFault::Duplicate, 1);
         }
+        let unreached = |e: RemoteError| (Err(e), Fate::NotReached);
         match fault {
-            Some(NetFault::Drop) => return Err((lost("connection reset"), false)),
+            Some(NetFault::Drop) => return unreached(lost("connection reset")),
             Some(NetFault::Stall) => {
                 self.hearth.borrow().time.advance(30_000_000_000);
-                return Err((lost("timed out"), false));
+                return unreached(lost("timed out"));
             }
-            Some(NetFault::Throttle) => return Err((api(429, "throttled", Some(2)), false)),
-            Some(NetFault::Unavailable) => {
-                return Err((api(503, "unavailable", Some(1)), false));
-            }
-            Some(NetFault::Draining) => return Err((api(503, "draining", Some(1)), false)),
+            Some(NetFault::Throttle) => return unreached(api(429, "throttled", Some(2))),
+            Some(NetFault::Unavailable) => return unreached(api(503, "unavailable", Some(1))),
+            Some(NetFault::Draining) => return unreached(api(503, "draining", Some(1))),
             _ => {}
         }
         let killed = fault == Some(NetFault::Kill);
@@ -751,7 +850,7 @@ impl Link {
             if duplicate {
                 self.arm(NetFault::Duplicate, 1);
             }
-            return Err((lost("process killed (simulated)"), false));
+            return unreached(lost("process killed (simulated)"));
         }
         // Earlier requests replayed by the network arrive first.
         let due: Vec<Request> = {
@@ -770,6 +869,11 @@ impl Link {
             self.replays.push((at, req.clone()));
         }
         let answer = self.to_hearth(req);
+        let fate = match &answer {
+            Ok(Answer::Finish(FinishAnswer::Finishing(_))) => Fate::Joining,
+            Ok(_) => Fate::Done,
+            Err(_) => Fate::Refused,
+        };
         // The instance check comes before trusting any answer (1.9).
         let now_instance = self.hearth.borrow().instance.clone();
         if let Request::Hello = req {
@@ -779,19 +883,22 @@ impl Link {
         } else if let Some(known) = &self.instance
             && *known != now_instance
         {
-            return Err((RemoteError::InstanceChanged(now_instance), true));
+            return (Err(RemoteError::InstanceChanged(now_instance)), fate);
         }
         if killed {
             self.dead.set(true);
-            return Err((lost("process killed (simulated)"), true));
+            return (Err(lost("process killed (simulated)")), fate);
         }
         if fault == Some(NetFault::Error) {
-            return Err((api(500, "error", None), true));
+            return (Err(api(500, "error", None)), fate);
         }
         if fault == Some(NetFault::Lose) {
-            return Err((lost("answer lost"), true));
+            return (Err(lost("answer lost")), fate);
         }
-        let mut answer = answer.map_err(|e| (e, false))?;
+        let mut answer = match answer {
+            Ok(a) => a,
+            Err(e) => return (Err(e), fate),
+        };
         if let Answer::Read(r) = &mut answer
             && let Some(at) = self.faults.corrupt_read_at.first().copied()
             && at <= self.downloads
@@ -801,7 +908,7 @@ impl Link {
             self.faults.corrupt_read_at.remove(&at);
             self.fired.push("corrupt");
         }
-        Ok(answer)
+        (Ok(answer), fate)
     }
 
     /// Hands the request to Hearth, its bytes altered on the way when an

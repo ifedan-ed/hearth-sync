@@ -5,7 +5,7 @@ device "Lap" ext4 +0
 device "Desk" ntfs +3600
 ---
 web create "a.txt" c1
-web create "b.bin" c8
+web create "b.bin" c11
 fault "Lap" corrupt 1
 fault "Lap" corrupt 3
 settle

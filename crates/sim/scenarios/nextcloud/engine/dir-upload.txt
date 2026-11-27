@@ -8,5 +8,5 @@ settle
 "Desk" mkdir "A"
 "Desk" mkdir "A/B"
 "Desk" create "A/B/f.txt" c1
-"Desk" create "A/big.bin" c8
+"Desk" create "A/big.bin" c11
 settle

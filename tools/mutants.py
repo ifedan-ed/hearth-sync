@@ -13,8 +13,23 @@ unmutated engine and fails on the mutant, or fails in another way. A
 failure the unmutated engine has too proves nothing. A mutant that is
 not caught is a hole in the simulator or the judges.
 
+Each mutant names the guarantees meant to catch it. The verdict of a
+mutant is one of:
+
+  CAUGHT AS MEANT   a scenario's outcome gained a finding of one of those
+                    guarantees that the baseline's outcome does not have;
+  CAUGHT OTHERWISE  outcomes differ, but by other guarantees only: the
+                    judge meant for this defect did not see it (a hole);
+  NOT CAUGHT        every scenario ends as on the unmutated engine (a hole).
+
+The unmutated tree itself is run a second time against its own baseline
+and must be NOT CAUGHT: a tool that calls the unbroken engine caught
+proves nothing (the review's finding 27).
+
 Every replacement must match exactly once, so a mutant that no longer
 applies (the engine changed) fails loudly instead of testing nothing.
+The exit status is 1 unless the unmutated engine is NOT CAUGHT and every
+mutant run is CAUGHT AS MEANT.
 
 Run through ci/cargo.sh (loadwait, 4 CPUs, core dumps off). Copies live
 in target/mutants/ (ignored) and are removed afterwards. The build
@@ -26,29 +41,29 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXEC = "crates/core/src/engine/exec.rs"
 SCAN = "crates/core/src/engine/scan.rs"
 
-# name: (what the defect is, the guarantee meant to catch it, [(file, old, new)])
+# name: (what the defect is, the guarantees meant to catch it, [(file, old, new)])
 MUTANTS = {
     "skip-download-hash": (
         "a download is put in place without comparing its SHA-256 with Hearth's",
-        "I5 / I4",
+        ["I5", "I4"],
         [(EXEC, "if let Some(want) = r.hash\n                    && want != got",
                 "if let Some(want) = r.hash\n                    && false\n                    && want != got")],
     ),
     "drop-conflict-copy": (
         "a replaced local file that differs from the base is held, not kept as a conflict copy",
-        "I2 (model), I9",
+        ["I2", "I9"],
         [(EXEC, "let aside = if synced_old || old_hash == new_hash {",
                 "let aside = if true || synced_old || old_hash == new_hash {")],
     ),
     "missing-root-as-empty": (
         "a sync root that cannot be listed is read as a folder whose contents were deleted",
-        "I6",
+        ["I6"],
         [(SCAN, "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.pause = Some(PauseReason::RootUnavailable);\n                return Ok(());",
                 "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.mark_missing(dir)?;\n                return Ok(());")],
     ),
     "ignore-precondition": (
         "a 412 on an upload is taken as success whatever Hearth holds",
-        "I1 / I2 / I8",
+        ["I1", "I2", "I3", "I8"],
         [(EXEC, "if let Some(entry) = e.entry()\n                    && entry.hash == Some(expect)\n                    && entry.kind == Kind::File",
                 "if let Some(entry) = e.entry()\n                    && entry.kind == Kind::File"),
          (EXEC, "if entry.hash != Some(expect) {\n            return fail(Fail::replan());\n        }\n        let mut b = Vec::new();\n        if !self.remote_answer_writes",
@@ -56,18 +71,18 @@ MUTANTS = {
     ),
     "no-fsync-before-swap": (
         "a download is renamed into place without flushing its bytes first",
-        "I4 (with power cuts)",
+        ["I4", "I1", "I8"],
         [(EXEC, "if let Err(e) = env.fs.sync_file(&temp) {\n                    return fail(Fail::fs(&e));\n                }\n",
                 "")],
     ),
     "skip-upload-rehash": (
         "an upload does not compare the bytes it read with the hash taken at rest",
-        "I5 (defence in depth: Hearth's own hash check also refuses)",
+        ["I5"],
         [(EXEC, "if Hash::of(&body) != expect {", "if false && Hash::of(&body) != expect {")],
     ),
     "folder-delete-ignores-412": (
         "a folder delete refused because something below changed is taken as done",
-        "I8 / I1",
+        ["I8", "I1", "I3"],
         [(EXEC, "// Something below changed since the cursor: child by child.\n                self.split_deletes.insert(op.node);\n                return fail(Fail::remote(&e));",
                 "// MUTANT: taken as done.")],
     ),
@@ -90,6 +105,29 @@ def hunt(work, count, *args):
     return out.stdout, out.stderr
 
 
+def guarantees(outcome):
+    """The guarantee ids in an outcome's text: `I2[World]+I1 no ...[Model] @"p"`."""
+    kinds = outcome.split(" @")[0]
+    if kinds == "pass":
+        return set()
+    return {k.split("[")[0].split(" ")[0] for k in kinds.split("+")}
+
+
+def verdict(stdout, meant):
+    """(verdict, the CAUGHT BY lines) from a hunt's output."""
+    caught = [l for l in stdout.splitlines() if l.startswith("CAUGHT BY ")]
+    if not caught:
+        if any(l.startswith("NOT CAUGHT") for l in stdout.splitlines()):
+            return "NOT CAUGHT", []
+        return "FAILED TO RUN", []
+    as_meant = []
+    for l in caught:
+        was, now = l.split(": baseline ", 1)[1].split("; now ", 1)
+        if (guarantees(now) - guarantees(was)) & set(meant):
+            as_meant.append(l)
+    return ("CAUGHT AS MEANT", as_meant) if as_meant else ("CAUGHT OTHERWISE", caught)
+
+
 def main():
     names = sys.argv[1:] or list(MUTANTS)
     unknown = [n for n in names if n not in MUTANTS]
@@ -108,8 +146,13 @@ def main():
     print(stdout.strip(), flush=True)
     kept = os.path.join(base, "baseline.txt")
     shutil.copy(baseline, kept)
+    # The unmutated engine against its own baseline: it must not be caught.
+    stdout, stderr = hunt(clean, count, "--baseline", "/src/baseline.txt")
+    unmutated, lines = verdict(stdout, [])
     shutil.rmtree(clean, ignore_errors=True)
-    results = []
+    results = [f"the unmutated engine: {unmutated}" + "".join("\n    " + l for l in lines[:5])]
+    print(results[-1], flush=True)
+    ok = unmutated == "NOT CAUGHT"
     for name in names:
         what, meant, patches = MUTANTS[name]
         work = os.path.join(base, name)
@@ -123,13 +166,18 @@ def main():
             open(p, "w").write(s.replace(old, new))
         shutil.copy(kept, os.path.join(work, "baseline.txt"))
         stdout, stderr = hunt(work, count, "--baseline", "/src/baseline.txt")
-        lines = [l for l in stdout.splitlines() if l.startswith(("CAUGHT", "NOT CAUGHT"))]
-        verdict = "\n    ".join(lines) or ("build or run failed:\n" + stderr[-2000:])
-        results.append(f"{name}: {what}\n  meant to be caught by: {meant}\n    {verdict}")
+        v, lines = verdict(stdout, meant)
+        ok = ok and v == "CAUGHT AS MEANT"
+        shown = "".join("\n    " + l for l in lines[:5])
+        if v == "FAILED TO RUN":
+            shown = "\n" + stderr[-2000:]
+        more = f"\n    ({len(lines) - 5} more)" if len(lines) > 5 else ""
+        results.append(f"{name}: {what}\n  meant to be caught by: {', '.join(meant)}\n  {v}{shown}{more}")
         print(results[-1], flush=True)
         shutil.rmtree(work, ignore_errors=True)
     os.remove(kept)
     print("\n".join(["", "SUMMARY"] + results))
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

@@ -1,20 +1,69 @@
-# Named scenarios that fail because of a known, reported fault, each with
-# its finding in docs/sim-findings.md. One per line: <name> <finding>.
-# The corpus test fails on any failure not listed here, and reports a
-# listed one that passes so it can be removed.
-nextcloud/engine/case-clash-removed E1
-names/from-hearth-to-every-volume R16
-names/from-ext4-to-hearth R16
-names/from-apfs-to-hearth R16
-names/from-hfsplus-to-hearth R16
-nextcloud/conflicts/conflict-copy-syncs-and-is-edited J4
-nextcloud/conflicts/edit-both-sides J4
-nextcloud/conflicts/edit-three-devices J4
-nextcloud/moves/precondition-rediscovery J4
-regressions/conflict-copy-loop J4
-nextcloud/moves/move-out-of-share E5
-nextcloud/permissions/share-leaves-and-returns E6
-nextcloud/permissions/read-only-share J4
-regressions/sync-loop-clock-skew E8
-names/from-ntfs-to-hearth R16
-names/from-fat-to-hearth R16
+# Named scenarios that fail for a known, written-up reason:
+#
+#   <name> <finding> <outcome>
+#
+# <finding> is the id in docs/sim-findings.md (E: an engine fault; R: a
+# ruling the engine does not follow yet; M: the model on this commit).
+# <outcome> is exactly how the run ends: the kinds of findings in the
+# order first found, and the first finding's path.
+#
+# The corpus test (crates/sim/tests/corpus.rs) fails on a scenario that
+# fails and is not here, on one that fails otherwise than written here,
+# on one that passes, and on a name that does not exist. So this list
+# can only shrink: when a fault is fixed, its lines are removed in the
+# same commit. Written by `hearth-sim named --model --write-expected`.
+names/from-apfs-to-hearth MR16 I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"*.tmp"
+names/from-ext4-to-hearth MR16 I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"*.tmp"
+names/from-fat-to-hearth MR16 I1 no saved bytes lost[Model]
+names/from-hearth-to-every-volume MR16 I8 equal after convergence[Model] @"names/*.tmp"
+names/from-hfsplus-to-hearth MR16 I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"*.tmp"
+names/from-ntfs-to-hearth MR16 I1 no saved bytes lost[Model]
+nextcloud/conflicts/conflict-copy-syncs-and-is-edited MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+nextcloud/conflicts/edit-both-sides MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+nextcloud/conflicts/edit-three-devices MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+nextcloud/engine/case-clash-on-hearth E10 I10[World]+I10 unsyncable items listed and untouched[Model] @"Dir/x"
+nextcloud/engine/case-clash-removed E1 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"a.txt"
+nextcloud/moves/move-out-of-share E5 I11 no completed transfer redone[Model]+I7 convergence and quiescence[Model] @"Team/f"
+nextcloud/moves/precondition-rediscovery MR24 I2 no overwrite of unsynced local content[Model] @"f"
+nextcloud/moves/rename-on-both-sides E15 I8[World]+I8 equal after convergence[Model]+I7 convergence and quiescence[Model] @"Remote/x"
+nextcloud/permissions/read-only-share R24 I2[World]+I2 no overwrite of unsynced local content[Model]+I10 unsyncable items listed and untouched[Model] @".hearthsync/tmp/op5"
+nextcloud/permissions/share-leaves-and-returns E16 I7[World]
+nextcloud/transfers/remote-change-during-upload MR24 I2 no overwrite of unsynced local content[Model] @"big"
+regressions/conflict-copy-loop MR24 I2 no overwrite of unsynced local content[Model] @"f"
+regressions/sync-loop-clock-skew MR24 I2 no overwrite of unsynced local content[Model] @"f"
+rulings/r21a-device-renames-into-an-ignored-name MR21 I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"report.tmp"
+rulings/r21b-web-renames-into-an-ignored-name R21 expect[Run]
+rulings/r21c-web-renames-into-an-ignored-name-edit-not-sent R21 expect[Run]
+rulings/r21d-folder-with-litter-is-not-deleted-whole R21 expect[Run]+I8 equal after convergence[Model]+I7 convergence and quiescence[Model]
+rulings/r21e-engine-names R21 expect[Run]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
+rulings/r22-restore-rollback R22 I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"doc.txt"
+rulings/r23-folder-moved-across-storages MQ2 I7 convergence and quiescence[Model] @"Team/d"
+rulings/r24-window-crash-01 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-02 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-03 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-04 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-05 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-06 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-07 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-08 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-09 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-10 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-11 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-12 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-13 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-14 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-15 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-16 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-17 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-crash-18 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
+rulings/r24-window-crash-19 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
+rulings/r24-window-crash-20 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
+rulings/r24-window-crash-21 R24 I2[World]+I2 no overwrite of unsynced local content[Model] @".hearthsync/tmp/op3"
+rulings/r24-window-crash-22 E12 I5[World]+I2 no overwrite of unsynced local content[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-crash-23 E12 I5[World]+I2 no overwrite of unsynced local content[Model] @"f (conflict Lap, 2026-11-25 14.03.22).txt"
+rulings/r24-window-crash-24 MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r24-window-offline MR24 I2 no overwrite of unsynced local content[Model] @"f.txt"
+rulings/r25-network-change-at-a-settled-point R25 I7[World]
+rulings/r29-restore-without-new-epochs R22 I8[World] @"old.txt"
+rulings/r37-removed-behind-hearths-back R37 I1[World] @".hearthsync/held/2026-11-25/1-f.txt"
+world/upload-altered-in-flight E13 I8[World] @"big.bin"

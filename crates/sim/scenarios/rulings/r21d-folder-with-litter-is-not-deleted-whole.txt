@@ -1,13 +1,22 @@
-# R21 test (d): a folder on Hearth holds a.txt and a web-made Thumbs.db; the
-# device deletes its folder: no folder delete is sent, a.txt goes to the
-# trash, the folder and Thumbs.db stay on Hearth.
+# R21, test (d): a folder on Hearth holds a.txt and a web-made Thumbs.db; the
+# device deletes its folder. a.txt goes to the trash, the folder and Thumbs.db
+# stay on Hearth, the folder is back on the device and listed, and no folder
+# delete was sent.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
 ---
 web mkdir "photos"
 web create "photos/a.txt" c1
-web create "photos/Thumbs.db" c2
+web create "photos/Thumbs.db" c3
 settle
 "Lap" delete "photos"
 settle
+expect trash c1
+expect hearth "photos" folder
+expect hearth "photos/Thumbs.db" file c3
+expect hearth "photos/a.txt" absent
+expect device "Lap" "photos" folder
+expect device "Lap" "photos/Thumbs.db" absent
+expect listed "Lap" "photos" KeptForIgnored
+expect never-sent "Lap" delete-folder

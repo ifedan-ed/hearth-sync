@@ -62,18 +62,21 @@ pause).
   (`VolumeKind::rules`).
 - File ids that stay with an item across renames; on ext4 a freed number
   is given to the next new item.
-- Durability as POSIX promises it and no more (the invariants at the top
-  of `disk.rs`): a change of names is certain to survive only after
-  `sync_dir` of every folder it touches (both, for a rename across
-  folders); `sync_file` makes that file's bytes and times certain and no
-  name. A power cut keeps or loses each unflushed change in one of two
-  patterns the seed picks: as a journal would (a prefix of the name
-  changes, per file a prefix of its writes) or scattered (each by itself,
-  so a later rename survives an earlier unrelated one and a lost write
-  under a kept later one leaves zeros), a lost write possibly torn. A
-  change never survives one it stands on. A killed process (not a power
-  cut) keeps everything. This is harsher than ext4 in practice and is
-  meant to be: an engine correct here is correct there.
+- Durability as a directory flush promises it and no more (the
+  invariants at the top of `disk.rs`): a change of names is certain to
+  survive only after `sync_dir` of a folder that gains or loses a name by
+  it (for a rename the folder the name arrives in, which is the flush
+  the plan's 3.7 asks for in step 6; for an exchange either folder);
+  `sync_file` makes that file's bytes and times certain and no name. A
+  rename is kept or lost whole. A power cut keeps or loses each
+  unflushed change in one of two patterns the seed picks: as a journal
+  would (a prefix of the name changes, per file a prefix of its writes)
+  or scattered (each by itself, so a later rename survives an earlier
+  unrelated one and a lost write under a kept later one leaves zeros), a
+  lost write possibly torn. A change never survives one it stands on. A
+  killed process (not a power cut) keeps everything. This is harsher
+  than ext4 in practice and is meant to be: an engine correct here is
+  correct there.
 - A person's act is durable at once with the folders leading to it, and
   flushes nothing of the engine's.
 - A rename moves the item's change time. Every item remembers whether it
@@ -91,9 +94,9 @@ pause).
 
 ### Hearth (`hearth/`)
 
-Built from docs/sync-api.md alone (version 1 at the `CONTRACT` pin,
-changelog (c), and of changelog 2026-11-25 (f) the rulings named below),
-section by section: discovery, mounts and their tag, the
+Built from docs/sync-api.md alone (version 1, the text with its changelog
+entries 2026-11-25 (f) and 2026-11-26 (g); the table "The rulings R20 to
+R41" below says item by item what is built), section by section: discovery, mounts and their tag, the
 feed with numbers per storage, markers decided when the change is made
 (one per departing entry; a move inside a mount leaves a marker that is
 delivered only if the entry has left the mount when the feed is read),
@@ -107,9 +110,14 @@ between mounts; trash and versions; upload sessions with per-chunk and
 whole hashes, a finish that may answer 202 and repeats its answer, expiry
 from last activity, and a restart that reopens a finishing session; the
 hash check; name refusals of section 13; quota; refusals by path (a lock,
-the virus scanner, rights); a restore from the last backup with new
-epochs; a rebuilt instance; shares arriving and leaving; files changed
-behind Hearth's back with an unknown hash, and the hashing job.
+the virus scanner); rights per mount, taken back and given with the tag;
+a restore from the last backup with new epochs and the id sequence moved
+on; a database put back by hand, served as it is until the restore guard
+finds it; a rebuilt instance, with the same files or empty; shares
+arriving, leaving, moved, and their top folder renamed by the owner; a
+storage that is down; files changed, removed or changed in kind behind
+Hearth's back, and the hashing job. The mounts tag is derived from the
+mounts answer.
 
 The limits it announces are small on purpose (16 KiB a request, 1 to
 8 KiB chunks), and the devices' settings match (`run::sim_config`), so
@@ -148,16 +156,21 @@ is the core's `fail_writes_after`.
 
 - Overlapping mounts (two mounts on one storage) and mounts nested below
   a folder of home: every share is a top-level folder on its own storage.
-  So R30 (the owner renames a shared folder's top) has no scenario yet.
+  So of R30 the owner's rename or move of a shared top is simulated (the
+  root entry changes, the mount does not), and an entry passing from one
+  mount to another because a folder above a shared top moved is not.
 - External and remote storage (`prompt: ask`, `cross_storage`), a mount
   whose root is a file, end-to-end encrypted folders, Photos' resumable
   door.
-- A storage that is down (R31, `admin storage-down`), a change of kind
-  and a removal behind Hearth's back (R37), `owner` and `ownerName`
-  (R35): the engine's `MountInfo` and `Remote` have no place for the
-  first and last yet; the second waits for its turn.
-- Renames into and out of ignored names by the generator (R21): four
-  named scenarios do it (`rulings/r21*`), the generator not yet.
+- Waiting for the engine's types (its `MountInfo` and `Details`):
+  `owner` and `ownerName` of a mount, and `details.owner` of a 507
+  (R35); `details.mount` of the 503 a storage that is down answers (R31:
+  the 503 is answered, without the mount's name). The moment the engine
+  has the fields, the simulated server fills them (`hearth/mod.rs`,
+  `mounts` and `unavailable_mount`).
+- The token's rotation, `/sync/ack`, the event stream, the device grant
+  and guests (R28, R32 to R34, R36): the engine's `Remote` has no such
+  request; they are `crates/remote`'s and the server's.
 - 9.5 `replace` (a move that takes an occupant's place): the engine's
   `MoveRequest` has no such field, so nothing can send it.
 - A body cut in the middle of a read: through the engine's `Remote` a cut
@@ -216,7 +229,7 @@ Three, and a fourth voice for the run itself:
 | --- | --- | --- | --- |
 | I1 | | every step, the dying step and the first after a lost database included: a saved content that was on the device (at a real name, or held after having been at one) is still on it or on Hearth; a content a device's write removed from Hearth for good is still on that device unless its person removed it there; the disk's own contract | every step; "the last copy everywhere" |
 | I2 | | every step: a content not recorded as synced stays at a real name, or waits under a temporary name (R24), never in `held/`; at every settled point it is at a real name again | every step |
-| I3 | `i3_condition_seen` at every conditional write (R27: "not the guarantee") | every write Hearth carried out: what it removed from Hearth's current files is the device's synced content for that entry (R27), for every file of a deleted folder too | every write |
+| I3 | `i3_condition_seen` at every conditional write (R27: "not the guarantee") | every write Hearth carried out: what it removed from Hearth's current files is the device's synced content for that entry, by the entry's id (R27), for every file of a deleted folder too; and the synced content of an entry changes only to one the device's disk and Hearth both had | every write |
 | I4 | every step: a file at a real name holds a content that was whole somewhere | (Hearth is atomic by construction) | every step |
 | I5 | | every step: a file recorded as synced and unchanged since (id, size, both times) holds the recorded content | with I4 |
 | I6 | every step: no delete in flight while the root is missing | every step: no delete sent while the root is missing, replaced or another volume's | while the root is missing |
@@ -228,6 +241,7 @@ Three, and a fourth voice for the run itself:
 | I12 | | the step after a deleted database is judged with nothing recorded as synced | no transfer of content both sides hold |
 | I13 | | tests/determinism.rs, `hearth-sim determinism` | `check_i13` |
 | pause | | a paused engine makes no request, changes nothing and stays paused (two steps after every pause); a mass-change pause names something over R1's thresholds | a device paused at a settled point |
+| R26 | | after a finish refused 404, 409 or 412, the abort of that session before the device's next write or other session for that path | |
 
 ### Every exception in front of a check
 
@@ -237,7 +251,7 @@ Each is at its check in `judge.rs` with its source. In short:
 | --- | --- | --- |
 | I1, I2 | only contents a person made or Hearth held count; a file the engine made in its temp places and that never was at a real name is not the device's saved content | plan 2, "saved" |
 | I1, I2 | a content another program replaced while the engine read the file | plan 7.3: the person's act |
-| I1 | none for the holding area: an entry whose bytes are nowhere else is never emptied | R12, R20 |
+| I1 | an entry of the holding area may be emptied when its last copy on Hearth was in the trash and a person emptied that trash; no other emptied entry is excused | plan 2, "honest limits"; R12, R20, R37 |
 | I1 (left Hearth for good) | the device's person removed or replaced that content there | plan 2: a person's own delete |
 | I2 | the content waits under `.hearthsync/tmp/` or a `*.hearthtmp` name | R24 (a) to (c) |
 | I2 | in `held/` after a crash and then a lost database, listed `recovered` | R24 (e), R17 |
@@ -253,12 +267,12 @@ Each is at its check in `judge.rs` with its source. In short:
 | I8, I10 | a listing of a kind that passes on its own excuses nothing | docs/model-needs.md, `transient` |
 | settle | a paused device is not compared; the unanswered pause is the scenario's defect (`scenario[Run]`) | 3.11, R1: pausing is right |
 
-Not judged by the world, and why: that an operation of the journal names
-the temporary file of R24 (a), and that the engine's reason for a listing
-is the right one of its kind (the observation carries neither: O1 and O2
-in docs/sim-findings.md); R27's second rule (the model has the previous
-snapshot's synced tree for it); "left untouched" of I10 item by item (I1
-and I2 guard the bytes; the model checks the item).
+Not judged by the world, and why: that the engine's reason for a listing
+is the right one of its kind (the observation carries the kind and a
+sentence, no code: O1 in docs/sim-findings.md); "left untouched" of I10
+item by item (I1 and I2 guard the bytes; the model checks the item). R24
+(a) is judged from the temporary file's name, which carries its
+operation's number, against the operations of the observation.
 
 A finding by the model that the others do not make, or the reverse, is
 reported with the set (`JUDGES DISAGREE`).
@@ -297,7 +311,27 @@ words, which the model does not know:
     admin share-perms <path> <bits>
     admin maintenance on|off
     admin wait <seconds>                    world time passes
+    admin backend-remove <path>             removed behind Hearth's back (R37)
+    admin backend-retype <path> <content>   a file found to be a folder, or the reverse
+    admin storage-down <share path>         its storage is down ("" is home; R31)
+    admin storage-up <share path>
+    admin share-top-rename <share> <name>   the owner renames the shared top (R30)
+    fault "<device>" crash-db-lost <n>      killed at the n-th disk call, the
+                                            database lost before the restart
     run <n>                                 exactly n engine steps here
+    expect hearth <path> file <content>|folder|absent
+    expect trash|no-trash <content>
+    expect hearth-holds <content>           some current file on Hearth
+    expect device "<device>" <path> file <content>|folder|absent
+    expect device-holds "<device>" <content>
+    expect held|not-held "<device>" <content>
+    expect listed "<device>" <path> <ProblemKind>
+    expect lists-nothing "<device>"
+    expect sent|never-sent "<device>" <request name>
+
+An `expect` line is checked against the world at that point of the run
+(no engine step is taken before it); one that does not hold is a finding
+`expect[Run]`. The rulings' tests state their outcomes so.
 
 `admin refuse <path> forbidden` takes the rights of the share holding the
 path back to reading (rights are per mount, sync-api.md 5.2); in the home
@@ -318,7 +352,10 @@ Where they come from:
   files, the invalid modification time breakage, sync loops, conflict
   copies of conflict copies) and the simulator's own former faults
   (`sim-*`). `rulings/` has the scenarios the rulings R20 to R41 ask of
-  the simulator. `world/` has one scenario per part of the contract the
+  the simulator, each with its outcome as `expect` lines; two families
+  of them are generated, one scenario per disk call the process dies at
+  (`rulings/r24-window-crash-<n>`, `rulings/r24-window-double-fault-<n>`:
+  `generate::ruling_scenarios`). `world/` has one scenario per part of the contract the
   simulated server and disk produce beyond those. `basic/` is the
   smallest smoke test.
 - The nasty-names corpus (crates/core/corpus/nasty-names.txt, the one
@@ -327,7 +364,8 @@ Where they come from:
   up (`generate::names_scenarios`).
 - The simulator's generator (`generate.rs`): devices on random volumes,
   sometimes a share, people's changes on every side, names from the
-  corpus, and the world-level faults.
+  corpus and names the ignore rules match (so items are renamed into
+  and out of ignored names: R21), and the world-level faults.
 - The reference model's generator (feature `model`): every other seed.
 
 ## Running
@@ -415,3 +453,76 @@ results of the last run are in docs/sim-findings.md.
 5. If the reference model has an equivalent, translate it in
    `model.rs` (`model_fault`); if not, name it in `no_words`.
 6. Write it into this document.
+
+## The review of 2026-11-25: what was done about each finding
+
+docs/reviews/2026-11-25-sim.md reviewed the simulator at ccf9a58. Per
+finding: what was done, and the test that fails if it is undone. Unit
+tests are named by module (`hearth::tests::...` is
+crates/sim/src/hearth/tests.rs); scenarios are under
+crates/sim/scenarios; "judges" is crates/sim/tests/judges.rs.
+
+| Finding | What was done | Proved by |
+| --- | --- | --- |
+| 1 (blocking): an id given out twice after a restore | Ruled (R22). A restore with new epochs moves the id sequence on past every id any lineage was given; the one window in which an id can return is the contract's own (a database put back by hand, until the guard runs) | `hearth::tests::ids_are_never_given_out_twice_after_a_restore`, `before_the_guard_runs_an_id_and_a_number_can_be_given_again`; the archived seed `restore-then-mkdir-settles` |
+| 2: a lock below a folder | A folder's move or delete is refused 423 for a lock anywhere below it | `hearth::tests::a_lock_below_a_folder_stops_the_folders_move_and_delete`; `world/lock-below-a-deleted-folder` |
+| 3: a 202 never completing by itself | The join goes on with the server's next requests, whoever makes them, and is recorded as its device's write | `hearth::tests::a_join_answered_202_is_carried_out_while_the_client_is_away` |
+| 4: numbers across storages | Ruled (R23): everything a move carries to another storage is numbered anew, consecutively | `hearth::tests::a_folder_moved_to_another_storage_is_numbered_anew_with_all_it_carries`; `rulings/r23-folder-moved-across-storages` |
+| 5: `refuse forbidden` on one path | A right taken back is the share's `perms` lowered, with the tag; in home it does nothing and says so | `hearth::tests::a_right_taken_back_is_the_mounts_rights_and_tag_changing` |
+| 6: parts never produced | Now produced: `ahead` and the answers that cannot be true (`admin restore-by-hand`); a restore from the trash (`web restore`); 401, 403, 400 and 503 for a device or the whole server (`fault signed-out` and its kin, `admin maintenance`, `fault draining`); a share moved, its rights changed; a rebuilt empty instance; a file changing while it is read; another volume at the root; an upload altered in flight; a month offline (`admin wait`). Not produced, and listed under "Not simulated": `prompt: ask`, a mount whose root is a file, a body cut in the middle, 9.5 `replace` | the scenarios of `world/`; `hearth::tests::a_restore_by_hand_answers_ahead_until_the_guard_finds_it`, `a_delete_is_one_marker_and_a_restore_from_the_trash_an_upsert_with_list`, `maintenance_answers_503_to_everything_and_changes_nothing`, `a_rebuilt_empty_instance_has_the_mounts_and_no_file` |
+| 7: small leniencies | A `limit` outside 1 to `pageMax`, a wait without cursors or over `waitMax` are 422; a page value is tied to its mount, root and epoch; the line that did nothing is gone. Left, and listed under "Not simulated": the `details` the engine's type has no field for, the execute bit kept by a session's replace, quota counting home and its trash | `hearth::tests::a_page_never_ends_between_equal_numbers_and_limits_are_checked`, `a_listing_pages_by_id_and_a_page_value_belongs_to_its_listing`, `the_wait_answers_on_news_and_checks_its_arguments` |
+| 8 (blocking): the dying step not judged | Every step is judged with the observation and files from before it, the step a process dies or the power is cut in and the first step after a lost database included | judges: `the_step_a_process_dies_in_is_judged`, `the_step_the_power_is_cut_in_is_judged`, `the_first_step_after_a_deleted_database_is_judged` (each removes a file in that step and must be found there) |
+| 9: I2, I6, I9, I10 by the engine's word | The world's judge has its own: I2 with R24's window and bound; I6 from the requests sent while the root is not there; I9 from Hearth's tree; I10 by checking every listing against the world | judges: `an_unsynced_file_parked_in_the_holding_area_is_found`; `judge::tests::the_swap_window_is_allowed_in_the_temporary_places_only`, `no_delete_is_sent_while_the_root_is_not_there`, `conflict_copies_are_judged_from_names_and_contents` |
+| 10: every listing taken as true | Only a listing the world agrees with excuses its path from the comparison of trees; an untrue one is a finding (`I10[World]`) | the known failures of E1, E6 and E10 fail by exactly that judge (`scenarios/known-failures.txt`) |
+| 11: the reason written by the adapter | Answered, not closed: the observation carries a kind and a sentence for people, no code, so the adapter still works the model's code out from the world (never from the sentence). What is asked of the engine is O1 in docs/sim-findings.md | - |
+| 12: unjudged runs not counted | Every set prints how many runs the model judged and had no words for; a scenario the model should read and cannot is a finding (`model[Run]`) | the line "the model judged N runs and had no words for M" of every set |
+| 13: I3 could hardly fail | Ruled (R27): what a request removes from Hearth must be the device's synced content for that entry, by id; the synced content changes only to one both sides had | `judge::tests::a_version_the_device_never_agreed_on_may_not_be_removed`, `what_leaves_hearth_for_good_must_be_on_the_device_or_the_persons_doing` |
+| 14: the server checked by nothing | Table tests per section of the contract, from its own rules | `hearth::tests`, one group per section |
+| 15: the holding area's exception too wide | The exception is narrowed to the plan's own limit: an entry of the holding area whose last copy on Hearth a person removed by emptying the trash. A content that left Hearth by a device's write, or behind Hearth's back, is never excused; a content saved again is no longer excused. (The first rework removed the exception whole, and could not see an emptied entry at all: it asked the disk about the removed file after the step that removed it) | `judge::tests::an_emptied_holding_area_entry_must_exist_elsewhere`; `world/holding-area-after-the-holding-time`, `world/holding-area-without-a-trash`, `rulings/r37-removed-behind-hearths-back` |
+| 16: the power cut too kind | Names are durable only after `sync_dir` of a folder the change adds a name to or takes one from; a file's flush flushes that file; a person's save flushes nothing of the engine's; a vanishing root is a cut; changes are lost one by one in one of two patterns. One point of the review's fix is answered, not followed: it asked that a rename across folders need both folders flushed. A flush of the folder the name arrives in makes that entry durable on every file system that honours a directory flush, and it is the flush the plan's 3.7 asks for; requiring the other folder too made a correctly flushed download vanish at a power cut, a fault of the simulator's, not the engine's. A rename here is durable with the flush of the folder it arrives in, and whole | `disk::tests::only_what_was_flushed_is_certain_to_survive_a_power_cut`, `a_rename_is_durable_once_the_folder_it_arrives_in_is_flushed`, `a_persons_save_does_not_flush_the_engines_changes`, `a_vanishing_root_is_a_power_cut_for_that_disk`, `unflushed_changes_are_lost_one_by_one_but_never_out_of_order` |
+| 17a (blocking): an empty temp file as content `c0` | A file the engine made in its own places and that never was at a real name is nobody's saved content, for both judges | `regressions/sim-empty-download-is-not-a-held-copy`; `judge::tests::a_download_in_progress_is_not_saved_content` |
+| 17b (blocking): settling poked settled engines | An engine is told nothing the scenario does not say (R25); a network change is an op, `fault network-change` | `regressions/sim-settling-twice-pokes-nobody`; `rulings/r25-network-change-at-a-settled-point` |
+| 17c (blocking): an early `confirm` lost | A `confirm` answers the present pause or is kept for the next one up to the end of the next settle | judges: `a_confirmation_given_early_answers_the_pause_when_it_comes`; `regressions/sim-confirm-before-the-pause` |
+| 18 (blocking): the findings did not match the replays | docs/sim-findings.md is rewritten from replays on this commit; E9 is closed as the simulated server's fault and its seed renamed | the archive test replays every seed against the outcome its file states |
+| 19 (blocking): the quick set red and quiet | `quick --expect crates/sim/quick-expected.txt` fails on any seed that fails and is not listed, fails otherwise than listed, or passes though listed; CI runs it as a gate | `expected::tests::a_list_only_shrinks`; the CI step "Simulator, quick set" |
+| 20: APFS and HFS+ by lower case | Simple case folding (final sigma, long s) | `volume::tests::names_as_each_volume_treats_them` |
+| 21: small things the disk did not do | A rename moves the change time. Still not done, and listed: a volume without the atomic exchange; two saves in one millisecond with every time equal | `disk::tests::a_rename_moves_the_change_time_and_marks_a_real_name` |
+| 22: time never moved far | `admin wait <seconds>`, used by the generator | `world/holding-area-after-the-holding-time`, `world/offline-for-a-month`; `hearth::tests::a_restart_reopens_a_join_and_an_idle_session_expires` |
+| 23: pedantic lints, module invariants | `clippy::pedantic` is on for this crate (its Cargo.toml), warnings are errors in CI; every module opens with its invariants | the CI step "Lints" |
+| 24: unwraps and silent fallbacks | The reader refuses an unknown device, word, refusal code or number; the command line refuses a malformed option; an error or a pause in the quiet steps is a finding; a write past the volume's size is "no space" | `scenario::tests::the_reader_refuses_what_it_does_not_know` |
+| 25, 26 (blocking): tests that pass without testing; a listed scenario failing any way | Lists of expected failures pin the outcome (the kinds of findings in order, and the first path); the corpus test and the archive test fail on a new failure, another failure, an unexpected pass and a listed name that was not run; the corpus test also demands a least number of scenarios | `expected::tests::a_list_only_shrinks`; tests/corpus.rs, tests/archive.rs |
+| 27 (blocking): the unmutated engine "caught" | `hunt` compares every outcome with a baseline taken on the unmutated tree; tools/mutants.py runs the unmutated tree against its own baseline (it must be NOT CAUGHT) and reports for each mutant whether a guarantee meant for it caught it | the tool's own first line of results; docs/sim-findings.md, "The mutation check" |
+| 28 (blocking): faults armed and never met | A numbered fault is never cleared and moves on while it cannot take effect; a named scenario whose fault never happened has a finding (`scenario[Run]`); every set counts faults armed and happened. The files the corpus calls big are now larger than one request (they were 713 bytes: no "chunked" scenario had ever sent a chunk) | judges: `a_fault_that_never_happens_is_found_in_a_named_scenario`, `a_fault_armed_before_settle_happens_while_settling`; the corpus test (every named scenario runs with `RunConfig::named`) |
+
+## The rulings R20 to R41, and the contract's changelog (f) and (g)
+
+What the simulated server and the judges do about each. "Nothing here"
+means the ruling binds a part the engine reaches through no request of
+its `Remote` (sign-in, tokens, events), or the real server's inside.
+
+| Ruling | The simulated server | The judges and scenarios |
+| --- | --- | --- |
+| R20: the hash check answers for current files only | `/sync/hashes/have` looks at current files of the mount, never the trash or versions (`hearth::tests::the_hash_check_answers_within_the_mount_for_current_files_only`) | I1 looks at every emptied holding-area entry: its content must be on Hearth, or have been in a trash a person emptied (`world/holding-area-after-the-holding-time`, `world/holding-area-without-a-trash`) |
+| R21: engine names, ignored names, renames into and out of them, no folder delete over what is not held | names are refused by section 13's rules only; `.hearthsync` and `*.hearthtmp` are ordinary names on Hearth | the comparison of trees leaves out what the ignore rules match on both sides (R16) and takes a true `KeptForIgnored`; I3 judges every file of a deleted folder against the synced tree (part 3); `rulings/r21a` to `r21e` state the five outcomes; the generator makes, renames into and renames out of ignored names |
+| R22: ids and a restored server | part 1: ids are not given twice by a restore with new epochs; parts 3 and 4: `admin restore-by-hand` produces the 404 without a marker, the id given again and the cursor that is `ahead`; part 5: a mount's `id`, `storage` and `root` are in the mounts answer and its tag | `rulings/r22-restore-rollback`, `rulings/r29-restore-without-new-epochs` (nothing deleted, every content on both sides); I1 and I2 at every step; the archived seed `restore-then-mkdir-settles` |
+| R23: numbers never cross storages | `commit_move`: new consecutive numbers for everything carried, `list` still set | `rulings/r23-folder-moved-across-storages` |
+| R24: the swap window | - | I2: (a) and (c) the waiting content is under a temporary name an operation of the journal names, never in `held/`; (b) and (d) no request while a window is open, also after a restart; (e) at a settled point it is at a real name, or after the double fault in `held/` and listed `recovered`. `rulings/r24-window-offline`, the families `r24-window-crash-<n>` and `r24-window-double-fault-<n>` |
+| R25: what a settled device sends | F11: a cursor returned with `more: false` stands at the storage's head, and the wait stays silent for it (`hearth::tests::the_wait_answers_on_news_and_checks_its_arguments`) | I7: four quiet steps after every settle, and after `fault network-change` at a settled point, may send the wait and nothing else; the runner sends no event the scenario does not name |
+| R26: a refused finish | the session stays open (removed after `infected`), the next finish is judged afresh, only success is remembered (`hearth::tests::a_refused_finish_is_judged_afresh_the_next_time`) | `R26[World]`: the abort before the next request for that path; `rulings/r26-refused-finish-is-aborted` |
+| R27: I3 for a judge | every write is logged with what it removed from Hearth's current files, by entry id, and only when Hearth carried it out | I3, both rules (above) |
+| R28: the token switch | nothing here | - |
+| R29: finding a restore | `admin restore` is the playbook's (new epochs before the server answers); `admin restore-by-hand` is served as it is until the guard runs: at a restart, or 60 seconds after the put-back | settling waits out the guard's minute; `rulings/r29-restore-without-new-epochs`; `hearth::tests::a_restore_by_hand_answers_ahead_until_the_guard_finds_it` |
+| R30: one answer, one instant | every answer is computed in one call on one thread; `admin share-top-rename` is the owner renaming or moving the shared top | `rulings/r30-owner-renames-a-shared-top`; `hearth::tests::the_owner_renaming_a_shares_top_changes_no_mount_and_loses_no_change` |
+| R31: a mount that is gone, one that is down | a mount leaves the list only by `admin share-leave`; `admin storage-down` keeps the mount and its tag and answers 503 `unavailable` to reading and writing contents; home is in every answer | `rulings/r31-storage-down-during-transfers`; `hearth::tests::a_storage_that_is_down_keeps_its_mount_and_refuses_contents`. Waiting: `details.mount` |
+| R32: `device_revoked` | `fault signed-out` (401 `unauthorized`) and `fault revoked` (401 `device_revoked`), both until `served` | `world/not-served-signed-out`, `world/not-served-revoked`: nothing changes on disk while refused (the pause's judge) |
+| R33, R34: typing the code, guests | nothing here | - |
+| R35: `owner` | waiting for the engine's `MountInfo` | - |
+| R36: events | nothing here: the runner wakes a quiet device when Hearth changed, as an open wait would | - |
+| R37: a change of kind, a removal behind Hearth's back | `admin backend-retype` (a `deleted` marker, then a new id, consecutive numbers); `admin backend-remove` (`deleted`, also where there is a trash) | `rulings/r37-removed-behind-hearths-back` (the held copy outlives the holding time), `rulings/r37-kind-changed-behind-hearths-back`; I1 |
+| R38: `replace.ifHash` | nothing here: neither the engine's `MoveRequest` nor this server has `replace` | - |
+| R39: times on an S3 primary store | `mtime` is the writer's on every write, and the no-change write holds (`hearth::tests::the_same_write_again_changes_nothing`) | - |
+| R40: a create whose folder moved meanwhile | a request names its folder by id and is carried out where that folder is; one thread, so nothing moves in between | - |
+| R41: between the backend and the rows | a refused write changes nothing; there is no half-made state in one thread | - |
+| (f), 6.3 and 6.6: the rest | covered by R22, R23, R25, R30 above | - |
+| (g), 10.5: a finish that died | a join cut by a restart is answered as joining (202, status `finishing`) for 30 seconds of world time, then the session is open with its chunks; the target and conditions are checked before the join (`hearth::tests::a_dead_join_is_finishing_for_thirty_seconds_then_open`, `a_finish_bound_to_be_refused_is_refused_at_once`) | `nextcloud/transfers/server-restart-during-finish` |
+| (g), 10.6: an abort meets a finish | still joining: nothing is made; making the file visible: the abort waits for it, or is answered 503 `unavailable` and the file appears with the server's next act (`hearth::tests::an_abort_meeting_a_join_waits_for_its_commit_or_answers_503`) | - |

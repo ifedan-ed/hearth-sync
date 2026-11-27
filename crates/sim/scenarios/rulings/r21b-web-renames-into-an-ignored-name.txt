@@ -1,13 +1,16 @@
-# R21 tests (b) and (c): the web renames a synced file to a name the device
-# ignores; one device has an edit not yet sent.
+# R21, test (b): the web renames a synced file to a name the device ignores.
+# For the device it was deleted on Hearth: its report.txt leaves through the
+# holding area, Hearth has report.tmp, and the device never downloads it.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
-device "Desk" ext4 +0
 ---
 web create "report.txt" c1
 settle
-fault "Desk" offline
-"Desk" edit "report.txt" c2
 web rename "report.txt" "report.tmp"
 settle
+expect held "Lap" c1
+expect device "Lap" "report.txt" absent
+expect device "Lap" "report.tmp" absent
+expect hearth "report.tmp" file c1
+expect lists-nothing "Lap"

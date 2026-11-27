@@ -64,7 +64,7 @@ fn model_fault(f: &Fault) -> Option<Fault> {
         Fault::PowerCut(n) | Fault::StoreCut(n) | Fault::KillAtRequest(n) => {
             Fault::Crash((*n).max(1))
         }
-        Fault::Throttle(n) | Fault::Unavailable(n) => Fault::Drop(*n),
+        Fault::Throttle(n) | Fault::Unavailable(n) | Fault::Draining(n) => Fault::Drop(*n),
         Fault::ServerError(n) => Fault::LoseAnswer(*n),
         Fault::Bitrot(n) => Fault::Corrupt(*n),
         Fault::InUse(p) => Fault::Deny(p.clone()),
@@ -99,7 +99,12 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Admin::NewInstance | Admin::NewInstanceEmpty => Some("a rebuilt instance"),
             Admin::Unrefuse(_) => Some("a refusal lifted"),
             Admin::Quota(_) => Some("a quota"),
-            Admin::BackendChange(..) | Admin::HashAll => Some("a change behind Hearth's back"),
+            Admin::BackendChange(..)
+            | Admin::HashAll
+            | Admin::BackendRemove(_)
+            | Admin::BackendRetype(..) => Some("a change behind Hearth's back"),
+            Admin::StorageDown(_) | Admin::StorageUp(_) => Some("a storage that is down"),
+            Admin::ShareTopRename(..) => Some("a share's top renamed by its owner"),
             Admin::RestoreByHand => Some("a restore without new epochs"),
             Admin::ShareMove(..) | Admin::SharePerms(..) => Some("a mount changed"),
             Admin::Maintenance(_) => Some("maintenance"),
@@ -120,6 +125,7 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Fault::CorruptUpload(_) => Some("an upload altered in flight"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
             Fault::VolumeChanged => Some("another volume at the root"),
+            Fault::CrashDbLost(_) => Some("a crash with the database lost"),
             _ => None,
         },
         _ => None,
@@ -135,7 +141,9 @@ pub fn model_view(sc: &Scenario) -> ModelView {
             return ModelView::NoWords(what);
         }
         match op {
-            Op::Run(_) => {}
+            // The runner's own words: how long the engines run, and what
+            // a named scenario expects of the world at a point.
+            Op::Run(_) | Op::Expect(_) => {}
             Op::Fault { device, fault } => {
                 if let Some(f) = model_fault(fault) {
                     ops.push(Op::Fault {
@@ -223,7 +231,7 @@ impl Names {
                         | Act::Retype { content, .. },
                     ..
                 } => add(content),
-                Op::Admin(Admin::BackendChange(_, c)) => add(c),
+                Op::Admin(Admin::BackendChange(_, c) | Admin::BackendRetype(_, c)) => add(c),
                 _ => {}
             }
         }
@@ -521,9 +529,7 @@ fn snapshot(world: &WorldView<'_>, names: &Names) -> mt::Snapshot {
             holding: files
                 .iter()
                 .filter(|f| {
-                    engine_path(&f.path)
-                        && names.known(&f.hash)
-                        && holds_saved_content(d.disk, f)
+                    engine_path(&f.path) && names.known(&f.hash) && holds_saved_content(d.disk, f)
                 })
                 .map(|f| names.name(&f.hash))
                 .collect(),
@@ -576,12 +582,7 @@ fn disk_tree(
 
 /// The engine's synced tree, view of Hearth, listings and pause, from its
 /// observation (docs/model-needs.md, "Filling it from the engine").
-fn fill_from_observation(
-    v: &mut mt::DeviceView,
-    obs: &Observation,
-    disk: &SimDisk,
-    names: &Names,
-) {
+fn fill_from_observation(v: &mut mt::DeviceView, obs: &Observation, disk: &SimDisk, names: &Names) {
     let kind = disk.kind();
     v.paused = crate::run::paused_word(obs).map(str::to_owned);
     let by_id: BTreeMap<_, _> = obs.nodes.iter().map(|n| (n.node, n)).collect();

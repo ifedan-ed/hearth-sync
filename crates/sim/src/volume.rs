@@ -100,6 +100,22 @@ impl VolumeKind {
         }
     }
 
+    /// The estimate of this volume's comparison that the plan gives an
+    /// engine (3.17, R7): the name in NFC, and on a volume that ignores
+    /// case each letter by Unicode's simple case folding. It is not what
+    /// the volume does (`key` is): NTFS compares by its upper-case table,
+    /// under which `ß` and `ẞ` are two letters, while the estimate folds
+    /// them together. R7 accepts that: "a clash it saw wrongly costs one
+    /// listed item". So a listed clash is judged true under either.
+    #[must_use]
+    pub fn estimated_key(self, name: &str) -> String {
+        let nfc = name.nfc();
+        match self {
+            VolumeKind::Ext4 => nfc.collect(),
+            _ => nfc.map(fold_case).collect(),
+        }
+    }
+
     /// The comparison key: two names with one key are one name on this
     /// volume (a lookup of either finds the other).
     pub fn key(self, name: &[u8]) -> Vec<u8> {
@@ -224,7 +240,10 @@ mod tests {
         // Folding, not lowering (finding 20): the three sigmas are one
         // letter on APFS; sharp s is not "ss"; the dotless i is itself.
         let apfs = |s: &str| VolumeKind::Apfs.key(s.as_bytes());
-        assert_eq!(apfs("\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}"), apfs("\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}"));
+        assert_eq!(
+            apfs("\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}"),
+            apfs("\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}")
+        );
         assert_eq!(apfs("Mi\u{17f}t"), apfs("MIST"));
         assert_eq!(apfs("STRA\u{1e9e}E"), apfs("stra\u{df}e"));
         assert_ne!(apfs("stra\u{df}e"), apfs("strasse"));

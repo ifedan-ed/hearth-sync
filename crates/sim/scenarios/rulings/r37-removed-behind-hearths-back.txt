@@ -1,0 +1,17 @@
+# R37: a file is removed on the storage behind Hearth's back, on a mount with
+# a trash. The marker says `deleted`: it is not in the trash, so the device's
+# held copy is the only one and is still there after the holding time.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+admin backend-remove "f.txt"
+settle
+expect no-trash c1
+expect device "Lap" "f.txt" absent
+expect held "Lap" c1
+admin wait 700000
+settle
+expect held "Lap" c1

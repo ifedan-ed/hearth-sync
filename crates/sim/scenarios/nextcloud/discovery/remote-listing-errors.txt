@@ -9,7 +9,10 @@ web mkdir "D"
 web create "D/b" c2
 settle
 admin cursor-expire
+run 0
 fault "Lap" server-error 2
+run 0
 fault "Lap" drop 3
+run 0
 fault "Lap" unavailable 4
 settle

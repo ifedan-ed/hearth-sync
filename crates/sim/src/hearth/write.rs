@@ -273,8 +273,7 @@ impl Hearth {
         mtime_us: i64,
         exec: bool,
     ) -> Entry {
-        let id = self.state.next_id;
-        self.state.next_id += 1;
+        let id = self.new_id();
         let seq = self.next_seq(&parent.storage);
         let etag = (kind == Kind::File).then(|| self.new_etag(&bytes));
         let e = Ent {
@@ -432,7 +431,11 @@ impl Hearth {
                 x.trash_top = false;
             }
         }
-        let n = self.state.entries.get_mut(&id).expect("named by the caller");
+        let n = self
+            .state
+            .entries
+            .get_mut(&id)
+            .expect("named by the caller");
         n.seq = seq;
         if n.kind == Kind::Folder {
             n.placed_seq = Some(seq);
@@ -814,6 +817,79 @@ impl Hearth {
         n.seq = seq;
         n.etag = Some(etag);
         n.mtime_us = now;
+        true
+    }
+
+    /// Something is removed on the storage behind Hearth's back, a file or
+    /// a folder with all it holds (6.10; R37): the scanner finds it gone
+    /// and leaves one `deleted` marker, also on a mount with a trash,
+    /// because it is not in the trash. A marker's reason is the truth
+    /// about that removal, whatever the mount's `trash` says. Returns
+    /// false when nothing is there or it is a mount's root.
+    pub fn backend_remove(&mut self, path: &str) -> bool {
+        let Some(id) = self.at_path(path) else {
+            return false;
+        };
+        let e = self.state.entries[&id].clone();
+        if self.mount_of(&e).is_some_and(|m| m.root == id) {
+            return false;
+        }
+        self.remove_for_good(id);
+        true
+    }
+
+    /// Removes an entry and everything below it for good, with one
+    /// `deleted` marker and one number.
+    fn remove_for_good(&mut self, id: u64) {
+        let storage = self.state.entries[&id].storage.clone();
+        let ids = self.subtree(id);
+        let seq = self.next_seq(&storage);
+        self.mark(&storage, id, seq, GoneReason::Deleted, false);
+        for i in ids {
+            if let Some(x) = self.state.entries.remove(&i)
+                && x.kind == Kind::File
+            {
+                self.gone_for_good.push(Hash::of(&x.bytes));
+            }
+        }
+    }
+
+    /// The storage is found to hold a folder where a file was, or a file
+    /// (with these bytes) where a folder was (6.10; R37): an id never
+    /// changes kind, so the old entry is removed with a `deleted` marker
+    /// and a new entry with a new id is made, with consecutive numbers,
+    /// the marker first. A file found so has an unknown hash until the
+    /// hashing job runs. Returns false when nothing is there or it is a
+    /// mount's root.
+    pub fn backend_retype(&mut self, path: &str, bytes: Vec<u8>) -> bool {
+        let Some(id) = self.at_path(path) else {
+            return false;
+        };
+        let old = self.state.entries[&id].clone();
+        if self.mount_of(&old).is_some_and(|m| m.root == id) {
+            return false;
+        }
+        let Some(parent) = old.parent.and_then(|p| self.state.entries.get(&p)).cloned() else {
+            return false;
+        };
+        self.remove_for_good(id);
+        let now = self.time.now_us();
+        let made = match old.kind {
+            Kind::File => {
+                self.commit_create(&parent, &old.name, Kind::Folder, Vec::new(), now, false)
+            }
+            Kind::Folder => self.commit_create(&parent, &old.name, Kind::File, bytes, now, false),
+        };
+        if made.kind == Kind::File
+            && let Some(n) = made
+                .id
+                .0
+                .parse()
+                .ok()
+                .and_then(|n: u64| self.state.entries.get_mut(&n))
+        {
+            n.hash = None;
+        }
         true
     }
 

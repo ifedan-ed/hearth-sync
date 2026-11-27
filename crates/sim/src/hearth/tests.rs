@@ -1,6 +1,6 @@
 //! Table tests of the simulated server, one group per section of the
-//! contract (docs/sync-api.md at the `CONTRACT` pin, with the changelog
-//! entry 2026-11-25 (f) where a ruling changed an answer), written from
+//! contract (docs/sync-api.md with its changelog entries 2026-11-25 (f)
+//! and 2026-11-26 (g)), written from
 //! the document's own rules and examples. Until the shared request
 //! scripts exist (sync-api.md 17, 20.6; gate G3) these and a reader's eye
 //! are what keeps this server to the contract (finding 14 of the review).
@@ -11,7 +11,7 @@ use hearth_sync_core::remote::{
     RemoteError, UploadStart, UploadState, UploadTarget,
 };
 
-use super::{Answer, Hearth, Refusal, Request, Service, rid};
+use super::{Answer, GUARD_PERIOD_US, Hearth, Refusal, Request, Service, rid};
 use crate::clock::WorldTime;
 
 /// A Hearth with a home mount and one share, `Team`, with every right,
@@ -33,12 +33,19 @@ fn share() -> MountId {
 }
 
 fn id_at(h: &Hearth, path: &str) -> RemoteId {
-    rid(h.at_path(path).unwrap_or_else(|| panic!("nothing at {path}")))
+    rid(h
+        .at_path(path)
+        .unwrap_or_else(|| panic!("nothing at {path}")))
 }
 
 fn etag_at(h: &Hearth, path: &str) -> Etag {
     let id = h.at_path(path).expect("a file");
-    Etag(h.state.entries[&id].etag.clone().expect("a file has an etag"))
+    Etag(
+        h.state.entries[&id]
+            .etag
+            .clone()
+            .expect("a file has an etag"),
+    )
 }
 
 /// The status and code of a refusal.
@@ -83,7 +90,8 @@ fn start(id: &str, target: UploadTarget, bytes: &[u8]) -> UploadStart {
 
 fn send_chunks(h: &mut Hearth, id: &str, bytes: &[u8]) {
     for (n, chunk) in (1u64..).zip(bytes.chunks(1024)) {
-        h.upload_chunk(id, n, chunk, Hash::of(chunk)).expect("a chunk");
+        h.upload_chunk(id, n, chunk, Hash::of(chunk))
+            .expect("a chunk");
     }
 }
 
@@ -99,9 +107,12 @@ fn ids_are_never_given_out_twice_after_a_restore() {
     assert!(h.at_path("made-after-the-backup").is_none());
     assert!(h.web_mkdir("made-after-the-restore"));
     let new = h.at_path("made-after-the-restore").unwrap();
-    assert!(new > lost, "R22: the id {lost} is not given to another entry");
-    // The same for a restore by hand.
-    assert!(h.restore_by_hand());
+    // R22, part 1: new epochs move the id sequence on by 2^32, so the
+    // lineage the restore lost is not reached.
+    assert!(new > lost, "the id {lost} is not given to another entry");
+    assert!(new - lost >= (1 << 32) - 1);
+    // A second restore of the same backup moves it on again.
+    assert!(h.restore());
     assert!(h.web_mkdir("again"));
     assert!(h.at_path("again").unwrap() > new);
 }
@@ -132,55 +143,240 @@ fn a_restore_by_hand_answers_ahead_until_the_guard_finds_it() {
     let Err(RemoteError::Api(e)) = h.changes(&home(), &c, 10) else {
         panic!()
     };
-    assert_eq!((e.status, e.details.reason.as_deref()), (410, Some("ahead")));
-    // The entry of the lost lineage is a 404 with no marker (R22 part 3).
+    assert_eq!(
+        (e.status, e.details.reason.as_deref()),
+        (410, Some("ahead"))
+    );
+    // The entry of the lost lineage is a 404 with no marker (6.6 rule 8).
     assert_eq!(refused(h.entry_info(&made)).0, 404);
-    assert_eq!(h.tag(), tag.replace("m_1", "m_2"), "only the restore's own tag change");
-    // R29: at the next start the guard makes new epochs.
+    // Nothing in the mounts answer changed, so neither did its tag.
+    assert_eq!(h.tag(), tag);
+    // G1: at the next start the guard makes new epochs.
     h.restart();
     let Err(RemoteError::Api(e)) = h.changes(&home(), &c, 10) else {
         panic!()
     };
     assert_eq!(e.details.reason.as_deref(), Some("epoch"));
+    assert_ne!(h.tag(), tag, "an epoch is part of the mounts answer");
 }
 
+/// 6.8, "what the guard does not catch": until the guard runs, the server
+/// serves the database as it was put back. An id and a number the lost
+/// lineage gave out are given again: the answers "that cannot be true" of
+/// 6.6 rule 9, which a device must survive (R22, part 3).
 #[test]
-fn the_guard_also_runs_within_a_minute_and_before_a_number_is_given() {
+fn before_the_guard_runs_an_id_and_a_number_can_be_given_again() {
     let mut h = hearth();
     h.take_backup();
-    assert!(h.web_mkdir("a"));
+    assert!(h.web_mkdir("lost"));
+    let lost = h.at_path("lost").unwrap();
+    let lost_seq = h.state.entries[&lost].seq;
     let c = cursor(&h, &home());
     assert!(h.restore_by_hand());
-    h.time.advance(61_000_000_000);
+    assert!(h.web_mkdir("other"));
+    let other = h.at_path("other").unwrap();
+    assert_eq!(other, lost, "the id of the lost lineage, for another entry");
+    assert_eq!(h.state.entries[&other].seq, lost_seq);
+    // The head has caught up with the device's cursor, in the same epoch:
+    // the cursor reads on and is told nothing of what it missed. Only the
+    // guard ends that.
+    assert!(h.changes(&home(), &c, 10).unwrap().changes.is_empty());
+    assert_eq!(h.guard_due_us(), Some(h.time.now_us() + GUARD_PERIOD_US));
+    h.time.advance(GUARD_PERIOD_US * 1000);
     let _ = h.request(&Request::Hello);
+    assert_eq!(h.guard_due_us(), None);
     let Err(RemoteError::Api(e)) = h.changes(&home(), &c, 10) else {
         panic!()
     };
     assert_eq!(e.details.reason.as_deref(), Some("epoch"));
+    // From here on ids are far from the lost lineage's again.
+    assert!(h.web_mkdir("after"));
+    assert!(h.at_path("after").unwrap() - lost >= (1 << 32) - 1);
+}
+
+// ----- 4, 6.10: R30, R31, R37 --------------------------------------------------
+
+/// R37: a removal behind Hearth's back is `deleted` on a mount with a
+/// trash too, and the content is not in the trash.
+#[test]
+fn a_removal_behind_hearths_back_is_deleted_whatever_the_mount_says() {
     let mut h = hearth();
-    h.take_backup();
-    assert!(h.web_mkdir("a"));
+    assert!(h.web_write("f", b"bytes".to_vec(), true));
+    assert!(h.web_mkdir("d"));
+    assert!(h.web_write("d/g", b"more".to_vec(), true));
     let c = cursor(&h, &home());
-    assert!(h.restore_by_hand());
-    assert!(h.web_mkdir("b"));
-    let Err(RemoteError::Api(e)) = h.changes(&home(), &c, 10) else {
-        panic!()
+    let (f, d) = (id_at(&h, "f"), id_at(&h, "d"));
+    assert!(h.backend_remove("f"));
+    assert!(h.backend_remove("d"));
+    let (changes, _) = feed(&h, &home(), &c);
+    assert_eq!(
+        changes,
+        vec![
+            ("gone Deleted".to_owned(), f.0.clone(), false),
+            ("gone Deleted".to_owned(), d.0.clone(), false),
+        ],
+        "one marker each, `deleted`, nothing for what was in the folder"
+    );
+    assert!(h.trash_hashes().is_empty(), "it is not in the trash");
+    assert!(!h.web_restore("f"));
+    assert!(!h.backend_remove(""), "never a mount's root");
+}
+
+/// R37: an id never changes kind.
+#[test]
+fn a_change_of_kind_behind_hearths_back_is_a_removal_and_a_new_id() {
+    let mut h = hearth();
+    assert!(h.web_write("x", b"a file".to_vec(), true));
+    let old = id_at(&h, "x");
+    let c = cursor(&h, &home());
+    assert!(h.backend_retype("x", Vec::new()));
+    let new = id_at(&h, "x");
+    assert_ne!(new, old);
+    let page = h.changes(&home(), &c, 10).unwrap();
+    let [
+        Change::Gone {
+            id,
+            seq: gone_seq,
+            reason,
+        },
+        Change::Upsert(e),
+    ] = &page.changes[..]
+    else {
+        panic!("the marker first, then the new entry: {:?}", page.changes);
     };
-    assert_eq!(e.details.reason.as_deref(), Some("epoch"));
+    assert_eq!((id, *reason), (&old, GoneReason::Deleted));
+    assert_eq!(
+        (e.id.clone(), e.kind, e.seq),
+        (new.clone(), Kind::Folder, gone_seq + 1)
+    );
+    // And back: a file found where the folder was has no hash until the
+    // hashing job runs (6.10).
+    let c = page.cursor;
+    assert!(h.backend_retype("x", b"now a file".to_vec()));
+    let page = h.changes(&home(), &c, 10).unwrap();
+    let [Change::Gone { id, .. }, Change::Upsert(e)] = &page.changes[..] else {
+        panic!("{:?}", page.changes);
+    };
+    assert_eq!(id, &new);
+    assert_eq!((e.kind, e.hash), (Kind::File, None));
+    assert_ne!(e.id, new);
+    assert_ne!(e.id, old);
+}
+
+/// R31: a mount whose storage is down stays in the list with the tag
+/// unchanged; reading and writing contents there is 503 `unavailable`;
+/// the feed and the other mounts answer.
+#[test]
+fn a_storage_that_is_down_keeps_its_mount_and_refuses_contents() {
+    let mut h = hearth();
+    assert!(h.web_write("Team/f", b"in the share".to_vec(), true));
+    assert!(h.web_write("mine", b"at home".to_vec(), true));
+    let (tag, mounts) = (h.tag(), h.request(&Request::Mounts).unwrap());
+    let c = cursor(&h, &share());
+    let (f, team) = (id_at(&h, "Team/f"), id_at(&h, "Team"));
+    assert!(h.set_storage_down("Team", true));
+    assert_eq!(h.tag(), tag);
+    assert_eq!(
+        format!("{mounts:?}"),
+        format!("{:?}", h.request(&Request::Mounts).unwrap())
+    );
+    let read = |h: &mut Hearth, path: &str| {
+        h.request(&Request::Read {
+            id: id_at(h, path),
+            etag: etag_at(h, path),
+            offset: 0,
+            len: 100,
+        })
+        .map(|_| ())
+    };
+    assert_eq!(
+        refused(read(&mut h, "Team/f")),
+        (503, ErrorCode::Unavailable)
+    );
+    let create = Request::CreateFile {
+        parent: team,
+        name: "new".into(),
+        body: b"x".to_vec(),
+        hash: Hash::of(b"x"),
+        mtime_us: 0,
+        exec: false,
+    };
+    assert_eq!(
+        refused(h.request(&create).map(|_| ())),
+        (503, ErrorCode::Unavailable)
+    );
+    assert!(h.at_path("Team/new").is_none(), "nothing was made");
+    // The database answers: the feed, one entry, a rename.
+    assert!(h.changes(&share(), &c, 10).is_ok());
+    assert!(h.request(&Request::Entry(f)).is_ok());
+    // Home is untouched.
+    assert!(read(&mut h, "mine").is_ok());
+    assert!(h.set_storage_down("Team", false));
+    assert!(read(&mut h, "Team/f").is_ok());
+    assert!(h.request(&create).is_ok());
+}
+
+/// R30: the owner renames the shared folder's top. The recipient's mount
+/// keeps its place, its name and its tag; the root entry takes a number
+/// and is delivered once, and no change of the share is lost.
+#[test]
+fn the_owner_renaming_a_shares_top_changes_no_mount_and_loses_no_change() {
+    let mut h = hearth();
+    assert!(h.web_write("Team/f", b"one".to_vec(), true));
+    let c = cursor(&h, &share());
+    let (tag, root) = (h.tag(), id_at(&h, "Team"));
+    assert!(h.web_write("Team/g", b"two".to_vec(), true));
+    assert!(h.owner_moves_top("Team", "Their own name for it"));
+    assert!(h.web_write("Team/h", b"three".to_vec(), true));
+    assert_eq!(h.tag(), tag);
+    assert_eq!(
+        id_at(&h, "Team"),
+        root,
+        "the recipient's path still leads to it"
+    );
+    let page = h.changes(&share(), &c, 10).unwrap();
+    let upserts: Vec<(String, bool)> = page
+        .changes
+        .iter()
+        .map(|c| match c {
+            Change::Upsert(e) => (e.name.clone(), e.list),
+            Change::Gone { .. } => panic!("the root is still in its mount: no marker"),
+        })
+        .collect();
+    assert_eq!(
+        upserts,
+        vec![
+            ("g".to_owned(), false),
+            ("Their own name for it".to_owned(), true),
+            ("h".to_owned(), false),
+        ]
+    );
+    assert!(!h.owner_moves_top("", "x"), "home has no other owner");
+    assert!(!h.owner_moves_top("Team", "a/b"));
 }
 
 #[test]
 fn cursors_are_sealed_and_expire_by_retention() {
     let mut h = hearth();
     let c = cursor(&h, &home());
-    assert_eq!(refused(h.changes(&home(), &Cursor(format!("{}x", c.0)), 10)).0, 400);
-    assert_eq!(refused(h.changes(&share(), &c, 10)).0, 400, "another mount's");
+    assert_eq!(
+        refused(h.changes(&home(), &Cursor(format!("{}x", c.0)), 10)).0,
+        400
+    );
+    assert_eq!(
+        refused(h.changes(&share(), &c, 10)).0,
+        400,
+        "another mount's"
+    );
     assert!(h.web_mkdir("a"));
     h.expire_cursors();
     let Err(RemoteError::Api(e)) = h.changes(&home(), &c, 10) else {
         panic!()
     };
-    assert_eq!((e.status, e.details.reason.as_deref()), (410, Some("retention")));
+    assert_eq!(
+        (e.status, e.details.reason.as_deref()),
+        (410, Some("retention"))
+    );
 }
 
 // ----- 6.2, 6.3, 6.10: the feed ------------------------------------------------
@@ -193,7 +389,11 @@ fn the_feed_gives_each_entry_once_in_its_present_state() {
     assert!(h.web_write("f", b"two".to_vec(), false));
     assert!(h.web_mkdir("d"));
     let (changes, c1) = feed(&h, &home(), &c0);
-    assert_eq!(changes.len(), 2, "a file edited twice comes once: {changes:?}");
+    assert_eq!(
+        changes.len(),
+        2,
+        "a file edited twice comes once: {changes:?}"
+    );
     assert!(changes.iter().all(|(k, _, list)| k == "upsert" && !list));
     // Nothing new: an empty page, and reading again gives the same (F2).
     assert!(feed(&h, &home(), &c1).0.is_empty());
@@ -227,14 +427,24 @@ fn a_delete_is_one_marker_and_a_restore_from_the_trash_an_upsert_with_list() {
     let (changes, c1) = feed(&h, &home(), &c0);
     assert_eq!(
         changes,
-        vec![(format!("gone {:?}", GoneReason::Trashed), folder.0.clone(), false)],
+        vec![(
+            format!("gone {:?}", GoneReason::Trashed),
+            folder.0.clone(),
+            false
+        )],
         "one marker, for the folder itself (6.10)"
     );
     assert!(h.web_restore("d"));
-    assert!(h.at_path("d/f").is_some(), "what went with it comes back with it");
+    assert!(
+        h.at_path("d/f").is_some(),
+        "what went with it comes back with it"
+    );
     let (changes, _) = feed(&h, &home(), &c1);
     assert_eq!(changes, vec![("upsert".to_owned(), folder.0, true)]);
-    assert!(!h.web_restore("d"), "nothing of that name is in the trash now");
+    assert!(
+        !h.web_restore("d"),
+        "nothing of that name is in the trash now"
+    );
 }
 
 #[test]
@@ -280,7 +490,11 @@ fn a_folder_moved_to_another_storage_is_numbered_anew_with_all_it_carries() {
     let (changes, _) = feed(&h, &home(), &ch);
     assert_eq!(
         changes,
-        vec![(format!("gone {:?}", GoneReason::Moved), folder.0.clone(), false)]
+        vec![(
+            format!("gone {:?}", GoneReason::Moved),
+            folder.0.clone(),
+            false
+        )]
     );
     // The new mount: the folder with `list`, and everything it carries,
     // through the feed, above every cursor made before the move.
@@ -325,7 +539,10 @@ fn a_listing_pages_by_id_and_a_page_value_belongs_to_its_listing() {
     assert_eq!(second.cursor, first.cursor, "the cursor of the first page");
     // The same value for another mount or another root is refused.
     assert_eq!(refused(h.tree(&share(), None, Some(&token), 2)).0, 400);
-    assert_eq!(refused(h.tree(&home(), None, Some("p1.nonsense"), 2)).0, 400);
+    assert_eq!(
+        refused(h.tree(&home(), None, Some("p1.nonsense"), 2)).0,
+        400
+    );
     // An hour later it has aged.
     h.time.advance(3_601_000_000_000);
     assert_eq!(refused(h.tree(&home(), None, Some(&token), 2)).0, 400);
@@ -342,7 +559,11 @@ fn the_wait_answers_on_news_and_checks_its_arguments() {
     let news = h.wait(&[(home(), c.clone())], &tag, 30).unwrap();
     assert_eq!(news.changed, vec![home()]);
     assert!(h.set_share_present("Team", false));
-    assert!(h.wait(&[(home(), c.clone())], &tag, 30).unwrap().mounts_changed);
+    assert!(
+        h.wait(&[(home(), c.clone())], &tag, 30)
+            .unwrap()
+            .mounts_changed
+    );
     assert_eq!(refused(h.wait(&[], &tag, 30)).0, 422);
     assert_eq!(refused(h.wait(&[(home(), c)], &tag, 56)).0, 422);
 }
@@ -371,8 +592,16 @@ fn a_refused_write_changes_nothing_and_carries_the_present_entry() {
     let old = etag_at(&h, "f");
     assert!(h.web_write("f", b"two".to_vec(), false));
     let head = h.change_mark();
-    let r = h.replace(&id, &FileCondition::IfMatch(old), b"mine", Hash::of(b"mine"), 1);
-    let Err(RemoteError::Api(e)) = r else { panic!() };
+    let r = h.replace(
+        &id,
+        &FileCondition::IfMatch(old),
+        b"mine",
+        Hash::of(b"mine"),
+        1,
+    );
+    let Err(RemoteError::Api(e)) = r else {
+        panic!()
+    };
     assert_eq!(e.status, 412);
     assert_eq!(e.details.failed.as_deref(), Some("ifMatch"));
     assert_eq!(
@@ -388,15 +617,24 @@ fn a_refused_write_changes_nothing_and_carries_the_present_entry() {
 fn creates_are_one_winner_per_name_and_a_wrong_hash_is_refused() {
     let mut h = hearth();
     let root = id_at(&h, "");
-    assert!(h.create_file(&root, "f", b"a", Hash::of(b"a"), 1, false).is_ok());
+    assert!(
+        h.create_file(&root, "f", b"a", Hash::of(b"a"), 1, false)
+            .is_ok()
+    );
     assert_eq!(
         refused(h.create_file(&root, "f", b"b", Hash::of(b"b"), 1, false)),
         (409, ErrorCode::Exists)
     );
-    assert_eq!(refused(h.create_file(&root, "g", b"b", Hash::of(b"other"), 1, false)).0, 422);
+    assert_eq!(
+        refused(h.create_file(&root, "g", b"b", Hash::of(b"other"), 1, false)).0,
+        422
+    );
     assert!(h.at_path("g").is_none());
     assert_eq!(refused(h.make_folder(&root, "f")).0, 409);
-    assert_eq!(refused(h.create_file(&root, "big", &[0; 20_000], Hash::of(&[0; 20_000]), 1, false)).0, 413);
+    assert_eq!(
+        refused(h.create_file(&root, "big", &[0; 20_000], Hash::of(&[0; 20_000]), 1, false)).0,
+        413
+    );
 }
 
 #[test]
@@ -408,7 +646,13 @@ fn the_same_write_again_changes_nothing() {
     let mtime = h.state.entries[&h.at_path("f").unwrap()].mtime_us;
     let head = h.change_mark();
     let e = h
-        .replace(&id, &FileCondition::IfMatch(etag.clone()), b"one", Hash::of(b"one"), mtime)
+        .replace(
+            &id,
+            &FileCondition::IfMatch(etag.clone()),
+            b"one",
+            Hash::of(b"one"),
+            mtime,
+        )
         .unwrap();
     assert_eq!((e.etag, h.change_mark()), (Some(etag), head), "9.2");
 }
@@ -428,7 +672,10 @@ fn hash_conditions_work_and_an_unknown_hash_says_so() {
         (409, ErrorCode::HashUnknown)
     );
     h.web_hash_all();
-    assert!(h.delete_file(&id, &FileCondition::IfHash(Hash::of(b"behind"))).is_ok());
+    assert!(
+        h.delete_file(&id, &FileCondition::IfHash(Hash::of(b"behind")))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -437,7 +684,12 @@ fn moves_keep_ids_answer_already_there_and_refuse_what_9_5_lists() {
     assert!(h.web_mkdir("d"));
     assert!(h.web_mkdir("d/inner"));
     assert!(h.web_write("f", b"x".to_vec(), true));
-    let (f, d, inner, root) = (id_at(&h, "f"), id_at(&h, "d"), id_at(&h, "d/inner"), id_at(&h, ""));
+    let (f, d, inner, root) = (
+        id_at(&h, "f"),
+        id_at(&h, "d"),
+        id_at(&h, "d/inner"),
+        id_at(&h, ""),
+    );
     let etag = etag_at(&h, "f");
     let req = |parent: &RemoteId, name: &str, condition| MoveRequest {
         parent: parent.clone(),
@@ -445,15 +697,25 @@ fn moves_keep_ids_answer_already_there_and_refuse_what_9_5_lists() {
         condition,
     };
     let moved = h
-        .move_entry(&f, &req(&d, "g", MoveCondition::File(FileCondition::IfMatch(etag.clone()))))
+        .move_entry(
+            &f,
+            &req(
+                &d,
+                "g",
+                MoveCondition::File(FileCondition::IfMatch(etag.clone())),
+            ),
+        )
         .unwrap();
     assert_eq!(moved.id, f, "the id stays");
     assert_ne!(moved.etag, Some(etag.clone()), "a file gets a new etag");
     // Already there: done, whatever the condition says (8.5).
     let head = h.change_mark();
     assert!(
-        h.move_entry(&f, &req(&d, "g", MoveCondition::File(FileCondition::IfMatch(etag))))
-            .is_ok()
+        h.move_entry(
+            &f,
+            &req(&d, "g", MoveCondition::File(FileCondition::IfMatch(etag)))
+        )
+        .is_ok()
     );
     assert_eq!(h.change_mark(), head);
     let seq = h.state.entries[&h.at_path("d").unwrap()].seq;
@@ -461,12 +723,18 @@ fn moves_keep_ids_answer_already_there_and_refuse_what_9_5_lists() {
         refused(h.move_entry(&d, &req(&inner, "x", MoveCondition::Folder(seq)))),
         (409, ErrorCode::IntoItself)
     );
-    assert_eq!(refused(h.move_entry(&d, &req(&root, "x", MoveCondition::Folder(seq + 9)))).0, 412);
+    assert_eq!(
+        refused(h.move_entry(&d, &req(&root, "x", MoveCondition::Folder(seq + 9)))).0,
+        412
+    );
     assert_eq!(
         refused(h.move_entry(&root, &req(&d, "x", MoveCondition::Folder(1)))),
         (403, ErrorCode::MountRoot)
     );
-    assert_eq!(refused(h.move_entry(&d, &req(&root, ".htaccess", MoveCondition::Folder(seq)))).0, 422);
+    assert_eq!(
+        refused(h.move_entry(&d, &req(&root, ".htaccess", MoveCondition::Folder(seq)))).0,
+        422
+    );
 }
 
 #[test]
@@ -480,7 +748,10 @@ fn a_folder_is_deleted_only_if_nothing_below_it_changed_since_the_cursor() {
     let Err(RemoteError::Api(e)) = h.delete_folder(&d, &c) else {
         panic!()
     };
-    assert_eq!((e.status, e.details.failed.as_deref()), (412, Some("unchangedSince")));
+    assert_eq!(
+        (e.status, e.details.failed.as_deref()),
+        (412, Some("unchangedSince"))
+    );
     assert!(h.at_path("d/new").is_some());
     // An expired cursor is 412 as well, never 410 (9.7).
     h.expire_cursors();
@@ -512,7 +783,10 @@ fn a_lock_below_a_folder_stops_the_folders_move_and_delete() {
     assert!(h.at_path("d/sub/f").is_some());
     // A lock elsewhere is nobody else's business (I10).
     let free = id_at(&h, "free");
-    assert!(h.delete_file(&free, &FileCondition::IfMatch(etag_at(&h, "free"))).is_ok());
+    assert!(
+        h.delete_file(&free, &FileCondition::IfMatch(etag_at(&h, "free")))
+            .is_ok()
+    );
     assert!(h.unrefuse_path("d/sub/f"));
     assert!(h.delete_folder(&d, &c).is_ok());
 }
@@ -524,18 +798,38 @@ fn a_right_taken_back_is_the_mounts_rights_and_tag_changing() {
     assert!(h.web_write("Team/f", b"x".to_vec(), true));
     let f = id_at(&h, "Team/f");
     let tag = h.tag();
-    assert!(!h.revoke_rights("in-home"), "home's rights are nobody's to revoke");
+    assert!(
+        !h.revoke_rights("in-home"),
+        "home's rights are nobody's to revoke"
+    );
     assert!(h.revoke_rights("Team/f"));
     assert_ne!(h.tag(), tag);
-    assert_eq!(h.mounts().mounts.iter().find(|m| m.id == share()).unwrap().perms, 1);
+    assert_eq!(
+        h.mounts()
+            .mounts
+            .iter()
+            .find(|m| m.id == share())
+            .unwrap()
+            .perms,
+        1
+    );
     let etag = etag_at(&h, "Team/f");
     assert_eq!(
-        refused(h.replace(&f, &FileCondition::IfMatch(etag.clone()), b"y", Hash::of(b"y"), 1)),
+        refused(h.replace(
+            &f,
+            &FileCondition::IfMatch(etag.clone()),
+            b"y",
+            Hash::of(b"y"),
+            1
+        )),
         (403, ErrorCode::NoPermission)
     );
     assert!(h.read(&f, &etag, 0, 1).is_ok(), "reading stays");
     assert!(h.restore_rights("Team/f"));
-    assert!(h.replace(&f, &FileCondition::IfMatch(etag), b"y", Hash::of(b"y"), 1).is_ok());
+    assert!(
+        h.replace(&f, &FileCondition::IfMatch(etag), b"y", Hash::of(b"y"), 1)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -547,7 +841,10 @@ fn a_share_moved_or_with_other_rights_changes_the_tag_and_no_entry() {
     assert!(h.move_share("Team", "Crew"));
     assert_ne!(h.tag(), tag);
     assert!(h.at_path("Crew/f").is_some() && h.at_path("Team/f").is_none());
-    assert!(feed(&h, &share(), &c).0.is_empty(), "no entry is renumbered");
+    assert!(
+        feed(&h, &share(), &c).0.is_empty(),
+        "no entry is renumbered"
+    );
     assert!(!h.move_share("Crew", "a/b"));
     assert!(h.set_share_perms("Crew", 1));
     assert!(!h.set_share_perms("Crew", 1));
@@ -557,7 +854,17 @@ fn a_share_moved_or_with_other_rights_changes_the_tag_and_no_entry() {
 fn names_of_section_13_are_refused() {
     let mut h = hearth();
     let root = id_at(&h, "");
-    for name in ["", ".", "..", "a/b", "a\\b", "x\u{7}", " ", ".htaccess", "Cafe\u{301}"] {
+    for name in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "x\u{7}",
+        " ",
+        ".htaccess",
+        "Cafe\u{301}",
+    ] {
         assert_eq!(
             refused(h.make_folder(&root, name)).0,
             422,
@@ -566,7 +873,10 @@ fn names_of_section_13_are_refused() {
     }
     assert!(h.make_folder(&root, "Caf\u{e9}").is_ok());
     assert!(h.make_folder(&root, "README").is_ok());
-    assert!(h.make_folder(&root, "readme").is_ok(), "names are compared exactly");
+    assert!(
+        h.make_folder(&root, "readme").is_ok(),
+        "names are compared exactly"
+    );
 }
 
 // ----- 10: upload sessions --------------------------------------------------------------
@@ -585,13 +895,23 @@ fn a_session_needs_every_chunk_and_the_whole_hash() {
         &bytes,
     );
     assert_eq!(h.upload_start(&s).unwrap().state, UploadState::Open);
-    assert!(h.upload_start(&s).is_ok(), "the same start again is the same session");
+    assert!(
+        h.upload_start(&s).is_ok(),
+        "the same start again is the same session"
+    );
     let mut other = s.clone();
     other.size += 1;
     assert_eq!(refused(h.upload_start(&other)).0, 409);
-    assert_eq!(refused(h.upload_chunk("session-0001", 9, &[0; 1024], Hash::of(&[0; 1024]))).0, 422);
-    assert_eq!(refused(h.upload_chunk("session-0001", 1, &[7; 1024], Hash::of(b"no"))).0, 422);
-    h.upload_chunk("session-0001", 1, &bytes[..1024], Hash::of(&bytes[..1024])).unwrap();
+    assert_eq!(
+        refused(h.upload_chunk("session-0001", 9, &[0; 1024], Hash::of(&[0; 1024]))).0,
+        422
+    );
+    assert_eq!(
+        refused(h.upload_chunk("session-0001", 1, &[7; 1024], Hash::of(b"no"))).0,
+        422
+    );
+    h.upload_chunk("session-0001", 1, &bytes[..1024], Hash::of(&bytes[..1024]))
+        .unwrap();
     let Err(RemoteError::Api(e)) = h.join("session-0001") else {
         panic!()
     };
@@ -603,7 +923,10 @@ fn a_session_needs_every_chunk_and_the_whole_hash() {
         matches!(h.upload_finish("session-0001"), Ok(FinishAnswer::Done(e)) if e == entry),
         "the same answer again"
     );
-    assert_eq!(refused(h.upload_chunk("session-0001", 1, &bytes[..1024], Hash::of(&bytes[..1024]))).0, 409);
+    assert_eq!(
+        refused(h.upload_chunk("session-0001", 1, &bytes[..1024], Hash::of(&bytes[..1024]))).0,
+        409
+    );
 }
 
 /// Finding 3 of the review: 10.5, "the join does not depend on the
@@ -638,7 +961,11 @@ fn a_join_answered_202_is_carried_out_while_the_client_is_away() {
         for _ in 0..3 {
             let _ = h.request(&Request::Hello);
         }
-        assert_eq!(h.content_at("big"), Some(bytes.clone()), "the file is there");
+        assert_eq!(
+            h.content_at("big"),
+            Some(bytes.clone()),
+            "the file is there"
+        );
         let joins = h.take_joins();
         assert_eq!(joins.len(), 1);
         assert_eq!(joins[0].path.as_deref(), Some("big"));
@@ -670,8 +997,15 @@ fn a_refused_finish_is_judged_afresh_the_next_time() {
     // The name is taken meanwhile: 409, and the session stays open.
     assert!(h.web_write("f", b"theirs".to_vec(), true));
     assert_eq!(refused(h.join("session-0003")), (409, ErrorCode::Exists));
-    assert_eq!(h.upload_status("session-0003").unwrap().state, UploadState::Open);
-    assert_eq!(refused(h.join("session-0003")).0, 409, "repeated while its cause stands");
+    assert_eq!(
+        h.upload_status("session-0003").unwrap().state,
+        UploadState::Open
+    );
+    assert_eq!(
+        refused(h.join("session-0003")).0,
+        409,
+        "repeated while its cause stands"
+    );
     // The name is free again: the next finish succeeds, no byte sent again.
     assert!(h.web_delete("f"));
     assert!(h.join("session-0003").is_ok());
@@ -697,7 +1031,10 @@ fn a_restart_reopens_a_join_and_an_idle_session_expires() {
     let view = h.upload_status("session-0004").unwrap();
     assert_eq!((view.state, view.chunks), (UploadState::Open, vec![1, 2]));
     h.time.advance(86_401_000_000_000);
-    assert_eq!(refused(h.upload_status("session-0004")), (404, ErrorCode::UploadGone));
+    assert_eq!(
+        refused(h.upload_status("session-0004")),
+        (404, ErrorCode::UploadGone)
+    );
     h.upload_abort("session-0004").unwrap();
     h.upload_abort("never-was").unwrap();
 }
@@ -721,7 +1058,10 @@ fn a_dead_join_is_finishing_for_thirty_seconds_then_open() {
         );
         h.upload_start(&s).unwrap();
         send_chunks(&mut h, "session-0005", &bytes);
-        if !matches!(h.upload_finish("session-0005"), Ok(FinishAnswer::Finishing(_))) {
+        if !matches!(
+            h.upload_finish("session-0005"),
+            Ok(FinishAnswer::Finishing(_))
+        ) {
             continue;
         }
         h.restart();
@@ -735,12 +1075,18 @@ fn a_dead_join_is_finishing_for_thirty_seconds_then_open() {
             Ok(FinishAnswer::Finishing(_))
         ));
         h.time.advance(29_000_000_000);
-        assert_eq!(h.upload_status("session-0005").unwrap().state, UploadState::Finishing);
+        assert_eq!(
+            h.upload_status("session-0005").unwrap().state,
+            UploadState::Finishing
+        );
         assert!(h.at_path("f").is_none(), "nothing made by the dead join");
         h.time.advance(1_000_000_000);
         let view = h.upload_status("session-0005").unwrap();
         assert_eq!((view.state, view.chunks), (UploadState::Open, vec![1, 2]));
-        assert!(h.join("session-0005").is_ok(), "the next finish joins again");
+        assert!(
+            h.join("session-0005").is_ok(),
+            "the next finish joins again"
+        );
         return;
     }
     panic!("no seed answered 202");
@@ -766,8 +1112,14 @@ fn a_finish_bound_to_be_refused_is_refused_at_once() {
         h.upload_start(&s).unwrap();
         send_chunks(&mut h, "session-0006", &bytes);
         assert!(h.web_write("f", b"theirs".to_vec(), true));
-        assert_eq!(refused(h.upload_finish("session-0006")), (409, ErrorCode::Exists));
-        assert_eq!(h.upload_status("session-0006").unwrap().state, UploadState::Open);
+        assert_eq!(
+            refused(h.upload_finish("session-0006")),
+            (409, ErrorCode::Exists)
+        );
+        assert_eq!(
+            h.upload_status("session-0006").unwrap().state,
+            UploadState::Open
+        );
     }
 }
 
@@ -792,7 +1144,10 @@ fn an_abort_meeting_a_join_waits_for_its_commit_or_answers_503() {
         );
         h.upload_start(&s).unwrap();
         send_chunks(&mut h, "session-0007", &bytes);
-        if !matches!(h.upload_finish("session-0007"), Ok(FinishAnswer::Finishing(_))) {
+        if !matches!(
+            h.upload_finish("session-0007"),
+            Ok(FinishAnswer::Finishing(_))
+        ) {
             continue;
         }
         // Others' requests move the join on by zero to two steps.
@@ -806,16 +1161,26 @@ fn an_abort_meeting_a_join_waits_for_its_commit_or_answers_503() {
             h.state.uploads.get("session-0007").map(|u| &u.stage),
             Some(super::uploads::Stage::Finishing(0))
         );
-        match h.request(&Request::UploadAbort("session-0007".into())).map(|_| ()) {
+        match h
+            .request(&Request::UploadAbort("session-0007".into()))
+            .map(|_| ())
+        {
             Ok(()) if committing => {
                 waited = true;
-                assert_eq!(h.content_at("f"), Some(bytes.clone()), "waited for the commit");
+                assert_eq!(
+                    h.content_at("f"),
+                    Some(bytes.clone()),
+                    "waited for the commit"
+                );
             }
             Ok(()) => {
                 nothing = true;
                 let _ = h.request(&Request::Hello);
                 let _ = h.request(&Request::Hello);
-                assert!(h.at_path("f").is_none(), "an abort while joining makes nothing");
+                assert!(
+                    h.at_path("f").is_none(),
+                    "an abort while joining makes nothing"
+                );
             }
             Err(e) => {
                 assert!(committing);
@@ -826,7 +1191,10 @@ fn an_abort_meeting_a_join_waits_for_its_commit_or_answers_503() {
             }
         }
     }
-    assert!(nothing && waited && unavailable, "{nothing} {waited} {unavailable}");
+    assert!(
+        nothing && waited && unavailable,
+        "{nothing} {waited} {unavailable}"
+    );
 }
 
 // ----- 12, 14.1, 17 --------------------------------------------------------------------
@@ -836,12 +1204,18 @@ fn the_hash_check_answers_within_the_mount_for_current_files_only() {
     let mut h = hearth();
     assert!(h.web_write("f", b"x".to_vec(), true));
     assert!(h.web_write("Team/g", b"y".to_vec(), true));
-    let found = h.hashes_have(&home(), &[Hash::of(b"x"), Hash::of(b"y")]).unwrap();
+    let found = h
+        .hashes_have(&home(), &[Hash::of(b"x"), Hash::of(b"y")])
+        .unwrap();
     assert_eq!(found.len(), 1, "the share's file is not in the home mount");
     assert_eq!(found[0].id, id_at(&h, "f"));
     // R20: never for the trash.
     assert!(h.web_delete("f"));
-    assert!(h.hashes_have(&home(), &[Hash::of(b"x")]).unwrap().is_empty());
+    assert!(
+        h.hashes_have(&home(), &[Hash::of(b"x")])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -853,7 +1227,9 @@ fn maintenance_answers_503_to_everything_and_changes_nothing() {
         parent: root,
         name: "a".into(),
     });
-    let Err(RemoteError::Api(e)) = r else { panic!() };
+    let Err(RemoteError::Api(e)) = r else {
+        panic!()
+    };
     assert_eq!((e.status, e.retry_after_s.is_some()), (503, true));
     assert_eq!(refused(h.request(&Request::Hello)).0, 503);
     h.service = Service::Up;
@@ -868,7 +1244,10 @@ fn a_rebuilt_empty_instance_has_the_mounts_and_no_file() {
     let (instance, old_root) = (h.instance.clone(), id_at(&h, ""));
     h.new_empty_instance();
     assert_ne!(h.instance, instance);
-    assert!(h.person_tree().values().all(Option::is_none), "folders only: the mounts");
+    assert!(
+        h.person_tree().values().all(Option::is_none),
+        "folders only: the mounts"
+    );
     assert_eq!(h.mounts().mounts.len(), 2);
     assert_ne!(id_at(&h, ""), old_root, "new ids");
     assert!(h.all_hashes().is_empty());
@@ -895,6 +1274,13 @@ fn what_leaves_for_good_is_noted_and_only_that() {
         "no trash there; the twin is still in another file"
     );
     assert!(h.web_write("Bare/twice2", b"over".to_vec(), false));
-    assert_eq!(h.take_gone_for_good(), vec![Hash::of(b"twin")], "no versions there");
-    assert_eq!(Kind::File, h.state.entries[&h.at_path("Bare/twice2").unwrap()].kind);
+    assert_eq!(
+        h.take_gone_for_good(),
+        vec![Hash::of(b"twin")],
+        "no versions there"
+    );
+    assert_eq!(
+        Kind::File,
+        h.state.entries[&h.at_path("Bare/twice2").unwrap()].kind
+    );
 }

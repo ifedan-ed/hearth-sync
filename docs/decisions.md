@@ -2,6 +2,50 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: the simulator after its review (sync-sim)
+
+- The world has a judge of its own (`crates/sim/src/judge.rs`). The
+  engine's guarantee functions compare the engine's account of itself
+  and the model does not judge every run; so each guarantee that can be
+  read from the disk, Hearth and the requests is judged from them, and
+  the engine's observation is read only where the guarantee itself
+  speaks of what the engine recorded. No check reads a sentence.
+- A result is an outcome: the kinds of findings (guarantee and judge) in
+  the order first found, and the first finding's path. Lists of expected
+  failures pin outcomes and can only shrink: a new failure, another
+  failure and an unexpected pass all fail the build. A red set that
+  gates nothing is not kept anywhere.
+- A numbered fault is never cleared. It happens, or the run ends with
+  it armed and says so; in a named scenario that is a finding.
+- A named scenario says exactly when things happen (`run n` stands in
+  place of the seed's number before the next op) and what must be so
+  afterwards (`expect` lines). The rulings' tests are written so.
+- Durability of names: a change of names is durable with the flush of a
+  folder that gains or loses a name by it; a rename with the flush of
+  the folder the name arrives in, kept or lost whole. The review asked
+  for both folders of a rename; that is harsher than a directory flush
+  on any file system that honours one, contradicts the flush the plan's
+  3.7 asks for, and made a correctly flushed download vanish at a power
+  cut. Not followed, and said in docs/sim.md.
+- A restored server. `admin restore` is the playbook's restore (new
+  epochs before the first answer; ids never given twice). `admin
+  restore-by-hand` is the contract's own gap (6.8, "what the guard does
+  not catch"): the database as it was put back is served until the
+  guard runs, and in that window an id or a number of the lost lineage
+  is given again. Settling waits out the guard's minute, as it waits
+  out a retry timer.
+- Ids across two restores of one backup. The contract moves the id
+  sequence on by 2^32 from the restored value, which lands in the same
+  place twice. The simulated server keeps the promise (1.4), not the
+  mechanism: it leaps from the highest id any lineage was given. The
+  question is C1 in docs/sim-findings.md.
+- The mounts tag is derived from the mounts answer, as section 4 says,
+  not counted: it changes when the answer does and comes back when the
+  answer does.
+- The simulator's own faults are fixed and never listed. Every other
+  finding is classed (the engine's, a ruling the engine does not follow
+  yet, the model's, the contract's) before a list may hold it.
+
 ## 2026-11-24: the simulator's choices (sync-sim)
 
 - One dependency beyond the engine: `unicode-normalization`, already in

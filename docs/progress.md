@@ -2,6 +2,85 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27: the simulator after its review, level with the rulings (sync-sim, first stage)
+
+Built against the contract's working text with changelog (f) and (g);
+`CONTRACT` still pins (c) and moves when the engine follows (f). The
+engine and the model under test are main's (de5a4c7); the engine's
+(core-rulings) and the model's (model-rulings) branches are not in yet.
+Review: docs/reviews/2026-11-25-sim.md; what was done about each finding,
+with its test, is the table in docs/sim.md.
+
+Done:
+
+- The world has a judge of its own (`judge.rs`): I1, I2 with R24's
+  window, I3 as R27 words it (by entry id, both rules), I5, I6 from the
+  requests, I7, I8, I9 from Hearth's tree, I10 by checking every listing
+  against the world, I11 at a power cut, R26's abort, a paused engine.
+  Every step is judged, the step a process dies or the power is cut in
+  and the first step after a lost database included.
+- The safety nets: outcomes pinned in lists that can only shrink
+  (`scenarios/known-failures.txt`, `quick-expected.txt`, an archived
+  seed's `# outcome:`); the corpus test, the archive test and the quick
+  set fail on a new failure, another failure, an unexpected pass and a
+  listed name that was not run; a numbered fault is never cleared and a
+  named scenario whose fault never happened has a finding; `hunt`
+  compares with a baseline and tools/mutants.py demands the unmutated
+  engine NOT CAUGHT and each mutant CAUGHT AS MEANT.
+- The simulated server: R22 (ids), R23, R26, R29 (a restore by hand
+  served until the guard runs), R30 (the owner renames a shared top),
+  R31 (`admin storage-down`), R37 (kind changes and removals behind
+  Hearth's back), the mounts tag derived from the answer, contract (g)
+  10.5 and 10.6; table tests per section (`hearth/tests.rs`). The walk
+  through R20 to R41 and (f), (g) is a table in docs/sim.md.
+- The disk: names durable by directory flush, lost one by one; a
+  person's save flushes nothing of the engine's; a vanishing root is a
+  cut.
+- Scenarios: `expect` lines state a named scenario's outcome; `run n`
+  says exactly when; `rulings/` has the tests R21 to R37 ask of the
+  simulator (two families generated, one scenario per disk call); the
+  generator renames into and out of ignored names and uses the new
+  operator acts. The corpus' "big" files are larger than one request
+  now (they were 713 bytes).
+- Found: E10, E12, E13, E15, E16; the rulings the engine does not follow
+  yet, each by its own test; two questions for the contract (C1, C2);
+  and eleven faults of the simulator itself, fixed, each with a test
+  (docs/sim-findings.md).
+
+RESULTS
+
+Waiting for the other two branches (then: rebase, adapt, run the full
+sets, rewrite the three lists):
+
+- The model's branch: the adapter (`model.rs`) fills the old model's
+  trace. To change when the model merges: `holding` split into the
+  temporary places and `held/` (R24); the codes `recovered` and
+  `kept_for_ignored`; the words the model gains for what is run without
+  it today (a restore without new epochs, a storage that is down, a
+  change behind Hearth's back, the owner's rename, a network change);
+  every `M` line of the lists.
+- The engine's branch: `MountInfo.owner` and `ownerName`, `details.owner`
+  of a 507 (R35); `details.mount` of the 503 of a storage that is down
+  (R31: answered today without the mount's name); the `ProblemKind` a
+  web-made engine name is listed with (`rulings/r21e` expects
+  `NameNotHoldable`); every `R` line of the lists; E6 to be looked at
+  again behind E16; the mutants' patches (tools/mutants.py matches
+  engine source text and stops loudly when it no longer applies), and
+  two new mutants the rulings name (a blind retry after a 412; the
+  synced hash taken from the feed).
+
+Not done, or not proven:
+
+- The merge set (2,000 seeds) and the nightly set were not run: on the
+  engine before the rulings they would list the same classes many times
+  over. The quick set and the named corpus were.
+- Of the quick set's failing seeds, the classes were replayed by sample,
+  not seed by seed (docs/sim-findings.md says which).
+- The shared request scripts (sync-api.md 17, 20.6) do not exist; the
+  simulated server is held to the contract by its table tests and by
+  reading.
+- Not simulated: see docs/sim.md.
+
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
 Docs only; nothing built here. The questions of

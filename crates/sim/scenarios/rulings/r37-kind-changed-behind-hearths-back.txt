@@ -1,0 +1,19 @@
+# R37: the storage is found to hold a folder where a file was, then a file
+# where the folder was. An id never changes kind: each time the old entry is
+# gone (`deleted`) and a new one arrives.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "x" c1
+settle
+admin backend-retype "x" c3
+settle
+expect hearth "x" folder
+expect device "Lap" "x" folder
+expect held "Lap" c1
+admin backend-retype "x" c4
+admin hash-all
+settle
+expect hearth "x" file c4
+expect device "Lap" "x" file c4

@@ -1,14 +1,22 @@
 # R22, restore-rollback: a file edited and synced after the backup, then the
-# server is restored: both contents end on Hearth and on the device, one as
-# a conflict copy, and nothing is deleted.
+# server is restored (new epochs). Both contents end on Hearth and on the
+# device, one as a conflict copy; what was only on the device is uploaded
+# again; nothing is deleted on either side.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
 ---
 web create "doc.txt" c1
 settle
-"Lap" edit "doc.txt" c2
-"Lap" create "new.txt" c3
+"Lap" edit "doc.txt" c3
+"Lap" create "new.txt" c4
 run 60
 admin restore
 settle
+expect hearth-holds c1
+expect hearth-holds c3
+expect hearth-holds c4
+expect device-holds "Lap" c1
+expect device-holds "Lap" c3
+expect device "Lap" "new.txt" file c4
+expect hearth "new.txt" file c4

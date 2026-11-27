@@ -1,6 +1,8 @@
-# found: run [Run] on 800be6e (9ff9aa8), reproduced on ebfb3f0 (ae4c094) (seed 37)
-# detail: the engine stopped: Store(Constraint("name key NameKey(\"straße\") in n2 already held by n3"))
-# status: open
+# found: on 800be6e (seed 37), as a store error: E7 in docs/sim-findings.md
+# (the engine stopped: "name key NameKey(\"straße\") in n2 already held by n3").
+# On the engine of ae4c094 with this simulator the run passes: the second
+# name is listed as a name clash. A regression test since.
+# status: fixed
 hearth-sync-scenario 1
 seed 37
 device "Lap" ext4 +3600

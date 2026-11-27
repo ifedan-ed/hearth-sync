@@ -1,4 +1,5 @@
-# found: I8 [Engine] on 800be6e (9ff9aa8), reproduced on ebfb3f0 (ae4c094) (seed 16)
+# found: on 800be6e (seed 16); E8 in docs/sim-findings.md
+# outcome: I8[Engine]+I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model]
 # detail: n3 not converged: local true, remote false, base false
 # status: open
 hearth-sync-scenario 1

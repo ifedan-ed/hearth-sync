@@ -1,0 +1,21 @@
+# R12 and the contract's section 17, I1: on a mount without a trash a remote
+# delete is final, and the copy another device holds aside is the only one.
+# It is never emptied, whatever time passes.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ext4 +0
+mount "Team" trash=no versions=no perms=31 at-start=yes
+---
+web create "Team/f.txt" c1
+settle
+"Desk" delete "Team/f.txt"
+settle
+expect hearth "Team/f.txt" absent
+expect no-trash c1
+expect held "Lap" c1
+admin wait 700000
+settle
+admin wait 700000
+settle
+expect held "Lap" c1

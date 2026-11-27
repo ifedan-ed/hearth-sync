@@ -6,9 +6,10 @@
 //! 1. The world is built: Hearth with its mounts, one disk, link, clock
 //!    and engine per device.
 //! 2. The ops are played in order. Between two ops the engines run a
-//!    number of steps the seed chooses (or `run n`), one device at a time,
-//!    the device chosen by the seed; so people act at any moment, also in
-//!    the middle of a transfer.
+//!    number of steps the seed chooses, or exactly n where the scenario
+//!    says `run n` in between (`run 0`: none), one device at a time, the
+//!    device chosen by the seed; so people act at any moment, also in the
+//!    middle of a transfer, and a named scenario can say exactly when.
 //! 3. Every engine step is judged, the step a process dies or the power
 //!    is cut in included, and the first step after a deleted database
 //!    (`judge::step`; I11 after every crash).
@@ -69,7 +70,8 @@ use crate::link::{Link, Logged, NetFault, Standing};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
 use crate::scenario::{
-    Act, Admin, DeviceSpec, Fault, Op, RefuseCode, Scenario, Side, content_bytes, op_text,
+    Act, Admin, DeviceSpec, Expect, Fault, Item, Op, RefuseCode, Scenario, Side, content_bytes,
+    op_text,
 };
 use crate::store::SimStore;
 
@@ -242,6 +244,9 @@ struct Device {
     quiet_watch: u8,
     /// Its database was just deleted and it has not stepped since.
     lost_database: bool,
+    /// The next death of its process takes the database with it
+    /// (`fault crash-db-lost`).
+    lose_database_at_death: bool,
     /// Joins Hearth carried out for this device while it was away, to be
     /// judged with its next step.
     joined: Vec<Logged>,
@@ -251,6 +256,8 @@ struct Device {
     armed: Vec<(&'static str, String)>,
     /// How many of each word happened.
     fired: BTreeMap<&'static str, usize>,
+    /// How many requests of each name it has sent in the run so far.
+    sent: BTreeMap<&'static str, u64>,
 }
 
 /// The world of one run.
@@ -265,11 +272,22 @@ pub struct World<'r> {
     /// Every content a person made, or Hearth held at some moment: what I1
     /// and I4 call saved, or whole.
     saved: BTreeSet<Hash>,
+    /// Every content Hearth held at some moment (R27's "a content both
+    /// sides had").
+    hearth_ever: BTreeSet<Hash>,
+    /// Contents whose last copy on Hearth a person removed by emptying
+    /// the trash, until someone saves them again (I1's one exception).
+    trash_emptied: BTreeSet<Hash>,
+    /// The requests of the settle in progress, counted by device, name
+    /// and outcome: what a run that does not settle is busy with.
+    settle_tally: BTreeMap<(String, &'static str, String), u64>,
     tick: u64,
 }
 
 /// What one step left for its judges, beside the files.
 struct StepSeen {
+    before_held: BTreeSet<u128>,
+    power_cut: bool,
     root_before: RootState,
     requests: Vec<Logged>,
     replaced: BTreeSet<Hash>,
@@ -279,19 +297,30 @@ struct StepSeen {
 pub fn run(sc: &Scenario, cfg: &RunConfig, recorder: &mut dyn Recorder) -> RunReport {
     let mut w = World::new(sc, cfg, recorder);
     w.record_start();
+    // `run n` stands in place of the number the seed would choose before
+    // the next op: after it, that op is played at once.
+    let mut exact = false;
     for op in &sc.ops {
         if w.stop() {
             break;
         }
-        if let Op::Run(n) = op {
-            w.run_steps(u64::from(*n));
-        } else {
-            let k = w.rng.below(u64::from(w.cfg.max_interleave) + 1);
-            w.run_steps(k);
-            w.play(op);
+        match op {
+            Op::Run(n) => w.run_steps(u64::from(*n)),
+            // An expectation is of the world as the op before it left it:
+            // no engine runs in between.
+            Op::Expect(_) => w.play(op),
+            _ => {
+                if !exact {
+                    let k = w.rng.below(u64::from(w.cfg.max_interleave) + 1);
+                    w.run_steps(k);
+                }
+                w.play(op);
+            }
         }
+        exact = matches!(op, Op::Run(_));
     }
-    if !w.stop() && !matches!(sc.ops.last(), Some(Op::Settle)) {
+    let last_act = sc.ops.iter().rev().find(|op| !matches!(op, Op::Expect(_)));
+    if !w.stop() && !matches!(last_act, Some(Op::Settle)) {
         w.play(&Op::Settle);
     }
     w.finish();
@@ -351,10 +380,12 @@ impl<'r> World<'r> {
                     confirm_pending: false,
                     quiet_watch: 0,
                     lost_database: false,
+                    lose_database_at_death: false,
                     joined: Vec::new(),
                     witness: Witness::default(),
                     armed: Vec::new(),
                     fired: BTreeMap::new(),
+                    sent: BTreeMap::new(),
                 }
             })
             .collect();
@@ -370,6 +401,9 @@ impl<'r> World<'r> {
             },
             recorder,
             saved: BTreeSet::new(),
+            hearth_ever: BTreeSet::new(),
+            trash_emptied: BTreeSet::new(),
+            settle_tally: BTreeMap::new(),
             tick: 0,
         };
         for d in 0..w.devices.len() {
@@ -434,6 +468,7 @@ impl<'r> World<'r> {
 
     fn note_hearth_contents(&mut self) {
         let all = self.hearth.borrow().all_hashes();
+        self.hearth_ever.extend(all.iter().copied());
         self.saved.extend(all);
     }
 
@@ -463,6 +498,7 @@ impl<'r> World<'r> {
         self.time.advance(1_000_000);
         let tick = self.tick;
         let before_files = self.devices[d].disk.files();
+        let before_held = judge::held_saved_content(&self.devices[d].disk);
         let before_obs = self.devices[d].obs.clone();
         let root_before = self.devices[d].disk.root_state();
         let was_paused = self.devices[d].paused.is_some();
@@ -575,6 +611,7 @@ impl<'r> World<'r> {
             ));
         }
         self.report.requests += logged.len() as u64;
+        self.count_sent(d, &logged);
         self.find_engine(&name, i3);
         for b in breaches {
             self.find(Judge::World, Some(&name), found("I1", b));
@@ -596,6 +633,7 @@ impl<'r> World<'r> {
                 logged: l.clone(),
             });
         }
+        let power_cut = death == Some(Death::PowerCut);
         self.sabotage(d, death.is_some());
         if let Some(death) = death {
             self.crash(d, death);
@@ -617,6 +655,8 @@ impl<'r> World<'r> {
         let mut requests = std::mem::take(&mut self.devices[d].joined);
         requests.extend(logged);
         let seen = StepSeen {
+            before_held,
+            power_cut,
             root_before,
             requests,
             replaced,
@@ -741,6 +781,8 @@ impl<'r> World<'r> {
         let dev = &mut self.devices[d];
         let facts = judge::StepFacts {
             before,
+            before_held: &seen.before_held,
+            power_cut: seen.power_cut,
             after,
             before_obs,
             after_obs: dev.obs.as_ref(),
@@ -748,6 +790,8 @@ impl<'r> World<'r> {
             root_before: seen.root_before,
             saved: &self.saved,
             hearth: &hearth_hashes,
+            hearth_ever: &self.hearth_ever,
+            trash_emptied: &self.trash_emptied,
             requests: &seen.requests,
             replaced_meanwhile: &seen.replaced,
             tick,
@@ -813,6 +857,32 @@ impl<'r> World<'r> {
             ),
         }
         self.observe(d);
+        if std::mem::take(&mut self.devices[d].lose_database_at_death) {
+            self.log(format!(
+                "{name}: the state database is lost before the restart"
+            ));
+            self.lose_database(d);
+        }
+    }
+
+    /// The state database of device `d` is gone: a new engine on an empty
+    /// store (I12).
+    fn lose_database(&mut self, d: usize) {
+        self.report.crashes += 1;
+        let dev = &mut self.devices[d];
+        dev.engine = None;
+        let store = SimStore::new(MemStore::new(), dev.dead.clone());
+        dev.engine = Some(Engine::new(store, dev.cfg.clone()).expect("valid settings"));
+        dev.store_cut = None;
+        dev.link.forget_seen();
+        dev.paused = None;
+        dev.quiet = false;
+        dev.waited = false;
+        dev.lost_database = true;
+        dev.witness.restarted(true);
+        // What the new engine records (nothing) is what its first step is
+        // judged against.
+        self.observe(d);
     }
 
     /// A device has just paused: the pause is checked, the engine is
@@ -873,7 +943,175 @@ impl<'r> World<'r> {
             }
             Op::Settle => self.settle(),
             Op::Run(n) => self.run_steps(u64::from(*n)),
+            Op::Expect(e) => {
+                if let Some(detail) = self.unmet(e) {
+                    self.find(Judge::Run, None, found("expect", detail));
+                }
+            }
         }
+    }
+
+    fn count_sent(&mut self, d: usize, requests: &[Logged]) {
+        for l in requests {
+            *self.devices[d].sent.entry(l.name).or_default() += 1;
+            let key = (
+                self.devices[d].spec.name.clone(),
+                l.name,
+                format!("{:?}", l.outcome),
+            );
+            *self.settle_tally.entry(key).or_default() += 1;
+        }
+    }
+
+    /// Why an expectation of the scenario does not hold now, or none
+    /// when it does. Read from the world: Hearth's tree and trash, the
+    /// device's disk, its requests; a listing from the engine's
+    /// observation, the one place a listing is.
+    fn unmet(&self, e: &Expect) -> Option<String> {
+        let says = |i: &Item| match i {
+            Item::File(c) => format!("a file holding {c}"),
+            Item::Folder => "a folder".to_owned(),
+            Item::Absent => "nothing".to_owned(),
+        };
+        // What is at a path, in the words of an expectation.
+        let is = |found: Option<Option<Hash>>, want: &Item| match (found, want) {
+            (None, Item::Absent) | (Some(None), Item::Folder) => true,
+            (Some(Some(h)), Item::File(c)) => h == Hash::of(&content_bytes(c)),
+            _ => false,
+        };
+        let shown = |found: Option<Option<Hash>>| match found {
+            None => "nothing".to_owned(),
+            Some(None) => "a folder".to_owned(),
+            Some(Some(h)) => format!("a file holding {h}"),
+        };
+        let h = self.hearth.borrow();
+        match e {
+            Expect::Hearth(path, want) => {
+                let found = h.person_tree().get(path).map(|v| v.map(|x| x.0));
+                (!is(found, want)).then(|| {
+                    format!(
+                        "Hearth was expected to have {} at {path:?} and has {}",
+                        says(want),
+                        shown(found)
+                    )
+                })
+            }
+            Expect::Trash(c, want) => {
+                let there = h.trash_hashes().contains(&Hash::of(&content_bytes(c)));
+                (there != *want).then(|| {
+                    format!(
+                        "Hearth's trash was expected {} {c}",
+                        if *want { "to hold" } else { "not to hold" }
+                    )
+                })
+            }
+            Expect::Device(d, path, want) => {
+                let disk = &self.devices[self.device_index(d)].disk;
+                let p = lp(path);
+                let found = match disk.content(&p) {
+                    Some(bytes) => Some(Some(Hash::of(&bytes))),
+                    None if disk.is_folder(&p) => Some(None),
+                    None => None,
+                };
+                (!is(found, want)).then(|| {
+                    format!(
+                        "{d} was expected to have {} at {path:?} and has {}",
+                        says(want),
+                        shown(found)
+                    )
+                })
+            }
+            Expect::Held(d, c, want) => {
+                let dev = &self.devices[self.device_index(d)];
+                let hash = Hash::of(&content_bytes(c));
+                let there = dev
+                    .disk
+                    .files()
+                    .iter()
+                    .any(|f| judge::in_held(&f.path) && f.hash == hash);
+                (there != *want).then(|| {
+                    format!(
+                        "{d}'s holding area was expected {} {c}",
+                        if *want { "to hold" } else { "not to hold" }
+                    )
+                })
+            }
+            Expect::Listed(d, path, kind) => {
+                let dev = &self.devices[self.device_index(d)];
+                let listed: Vec<String> = dev
+                    .obs
+                    .iter()
+                    .flat_map(|o| &o.problems)
+                    .map(|p| format!("{:?} {:?}", p.path, p.kind))
+                    .collect();
+                let there = dev.obs.iter().flat_map(|o| &o.problems).any(|p| {
+                    format!("{:?}", p.kind) == *kind
+                        && (p.path == *path
+                            || p.node
+                                .and_then(|n| dev.obs.as_ref()?.node(n))
+                                .is_some_and(|n| {
+                                    n.local_path.as_ref().map(LocalPath::display).as_ref()
+                                        == Some(path)
+                                        || n.remote_path.as_ref().map(|r| r.join("/")).as_ref()
+                                            == Some(path)
+                                }))
+                });
+                (!there).then(|| {
+                    format!("{d} was expected to list {path:?} as {kind}; it lists {listed:?}")
+                })
+            }
+            Expect::ListsNothing(d) => {
+                let dev = &self.devices[self.device_index(d)];
+                let listed: Vec<String> = dev
+                    .obs
+                    .iter()
+                    .flat_map(|o| &o.problems)
+                    .map(|p| format!("{:?} {:?}", p.path, p.kind))
+                    .collect();
+                (!listed.is_empty())
+                    .then(|| format!("{d} was expected to list nothing; it lists {listed:?}"))
+            }
+            Expect::Sent(d, name, want) => {
+                let dev = &self.devices[self.device_index(d)];
+                let n = dev
+                    .sent
+                    .iter()
+                    .find(|(k, _)| **k == name.as_str())
+                    .map_or(0, |(_, n)| *n);
+                ((n > 0) != *want).then(|| {
+                    format!(
+                        "{d} was expected {} {name}; it sent {n}",
+                        if *want {
+                            "to have sent"
+                        } else {
+                            "never to send"
+                        }
+                    )
+                })
+            }
+            Expect::HearthHolds(c) => {
+                let hash = Hash::of(&content_bytes(c));
+                let there = h
+                    .person_tree()
+                    .values()
+                    .any(|v| v.is_some_and(|x| x.0 == hash));
+                (!there).then(|| format!("no current file on Hearth holds {c}"))
+            }
+            Expect::DeviceHolds(d, c) => {
+                let dev = &self.devices[self.device_index(d)];
+                let hash = Hash::of(&content_bytes(c));
+                (!real_contents(&dev.disk).contains(&hash))
+                    .then(|| format!("no file at a real name on {d} holds {c}"))
+            }
+        }
+    }
+
+    /// A person saves this content somewhere: it is saved bytes from now
+    /// on, and no longer something they threw away for good.
+    fn person_saves(&mut self, content: &str) {
+        let h = Hash::of(&content_bytes(content));
+        self.trash_emptied.remove(&h);
+        self.saved.insert(h);
     }
 
     fn wake_all(&mut self) {
@@ -913,7 +1151,7 @@ impl<'r> World<'r> {
         | Act::Edit { content, .. }
         | Act::Retype { content, .. } = act
         {
-            self.saved.insert(Hash::of(&content_bytes(content)));
+            self.person_saves(content);
         }
         if done {
             self.wake_all();
@@ -1018,7 +1256,7 @@ impl<'r> World<'r> {
         | Act::Edit { content, .. }
         | Act::Retype { content, .. } = act
         {
-            self.saved.insert(Hash::of(&content_bytes(content)));
+            self.person_saves(content);
         }
         let dev = &mut self.devices[d];
         if ok {
@@ -1106,6 +1344,11 @@ impl<'r> World<'r> {
                 true
             }
             Admin::BackendChange(p, c) => h.backend_change(p, content_bytes(c)),
+            Admin::BackendRemove(p) => h.backend_remove(p),
+            Admin::BackendRetype(p, c) => h.backend_retype(p, content_bytes(c)),
+            Admin::StorageDown(p) => h.set_storage_down(p, true),
+            Admin::StorageUp(p) => h.set_storage_down(p, false),
+            Admin::ShareTopRename(p, name) => h.owner_moves_top(p, name),
             Admin::HashAll => {
                 h.web_hash_all();
                 true
@@ -1128,10 +1371,14 @@ impl<'r> World<'r> {
                 true
             }
         };
-        // What the operator or a person removed for good is their doing.
-        let _ = h.take_gone_for_good();
+        // What the operator or a person removed for good is their doing;
+        // what a person emptied from the trash is remembered as theirs.
+        let gone = h.take_gone_for_good();
         drop(h);
-        if let Admin::BackendChange(_, c) = a {
+        if matches!(a, Admin::EmptyTrash) {
+            self.trash_emptied.extend(gone);
+        }
+        if let Admin::BackendChange(_, c) | Admin::BackendRetype(_, c) = a {
             self.saved.insert(Hash::of(&content_bytes(c)));
         }
         self.wake_all();
@@ -1180,6 +1427,10 @@ impl<'r> World<'r> {
             Fault::Crash(n) => {
                 dev.disk.faults.kill_at.insert(disk_at(*n), Death::Kill);
             }
+            Fault::CrashDbLost(n) => {
+                dev.disk.faults.kill_at.insert(disk_at(*n), Death::Kill);
+                dev.lose_database_at_death = true;
+            }
             Fault::PowerCut(n) => {
                 dev.disk.faults.kill_at.insert(disk_at(*n), Death::PowerCut);
             }
@@ -1216,10 +1467,12 @@ impl<'r> World<'r> {
             }
             Fault::Skew(s) => dev.clock.skew(*s),
             Fault::RootVanish => {
+                dev.witness.disk_cut();
                 let line = dev.disk.root_vanish(&mut dev.random);
                 self.log(format!("  {line}"));
             }
             Fault::RootReplaced => {
+                dev.witness.disk_cut();
                 let line = dev.disk.root_replace(&mut dev.random);
                 self.log(format!("  {line}"));
             }
@@ -1248,20 +1501,7 @@ impl<'r> World<'r> {
             Fault::AccountDisabled => dev.link.faults.refused = Some(Standing::AccountDisabled),
             Fault::ApiUnsupported => dev.link.faults.refused = Some(Standing::ApiUnsupported),
             Fault::Served => dev.link.faults.refused = None,
-            Fault::DbDeleted => {
-                self.report.crashes += 1;
-                dev.engine = None;
-                let store = SimStore::new(MemStore::new(), dev.dead.clone());
-                dev.engine = Some(Engine::new(store, dev.cfg.clone()).expect("valid settings"));
-                dev.store_cut = None;
-                dev.link.forget_seen();
-                dev.paused = None;
-                dev.lost_database = true;
-                dev.witness.restarted(true);
-                // What the new engine records (nothing) is what its first
-                // step is judged against.
-                self.observe(d);
-            }
+            Fault::DbDeleted => self.lose_database(d),
         }
     }
 
@@ -1325,7 +1565,18 @@ impl<'r> World<'r> {
     /// that has not happened yet happens while settling, or is reported.
     fn settle(&mut self) {
         self.report.settles += 1;
-        self.hearth.borrow_mut().service = Service::Up;
+        {
+            let mut h = self.hearth.borrow_mut();
+            h.service = Service::Up;
+            h.all_storages_up();
+            // A database put back by hand is found by the server's guard
+            // within its minute (sync-api.md 6.8, G1): settling waits
+            // that out, as it waits out a retry timer. Until then a
+            // device may rightly hold what the old lineage told it.
+            if let Some(due) = h.guard_due_us() {
+                self.time.advance_to(due.saturating_mul(1000));
+            }
+        }
         for dev in &mut self.devices {
             dev.disk.faults.denied.clear();
             dev.disk.faults.in_use.clear();
@@ -1343,6 +1594,7 @@ impl<'r> World<'r> {
             dev.waited = false;
         }
         let start = self.tick;
+        self.settle_tally.clear();
         loop {
             if self.stop() {
                 return;
@@ -1360,12 +1612,28 @@ impl<'r> World<'r> {
                     .map(|d| d.spec.name.clone())
                     .collect();
                 let bound = self.cfg.settle_bound;
+                // What the busy devices sent most while settling: a loop
+                // shows as one request thousands of times.
+                let mut most: Vec<(u64, String)> = self
+                    .settle_tally
+                    .iter()
+                    .filter(|((device, _, _), _)| busy.contains(device))
+                    .map(|((device, name, outcome), n)| (*n, format!("{device} {name} {outcome}")))
+                    .collect();
+                most.sort_by(|a, b| b.cmp(a));
+                let most: Vec<String> = most
+                    .into_iter()
+                    .take(3)
+                    .map(|(n, what)| format!("{n} x {what}"))
+                    .collect();
                 self.find(
                     Judge::World,
                     None,
                     found(
                         "I7",
-                        format!("not settled within {bound} steps: {busy:?} still busy"),
+                        format!(
+                            "not settled within {bound} steps: {busy:?} still busy; most sent: {most:?}"
+                        ),
                     ),
                 );
                 return;
@@ -1514,6 +1782,7 @@ impl<'r> World<'r> {
             let name = dev.spec.name.clone();
             let after = dev.disk.files();
             self.report.requests += requests.len() as u64;
+            self.count_sent(d, &requests);
             let mut all = judge::quiet(&requests, &before, &after);
             // An engine that fails or pauses once settled is not quiet
             // (finding 24 of the review: an error here used to be dropped).

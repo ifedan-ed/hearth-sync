@@ -79,6 +79,8 @@ pub struct JoinDone {
     pub content: Hash,
     /// Whether it replaced a file (else it made one).
     pub replaced: bool,
+    /// The id of the file it replaced.
+    pub replaced_entry: Option<String>,
     /// What the file held before, when it replaced one.
     pub before: Option<Hash>,
     /// Contents the join removed from Hearth for good.
@@ -258,14 +260,20 @@ impl Hearth {
     /// Joins that were answered 202 go on: each is one request nearer to
     /// done, and one that is due is carried out now, whoever is asking
     /// and for whatever; except the one session an arriving abort names,
-    /// which that abort meets in its commit (10.6).
+    /// which that abort meets exactly as it stands: still joining (it
+    /// makes nothing) or making its file visible (it is waited for;
+    /// 10.6).
     pub(crate) fn joins_go_on(&mut self, aborting: Option<&str>) {
         let waiting: Vec<(String, u32)> = self
             .state
             .uploads
             .iter()
             .filter_map(|(id, u)| match u.stage {
-                Stage::Finishing(k) if Some(id.as_str()) != aborting || k > 0 => {
+                // A join needs its storage: while that is down it stands
+                // still (R31).
+                Stage::Finishing(k)
+                    if Some(id.as_str()) != aborting && !self.session_storage_down(id) =>
+                {
                     Some((id.clone(), k))
                 }
                 _ => None,
@@ -290,9 +298,12 @@ impl Hearth {
         let Some(start) = self.session_start(id).cloned() else {
             return;
         };
-        let before = match &start.target {
-            UploadTarget::Replace { file, .. } => self.live(file).map(|e| Hash::of(&e.bytes)),
-            UploadTarget::Create { .. } => None,
+        let (replaced_entry, before) = match &start.target {
+            UploadTarget::Replace { file, .. } => (
+                Some(file.0.clone()),
+                self.live(file).map(|e| Hash::of(&e.bytes)),
+            ),
+            UploadTarget::Create { .. } => (None, None),
         };
         let mark = self.gone_for_good.len();
         if let Ok(entry) = self.join(id) {
@@ -302,7 +313,8 @@ impl Hearth {
                 session: id.to_owned(),
                 path,
                 content: start.hash,
-                replaced: matches!(start.target, UploadTarget::Replace { .. }),
+                replaced: replaced_entry.is_some(),
+                replaced_entry,
                 before,
                 gone,
             });
@@ -413,6 +425,16 @@ impl Hearth {
     /// call.
     pub fn take_joins(&mut self) -> Vec<JoinDone> {
         std::mem::take(&mut self.joins_done)
+    }
+
+    /// Whether a session has made its file (its finish answers the same
+    /// entry again).
+    #[must_use]
+    pub fn session_finished(&self, id: &str) -> bool {
+        matches!(
+            self.state.uploads.get(id).map(|u| &u.stage),
+            Some(Stage::Finished(_))
+        )
     }
 
     /// What a session was started with (for the request log).

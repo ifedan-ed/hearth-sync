@@ -1,6 +1,6 @@
-//! The simulated Hearth: the sync API of docs/sync-api.md (version 1, the
-//! commit `CONTRACT` pins, changelog 2026-11-24 (c)), built from that
-//! document alone.
+//! The simulated Hearth: the sync API of docs/sync-api.md (version 1; the
+//! text with its changelog entries 2026-11-25 (f) and 2026-11-26 (g)),
+//! built from that document alone.
 //!
 //! One `Hearth` serves every device of a run and the "web user" who acts on
 //! it directly. Requests arrive as `Request` values (`request`), one at a
@@ -12,9 +12,14 @@
 //! - Every answer depends only on the requests and their order and on the
 //!   server's own seeded generator (etags, epochs, how long a join takes),
 //!   never on a real clock (sync-api.md 17, I13).
-//! - An entry id is given out once on the whole instance and never again,
-//!   also across a restore (1.4; plan 3.17, R22). An etag is never given
-//!   out twice.
+//! - An entry id is given out once on the whole instance and never again
+//!   (1.4; plan 3.17, R22): making new epochs moves the id sequence on by
+//!   2^32, so a restore with new epochs never reaches an id of the
+//!   lineage it lost. The one exception is the contract's own (6.8, "what
+//!   the guard does not catch"): a database put back by hand under a
+//!   running server is served as it is until the guard finds it, and in
+//!   that window an id or a number of the lost lineage can be given
+//!   again. An etag is never given out twice.
 //! - Every entry's `storage` has a row in `storages`; an entry's `seq` is
 //!   at most its storage's `head`; `head` only grows within an epoch.
 //!   Every `parent` names an entry of the same storage, or is none for a
@@ -25,9 +30,14 @@
 //!   `commit_replace`, `commit_move`, `commit_remove`): the sync API's
 //!   writes and the web user's differ only in the checks before them
 //!   (8.6).
-//! - `state` is exactly what a restore from a backup puts back; what is
-//!   outside it (the instance id, standing refusals, quota, the mark of
-//!   6.8, every etag ever given) survives a restore.
+//! - `state` is exactly what a restore from a backup puts back, the id
+//!   sequence and every storage's head and epoch included; what is
+//!   outside it (the instance id, standing refusals, quota, a storage
+//!   that is down, whether the guard of 6.8 has a restore to find, every
+//!   etag ever given) survives a restore.
+//! - The mounts tag is derived from the mounts answer itself (section 4),
+//!   so it changes exactly when something in that answer does, and comes
+//!   back when the answer does.
 //!
 //! Choices where the contract leaves one open, each kept in one place:
 //!
@@ -41,9 +51,9 @@
 //!   a folder it had been moved into: docs/contract-questions.md Q6).
 //! - "Which file" in the hash check is the lowest id; listing pages are in
 //!   id order (sync-api.md 17, I13: made deterministic here).
-//! - The contract is followed as amended by its changelog 2026-11-25 (f)
-//!   (the rulings R20 to R41 of the plan's 3.17) where the simulator
-//!   builds the part concerned; docs/sim.md lists what it does not.
+//! - What of the rulings R20 to R41 (changelog (f)) the simulated server
+//!   does, item by item, is the table in docs/sim.md; what it does not
+//!   build is listed there too.
 
 mod feed;
 #[cfg(test)]
@@ -453,8 +463,6 @@ pub struct HearthState {
     pub versions: BTreeSet<Hash>,
     /// Upload sessions.
     pub uploads: BTreeMap<String, Upload>,
-    /// The mounts tag's counter.
-    pub tag: u64,
 }
 
 /// The simulated server.
@@ -487,12 +495,24 @@ pub struct Hearth {
     etag_hashes: BTreeMap<String, Hash>,
     /// Joins carried out while their clients were away, until taken.
     joins_done: Vec<JoinDone>,
-    /// The head each storage had when a database was put back by hand:
-    /// while one is recorded, the guard of R29 has a restore to find.
-    marks: BTreeMap<String, u64>,
-    /// When the database was last put back (world microseconds).
+    /// A database was put back by hand at this world time (µs) and the
+    /// guard of 6.8 has not found it yet (R29). None: the lineage value
+    /// outside the database equals the one in it.
     put_back_us: Option<i64>,
+    /// Storages that are down (R31): their mounts stay listed, and the
+    /// requests that need the storage are answered 503 `unavailable`.
+    down: BTreeSet<String>,
+    /// One more than the highest entry id ever given out, in any lineage.
+    ids_given: u64,
 }
+
+/// How long a database put back under a running server may be served
+/// before the guard compares the lineage values (6.8, G1: "at least every
+/// 60 seconds while it serves"), in µs of world time.
+pub const GUARD_PERIOD_US: i64 = 60_000_000;
+
+/// How far making new epochs moves the id sequence on (6.8; R22, part 1).
+const ID_LEAP: u64 = 1 << 32;
 
 /// A refusal with the contract's body.
 pub(crate) fn refuse(status: u16, code: &str, details: Details) -> RemoteError {
@@ -528,7 +548,6 @@ impl Hearth {
             mounts: Vec::new(),
             versions: BTreeSet::new(),
             uploads: BTreeMap::new(),
-            tag: 1,
         };
         let now = time.now_us();
         let add = |state: &mut HearthState,
@@ -601,6 +620,7 @@ impl Hearth {
                 *present,
             );
         }
+        let state_next_id = state.next_id;
         Hearth {
             state,
             instance,
@@ -615,8 +635,9 @@ impl Hearth {
             gone_for_good: Vec::new(),
             etag_hashes: BTreeMap::new(),
             joins_done: Vec::new(),
-            marks: BTreeMap::new(),
             put_back_us: None,
+            down: BTreeSet::new(),
+            ids_given: state_next_id,
         }
     }
 
@@ -635,13 +656,17 @@ impl Hearth {
                 retry_after_s: Some(30),
             })));
         }
-        // R29: the guard compares at least every 60 seconds while serving.
-        if self.behind_the_mark()
-            && self
-                .put_back_us
-                .is_some_and(|t| self.time.now_us() - t >= 60_000_000)
+        // G1 and G2 of 6.8: the guard compares at least every 60 seconds
+        // while serving, and on a difference makes new epochs before it
+        // answers anything further.
+        if self
+            .put_back_us
+            .is_some_and(|t| self.time.now_us() - t >= GUARD_PERIOD_US)
         {
             self.new_epochs();
+        }
+        if let Some(mount) = self.storage_down_for(req) {
+            return Err(refuse(503, "unavailable", unavailable_mount(&mount)));
         }
         // A join answered 202 goes on while the client is away (10.5).
         // An abort of a session whose join is making its file visible
@@ -745,13 +770,33 @@ impl Hearth {
     /// A number that moves whenever anything a device could learn from the
     /// feed or the mounts changes (the runner wakes quiet devices on it,
     /// as Hearth's wait would answer them).
-    pub fn change_mark(&self) -> u64 {
-        self.state.storages.values().map(|s| s.head).sum::<u64>() + self.state.tag
+    #[must_use]
+    pub fn change_mark(&self) -> (u64, String) {
+        let heads = self.state.storages.values().map(|s| s.head).sum::<u64>();
+        (heads, self.tag())
     }
 
-    /// The mounts tag now.
+    /// The mounts tag now: derived from the mounts answer (section 4:
+    /// "the server derives it from the answer itself, so no such change
+    /// can forget to change it"), by a checksum of everything in it.
+    #[must_use]
     pub fn tag(&self) -> String {
-        format!("m_{}", self.state.tag)
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |text: &str| {
+            for b in text.as_bytes().iter().chain(&[0u8]) {
+                h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        for m in self.state.mounts.iter().filter(|m| m.present) {
+            eat(&m.id);
+            eat(&m.kind);
+            eat(&m.storage);
+            eat(&self.state.storages[&m.storage].epoch);
+            eat(&m.root.to_string());
+            eat(&m.path);
+            eat(&format!("{} {} {}", m.perms, m.trash, m.versions));
+        }
+        format!("m_{h:016x}")
     }
 
     fn mounts(&self) -> Mounts {
@@ -909,12 +954,6 @@ impl Hearth {
 
     /// Takes the storage's next number.
     pub(crate) fn next_seq(&mut self, storage: &str) -> u64 {
-        // A server that knows its database was put back by hand makes new
-        // epochs before it gives out a number a client may already hold
-        // (`restore_by_hand`).
-        if self.behind_the_mark() {
-            self.new_epochs();
-        }
         let s = self
             .state
             .storages
@@ -988,14 +1027,20 @@ impl Hearth {
         out
     }
 
-    /// Every file at or below a path of the person's tree, with its
-    /// content.
+    /// Every file at or below a path of the person's tree: its id, its
+    /// path and its content.
     #[must_use]
-    pub fn files_below(&self, path: &str) -> Vec<(String, Hash)> {
-        self.person_tree()
+    pub fn files_below(&self, path: &str) -> Vec<(String, String, Hash)> {
+        let Some(top) = self.at_path(path) else {
+            return Vec::new();
+        };
+        self.subtree(top)
             .into_iter()
-            .filter(|(p, _)| p == path || p.starts_with(&format!("{path}/")))
-            .filter_map(|(p, v)| v.map(|(h, _)| (p, h)))
+            .filter_map(|id| {
+                let e = &self.state.entries[&id];
+                let p = self.path_of(id)?;
+                (e.kind == Kind::File).then(|| (id.to_string(), p, Hash::of(&e.bytes)))
+            })
             .collect()
     }
 
@@ -1013,9 +1058,11 @@ impl Hearth {
         self.backup = Some(self.state.clone());
     }
 
-    /// Restores the last backup and gives every storage a new epoch
-    /// (`hearth sync new-epoch`, sync-api.md 6.8). Returns false when there
-    /// was no backup.
+    /// Restores the last backup as the restore playbook does: the
+    /// database is put back and `hearth sync new-epoch` is run before the
+    /// server answers again (6.8), so every storage has a new epoch and
+    /// the id sequence has moved on. Returns false when there was no
+    /// backup.
     pub fn restore(&mut self) -> bool {
         if !self.put_back() {
             return false;
@@ -1025,77 +1072,80 @@ impl Hearth {
     }
 
     /// The database is put back from the backup by hand, under a running
-    /// server and without the command that makes new epochs (R29): every
-    /// storage's head goes back and its epoch stays, so a cursor from
-    /// after the backup is `ahead`, and an entry made since is answered
-    /// 404 with no marker (R22, parts 3 and 4, are the device's net). The
-    /// server's guard finds the restore and makes new epochs itself: at
-    /// its next start (`restart`), 60 seconds of world time after the
-    /// put-back at the latest, and, here, before it gives a number out
-    /// again (the guard's lineage value is what tells the real server;
-    /// a simulated server that numbered on would hand out numbers a
-    /// device already holds within the same epoch, which R29 says the
-    /// guard exists to prevent). Returns false when there was no backup.
+    /// server and without the command (R29; 6.8, "what the guard does not
+    /// catch"). Until the guard finds it the server serves the old
+    /// database as it is: every storage's head is the backup's and its
+    /// epoch stays, so a cursor from after the backup is `ahead`; an
+    /// entry made since is answered 404 with no marker; and the next
+    /// entry made takes an id, and the next change a number, that the
+    /// lost lineage may already have given out. Those are the answers
+    /// "that cannot be true" of 6.6 rules 8 and 9 (R22, parts 3 and 4),
+    /// the device's own net. The guard finds the restore at the server's
+    /// next start (`restart`) or `GUARD_PERIOD_US` after the put-back at
+    /// the latest, and then makes new epochs. Returns false when there
+    /// was no backup.
     pub fn restore_by_hand(&mut self) -> bool {
-        let heads: BTreeMap<String, u64> = self
-            .state
-            .storages
-            .iter()
-            .map(|(k, s)| (k.clone(), s.head))
-            .collect();
         if !self.put_back() {
             return false;
         }
-        for (k, head) in heads {
-            let mark = self.marks.entry(k).or_insert(0);
-            *mark = (*mark).max(head);
-        }
+        self.put_back_us.get_or_insert(self.time.now_us());
         true
     }
 
-    /// The state of the backup, with what a restore must not put back:
-    /// the mounts tag goes on counting, and ids are not given out again.
+    /// The state of the backup, whole: the database is what a restore
+    /// brings back, the id sequence included.
     fn put_back(&mut self) -> bool {
         let Some(b) = self.backup.clone() else {
             return false;
         };
-        let tag = self.state.tag + 1;
-        let next_id = self.state.next_id;
         self.state = b;
-        self.state.tag = tag;
-        // R22, part 1: no id is given out twice, a restore included. (The
-        // real server moves its id sequences on where it makes new epochs;
-        // here the counter is simply never put back, also by a restore by
-        // hand, so the lineage the restore lost is never met again.)
-        self.state.next_id = self.state.next_id.max(next_id);
-        self.put_back_us = Some(self.time.now_us());
         true
     }
 
-    /// `hearth sync new-epoch`: a new random epoch for every storage.
+    /// `hearth sync new-epoch`, and the guard's G2: a new random epoch for
+    /// every storage, and the id sequence moved on so that no id of a
+    /// lineage a restore lost is given out again (1.4; 6.8; R22, part 1).
+    /// The lineage values agree again.
+    ///
+    /// The contract moves the sequence on by 2^32 from the value the
+    /// restore brought back. Restoring one backup twice would then move
+    /// it to the same place twice, and the second lineage would be given
+    /// the ids of the first (docs/sim-findings.md, C1). 1.4 is the
+    /// promise a client relies on, so this server keeps it: it leaps from
+    /// the highest id any lineage was given.
     fn new_epochs(&mut self) {
         for s in self.state.storages.values_mut() {
             s.epoch = format!("e_{:012x}", self.rng.draw() >> 16);
         }
-        self.marks.clear();
-        self.state.tag += 1;
+        self.state.next_id = self.state.next_id.max(self.ids_given) + ID_LEAP;
+        self.ids_given = self.state.next_id;
+        self.put_back_us = None;
     }
 
-    /// Whether a database put back by hand is still waiting for the
-    /// guard to find it.
-    fn behind_the_mark(&self) -> bool {
-        !self.marks.is_empty()
+    /// Takes the next entry id.
+    pub(crate) fn new_id(&mut self) -> u64 {
+        let id = self.state.next_id;
+        self.state.next_id += 1;
+        self.ids_given = self.ids_given.max(self.state.next_id);
+        id
+    }
+
+    /// The world time (µs) at which the guard will have found a database
+    /// put back by hand, if one is waiting to be found.
+    #[must_use]
+    pub fn guard_due_us(&self) -> Option<i64> {
+        self.put_back_us.map(|t| t + GUARD_PERIOD_US)
     }
 
     /// A restart: finishing sessions go back to open with their chunks
-    /// (sync-api.md 10.5); nothing answered is lost (F9).
+    /// once the dead join's hold has run out (10.5); nothing answered is
+    /// lost (F9); and the guard compares before the first answer (G1).
     pub fn restart(&mut self) {
         let now = self.time.now_us();
         for u in self.state.uploads.values_mut() {
             u.restart(now);
         }
-        // The start-up check of 6.8.
-        if self.behind_the_mark() {
+        if self.put_back_us.is_some() {
             self.new_epochs();
         }
     }
@@ -1196,7 +1246,6 @@ impl Hearth {
         }
         self.revoked.entry(id).or_insert(m.perms);
         m.perms = 1;
-        self.state.tag += 1;
         true
     }
 
@@ -1212,7 +1261,6 @@ impl Hearth {
         if let Some(m) = self.state.mounts.iter_mut().find(|m| m.id == id) {
             m.perms = perms;
         }
-        self.state.tag += 1;
         true
     }
 
@@ -1231,7 +1279,6 @@ impl Hearth {
             return false;
         }
         m.perms = perms;
-        self.state.tag += 1;
         true
     }
 
@@ -1255,7 +1302,6 @@ impl Hearth {
             return false;
         };
         m.path = to.to_owned();
-        self.state.tag += 1;
         true
     }
 
@@ -1283,7 +1329,6 @@ impl Hearth {
             return false;
         }
         m.present = present;
-        self.state.tag += 1;
         true
     }
 
@@ -1314,6 +1359,7 @@ impl Hearth {
         debug_assert_eq!(roots.len(), entries.len());
         self.state.entries = entries;
         self.state.next_id = next;
+        self.ids_given = self.ids_given.max(next);
         self.state.versions.clear();
         self.state.uploads.clear();
         for s in self.state.storages.values_mut() {
@@ -1322,10 +1368,130 @@ impl Hearth {
             s.markers.clear();
             s.floor = 0;
         }
-        self.state.tag += 1;
         self.backup = None;
-        self.marks.clear();
+        self.put_back_us = None;
     }
+}
+
+impl Hearth {
+    // ----- a storage that is down (section 4; R31) -----------------------------
+
+    /// The storage of the share at `path` (`""` is home) goes down or
+    /// comes back. The mount stays in the list and the tag does not
+    /// change. Returns false when there is no such mount or nothing
+    /// changes.
+    pub fn set_storage_down(&mut self, path: &str, down: bool) -> bool {
+        let Some(storage) = self
+            .state
+            .mounts
+            .iter()
+            .find(|m| m.path == path)
+            .map(|m| m.storage.clone())
+        else {
+            return false;
+        };
+        if down {
+            self.down.insert(storage)
+        } else {
+            self.down.remove(&storage)
+        }
+    }
+
+    /// Every storage answers again.
+    pub fn all_storages_up(&mut self) {
+        self.down.clear();
+    }
+
+    /// The id of the mount whose storage is down and which this request
+    /// needs: reading and writing contents need the storage (section 4);
+    /// the feed, listings, names and places are the database's and are
+    /// answered.
+    fn storage_down_for(&self, req: &Request) -> Option<String> {
+        if self.down.is_empty() {
+            return None;
+        }
+        let of_entry = |id: &RemoteId| self.live(id).map(|e| e.storage.clone());
+        let of_session = |id: &str| match &self.session_start(id)?.target {
+            hearth_sync_core::remote::UploadTarget::Create { parent, .. } => of_entry(parent),
+            hearth_sync_core::remote::UploadTarget::Replace { file, .. } => of_entry(file),
+        };
+        let storages: Vec<Option<String>> = match req {
+            Request::Read { id, .. } | Request::Replace { id, .. } => vec![of_entry(id)],
+            Request::CreateFile { parent, .. } => vec![of_entry(parent)],
+            Request::Copy { id, parent, .. } => vec![of_entry(id), of_entry(parent)],
+            Request::UploadStart(s) => match &s.target {
+                hearth_sync_core::remote::UploadTarget::Create { parent, .. } => {
+                    vec![of_entry(parent)]
+                }
+                hearth_sync_core::remote::UploadTarget::Replace { file, .. } => {
+                    vec![of_entry(file)]
+                }
+            },
+            Request::UploadChunk { id, .. } | Request::UploadFinish(id) => vec![of_session(id)],
+            _ => Vec::new(),
+        };
+        storages
+            .into_iter()
+            .flatten()
+            .find(|s| self.down.contains(s))
+            .and_then(|s| {
+                self.state
+                    .mounts
+                    .iter()
+                    .find(|m| m.storage == s && m.present)
+                    .map(|m| m.id.clone())
+            })
+    }
+
+    /// Whether the storage an upload session writes to is down.
+    pub(crate) fn session_storage_down(&self, id: &str) -> bool {
+        self.storage_down_for(&Request::UploadFinish(id.to_owned()))
+            .is_some()
+    }
+
+    // ----- the owner of a share acts on its top folder (R30) -------------------
+
+    /// The owner of the share at `path` renames its top folder, or (with
+    /// the same name) moves it elsewhere in their own tree. For the
+    /// person the share was given to, the mount stays where it is under
+    /// the name they see (section 4: `path`'s last part "may differ from
+    /// the root entry's own name") and the tag does not change; the root
+    /// entry takes a number, as any renamed or moved entry does (6.2),
+    /// and is delivered with its new name and `list`. Returns false when
+    /// there is no such share or the name is one Hearth refuses.
+    pub fn owner_moves_top(&mut self, path: &str, name: &str) -> bool {
+        let Some(m) = self
+            .state
+            .mounts
+            .iter()
+            .find(|m| m.path == path && m.kind == "share")
+            .cloned()
+        else {
+            return false;
+        };
+        if name_refusal(name).is_some() {
+            return false;
+        }
+        let seq = self.next_seq(&m.storage);
+        self.mark(&m.storage, m.root, seq, GoneReason::Moved, true);
+        let root = self
+            .state
+            .entries
+            .get_mut(&m.root)
+            .expect("a mount's root is an entry");
+        root.name = name.to_owned();
+        root.seq = seq;
+        root.placed_seq = Some(seq);
+        true
+    }
+}
+
+/// The `details` of a 503 that names the mount whose storage is down
+/// (section 4; R31). The engine's `Details` has no field for the mount
+/// yet, so the answer carries the code alone until it has (docs/sim.md,
+/// "Waiting for the engine").
+fn unavailable_mount(_mount: &str) -> Details {
+    Details::default()
 }
 
 /// The marker reason of a removal on a mount.

@@ -8,5 +8,5 @@ settle
 fault "Lap" corrupt-upload 1
 "Lap" create "small.txt" c1
 fault "Lap" corrupt-upload 3
-"Lap" create "big.bin" c8
+"Lap" create "big.bin" c11
 settle

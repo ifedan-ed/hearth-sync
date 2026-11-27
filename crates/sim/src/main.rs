@@ -9,8 +9,10 @@
 //! hearth-sim replay FILE            run one file, print its log
 //! hearth-sim archive                replay the seed archive
 //! hearth-sim determinism --count M  each seed twice, logs compared
-//! hearth-sim seeds N... [--from-model] run given seeds, print findings
-//!                                   and the scenario text
+//! hearth-sim seeds N... [--from-model] [--tail K]
+//!                                   run given seeds, print findings, the
+//!                                   scenario text and the last K telling
+//!                                   lines of the log
 //! hearth-sim hunt --count M         named scenarios, then seeds: every
 //!                                   outcome, compared with a baseline
 //!                                   (the mutation check: tools/mutants.py)
@@ -145,7 +147,10 @@ fn conclude(
             if diffs.is_empty() {
                 Ok(())
             } else {
-                Err((format!("{label}: differs from its list of expected failures"), 1))
+                Err((
+                    format!("{label}: differs from its list of expected failures"),
+                    1,
+                ))
             }
         }
         None if failed == 0 => Ok(()),
@@ -160,7 +165,7 @@ fn run_files(files: &[String], model: bool, verbose: bool) -> Result<(), Failed>
     for f in files {
         // A generated named scenario (the names corpus) by its name, or a
         // file.
-        let generated = hearth_sync_sim::generate::names_scenarios()
+        let generated = hearth_sync_sim::generate::generated_named()
             .into_iter()
             .find(|(n, _)| n == f)
             .map(|(_, s)| s.to_text());
@@ -300,7 +305,10 @@ fn replay_archive(args: &[String], model: bool) -> Result<(), Failed> {
     if wrong == 0 {
         Ok(())
     } else {
-        Err((format!("{wrong} archived seeds do not replay as written"), 1))
+        Err((
+            format!("{wrong} archived seeds do not replay as written"),
+            1,
+        ))
     }
 }
 
@@ -311,11 +319,19 @@ fn seeds(args: &[String], model: bool) -> Result<(), Failed> {
         Source::Sim
     };
     let cfg = RunConfig::generated();
+    let tail = usize::try_from(num(args, "--tail", 0)?).unwrap_or(usize::MAX);
+    // The seeds are the words that are neither an option nor the value
+    // of `--tail`.
+    let tail_at = args.iter().position(|a| a == "--tail").map(|i| i + 1);
+    let seeds = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(i, a)| !a.starts_with("--") && Some(*i) != tail_at)
+        .map(|(_, a)| a);
     let mut failed = 0;
-    for a in args[1..].iter().filter(|a| !a.starts_with("--")) {
-        let s: u64 = a
-            .parse()
-            .map_err(|_| usage(format!("not a seed: {a:?}")))?;
+    for a in seeds {
+        let s: u64 = a.parse().map_err(|_| usage(format!("not a seed: {a:?}")))?;
         let sc = scenario(s, source);
         let r = judged(&sc, &cfg, model);
         println!(
@@ -327,6 +343,20 @@ fn seeds(args: &[String], model: bool) -> Result<(), Failed> {
         if r.failed() {
             failed += 1;
             println!("{}", sc.to_text());
+            // The last lines of the log that say something: what led to
+            // the first finding (a run stops there).
+            let telling: Vec<&String> = r
+                .log
+                .iter()
+                .filter(|l| {
+                    !(l.ends_with(": worked")
+                        || l.ends_with(": quiet")
+                        || l.ends_with("idle, waited"))
+                })
+                .collect();
+            for l in telling.iter().skip(telling.len().saturating_sub(tail)) {
+                println!("  | {l}");
+            }
         }
     }
     if failed == 0 {
@@ -358,7 +388,12 @@ fn determinism(args: &[String], model: bool) -> Result<(), Failed> {
     }
 }
 
-fn set(args: &[String], label: &'static str, default_count: u64, model: bool) -> Result<(), Failed> {
+fn set(
+    args: &[String],
+    label: &'static str,
+    default_count: u64,
+    model: bool,
+) -> Result<(), Failed> {
     let first = num(args, "--first", 0)?;
     let shrink = num(args, "--shrink", 300)?;
     let cfg = CampaignConfig {
@@ -401,7 +436,13 @@ fn command(args: &[String]) -> Result<(), Failed> {
                 .filter(|a| !a.starts_with("--"))
                 .cloned()
                 .collect();
-            if files.is_empty() || files.iter().any(|f| !Path::new(f).exists() && !f.starts_with("names/")) {
+            if files.is_empty()
+                || files.iter().any(|f| {
+                    !Path::new(f).exists()
+                        && !f.starts_with("names/")
+                        && !f.starts_with("rulings/r24-window-")
+                })
+            {
                 return Err(usage(format!("{cmd} needs scenario files that exist")));
             }
             run_files(&files, model, cmd == "replay")

@@ -7,12 +7,13 @@
 //!   failures is a scenario and must parse: a file that does not is an
 //!   error, never skipped (finding 25 of the review).
 //! - Names are the path below the folder without `.txt`, with `/`, in
-//!   sorted order, then the generated ones: the same list on every
-//!   machine.
+//!   sorted order, then the generated ones (the names corpus on every
+//!   volume, and the rulings' one-scenario-per-fault-point families):
+//!   the same list on every machine.
 
 use std::path::{Path, PathBuf};
 
-use crate::generate::names_scenarios;
+use crate::generate::generated_named;
 use crate::scenario::Scenario;
 
 /// The file beside the scenarios that lists the expected failures.
@@ -43,7 +44,7 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// Every named scenario under `root`, then the generated name scenarios.
+/// Every named scenario under `root`, then the generated ones.
 ///
 /// # Errors
 ///
@@ -65,6 +66,6 @@ pub fn named(root: &Path) -> Result<Vec<(String, Scenario)>, String> {
         let sc = Scenario::parse(&text).map_err(|e| format!("{name}: {e}"))?;
         all.push((name, sc));
     }
-    all.extend(names_scenarios());
+    all.extend(generated_named());
     Ok(all)
 }

@@ -5,9 +5,9 @@ device "Lap" ext4 +0
 device "Desk" ntfs +3600
 ---
 settle
-"Lap" create "big.bin" c8
+"Lap" create "big.bin" c11
 run 6
-"Lap" edit "big.bin" c16
+"Lap" edit "big.bin" c19
 run 4
 "Lap" edit "big.bin" c24
 settle

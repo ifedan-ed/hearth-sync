@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hearth_sync_core::Config;
 use hearth_sync_core::engine::PauseReason;
+use hearth_sync_core::fs::layout;
 use hearth_sync_core::guarantees::DiskFile;
 use hearth_sync_core::ids::{Hash, Kind};
 use hearth_sync_core::ignore::IgnoreRules;
@@ -43,6 +44,8 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::disk::{RootState, SimDisk};
 use crate::hearth::{Hearth, Refusal, name_refusal};
+#[cfg(test)]
+use crate::link::Removed;
 use crate::link::{Logged, Outcome, WriteFacts};
 use crate::volume::VolumeKind;
 
@@ -111,14 +114,28 @@ pub fn holds_saved_content(disk: &SimDisk, f: &DiskFile) -> bool {
     !engine_path(&f.path) || disk.was_at_real_name(f.file_id.id)
 }
 
+/// The files in the engine's own places that hold bytes once a person's
+/// (`holds_saved_content`), by file id. Taken before a step: a file the
+/// step removes can no longer be asked afterwards, and it is exactly the
+/// removed one I1 is about.
+#[must_use]
+pub fn held_saved_content(disk: &SimDisk) -> BTreeSet<u128> {
+    disk.files()
+        .iter()
+        .filter(|f| engine_path(&f.path) && disk.was_at_real_name(f.file_id.id))
+        .map(|f| f.file_id.id)
+        .collect()
+}
+
 // ----- what the judge remembers of one device --------------------------------
 
 /// What the world showed about one device, kept between steps.
 #[derive(Clone, Debug, Default)]
 pub struct Witness {
-    /// The database was deleted while a crash had left an operation in
-    /// its swap window (R24 (e)): from then on a content found only in
-    /// `held/` may be the double fault's.
+    /// The database was deleted after a crash since the last settled
+    /// point, so a crash may have left an operation in its swap window
+    /// with nothing naming it any more (R24 (e)): until the next settled
+    /// point a content found only in `held/` may be the double fault's.
     lost_after_crash: bool,
     /// The process died since the last settled point.
     crashed: bool,
@@ -134,7 +151,15 @@ pub struct Witness {
     /// A read was altered (in flight or on disk), or a file changed while
     /// it was read, since the last settled point.
     altered: bool,
-    /// The process died or the database was deleted at some point.
+    /// Upload sessions whose finish Hearth refused for the target or the
+    /// conditions (404, 409, 412) and that the device has not aborted
+    /// since, each with the path it was writing (R26).
+    refused_finishes: BTreeMap<String, Option<String>>,
+    /// At some point the process died, the database was deleted, or the
+    /// disk was cut off (a power cut, the root pulled out): from then on
+    /// a file may lie in the engine's temporary places that no operation
+    /// of its journal names (an unlink the cut undid, an operation the
+    /// lost database held), which is what `recovered` lists.
     restarted: bool,
 }
 
@@ -163,11 +188,20 @@ impl Witness {
     /// The process died, or its database was deleted.
     pub fn restarted(&mut self, database_lost: bool) {
         self.restarted = true;
+        // What a process knew of its sessions died with it; the new one
+        // finds them by asking (10.3), and a lost database knows none.
+        self.refused_finishes.clear();
         if database_lost {
             self.lost_after_crash |= self.crashed;
         } else {
             self.crashed = true;
         }
+    }
+
+    /// The device's disk was cut off without a flush (its root vanished or
+    /// was replaced: a power cut for that disk).
+    pub fn disk_cut(&mut self) {
+        self.restarted = true;
     }
 
     /// The settled point is passed: what was only true "since the last
@@ -176,6 +210,9 @@ impl Witness {
         self.blocked.clear();
         self.altered = false;
         self.crashed = false;
+        // The windows of before the settled point were judged there
+        // (`settled`); the double fault's allowance ends with them.
+        self.lost_after_crash = false;
     }
 }
 
@@ -185,6 +222,11 @@ impl Witness {
 pub struct StepFacts<'a> {
     /// Every file on the device before the step.
     pub before: &'a [DiskFile],
+    /// Which of those in the engine's own places held bytes once a
+    /// person's (`held_saved_content`, taken before the step).
+    pub before_held: &'a BTreeSet<u128>,
+    /// Whether the step ended in a power cut.
+    pub power_cut: bool,
     /// Every file after it (after the power cut, if the step ended in one).
     pub after: &'a [DiskFile],
     /// What the engine had recorded before the step.
@@ -199,6 +241,11 @@ pub struct StepFacts<'a> {
     pub saved: &'a BTreeSet<Hash>,
     /// Every content Hearth holds now: files, versions, trash.
     pub hearth: &'a BTreeSet<Hash>,
+    /// Every content Hearth held at any moment of the run so far.
+    pub hearth_ever: &'a BTreeSet<Hash>,
+    /// Contents whose last copy on Hearth a person removed themselves, by
+    /// emptying the trash, and that nobody saved again since.
+    pub trash_emptied: &'a BTreeSet<Hash>,
     /// The requests the step made, in order.
     pub requests: &'a [Logged],
     /// Contents another program replaced on the device during the step (a
@@ -214,7 +261,8 @@ pub struct StepFacts<'a> {
 /// as the world shows them.
 pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     let mut out = Vec::new();
-    w.person_removed.extend(f.replaced_meanwhile.iter().copied());
+    w.person_removed
+        .extend(f.replaced_meanwhile.iter().copied());
     let on_disk: BTreeSet<Hash> = f.after.iter().map(|x| x.hash).collect();
     let at_real_name: BTreeSet<Hash> = f
         .after
@@ -226,6 +274,8 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     i1_and_i2(w, f, &on_disk, &at_real_name, &mut out);
     swap_window_named(w, f, &at_real_name, &mut out);
     i3(w, f, &on_disk, &mut out);
+    abort_after_a_refused_finish(w, f, &mut out);
+    i11_synced_files_survive_a_power_cut(f, &on_disk, &mut out);
     if let Some(obs) = f.after_obs {
         i5(obs, f, &mut out);
         i3_synced_moves_only_to_agreed_content(obs, f, &mut out);
@@ -243,7 +293,10 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
 /// saw taken from every real name is still at none and still in a
 /// temporary place.
 fn swap_window_waits_for_nothing(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
-    if f.requests.is_empty() || w.window.is_empty() {
+    // After the double fault of R24 (e) no operation names the waiting
+    // file any more: there is no step 5 to finish first, and the engine
+    // must ask Hearth before it can tell what the file is (R17).
+    if f.requests.is_empty() || w.window.is_empty() || w.lost_after_crash {
         return;
     }
     let real: BTreeSet<Hash> = f
@@ -297,7 +350,10 @@ fn swap_window_named(
         if places.is_empty() || !judged.insert(*h) {
             continue;
         }
-        if !places.iter().any(|y| named_by_journal(&y.path, f.after_obs)) {
+        if !places
+            .iter()
+            .any(|y| named_by_journal(&y.path, f.after_obs))
+        {
             out.push(found(
                 "I2",
                 Some(places[0].path.display()),
@@ -309,30 +365,24 @@ fn swap_window_named(
     }
 }
 
-/// The operation a temporary name belongs to, read from the name the
-/// engine gives it (`.hearthsync/tmp/op<n>`, `.op<n>.hearthtmp`; the
-/// core's `fs::paths`). `None` for any other name.
-fn temp_op(p: &LocalPath) -> Option<u64> {
-    let name = String::from_utf8(p.file_name()?.0.clone()).ok()?;
-    let digits = if in_tmp(p) {
-        name.strip_prefix("op")?
-    } else {
-        name.strip_prefix(".op")?.strip_suffix(TEMP_SUFFIX)?
-    };
-    digits.parse().ok()
-}
-
 /// Whether a temporary place holding a replaced content is one R24 (a)
 /// and (c) allow: an operation's temporary name whose operation is still
-/// in the journal after the step. (A cycle of moves parks an item at
+/// in the journal after the step. The names are the engine's documented
+/// ones (`hearth_sync_core::fs::layout`): asked of it per operation, not
+/// read out of the file's name. (A cycle of moves parks an item at
 /// `.<node>.moving.hearthtmp`, tied to its node, not to an operation;
 /// that is a rename of the person's file, never a replace, and it is
 /// allowed while the node exists.) When the observation after the step
 /// could not be read, nothing can be said and the place is allowed.
 fn named_by_journal(p: &LocalPath, after: Option<&Observation>) -> bool {
     let Some(obs) = after else { return true };
-    if let Some(op) = temp_op(p) {
-        return obs.ops.iter().any(|o| o.id.0 == op);
+    let folder = p.parent().unwrap_or_else(LocalPath::root);
+    if obs
+        .ops
+        .iter()
+        .any(|o| layout::temp_for(o.id) == *p || layout::beside(&folder, o.id) == *p)
+    {
+        return true;
     }
     let parked = p
         .file_name()
@@ -368,7 +418,8 @@ fn i1_and_i2(
         // Only saved bytes count: a torn leftover of a power cut, a
         // download in progress and the engine's own marker are no one's
         // content (plan 2, "saved").
-        if !f.saved.contains(&x.hash) || !holds_saved_content(f.disk, x) {
+        let once_a_persons = !engine_path(&x.path) || f.before_held.contains(&x.file_id.id);
+        if !f.saved.contains(&x.hash) || !once_a_persons {
             continue;
         }
         // Another program replaced it while the engine was reading: the
@@ -377,14 +428,21 @@ fn i1_and_i2(
             continue;
         }
         let path = Some(x.path.display());
-        // I1: gone from the device and from Hearth. No exception: a
-        // holding-area entry whose bytes are nowhere else is never emptied
-        // (R12), whoever removed the other copies.
-        if !on_disk.contains(&x.hash) && !f.hearth.contains(&x.hash) {
+        // I1: gone from the device and from Hearth. One exception, the
+        // plan's own (section 2, "honest limits"; R20): a holding-area
+        // entry whose proof was Hearth's trash, after a person emptied
+        // that trash themselves. No other: an entry whose bytes left
+        // Hearth by a device's write, or behind Hearth's back, is the
+        // only copy and is never emptied (R12, R37).
+        let persons_own_loss = in_held(&x.path) && f.trash_emptied.contains(&x.hash);
+        if !on_disk.contains(&x.hash) && !f.hearth.contains(&x.hash) && !persons_own_loss {
             out.push(found(
                 "I1",
                 path.clone(),
-                format!("saved content {} is on the device and on Hearth no more", x.hash),
+                format!(
+                    "saved content {} is on the device and on Hearth no more",
+                    x.hash
+                ),
             ));
         }
         // I2: a content at a real name that the engine had not recorded as
@@ -442,41 +500,41 @@ fn i1_and_i2(
 /// of contract 17: on a mount without trash or versions the device relies
 /// on its own copy alone.
 ///
-/// Not judged here: R27's second rule (the synced tree's content for an
-/// entry changes only to a content both sides had); the model has the
-/// previous snapshot's `synced` for it.
+/// R27's second rule (the synced tree's content for an entry changes only
+/// to a content both sides had) is `i3_synced_moves_only_to_agreed_content`.
 fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Found>) {
-    // The synced tree as it stood before the step: Hearth's path of each
-    // entry to the content last agreed on.
-    let synced: BTreeMap<String, Hash> = f
+    // The synced tree as it stood before the step: for each entry the
+    // device holds from Hearth (by its id, which stays with the entry
+    // while Hearth renames or moves it), the content last agreed on.
+    let synced: BTreeMap<&str, Hash> = f
         .before_obs
         .nodes
         .iter()
         .filter_map(|n| {
-            let path = n.remote_path.as_ref()?.join("/");
+            let id = n.remote.as_ref()?.id.0.as_str();
             let hash = n.synced.as_ref()?.hash?;
-            Some((path, hash))
+            Some((id, hash))
         })
         .collect();
     for l in f.requests {
         if !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost) {
             continue;
         }
-        for (path, old) in &l.removed {
+        for r in &l.removed {
             // A write that leaves the content as it was removes nothing.
-            if l.content == Some(*old) {
+            if l.content == Some(r.hash) {
                 continue;
             }
-            if synced.get(path) != Some(old) {
+            let agreed = synced.get(r.id.as_str());
+            if agreed != Some(&r.hash) {
                 out.push(found(
                     "I3",
-                    Some(path.clone()),
+                    Some(r.path.clone()),
                     format!(
-                        "{} removed content {old} from Hearth, which is not this device's synced content for that entry ({})",
+                        "{} removed content {} from Hearth, which is not this device's synced content for that entry ({})",
                         l.name,
-                        synced
-                            .get(path)
-                            .map_or("it has none".to_owned(), |h| format!("that is {h}"))
+                        r.hash,
+                        agreed.map_or("it has none".to_owned(), |h| format!("that is {h}"))
                     ),
                 ));
             }
@@ -502,14 +560,68 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
     }
 }
 
+/// R26, the device's half (contract 10.5): when a finish is refused for
+/// the target or the conditions (404, 409 `exists`, 412) the device plans
+/// again, and it aborts the session before the new plan's first request,
+/// so that no late or repeated finish can land after it has decided
+/// otherwise. Judged from the requests, as the ruling's test words it:
+/// after such a refusal, the device's next request for that path that is
+/// a write or belongs to another upload session comes after the abort of
+/// the refused one. Reading in between is allowed (it is how the device
+/// plans again), and so is asking the same session again (a finish is
+/// judged afresh each time); requests for other paths are other
+/// operations' and say nothing.
+fn abort_after_a_refused_finish(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    for l in f.requests {
+        if let Some(s) = &l.session
+            && w.refused_finishes.contains_key(s)
+        {
+            if l.name == "upload-abort" {
+                w.refused_finishes.remove(s);
+            }
+        } else if l.session.is_some() || l.write.is_some() {
+            let stale: Vec<String> = w
+                .refused_finishes
+                .iter()
+                .filter(|(_, path)| path.is_some() && **path == l.path)
+                .map(|(s, _)| s.clone())
+                .collect();
+            for s in stale {
+                w.refused_finishes.remove(&s);
+                out.push(found(
+                    "R26",
+                    l.path.clone(),
+                    format!(
+                        "{} sent before the abort of upload session {s}, whose finish was refused",
+                        l.name
+                    ),
+                ));
+            }
+        }
+        if l.name == "upload-finish"
+            && let (Some(s), Outcome::Refused(status, code)) = (&l.session, &l.outcome)
+            && (matches!(status, 412)
+                || (matches!(status, 404 | 409)
+                    && code != "UploadGone"
+                    && code != "UploadIncomplete"))
+        {
+            w.refused_finishes.insert(s.clone(), l.path.clone());
+        }
+    }
+}
+
 /// R27's second rule: the synced tree's content for an entry changes only
 /// to a content that the device's file and Hearth's entry both had (a
 /// verified download, an answered upload, an adoption of equal hashes).
 /// Judged from the world: a node whose synced content became `h` in this
-/// step must have `h` on the device's disk (before or after the step) and
-/// on Hearth. An engine that takes the synced content from the feed
-/// without a download fails here, before its first write over a version
-/// it never received (the first rule, `i3`, would catch only that write).
+/// step must have `h` on the device's disk (before or after the step),
+/// and Hearth must have held `h` at some moment. "Had", not "has": an
+/// upload Hearth answered is agreed on even when Hearth is restored from
+/// a backup, or a person replaces the file there, before the engine's
+/// step that records the answer is over. An engine that takes the synced
+/// content from the feed without a download fails here, before its first
+/// write over a version it never received (the first rule, `i3`, would
+/// catch only that write).
 fn i3_synced_moves_only_to_agreed_content(
     obs: &Observation,
     f: &StepFacts<'_>,
@@ -528,17 +640,57 @@ fn i3_synced_moves_only_to_agreed_content(
             continue;
         }
         let on_device = f.before.iter().chain(f.after).any(|x| x.hash == h);
-        if !on_device || !f.hearth.contains(&h) {
+        if !on_device || !f.hearth_ever.contains(&h) {
             out.push(found(
                 "I3",
                 n.local_path.as_ref().map(LocalPath::display),
                 format!(
                     "the synced content became {h}, which {} (R27: only a content both sides had)",
                     if on_device {
-                        "Hearth does not hold"
+                        "Hearth never held"
                     } else {
                         "the device's disk never held"
                     }
+                ),
+            ));
+        }
+    }
+}
+
+/// I11 at a power cut (plan 3.7, steps 2 and 6: the bytes are flushed
+/// before the swap, the folder before the trees are committed): a file
+/// the engine had recorded as synced, and that held the recorded content
+/// before the cut, still holds it somewhere on the disk after it. A
+/// person's own save is durable at once, and a killed process loses
+/// nothing; so such a content can be gone only because the engine wrote
+/// "synced" into its database, which survives the cut, before the file's
+/// bytes or its name were certain to. The engine would then read the gap
+/// as the person's delete, or as their edit, and send it to Hearth.
+fn i11_synced_files_survive_a_power_cut(
+    f: &StepFacts<'_>,
+    on_disk: &BTreeSet<Hash>,
+    out: &mut Vec<Found>,
+) {
+    if !f.power_cut {
+        return;
+    }
+    let before: BTreeMap<&LocalPath, Hash> = f.before.iter().map(|x| (&x.path, x.hash)).collect();
+    for n in &f.before_obs.nodes {
+        let (Some(l), Some(s), Some(p)) = (&n.local, &n.synced, &n.local_path) else {
+            continue;
+        };
+        let Some(h) = l
+            .hash
+            .filter(|h| l.kind == Kind::File && s.hash == Some(*h))
+        else {
+            continue;
+        };
+        if before.get(p) == Some(&h) && !on_disk.contains(&h) {
+            out.push(found(
+                "I11",
+                Some(p.display()),
+                format!(
+                    "recorded as synced with {h} before the power cut, and that content is nowhere on the disk after it"
                 ),
             ));
         }
@@ -902,7 +1054,10 @@ fn listing_untrue(
 ) -> Option<String> {
     let kind = f.disk.kind();
     let (l, r) = node_paths(node);
-    let any_path = l.clone().or_else(|| r.clone()).unwrap_or_else(|| p.path.clone());
+    let any_path = l
+        .clone()
+        .or_else(|| r.clone())
+        .unwrap_or_else(|| p.path.clone());
     let remote_name = r.as_deref().map_or_else(|| name_of(&p.path), name_of);
     let local_name = l.as_deref().map_or_else(|| name_of(&p.path), name_of);
     let refusal_seen = |want: &[Refusal]| {
@@ -923,23 +1078,38 @@ fn listing_untrue(
         }
         // R4: true when another item in the same folder, on this device or
         // on Hearth, has the same name under this volume's rules or under
-        // Hearth's.
+        // Hearth's. The listed item has up to two names, the one it has
+        // on the device and the one it has on Hearth (R10 keeps them
+        // apart); a clash of either is the reason.
         ProblemKind::NameClash => {
-            let mine = name_of(&any_path);
-            let mut folders: BTreeSet<&str> = BTreeSet::new();
-            folders.extend(l.as_deref().map(parent_of));
-            folders.extend(r.as_deref().map(parent_of));
-            if folders.is_empty() {
-                folders.insert(parent_of(&p.path));
+            let mut own: BTreeSet<&str> = BTreeSet::new();
+            own.extend(l.as_deref());
+            own.extend(r.as_deref());
+            if own.is_empty() {
+                own.insert(p.path.as_str());
             }
+            // "The same name under this volume's rules": as the volume
+            // compares, or as R7 has the engine estimate it.
+            let estimate = |path: &str| {
+                path.split('/')
+                    .map(|c| kind.estimated_key(c))
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
             let clash = local
                 .keys()
                 .map(String::as_str)
                 .chain(tree.keys().map(String::as_str))
-                .filter(|other| folders.iter().any(|d| key(kind, parent_of(other)) == key(kind, d)))
-                .map(name_of)
-                .any(|other| other != mine && key(kind, other) == key(kind, mine));
-            untrue(clash, "no other item in its folder has that name here or on Hearth")
+                .filter(|other| !own.contains(other))
+                .any(|other| {
+                    own.iter().any(|mine| {
+                        key(kind, other) == key(kind, mine) || estimate(other) == estimate(mine)
+                    })
+                });
+            untrue(
+                clash,
+                "no other item in its folder has that name here or on Hearth",
+            )
         }
         ProblemKind::ReadOnly => {
             let full = node
@@ -973,7 +1143,9 @@ fn listing_untrue(
             "no bytes were altered and no file changed while it was read",
         ),
         ProblemKind::Symlink => untrue(
-            l.as_deref().or(Some(p.path.as_str())).is_some_and(|x| f.disk.is_symlink_text(x)),
+            l.as_deref()
+                .or(Some(p.path.as_str()))
+                .is_some_and(|x| f.disk.is_symlink_text(x)),
             "no symbolic link is there",
         ),
         ProblemKind::MountRootMissing => untrue(
@@ -1093,25 +1265,31 @@ fn i8_trees_equal(
 /// plan, not taken from the engine.
 const CONFLICT_MARK: &str = " (conflict ";
 
-/// The name a conflict copy was made beside, if `name` is a copy's:
-/// the stem before the marker and the extension after the closing
-/// bracket.
-fn conflict_base(name: &str) -> Option<String> {
+/// The name a conflict copy was made beside, if `name` is a copy's (the
+/// stem before the marker and the extension after the closing bracket),
+/// and the label of the device that made it (what stands between the
+/// marker and the time).
+fn conflict_base(name: &str) -> Option<(String, String)> {
     let (stem, rest) = name.split_once(CONFLICT_MARK)?;
-    let (_, ext) = rest.split_once(')')?;
-    Some(format!("{stem}{ext}"))
+    let (inside, ext) = rest.split_once(')')?;
+    let label = inside.rsplit_once(", ").map_or(inside, |(label, _)| label);
+    Some((format!("{stem}{ext}"), label.to_owned()))
 }
 
 /// I9 as Hearth's tree shows it at a settled point: no conflict copy of
 /// a conflict copy, no losing version copied twice, and no copy of a
-/// content equal to the file it was made beside.
+/// content equal to the file it was made beside. A losing version is one
+/// device's: two devices that each lose with the same bytes (both held
+/// the file when their databases were lost, or after a restore) each
+/// make their copy, under their own label, and that is one copy per
+/// losing version.
 fn i9_conflict_copies(tree: &BTreeMap<String, Option<(Hash, i64)>>) -> Vec<Found> {
     let mut out = Vec::new();
-    let mut seen: BTreeMap<(String, Hash), String> = BTreeMap::new();
+    let mut seen: BTreeMap<(String, Hash, String), String> = BTreeMap::new();
     for (path, v) in tree {
         let Some((hash, _)) = v else { continue };
         let name = name_of(path);
-        let Some(base) = conflict_base(name) else {
+        let Some((base, label)) = conflict_base(name) else {
             continue;
         };
         if name.matches(CONFLICT_MARK).count() > 1 {
@@ -1133,7 +1311,7 @@ fn i9_conflict_copies(tree: &BTreeMap<String, Option<(Hash, i64)>>) -> Vec<Found
                 format!("a conflict copy with the same content as {base_path:?}"),
             ));
         }
-        if let Some(first) = seen.insert((base_path, *hash), path.clone()) {
+        if let Some(first) = seen.insert((base_path, *hash, label), path.clone()) {
             out.push(found(
                 "I9",
                 Some(path.clone()),
@@ -1179,7 +1357,21 @@ mod tests {
     #[test]
     fn conflict_copies_are_judged_from_names_and_contents() {
         let copy = "d/Budget (conflict Lap, 2026-11-24 14.03.22).xlsx";
-        assert_eq!(conflict_base(name_of(copy)).as_deref(), Some("Budget.xlsx"));
+        assert_eq!(
+            conflict_base(name_of(copy)),
+            Some(("Budget.xlsx".to_owned(), "Lap".to_owned()))
+        );
+        // Another device's copy of the same bytes is its own losing
+        // version.
+        let other = "d/Budget (conflict Desk, 2026-11-24 14.03.25).xlsx";
+        assert!(
+            i9_conflict_copies(&tree(&[
+                ("d/Budget.xlsx", b"new"),
+                (copy, b"old"),
+                (other, b"old")
+            ]))
+            .is_empty()
+        );
         assert_eq!(conflict_base("plain.txt"), None);
         // One copy of a different content beside its file: fine.
         assert!(i9_conflict_copies(&tree(&[("d/Budget.xlsx", b"new"), (copy, b"old")])).is_empty());
@@ -1190,8 +1382,12 @@ mod tests {
         // The same losing version twice.
         let twice = "d/Budget (conflict Lap, 2026-11-24 14.03.22 2).xlsx";
         assert_eq!(
-            i9_conflict_copies(&tree(&[("d/Budget.xlsx", b"new"), (copy, b"old"), (twice, b"old")]))
-                .len(),
+            i9_conflict_copies(&tree(&[
+                ("d/Budget.xlsx", b"new"),
+                (copy, b"old"),
+                (twice, b"old")
+            ]))
+            .len(),
             1
         );
         // A copy of a copy.
@@ -1213,8 +1409,9 @@ mod tests {
     use std::rc::Rc;
 
     use hearth_sync_core::fs::Fs;
-    use hearth_sync_core::ids::{FileId, MountId, NodeId};
-    use hearth_sync_core::observe::{Phase, SyncedView};
+    use hearth_sync_core::ids::{FileId, MountId, NodeId, RemoteId};
+    use hearth_sync_core::names::{LocalName, NameKey};
+    use hearth_sync_core::observe::{LocalView, Phase, RemoteView, SyncedView};
 
     use crate::clock::{SimClock, WorldTime};
 
@@ -1227,6 +1424,20 @@ mod tests {
         LocalPath::from_strs(&s.split('/').collect::<Vec<_>>())
     }
 
+    /// The id the tests give the entry at a path. A real id says nothing
+    /// of the path; this only keeps the tests readable.
+    fn id_of(path: &str) -> String {
+        format!("id:{path}")
+    }
+
+    fn gone(path: &str, bytes: &[u8]) -> Removed {
+        Removed {
+            id: id_of(path),
+            path: path.to_owned(),
+            hash: Hash::of(bytes),
+        }
+    }
+
     /// An observation whose synced tree holds these (Hearth path, content).
     fn obs(synced: &[(&str, &[u8])]) -> Observation {
         let nodes = (1u64..)
@@ -1234,8 +1445,32 @@ mod tests {
             .map(|(i, (path, bytes))| NodeView {
                 node: NodeId(i),
                 mount: MountId("home".into()),
-                remote: None,
-                local: None,
+                remote: Some(RemoteView {
+                    id: RemoteId(id_of(path)),
+                    parent: None,
+                    name: name_of(path).to_owned(),
+                    kind: Kind::File,
+                    size: bytes.len() as u64,
+                    etag: None,
+                    hash: Some(Hash::of(bytes)),
+                    exec: false,
+                    seq: 1,
+                    mtime_us: 0,
+                }),
+                // The disk's picture agrees with the base: "recorded as
+                // synced" (I2).
+                local: Some(LocalView {
+                    parent: None,
+                    name: LocalName(name_of(path).as_bytes().to_vec()),
+                    name_key: NameKey(name_of(path).to_owned()),
+                    kind: Kind::File,
+                    file_id: FileId { volume: 9, id: 0 },
+                    size: bytes.len() as u64,
+                    mtime_ns: 0,
+                    ctime_ns: 0,
+                    exec: false,
+                    hash: Some(Hash::of(bytes)),
+                }),
                 synced: Some(SyncedView {
                     parent: None,
                     name: name_of(path).to_owned(),
@@ -1245,7 +1480,7 @@ mod tests {
                     remote_etag: None,
                     local_file_id: FileId { volume: 9, id: 0 },
                 }),
-                local_path: None,
+                local_path: Some(p(path)),
                 remote_path: Some(path.split('/').map(str::to_owned).collect()),
                 problem: None,
                 excluded: false,
@@ -1273,8 +1508,9 @@ mod tests {
             write: Some(write),
             condition: None,
             before: Some(Hash::of(removed)),
-            removed: vec![(path.to_owned(), Hash::of(removed))],
+            removed: vec![gone(path, removed)],
             left_for_good: Vec::new(),
+            session: None,
             outcome: Outcome::Done,
         }
     }
@@ -1289,6 +1525,62 @@ mod tests {
         root_before: RootState,
         hearth: &[&[u8]],
     ) -> Vec<Found> {
+        judged_from(
+            w,
+            d,
+            before,
+            before_obs,
+            requests,
+            root_before,
+            hearth,
+            None,
+            false,
+        )
+    }
+
+    /// `judged`, with what was held before the step where the step
+    /// removed it, and whether the step ended in a power cut.
+    #[allow(clippy::too_many_arguments)] // one test helper; each a fact of the step
+    fn judged_from(
+        w: &mut Witness,
+        d: &SimDisk,
+        before: &[DiskFile],
+        before_obs: &Observation,
+        requests: &[Logged],
+        root_before: RootState,
+        hearth: &[&[u8]],
+        extra_held: Option<&BTreeSet<u128>>,
+        power_cut: bool,
+    ) -> Vec<Found> {
+        let none = BTreeSet::new();
+        judged_all(
+            w,
+            d,
+            before,
+            before_obs,
+            requests,
+            root_before,
+            hearth,
+            extra_held,
+            power_cut,
+            &none,
+        )
+    }
+
+    /// `judged_from`, with the contents whose trash copy a person emptied.
+    #[allow(clippy::too_many_arguments)] // one test helper; each a fact of the step
+    fn judged_all(
+        w: &mut Witness,
+        d: &SimDisk,
+        before: &[DiskFile],
+        before_obs: &Observation,
+        requests: &[Logged],
+        root_before: RootState,
+        hearth: &[&[u8]],
+        extra_held: Option<&BTreeSet<u128>>,
+        power_cut: bool,
+        trash_emptied: &BTreeSet<Hash>,
+    ) -> Vec<Found> {
         let after = d.files();
         let saved: BTreeSet<Hash> = before
             .iter()
@@ -1297,10 +1589,16 @@ mod tests {
             .chain(hearth.iter().map(|b| Hash::of(b)))
             .collect();
         let hearth: BTreeSet<Hash> = hearth.iter().map(|b| Hash::of(b)).collect();
+        let hearth_ever = saved.clone();
+        // The tests that remove a file from the engine's places take
+        // this before they do (`judged_from`).
+        let before_held = extra_held.cloned().unwrap_or_else(|| held_saved_content(d));
         step(
             w,
             &StepFacts {
                 before,
+                before_held: &before_held,
+                power_cut,
                 after: &after,
                 before_obs,
                 after_obs: None,
@@ -1308,6 +1606,8 @@ mod tests {
                 root_before,
                 saved: &saved,
                 hearth: &hearth,
+                hearth_ever: &hearth_ever,
+                trash_emptied,
                 requests,
                 replaced_meanwhile: &BTreeSet::new(),
                 tick: 7,
@@ -1328,18 +1628,123 @@ mod tests {
         // Recorded as synced and on Hearth: a remote delete carried out.
         let synced = obs(&[("a", b"mine")]);
         let mut w = Witness::default();
-        assert!(judged(&mut w, &d, &before, &synced, &[], RootState::Present, &[b"mine"]).is_empty());
+        assert!(
+            judged(
+                &mut w,
+                &d,
+                &before,
+                &synced,
+                &[],
+                RootState::Present,
+                &[b"mine"]
+            )
+            .is_empty()
+        );
         // On Hearth no more: I1, whatever the engine recorded (R12: no
         // exception for a holding-area entry either).
         assert_eq!(
-            kinds(&judged(&mut w, &d, &before, &synced, &[], RootState::Present, &[])),
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &synced,
+                &[],
+                RootState::Present,
+                &[]
+            )),
             ["I1"]
         );
         // Never recorded as synced: I2 as well.
         assert_eq!(
-            kinds(&judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[])),
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[]),
+                &[],
+                RootState::Present,
+                &[]
+            )),
             ["I1", "I2"]
         );
+    }
+
+    /// R12 and R20: a holding-area entry whose bytes are nowhere else is
+    /// never emptied. (The first judge of this could not see it: it asked
+    /// the disk about the removed file after the step that removed it.)
+    #[test]
+    fn an_emptied_holding_area_entry_must_exist_elsewhere() {
+        let mut d = disk();
+        d.mkdir(&p(".hearthsync")).unwrap();
+        d.mkdir(&p(".hearthsync/held")).unwrap();
+        d.person_write(&p("a"), b"mine", 0).unwrap();
+        d.rename_noreplace(&p("a"), &p(".hearthsync/held/1-op1"))
+            .unwrap();
+        let (before, held) = (d.files(), held_saved_content(&d));
+        assert_eq!(held.len(), 1);
+        d.remove_held(&p(".hearthsync/held/1-op1")).unwrap();
+        let mut w = Witness::default();
+        let gone = |w: &mut Witness, hearth: &[&[u8]]| {
+            kinds(&judged_from(
+                w,
+                &d,
+                &before,
+                &obs(&[]),
+                &[],
+                RootState::Present,
+                hearth,
+                Some(&held),
+                false,
+            ))
+        };
+        assert_eq!(gone(&mut w, &[]), ["I1"]);
+        // Hearth has the bytes (its trash, a version, a current file).
+        assert!(gone(&mut w, &[b"mine"]).is_empty());
+        // The person emptied Hearth's trash themselves: theirs to lose
+        // (the plan's honest limits). Only for an entry of the holding
+        // area: the same content at a real name is not excused.
+        let emptied: BTreeSet<Hash> = [Hash::of(b"mine")].into();
+        let excused = judged_all(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[],
+            RootState::Present,
+            &[],
+            Some(&held),
+            false,
+            &emptied,
+        );
+        assert!(excused.is_empty(), "{excused:?}");
+    }
+
+    /// I11 at a power cut: what was recorded as synced is still on the
+    /// disk after it.
+    #[test]
+    fn a_synced_file_must_survive_a_power_cut() {
+        let mut d = disk();
+        d.person_write(&p("a"), b"synced", 0).unwrap();
+        let before = d.files();
+        let base = obs(&[("a", b"synced")]);
+        assert!(d.rogue_remove(&p("a")));
+        let mut w = Witness::default();
+        let after_cut = |w: &mut Witness, cut: bool| {
+            kinds(&judged_from(
+                w,
+                &d,
+                &before,
+                &base,
+                &[],
+                RootState::Present,
+                &[b"synced"],
+                None,
+                cut,
+            ))
+        };
+        assert_eq!(after_cut(&mut w, true), ["I11"]);
+        // Without a cut the same step is a remote delete carried out.
+        assert!(after_cut(&mut w, false).is_empty());
     }
 
     /// R24: the replaced, unsynced file may wait under a temporary name,
@@ -1356,16 +1761,26 @@ mod tests {
         };
         let mut d = setup();
         let before = d.files();
-        d.rename_noreplace(&p("a"), &p(".hearthsync/tmp/op1")).unwrap();
+        d.rename_noreplace(&p("a"), &p(".hearthsync/tmp/op1"))
+            .unwrap();
         let mut w = Witness::default();
         assert!(judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[]).is_empty());
         assert_eq!(w.window.len(), 1, "remembered for the settled point");
         let mut d = setup();
         let before = d.files();
-        d.rename_noreplace(&p("a"), &p(".hearthsync/held/x")).unwrap();
+        d.rename_noreplace(&p("a"), &p(".hearthsync/held/x"))
+            .unwrap();
         let mut w = Witness::default();
         assert_eq!(
-            kinds(&judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[])),
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[]),
+                &[],
+                RootState::Present,
+                &[]
+            )),
             ["I2"]
         );
         // R24 (e): after a crash and a lost database it may be in held/.
@@ -1386,7 +1801,8 @@ mod tests {
         d.create(&p(".hearthsync/tmp/op1")).unwrap();
         let before = d.files();
         assert!(!holds_saved_content(&d, &before[0]));
-        d.write_at(&p(".hearthsync/tmp/op1"), 0, b"first bytes").unwrap();
+        d.write_at(&p(".hearthsync/tmp/op1"), 0, b"first bytes")
+            .unwrap();
         let mut w = Witness::default();
         // The empty content is "saved" somewhere in the run; the step
         // that writes into the temp file removes no copy of it.
@@ -1394,9 +1810,13 @@ mod tests {
         assert!(found.is_empty(), "{found:?}");
         // An empty file that was a person's and was swapped out is held.
         d.person_write(&p("empty"), b"", 0).unwrap();
-        d.rename_noreplace(&p("empty"), &p(".hearthsync/tmp/op2")).unwrap();
+        d.rename_noreplace(&p("empty"), &p(".hearthsync/tmp/op2"))
+            .unwrap();
         let held = d.files();
-        let f = held.iter().find(|f| f.path == p(".hearthsync/tmp/op2")).unwrap();
+        let f = held
+            .iter()
+            .find(|f| f.path == p(".hearthsync/tmp/op2"))
+            .unwrap();
         assert!(holds_saved_content(&d, f));
     }
 
@@ -1409,31 +1829,94 @@ mod tests {
         let mut w = Witness::default();
         let replace = [request("replace", WriteFacts::Replace, "f", b"theirs")];
         // The device's base for `f` is another content: a blind retry.
-        let found = judged(&mut w, &d, &before, &obs(&[("f", b"base")]), &replace, RootState::Present, &[]);
+        let found = judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[("f", b"base")]),
+            &replace,
+            RootState::Present,
+            &[],
+        );
         assert_eq!(kinds(&found), ["I3"]);
         assert_eq!(found[0].path.as_deref(), Some("f"));
         // It holds no base at all for it.
         assert_eq!(
-            kinds(&judged(&mut w, &d, &before, &obs(&[]), &replace, RootState::Present, &[])),
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[]),
+                &replace,
+                RootState::Present,
+                &[]
+            )),
             ["I3"]
         );
         // Its base is what Hearth held: the ordinary upload of an edit.
         assert!(
-            judged(&mut w, &d, &before, &obs(&[("f", b"theirs")]), &replace, RootState::Present, &[])
-                .is_empty()
+            judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[("f", b"theirs")]),
+                &replace,
+                RootState::Present,
+                &[]
+            )
+            .is_empty()
         );
         // A folder's delete: every file in it (R21, part 3).
         let mut folder = request("delete-folder", WriteFacts::DeleteFolder, "d", b"known");
-        folder.removed = vec![
-            ("d/known".to_owned(), Hash::of(b"known")),
-            ("d/unseen".to_owned(), Hash::of(b"unseen")),
-        ];
-        let found = judged(&mut w, &d, &before, &obs(&[("d/known", b"known")]), &[folder.clone()], RootState::Present, &[]);
+        folder.removed = vec![gone("d/known", b"known"), gone("d/unseen", b"unseen")];
+        let found = judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[("d/known", b"known")]),
+            &[folder.clone()],
+            RootState::Present,
+            &[],
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].path.as_deref(), Some("d/unseen"));
-        // A refused request removed nothing.
-        folder.outcome = Outcome::Refused(412, "Precondition".into());
-        assert!(judged(&mut w, &d, &before, &obs(&[]), &[folder], RootState::Present, &[]).is_empty());
+        // A refused request removed nothing, and neither did one Hearth
+        // refused whose refusal never arrived.
+        for outcome in [
+            Outcome::Refused(412, "Precondition".into()),
+            Outcome::Failed,
+        ] {
+            folder.outcome = outcome;
+            let none = judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[]),
+                &[folder.clone()],
+                RootState::Present,
+                &[],
+            );
+            assert!(none.is_empty(), "{none:?}");
+        }
+        // R27 speaks of the entry: Hearth renamed the file since (its path
+        // there is no longer the one the device holds), and the device's
+        // base is still what Hearth held: no finding.
+        let mut renamed = request("replace", WriteFacts::Replace, "new name", b"theirs");
+        renamed.removed = vec![Removed {
+            id: id_of("f"),
+            path: "new name".to_owned(),
+            hash: Hash::of(b"theirs"),
+        }];
+        let none = judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[("f", b"theirs")]),
+            &[renamed],
+            RootState::Present,
+            &[],
+        );
+        assert!(none.is_empty(), "{none:?}");
     }
 
     #[test]
@@ -1445,16 +1928,46 @@ mod tests {
         let base = obs(&[("f", b"only copy")]);
         let mut w = Witness::default();
         assert_eq!(
-            kinds(&judged(&mut w, &d, &before, &base, &[gone.clone()], RootState::Present, &[])),
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &base,
+                &[gone.clone()],
+                RootState::Present,
+                &[]
+            )),
             ["I1"]
         );
         // The person deleted it on this device: theirs to lose.
         w.person_removed([Hash::of(b"only copy")]);
-        assert!(judged(&mut w, &d, &before, &base, &[gone.clone()], RootState::Present, &[]).is_empty());
+        assert!(
+            judged(
+                &mut w,
+                &d,
+                &before,
+                &base,
+                &[gone.clone()],
+                RootState::Present,
+                &[]
+            )
+            .is_empty()
+        );
         // Or the device still holds it.
         let mut w = Witness::default();
         d.person_write(&p("kept"), b"only copy", 0).unwrap();
-        assert!(judged(&mut w, &d, &d.files(), &base, &[gone], RootState::Present, &[]).is_empty());
+        assert!(
+            judged(
+                &mut w,
+                &d,
+                &d.files(),
+                &base,
+                &[gone],
+                RootState::Present,
+                &[]
+            )
+            .is_empty()
+        );
     }
 
     /// Finding 9 of the review: I6 from the requests, not from what is
@@ -1466,10 +1979,83 @@ mod tests {
         let base = obs(&[("f", b"x")]);
         let delete = [request("delete-file", WriteFacts::DeleteFile, "f", b"x")];
         let mut w = Witness::default();
-        for root in [RootState::Missing, RootState::Replaced, RootState::OtherVolume] {
-            assert_eq!(kinds(&judged(&mut w, &d, &before, &base, &delete, root, &[b"x"])), ["I6"]);
+        for root in [
+            RootState::Missing,
+            RootState::Replaced,
+            RootState::OtherVolume,
+        ] {
+            assert_eq!(
+                kinds(&judged(&mut w, &d, &before, &base, &delete, root, &[b"x"])),
+                ["I6"]
+            );
         }
-        assert!(judged(&mut w, &d, &before, &base, &delete, RootState::Present, &[b"x"]).is_empty());
+        assert!(
+            judged(
+                &mut w,
+                &d,
+                &before,
+                &base,
+                &delete,
+                RootState::Present,
+                &[b"x"]
+            )
+            .is_empty()
+        );
+    }
+
+    /// R26: after a finish refused for the target, the abort comes before
+    /// the next write for that path.
+    #[test]
+    fn a_refused_finish_is_aborted_before_the_next_request_for_that_path() {
+        let d = disk();
+        let before = d.files();
+        let base = obs(&[]);
+        let upload = |name: &'static str, session: &str, outcome: Outcome| Logged {
+            name,
+            write: None,
+            removed: Vec::new(),
+            before: None,
+            session: Some(session.to_owned()),
+            outcome,
+            ..request(name, WriteFacts::CreateFile, "big", b"")
+        };
+        let refused = upload(
+            "upload-finish",
+            "s1",
+            Outcome::Refused(409, "Exists".into()),
+        );
+        let abort = upload("upload-abort", "s1", Outcome::Done);
+        let again = upload("upload-start", "s2", Outcome::Done);
+        let elsewhere = Logged {
+            path: Some("other".into()),
+            ..again.clone()
+        };
+        let run = |requests: &[Logged]| {
+            let mut w = Witness::default();
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &base,
+                requests,
+                RootState::Present,
+                &[],
+            ))
+        };
+        assert!(run(&[refused.clone(), abort.clone(), again.clone()]).is_empty());
+        assert_eq!(
+            run(&[refused.clone(), again.clone(), abort.clone()]),
+            ["R26"]
+        );
+        // Another path's request is another operation's.
+        assert!(run(&[refused.clone(), elsewhere, abort]).is_empty());
+        // Chunks missing: the session goes on, nothing to abort.
+        let incomplete = upload(
+            "upload-finish",
+            "s1",
+            Outcome::Refused(409, "UploadIncomplete".into()),
+        );
+        assert!(run(&[incomplete, again]).is_empty());
     }
 
     #[test]

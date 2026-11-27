@@ -9,5 +9,5 @@ web create "Docs/a.txt" c1
 settle
 "Lap" create "Docs/b.txt" c2
 "Desk" mkdir "Photos"
-"Desk" create "Photos/big.jpg" c8
+"Desk" create "Photos/big.jpg" c11
 settle

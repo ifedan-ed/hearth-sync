@@ -8,13 +8,19 @@
 //!   or lost by the cut. Applying the whole of `log` to `durable` in order
 //!   gives `cur`.
 //! - A change of names (a new item, a rename, an exchange, a removal) is
-//!   certain to survive only once every folder it touches was flushed
-//!   with `sync_dir` after it was made: both folders for a rename or an
-//!   exchange across folders. Flushing a file (`sync_file`) makes that
-//!   file's bytes, times and execute bit certain and nothing else: not
-//!   its name, not any other change. This is what POSIX promises and what
-//!   XFS, btrfs, APFS and NTFS keep to; ext4's journal in practice does
-//!   more, and an engine correct here is correct there.
+//!   certain to survive only once a folder that gains or loses a name by
+//!   it was flushed with `sync_dir` after it was made: for a new item or
+//!   a removal its folder; for a rename the folder the name arrives in
+//!   (flushing only the folder it left makes nothing certain); for an
+//!   exchange either folder. A rename or an exchange is one change: a
+//!   cut keeps it whole or loses it whole. Flushing a file (`sync_file`)
+//!   makes that file's bytes, times and execute bit certain and nothing
+//!   else: not its name, not any other change. This is what a directory
+//!   flush promises on XFS, btrfs, APFS and NTFS (the entries of the
+//!   folder flushed, and a rename committed as one transaction); ext4's
+//!   journal in practice does more, and an engine correct here is
+//!   correct there. Not modelled: a file system on which a cut leaves a
+//!   renamed item visible under both names.
 //! - A person's act (`person_*`) is durable at once, with the folders
 //!   leading to what it touches, and makes nothing else durable: saving
 //!   one's own file does not flush the engine's.
@@ -143,6 +149,18 @@ enum MetaOp {
 }
 
 impl MetaOp {
+    /// The folders whose flush makes this change durable, any one of
+    /// them: the folder a name appears in or is removed from; for a
+    /// rename the folder the name arrives in; for an exchange either.
+    fn commits_with(&self) -> Vec<u64> {
+        match self {
+            MetaOp::Link { dir, .. } | MetaOp::Unlink { dir, .. } => vec![*dir],
+            MetaOp::Rename { to_dir, .. } => vec![*to_dir],
+            MetaOp::Exchange { a_dir, b_dir, .. } => vec![*a_dir, *b_dir],
+            MetaOp::SetMeta { .. } => Vec::new(),
+        }
+    }
+
     /// The folders this change is made in.
     fn dirs(&self) -> Vec<u64> {
         match self {
@@ -218,7 +236,8 @@ enum LogOp {
 #[derive(Clone, Debug)]
 struct Pending {
     op: LogOp,
-    /// Folders whose flush a change of names still waits for.
+    /// The folders whose flush makes a change of names durable: the
+    /// flush of any one of them does.
     waits: BTreeSet<u64>,
     /// Certain to survive a power cut.
     durable: bool,
@@ -945,7 +964,7 @@ impl SimDisk {
             }
         }
         let waits = match &op {
-            LogOp::Meta(m) => m.dirs().into_iter().collect(),
+            LogOp::Meta(m) => m.commits_with().into_iter().collect(),
             LogOp::Data { .. } => BTreeSet::new(),
         };
         self.log.push(Pending {
@@ -998,12 +1017,12 @@ impl SimDisk {
         }
     }
 
-    /// `sync_dir`: the pending changes of names in this folder no longer
-    /// wait for it; those that wait for no other folder are durable.
+    /// `sync_dir`: the pending changes of names that this folder's flush
+    /// commits are durable (with what they stand on: `harden`).
     fn flush_dir(&mut self, dir: u64) {
         let mut seeds = BTreeSet::new();
-        for (i, p) in self.log.iter_mut().enumerate() {
-            if p.is_names() && !p.durable && p.waits.remove(&dir) && p.waits.is_empty() {
+        for (i, p) in self.log.iter().enumerate() {
+            if p.is_names() && !p.durable && p.waits.contains(&dir) {
                 seeds.insert(i);
             }
         }
@@ -1751,7 +1770,10 @@ mod tests {
             assert_eq!(d.content(&p("c")).as_deref(), Some(&b"kept"[..]));
             assert_eq!(d.content(&p("a")).as_deref(), Some(&b"old"[..]));
             match d.content(&p("n")) {
-                Some(bytes) => assert_eq!(bytes, b"named?", "a name that survives has its flushed bytes"),
+                Some(bytes) => assert_eq!(
+                    bytes, b"named?",
+                    "a name that survives has its flushed bytes"
+                ),
                 None => lost_name = true,
             }
             if let Some(bytes) = d.content(&p("b")) {
@@ -1759,37 +1781,48 @@ mod tests {
                 lost_bytes |= bytes != b"new bytes";
             }
         }
-        assert!(lost_name, "some cut loses a name whose folder was not flushed");
+        assert!(
+            lost_name,
+            "some cut loses a name whose folder was not flushed"
+        );
         assert!(lost_bytes, "some cut loses unflushed bytes");
     }
 
-    /// Finding 16, point 1 again, for a rename: both folders must be
-    /// flushed before the rename is certain.
+    /// A rename is durable once the folder its name arrives in was
+    /// flushed (the plan's 3.7, step 6, flushes that folder), is one
+    /// change (never at both names, never at neither), and flushing only
+    /// the folder it left makes nothing certain.
     #[test]
-    fn a_rename_across_folders_needs_both_folders_flushed() {
-        let mut undone = false;
+    fn a_rename_is_durable_once_the_folder_it_arrives_in_is_flushed() {
+        let renamed = |flush: &[&str], seed: u64| {
+            let mut d = disk(VolumeKind::Apfs);
+            d.person_mkdir(&p("x")).unwrap();
+            d.person_mkdir(&p("y")).unwrap();
+            d.person_write(&p("x/f"), b"content", 0).unwrap();
+            d.rename_noreplace(&p("x/f"), &p("y/f")).unwrap();
+            for dir in flush {
+                d.sync_dir(&p(dir)).unwrap();
+            }
+            d.power_cut(&mut SimRng::new(seed));
+            assert_ne!(
+                d.exists(&p("x/f")),
+                d.exists(&p("y/f")),
+                "at one name, whole"
+            );
+            d.exists(&p("y/f"))
+        };
+        let (mut undone_unflushed, mut undone_source_only) = (false, false);
         for seed in 0..60 {
-            let mut d = disk(VolumeKind::Apfs);
-            d.person_mkdir(&p("x")).unwrap();
-            d.person_mkdir(&p("y")).unwrap();
-            d.person_write(&p("x/f"), b"content", 0).unwrap();
-            d.rename_noreplace(&p("x/f"), &p("y/f")).unwrap();
-            d.sync_dir(&p("y")).unwrap();
-            d.power_cut(&mut SimRng::new(seed));
-            // Never lost, never in both places: at one name or the other.
-            assert_ne!(d.exists(&p("x/f")), d.exists(&p("y/f")));
-            undone |= d.exists(&p("x/f"));
-            let mut d = disk(VolumeKind::Apfs);
-            d.person_mkdir(&p("x")).unwrap();
-            d.person_mkdir(&p("y")).unwrap();
-            d.person_write(&p("x/f"), b"content", 0).unwrap();
-            d.rename_noreplace(&p("x/f"), &p("y/f")).unwrap();
-            d.sync_dir(&p("y")).unwrap();
-            d.sync_dir(&p("x")).unwrap();
-            d.power_cut(&mut SimRng::new(seed));
-            assert!(d.exists(&p("y/f")) && !d.exists(&p("x/f")));
+            assert!(renamed(&["y"], seed), "flushed where it arrived: it stays");
+            assert!(renamed(&["x", "y"], seed));
+            undone_unflushed |= !renamed(&[], seed);
+            undone_source_only |= !renamed(&["x"], seed);
         }
-        assert!(undone, "some cut undoes a rename flushed in one folder only");
+        assert!(undone_unflushed, "some cut undoes an unflushed rename");
+        assert!(
+            undone_source_only,
+            "flushing the folder it left promises nothing"
+        );
     }
 
     /// Finding 16, point 2: a person saving a file flushes that file and
@@ -1804,7 +1837,8 @@ mod tests {
             d.write_at(&p("t"), 0, b"unflushed").unwrap();
             // The person saves into the folder the engine has not flushed:
             // their file is durable, and so the folder must be.
-            d.person_write(&p("made-by-engine/mine"), b"saved", 0).unwrap();
+            d.person_write(&p("made-by-engine/mine"), b"saved", 0)
+                .unwrap();
             d.power_cut(&mut SimRng::new(seed));
             assert_eq!(
                 d.content(&p("made-by-engine/mine")).as_deref(),
@@ -1858,7 +1892,10 @@ mod tests {
             assert!(names.iter().filter(|n| d.exists(n)).count() <= 1);
             hole |= d.content(&p("data")).as_deref() == Some(&b"\0\0\0\0BBBB"[..]);
         }
-        assert!(later_only, "some cut keeps a later rename and loses an earlier one");
+        assert!(
+            later_only,
+            "some cut keeps a later rename and loses an earlier one"
+        );
         assert!(hole, "some cut loses a write under a kept later one");
     }
 
@@ -1874,10 +1911,12 @@ mod tests {
         assert!(!d.was_at_real_name(id), "made by the engine for itself");
         let before = d.ctime(&p(".hearthsync/tmp/1")).unwrap();
         world.advance(5);
-        d.rename_noreplace(&p(".hearthsync/tmp/1"), &p("doc")).unwrap();
+        d.rename_noreplace(&p(".hearthsync/tmp/1"), &p("doc"))
+            .unwrap();
         assert!(d.ctime(&p("doc")).unwrap() > before);
         assert!(d.was_at_real_name(id));
-        d.rename_noreplace(&p("doc"), &p(".hearthsync/tmp/2")).unwrap();
+        d.rename_noreplace(&p("doc"), &p(".hearthsync/tmp/2"))
+            .unwrap();
         assert!(d.was_at_real_name(id), "once a person's, always");
     }
 

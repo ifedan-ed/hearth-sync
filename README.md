@@ -86,12 +86,17 @@ kept with the server. `CONTRACT` names the version this code implements.
   that drops, stalls, loses and repeats requests, and clocks that move
   only when told; several devices and a web user changing things at any
   moment; crashes, power cuts and database failures at numbered points.
-  Every step is judged by the engine's guarantee functions, by checks of
-  the world itself, and by the reference model. A failure prints its
-  seed, shrinks to a short scenario, is saved in `crates/sim/seeds/` and
-  replays exactly. Named scenarios replicate the Nextcloud desktop
-  client's test classes and known failures; the nasty-names corpus runs on
-  every kind of volume. `docs/sim.md` says what is and is not simulated.
+  Every step is judged, the step a process dies in included, by a judge
+  of the simulator's own that reads the disk, Hearth and the requests,
+  by the engine's guarantee functions, and by the reference model. A
+  failure prints its seed, shrinks to a short scenario, is saved in
+  `crates/sim/seeds/` and replays exactly. Named scenarios replicate the
+  Nextcloud desktop client's test classes and known failures and state
+  the outcomes the plan's rulings ask for; the nasty-names corpus runs
+  on every kind of volume. Scenarios and seeds that fail for a known
+  reason are listed with exactly how they fail, and the build fails on
+  any other result, a pass included. `docs/sim.md` says what is and is
+  not simulated.
 - `docs/observation.md`: what checkers and the simulator can observe.
 - `docs/core-design.md`: how the core is arranged and why.
 - `docs/performance.md`: measured figures against the budgets.
@@ -123,7 +128,7 @@ See `docs/model.md`.
 
     cargo build --workspace
     cargo test --workspace
-    cargo run -p hearth-sync-sim --features model --release -- quick --model
+    cargo run -p hearth-sync-sim --features model --release -- quick --model --shrink 0 --expect crates/sim/quick-expected.txt
 
 The compiler version is pinned in `rust-toolchain.toml`. `ci/cargo.sh`
 runs any cargo command in a container with that compiler, with capped
