@@ -15,6 +15,9 @@
 //!   generated scenarios, the corpus included).
 //! - Parsing never panics; a text it cannot read gives an error naming
 //!   the line.
+//! - A name is always quoted and a keyword never is: `web` is the web
+//!   person only bare, so a device named `web` (or `admin`, `fault`) is
+//!   read as that device.
 //! - A scenario says what happens, never how an engine should answer.
 
 use std::fmt::Write as _;
@@ -146,6 +149,33 @@ pub enum AdminOp {
         /// The refusal code.
         code: String,
     },
+    /// A file's content is changed on Hearth's backend behind Hearth's
+    /// back (another program on the server, damage, an unnoticed backup
+    /// restore): the scanner announces it as an edit, and the content it
+    /// replaced was never a version (sync.md 2, the accepted limit; 3.17
+    /// R52).
+    BackendEdit {
+        /// The file's path.
+        path: String,
+        /// The new content token.
+        content: String,
+    },
+    /// A file or folder is removed on the backend behind Hearth's back:
+    /// Hearth reports it `deleted`, and nothing of it is in Hearth's
+    /// trash, whatever the mount's flag says (R37).
+    BackendDelete {
+        /// The removed path.
+        path: String,
+    },
+    /// The backend holds a folder where a file was, or a file (with
+    /// `content`) where a folder was: the old entry is removed with a
+    /// `deleted` marker and a new entry is made (R37).
+    BackendRetype {
+        /// The path.
+        path: String,
+        /// The new file's content (unused when a file becomes a folder).
+        content: String,
+    },
 }
 
 /// A fault on one device. "At n" means: at the device's n-th request (or
@@ -187,6 +217,11 @@ pub enum FaultOp {
     RootReplaced,
     /// The state database is deleted (I12).
     DbDeleted,
+    /// From now on the computer has no trash for the sync root's volume
+    /// (a volume with no trash folder possible, a refusal by the system,
+    /// a phone's app storage; sync.md 3.7). It lasts to the end of the
+    /// run: a `settle` does not bring a trash back.
+    NoTrash,
 }
 
 /// One step of a scenario.
@@ -213,6 +248,16 @@ pub enum Op {
     Confirm {
         /// Which device.
         device: String,
+    },
+    /// The person presses "Remove" on an item the device lists
+    /// `no_trash`: the one control of that listing, which removes the old
+    /// file for good (and lets a replace go on); the engine never chooses
+    /// that itself (sync.md 3.7, R52).
+    Remove {
+        /// Which device.
+        device: String,
+        /// The listed item's path as on disk.
+        path: String,
     },
     /// Faults stop, every device comes online, everything is left to
     /// settle; then the convergence checks run (sync.md 7.3).
@@ -312,11 +357,13 @@ impl Scenario {
         for (n, line) in lines {
             let at = |e: String| format!("line {}: {e}", n + 1);
             let words = split_words(line).map_err(at)?;
-            let w: Vec<&str> = words.iter().map(String::as_str).collect();
             if body {
-                sc.ops.push(parse_op(&w, &sc).map_err(at)?);
+                sc.ops.push(parse_op(&words, &sc).map_err(at)?);
                 continue;
             }
+            // In the header every word is read as written: the quotes
+            // only keep a name whole.
+            let w: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
             match w.as_slice() {
                 ["---"] => body = true,
                 ["seed", s] => {
@@ -382,6 +429,13 @@ pub fn op_text(op: &Op) -> String {
             AdminOp::CursorExpire => "admin cursor-expire".into(),
             AdminOp::EmptyTrash => "admin empty-trash".into(),
             AdminOp::Refuse { path, code } => format!("admin refuse {} {code}", quote(path)),
+            AdminOp::BackendEdit { path, content } => {
+                format!("admin backend-edit {} {content}", quote(path))
+            }
+            AdminOp::BackendDelete { path } => format!("admin backend-delete {}", quote(path)),
+            AdminOp::BackendRetype { path, content } => {
+                format!("admin backend-retype {} {content}", quote(path))
+            }
         },
         Op::Fault { device, fault } => {
             let d = quote(device);
@@ -401,9 +455,11 @@ pub fn op_text(op: &Op) -> String {
                 FaultOp::RootBack => format!("fault {d} root-back"),
                 FaultOp::RootReplaced => format!("fault {d} root-replaced"),
                 FaultOp::DbDeleted => format!("fault {d} db-deleted"),
+                FaultOp::NoTrash => format!("fault {d} no-trash"),
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
+        Op::Remove { device, path } => format!("remove {} {}", quote(device), quote(path)),
         Op::Settle => "settle".into(),
     }
 }
@@ -444,34 +500,61 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
     Ok(m)
 }
 
-fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
+/// One op from its words. Keywords are bare words and names are quoted
+/// ([`Word`]): the side `web` is the bare word only, so a device named
+/// `web` is that device, written `"web"`.
+fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
     let device = |d: &str| -> Result<String, String> {
         sc.device(d)
             .map(|x| x.name.clone())
             .ok_or_else(|| format!("unknown device {d:?}"))
     };
     let num = |s: &str| s.parse::<u32>().map_err(|_| format!("bad number {s:?}"));
-    Ok(match w {
-        ["settle"] => Op::Settle,
-        ["confirm", d] => Op::Confirm { device: device(d)? },
-        ["admin", rest @ ..] => Op::Admin(match rest {
+    // A keyword's place must hold a bare word, a name's place a quoted
+    // one; anything else is not this grammar.
+    let bare: Vec<Option<&str>> = words
+        .iter()
+        .map(|word| (!word.quoted).then_some(word.text.as_str()))
+        .collect();
+    let w: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    let quoted = |i: usize| words.get(i).is_some_and(|word| word.quoted);
+    let first = bare.first().copied().flatten();
+    Ok(match (first, w.as_slice()) {
+        (Some("settle"), ["settle"]) => Op::Settle,
+        (Some("confirm"), ["confirm", d]) if quoted(1) => Op::Confirm { device: device(d)? },
+        (Some("remove"), ["remove", d, p]) if quoted(1) && quoted(2) => Op::Remove {
+            device: device(d)?,
+            path: (*p).to_string(),
+        },
+        (Some("admin"), ["admin", rest @ ..]) => Op::Admin(match rest {
             ["share-arrive", p] => AdminOp::ShareArrive {
-                path: p.to_string(),
+                path: (*p).to_string(),
             },
             ["share-leave", p] => AdminOp::ShareLeave {
-                path: p.to_string(),
+                path: (*p).to_string(),
             },
             ["restore"] => AdminOp::Restore,
             ["restart"] => AdminOp::Restart,
             ["cursor-expire"] => AdminOp::CursorExpire,
             ["empty-trash"] => AdminOp::EmptyTrash,
             ["refuse", p, code] => AdminOp::Refuse {
-                path: p.to_string(),
-                code: code.to_string(),
+                path: (*p).to_string(),
+                code: (*code).to_string(),
+            },
+            ["backend-edit", p, c] => AdminOp::BackendEdit {
+                path: (*p).to_string(),
+                content: (*c).to_string(),
+            },
+            ["backend-delete", p] => AdminOp::BackendDelete {
+                path: (*p).to_string(),
+            },
+            ["backend-retype", p, c] => AdminOp::BackendRetype {
+                path: (*p).to_string(),
+                content: (*c).to_string(),
             },
             _ => return Err(format!("unknown admin op {rest:?}")),
         }),
-        ["fault", d, rest @ ..] => Op::Fault {
+        (Some("fault"), ["fault", d, rest @ ..]) if quoted(1) => Op::Fault {
             device: device(d)?,
             fault: match rest {
                 ["offline"] => FaultOp::Offline,
@@ -482,48 +565,49 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["lose-answer", n] => FaultOp::LoseAnswer(num(n)?),
                 ["crash", n] => FaultOp::Crash(num(n)?),
                 ["disk-full", n] => FaultOp::DiskFull(num(n)?),
-                ["deny", p] => FaultOp::Deny(p.to_string()),
+                ["deny", p] => FaultOp::Deny((*p).to_string()),
                 ["skew", s] => FaultOp::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
                 ["corrupt", n] => FaultOp::Corrupt(num(n)?),
                 ["root-vanish"] => FaultOp::RootVanish,
                 ["root-back"] => FaultOp::RootBack,
                 ["root-replaced"] => FaultOp::RootReplaced,
                 ["db-deleted"] => FaultOp::DbDeleted,
+                ["no-trash"] => FaultOp::NoTrash,
                 _ => return Err(format!("unknown fault {rest:?}")),
             },
         },
-        [who, verb, args @ ..] => {
-            let side = if *who == "web" {
+        (who, [_, verb, args @ ..]) if who == Some("web") || quoted(0) => {
+            let side = if who == Some("web") {
                 Side::Web
             } else {
-                Side::Device(device(who)?)
+                Side::Device(device(w[0])?)
             };
             let act = match (*verb, args) {
                 ("create", [p, c]) => Act::Create {
-                    path: p.to_string(),
-                    content: c.to_string(),
+                    path: (*p).to_string(),
+                    content: (*c).to_string(),
                 },
                 ("edit", [p, c]) => Act::Edit {
-                    path: p.to_string(),
-                    content: c.to_string(),
+                    path: (*p).to_string(),
+                    content: (*c).to_string(),
                 },
                 ("mkdir", [p]) => Act::Mkdir {
-                    path: p.to_string(),
+                    path: (*p).to_string(),
                 },
                 ("rename", [a, b]) => Act::Rename {
-                    from: a.to_string(),
-                    to: b.to_string(),
+                    from: (*a).to_string(),
+                    to: (*b).to_string(),
                 },
                 ("delete", [p]) => Act::Delete {
-                    path: p.to_string(),
+                    path: (*p).to_string(),
                 },
                 ("copy", [a, b]) => Act::Copy {
-                    from: a.to_string(),
-                    to: b.to_string(),
+                    from: (*a).to_string(),
+                    to: (*b).to_string(),
                 },
                 ("retype", [p, c]) => Act::Retype {
-                    path: p.to_string(),
-                    content: c.to_string(),
+                    path: (*p).to_string(),
+                    content: (*c).to_string(),
                 },
                 _ => {
                     return Err(format!(
@@ -538,8 +622,16 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
     })
 }
 
+/// One word of a line: its text, and whether it was quoted (a name) or
+/// bare (a keyword, a number, a content token).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Word {
+    text: String,
+    quoted: bool,
+}
+
 /// Splits a line into words; a quoted word may hold spaces and escapes.
-fn split_words(line: &str) -> Result<Vec<String>, String> {
+fn split_words(line: &str) -> Result<Vec<Word>, String> {
     let mut out = Vec::new();
     let mut chars = line.trim().chars().peekable();
     while let Some(&c) = chars.peek() {
@@ -573,7 +665,10 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
                     Some(c) => word.push(c),
                 }
             }
-            out.push(word);
+            out.push(Word {
+                text: word,
+                quoted: true,
+            });
         } else {
             let mut word = String::new();
             while let Some(&c) = chars.peek() {
@@ -583,7 +678,10 @@ fn split_words(line: &str) -> Result<Vec<String>, String> {
                 word.push(c);
                 chars.next();
             }
-            out.push(word);
+            out.push(Word {
+                text: word,
+                quoted: false,
+            });
         }
     }
     Ok(out)
@@ -641,6 +739,49 @@ mod tests {
         };
         let text = sc.to_text();
         assert_eq!(Scenario::parse(&text), Ok(sc));
+    }
+
+    /// Note 39 of the model's review: a device may bear a keyword's
+    /// name; quoted, it is the device, never the web person or an op.
+    #[test]
+    fn devices_named_like_keywords_round_trip() {
+        for name in ["web", "admin", "fault", "settle", "confirm", "remove"] {
+            let sc = Scenario {
+                seed: 0,
+                devices: vec![DeviceSpec {
+                    name: name.into(),
+                    volume: Volume::Ext4,
+                    utc_offset_secs: 0,
+                }],
+                mounts: vec![],
+                ops: vec![
+                    Op::Person {
+                        side: Side::Device(name.into()),
+                        act: Act::Create {
+                            path: "a".into(),
+                            content: "c1".into(),
+                        },
+                    },
+                    Op::Fault {
+                        device: name.into(),
+                        fault: FaultOp::NoTrash,
+                    },
+                    Op::Remove {
+                        device: name.into(),
+                        path: "a".into(),
+                    },
+                    Op::Confirm {
+                        device: name.into(),
+                    },
+                    Op::Admin(AdminOp::BackendEdit {
+                        path: "a".into(),
+                        content: "c2".into(),
+                    }),
+                    Op::Settle,
+                ],
+            };
+            assert_eq!(Scenario::parse(&sc.to_text()), Ok(sc), "{name}");
+        }
     }
 
     #[test]

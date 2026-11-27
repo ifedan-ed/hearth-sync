@@ -2,6 +2,68 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-27: the model follows R42 to R53, and the review's findings (sync-model, branch model-fix)
+
+- A trace carries Hearth's entry ids (R50): Hearth's tree, a device's
+  synced tree and its view of Hearth, and every request about an entry.
+  A disk's tree carries none. `PathTree` holds them beside its entries,
+  so a tree with ids is still shared between snapshots as one value.
+  R27's two rules, the version check's "retire a file once" and the
+  synced tree's I8 rule are judged by id. The two limits of a trace by
+  path are gone.
+- No holding area (R52, Maintainer). The trace has no `holding`; it has
+  `recovered` (the one place of the engine's own that keeps a content),
+  the computer's `trash` as a record of what entered it with its
+  original path, and on Hearth's side `kept`: per entry, what Hearth's
+  own writes put into its versions or trash, never shrunk by retention.
+  I1 is judged per entry against those places; a coincidence elsewhere
+  does not count. R52's accepted risk (a backend edit on a mount with
+  versions) is counted apart (`check::outside_changes`), not a
+  violation. The holding area's checks (emptying, R12, the emptied
+  trash allowance) are gone with it.
+- Backend acts behind Hearth's back are operator acts of their own in a
+  scenario (`admin backend-edit|backend-delete|backend-retype`), no
+  longer recorded as the web person's: the judge needs to know a
+  backend edit for R52's accepted risk, and the stand-in needs to keep
+  nothing for it. A computer without a trash is `fault <device>
+  no-trash`, lasting the run (a `settle` does not bring a trash back),
+  so that the archived scenarios keep their meaning (a device line
+  gains no field); the person's "Remove" is the op `remove <device>
+  <path>`.
+- Case folding is read from the pinned Unicode version's own
+  CaseFolding.txt, kept in the crate byte for byte
+  (crates/model/data/CaseFolding-18.0.0.txt, Unicode 18.0.0), status C
+  and S lines only, as R7 names them; a test holds every such line to
+  `name_key`. A hand-made table lacked four mappings (the review's
+  finding 16). The file is Unicode's data, under the Unicode Data Files
+  and Software licence, which allows its redistribution with its notice
+  (the file's own header carries it); it is data, not code.
+- An allowance for a content to stay on Hearth after a person replaced
+  or deleted it lasts from the rule that grants it to the next settled
+  point; what is on Hearth by such a rule there is an ordinary file
+  from then on. I9's count is kept with the versions (live files and
+  what the rules let stay), so that a deleted copy lowers it.
+- The merge keeps on the device what stays on the device, with its
+  folders (R44; the review's findings 7 and 8), applies R4 to any two
+  local items before the creation rows (finding 9), never makes two of
+  Hearth's entries one (R51), lets an item kept under its own name
+  follow Hearth's move where the name is free (R42), and keeps Hearth's
+  entry of a synced item moved into a folder Hearth refuses the name of
+  (finding 19; contract-questions M21).
+- The stand-in carries a circle of moves through R53's transient name,
+  and asserts that its writes make Hearth's side of the outcome (the
+  silent "made so" is gone: a write it cannot send is a fault of its
+  own, stopped loudly).
+- A mutant is caught by the rule meant for it: `bites` asks for a
+  violation whose expectation holds that rule's words (note 27).
+- Checker faults are kept with a companion trace one change away from
+  the correct run, which the narrowed rule must still report (note
+  40), for the faults fixed in this work.
+- The property run reports the cells of the decision table it reached;
+  `MODEL_REQUIRE_CELLS=1` makes a missing cell a failure (3.5, 7.2).
+  It writes per-seed digests to `MODEL_DIGESTS` for the determinism
+  check across two processes.
+
 ## 2026-11-27: the model follows R20 to R41 (sync-model)
 
 - A checker asks what a ruling says and no more. Two checks of the

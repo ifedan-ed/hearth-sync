@@ -3,9 +3,9 @@
 //! A device lists an item with a reason code (docs/model-needs.md has the
 //! table). This module reads the codes, says what each one explains at a
 //! settled point, and says when each one is true. The sources are
-//! docs/sync.md 3.5 (Permissions), 3.8 (names), 3.14 (ignore rules) and
-//! the rulings of 3.17 (R4, R6, R9, R10, R14, R16, R18), named at each
-//! rule below.
+//! docs/sync.md 3.5 (Permissions), 3.7 (taking a file away), 3.8
+//! (names), 3.14 (ignore rules) and the rulings of 3.17 (R4, R6, R9, R10,
+//! R14, R16, R17, R18, R42, R44, R52, R53), named at each rule below.
 //!
 //! Invariants of this module:
 //!
@@ -70,9 +70,17 @@ pub enum Reason<'a> {
     /// untouched on the side that has it", and its folder with it).
     HoldsListed,
     /// `recovered`: a content found under a temporary name after a crash
-    /// and a lost database, moved to the holding area and never emptied
-    /// by the engine (R17; R24 (e)).
+    /// and a lost database, moved to `.hearthsync/recovered/` and never
+    /// removed by the engine (R17; R24 (e); R52).
     Recovered,
+    /// `no_trash`: sync would take the item away where Hearth keeps
+    /// nothing of it, and the computer has no trash for that place: it
+    /// stays, listed, with the one control "Remove" (sync.md 3.7, R52).
+    NoTrash,
+    /// `swap_interrupted`: an item of this device's swap of names that
+    /// Hearth still has under the swap's transient name, because going
+    /// back was itself refused (R53, point 6).
+    SwapInterrupted,
     /// `other_name:<path>`: the same item is at `<path>` on the other
     /// side (R10 and every other case of one item under two paths).
     OtherName(&'a str),
@@ -110,6 +118,8 @@ impl<'a> Reason<'a> {
             "kept_for_ignored" => Reason::KeptForIgnored,
             "holds_listed" => Reason::HoldsListed,
             "recovered" => Reason::Recovered,
+            "no_trash" => Reason::NoTrash,
+            "swap_interrupted" => Reason::SwapInterrupted,
             _ => Reason::Unknown,
         }
     }
@@ -129,6 +139,7 @@ impl<'a> Reason<'a> {
                 | Reason::HoldsListed
                 | Reason::Denied
                 | Reason::Refused(_)
+                | Reason::NoTrash
         )
     }
 
@@ -150,6 +161,8 @@ impl<'a> Reason<'a> {
                 | Reason::HoldsListed
                 | Reason::Denied
                 | Reason::Refused(_)
+                | Reason::NoTrash
+                | Reason::SwapInterrupted
         )
     }
 
@@ -176,6 +189,9 @@ pub struct History {
     /// their database.
     crashed: BTreeSet<String>,
     lost_database: BTreeSet<String>,
+    /// The devices whose computer has no trash for the root's volume
+    /// (`fault <device> no-trash`; it lasts to the end of the run).
+    no_trash: BTreeSet<String>,
 }
 
 impl History {
@@ -212,6 +228,12 @@ impl History {
                 fault: FaultOp::DbDeleted,
             } => {
                 self.lost_database.insert(device.clone());
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::NoTrash,
+            } => {
+                self.no_trash.insert(device.clone());
             }
             _ => {}
         }
@@ -274,9 +296,9 @@ impl<'a> Listings<'a> {
                     }
                     out.hearth.push((path, reason));
                 }
-                // A held content has no path and explains no difference
-                // between the trees.
-                ListedAt::Held(_) => {}
+                // A recovered content has no path and explains no
+                // difference between the trees.
+                ListedAt::Recovered(_) => {}
             }
         }
         out
@@ -298,6 +320,21 @@ impl<'a> Listings<'a> {
             }
             None => nfc_path(device_path),
         }
+    }
+
+    /// Whether the device item at `device` stays as it is for a reason
+    /// of its own: its own listing says so, or it lies in a folder the
+    /// device keeps because Hearth refuses that folder's name (a synced
+    /// item the person moved into such a folder keeps Hearth's entry as
+    /// it is, as for a rename to a refused name: the review's finding 19,
+    /// contract-questions M21).
+    fn device_end_kept(&self, device: &str) -> bool {
+        self.device.iter().any(|(d, r)| {
+            (*d == device && r.explains_device_item())
+                || (*d != device
+                    && is_within(device, d)
+                    && matches!(r, Reason::NameRefused(_)))
+        })
     }
 
     /// Whether the device item at `listed` is one end of a pair.
@@ -350,13 +387,7 @@ impl<'a> Listings<'a> {
     #[must_use]
     pub fn explains_hearth(&self, path: &str) -> bool {
         let own = self.hearth.iter().any(|(listed, reason)| match reason {
-            Reason::OtherName(device) => {
-                path == *listed
-                    && self
-                        .device
-                        .iter()
-                        .any(|(d, r)| d == device && r.explains_device_item())
-            }
+            Reason::OtherName(device) => path == *listed && self.device_end_kept(device),
             reason if reason.explains_hearth_item() => {
                 if reason.folder_alone()
                     || (!reason.blocks_both_sides() && self.hearth_end_of_pair(listed))
@@ -386,12 +417,6 @@ impl<'a> Listings<'a> {
                 && is_within(path, listed)
                 && !self.hearth_end_of_pair(listed)
         })
-    }
-
-    /// The listings of device items, for the checks that walk them.
-    #[must_use]
-    pub fn device_items(&self) -> &[(&'a str, Reason<'a>)] {
-        &self.device
     }
 
     /// The reason listed for the Hearth item at exactly `path`, if any.
@@ -442,11 +467,11 @@ pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
         ListedAt::Device(path) => device_listing_is_true(path, reason, &all, facts),
         ListedAt::Hearth(path) => hearth_listing_is_true(path, reason, &all, facts),
         // R24 (e): the double fault, a crash inside the swap's window
-        // and the database lost before recovery; the content is in the
-        // holding area.
-        ListedAt::Held(hash) => {
+        // and the database lost before recovery; the content is in
+        // `.hearthsync/recovered/` (R17, R52).
+        ListedAt::Recovered(hash) => {
             reason == Reason::Recovered
-                && facts.device.holding.contains(hash)
+                && facts.device.recovered.contains(hash)
                 && facts.history.crashed.contains(facts.device_name)
                 && facts.history.lost_database.contains(facts.device_name)
         }
@@ -473,8 +498,12 @@ fn device_listing_is_true(
     };
     // The device's item is not the one Hearth holds at that path: Hearth
     // holds nothing there, or what it holds waits, listed, for the name.
+    // (Or Hearth's item there is one the device holds at another path, the
+    // pointer says so: seed 377, a move R18 could not undo whose old name
+    // the device's new file took.)
     let not_hearths = facts.server.tree.get(&hearth_path).is_none()
-        || matches!(all.hearth_reason(&hearth_path), Some(Reason::NameClash));
+        || matches!(all.hearth_reason(&hearth_path), Some(Reason::NameClash))
+        || matches!(all.hearth_reason(&hearth_path), Some(Reason::OtherName(d)) if d != path);
     match reason {
         Reason::NameRefused(code) => hearth_refuses_local(name).is_some_and(|r| r.code() == code),
         Reason::NameClash => device_item_clashes(path, all, facts),
@@ -540,9 +569,15 @@ fn device_listing_is_true(
         // A folder the device would not have, kept because something in
         // it is kept back (explained by a reason of its own, or one end
         // of a pair).
+        // (A file Hearth has at that name is another item, which waits:
+        // seed 10593.)
         Reason::HoldsListed => {
             here.is_folder()
-                && facts.server.tree.get(&hearth_path).is_none()
+                && !facts
+                    .server
+                    .tree
+                    .get(&hearth_path)
+                    .is_some_and(crate::tree::Kind::is_folder)
                 && facts.device.tree.entries.keys().any(|q| {
                     q != path
                         && is_within(q, path)
@@ -570,15 +605,60 @@ fn device_listing_is_true(
                             | Reason::NameClash
                             | Reason::Refused(_)
                             | Reason::Denied
+                            | Reason::SwapInterrupted
                     )
                 )
         }
+        Reason::NoTrash => no_trash_on_device(path, here, all, facts),
         Reason::DeviceRefused(_)
         | Reason::EngineName
         | Reason::Recovered
+        | Reason::SwapInterrupted
         | Reason::Transient
         | Reason::Unknown => false,
     }
+}
+
+/// sync.md 3.7 and 3.17, R52: "Where the computer has no trash for that
+/// place ..., the item is not removed: it stays where it is, listed
+/// `no_trash`". True of the device's file at `path` (`here`) when the
+/// device has no trash; the file holds the synced content of its entry
+/// (by the synced row its path stands for, with that row's id); and
+/// Hearth no longer has that entry with that content and kept nothing of
+/// it (a delete on a mount without trash, a replace without versions, a
+/// removal Hearth reports as `deleted`: nothing of it is in what Hearth's
+/// writes kept of the entry).
+fn no_trash_on_device(
+    path: &str,
+    here: &crate::tree::Kind,
+    all: &Listings<'_>, facts: &Facts<'_>) -> bool {
+    let Some(hash) = here.hash() else {
+        return false;
+    };
+    let row = all.to_hearth(path);
+    let Some(id) = facts.device.synced.id_at(&row) else {
+        return false;
+    };
+    facts.history.no_trash.contains(facts.device_name)
+        && facts.device.synced.hash_at(&row) == Some(hash)
+        && hearth_lets_it_go(id, hash, facts)
+}
+
+/// Whether Hearth no longer has entry `id` with `hash` and kept nothing
+/// of `hash` for it: what makes the computer's trash the place a device's
+/// copy must go to (R52).
+fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) -> bool {
+    let still = facts
+        .server
+        .tree
+        .path_of(id)
+        .is_some_and(|p| facts.server.tree.hash_at(p).is_some_and(|h| h == hash));
+    let kept = facts
+        .server
+        .kept
+        .get(&id)
+        .is_some_and(|k| k.contains(hash));
+    !still && !kept
 }
 
 /// The truth of a Hearth item's listing.
@@ -619,7 +699,9 @@ fn hearth_listing_is_true(
         }
         Reason::Denied => facts.history.denies(facts.device_name, path),
         Reason::Refused(code) => facts.history.refuses(path, code),
-        // Hearth's end of a pair whose reason is on the device's side.
+        // Hearth's end of a pair whose reason is on the device's side
+        // (its own listing, or a folder above it whose name Hearth
+        // refuses: the review's finding 19).
         Reason::OtherName(device) => {
             facts
                 .device
@@ -627,7 +709,7 @@ fn hearth_listing_is_true(
                 .get(device)
                 .is_some_and(|k| k.is_folder() == there.is_folder())
                 && all.device.iter().any(|(listed, r)| {
-                    *listed == device
+                    (*listed == device
                         && matches!(
                             r,
                             Reason::NameRefused(_)
@@ -635,9 +717,41 @@ fn hearth_listing_is_true(
                                 | Reason::Denied
                                 | Reason::Refused(_)
                                 | Reason::ReadOnlyMove
-                        )
+                        ))
+                        || (*listed != device
+                            && is_within(device, listed)
+                            && matches!(r, Reason::NameRefused(_)))
                 })
         }
+        // R52: a replace waits where the device keeps its old content
+        // for want of a trash ("A replace there: the old content stays,
+        // the new one waits, both listed"). Hearth's file is another
+        // content than the device's at the path standing for it, which is
+        // the synced content of this very entry.
+        Reason::NoTrash => {
+            let Some(id) = facts.server.tree.id_at(path) else {
+                return false;
+            };
+            let Some(row) = facts.device.synced.path_of(id) else {
+                return false;
+            };
+            let Some(old) = facts.device.synced.hash_at(row) else {
+                return false;
+            };
+            facts.history.no_trash.contains(facts.device_name)
+                && there.hash().is_some_and(|h| h != old)
+                && facts
+                    .device
+                    .tree
+                    .entries
+                    .iter()
+                    .any(|(q, k)| all.to_hearth(q) == *row && k.hash() == Some(old))
+                && hearth_lets_it_go(id, old, facts)
+        }
+        // R53, point 6: Hearth has the item under a transient name of
+        // this device's making.
+        Reason::SwapInterrupted => crate::name::parse_swap_name(name)
+            .is_some_and(|parsed| parsed.device == crate::name::conflict_device_label(facts.device_name)),
         Reason::NameRefused(_)
         | Reason::ReadOnlyEdit
         | Reason::ReadOnlyCreate
@@ -657,8 +771,9 @@ fn hearth_listing_is_true(
 ///
 /// For a device item, "another item" is another entry of the device's
 /// folder, or an entry of Hearth's folder other than the one the device
-/// item itself stands for: a synced file's own copy on Hearth is not a
-/// clash, or every synced file could be listed so.
+/// item itself stands for (by its synced row's id, R50): a synced file's
+/// own copy on Hearth is not a clash, or every synced file could be
+/// listed so.
 fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
     let key = name_key(facts.volume, base_name(path));
     let folder = parent_path(path);
@@ -667,8 +782,16 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
     });
     let own = all.to_hearth(path);
     let hearth_folder = parent_path(&own);
+    // The device item's own entry is the one its synced row there names
+    // (R50): Hearth's entry at that path is another item when the ids
+    // differ, or when the device has never synced the item (seed 15434:
+    // a new folder of the device's at the name of a file Hearth keeps).
+    let own_id = facts.device.synced.id_at(&own);
+    let is_own = |q: &str| {
+        q == own && own_id.is_some() && facts.server.tree.id_at(q) == own_id
+    };
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
-        *q != own && parent_path(q) == hearth_folder && name_key(facts.volume, base_name(q)) == key
+        !is_own(q) && parent_path(q) == hearth_folder && name_key(facts.volume, base_name(q)) == key
     });
     on_device || on_hearth
 }

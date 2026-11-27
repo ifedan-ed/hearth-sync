@@ -17,6 +17,9 @@
 // (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
 #![warn(clippy::pedantic)]
 
+// Each test binary uses part of the stand-in (tests/common): what one
+// binary leaves unused another needs, so the allow is at this item.
+#[allow(dead_code)]
 mod common;
 
 use common::{Mutant, run};
@@ -87,6 +90,12 @@ fn disk(s: &Snapshot, path: &str) -> Option<String> {
 
 const REPORT: &str = "web create \"report.txt\" c1\nsettle\n";
 
+/// Whether what Hearth's writes kept of any entry holds `content` (its
+/// versions or its trash, R52).
+fn kept(s: &Snapshot, content: &str) -> bool {
+    s.server.kept.values().any(|k| k.contains(content))
+}
+
 /// R21, test (a): "the device renames synced `report.txt` to
 /// `report.tmp`: settled, Hearth's trash holds the entry, Hearth's tree
 /// has neither name, the device holds `report.tmp` byte for byte,
@@ -97,7 +106,7 @@ fn r21_a_renamed_to_an_ignored_name_on_the_device() {
         "{REPORT}\"A\" rename \"report.txt\" \"report.tmp\"\nsettle"
     ));
     let s = end(&t);
-    assert!(s.server.trash.contains("c1"));
+    assert!(kept(s, "c1"));
     assert!(s.server.tree.entries.is_empty());
     assert_eq!(disk(s, "report.tmp"), Some("c1".into()));
     assert_eq!(disk(s, "report.txt"), None);
@@ -105,16 +114,18 @@ fn r21_a_renamed_to_an_ignored_name_on_the_device() {
     assert!(!touched(&t, "report.tmp"));
 }
 
-/// R21, test (b): "the web renames it so: the device's `report.txt` is
-/// in the holding area, Hearth has `report.tmp`, the device never
-/// downloads it."
+/// R21, test (b), as R52 amended it: "the web renames it so: the
+/// device's `report.txt` is gone from the device, Hearth has
+/// `report.tmp` with its content, the device never downloads it." (Its
+/// content is a current file on Hearth: nothing goes to the computer's
+/// trash.)
 #[test]
 fn r21_b_renamed_to_an_ignored_name_on_hearth() {
     let t = play(&format!(
         "{REPORT}web rename \"report.txt\" \"report.tmp\"\nsettle"
     ));
     let s = end(&t);
-    assert!(s.devices[DEVICE].holding.contains("c1"));
+    assert!(s.devices[DEVICE].trash.is_empty());
     assert!(s.devices[DEVICE].tree.entries.is_empty());
     assert_eq!(hearth(s, "report.tmp"), Some("c1".into()));
     assert!(s.devices[DEVICE].listed.is_empty());
@@ -165,7 +176,7 @@ fn r21_d_a_folder_is_not_deleted_over_litter_the_device_never_had() {
          \"A\" delete \"d\"\nsettle",
     );
     let s = end(&t);
-    assert!(s.server.trash.contains("c1"));
+    assert!(kept(s, "c1"));
     assert_eq!(hearth(s, "d/a.txt"), None);
     assert_eq!(hearth(s, "d/Thumbs.db"), Some("c2".into()));
     let device = &s.devices[DEVICE];
@@ -235,8 +246,8 @@ fn r21_renamed_to_an_engine_name_on_hearth_against_an_unsent_edit() {
 
 /// R22, test restore-rollback: "a file edited and synced after the
 /// backup, then `admin restore`: settled, both contents are on Hearth
-/// and on the device, one as a conflict copy, and at no step was the
-/// holding area the only place of either."
+/// and on the device, one as a conflict copy, and at no step was either
+/// content in none of the real names of the device and of Hearth."
 #[test]
 fn r22_restore_rollback_keeps_both_contents() {
     let t = play(&format!(
@@ -249,12 +260,25 @@ fn r22_restore_rollback_keeps_both_contents() {
     }
     // Hearth's keeps the name; the device's is the copy.
     assert_eq!(hearth(s, "report.txt"), Some("c1".into()));
-    for step in &t.steps {
+    // From the restore on (before it, the person's own edit replaced c1,
+    // which Hearth's versions keep).
+    let restore = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Admin(_)))
+        .expect("the restore");
+    let mut seen = std::collections::BTreeSet::new();
+    for step in &t.steps[restore..] {
         let d = &step.after.devices[DEVICE];
         for h in ["c1", "c2"] {
-            let only_held =
-                d.holding.contains(h) && !d.tree.holds(h) && !step.after.server.tree.holds(h);
-            assert!(!only_held, "{h} was only in the holding area");
+            let at_real_names = d.tree.holds(h) || step.after.server.tree.holds(h);
+            if at_real_names {
+                seen.insert(h);
+            }
+            assert!(
+                at_real_names || !seen.contains(h),
+                "{h} was at no real name of the device or of Hearth"
+            );
         }
     }
 }
@@ -303,4 +327,435 @@ fn r25_a_network_change_at_a_settled_point_is_answered_by_one_wait() {
         })
         .collect();
     assert_eq!(after, vec![&RequestKind::Wait]);
+}
+
+/// Plays `ops` with the device and mount lines `header`, and requires
+/// that no checker objects.
+fn play_with(header: &str, ops: &str) -> Trace {
+    let text = format!("hearth-sync-scenario 1\nseed 0\n{header}\n---\n{ops}\n");
+    let sc = Scenario::parse(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    let trace = run(&sc, Mutant::None);
+    let found = check_trace(&trace, &CheckConfig::plan_defaults());
+    assert!(
+        found.is_empty(),
+        "\n{}",
+        found
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    trace
+}
+
+/// The writes of the run, in order.
+fn writes(trace: &Trace) -> Vec<&hearth_sync_model::trace::Write> {
+    requests(trace)
+        .into_iter()
+        .filter_map(|r| match &r.kind {
+            RequestKind::Write(w) => Some(w),
+            _ => None,
+        })
+        .collect()
+}
+
+const NTFS: &str = "device \"A\" ntfs +0";
+
+/// R42, clash-rename and clash-rename-freed: "after the web renames
+/// `x.txt` to `REPORT.TXT` beside the device's `report.txt` on NTFS, the
+/// device holds both files byte for byte under `x.txt` and `report.txt`,
+/// both listings stand, no file was removed from the device, and an edit
+/// of `x.txt` made on the device arrives in Hearth's `REPORT.TXT`"; "the
+/// device then deletes its `report.txt`: its `x.txt` becomes
+/// `REPORT.TXT` and nothing is listed."
+#[test]
+fn r42_clash_rename_and_freed() {
+    let ops = "web create \"x.txt\" c1\nweb create \"report.txt\" c5\nsettle\n\
+               web rename \"x.txt\" \"REPORT.TXT\"\nsettle\n\
+               \"A\" edit \"x.txt\" c7\nsettle";
+    let t = play_with(NTFS, ops);
+    let s = end(&t);
+    assert_eq!(disk(s, "x.txt"), Some("c7".into()));
+    assert_eq!(disk(s, "report.txt"), Some("c5".into()));
+    assert_eq!(hearth(s, "REPORT.TXT"), Some("c7".into()));
+    let listed = &s.devices[DEVICE].listed;
+    assert_eq!(
+        listed.get(&ListedAt::Hearth("REPORT.TXT".into())).map(String::as_str),
+        Some("name_clash")
+    );
+    assert_eq!(
+        listed.get(&ListedAt::Device("x.txt".into())).map(String::as_str),
+        Some("other_name:REPORT.TXT")
+    );
+    let freed = play_with(NTFS, &format!("{ops}\n\"A\" delete \"report.txt\"\nsettle"));
+    let s = end(&freed);
+    assert_eq!(disk(s, "REPORT.TXT"), Some("c7".into()));
+    assert_eq!(disk(s, "x.txt"), None);
+    assert!(s.devices[DEVICE].listed.is_empty());
+}
+
+/// R43, kept-folder-returns: "the device holds a synced `build/` with a
+/// synced `old.txt` and a `Thumbs.db` it made; the web deletes `build`,
+/// then makes a new `build` holding `a.txt`: settled, the device's
+/// `build/` holds `a.txt` and the same `Thumbs.db`, `old.txt` is gone
+/// from the device and is in Hearth's trash, nothing is listed, and
+/// Hearth's `build` holds `a.txt` alone."
+#[test]
+fn r43_kept_folder_returns() {
+    let t = play(
+        "web mkdir \"build\"\nweb create \"build/old.txt\" c1\nsettle\n\
+         \"A\" create \"build/Thumbs.db\" c9\nsettle\n\
+         fault \"A\" offline\n\
+         web delete \"build\"\nweb mkdir \"build\"\nweb create \"build/a.txt\" c2\n\
+         fault \"A\" online\nsettle",
+    );
+    let s = end(&t);
+    assert_eq!(disk(s, "build/a.txt"), Some("c2".into()));
+    assert_eq!(disk(s, "build/Thumbs.db"), Some("c9".into()));
+    assert_eq!(disk(s, "build/old.txt"), None);
+    assert!(kept(s, "c1"));
+    assert!(s.devices[DEVICE].listed.is_empty());
+    assert_eq!(hearth(s, "build/a.txt"), Some("c2".into()));
+    assert_eq!(hearth(s, "build/Thumbs.db"), None);
+}
+
+/// R43, kept-folder-file: "the web instead creates a file `build`: it is
+/// on Hearth under that name, listed `name_clash` on the device, never
+/// renamed, and the folder is as it was."
+#[test]
+fn r43_kept_folder_file() {
+    let t = play(
+        "web mkdir \"build\"\nweb create \"build/old.txt\" c1\nsettle\n\
+         \"A\" create \"build/Thumbs.db\" c9\nsettle\n\
+         fault \"A\" offline\n\
+         web delete \"build\"\nweb create \"build\" c3\n\
+         fault \"A\" online\nsettle",
+    );
+    let s = end(&t);
+    assert_eq!(hearth(s, "build"), Some("c3".into()));
+    assert_eq!(disk(s, "build/Thumbs.db"), Some("c9".into()));
+    assert_eq!(
+        s.devices[DEVICE]
+            .listed
+            .get(&ListedAt::Hearth("build".into()))
+            .map(String::as_str),
+        Some("name_clash")
+    );
+    assert!(!writes(&t).iter().any(|w| w.path == "build"));
+}
+
+/// R44, holds-denied: "the device's `d/` holds a synced `a.txt` and a
+/// file the disk refuses to read or move; the web deletes `d`: settled,
+/// `a.txt` is gone from the device and in Hearth's trash, `d/` and the
+/// denied file are on the disk untouched, `d` is listed `holds_listed`
+/// and the file `denied`, Hearth has no `d`, and no `mkdir` was sent.
+/// Then the person deletes the denied file: `d/` goes and nothing is
+/// listed."
+#[test]
+fn r44_holds_denied() {
+    let ops = "web mkdir \"d\"\nweb create \"d/a.txt\" c1\nweb create \"d/den.txt\" c2\nsettle\n\
+               fault \"A\" deny \"d/den.txt\"\nweb delete \"d\"\nsettle";
+    let t = play(ops);
+    let s = end(&t);
+    assert_eq!(disk(s, "d/a.txt"), None);
+    assert!(kept(s, "c1"));
+    assert_eq!(disk(s, "d/den.txt"), Some("c2".into()));
+    let listed = &s.devices[DEVICE].listed;
+    assert_eq!(
+        listed.get(&ListedAt::Device("d".into())).map(String::as_str),
+        Some("holds_listed")
+    );
+    assert_eq!(
+        listed.get(&ListedAt::Device("d/den.txt".into())).map(String::as_str),
+        Some("denied")
+    );
+    assert!(s.server.tree.get("d").is_none());
+    assert!(!writes(&t).iter().any(|w| w.op == WriteOp::Mkdir));
+    let then = play(&format!("{ops}\n\"A\" delete \"d/den.txt\"\nsettle"));
+    let s = end(&then);
+    assert!(s.devices[DEVICE].tree.get("d").is_none());
+    assert!(s.devices[DEVICE].listed.is_empty());
+}
+
+/// R49: R21's test (d), continued: "the web then deletes the
+/// `Thumbs.db`: settled, the folder is on both sides, empty, not listed,
+/// and no delete was sent."
+#[test]
+fn r49_a_folder_that_came_back_is_an_ordinary_folder() {
+    let t = play(
+        "web mkdir \"d\"\nweb create \"d/a.txt\" c1\nweb create \"d/Thumbs.db\" c2\nsettle\n\
+         \"A\" delete \"d\"\nsettle\nweb delete \"d/Thumbs.db\"\nsettle",
+    );
+    let s = end(&t);
+    assert!(s.server.tree.get("d").is_some_and(Kind::is_folder));
+    assert!(s.devices[DEVICE].tree.get("d").is_some_and(Kind::is_folder));
+    assert!(s.devices[DEVICE].listed.is_empty());
+    assert!(!writes(&t).iter().any(|w| w.op == WriteOp::DeleteFolder));
+}
+
+/// R51, waiting-near-miss: "the person renames the folder to `Readme`
+/// instead: Hearth's folder is `Readme`, the file is `readme` and still
+/// listed `name_clash`, and no rename of the file was sent."
+#[test]
+fn r51_waiting_near_miss() {
+    let t = play_with(
+        NTFS,
+        "web mkdir \"README\"\nweb create \"readme\" c1\nsettle\n\
+         \"A\" rename \"README\" \"Readme\"\nsettle",
+    );
+    let s = end(&t);
+    assert!(s.server.tree.get("Readme").is_some_and(Kind::is_folder));
+    assert_eq!(hearth(s, "readme"), Some("c1".into()));
+    assert_eq!(
+        s.devices[DEVICE]
+            .listed
+            .get(&ListedAt::Hearth("readme".into()))
+            .map(String::as_str),
+        Some("name_clash")
+    );
+    assert!(!writes(&t).iter().any(|w| w.path == "readme"));
+}
+
+/// R52, replace-synced: "a synced file on the home mount is edited on
+/// the web; settled, the device has the new content, the old one is
+/// nowhere on the device and is a version on Hearth, and `.hearthsync/`
+/// holds nothing but the marker (and `recovered/` empty)."
+#[test]
+fn r52_replace_synced() {
+    let t = play("web create \"f\" c1\nsettle\nweb edit \"f\" c2\nsettle");
+    let s = end(&t);
+    let d = &s.devices[DEVICE];
+    assert_eq!(disk(s, "f"), Some("c2".into()));
+    assert!(!d.tree.holds("c1") && d.trash.is_empty() && d.recovered.is_empty());
+    assert!(d.temporary.is_empty());
+    assert!(kept(s, "c1"));
+}
+
+/// R52, unseen-edit-then-trash: "the device offline; the web edits the
+/// file and then deletes it: the device removes its older content, which
+/// is among the trashed file's versions in Hearth's trash. A device edit
+/// made meanwhile and not sent is uploaded again as a new file (row B)."
+#[test]
+fn r52_unseen_edit_then_trash() {
+    let t = play(
+        "web create \"f\" c1\nsettle\nfault \"A\" offline\n\
+         web edit \"f\" c2\nweb delete \"f\"\nfault \"A\" online\nsettle",
+    );
+    let s = end(&t);
+    assert!(s.devices[DEVICE].tree.entries.is_empty());
+    assert!(s.devices[DEVICE].trash.is_empty());
+    let t = play(
+        "web create \"f\" c1\nsettle\nfault \"A\" offline\n\"A\" edit \"f\" c3\n\
+         web edit \"f\" c2\nweb delete \"f\"\nfault \"A\" online\nsettle",
+    );
+    let s = end(&t);
+    assert_eq!(hearth(s, "f"), Some("c3".into()));
+    assert_eq!(disk(s, "f"), Some("c3".into()));
+}
+
+/// R52, outside-delete and outside-replace: "on a mount without `trash`
+/// and `versions`, the web deletes a synced file, then replaces another:
+/// settled, each old content is in the device's trash under its own name
+/// and original place, the new content at the name."
+#[test]
+fn r52_outside_delete_and_replace() {
+    let t = play_with(
+        "device \"A\" ext4 +0\nmount \"Team\" trash=no versions=no perms=31 at-start=yes",
+        "web create \"Team/a\" c1\nweb create \"Team/b\" c2\nsettle\n\
+         web delete \"Team/a\"\nweb edit \"Team/b\" c3\nsettle",
+    );
+    let s = end(&t);
+    let trash = &s.devices[DEVICE].trash;
+    assert!(trash.contains(&("Team/a".to_string(), "c1".to_string())), "{trash:?}");
+    assert!(trash.contains(&("Team/b".to_string(), "c2".to_string())), "{trash:?}");
+    assert_eq!(disk(s, "Team/b"), Some("c3".into()));
+}
+
+/// R52, behind-the-back-remove: "on the home mount a file is removed on
+/// the backend (`deleted` marker): the device's copy is in the
+/// computer's trash."
+#[test]
+fn r52_behind_the_back_remove() {
+    let t = play("web create \"f\" c1\nsettle\nadmin backend-delete \"f\"\nsettle");
+    let s = end(&t);
+    assert!(
+        s.devices[DEVICE]
+            .trash
+            .contains(&("f".to_string(), "c1".to_string()))
+    );
+}
+
+/// R52, behind-the-back-edit (the accepted risk): "on the home mount a
+/// file's content is changed on the backend; the device takes the new
+/// content and the old one leaves it: reported as `outside_change`, not
+/// under I1. The same act on a mount without versions puts the old
+/// content in the device's trash."
+#[test]
+fn r52_behind_the_back_edit() {
+    let t = play("web create \"f\" c1\nsettle\nadmin backend-edit \"f\" c2\nsettle");
+    let s = end(&t);
+    assert_eq!(disk(s, "f"), Some("c2".into()));
+    assert_eq!(hearth_sync_model::check::outside_changes(&t).len(), 1);
+    let t = play_with(
+        "device \"A\" ext4 +0\nmount \"Team\" trash=yes versions=no perms=31 at-start=yes",
+        "web create \"Team/f\" c1\nsettle\nadmin backend-edit \"Team/f\" c2\nsettle",
+    );
+    let s = end(&t);
+    assert!(
+        s.devices[DEVICE]
+            .trash
+            .contains(&("Team/f".to_string(), "c1".to_string()))
+    );
+    assert!(hearth_sync_model::check::outside_changes(&t).is_empty());
+}
+
+/// R52, trash-outlived: "the device away until after Hearth's trash was
+/// emptied of a file deleted on the web: the device removes its copy;
+/// the model finds it in the record of what Hearth trashed, so this is
+/// Hearth's retention and passes."
+#[test]
+fn r52_trash_outlived() {
+    let t = play(
+        "web create \"f\" c1\nsettle\nfault \"A\" offline\nweb delete \"f\"\n\
+         admin empty-trash\nfault \"A\" online\nsettle",
+    );
+    let s = end(&t);
+    assert!(s.devices[DEVICE].tree.entries.is_empty());
+}
+
+/// R52, no-trash: "an outside mount on a device volume with no trash: a
+/// delete arrives; settled, the file is where it was, listed `no_trash`,
+/// and the other files of the mount are synced; the person's 'Remove'
+/// then removes it and the listing goes. A replace there: the old
+/// content stays, the new one waits, both listed."
+#[test]
+fn r52_no_trash() {
+    let header = "device \"A\" ext4 +0\nmount \"Team\" trash=no versions=no perms=31 at-start=yes";
+    let ops = "web create \"Team/a\" c1\nweb create \"Team/b\" c2\nsettle\n\
+               fault \"A\" no-trash\nweb delete \"Team/a\"\nweb create \"Team/c\" c4\nsettle";
+    let t = play_with(header, ops);
+    let s = end(&t);
+    assert_eq!(disk(s, "Team/a"), Some("c1".into()));
+    assert_eq!(disk(s, "Team/c"), Some("c4".into()));
+    assert_eq!(
+        s.devices[DEVICE]
+            .listed
+            .get(&ListedAt::Device("Team/a".into()))
+            .map(String::as_str),
+        Some("no_trash")
+    );
+    let removed = play_with(header, &format!("{ops}\nremove \"A\" \"Team/a\"\nsettle"));
+    let s = end(&removed);
+    assert_eq!(disk(s, "Team/a"), None);
+    assert!(s.devices[DEVICE].listed.is_empty());
+    let replaced = play_with(header, &format!("{ops}\nweb edit \"Team/b\" c3\nsettle"));
+    let s = end(&replaced);
+    assert_eq!(disk(s, "Team/b"), Some("c2".into()));
+    assert_eq!(hearth(s, "Team/b"), Some("c3".into()));
+    let listed = &s.devices[DEVICE].listed;
+    assert_eq!(
+        listed.get(&ListedAt::Device("Team/b".into())).map(String::as_str),
+        Some("no_trash")
+    );
+    assert_eq!(
+        listed.get(&ListedAt::Hearth("Team/b".into())).map(String::as_str),
+        Some("no_trash")
+    );
+}
+
+/// R52, mass-delete-from-web: "the web deletes 60 of a mount's 100
+/// files: the device pauses before its first removal, removes nothing
+/// until the person confirms, then all 60."
+#[test]
+fn r52_mass_delete_from_web() {
+    let mut ops = String::new();
+    for i in 0..100 {
+        ops.push_str(&format!("web create \"f{i}\" c{i}\n"));
+    }
+    ops.push_str("settle\nfault \"A\" offline\n");
+    for i in 0..60 {
+        ops.push_str(&format!("web delete \"f{i}\"\n"));
+    }
+    ops.push_str("fault \"A\" online\nconfirm \"A\"\nsettle");
+    let t = play(&ops);
+    let confirm = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Confirm { .. }))
+        .expect("a confirmation");
+    assert_eq!(t.steps[confirm].after.devices[DEVICE].tree.entries.len(), 100);
+    assert_eq!(end(&t).devices[DEVICE].tree.entries.len(), 40);
+}
+
+/// R53, swap-two-folders: "`x/in-x` and `y/in-y` synced; the device swaps
+/// the two names and makes `y/new`: settled, Hearth's `x` holds `in-y`
+/// and its `y` holds `in-x` and `new`, the entry that was `x` is `y` with
+/// the id it had, three moves and one upload were sent and no delete,
+/// nothing is listed, and no name on Hearth has the transient form."
+#[test]
+fn r53_swap_two_folders() {
+    let t = play(
+        "web mkdir \"x\"\nweb create \"x/in-x\" c1\nweb mkdir \"y\"\nweb create \"y/in-y\" c2\nsettle\n\
+         fault \"A\" offline\n\
+         \"A\" rename \"x\" \"t\"\n\"A\" rename \"y\" \"x\"\n\"A\" rename \"t\" \"y\"\n\
+         \"A\" create \"y/new\" c3\nfault \"A\" online\nsettle",
+    );
+    let s = end(&t);
+    assert_eq!(hearth(s, "x/in-y"), Some("c2".into()));
+    assert_eq!(hearth(s, "y/in-x"), Some("c1".into()));
+    assert_eq!(hearth(s, "y/new"), Some("c3".into()));
+    let settled = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Settled))
+        .expect("settled");
+    let was_x = t.steps[settled].after.server.tree.id_at("x");
+    assert_eq!(s.server.tree.id_at("y"), was_x);
+    let w = writes(&t);
+    let after_first: Vec<_> = w
+        .iter()
+        .skip_while(|w| !matches!(w.op, WriteOp::Move(_)))
+        .collect();
+    let moves = after_first
+        .iter()
+        .filter(|w| matches!(w.op, WriteOp::Move(_)))
+        .count();
+    assert_eq!(moves, 3);
+    assert!(!w.iter().any(|w| matches!(w.op, WriteOp::DeleteFile | WriteOp::DeleteFolder)));
+    assert!(s.devices[DEVICE].listed.is_empty());
+    assert!(
+        !s.server
+            .tree
+            .entries
+            .keys()
+            .any(|p| hearth_sync_model::name::parse_swap_name(p).is_some())
+    );
+}
+
+/// R53, rotate-three: "three files rotated: four moves, each file's entry
+/// keeps its id and its content."
+#[test]
+fn r53_rotate_three() {
+    let t = play(
+        "web create \"a\" c1\nweb create \"b\" c2\nweb create \"c\" c3\nsettle\n\
+         fault \"A\" offline\n\
+         \"A\" rename \"a\" \"t\"\n\"A\" rename \"c\" \"a\"\n\"A\" rename \"b\" \"c\"\n\"A\" rename \"t\" \"b\"\n\
+         fault \"A\" online\nsettle",
+    );
+    let s = end(&t);
+    let settled = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Settled))
+        .expect("settled");
+    let before = &t.steps[settled].after.server.tree;
+    for (old, new) in [("a", "b"), ("b", "c"), ("c", "a")] {
+        assert_eq!(s.server.tree.id_at(new), before.id_at(old), "{old} -> {new}");
+        assert_eq!(s.server.tree.hash_at(new), before.hash_at(old));
+    }
+    let moves = writes(&t)
+        .iter()
+        .filter(|w| matches!(w.op, WriteOp::Move(_)))
+        .count();
+    assert_eq!(moves, 4);
 }

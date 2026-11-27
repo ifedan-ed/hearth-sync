@@ -349,35 +349,73 @@ fn folder_case(l: C, r: C) -> Settled {
     .expect("ok")
 }
 
+/// Every entry of a tree, folders included, as (path, hash or "" for a
+/// folder), sorted.
+fn entries(t: &IdTree) -> Vec<(String, String)> {
+    t.to_paths()
+        .entries
+        .into_iter()
+        .map(|(p, k)| (p, k.hash().cloned().unwrap_or_default()))
+        .collect()
+}
+
+/// Asserts both sides end with exactly these entries, folders included
+/// (the review's note 42: a folder cell says where the folder ends, not
+/// only its file).
+fn ends_with_tree(s: &Settled, pairs: &[(&str, &str)]) {
+    assert_eq!(entries(&s.server), want(pairs), "server");
+    assert_eq!(entries(&s.device), want(pairs), "device");
+}
+
 macro_rules! folder_cell {
     ($name:ident, $l:ident, $r:ident, [$(($p:expr, $h:expr)),*]) => {
         #[test]
         fn $name() {
             let s = folder_case(C::$l, C::$r);
-            ends_with(&s, &[$(($p, $h)),*]);
+            ends_with_tree(&s, &[$(($p, $h)),*]);
         }
     };
 }
 
-folder_cell!(folder_none_none_nothing, None, None, [("d/x.txt", "c0")]);
+folder_cell!(
+    folder_none_none_nothing,
+    None,
+    None,
+    [("d", ""), ("e", ""), ("d/x.txt", "c0")]
+);
 folder_cell!(
     folder_none_move_move_locally,
     None,
     Move,
-    [("e/dr/x.txt", "c0")]
+    [("e", ""), ("e/dr", ""), ("e/dr/x.txt", "c0")]
 );
-folder_cell!(folder_none_delete_f_remove_locally, None, Delete, []);
+folder_cell!(
+    folder_none_delete_f_remove_locally,
+    None,
+    Delete,
+    [("e", "")]
+);
 folder_cell!(
     folder_move_none_move_on_hearth,
     Move,
     None,
-    [("e/dl/x.txt", "c0")]
+    [("e", ""), ("e/dl", ""), ("e/dl/x.txt", "c0")]
 );
-folder_cell!(folder_move_move_c, Move, Move, [("e/dr/x.txt", "c0")]);
-folder_cell!(folder_move_delete_g, Move, Delete, []);
-folder_cell!(folder_delete_none_f_delete_on_hearth, Delete, None, []);
-folder_cell!(folder_delete_move_g, Delete, Move, []);
-folder_cell!(folder_delete_delete_nothing, Delete, Delete, []);
+folder_cell!(
+    folder_move_move_c,
+    Move,
+    Move,
+    [("e", ""), ("e/dr", ""), ("e/dr/x.txt", "c0")]
+);
+folder_cell!(folder_move_delete_g, Move, Delete, [("e", "")]);
+folder_cell!(
+    folder_delete_none_f_delete_on_hearth,
+    Delete,
+    None,
+    [("e", "")]
+);
+folder_cell!(folder_delete_move_g, Delete, Move, [("e", "")]);
+folder_cell!(folder_delete_delete_nothing, Delete, Delete, [("e", "")]);
 
 #[test]
 fn folder_f_an_edited_child_keeps_its_folders() {
@@ -1129,6 +1167,215 @@ fn conflict_copy_numbering_when_the_name_is_taken() {
         names.contains(&"d/x (conflict Lap, 1970-01-01 00.00.00 2).txt".to_string()),
         "{names:?}"
     );
+}
+
+/// The review's finding 7: on NTFS, a synced folder `g` holds `k.txt`;
+/// the person makes `g/.htaccess` (Hearth refuses the name: it stays
+/// local); the web moves `g` into a new folder `what?`, which NTFS cannot
+/// hold. The file that never left the device stays on it, and so does
+/// its folder, listed `holds_listed` (R44, I10); before, it was in
+/// neither tree.
+#[test]
+fn finding_7_a_device_only_file_keeps_its_folder_when_hearth_moves_it_away() {
+    const G: NodeId = 3;
+    const K: NodeId = 11;
+    const QUESTION: NodeId = 4;
+    let mut b = IdTree::new();
+    b.insert(G, ROOT, "g", Kind::Folder);
+    b.insert(K, G, "k.txt", file("c0"));
+    let mut local = b.clone();
+    local.insert(30, G, ".htaccess", file("c9"));
+    let mut remote = IdTree::new();
+    remote.insert(QUESTION, ROOT, "what?", Kind::Folder);
+    remote.insert(G, QUESTION, "g", Kind::Folder);
+    remote.insert(K, G, "k.txt", file("c0"));
+    let ntfs = ctx(Volume::Ntfs, vec![]);
+    let s = reconcile(&b, &local, &remote, &ntfs, 100).expect("ok");
+    assert_eq!(
+        entries(&s.server),
+        want(&[("what?", ""), ("what?/g", ""), ("what?/g/k.txt", "c0")])
+    );
+    assert_eq!(
+        entries(&s.device),
+        want(&[("g", ""), ("g/.htaccess", "c9")])
+    );
+    assert_eq!(s.listed.get(&G), Some(&Listing::HoldsListed));
+    assert!(matches!(s.listed.get(&30), Some(Listing::HearthRefused(_))));
+    // Decided the same way next time.
+    let next = reconcile(&s.base, &s.device, &s.server, &ntfs, 200).expect("ok");
+    assert_eq!(entries(&next.device), entries(&s.device));
+    assert_eq!(entries(&next.server), entries(&s.server));
+}
+
+/// The review's finding 8 and R44: a folder Hearth deleted that holds an
+/// item sync cannot take "stays, holding just that, and is listed
+/// `holds_listed` ... The folder is not uploaded and not made again on
+/// Hearth." In a share the person may only read (a new file there stays
+/// local), and in the home mount (a name Hearth refuses).
+#[test]
+fn r44_a_folder_hearth_deleted_stays_on_the_device_alone_for_what_cannot_go_up() {
+    const M: NodeId = 5;
+    let mut b = IdTree::new();
+    b.insert(M, ROOT, "m", Kind::Folder);
+    b.insert(D, M, "d", Kind::Folder);
+    b.insert(X, D, "x.txt", file("c0"));
+    let mut local = b.clone();
+    local.insert(30, D, "new.txt", file("c9"));
+    let mut remote = IdTree::new();
+    remote.insert(M, ROOT, "m", Kind::Folder);
+    let read_only = ctx(
+        Volume::Ext4,
+        vec![MountRule {
+            root: M,
+            perms: perms::READ,
+        }],
+    );
+    let s = reconcile(&b, &local, &remote, &read_only, 100).expect("ok");
+    assert_eq!(entries(&s.server), want(&[("m", "")]));
+    assert_eq!(
+        entries(&s.device),
+        want(&[("m", ""), ("m/d", ""), ("m/d/new.txt", "c9")])
+    );
+    assert_eq!(s.listed.get(&D), Some(&Listing::HoldsListed));
+    assert_eq!(s.listed.get(&30), Some(&Listing::ReadOnlyCreate));
+    // The home mount and a name Hearth refuses.
+    let mut local = base();
+    local.insert(30, D, ".htaccess", file("c9"));
+    let mut remote = base();
+    remote.nodes.remove(&D);
+    remote.nodes.remove(&X);
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert_eq!(entries(&s.server), want(&[("e", "")]));
+    assert_eq!(
+        entries(&s.device),
+        want(&[("d", ""), ("d/.htaccess", "c9"), ("e", "")])
+    );
+    assert_eq!(s.listed.get(&D), Some(&Listing::HoldsListed));
+    // An edit that survives (row B) takes the folder back to Hearth.
+    local.insert(X, D, "x.txt", file("c1"));
+    let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert_eq!(
+        entries(&s.server),
+        want(&[("d", ""), ("d/x.txt", "c1"), ("e", "")])
+    );
+    assert!(!s.listed.contains_key(&D));
+}
+
+/// The review's finding 9: R4 says "items", and it comes before the
+/// creation rows, which speak of the two sides. Two new local folders of
+/// one NFC name are not merged: the one already NFC on disk syncs; a new
+/// local file and folder: the NFC one syncs, the other stays as it is; a
+/// synced file and a new folder: the synced one keeps the name.
+#[test]
+fn r4_two_local_items_of_one_name_whatever_their_kinds() {
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let mut local = IdTree::new();
+    local.insert(30, ROOT, "Cafe\u{301}", Kind::Folder);
+    local.insert(31, 30, "a.txt", file("c5"));
+    local.insert(32, ROOT, "Caf\u{E9}", Kind::Folder);
+    local.insert(33, 32, "b.txt", file("c6"));
+    let s = reconcile(&IdTree::new(), &local, &IdTree::new(), &ext4, 100).expect("ok");
+    assert_eq!(
+        entries(&s.server),
+        want(&[("Caf\u{E9}", ""), ("Caf\u{E9}/b.txt", "c6")])
+    );
+    assert_eq!(entries(&s.device), entries(&local));
+    assert_eq!(s.listed.get(&30), Some(&Listing::SecondSpelling));
+    // A file and a folder.
+    let mut local = IdTree::new();
+    local.insert(30, ROOT, "Cafe\u{301}", file("c5"));
+    local.insert(32, ROOT, "Caf\u{E9}", Kind::Folder);
+    let s = reconcile(&IdTree::new(), &local, &IdTree::new(), &ext4, 100).expect("ok");
+    assert_eq!(entries(&s.server), want(&[("Caf\u{E9}", "")]));
+    assert_eq!(entries(&s.device), entries(&local));
+    assert_eq!(s.copies, Vec::new());
+    // A synced file and a new folder: "the one already synced".
+    let mut b = IdTree::new();
+    b.insert(30, ROOT, "Caf\u{E9}", file("c5"));
+    let mut local = b.clone();
+    local.insert(32, ROOT, "Cafe\u{301}", Kind::Folder);
+    let s = reconcile(&b, &local, &b, &ext4, 100).expect("ok");
+    assert_eq!(entries(&s.server), want(&[("Caf\u{E9}", "c5")]));
+    assert_eq!(entries(&s.device), entries(&local));
+    assert_eq!(s.listed.get(&32), Some(&Listing::SecondSpelling));
+}
+
+/// The review's finding 19 (contract-questions M21): a synced file moved
+/// on the device into a new folder whose name Hearth refuses cannot go
+/// up; Hearth's entry is kept as it is, as for a rename to a refused
+/// name, and it is not deleted on Hearth.
+#[test]
+fn m21_a_synced_file_moved_into_a_refused_folder_keeps_hearths_entry() {
+    let mut local = base();
+    local.insert(30, ROOT, ".htaccess", Kind::Folder);
+    local.insert(X, 30, "x.txt", file("c0"));
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let s = reconcile(&base(), &local, &base(), &ext4, 100).expect("ok");
+    assert_eq!(entries(&s.server), entries(&base()));
+    assert_eq!(entries(&s.device), entries(&local));
+    assert_eq!(s.listed.get(&X), Some(&Listing::MovedIntoKept));
+    assert!(matches!(s.listed.get(&30), Some(Listing::HearthRefused(_))));
+    // Decided the same way next time, and nothing is sent.
+    let next = reconcile(&s.base, &local, &s.server, &ext4, 200).expect("ok");
+    assert_eq!(entries(&next.server), entries(&base()));
+    assert_eq!(entries(&next.device), entries(&local));
+}
+
+/// R42, point 4: an item that keeps its own name on the device (R10)
+/// and that Hearth also moved to another folder "moves there under the
+/// name it has on the device when that name is free there ...; otherwise
+/// it stays where it is, listed the same".
+#[test]
+fn r42_an_item_kept_under_its_name_follows_hearths_move_where_the_name_is_free() {
+    let ntfs = ctx(Volume::Ntfs, vec![]);
+    let mut remote = base();
+    remote.insert(X, E, "x?.txt", file("c0"));
+    let s = reconcile(&base(), &base(), &remote, &ntfs, 100).expect("ok");
+    assert_eq!(
+        entries(&s.device),
+        want(&[("d", ""), ("e", ""), ("e/x.txt", "c0")])
+    );
+    assert!(matches!(s.listed.get(&X), Some(Listing::DeviceRefused(_))));
+    // Where `e` already holds an `x.txt` of the device's, it stays.
+    let mut local = base();
+    local.insert(30, E, "X.TXT", file("c5"));
+    let s = reconcile(&base(), &local, &remote, &ntfs, 100).expect("ok");
+    assert!(entries(&s.device).contains(&("d/x.txt".to_string(), "c0".to_string())));
+    assert!(entries(&s.device).contains(&("e/X.TXT".to_string(), "c5".to_string())));
+}
+
+/// R51: "Two entries that both exist on Hearth are never made one." A
+/// folder the device renames onto the name of a folder of Hearth's that
+/// waits there steps aside under a conflict copy's name by a rename of
+/// its own entry; the same for a file of equal content.
+#[test]
+fn r51_two_entries_of_hearths_are_never_made_one() {
+    const W: NodeId = 40;
+    let ntfs = ctx(Volume::Ntfs, vec![]);
+    // Hearth: folders `Taxes` (synced here) and `taxes` (waiting: NTFS
+    // holds the two as one).
+    let mut b = IdTree::new();
+    b.insert(D, ROOT, "Taxes", Kind::Folder);
+    let mut remote = b.clone();
+    remote.insert(W, ROOT, "taxes", Kind::Folder);
+    let mut local = IdTree::new();
+    local.insert(D, ROOT, "taxes", Kind::Folder);
+    let s = reconcile(&b, &local, &remote, &ntfs, 100).expect("ok");
+    let names: Vec<String> = s.server.nodes.values().map(|n| n.name.clone()).collect();
+    assert_eq!(s.server.nodes.len(), 2, "{names:?}");
+    assert!(s.server.get(W).is_some_and(|n| n.name == "taxes"));
+    assert!(s.server.get(D).is_some_and(|n| n.name.contains(" (conflict Lap, ")));
+    // Two files of one content, both Hearth's: still two entries.
+    let mut b = IdTree::new();
+    b.insert(30, ROOT, "A.txt", file("c1"));
+    let mut remote = b.clone();
+    remote.insert(31, ROOT, "B.txt", file("c1"));
+    let mut local = IdTree::new();
+    local.insert(30, ROOT, "B.txt", file("c1"));
+    let s = reconcile(&b, &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
+    assert_eq!(s.server.nodes.len(), 2);
+    assert!(s.server.get(31).is_some_and(|n| n.name == "B.txt"));
+    assert!(s.server.get(30).is_some_and(|n| n.name.contains(" (conflict Lap, ")));
 }
 
 #[test]

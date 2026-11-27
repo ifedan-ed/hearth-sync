@@ -19,6 +19,10 @@
 //! - A path is names joined by `/`, never starting or ending with one;
 //!   the empty path is the root.
 //! - Times never decide equality of content ([`Kind::same_content`]).
+//! - A [`PathTree`]'s `ids` name only paths of its `entries`: a tree that
+//!   carries Hearth's entry ids (Hearth's tree, a device's synced tree and
+//!   its view of Hearth, sync.md 3.17 R50) has one for every entry; a
+//!   disk's tree has none, because a disk knows no ids of Hearth's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +38,11 @@ pub type NodeId = u64;
 
 /// The id of the sync root (or a mount's top), never stored as a node.
 pub const ROOT: NodeId = 0;
+
+/// The id of one of Hearth's entries (sync-api 1.4), as a trace carries
+/// it (sync.md 3.17, R50). Compared for equality and nothing else: no id
+/// stands for two things in one run (R22 part 1).
+pub type EntryId = u64;
 
 /// What a node is. A node never changes kind: "type ... never changes for
 /// an id" (sync-api 5), so a type change is a delete and a create
@@ -192,13 +201,31 @@ impl IdTree {
     }
 
     /// The same tree by path. Nodes whose path cannot be formed (see
-    /// [`IdTree::path`]) are left out.
+    /// [`IdTree::path`]) are left out. No ids are carried: this is the
+    /// picture of a disk, or of a tree whose ids are the model's own.
     #[must_use]
     pub fn to_paths(&self) -> PathTree {
         let mut out = PathTree::default();
         for (id, node) in &self.nodes {
             if let Some(path) = self.path(*id) {
                 out.entries.insert(path.join("/"), node.kind.clone());
+            }
+        }
+        out
+    }
+
+    /// The same tree by path, with each node's id carried as the id of
+    /// Hearth's entry at that path: for a tree whose node ids are
+    /// Hearth's entry ids (a runner that numbers its nodes so, as the
+    /// model's own test runner does).
+    #[must_use]
+    pub fn to_paths_with_ids(&self) -> PathTree {
+        let mut out = PathTree::default();
+        for (id, node) in &self.nodes {
+            if let Some(path) = self.path(*id) {
+                let path = path.join("/");
+                out.ids.insert(path.clone(), *id);
+                out.entries.insert(path, node.kind.clone());
             }
         }
         out
@@ -235,6 +262,10 @@ impl IdTree {
 pub struct PathTree {
     /// The entries, by path, ordered.
     pub entries: BTreeMap<String, Kind>,
+    /// For each path, the id of the Hearth entry it is or stands for,
+    /// where the tree carries ids (sync.md 3.17, R50): Hearth's own tree,
+    /// and a device's synced tree and view of Hearth. Empty for a disk.
+    pub ids: BTreeMap<String, EntryId>,
 }
 
 impl PathTree {
@@ -267,26 +298,28 @@ impl PathTree {
         out
     }
 
+    /// The id of Hearth's entry at `path`, where the tree carries ids.
+    #[must_use]
+    pub fn id_at(&self, path: &str) -> Option<EntryId> {
+        self.ids.get(path).copied()
+    }
+
+    /// The path of the entry with id `id`, where the tree carries ids.
+    /// One path at most: an id stands for one entry (R22 part 1).
+    #[must_use]
+    pub fn path_of(&self, id: EntryId) -> Option<&String> {
+        self.ids
+            .iter()
+            .find(|(_, other)| **other == id)
+            .map(|(path, _)| path)
+    }
+
     /// Whether any file here holds `hash`.
     #[must_use]
     pub fn holds(&self, hash: &str) -> bool {
         self.entries
             .values()
             .any(|k| k.hash().is_some_and(|h| h == hash))
-    }
-
-    /// The same tree with every name in NFC: how a device's tree is
-    /// compared with Hearth's (I8: "names are equal as byte strings in
-    /// NFC").
-    #[must_use]
-    pub fn nfc(&self) -> PathTree {
-        PathTree {
-            entries: self
-                .entries
-                .iter()
-                .map(|(p, k)| (nfc_path(p), k.clone()))
-                .collect(),
-        }
     }
 
     /// The tree as id nodes, numbering from `first_id` in path order (so

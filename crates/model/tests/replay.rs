@@ -17,6 +17,9 @@
 // (AGENTS.md); an exception is an `#[allow]` at the item with its reason.
 #![warn(clippy::pedantic)]
 
+// Each test binary uses part of the stand-in (tests/common): what one
+// binary leaves unused another needs, so the allow is at this item.
+#[allow(dead_code)]
 mod common;
 
 use common::{Mutant, run};
@@ -46,6 +49,9 @@ fn tree_changes(label: &str, before: &PathTree, after: &PathTree, out: &mut Vec<
 fn step_changes(before: &Snapshot, after: &Snapshot) -> Vec<String> {
     let mut out = Vec::new();
     tree_changes("hearth", &before.server.tree, &after.server.tree, &mut out);
+    if before.server.kept != after.server.kept {
+        out.push(format!("    hearth kept {:?}", after.server.kept));
+    }
     for (name, a) in &after.devices {
         let Some(b) = before.devices.get(name) else {
             continue;
@@ -55,8 +61,11 @@ fn step_changes(before: &Snapshot, after: &Snapshot) -> Vec<String> {
         if b.listed != a.listed {
             out.push(format!("    {name} listed {:?}", a.listed));
         }
-        if b.holding != a.holding {
-            out.push(format!("    {name} holding {:?}", a.holding));
+        if b.recovered != a.recovered {
+            out.push(format!("    {name} recovered {:?}", a.recovered));
+        }
+        if b.trash != a.trash {
+            out.push(format!("    {name} computer's trash {:?}", a.trash));
         }
         if b.temporary != a.temporary {
             out.push(format!("    {name} temporary {:?}", a.temporary));

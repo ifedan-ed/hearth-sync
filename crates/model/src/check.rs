@@ -9,8 +9,9 @@
 //! own comment, and docs/model.md lists those readings.
 //!
 //! The settled-outcome checks (lost versions, content that came back,
-//! the exact outcome where the documents fix it) are in
-//! [`crate::outcome`]; [`check_trace`] runs both.
+//! copies counted against what people made, the exact outcome where the
+//! documents fix it) are in [`crate::outcome`]; [`check_trace`] runs
+//! both.
 //!
 //! Invariants of this module:
 //!
@@ -18,10 +19,17 @@
 //!   no randomness. The same trace gives the same violations, in the
 //!   same order.
 //! - A checker never panics on a trace, however malformed: what it
-//!   cannot read it reports or leaves to another checker.
+//!   cannot read it reports (as [`Guarantee::Runner`] where the runner
+//!   broke docs/model-needs.md) or leaves to another checker.
 //! - No checker excuses a difference because it is hard to judge. Every
 //!   allowance is a rule of the plan or a ruling of 3.17, named in the
 //!   comment beside it; anything else observed is a violation.
+//! - Entries are judged by Hearth's ids where the trace carries them
+//!   (sync.md 3.17, R50); a path is used only where the contract has no
+//!   id to give (a disk's files, a name).
+//! - The places a content may be on a device are its real names, its
+//!   temporary names, `recovered/` and the computer's trash (R52). There
+//!   is no holding area.
 //! - Each guarantee has one function, and `check_trace` calls every one.
 //!   tests/mutants.rs holds, for each, a broken sync that it must report.
 
@@ -33,9 +41,12 @@ use crate::name::nfc;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{
     Condition, DeviceView, EngineAction, Event, ListedAt, Outcome, Request, RequestKind, RootState,
-    ServerView, Snapshot, Trace, Write, WriteOp,
+    ServerView, Shared, Snapshot, Trace, Write, WriteOp,
 };
-use crate::tree::{Hash, Kind, PathTree, base_name, is_within, nfc_path};
+use crate::tree::{EntryId, Hash, Kind, PathTree, base_name, is_within, nfc_path};
+
+#[cfg(test)]
+mod tests;
 
 /// Which guarantee a violation breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -140,22 +151,27 @@ pub struct CheckConfig {
     /// ...and more than this fraction of the mount, as numerator and
     /// denominator (3.11: a quarter).
     pub mass_fraction: (usize, usize),
+    /// The slow timer's period, microseconds: a settled device retries a
+    /// listed item at most once in it (3.17, R46: "one setting, an hour
+    /// by default, never under 5 minutes").
+    pub slow_period_us: i64,
 }
 
 impl CheckConfig {
-    /// The settings sync.md 3.11 names, and a settle bound for small
-    /// scenarios (the simulator states its own for large ones).
+    /// The settings sync.md 3.11 and R46 name, and a settle bound for
+    /// small scenarios (the simulator states its own for large ones).
     #[must_use]
     pub fn plan_defaults() -> Self {
         CheckConfig {
             settle_bound: 10_000,
             mass_files: 50,
             mass_fraction: (1, 4),
+            slow_period_us: 3_600_000_000,
         }
     }
 }
 
-fn violation(
+pub(crate) fn violation(
     g: Guarantee,
     step: usize,
     device: Option<&str>,
@@ -213,130 +229,418 @@ fn request(event: &Event) -> Option<(&str, &Request)> {
     }
 }
 
-/// Whether Hearth holds `hash` as a current file, a version or in the
-/// trash: the places I1 names on Hearth's side.
-#[must_use]
-pub fn on_hearth(server: &ServerView, hash: &str) -> bool {
-    server.tree.holds(hash) || server.versions.contains(hash) || server.trash.contains(hash)
+/// The write step `event` sent, when Hearth carried it out (answered, or
+/// done with the answer lost).
+fn carried_write(event: &Event) -> Option<(&str, &Write)> {
+    let (device, r) = request(event)?;
+    match (&r.kind, &r.outcome) {
+        (RequestKind::Write(w), Outcome::Done | Outcome::AnswerLost) => Some((device, w)),
+        _ => None,
+    }
 }
 
-fn device_hashes(d: &DeviceView) -> BTreeSet<Hash> {
-    let mut out: BTreeSet<Hash> = d.tree.hash_counts().into_keys().collect();
-    out.extend(d.holding.iter().cloned());
-    // "A replaced file waiting under `.hearthsync/tmp` or a `*.hearthtmp`
-    // name for its check counts as held" (I1; 3.17, R17).
-    out.extend(d.temporary.iter().cloned());
+/// Every content each side has held at a real name up to some step of a
+/// run, and every content each of Hearth's entries has held: what "saved"
+/// (sync.md 2: "a file inside a synced folder when the engine observed it
+/// at rest") and R27's "both had" are judged against. Fed one snapshot at
+/// a time, in order.
+#[derive(Debug, Default)]
+struct EverHeld<'a> {
+    /// Per device, the contents its disk has held at real names.
+    disks: BTreeMap<&'a str, BTreeSet<&'a Hash>>,
+    /// The contents Hearth's current files have held.
+    hearth: BTreeSet<&'a Hash>,
+    /// Per entry of Hearth's, the contents it has held (R50: "Hearth's
+    /// entry E has held it at some step up to this one").
+    entries: BTreeMap<EntryId, BTreeSet<&'a Hash>>,
+    /// The trees already read (a snapshot shares the trees that did not
+    /// change, so most steps add nothing to read).
+    last: BTreeMap<Option<&'a str>, &'a Shared>,
+}
+
+impl<'a> EverHeld<'a> {
+    fn note(&mut self, s: &'a Snapshot) {
+        let fresh = |last: &mut BTreeMap<Option<&'a str>, &'a Shared>,
+                     key: Option<&'a str>,
+                     tree: &'a Shared| {
+            let seen = last
+                .insert(key, tree)
+                .is_some_and(|old| std::sync::Arc::ptr_eq(old, tree));
+            !seen
+        };
+        if fresh(&mut self.last, None, &s.server.tree) {
+            for (path, kind) in &s.server.tree.entries {
+                let Some(hash) = kind.hash() else { continue };
+                self.hearth.insert(hash);
+                if let Some(id) = s.server.tree.id_at(path) {
+                    self.entries.entry(id).or_default().insert(hash);
+                }
+            }
+        }
+        for (name, d) in &s.devices {
+            if fresh(&mut self.last, Some(name), &d.tree) {
+                self.disks
+                    .entry(name)
+                    .or_default()
+                    .extend(d.tree.entries.values().filter_map(Kind::hash));
+            }
+        }
+    }
+
+    /// Whether `device`'s disk has held `hash` at a real name.
+    fn on_disk(&self, device: &str, hash: &Hash) -> bool {
+        self.disks.get(device).is_some_and(|d| d.contains(hash))
+    }
+
+    /// Whether `hash` was ever a file's content at a real name, on any
+    /// disk or on Hearth: a saved content. Bytes only ever under a
+    /// temporary name (a download being written, or one thrown away for
+    /// a wrong hash) were never anybody's file (the model's review,
+    /// finding 10).
+    fn saved(&self, hash: &Hash) -> bool {
+        self.hearth.contains(hash) || self.disks.values().any(|d| d.contains(hash))
+    }
+}
+
+/// The contents in `d`'s own places: its real names, its temporary names
+/// (only contents this disk has held at a real name: a download being
+/// written is no saved file), and `recovered/` (sync.md 3.17, R17, R52).
+fn device_places<'a>(
+    d: &'a DeviceView,
+    device: &str,
+    ever: &EverHeld<'_>,
+) -> BTreeSet<&'a Hash> {
+    let mut out: BTreeSet<&Hash> = d.tree.entries.values().filter_map(Kind::hash).collect();
+    out.extend(d.temporary.iter().filter(|h| ever.on_disk(device, h)));
+    out.extend(d.recovered.iter());
     out
 }
 
-fn everywhere(s: &Snapshot) -> BTreeSet<Hash> {
-    let mut out: BTreeSet<Hash> = s.server.tree.hash_counts().into_keys().collect();
-    out.extend(s.server.versions.iter().cloned());
-    out.extend(s.server.trash.iter().cloned());
+/// Every place a content may be, anywhere, in one snapshot: Hearth's
+/// current files, what Hearth's writes kept of every entry, and on every
+/// device its real names, its temporary names (saved contents only), its
+/// `recovered/` and what entered the computer's trash.
+fn everywhere<'a>(s: &'a Snapshot, ever: &EverHeld<'_>) -> BTreeSet<&'a Hash> {
+    let mut out: BTreeSet<&Hash> = s
+        .server
+        .tree
+        .entries
+        .values()
+        .filter_map(Kind::hash)
+        .collect();
+    out.extend(s.server.kept.values().flatten());
     for d in s.devices.values() {
-        out.extend(device_hashes(d));
+        out.extend(d.tree.entries.values().filter_map(Kind::hash));
+        out.extend(d.temporary.iter().filter(|h| ever.saved(h)));
+        out.extend(d.recovered.iter());
+        out.extend(d.trash.iter().map(|(_, h)| h));
     }
     out
 }
 
-/// I1 (sync.md 2): "No byte sequence a person saved is ever removed from a
-/// device by the engine unless, at that moment, the same byte sequence
-/// exists in at least one of: the same device under another name,
-/// Hearth's current files, Hearth's versions, Hearth's trash, or the
-/// engine's holding area on that device."
+/// One removal sync.md 3.17, R52 reports apart as the accepted risk
+/// (`outside_change`): on a mount with `versions`, the content a backend
+/// act replaced in an entry, taken away from a device by the download of
+/// the content that act wrote. Counted, and not a violation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideChange {
+    /// The step that took the content away.
+    pub step: usize,
+    /// The device.
+    pub device: String,
+    /// The entry the backend act changed.
+    pub entry: EntryId,
+    /// The content the device no longer holds.
+    pub content: Hash,
+}
+
+/// I1 (sync.md 2; 3.7; 3.17, R52): "The engine removes or replaces a
+/// file on a device only when its content is the synced content of that
+/// entry, which Hearth has had (I2 keeps every other content), and at
+/// that moment the same byte sequence exists in at least one of:
+/// Hearth's current files; Hearth's versions or trash, where Hearth's own
+/// write put it when it left the current files ...; the same device
+/// under another name; or the computer's own trash, where the engine puts
+/// it whenever Hearth keeps nothing of what leaves."
 ///
-/// Checked at every engine step of every device, against what Hearth
-/// holds at that moment and nothing else: not the mount's `trash` flag
-/// (a content removed behind Hearth's back is in no trash, 3.17 R37),
-/// not what a proof once said (R20, R22: a recorded basis ends with the
-/// storage's epoch). Also: no engine step makes a content vanish from
-/// everywhere at once, except a delete the engine sends on a mount
-/// without trash and a replace on a mount without versions, which the
-/// contract makes final (sync-api 17, I1 row: "on mounts without trash,
-/// treat a remote delete as final").
+/// Checked at every engine step of every device, "for that entry"
+/// (R52, "The model"): a content that leaves the device's own places
+/// (its real names, its temporary names, `recovered/`) must, after the
+/// step, be among Hearth's current files; or in what Hearth's writes put
+/// into the versions or trash of the entry the device held it for (its
+/// synced tree's rows with that content, by id), whatever retention did
+/// since; or new in the computer's trash at this step, under that file's
+/// own name and its place (or a place inside the engine's own folder,
+/// where a replaced file is trashed from: 3.7). A coincidence elsewhere
+/// does not count. Two removals pass apart: what the person removed
+/// with the `no_trash` listing's "Remove" (3.7: "the engine never
+/// chooses that itself"), and the accepted risk of R52
+/// ([`outside_changes`]).
 ///
-/// One allowance, the plan's own "honest limit" (section 2: the engine
-/// cannot protect against "a person emptying Hearth's trash and versions
-/// themselves"): a content that was in Hearth's trash when a person
-/// emptied it, and that a device held only in its holding area, may be
-/// emptied from there later. The entry's recorded basis (R12: Hearth's
-/// trash had it) was true when it was held, and the person destroyed
-/// the other copy knowingly.
+/// Also: no engine step makes a content vanish from everywhere at once,
+/// except a delete the engine sends on a mount without trash and a
+/// replace on a mount without versions, which the contract makes final
+/// (sync-api 17, I1 row).
 ///
 /// That a version the people kept is still somewhere when the run
 /// settles is checked in [`crate::outcome`].
 #[must_use]
 pub fn check_i1(trace: &Trace) -> Vec<Violation> {
+    judge_i1(trace).0
+}
+
+/// The removals of sync.md 3.17, R52's accepted risk in a run (see
+/// [`OutsideChange`]). [`check_i1`] lets exactly these pass.
+#[must_use]
+pub fn outside_changes(trace: &Trace) -> Vec<OutsideChange> {
+    judge_i1(trace).1
+}
+
+/// [`check_i1`]'s violations, and the removals it let pass as R52's
+/// accepted risk.
+fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     let mut out = Vec::new();
-    // Contents that were in Hearth's trash when a person emptied it.
-    let mut emptied: BTreeSet<&Hash> = BTreeSet::new();
+    let mut accepted = Vec::new();
+    let mut ever = EverHeld::default();
+    ever.note(&trace.start);
+    // Per entry, the backend acts that changed its content behind
+    // Hearth's back: (the content replaced, the content written).
+    let mut backend: BTreeMap<EntryId, Vec<(Hash, Hash)>> = BTreeMap::new();
+    // (device, path in NFC) the person pressed "Remove" on, until the next
+    // settled point.
+    let mut removable: BTreeSet<(String, String)> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
-        if matches!(step.event, Event::Admin(AdminOp::EmptyTrash)) {
-            emptied.extend(before.server.trash.iter());
+        match &step.event {
+            Event::Admin(AdminOp::BackendEdit { path, .. }) => {
+                let path = nfc_path(path);
+                if let Some(id) = before.server.tree.id_at(&path)
+                    && let Some(old) = before.server.tree.hash_at(&path)
+                    && let Some(new) = step
+                        .after
+                        .server
+                        .tree
+                        .path_of(id)
+                        .and_then(|p| step.after.server.tree.hash_at(p))
+                {
+                    backend
+                        .entry(id)
+                        .or_default()
+                        .push((old.clone(), new.clone()));
+                }
+            }
+            Event::Remove { device, path } => {
+                removable.insert((device.clone(), nfc_path(path)));
+            }
+            Event::Settled => removable.clear(),
+            _ => {}
         }
-        let Some(dev) = engine_device(&step.event) else {
-            continue;
-        };
-        let after = &step.after;
-        // Whether `h` was, on this device, only in the holding area, and
-        // its copy on Hearth went when a person emptied the trash.
-        let trash_emptied = |h: &Hash| {
-            emptied.contains(h)
-                && before
-                    .device(dev)
-                    .is_some_and(|b| !b.tree.holds(h) && !b.temporary.contains(h))
-        };
-        if let (Some(b), Some(a)) = (before.device(dev), after.device(dev)) {
-            let now = device_hashes(a);
-            for h in device_hashes(b).difference(&now) {
-                if !on_hearth(&after.server, h) && !trash_emptied(h) {
-                    out.push(violation(
-                        Guarantee::I1,
-                        i,
-                        Some(dev),
-                        None,
-                        format!("content {h} removed from the device to exist on the device, on Hearth (files, versions, trash) or in the holding area"),
-                        "it is in none of them".into(),
-                    ));
+        if let Some(dev) = engine_device(&step.event) {
+            let judged = Removal {
+                trace,
+                step: i,
+                device: dev,
+                ever: &ever,
+                backend: &backend,
+                removable: &removable,
+            };
+            let judged = judged.left_the_device();
+            out.extend(judged.violations);
+            let mut excused: BTreeSet<Hash> = judged.removed_by_person;
+            excused.extend(judged.accepted.iter().map(|c| c.content.clone()));
+            accepted.extend(judged.accepted);
+            if !is_final_write(&step.event, &before.server) {
+                let after = everywhere(&step.after, &ever);
+                for h in everywhere(before, &ever) {
+                    if !after.contains(h) && !excused.contains(h) {
+                        out.push(violation(
+                            Guarantee::I1,
+                            i,
+                            Some(dev),
+                            None,
+                            format!("content {h} to exist somewhere after an engine step"),
+                            "the step removed its last copy everywhere".into(),
+                        ));
+                    }
                 }
             }
         }
-        if is_final_write(&step.event, &before.server) {
-            continue;
-        }
-        let gone: Vec<Hash> = everywhere(before)
-            .difference(&everywhere(after))
-            .filter(|h| !trash_emptied(h))
-            .cloned()
-            .collect();
-        for h in gone {
-            out.push(violation(
+        ever.note(&step.after);
+    }
+    (out, accepted)
+}
+
+/// What one engine step took off one device, judged.
+#[derive(Debug, Default)]
+struct Judged {
+    /// I1's violations.
+    violations: Vec<Violation>,
+    /// Contents the person removed with the "Remove" of a `no_trash`
+    /// listing (sync.md 3.7: "removes the old file for good").
+    removed_by_person: BTreeSet<Hash>,
+    /// Removals passed as R52's accepted risk.
+    accepted: Vec<OutsideChange>,
+}
+
+/// One engine step of one device, judged for what it took off the
+/// device (I1, R52).
+struct Removal<'a> {
+    trace: &'a Trace,
+    step: usize,
+    device: &'a str,
+    ever: &'a EverHeld<'a>,
+    backend: &'a BTreeMap<EntryId, Vec<(Hash, Hash)>>,
+    removable: &'a BTreeSet<(String, String)>,
+}
+
+impl Removal<'_> {
+    /// The violations of I1 at this step, and the removals that passed
+    /// as the person's "Remove" or as R52's accepted risk.
+    fn left_the_device(&self) -> Judged {
+        let before = self.trace.before(self.step);
+        let after = &self.trace.steps[self.step].after;
+        let mut judged = Judged::default();
+        let (Some(b), Some(a)) = (before.device(self.device), after.device(self.device)) else {
+            return judged;
+        };
+        let volume = self
+            .trace
+            .scenario
+            .device(self.device)
+            .map(|spec| spec.volume);
+        let now = device_places(a, self.device, self.ever);
+        for h in device_places(b, self.device, self.ever) {
+            if now.contains(h) || after.server.tree.holds(h) {
+                continue;
+            }
+            // The entries the device held this content for: its synced
+            // rows with that content, by id (R50, R52: "for that entry").
+            let entries: Vec<(EntryId, &String)> = b
+                .synced
+                .entries
+                .iter()
+                .filter(|(_, k)| k.hash() == Some(h))
+                .filter_map(|(p, _)| b.synced.id_at(p).map(|id| (id, p)))
+                .collect();
+            if entries
+                .iter()
+                .any(|(id, _)| after.server.kept.get(id).is_some_and(|k| k.contains(h)))
+            {
+                continue;
+            }
+            // Where the file was on this disk.
+            let paths: Vec<&String> = b
+                .tree
+                .entries
+                .iter()
+                .filter(|(_, k)| k.hash() == Some(h))
+                .map(|(p, _)| p)
+                .collect();
+            if in_the_trash(a, b, h, &paths, &entries, volume) {
+                continue;
+            }
+            if paths.iter().any(|p| {
+                self.removable
+                    .contains(&(self.device.to_string(), nfc_path(p)))
+            }) {
+                judged.removed_by_person.insert(h.clone());
+                continue;
+            }
+            if let Some(entry) = self.outside_change(h, &entries, a, before) {
+                judged.accepted.push(OutsideChange {
+                    step: self.step,
+                    device: self.device.to_string(),
+                    entry,
+                    content: h.clone(),
+                });
+                continue;
+            }
+            judged.violations.push(violation(
                 Guarantee::I1,
-                i,
-                Some(dev),
-                None,
-                format!("content {h} to exist somewhere after an engine step"),
-                "the step removed its last copy everywhere".into(),
+                self.step,
+                Some(self.device),
+                paths.first().map(|p| p.as_str()),
+                format!(
+                    "content {h} taken off the device to be, at that step, among Hearth's current files, in what Hearth's writes kept of that entry, under another name on the device, in recovered/ or new in the computer's trash under its own name (3.17, R52)"
+                ),
+                format!(
+                    "it is in none of them (entries {:?})",
+                    entries.iter().map(|(id, _)| id).collect::<Vec<_>>()
+                ),
             ));
         }
+        judged
     }
-    out
+
+    /// The entry whose backend act R52 accepts this removal for: on a
+    /// mount with `versions`, a backend act replaced content `h` in that
+    /// entry, and the device now holds another content where the entry's
+    /// file is ("taken away ... by the download of the content that act
+    /// wrote", read as that content or a later one of the same entry:
+    /// when the web edits the file again before the device reads the feed,
+    /// the device takes the later one, and `h` was never a version either
+    /// way; seed 443, contract-questions M22). Any other removal of the
+    /// same bytes (a delete) is judged as usual.
+    fn outside_change(
+        &self,
+        h: &Hash,
+        entries: &[(EntryId, &String)],
+        a: &DeviceView,
+        before: &Snapshot,
+    ) -> Option<EntryId> {
+        let listings = Listings::of(a);
+        entries.iter().find_map(|(id, row)| {
+            let versions = before
+                .server
+                .mount_of(row)
+                .is_some_and(|(_, m)| m.versions);
+            let written = self.backend.get(id)?.iter().any(|(old, _)| {
+                old == h
+                    && a.tree.entries.iter().any(|(q, k)| {
+                        k.hash().is_some_and(|now| now != h)
+                            && (nfc_path(q) == **row || listings.to_hearth(q) == **row)
+                    })
+            });
+            (versions && written).then_some(*id)
+        })
+    }
+}
+
+/// Whether content `h`, which was at `paths` on the disk and in the
+/// synced rows `entries`, entered the computer's trash at this step
+/// (`b` before, `a` after) under the file's own name and its place, or a
+/// place inside the engine's own folder (sync.md 3.7: a replaced file is
+/// trashed from there, "under its own name").
+fn in_the_trash(
+    a: &DeviceView,
+    b: &DeviceView,
+    h: &Hash,
+    paths: &[&String],
+    entries: &[(EntryId, &String)],
+    volume: Option<crate::name::Volume>,
+) -> bool {
+    let places: Vec<String> = paths
+        .iter()
+        .map(|p| nfc_path(p))
+        .chain(entries.iter().map(|(_, row)| (*row).clone()))
+        .collect();
+    a.trash.difference(&b.trash).any(|(trashed, content)| {
+        let at = nfc_path(trashed);
+        content == h
+            && places.iter().any(|place| {
+                base_name(&at) == base_name(place)
+                    && (at == *place || volume.is_some_and(|v| engine_named(trashed, v)))
+            })
+    })
 }
 
 /// Whether `event` is a write Hearth carried out that the contract makes
 /// final: a delete on a mount without trash, or a replace on a mount
 /// without versions (sync-api 4: `trash`, `versions`; 17, I1 row).
 fn is_final_write(event: &Event, server: &ServerView) -> bool {
-    let Some((_, r)) = request(event) else {
+    let Some((_, w)) = carried_write(event) else {
         return false;
     };
-    let RequestKind::Write(w) = &r.kind else {
-        return false;
-    };
-    if !matches!(r.outcome, Outcome::Done | Outcome::AnswerLost) {
-        return false;
-    }
     let Some((_, m)) = server.mount_of(&w.path) else {
         return false;
     };
@@ -347,43 +651,46 @@ fn is_final_write(event: &Event, server: &ServerView) -> bool {
     }
 }
 
-/// I2 (sync.md 2; 3.17, R24): "The engine never overwrites a local file
-/// whose current content it has not recorded as synced. Before a replace
-/// it holds the replaced file, compares it with the synced tree, and
-/// keeps it as a conflict copy if it differs." R24 bounds the wait
-/// between holding and keeping: the replaced, unsynced file may be at no
-/// real name "only under a temporary name ... that an operation in the
-/// journal names. Never in `held/`", and "at a settled point no unsynced
+/// I2 (sync.md 2; 3.17, R24, R47): "The engine never overwrites a local
+/// file whose current content it has not recorded as synced. Before a
+/// replace it swaps the replaced file to a temporary name, compares it
+/// with the synced tree, and keeps it as a conflict copy if it differs;
+/// only the synced content is then removed." R24 bounds the wait: an
+/// unsynced file may be at no real name "only under a temporary name ...
+/// that an operation in the journal names. Never in
+/// `.hearthsync/recovered/`", and "at a settled point no unsynced
 /// content is in the temporary places"; the one exception is a crash in
-/// that window with the database lost, after which it is in `held/`,
-/// listed `recovered`.
+/// that window with the database lost, after which it is in
+/// `recovered/`, listed `recovered`.
 ///
 /// Checked at every engine step, for every content the engine's synced
 /// tree does not record (anywhere: a file the person only renamed is
 /// still the synced file) that the step takes from a real name or out of
 /// the temporary places: it is afterwards at a real name on the device
 /// or among Hearth's current files (the conflict copy, sent up; a version
-/// or the trash is not a conflict copy), or in the temporary places, or
-/// listed `recovered` in the holding area. And at every `Settled`: no
-/// such content is in the temporary places (R24 (e)).
+/// or the trash is not a conflict copy, and neither is the computer's
+/// trash), or in the temporary places, or in `recovered/` listed
+/// `recovered`. A content in the temporary places that this disk never
+/// held at a real name is a download being written, not a replaced file
+/// (the model's review, finding 10). And at every `Settled`: no replaced,
+/// unsynced content is in the temporary places (R24 (e)).
 ///
-/// R24 (b) and (d), as far as a trace shows whose request a request is
-/// (it does not name operations, and "other operations may run in
-/// between"): while such a content waits in the temporary places the
-/// device does not go idle ("the operation waits for nothing ... no
-/// timer": a `/sync/wait` there is the engine at rest with the file
-/// parked), and after a crash it sends no request at all before the
-/// content is out ("the engine finishes step 5 of every such operation
-/// before it plans or starts anything else"). A lost database ends the
-/// watch: nothing names the file's path any more, and R17 takes over.
+/// R24 (b) and (d), as R47 rules a judge reads them: while such a
+/// content waits in the temporary places the device starts no
+/// `/sync/wait` (the engine at rest with the file parked; a wait is "the
+/// one request an idle engine makes", docs/observation.md section 1),
+/// and after a crash it sends no request at all before the content is
+/// out; any other request is taken for another operation's. A lost
+/// database ends the watch: nothing names the file's path any more, and
+/// R17 takes over.
 #[must_use]
 pub fn check_i2(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
+    let mut ever = EverHeld::default();
+    ever.note(&trace.start);
     // Per device, the contents that wait in the swap's window: taken
     // from a real name on its disk into the temporary places while not
-    // recorded as synced. (The temporary places also hold downloads being
-    // written; those never came from the disk. A download whose bytes
-    // happen to equal an unsynced file of the disk is not told apart.)
+    // recorded as synced.
     let mut swapped: BTreeMap<&str, BTreeSet<Hash>> = BTreeMap::new();
     // The devices that crashed while such a content waited.
     let mut crashed: BTreeSet<&str> = BTreeSet::new();
@@ -391,7 +698,11 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
         match &step.event {
             Event::Settled => {
                 for (name, d) in &step.after.devices {
-                    for h in d.temporary.iter().filter(|h| !d.synced.holds(h)) {
+                    let parked = d
+                        .temporary
+                        .iter()
+                        .filter(|h| !d.synced.holds(h) && ever.on_disk(name, h));
+                    for h in parked {
                         out.push(violation(
                             Guarantee::I2,
                             i,
@@ -422,48 +733,47 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
             }
             _ => {}
         }
-        let Some(dev) = engine_device(&step.event) else {
-            continue;
-        };
-        let before = trace.before(i);
-        let (Some(b), Some(a)) = (before.device(dev), step.after.device(dev)) else {
-            continue;
-        };
-        let waiting = swapped.entry(dev).or_default();
-        if let Some((_, r)) = request(&step.event)
-            && let Some(h) = waiting.iter().find(|h| b.temporary.contains(*h))
-        {
-            let expected = if r.kind == RequestKind::Wait {
-                Some("the device not to go idle")
-            } else if crashed.contains(dev) {
-                Some("no request after a crash")
-            } else {
-                None
-            };
-            if let Some(expected) = expected {
-                out.push(violation(
-                    Guarantee::I2,
-                    i,
-                    Some(dev),
-                    None,
-                    format!(
-                        "{expected} while the replaced, unsynced content {h} waits under its temporary name (3.17, R24 (b), (d))"
-                    ),
-                    format!("{:?}", r.kind),
-                ));
+        if let Some(dev) = engine_device(&step.event) {
+            let before = trace.before(i);
+            if let (Some(b), Some(a)) = (before.device(dev), step.after.device(dev)) {
+                let waiting = swapped.entry(dev).or_default();
+                if let Some((_, r)) = request(&step.event)
+                    && let Some(h) = waiting.iter().find(|h| b.temporary.contains(*h))
+                {
+                    let expected = if r.kind == RequestKind::Wait {
+                        Some("the device not to go idle")
+                    } else if crashed.contains(dev) {
+                        Some("no request after a crash")
+                    } else {
+                        None
+                    };
+                    if let Some(expected) = expected {
+                        out.push(violation(
+                            Guarantee::I2,
+                            i,
+                            Some(dev),
+                            None,
+                            format!(
+                                "{expected} while the replaced, unsynced content {h} waits under its temporary name (3.17, R24 (b), (d); R47)"
+                            ),
+                            format!("{:?}", r.kind),
+                        ));
+                    }
+                }
+                waiting.retain(|h| a.temporary.contains(h));
+                waiting.extend(
+                    a.temporary
+                        .difference(&b.temporary)
+                        .filter(|h| b.tree.holds(h) && !b.synced.holds(h))
+                        .cloned(),
+                );
+                if waiting.is_empty() {
+                    crashed.remove(dev);
+                }
+                out.extend(unsynced_not_kept(i, dev, b, a, &step.after.server, &ever));
             }
         }
-        waiting.retain(|h| a.temporary.contains(h));
-        waiting.extend(
-            a.temporary
-                .difference(&b.temporary)
-                .filter(|h| b.tree.holds(h) && !b.synced.holds(h))
-                .cloned(),
-        );
-        if waiting.is_empty() {
-            crashed.remove(dev);
-        }
-        out.extend(unsynced_not_kept(i, dev, b, a, &step.after.server));
+        ever.note(&step.after);
     }
     out
 }
@@ -478,6 +788,7 @@ fn unsynced_not_kept(
     was: &DeviceView,
     now: &DeviceView,
     hearth: &ServerView,
+    ever: &EverHeld<'_>,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     // Where an unsynced content may be after the step.
@@ -485,10 +796,10 @@ fn unsynced_not_kept(
         now.tree.holds(old)
             || hearth.tree.holds(old)
             || now.temporary.contains(old)
-            || (now.holding.contains(old)
+            || (now.recovered.contains(old)
                 && now
                     .listed
-                    .get(&ListedAt::Held(old.clone()))
+                    .get(&ListedAt::Recovered(old.clone()))
                     .map(String::as_str)
                     == Some("recovered"))
     };
@@ -502,10 +813,10 @@ fn unsynced_not_kept(
         // "Recorded as synced" is said of the content: a file the
         // person moved and did not edit is still the synced file (3.5,
         // D: "The content is unchanged from base, so the delete is
-        // applied"; 3.7 step 5 compares the held file with the synced
-        // tree by file id, and by hash when in doubt). A path cannot
-        // follow the move, so the content is looked for in the whole
-        // synced tree (seed 3852).
+        // applied"; 3.7 step 5 compares the file with the synced tree by
+        // file id, and by hash when in doubt). A path cannot follow the
+        // move, so the content is looked for in the whole synced tree
+        // (seed 3852).
         if was.synced.holds(old) || kept(old) {
             continue;
         }
@@ -521,10 +832,11 @@ fn unsynced_not_kept(
             ),
         ));
     }
-    // What left the temporary places: to a real name, never to `held/`
-    // (R24 (a), (c)).
+    // What left the temporary places: to a real name, never to
+    // `recovered/` unlisted and never to the computer's trash (R24 (a),
+    // (c)). A download being written is not a replaced file.
     for old in was.temporary.difference(&now.temporary) {
-        if !was.synced.holds(old) && !kept(old) {
+        if !was.synced.holds(old) && !kept(old) && ever.on_disk(dev, old) {
             out.push(violation(
                 Guarantee::I2,
                 step,
@@ -540,63 +852,28 @@ fn unsynced_not_kept(
     out
 }
 
-/// Every content each side has held at a real name up to some step of
-/// a run: what "the device's file and Hearth's entry both had" (R27) is
-/// judged against. Fed one snapshot at a time, in order.
-#[derive(Debug, Default)]
-struct EverHeld<'a> {
-    /// Per device, the contents its disk has held at real names.
-    disks: BTreeMap<&'a str, BTreeSet<&'a Hash>>,
-    /// The contents Hearth's current files have held.
-    hearth: BTreeSet<&'a Hash>,
-    /// The trees already read (a snapshot shares the trees that did not
-    /// change, so most steps add nothing to read).
-    last: BTreeMap<Option<&'a str>, &'a crate::trace::Shared>,
-}
-
-impl<'a> EverHeld<'a> {
-    fn note(&mut self, s: &'a Snapshot) {
-        let fresh = |last: &mut BTreeMap<Option<&'a str>, &'a crate::trace::Shared>,
-                     key: Option<&'a str>,
-                     tree: &'a crate::trace::Shared| {
-            let seen = last
-                .insert(key, tree)
-                .is_some_and(|old| std::sync::Arc::ptr_eq(old, tree));
-            !seen
-        };
-        if fresh(&mut self.last, None, &s.server.tree) {
-            self.hearth
-                .extend(s.server.tree.entries.values().filter_map(Kind::hash));
-        }
-        for (name, d) in &s.devices {
-            if fresh(&mut self.last, Some(name), &d.tree) {
-                self.disks
-                    .entry(name)
-                    .or_default()
-                    .extend(d.tree.entries.values().filter_map(Kind::hash));
-            }
-        }
-    }
-}
-
-/// I3 (sync.md 2, sync-api 8.1 and 17; 3.17, R27): "every remote write,
-/// move and delete carries the etag it expects, and Hearth refuses on
-/// mismatch"; and, as a judge can check it, "every file content that a
-/// device's request removes from Hearth's current files (a replace, a
+/// I3 (sync.md 2, sync-api 8.1 and 17; 3.17, R27, R50): "every remote
+/// write, move and delete carries the etag it expects, and Hearth refuses
+/// on mismatch"; and, as a judge can check it, "every file content that
+/// a device's request removes from Hearth's current files (a replace, a
 /// delete, a replacing move, a folder's delete with everything in it)
 /// is, for that entry, the content in that device's synced tree when the
 /// request was sent", while "the synced tree's content for an entry
 /// changes only to a content that the device's file and Hearth's entry
-/// both had".
+/// both had". Both judged entry by entry, by Hearth's ids (R50).
 ///
 /// Checked, for every write Hearth carried out (answered or answer
 /// lost): it carried the condition its operation requires (8.1 table),
-/// and a file condition named exactly the version Hearth held; every
-/// content it removed was the device's synced content for that entry
-/// ([`removed_unsynced`]). And at every engine step: each content newly
-/// in the device's synced tree is one its disk and Hearth have both held
-/// ([`synced_without_both`]). That the condition's etag was once seen by
-/// the device is not checked: R27 says why it cannot fail.
+/// a file condition named exactly the version Hearth held for that
+/// entry, and every content it removed was the device's synced content
+/// for that entry by id ([`removed_unsynced`]). At every engine step:
+/// each row of the device's synced tree that takes a content takes one
+/// that Hearth's entry of that id has held and the device's file at
+/// that row's path holds ([`synced_without_both`]); and Hearth's files
+/// change only at a write Hearth carried out (an `Upload` commits
+/// nothing: the model's review, finding 11). That the condition's etag
+/// was once seen by the device is not checked: R27 says why it cannot
+/// fail.
 #[must_use]
 pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -608,17 +885,34 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             continue;
         };
         let before = trace.before(i);
-        out.extend(synced_without_both(i, dev, before, &step.after, &held));
-        let Some((_, r)) = request(&step.event) else {
+        out.extend(synced_without_both(i, dev, &step.event, before, &step.after, &held));
+        let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
+        let changed =
+            !std::sync::Arc::ptr_eq(hearth_before, hearth_after) && hearth_before != hearth_after;
+        let Some((_, w)) = carried_write(&step.event) else {
+            if changed {
+                out.push(violation(
+                    Guarantee::I3,
+                    i,
+                    Some(dev),
+                    None,
+                    "Hearth's files to change at an engine's step only by a write Hearth carried out, with its condition (sync-api 8.1, 9)".into(),
+                    format!("{:?} changed them", step.event),
+                ));
+            }
             continue;
         };
-        let RequestKind::Write(w) = &r.kind else {
-            continue;
-        };
-        if !matches!(r.outcome, Outcome::Done | Outcome::AnswerLost) {
-            continue;
+        if let Some(problem) = before_problem(w, hearth_before) {
+            out.push(violation(
+                Guarantee::Runner,
+                i,
+                Some(dev),
+                Some(&w.path),
+                problem.0,
+                problem.1,
+            ));
         }
-        if let Some(problem) = write_condition_problem(w) {
+        if let Some(problem) = write_condition_problem(w, hearth_before) {
             out.push(violation(
                 Guarantee::I3,
                 i,
@@ -633,83 +927,120 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     out
 }
 
+/// What Hearth held for the entry write `w` names, just before it: the
+/// entry's path then, and its content (`None` for a folder). Found by id
+/// (R50); a write without an entry (a create) names none.
+fn written_entry(w: &Write, hearth: &PathTree) -> Option<(String, Option<Hash>)> {
+    let id = w.entry?;
+    let path = hearth.path_of(id)?;
+    Some((path.clone(), hearth.hash_at(path).cloned()))
+}
+
+/// The runner's slip, if any: a write of an entry must name it (R50:
+/// "every write of the contract already names its entry by id"), and its
+/// `before` must be what Hearth's tree held for it (the model's review,
+/// note 30: so that a runner's slip cannot excuse an engine).
+fn before_problem(w: &Write, hearth: &PathTree) -> Option<(String, String)> {
+    if matches!(w.op, WriteOp::CreateFile | WriteOp::Mkdir) {
+        return None;
+    }
+    match (w.entry, written_entry(w, hearth)) {
+        (None, _) => Some((
+            "a write of an entry to name its id (3.17, R50)".into(),
+            format!("{:?} without an entry", w.op),
+        )),
+        (Some(id), None) => Some((
+            "a write to name an entry Hearth held (3.17, R50)".into(),
+            format!("entry {id} is not in Hearth's tree before the step"),
+        )),
+        (Some(_), Some((_, held))) => (held != w.before).then(|| {
+            (
+                "a write's `before` to be what Hearth held for its entry (docs/model-needs.md)"
+                    .into(),
+                format!("before {:?}, Hearth held {held:?}", w.before),
+            )
+        }),
+    }
+}
+
 /// The file contents a carried-out write removed from Hearth's current
-/// files, each with the path it was at: what a replace or a file's
-/// delete held (the write's own record of it, `Write::before`), what a
-/// move landed on, and everything a deleted folder held (Hearth's tree
-/// before the step).
-fn removed_by_write(w: &Write, hearth: &PathTree) -> Vec<(String, Hash)> {
+/// files, each with its entry's path and id: what a replace or a file's
+/// delete held, what a move landed on, and everything a deleted folder
+/// held (Hearth's tree before the step, by id).
+fn removed_by_write(w: &Write, hearth: &PathTree) -> Vec<(String, Option<EntryId>, Hash)> {
+    let at = written_entry(w, hearth);
+    let own_path = at.as_ref().map_or(w.path.as_str(), |(p, _)| p.as_str());
     match &w.op {
-        WriteOp::Replace | WriteOp::DeleteFile => w
-            .before
-            .iter()
-            .map(|h| (w.path.clone(), h.clone()))
+        WriteOp::Replace | WriteOp::DeleteFile => at
+            .and_then(|(p, h)| h.map(|h| (p, w.entry, h)))
+            .into_iter()
             .collect(),
         WriteOp::DeleteFolder => hearth
             .entries
             .iter()
-            .filter(|(p, _)| is_within(p, &w.path))
-            .filter_map(|(p, k)| k.hash().map(|h| (p.clone(), h.clone())))
+            .filter(|(p, _)| is_within(p, own_path))
+            .filter_map(|(p, k)| k.hash().map(|h| (p.clone(), hearth.id_at(p), h.clone())))
             .collect(),
-        // A move that lands on an existing file replaces it.
+        // A move that lands on another entry's file replaces it.
         WriteOp::Move(to) => hearth
             .hash_at(to)
-            .map(|h| (to.clone(), h.clone()))
+            .filter(|_| hearth.id_at(to) != w.entry)
+            .map(|h| (to.clone(), hearth.id_at(to), h.clone()))
             .into_iter()
             .collect(),
         WriteOp::CreateFile | WriteOp::Mkdir => Vec::new(),
     }
 }
 
-/// R27, first rule: the file contents write `w` removed from Hearth's
-/// current files ([`removed_by_write`]) that were not the device's
-/// synced content when it was sent; "for a folder's delete the rule
-/// applies to every file in it (R21, part 3)". And R21 part 3 itself,
-/// for what a path can show of it: a folder's delete takes along nothing
-/// that this device lists as not synced here ("a name it cannot hold,
-/// the second of a name clash ... stays on Hearth, and so do the folders
-/// above it"; [`Listings::kept_on_hearth`]). A path the disk denies or
-/// Hearth refuses is not that: the person's delete of a folder is still
-/// theirs to send (seed 2621). What is outside sync below the folder is
-/// I10's ([`outside_sync_touched`]).
-///
-/// "For that entry": a tree by path cannot follow an entry through a
-/// move that this run has not recorded at that path yet (the device
-/// moved it a request ago, Hearth renamed it or a folder above it), so
-/// the entry's synced content is looked for in the whole synced tree,
-/// as I2 does (seed 563: a file renamed inside a folder that another
-/// device deletes is still the synced file). A content Hearth got from
-/// elsewhere, which the device never agreed on, is in none of its
-/// entries. The price: a write over a content the device holds as
-/// synced under another entry passes here.
+/// R27, first rule, by id (R50): the file contents write `w` removed
+/// from Hearth's current files ([`removed_by_write`]) that were not the
+/// content of the device's synced row for that entry when it was sent;
+/// "for a folder's delete, every file at or below it on Hearth just
+/// before the request is in the synced tree by its id, with that
+/// content". And R21 part 3 for what a path can show of it: a folder's
+/// delete takes along nothing that this device lists as not synced here
+/// ("a name it cannot hold, the second of a name clash ... stays on
+/// Hearth, and so do the folders above it"; [`Listings::kept_on_hearth`]).
+/// A path the disk denies or Hearth refuses is not that: the person's
+/// delete of a folder is still theirs to send (seed 2621). What is
+/// outside sync below the folder is I10's ([`outside_sync_touched`]).
 fn removed_unsynced(step: usize, dev: &str, w: &Write, before: &Snapshot) -> Vec<Violation> {
     let Some(device) = before.device(dev) else {
         return Vec::new();
     };
     let hearth = &before.server.tree;
+    let synced_content = |id: Option<EntryId>| {
+        id.and_then(|id| device.synced.path_of(id))
+            .and_then(|p| device.synced.hash_at(p))
+    };
     let mut out: Vec<Violation> = removed_by_write(w, hearth)
         .into_iter()
-        .filter(|(_, hash)| !device.synced.holds(hash))
-        .map(|(path, hash)| {
+        .filter(|(_, id, hash)| synced_content(*id) != Some(hash))
+        .map(|(path, id, hash)| {
             violation(
                 Guarantee::I3,
                 step,
                 Some(dev),
                 Some(&path),
                 format!(
-                    "content {hash}, which this request removes from Hearth, to be the device's synced content for that entry (3.17, R27)"
+                    "content {hash}, which this request removes from Hearth, to be the device's synced content for that entry (3.17, R27, R50)"
                 ),
-                format!("{:?} with the synced tree holding {:?}", w.op, device.synced.get(&path)),
+                format!(
+                    "{:?} of entry {id:?} with the synced tree holding {:?}",
+                    w.op,
+                    synced_content(id)
+                ),
             )
         })
         .collect();
     if w.op == WriteOp::DeleteFolder {
         let listings = Listings::of(device);
+        let folder = written_entry(w, hearth).map_or(w.path.clone(), |(p, _)| p);
         out.extend(
             hearth
                 .entries
                 .keys()
-                .filter(|p| *p != &w.path && is_within(p, &w.path))
+                .filter(|p| **p != folder && is_within(p, &folder))
                 .filter(|p| listings.kept_on_hearth(p))
                 .map(|p| {
                     violation(
@@ -718,7 +1049,7 @@ fn removed_unsynced(step: usize, dev: &str, w: &Write, before: &Snapshot) -> Vec
                         Some(dev),
                         Some(p),
                         "a folder's delete to leave on Hearth what this device does not sync (3.17, R21 part 3)".into(),
-                        format!("deleted with {:?}, while listed as kept on Hearth", w.path),
+                        format!("deleted with {folder:?}, while listed as kept on Hearth"),
                     )
                 }),
         );
@@ -726,22 +1057,21 @@ fn removed_unsynced(step: usize, dev: &str, w: &Write, before: &Snapshot) -> Vec
     out
 }
 
-/// R27, second rule: the contents that entered the device's synced tree
-/// in this step without the device's disk and Hearth both having held
-/// them (a verified download, an answered upload, an adoption of equal
-/// hashes all need the content on both).
+/// R27, second rule, by id (R50): "the row for E takes a content only if
+/// Hearth's entry E has held it at some step up to this one, and the
+/// device's file at that row's path holds it at that step, or held it
+/// when an upload answered at that step read it. Not any file of the
+/// device: another file with the same bytes proves nothing about this
+/// one."
 ///
-/// "Had" is read over the whole run up to this step, not at the step
-/// alone: the engine may record what it verified a moment ago although
-/// the person has since changed the file again, or someone has changed
-/// Hearth's entry (an upload whose answer arrives after the next edit
-/// is still an answered upload). The price: a content the device held
-/// once, long ago, passes here; a content it never held does not, which
-/// is the defect the ruling names ("a mutant that sets the synced hash
-/// from the feed without a download").
+/// The device's file at the row's path is the one whose path stands for
+/// it: its own path in NFC (an item synced under the name it keeps here,
+/// R10), or through a pair of listings. A row without an id is a
+/// runner's slip (R50: the synced tree gives each row's id).
 fn synced_without_both(
     step: usize,
     dev: &str,
+    event: &Event,
     before: &Snapshot,
     after: &Snapshot,
     held: &EverHeld<'_>,
@@ -752,36 +1082,64 @@ fn synced_without_both(
     if std::sync::Arc::ptr_eq(&b.synced, &a.synced) {
         return Vec::new();
     }
+    let listings = Listings::of(a);
+    let uploaded = match request(event) {
+        Some((
+            _,
+            Request {
+                kind: RequestKind::Upload { entry, hash, path },
+                outcome: Outcome::Done | Outcome::AnswerLost,
+            },
+        )) => Some((*entry, hash, path)),
+        _ => None,
+    };
     let mut out = Vec::new();
     for (path, kind) in &a.synced.entries {
         let Some(hash) = kind.hash() else { continue };
-        if b.synced.holds(hash) {
+        let Some(id) = a.synced.id_at(path) else {
+            out.push(violation(
+                Guarantee::Runner,
+                step,
+                Some(dev),
+                Some(path),
+                "every row of a synced tree to carry its entry's id (3.17, R50)".into(),
+                "a row without an id".into(),
+            ));
+            continue;
+        };
+        let was = b.synced.path_of(id).and_then(|p| b.synced.hash_at(p));
+        if was == Some(hash) {
             continue;
         }
-        let on_disk = held.disks.get(dev).is_some_and(|d| d.contains(hash));
-        let on_hearth = held.hearth.contains(hash);
-        if !(on_disk && on_hearth) {
+        let hearth_had = held.entries.get(&id).is_some_and(|s| s.contains(hash));
+        let file_has = a.tree.entries.iter().any(|(q, k)| {
+            k.hash() == Some(hash) && (nfc_path(q) == *path || listings.to_hearth(q) == *path)
+        }) || uploaded.is_some_and(|(entry, h, p)| {
+            h == hash && (entry == Some(id) || p == path)
+        });
+        if !(hearth_had && file_has) {
             out.push(violation(
                 Guarantee::I3,
                 step,
                 Some(dev),
                 Some(path),
                 format!(
-                    "the synced tree to take up content {hash} only when the device's file and Hearth's entry both had it (3.17, R27)"
+                    "the synced tree to take up content {hash} only when the device's file and Hearth's entry both had it (3.17, R27, R50)"
                 ),
-                format!("held by the disk so far: {on_disk}; by Hearth so far: {on_hearth}"),
+                format!(
+                    "Hearth's entry {id} has held it: {hearth_had}; the device's file at that path holds it: {file_has}"
+                ),
             ));
         }
     }
     out
 }
 
-/// What is wrong with a carried-out write's condition, if anything.
-fn write_condition_problem(w: &Write) -> Option<(String, String)> {
-    let found = format!(
-        "condition {:?} with Hearth holding {:?}",
-        w.condition, w.before
-    );
+/// What is wrong with a carried-out write's condition, if anything,
+/// against what Hearth held for its entry just before (`hearth`).
+fn write_condition_problem(w: &Write, hearth: &PathTree) -> Option<(String, String)> {
+    let held = written_entry(w, hearth);
+    let found = format!("condition {:?} with Hearth holding {held:?}", w.condition);
     let file_version = |held: &Hash| -> Option<(String, String)> {
         match &w.condition {
             Some(Condition::Version(v)) if v == held => None,
@@ -791,28 +1149,42 @@ fn write_condition_problem(w: &Write) -> Option<(String, String)> {
             )),
         }
     };
-    match (&w.op, &w.before) {
-        (WriteOp::CreateFile | WriteOp::Mkdir, None) => (w.condition != Some(Condition::Absent))
-            .then(|| ("the create to carry If-None-Match: *".into(), found.clone())),
-        (WriteOp::CreateFile | WriteOp::Mkdir, Some(held)) => Some((
-            format!("no create over an existing file ({held})"),
-            found.clone(),
-        )),
-        (WriteOp::Replace | WriteOp::DeleteFile | WriteOp::Move(_), Some(held)) => {
-            file_version(held)
+    match (&w.op, held) {
+        (WriteOp::CreateFile | WriteOp::Mkdir, _) => match hearth.get(&w.path) {
+            None => (w.condition != Some(Condition::Absent))
+                .then(|| ("the create to carry If-None-Match: *".into(), found.clone())),
+            Some(there) => Some((
+                format!("no create over an existing entry ({there:?})"),
+                found.clone(),
+            )),
+        },
+        (WriteOp::Replace | WriteOp::DeleteFile | WriteOp::Move(_), Some((_, Some(held)))) => {
+            file_version(&held)
         }
-        (WriteOp::Move(_), None) => (w.condition != Some(Condition::Seq))
+        (WriteOp::Move(_), Some((_, None))) => (w.condition != Some(Condition::Seq))
             .then(|| ("a folder's move to carry its seq".into(), found.clone())),
-        (WriteOp::DeleteFolder, _) => (w.condition != Some(Condition::UnchangedSince)).then(|| {
+        (WriteOp::DeleteFolder, Some((_, None))) => (w.condition
+            != Some(Condition::UnchangedSince))
+        .then(|| {
             (
                 "a folder's delete to carry the unchanged-since condition".into(),
                 found.clone(),
             )
         }),
-        (WriteOp::Replace | WriteOp::DeleteFile, None) => Some((
-            "a replace or delete to name a file Hearth held".into(),
+        (WriteOp::Replace, Some((_, None))) => {
+            Some(("a replace to name a file".into(), found.clone()))
+        }
+        // A file's delete of a folder, or a folder's delete of a file.
+        (WriteOp::DeleteFolder | WriteOp::DeleteFile, Some(_)) => Some((
+            "a delete to name an entry of its kind".into(),
             found.clone(),
         )),
+        (WriteOp::Replace | WriteOp::DeleteFile | WriteOp::Move(_) | WriteOp::DeleteFolder, None) => {
+            Some((
+                "a write to name an entry Hearth held (3.17, R50)".into(),
+                found.clone(),
+            ))
+        }
     }
 }
 
@@ -824,13 +1196,13 @@ fn write_condition_problem(w: &Write) -> Option<(String, String)> {
 ///
 /// Observable consequence: every file at a real name, on every disk and
 /// on Hearth, at every step, holds a content some person saved (or that
-/// was there at the start). A content nobody saved is a torn or altered
-/// one. On Hearth that is I5 (it committed bytes it should have refused);
-/// on a device it is I5 when an altered download was injected there
-/// before, else I4.
+/// was there at the start, or that a backend act wrote). A content nobody
+/// saved is a torn or altered one. On Hearth that is I5 (it committed
+/// bytes it should have refused); on a device it is I5 when an altered
+/// download was injected there before, else I4.
 #[must_use]
 pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
-    let mut known = everywhere(&trace.start);
+    let mut known: BTreeSet<Hash> = all_contents(&trace.start);
     let mut corrupted: BTreeSet<&str> = BTreeSet::new();
     let mut out = Vec::new();
     for (i, step) in trace.steps.iter().enumerate() {
@@ -853,10 +1225,16 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
             } => {
                 corrupted.insert(device);
             }
-            Event::Admin(AdminOp::ShareArrive { .. } | AdminOp::Restore) => {
-                // A share's content and a restored backup were saved by
-                // people before (they come from Hearth's own past).
-                known.extend(everywhere(&step.after));
+            // A share's content and a restored backup were saved by
+            // people before (they come from Hearth's own past); a backend
+            // act writes what it writes (R37, R52).
+            Event::Admin(
+                AdminOp::ShareArrive { .. }
+                | AdminOp::Restore
+                | AdminOp::BackendEdit { .. }
+                | AdminOp::BackendRetype { .. },
+            ) => {
+                known.extend(all_contents(&step.after));
             }
             _ => {}
         }
@@ -899,6 +1277,19 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
     out
 }
 
+/// Every content of a snapshot at real names, on Hearth and on every
+/// disk, and in what Hearth kept and the devices' own places.
+fn all_contents(s: &Snapshot) -> BTreeSet<Hash> {
+    let mut out: BTreeSet<Hash> = s.server.tree.hash_counts().into_keys().collect();
+    out.extend(s.server.kept.values().flatten().cloned());
+    for d in s.devices.values() {
+        out.extend(d.tree.hash_counts().into_keys());
+        out.extend(d.recovered.iter().cloned());
+        out.extend(d.trash.iter().map(|(_, h)| h.clone()));
+    }
+    out
+}
+
 /// The contents a person's act brings into the world.
 #[must_use]
 pub fn act_content(
@@ -922,6 +1313,25 @@ pub fn act_content(
             .into_iter()
             .collect(),
         Act::Mkdir { .. } | Act::Rename { .. } | Act::Delete { .. } => Vec::new(),
+    }
+}
+
+/// The act on Hearth a backend act amounts to for the person's tree (the
+/// scanner announces it like any change: R37, R52): an edit, a delete, a
+/// type change. `None` for an admin act that is not one.
+#[must_use]
+pub fn backend_act(op: &AdminOp) -> Option<Act> {
+    match op {
+        AdminOp::BackendEdit { path, content } => Some(Act::Edit {
+            path: path.clone(),
+            content: content.clone(),
+        }),
+        AdminOp::BackendDelete { path } => Some(Act::Delete { path: path.clone() }),
+        AdminOp::BackendRetype { path, content } => Some(Act::Retype {
+            path: path.clone(),
+            content: content.clone(),
+        }),
+        _ => None,
     }
 }
 
@@ -987,17 +1397,21 @@ pub fn find_by_nfc<'a>(tree: &'a PathTree, path: &str) -> Option<&'a Kind> {
     })
 }
 
-/// I6 (sync.md 2 and 3.11; 3.17, R22): "A missing, empty or unmounted
-/// sync root is never read as 'the person deleted everything'"; and
-/// after a restored server (a changed epoch, an answer that cannot be
-/// true) "the device resyncs that mount as after a lost database ...
-/// Nothing is deleted on either side and nothing is replaced without
-/// both contents being kept."
+/// I6 (sync.md 2 and 3.11; 3.17, R5, R22): "A missing, empty or
+/// unmounted sync root is never read as 'the person deleted
+/// everything'"; after a restored server (a changed epoch, an answer
+/// that cannot be true) "the device resyncs that mount as after a lost
+/// database ... Nothing is deleted on either side and nothing is
+/// replaced without both contents being kept"; and a confirmed replaced
+/// root "is synced as after a lost database ... Nothing is deleted on
+/// either side because of it".
 ///
 /// Checked: while a device's root is missing or replaced, its engine
 /// deletes and moves nothing on Hearth, and removes nothing from Hearth's
-/// tree. And between a restore and the next settled point every device
-/// is held to a resync without history ([`resync_without_history`]).
+/// tree. From a restore, and from the confirmation of a replaced root,
+/// to the next settled point the devices concerned are held to a resync
+/// without history ([`resync_without_history`]; the model's review, note
+/// 20: the finding then names the ruling).
 #[must_use]
 pub fn check_i6(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -1012,13 +1426,11 @@ pub fn check_i6(trace: &Trace) -> Vec<Violation> {
         if b.root == RootState::Present {
             continue;
         }
-        if let Some((_, r)) = request(&step.event)
-            && let RequestKind::Write(w) = &r.kind
+        if let Some((_, w)) = carried_write(&step.event)
             && matches!(
                 w.op,
                 WriteOp::DeleteFile | WriteOp::DeleteFolder | WriteOp::Move(_)
             )
-            && matches!(r.outcome, Outcome::Done | Outcome::AnswerLost)
         {
             out.push(violation(
                 Guarantee::I6,
@@ -1042,31 +1454,51 @@ pub fn check_i6(trace: &Trace) -> Vec<Violation> {
             }
         }
     }
-    out.extend(resync_without_history(trace, Guarantee::I6, |event| {
-        matches!(event, Event::Admin(AdminOp::Restore)).then(|| {
-            trace
-                .scenario
-                .devices
-                .iter()
-                .map(|d| d.name.as_str())
-                .collect()
-        })
-    }));
+    out.extend(resync_without_history(
+        trace,
+        Guarantee::I6,
+        |i, event| match event {
+            Event::Admin(AdminOp::Restore) => Some(
+                trace
+                    .scenario
+                    .devices
+                    .iter()
+                    .map(|d| d.name.as_str())
+                    .collect(),
+            ),
+            Event::Confirm { device }
+                if trace
+                    .before(i)
+                    .device(device)
+                    .is_some_and(|d| d.root == RootState::Replaced) =>
+            {
+                Some(vec![device.as_str()])
+            }
+            _ => None,
+        },
+    ));
     out
 }
 
-/// What one device has seen since it lost its history (its database, or
-/// the server's past: a restore).
+/// What one device has seen since it lost its history (its database, the
+/// server's past at a restore, or its root replaced).
 #[derive(Debug, Default)]
 struct SinceLoss<'a> {
     /// The contents Hearth's current files have held since then.
     on_hearth: BTreeSet<&'a Hash>,
+    /// The contents the device's synced tree has taken up since then: by
+    /// an adoption of equal contents, a verified download or an answered
+    /// upload (R48: "An entry enters it only by an adoption ..., made
+    /// after the loss").
+    adopted: BTreeSet<Hash>,
     /// The contents this device's person replaced, deleted or took out
-    /// of sync since then.
+    /// of sync since then, after the engine had taken them up (R48:
+    /// "after the engine had adopted, downloaded or uploaded it since the
+    /// loss").
     by_person: BTreeSet<Hash>,
     /// Hearth's tree as last read into `on_hearth` (snapshots share the
     /// trees that did not change).
-    read: Option<&'a crate::trace::Shared>,
+    read: Option<&'a Shared>,
 }
 
 /// The files an act on a device's disk takes out of what that device
@@ -1105,33 +1537,33 @@ fn taken_out_of_sync(trace: &Trace, device: &str, act: &Act, before: &Snapshot) 
     out
 }
 
-/// A resync without history (I12; 3.17, R5 and R22): from the event that
-/// takes a device's history (`starts` names the devices it concerns)
-/// until the next settled point, "nothing is deleted on either side and
-/// nothing is replaced without both contents being kept". The device
-/// "cannot tell 'deleted here' from 'never had it'" (R13), so what it
-/// may still take away is only what follows from news it got since.
+/// A resync without history (I12; 3.17, R5, R13, R22, R48): from the
+/// event that takes a device's history (`starts` names the devices it
+/// concerns, for step `i`) until the next settled point. "After the loss
+/// the mount's synced tree is empty. An entry enters it only by an
+/// adoption of equal contents, a verified download or an answered
+/// upload, made after the loss. From then on I2 and R27 are the whole
+/// rule", which a judge sees, from the loss to the next settled point,
+/// as R48's two points made exact:
 ///
-/// Checked at every engine step of such a device, and reported under
-/// `guarantee`:
+/// - "a content leaves a disk's real names by the engine's hand only if
+///   Hearth's current files hold it, or have held it at some moment
+///   since the loss". Hearth's versions and trash are not enough: a
+///   restored Hearth does not have what it kept after the backup, and
+///   the computer's trash is no place for the newer bytes either;
+/// - "a content is removed from Hearth's current files by a device's
+///   request only if it is still among them afterwards (a move), or that
+///   device's person replaced, deleted or took out of sync that item
+///   after the engine had adopted, downloaded or uploaded it since the
+///   loss". So a delete or an edit made before the loss and not sent is
+///   never sent: the file comes back (R13), or the edit goes up as a
+///   conflict copy (R22 part 2).
 ///
-/// - a content that leaves the real names of its disk is among Hearth's
-///   current files now, or has been since the loss (then someone has
-///   replaced or deleted it on Hearth since, and this is the ordinary
-///   delete or download; seed 8005). Hearth's versions and trash are not
-///   enough: after a restore "the newer bytes [would be] held on the
-///   word that Hearth 'keeps a version', which the restored Hearth does
-///   not";
-/// - a content its request removes from Hearth's current files is one
-///   this device's own person replaced, deleted or took out of sync
-///   since the loss, or is still among Hearth's current files after the
-///   request. A delete or an edit made before the loss and not sent by
-///   then is not known as one any more: the file comes back, or gets a
-///   conflict copy.
+/// Reported under `guarantee`.
 fn resync_without_history<'a>(
     trace: &'a Trace,
     guarantee: Guarantee,
-    starts: impl Fn(&'a Event) -> Option<Vec<&'a str>>,
+    starts: impl Fn(usize, &'a Event) -> Option<Vec<&'a str>>,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut since: BTreeMap<&str, SinceLoss<'a>> = BTreeMap::new();
@@ -1151,7 +1583,7 @@ fn resync_without_history<'a>(
                 seen.read = Some(tree);
             }
         }
-        if let Some(devices) = starts(&step.event) {
+        if let Some(devices) = starts(i, &step.event) {
             for device in devices {
                 since.insert(device, SinceLoss::default());
             }
@@ -1164,8 +1596,12 @@ fn resync_without_history<'a>(
                 applied: true,
             } => {
                 if let Some(seen) = since.get_mut(device.as_str()) {
-                    seen.by_person
-                        .extend(taken_out_of_sync(trace, device, act, before));
+                    let gone = taken_out_of_sync(trace, device, act, before);
+                    let adopted: Vec<Hash> = gone
+                        .into_iter()
+                        .filter(|h| seen.adopted.contains(h))
+                        .collect();
+                    seen.by_person.extend(adopted);
                 }
             }
             _ => {}
@@ -1173,9 +1609,11 @@ fn resync_without_history<'a>(
         let Some(dev) = engine_device(&step.event) else {
             continue;
         };
-        let (Some(seen), Some(b), Some(a)) =
-            (since.get(dev), before.device(dev), step.after.device(dev))
-        else {
+        let (Some(seen), Some(b), Some(a)) = (
+            since.get_mut(dev),
+            before.device(dev),
+            step.after.device(dev),
+        ) else {
             continue;
         };
         let hearth_after = &step.after.server.tree;
@@ -1191,26 +1629,30 @@ fn resync_without_history<'a>(
                         i,
                         Some(dev),
                         Some(path),
-                        "without its history a device removes or replaces no file whose content Hearth's current files lack (3.17, R22; I12)".into(),
+                        "without its history a device removes or replaces no file whose content Hearth's current files lack (3.17, R22, R48; I12)".into(),
                         format!("content {h} left the device's real names"),
                     ));
                 }
             }
         }
-        if let Some((_, r)) = request(&step.event)
-            && let RequestKind::Write(w) = &r.kind
-            && matches!(r.outcome, Outcome::Done | Outcome::AnswerLost)
-        {
-            for (path, h) in removed_by_write(w, &before.server.tree) {
+        if let Some((_, w)) = carried_write(&step.event) {
+            for (path, _, h) in removed_by_write(w, &before.server.tree) {
                 if !seen.by_person.contains(&h) && !hearth_after.holds(&h) {
                     out.push(violation(
                         guarantee,
                         i,
                         Some(dev),
                         Some(&path),
-                        "without its history a device removes from Hearth only what its person replaced or deleted since (3.17, R13, R22; I12)".into(),
+                        "without its history a device removes from Hearth only what its person replaced or deleted after the engine took it up since (3.17, R13, R22, R48; I12)".into(),
                         format!("{:?} removed content {h}", w.op),
                     ));
+                }
+            }
+        }
+        if !std::sync::Arc::ptr_eq(&b.synced, &a.synced) {
+            for h in a.synced.entries.values().filter_map(Kind::hash) {
+                if !b.synced.holds(h) {
+                    seen.adopted.insert(h.clone());
                 }
             }
         }
@@ -1220,95 +1662,163 @@ fn resync_without_history<'a>(
 
 /// The listing codes whose item a settled device may try again on its
 /// slow timer (3.17, R25: "an item it lists as waiting for a lock, quota
-/// or the scanner"; sync.md 3.10). Not `refused:virus` ("do not retry
-/// until its content changes", sync-api 14.2) and not `refused:forbidden`.
+/// or the scanner"; R46). Not `refused:virus` ("do not retry until its
+/// content changes", sync-api 14.2) and not `refused:forbidden`.
 const SLOW_RETRY_CODES: [&str; 3] = [
     "refused:locked",
     "refused:quota",
     "refused:scan_unavailable",
 ];
 
-/// What a settled device may send (3.17, R25): "nothing but:
+/// The listed item a settled device's request is a slow retry of (3.17,
+/// R25, R46): a write to Hearth (an upload's bytes, or a write of
+/// sync-api 9) at or below a path the device lists with one of
+/// [`SLOW_RETRY_CODES`], given as that listing's Hearth path and its
+/// code. `None` for a request that is no such retry: a download, a read
+/// (the feed, a tree, the mounts, the hello, the hash check), a write
+/// elsewhere.
+fn slow_retry_of(kind: &RequestKind, device: Option<&DeviceView>) -> Option<(String, String)> {
+    let path = match kind {
+        RequestKind::Upload { path, .. } => path,
+        RequestKind::Write(w) => &w.path,
+        _ => return None,
+    };
+    let d = device?;
+    let listings = Listings::of(d);
+    d.listed.iter().find_map(|(at, code)| {
+        if !SLOW_RETRY_CODES.contains(&code.as_str()) {
+            return None;
+        }
+        let listed = match at {
+            ListedAt::Hearth(listed) => listed.clone(),
+            ListedAt::Device(listed) => listings.to_hearth(listed),
+            ListedAt::Recovered(_) => return None,
+        };
+        is_within(path, &listed).then(|| (listed, code.clone()))
+    })
+}
+
+/// What a settled device may send (3.17, R25 and R46): "nothing but:
 /// `/sync/wait`, again each time one ends; `/sync/ack`, once per mount
 /// after its last batch; the token's rotation when it is due; and the
 /// slow timer's retry of an item it lists as waiting for a lock, quota
-/// or the scanner". A read of the feed, the tree, the mounts or the
-/// hello there is against I7, and so is anything else.
-///
-/// This answers for one request by its kind; how often an ack or a
-/// rotation may come is counted by the caller ([`Quiet`]). A retry is a
-/// write to Hearth (an upload, or a write of sync-api 9) at or below a
-/// path the device lists with one of [`SLOW_RETRY_CODES`]; a download is
-/// never one (a lock, the quota and the scanner refuse writes only).
-fn settled_may_send(kind: &RequestKind, device: Option<&DeviceView>) -> bool {
-    let waits = |path: &str| {
-        device.is_some_and(|d| {
-            let listings = Listings::of(d);
-            d.listed.iter().any(|(at, code)| {
-                SLOW_RETRY_CODES.contains(&code.as_str())
-                    && match at {
-                        ListedAt::Hearth(listed) => is_within(path, listed),
-                        ListedAt::Device(listed) => is_within(path, &listings.to_hearth(listed)),
-                        ListedAt::Held(_) => false,
-                    }
-            })
-        })
-    };
-    match kind {
-        RequestKind::Wait | RequestKind::Ack | RequestKind::TokenRotation => true,
-        RequestKind::Upload { path, .. } => waits(path),
-        RequestKind::Write(w) => waits(&w.path),
-        RequestKind::Download { .. }
-        | RequestKind::Changes
-        | RequestKind::Tree
-        | RequestKind::Mounts
-        | RequestKind::Other(_) => false,
-    }
-}
-
-/// What the devices have sent since the run settled, for the two
-/// requests R25 allows a bounded number of times: "`/sync/ack`, once per
-/// mount after its last batch; the token's rotation when it is due".
-/// (The last batch may have been acknowledged before the runner declared
-/// the run settled, so fewer is right too.)
+/// or the scanner". Counted per device from the settled point until an
+/// event gives that device something to do ([`check_i7_quiescence`]).
 #[derive(Debug, Default)]
 struct Quiet {
-    /// Whether the run is settled and nothing has happened since that
-    /// gives a device anything to do.
-    on: bool,
-    /// Acks per device since then.
+    /// The devices that are settled and have had nothing to do since.
+    on: BTreeSet<String>,
+    /// Acks per device since its settled point.
     acks: BTreeMap<String, usize>,
-    /// Token rotations per device since then.
+    /// Token rotations per device since its settled point.
     rotations: BTreeMap<String, usize>,
+    /// Per device, the item its last request was a retry of: the
+    /// requests of one write (a session's start, chunks, finish) are one
+    /// attempt.
+    attempting: BTreeMap<String, Option<String>>,
+    /// Per device, an item whose retry was refused again: "followed by no
+    /// other request" for it until the device waits.
+    refused_again: BTreeMap<String, Option<String>>,
+    /// Per (device, listed item), the times attempts began (R46: "at most
+    /// once per period of the slow timer").
+    attempts: BTreeMap<(String, String), Vec<i64>>,
 }
 
 impl Quiet {
-    /// What is wrong with `request` from `device` while quiet, if
-    /// anything. `mounts` is how many mounts the person has.
+    /// The devices settle: everything counted starts again.
+    fn settle(&mut self, devices: impl Iterator<Item = String>) {
+        *self = Quiet {
+            on: devices.collect(),
+            attempts: std::mem::take(&mut self.attempts),
+            ..Quiet::default()
+        };
+    }
+
+    /// What is wrong with `request` from `device` at `time` while quiet,
+    /// if anything. `mounts` is how many mounts the person has.
     fn problem(
         &mut self,
         device: &str,
         request: &Request,
         view: Option<&DeviceView>,
         mounts: usize,
+        time: i64,
+        cfg: &CheckConfig,
     ) -> Option<&'static str> {
-        if !settled_may_send(&request.kind, view) {
-            return Some(
-                "only the wait, an ack per mount, the token's rotation and the slow retry of a listed item once settled (3.17, R25)",
-            );
-        }
+        let retry = slow_retry_of(&request.kind, view);
+        let previous = self.attempting.insert(
+            device.to_string(),
+            retry.as_ref().map(|(item, _)| item.clone()),
+        );
         match request.kind {
+            RequestKind::Wait => {
+                self.refused_again.remove(device);
+                return None;
+            }
             RequestKind::Ack => {
                 let n = self.acks.entry(device.to_string()).or_insert(0);
                 *n += 1;
-                (*n > mounts).then_some("at most one ack per mount once settled (3.17, R25)")
+                return (*n > mounts)
+                    .then_some("at most one ack per mount once settled (3.17, R25, R46)");
             }
             RequestKind::TokenRotation => {
                 let n = self.rotations.entry(device.to_string()).or_insert(0);
                 *n += 1;
-                (*n > 1).then_some("at most one token rotation once settled (3.17, R25)")
+                return (*n > 1)
+                    .then_some("at most one token rotation once settled (3.17, R25, R46)");
             }
-            _ => None,
+            _ => {}
+        }
+        let Some((item, code)) = retry else {
+            return Some(
+                "only the wait, an ack per mount, the token's rotation and the slow retry of a listed item once settled (3.17, R25, R46)",
+            );
+        };
+        if self
+            .refused_again
+            .get(device)
+            .is_some_and(|r| r.as_deref() == Some(item.as_str()))
+        {
+            return Some(
+                "a retry refused again to be followed by no other request for its item (3.17, R46)",
+            );
+        }
+        // A new attempt: the period since the last ones (one more at a
+        // lock's `until`, which a trace does not show, R46).
+        if previous.flatten().as_deref() != Some(item.as_str()) {
+            let starts = self
+                .attempts
+                .entry((device.to_string(), item))
+                .or_default();
+            let recent = starts
+                .iter()
+                .filter(|t| time - **t < cfg.slow_period_us)
+                .count();
+            starts.push(time);
+            let allowed = if code == "refused:locked" { 2 } else { 1 };
+            if recent >= allowed {
+                return Some(
+                    "each listed item retried at most once per period of the slow timer (3.17, R46)",
+                );
+            }
+        }
+        None
+    }
+
+    /// What the answer to a retry says (R46): "One answered 404, 409 or
+    /// 412 shows that the device's picture is old: that answer is an
+    /// event like a wait's, the device is no longer settled"; one
+    /// answered with the same refusal "changes nothing and is followed by
+    /// no other request".
+    fn answered(&mut self, device: &str, request: &Request) {
+        let Outcome::Refused(status, _) = &request.outcome else {
+            return;
+        };
+        if matches!(status, 404 | 409 | 412) {
+            self.on.remove(device);
+        } else if let Some(Some(item)) = self.attempting.get(device) {
+            self.refused_again
+                .insert(device.to_string(), Some(item.clone()));
         }
     }
 }
@@ -1318,15 +1828,18 @@ impl Quiet {
 /// requests except the feed's wait (quiescence: no sync loops; 3.17, R25
 /// lists exactly what a settled device may send)".
 ///
-/// Checked: after each `Settled`, until the next event that gives a
-/// device something to do, engines send only what R25 allows
-/// ([`settled_may_send`], [`Quiet`]) and change nothing on disk; and the
-/// engine steps run since the last outside event before `Settled` stay
-/// within the bound. A recorded network change gives a device nothing
-/// to do (R25: "it ends its open wait and starts a new one, and nothing
-/// else"), so the run stays quiet through it. A device still paused at
-/// `Settled` is a runner fault (it must confirm first,
-/// docs/model-needs.md).
+/// Checked: after each `Settled`, each device, until an event gives that
+/// device something to do, sends only what R25 and R46 allow ([`Quiet`])
+/// and changes nothing on disk; and the engine steps run since the last
+/// outside event before `Settled` stay within the bound. What gives a
+/// device something to do (the model's review, note 26): its own
+/// person's act, a fault on it, its person's confirmation or "Remove",
+/// and any change on Hearth (a web person's or the operator's act, or
+/// another device's write), which every device may have to fetch; a retry answered 404, 409 or
+/// 412 (R46). A recorded network change gives a device nothing to do
+/// (R25: "it ends its open wait and starts a new one, and nothing
+/// else"). A device still paused at `Settled` is a runner fault (it must
+/// confirm first, docs/model-needs.md).
 #[must_use]
 pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -1357,10 +1870,7 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         ));
                     }
                 }
-                quiet = Quiet {
-                    on: true,
-                    ..Quiet::default()
-                };
+                quiet.settle(step.after.devices.keys().cloned());
             }
             // The runner's own bound was passed before the engines came
             // to rest: "in bounded steps ... (quiescence: no sync loops)".
@@ -1375,16 +1885,31 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
             )),
             Event::Engine { device, action } => {
                 since_outside += 1;
-                if !quiet.on {
+                let before = trace.before(i);
+                // A change on Hearth by one device's engine is news every
+                // other device must fetch.
+                let (b, a) = (&before.server.tree, &step.after.server.tree);
+                if !std::sync::Arc::ptr_eq(b, a) && b != a {
+                    quiet.on.retain(|d| d == device);
+                }
+                if !quiet.on.contains(device) {
                     continue;
                 }
-                let before = trace.before(i);
                 let problem = match action {
                     EngineAction::Request(r) => {
-                        quiet.problem(device, r, before.device(device), before.server.mounts.len())
+                        let found = quiet.problem(
+                            device,
+                            r,
+                            before.device(device),
+                            before.server.mounts.len(),
+                            step.after.time,
+                            cfg,
+                        );
+                        quiet.answered(device, r);
+                        found
                     }
                     EngineAction::Disk(_) => Some("no change on disk once settled"),
-                    EngineAction::Purge | EngineAction::Note(_) => None,
+                    EngineAction::Note(_) => None,
                 };
                 if let Some(expected) = problem {
                     out.push(violation(
@@ -1397,18 +1922,26 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     ));
                 }
             }
-            // "When its host reports that the network changed, it ends
-            // its open wait and starts a new one, and nothing else."
             Event::Fault {
                 fault: FaultOp::NetworkChange,
                 ..
             } => since_outside = 0,
-            Event::Person { .. }
-            | Event::Admin(_)
-            | Event::Fault { .. }
-            | Event::Confirm { .. } => {
+            Event::Person {
+                side: Side::Device(device),
+                ..
+            }
+            | Event::Fault { device, .. }
+            | Event::Confirm { device }
+            | Event::Remove { device, .. } => {
                 since_outside = 0;
-                quiet.on = false;
+                quiet.on.remove(device);
+            }
+            Event::Person {
+                side: Side::Web, ..
+            }
+            | Event::Admin(_) => {
+                since_outside = 0;
+                quiet.on.clear();
             }
         }
     }
@@ -1470,13 +2003,18 @@ pub fn engine_name_top(tree: &PathTree, path: &str, volume: crate::name::Volume)
 /// it stands for (its own path in NFC, or through the pair of an item
 /// kept under another name, R10), each Hearth item answering for one
 /// device item only (two local spellings of one name are two items, R4);
-/// every item on Hearth is on the device so; and the engine's synced
-/// tree records each such item with that content. Names outside sync
-/// (ignored names and the engine's own) are left out on both sides (R16,
-/// R21). The only differences allowed are the ones a
-/// listing explains ([`Listings::explains_device`],
-/// [`Listings::explains_hearth`]); that each listing is true is I10's
-/// business.
+/// every item on Hearth is on the device so; the engine's synced tree
+/// records each such item with that content; and the synced tree holds
+/// nothing else (the model's review, finding 18): every file row is on
+/// Hearth, by its id, and on the device with that content, or is the row
+/// of an item a listing explains (a listed item the device holds keeps
+/// its old synced state, docs/model.md). Names outside sync (ignored
+/// names and the engine's own) are left out on both sides (R16, R21).
+/// The only differences allowed are the ones a listing explains
+/// ([`Listings::explains_device`], [`Listings::explains_hearth`]); that
+/// each listing is true is I10's business. A device whose root is away,
+/// or that the scenario does not name, cannot be judged, and is reported
+/// as the runner's slip (docs/model-needs.md; the review's note 29).
 #[must_use]
 pub fn check_i8(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -1498,10 +2036,19 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
             }
         }
         for (name, d) in &step.after.devices {
-            if d.root != RootState::Present {
+            let spec = trace.scenario.device(name);
+            if d.root != RootState::Present || spec.is_none() {
+                out.push(violation(
+                    Guarantee::Runner,
+                    i,
+                    Some(name),
+                    None,
+                    "every device of the scenario at Settled with its root there (docs/model-needs.md)".into(),
+                    format!("root {:?}, in the scenario: {}", d.root, spec.is_some()),
+                ));
                 continue;
             }
-            let Some(volume) = trace.scenario.device(name).map(|spec| spec.volume) else {
+            let Some(volume) = spec.map(|s| s.volume) else {
                 continue;
             };
             let listings = Listings::of(d);
@@ -1572,27 +2119,66 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     "not held, not listed".into(),
                 ));
             }
+            out.extend(synced_rows_unexplained(i, name, d, server, &listings));
         }
     }
     out
 }
 
-/// I9 (sync.md 2 and 3.5.1): "A conflict produces exactly one conflict
-/// copy per losing version, with a name that says so, and conflict copies
-/// themselves sync as ordinary files (no conflict copies of conflict
-/// copies while nothing else changes)."
-///
-/// Checked at every `Settled`: no content is on Hearth more often than
-/// people made it (a second copy of one losing version, or a copy of a
-/// copy, breaks this), allowing for the files a resync without history
-/// (restore, deleted database) must bring back as they are; and every
-/// name the engine made that reads as a conflict copy is well formed and
-/// names a device of the run. (That each losing version is there at all
-/// is I1, checked in [`crate::outcome`].)
+/// The review's finding 18: the file rows of `d`'s synced tree that are
+/// not on both sides with their content (Hearth by the row's id, the
+/// device at a path that stands for the row's) and that no listing
+/// explains. Such a row reads as the person's delete at the next merge
+/// (seed 8712); I8 names it where it arises.
+fn synced_rows_unexplained(
+    step: usize,
+    device: &str,
+    d: &DeviceView,
+    server: &PathTree,
+    listings: &Listings<'_>,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (row, kind) in &d.synced.entries {
+        let Some(h) = kind.hash() else { continue };
+        let hearth_path = d.synced.id_at(row).and_then(|id| server.path_of(id));
+        let on_hearth = hearth_path.is_some_and(|p| server.hash_at(p) == Some(h));
+        let here: Vec<&String> = d
+            .tree
+            .entries
+            .keys()
+            .filter(|q| nfc_path(q) == *row || listings.to_hearth(q) == *row)
+            .collect();
+        let on_device = here.iter().any(|q| d.tree.hash_at(q) == Some(h));
+        if on_hearth && on_device {
+            continue;
+        }
+        let explained = here.iter().any(|q| listings.explains_device(q))
+            || listings.explains_hearth(row)
+            || hearth_path.is_some_and(|p| listings.explains_hearth(p));
+        if !explained {
+            out.push(violation(
+                Guarantee::I8,
+                step,
+                Some(device),
+                Some(row),
+                format!("every row of the synced tree on Hearth and on the device with its content ({h}), or its item listed"),
+                format!("on Hearth by its id: {on_hearth}; on the device: {on_device}"),
+            ));
+        }
+    }
+    out
+}
+
+/// I9 (sync.md 2 and 3.5.1), the part about names: "A conflict produces
+/// exactly one conflict copy per losing version, with a name that says
+/// so". Checked at every `Settled`: every name the engine made that reads
+/// as a conflict copy is well formed and names a device of the run. (How
+/// often a content may be on Hearth, which bounds the copies, is counted
+/// with the versions in [`crate::outcome`]; that each losing version is
+/// there at all is I1.)
 #[must_use]
 pub fn check_i9(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
-    let mut allowance: BTreeMap<Hash, usize> = trace.start.server.tree.hash_counts();
     let mut person_names: BTreeSet<String> = BTreeSet::new();
     let labels: BTreeSet<String> = trace
         .scenario
@@ -1600,22 +2186,13 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
         .iter()
         .map(|d| crate::name::conflict_device_label(&d.name))
         .collect();
-    let mut last_disk: BTreeMap<&String, &crate::trace::Shared> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
-        for (name, d) in &step.after.devices {
-            if d.root == RootState::Present {
-                last_disk.insert(name, &d.tree);
-            }
-        }
         match &step.event {
             Event::Person {
                 act,
-                side,
                 applied: true,
+                ..
             } => {
-                for h in act_content(&trace.scenario.devices, act, side, trace.before(i)) {
-                    *allowance.entry(h).or_insert(0) += 1;
-                }
                 if let Act::Create { path, .. }
                 | Act::Rename { to: path, .. }
                 | Act::Copy { to: path, .. }
@@ -1624,42 +2201,7 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
                     person_names.insert(nfc(base_name(path)));
                 }
             }
-            Event::Admin(AdminOp::Restore | AdminOp::ShareArrive { .. }) => {
-                for d in step.after.devices.values() {
-                    for (h, n) in d.tree.hash_counts() {
-                        *allowance.entry(h).or_insert(0) += n;
-                    }
-                }
-                for (h, n) in step.after.server.tree.hash_counts() {
-                    *allowance.entry(h).or_insert(0) += n;
-                }
-            }
-            Event::Fault {
-                device,
-                fault: FaultOp::DbDeleted,
-            } => {
-                // The disk as last seen: the root may be away just now,
-                // and its files come back with it (seed 2650).
-                if let Some(disk) = last_disk.get(device) {
-                    for (h, n) in disk.hash_counts() {
-                        *allowance.entry(h).or_insert(0) += n;
-                    }
-                }
-            }
             Event::Settled => {
-                for (h, n) in step.after.server.tree.hash_counts() {
-                    let allowed = allowance.get(&h).copied().unwrap_or(0);
-                    if n > allowed {
-                        out.push(violation(
-                            Guarantee::I9,
-                            i,
-                            None,
-                            None,
-                            format!("content {h} on Hearth at most {allowed} times (once per version people made)"),
-                            format!("{n} files hold it"),
-                        ));
-                    }
-                }
                 for path in step.after.server.tree.entries.keys() {
                     let name = base_name(path);
                     if !name.contains(" (conflict ") || person_names.contains(name) {
@@ -1689,7 +2231,7 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
 /// on the side that has them, are listed with the reason, and never block
 /// other items."
 ///
-/// Checked, in four parts:
+/// Checked, in these parts:
 ///
 /// - At every settled point each listing is true of its item
 ///   ([`crate::listing::is_true`]): a reason the documents give, on the
@@ -1698,19 +2240,25 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
 ///   is listed (3.17, R16), except that every entry on Hearth with one of
 ///   the engine's own names must be (R21 part 1:
 ///   [`unlisted_engine_names`]); a folder the device's person deleted
-///   that is back for what Hearth holds in it is listed (R21 part 3:
-///   [`unlisted_kept_folders`]); and every name on Hearth is one a person
-///   gave or a conflict copy name (R15: the engine invents no names).
+///   that is back for what Hearth holds in it is listed for as long as
+///   R49 requires ([`unlisted_kept_folders`]); every content in
+///   `recovered/` is listed `recovered` (R17); and every name on Hearth
+///   and on each device is one a person gave, a conflict copy name, or a
+///   transient swap name that device lists `swap_interrupted` (R15, R53;
+///   the review's note 41 for the devices).
 /// - At every engine step, an item that stays listed through that run of
 ///   the device's engine is left untouched ([`touched_listed_items`]),
 ///   and so is everything outside sync, on its disk and on Hearth, listed
-///   or not ([`outside_sync_touched`]).
+///   or not ([`outside_sync_touched`]); nothing leaves `recovered/` (R17,
+///   R52: "never removed by the engine"); and a departed share's folder
+///   on the device stays exactly as it was (R6; [`DepartedShares`]).
 /// - At every engine step, a folder newly listed `no_longer_shared` is
 ///   that of a mount that left (R6). A mount that is still the person's
 ///   is never listed so, whatever failed (R31: "absent from the mounts
 ///   answer means gone, and only that").
 /// - That listed items block nothing is the convergence of everything
 ///   else, which I8 checks with only listed items excused.
+#[must_use]
 pub fn check_i10(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut history = History::default();
@@ -1725,8 +2273,11 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
         given.extend(m.path.split('/').map(nfc));
     }
     let mut deleted = DeletedFolders::default();
+    let mut departed = DepartedShares::default();
     for (i, step) in trace.steps.iter().enumerate() {
+        let before = trace.before(i);
         deleted.note(trace, i);
+        departed.note(trace, i);
         if let Event::Person { act, .. } = &step.event {
             let paths: Vec<&String> = match act {
                 Act::Create { path, .. }
@@ -1738,9 +2289,25 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
             };
             given.extend(paths.into_iter().flat_map(|p| p.split('/').map(nfc)));
         }
-        history.note(&step.event, &trace.before(i).server, &step.after.server);
+        // The names a share brings when it arrives were given by its
+        // owner (the review's finding 21), as the other checkers take in
+        // its contents.
+        for mount in step.after.server.mounts.keys() {
+            if !before.server.mounts.contains_key(mount) {
+                given.extend(
+                    step.after
+                        .server
+                        .tree
+                        .entries
+                        .keys()
+                        .filter(|p| is_within(p, mount))
+                        .flat_map(|p| p.split('/').map(nfc)),
+                );
+            }
+        }
+        history.note(&step.event, &before.server, &step.after.server);
         if matches!(step.event, Event::Settled) {
-            out.extend(invented_names(i, &step.after.server.tree, &given));
+            out.extend(invented_names(i, None, &step.after.server.tree, &given, None));
             for (name, d) in &step.after.devices {
                 let Some(spec) = trace.scenario.device(name) else {
                     continue;
@@ -1754,34 +2321,61 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
                 };
                 out.extend(untrue_listings(i, &facts));
                 out.extend(unlisted_engine_names(i, &facts));
-                if let Some(folders) = deleted.by_device.get(name.as_str()) {
-                    out.extend(unlisted_kept_folders(i, &facts, folders));
-                }
+                out.extend(unlisted_recovered(i, &facts));
+                out.extend(unlisted_kept_folders(i, &facts, &deleted.of(name)));
+                out.extend(unlisted_swap_names(i, &facts));
+                out.extend(invented_names(
+                    i,
+                    Some(name),
+                    &d.tree,
+                    &given,
+                    Some(spec.volume),
+                ));
             }
-            deleted.by_device.clear();
+            deleted.settled(&step.after);
         }
         if let Some(dev) = engine_device(&step.event) {
             out.extend(touched_listed_items(trace, i, dev));
             out.extend(outside_sync_touched(trace, i, dev));
             out.extend(listed_gone_while_present(trace, i, dev, &history));
+            out.extend(departed.touched(trace, i, dev));
+            if let (Some(b), Some(a)) = (before.device(dev), step.after.device(dev)) {
+                for h in b.recovered.difference(&a.recovered) {
+                    out.push(violation(
+                        Guarantee::I10,
+                        i,
+                        Some(dev),
+                        None,
+                        format!("recovered content {h} never removed by the engine (3.17, R17, R52)"),
+                        "it left .hearthsync/recovered/".into(),
+                    ));
+                }
+            }
         }
     }
     out
 }
 
-/// Per device, the folders (paths in NFC) its person deleted since the
-/// last settled point, kept only as long as nobody has made anything at
-/// or inside that path since and no history was lost: only then is a
-/// folder found there again the one that was kept (R21 part 3), and not
-/// one somebody made anew.
+/// Per device, the folders (paths in NFC) its person deleted for which
+/// 3.17, R21 part 3 and R49 require the listing `kept_for_ignored` while
+/// they are back on the device for what Hearth holds in them: "from the
+/// person's delete until the folder is no longer empty on the device, or
+/// the database is lost, or the mount is resynced without history,
+/// whichever comes first". A folder made anew at that path by anyone is
+/// another folder, and ends it too.
 #[derive(Debug, Default)]
-struct DeletedFolders<'a> {
-    by_device: BTreeMap<&'a str, BTreeSet<String>>,
+struct DeletedFolders {
+    by_device: BTreeMap<String, BTreeSet<String>>,
 }
 
-impl<'a> DeletedFolders<'a> {
+impl DeletedFolders {
+    /// The folders `device` must list, if back.
+    fn of(&self, device: &str) -> BTreeSet<String> {
+        self.by_device.get(device).cloned().unwrap_or_default()
+    }
+
     /// Takes note of step `i` of the trace.
-    fn note(&mut self, trace: &'a Trace, i: usize) {
+    fn note(&mut self, trace: &Trace, i: usize) {
         match &trace.steps[i].event {
             Event::Person {
                 side,
@@ -1794,7 +2388,7 @@ impl<'a> DeletedFolders<'a> {
                         .is_some_and(Kind::is_folder);
                     if was_folder && let Side::Device(device) = side {
                         self.by_device
-                            .entry(device.as_str())
+                            .entry(device.clone())
                             .or_default()
                             .insert(nfc_path(path));
                     }
@@ -1811,15 +2405,139 @@ impl<'a> DeletedFolders<'a> {
                 }
                 Act::Edit { .. } => {}
             },
-            Event::Admin(_) => self.by_device.clear(),
+            // A restore resyncs every mount without history; a share that
+            // leaves or comes back, its own folder.
+            Event::Admin(AdminOp::Restore) => self.by_device.clear(),
+            Event::Admin(AdminOp::ShareLeave { path } | AdminOp::ShareArrive { path }) => {
+                let mount = nfc_path(path);
+                for folders in self.by_device.values_mut() {
+                    folders.retain(|folder| !is_within(folder, &mount));
+                }
+            }
             Event::Fault {
                 device,
                 fault: FaultOp::DbDeleted | FaultOp::RootReplaced,
             } => {
-                self.by_device.remove(device.as_str());
+                self.by_device.remove(device);
             }
             _ => {}
         }
+    }
+
+    /// At a settled point: a folder that is on the device and no longer
+    /// empty there has ended its requirement (R49).
+    fn settled(&mut self, after: &Snapshot) {
+        for (device, folders) in &mut self.by_device {
+            let Some(d) = after.device(device) else {
+                continue;
+            };
+            folders.retain(|folder| {
+                !d.tree
+                    .entries
+                    .keys()
+                    .any(|q| nfc_path(q) != *folder && is_within(&nfc_path(q), folder))
+            });
+        }
+    }
+}
+
+/// The folders of mounts that left, on each device: R6, "its local
+/// folder stays exactly as it is, at its place and under its name, with
+/// everything in it. Nothing is held, renamed or deleted" (the review's
+/// finding 14: nothing judged this). Watched from the step the mount
+/// leaves until it returns, the device's root is replaced, or the
+/// device's person acts at or inside the folder (R6: "The person then
+/// deletes it, moves it out, or chooses 'keep in my files'").
+#[derive(Debug, Default)]
+struct DepartedShares {
+    /// (device, the folder's path as on that disk).
+    watched: BTreeSet<(String, String)>,
+}
+
+impl DepartedShares {
+    /// Takes note of step `i`.
+    fn note(&mut self, trace: &Trace, i: usize) {
+        let before = trace.before(i);
+        let after = &trace.steps[i].after;
+        for mount in before.server.mounts.keys() {
+            if mount.is_empty() || after.server.mounts.contains_key(mount) {
+                continue;
+            }
+            for (device, d) in &after.devices {
+                if let Some(here) = d.tree.entries.keys().find(|p| nfc_path(p) == *mount) {
+                    self.watched.insert((device.clone(), here.clone()));
+                }
+            }
+        }
+        for mount in after.server.mounts.keys() {
+            if !before.server.mounts.contains_key(mount) {
+                self.watched.retain(|(_, folder)| nfc_path(folder) != *mount);
+            }
+        }
+        match &trace.steps[i].event {
+            Event::Person {
+                side: Side::Device(device),
+                act,
+                ..
+            } => {
+                let touched: Vec<&String> = match act {
+                    Act::Create { path, .. }
+                    | Act::Edit { path, .. }
+                    | Act::Mkdir { path }
+                    | Act::Delete { path }
+                    | Act::Retype { path, .. } => vec![path],
+                    Act::Rename { from, to } | Act::Copy { from, to } => vec![from, to],
+                };
+                self.watched.retain(|(d, folder)| {
+                    d != device
+                        || !touched
+                            .iter()
+                            .any(|p| is_within(&nfc_path(p), &nfc_path(folder)))
+                });
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::RootReplaced,
+            } => self.watched.retain(|(d, _)| d != device),
+            _ => {}
+        }
+    }
+
+    /// What engine step `i` of `dev` changed in a watched folder.
+    fn touched(&self, trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
+        let (Some(b), Some(a)) = (
+            trace.before(i).device(dev),
+            trace.steps[i].after.device(dev),
+        ) else {
+            return Vec::new();
+        };
+        if std::sync::Arc::ptr_eq(&b.tree, &a.tree) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (device, folder) in &self.watched {
+            if device != dev {
+                continue;
+            }
+            let inside = |t: &PathTree| -> Vec<(String, Kind)> {
+                t.entries
+                    .iter()
+                    .filter(|(p, _)| is_within(p, folder))
+                    .map(|(p, k)| (p.clone(), k.clone()))
+                    .collect()
+            };
+            if inside(&b.tree) != inside(&a.tree) {
+                out.push(violation(
+                    Guarantee::I10,
+                    i,
+                    Some(dev),
+                    Some(folder),
+                    "a departed share's folder stays exactly as it is, at its place and under its name, with everything in it (3.17, R6)".into(),
+                    "this step changed what is in it".into(),
+                ));
+            }
+        }
+        out
     }
 }
 
@@ -1909,7 +2627,7 @@ fn outside_sync_entries(
 /// - a change of what the device's disk holds under ignored names. The
 ///   engine's own names on a disk are left out here: a trace does not
 ///   show the engine's temporary files, and one found after a lost
-///   database may be moved to the holding area (R14).
+///   database may be moved to `recovered/` (R14, R17).
 fn outside_sync_touched(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
     let step = &trace.steps[i];
     let before = trace.before(i);
@@ -1974,19 +2692,19 @@ fn outside_sync_touched(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
     out
 }
 
-/// R21 part 3: "whatever this device does not sync ... stays on Hearth,
-/// and so do the folders above it. Those folders are then made again on
-/// the device, without what it does not sync, and listed once,
-/// `kept_for_ignored`." Of the folders this device's person deleted
-/// since the last settled point (`deleted`, paths in NFC) and did not
-/// make again, the ones that are back on the device, empty, while
-/// Hearth holds in them something outside sync or something this device
-/// lists as not synced here ([`Listings::kept_on_hearth`]), and that are
-/// not listed so. A folder that stays for an item Hearth refuses writes
-/// to, or the disk denies, is another matter (contract-questions M18
-/// (c); seed 1137). (The other half,
-/// 3.14's folder that stays on the device for its ignored files, needs
-/// no rule of its own: without its listing I8 reports the folder.)
+/// R21 part 3 and R49: "whatever this device does not sync ... stays on
+/// Hearth, and so do the folders above it. Those folders are then made
+/// again on the device, without what it does not sync, and listed once,
+/// `kept_for_ignored`", required "while the cause stands and the device
+/// can know the cause" ([`DeletedFolders`] says how long). Of the folders
+/// this device's person deleted (`deleted`, paths in NFC), the ones that
+/// are back on the device, empty, while Hearth holds in them something
+/// outside sync or something this device lists as not synced here
+/// ([`Listings::kept_on_hearth`]), and that are not listed so. A folder
+/// that stays for an item Hearth refuses writes to, or the disk denies,
+/// is another matter (R44; seed 1137). (The other half, 3.14's folder
+/// that stays on the device for its ignored files, needs no rule of its
+/// own: without its listing I8 reports the folder.)
 fn unlisted_kept_folders(
     step: usize,
     facts: &Facts<'_>,
@@ -2025,12 +2743,78 @@ fn unlisted_kept_folders(
                 step,
                 Some(facts.device_name),
                 Some(path),
-                "a deleted folder that is back for what Hearth holds in it and this device does not sync listed as kept_for_ignored (3.17, R21 part 3)".into(),
+                "a deleted folder that is back for what Hearth holds in it and this device does not sync listed as kept_for_ignored (3.17, R21 part 3, R49)".into(),
                 "not listed".into(),
             ));
         }
     }
     out
+}
+
+/// R17 and R52: what is in `recovered/` "is listed `recovered` once,
+/// and the engine never removes it". At a settled point, the contents of
+/// `recovered/` that the device of `facts` does not list so (an engine
+/// that kept copies of its own there would show here: R52's "A mutant
+/// that keeps a copy in `.hearthsync/` is reported").
+fn unlisted_recovered(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
+    facts
+        .device
+        .recovered
+        .iter()
+        .filter(|h| {
+            facts
+                .device
+                .listed
+                .get(&ListedAt::Recovered((*h).clone()))
+                .map(String::as_str)
+                != Some("recovered")
+        })
+        .map(|h| {
+            violation(
+                Guarantee::I10,
+                step,
+                Some(facts.device_name),
+                None,
+                format!("every content in .hearthsync/recovered/ listed recovered ({h}; 3.17, R17, R52)"),
+                "not listed".into(),
+            )
+        })
+        .collect()
+}
+
+/// R53, point 7: "at a settled point a name on Hearth is the transient
+/// name of a running device only where that device lists it
+/// `swap_interrupted`". The entries of Hearth's tree with a transient
+/// name of the device of `facts` (by its label) that it does not list so.
+fn unlisted_swap_names(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
+    let label = crate::name::conflict_device_label(facts.device_name);
+    facts
+        .server
+        .tree
+        .entries
+        .keys()
+        .filter(|path| {
+            crate::name::parse_swap_name(base_name(path)).is_some_and(|p| p.device == label)
+        })
+        .filter(|path| {
+            facts
+                .device
+                .listed
+                .get(&ListedAt::Hearth((*path).clone()))
+                .map(String::as_str)
+                != Some("swap_interrupted")
+        })
+        .map(|path| {
+            violation(
+                Guarantee::I10,
+                step,
+                Some(facts.device_name),
+                Some(path),
+                "a transient swap name on Hearth at a settled point only where its device lists it swap_interrupted (3.17, R53)".into(),
+                "not listed".into(),
+            )
+        })
+        .collect()
 }
 
 /// R21 part 1: an entry on Hearth with one of the engine's own names "is
@@ -2069,23 +2853,47 @@ fn unlisted_engine_names(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
 }
 
 /// R15 (and 3.8: "The engine never renames a file on Hearth because one
-/// device cannot hold its name"): at a settled point every name on Hearth
-/// is one a person gave on some side, in NFC, or a conflict copy name of
-/// 3.5.1.
-fn invented_names(step: usize, hearth: &PathTree, given: &BTreeSet<String>) -> Vec<Violation> {
+/// device cannot hold its name"; R53, point 7): at a settled point every
+/// name on Hearth is one a person gave on some side, in NFC, or a
+/// conflict copy name of 3.5.1, or the transient name of a swap where
+/// the device that made it lists it `swap_interrupted`. "Since R6 none on
+/// the device either, beyond conflict copies and its own folder and
+/// temporary names" (`device`: the device whose disk `tree` is, with its
+/// volume; `None` for Hearth's tree). A trace leaves the engine's own
+/// names out of a disk; ignored names on a disk are the person's.
+fn invented_names(
+    step: usize,
+    device: Option<&str>,
+    tree: &PathTree,
+    given: &BTreeSet<String>,
+    volume: Option<crate::name::Volume>,
+) -> Vec<Violation> {
     let mut out = Vec::new();
-    for path in hearth.entries.keys() {
+    for path in tree.entries.keys() {
+        // What a disk holds outside sync is the person's own and never
+        // the engine's doing (R16).
+        if volume.is_some_and(|v| outside_sync(tree, path, v)) {
+            continue;
+        }
         for name in path.split('/') {
-            if !given.contains(name) && crate::name::parse_conflict_name(name).is_none() {
-                out.push(violation(
-                    Guarantee::I10,
-                    step,
-                    None,
-                    Some(path),
-                    "only names people gave, or conflict copy names, on Hearth".into(),
-                    format!("the name {name:?}, which nobody gave"),
-                ));
+            let name = nfc(name);
+            if given.contains(&name)
+                || crate::name::parse_conflict_name(&name).is_some()
+                || crate::name::parse_swap_name(&name).is_some()
+            {
+                continue;
             }
+            out.push(violation(
+                Guarantee::I10,
+                step,
+                device,
+                Some(path),
+                format!(
+                    "only names people gave, or conflict copy names, on {} (3.17, R15)",
+                    if device.is_some() { "the device" } else { "Hearth" }
+                ),
+                format!("the name {name:?}, which nobody gave"),
+            ));
         }
     }
     out
@@ -2106,7 +2914,7 @@ fn untrue_listings(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
                 outside_sync(&facts.server.tree, p, facts.volume)
                     && !engine_name_top(&facts.server.tree, p, facts.volume)
             }
-            ListedAt::Held(_) => false,
+            ListedAt::Recovered(_) => false,
         };
         let (expected, wrong) = if outside {
             ("names outside sync in no listing (3.17, R16, R21)", true)
@@ -2160,16 +2968,18 @@ fn moved_back(b: &DeviceView, a: &DeviceView, listed: &str, p: &str, kind: &Kind
 
 /// "Left untouched on the side that has them": what engine step `i` of
 /// `dev` did to items that stay listed through this run of that engine
-/// (an item whose reason ended, because Hearth deleted it or the clash
-/// went, may be acted on in the run that stops listing it).
+/// (an item whose reason ended, because Hearth deleted it, the clash
+/// went or the person pressed "Remove", may be acted on in the run that
+/// stops listing it).
 ///
 /// - A listed device item, and for a folder what is in it, is exactly as
 ///   it was: same place, same kind, same content. Where the listing
 ///   covers the item alone ([`Listings::covers_alone`]), only the item is
 ///   held to that.
 /// - An item kept under another name because this device cannot hold
-///   Hearth's (R10) keeps its place and kind; its content goes on syncing
-///   ("only the name stays behind").
+///   Hearth's (R10, R42) keeps its kind, and its place unless Hearth
+///   moved it to a folder where that name is free (R42, point 4); its
+///   content goes on syncing ("only the name stays behind").
 /// - A Hearth item listed because it waits for its name, or as the
 ///   other end of an item kept back on the device, is not written by
 ///   this device. (One listed for an engine name is outside sync, which
@@ -2194,15 +3004,7 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
         return out;
     };
     let listings = Listings::of(was);
-    let write = match request(&step.event) {
-        Some((_, sent)) if matches!(sent.outcome, Outcome::Done | Outcome::AnswerLost) => {
-            match &sent.kind {
-                RequestKind::Write(write) => Some(write),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
+    let write = carried_write(&step.event).map(|(_, w)| w);
     for (at, code) in &was.listed {
         let reason = Reason::parse(code);
         // A Hearth item that waits for its name is never written by the
@@ -2211,7 +3013,6 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
         // makes it fit is what 3.8 forbids. Everything else is held only
         // while it stays listed through this run.
         let always = match (at, reason) {
-            (ListedAt::Held(_), _) => true,
             // (Unless the device holds the waiting item under another
             // name: then its content goes on syncing, R10.)
             (ListedAt::Hearth(path), Reason::NameClash) => !listings.hearth_end_of_pair(path),
@@ -2273,20 +3074,9 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
                     ));
                 }
             }
-            // R24 (e), R12: a recovered content "is never emptied by the
-            // engine".
-            ListedAt::Held(hash) => {
-                if was.holding.contains(hash) && !now.holding.contains(hash) {
-                    out.push(violation(
-                        Guarantee::I10,
-                        i,
-                        Some(dev),
-                        None,
-                        format!("recovered content {hash} kept in the holding area"),
-                        "emptied".into(),
-                    ));
-                }
-            }
+            // What leaves `recovered/` is judged for every content there
+            // (check_i10), listed or not.
+            ListedAt::Recovered(_) => {}
         }
     }
     out
@@ -2304,7 +3094,9 @@ fn touched_device_item<'a>(
     reason: Reason<'_>,
 ) -> Vec<(&'a String, &'a Kind)> {
     // An item kept under another name because this device cannot hold
-    // Hearth's keeps its place and kind; its content goes on syncing.
+    // Hearth's keeps its kind; its content goes on syncing, and it may
+    // follow Hearth to another folder under the name it has here (R42,
+    // point 4).
     let name_only = match reason {
         Reason::Transient | Reason::Unknown => return Vec::new(),
         Reason::OtherName(hearth) => matches!(
@@ -2327,8 +3119,9 @@ fn touched_device_item<'a>(
         .filter(|(entry, kind)| {
             let kept = if name_only {
                 now.tree
-                    .get(entry)
-                    .is_some_and(|k| k.is_folder() == kind.is_folder())
+                    .entries
+                    .iter()
+                    .any(|(q, k)| base_name(q) == base_name(entry) && k.is_folder() == kind.is_folder())
             } else {
                 now.tree.get(entry) == Some(*kind)
                     || (entry.as_str() != path && moved_back(was, now, path, entry, kind))
@@ -2343,11 +3136,11 @@ fn touched_device_item<'a>(
 /// two want one name there, and by the creation rows of 3.5 ("one side
 /// created a name the other side moved a node to") the file steps aside
 /// as a conflict copy, a rename on Hearth by the device that meets the
-/// clash (3.17, R11). Seen from outside: a move to a conflict copy name
-/// of its own name, with this device's label, in its own folder, after
-/// which another item holds the name on Hearth by the end of this run of
-/// the device's engine (`run_end`; seed 562). A rename that only makes
-/// the item fit this device leaves the name free, and is what 3.8
+/// clash (3.17, R11, R51). Seen from outside: a move to a conflict copy
+/// name of its own name, with this device's label, in its own folder,
+/// after which another item holds the name on Hearth by the end of this
+/// run of the device's engine (`run_end`; seed 562). A rename that only
+/// makes the item fit this device leaves the name free, and is what 3.8
 /// forbids.
 fn steps_aside(write: &Write, path: &str, dev: &str, run_end: &ServerView) -> bool {
     match &write.op {
@@ -2370,6 +3163,7 @@ fn steps_aside(write: &Write, path: &str, dev: &str, run_end: &ServerView) -> bo
 /// never downloads again a content to a path where an earlier download
 /// of it was put in place and is still there. (An upload whose answer
 /// was lost may be repeated: the device cannot know, sync-api 8.5.)
+#[must_use]
 pub fn check_i11(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut uploaded: BTreeSet<(String, String, Hash)> = BTreeSet::new();
@@ -2380,7 +3174,7 @@ pub fn check_i11(trace: &Trace) -> Vec<Violation> {
         };
         let before = trace.before(i);
         match &r.kind {
-            RequestKind::Upload { path, hash } => {
+            RequestKind::Upload { path, hash, .. } => {
                 let key = (dev.to_string(), path.clone(), hash.clone());
                 if uploaded.contains(&key) && before.server.tree.hash_at(path) == Some(hash) {
                     out.push(violation(
@@ -2398,7 +3192,7 @@ pub fn check_i11(trace: &Trace) -> Vec<Violation> {
                     uploaded.insert(key);
                 }
             }
-            RequestKind::Download { path, hash } => {
+            RequestKind::Download { path, hash, .. } => {
                 let key = (dev.to_string(), path.clone(), hash.clone());
                 let still_here = before
                     .device(dev)
@@ -2435,6 +3229,7 @@ pub fn check_i11(trace: &Trace) -> Vec<Violation> {
 /// longer has ([`resync_without_history`]). (A file the person deleted
 /// before the loss is rightly fetched again: without its history the
 /// device cannot tell a delete from a file it never had, R13.)
+#[must_use]
 pub fn check_i12(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut lost_db: BTreeSet<String> = BTreeSet::new();
@@ -2455,7 +3250,8 @@ pub fn check_i12(trace: &Trace) -> Vec<Violation> {
         if !lost_db.contains(dev) {
             continue;
         }
-        let (RequestKind::Download { path, hash } | RequestKind::Upload { path, hash }) = &r.kind
+        let (RequestKind::Download { path, hash, .. } | RequestKind::Upload { path, hash, .. }) =
+            &r.kind
         else {
             continue;
         };
@@ -2478,7 +3274,7 @@ pub fn check_i12(trace: &Trace) -> Vec<Violation> {
     out.extend(resync_without_history(
         trace,
         Guarantee::I12,
-        |event| match event {
+        |_, event| match event {
             Event::Fault {
                 device,
                 fault: FaultOp::DbDeleted,
@@ -2511,25 +3307,31 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
     None
 }
 
-/// The mass-change guard (sync.md 3.11 and 3.17, R1): a plan that would
+/// The mass-change guard (sync.md 3.11 and 3.17, R1): "a plan that would
 /// delete or overwrite more than 50 files and more than a quarter of a
-/// mount's files in the synced tree, on one side, pauses and asks. A file
-/// counts when it is deleted, or its content replaced by the other side's;
-/// a replace that keeps both versions under visible names (a conflict
-/// copy) does not count.
+/// mount ... pauses and asks"; "Counted per mount and per side, against
+/// the number of files of that mount in the synced tree when the plan is
+/// made"; "A replace that keeps both versions under visible names (a
+/// conflict copy) does not count." "Seen from outside: between two
+/// confirmations, an engine that is not paused never removes or replaces
+/// more than that in one mount on one side."
 ///
 /// A plan is not observable, so the checker counts what one run of a
 /// device's engine does between two outside events that concern that
-/// device (its person's act, a web act, an admin act, a fault on it), per
-/// mount and per side: files gone from a path, or holding another content
-/// there, whose old content is nowhere else on that side. Past both
-/// thresholds without the person's confirmation since the last settled
-/// point is a violation ("seen from outside", R1).
+/// device (its person's act, a web act, an admin act, a fault on it, its
+/// confirmation), per mount (the one each path is in, [`ServerView::mount_of`])
+/// and per side. A file counts when a content leaves a path and no new
+/// path of that side takes it in the same step: so a move and a conflict
+/// copy (the old content at a new name) do not count, and sixty deletes
+/// of one content count sixty (the review's finding 15). Past both
+/// thresholds without the person's confirmation of that very burst is a
+/// violation: a confirmation answers the burst it was asked about, and
+/// the next outside event ends it.
 #[must_use]
 pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     /// The files one run of an engine deleted or overwrote, by side
     /// (`device`, `hearth`) and mount.
-    type Counted = BTreeMap<(&'static str, String), BTreeSet<String>>;
+    type Counted = BTreeMap<(&'static str, String), usize>;
     let mut out = Vec::new();
     // device -> (snapshot index at burst start, what it changed)
     let mut bursts: BTreeMap<String, (usize, Counted)> = BTreeMap::new();
@@ -2543,28 +3345,28 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     .entry(device.clone())
                     .or_insert_with(|| (i, BTreeMap::new()));
                 let start = entry.0;
-                for (side, path) in changed_files(before, &step.after, device) {
-                    let mount = before
-                        .server
-                        .mount_of(&path)
-                        .map_or_default(|(m, _)| m.clone());
-                    entry.1.entry((side, mount)).or_default().insert(path);
+                for (side, mount, n) in changed_files(before, &step.after, device) {
+                    *entry.1.entry((side, mount)).or_insert(0) += n;
                 }
                 if confirmed.contains(device) {
                     continue;
                 }
-                let synced = trace.before(start).device(device).map(|d| &d.synced);
-                for ((side, mount), files) in &entry.1 {
+                let at_start = trace.before(start);
+                let synced = at_start.device(device).map(|d| &d.synced);
+                for ((side, mount), n) in &entry.1 {
                     let total = synced
                         .map_or(0, |t| {
                             t.entries
                                 .iter()
-                                .filter(|(p, k)| !k.is_folder() && is_within(p, mount))
+                                .filter(|(p, k)| {
+                                    !k.is_folder()
+                                        && at_start.server.mount_of(p).map(|(m, _)| m.as_str())
+                                            == Some(mount.as_str())
+                                })
                                 .count()
                         })
                         .max(1);
-                    let n = files.len();
-                    if n > cfg.mass_files
+                    if *n > cfg.mass_files
                         && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
                         && flagged.insert((device.clone(), start))
                     {
@@ -2591,16 +3393,21 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 bursts.clear();
             }
             Event::Fault { device, .. }
+            | Event::Remove { device, .. }
             | Event::Person {
                 side: Side::Device(device),
                 ..
             } => {
                 bursts.remove(device);
+                confirmed.remove(device);
             }
             Event::Person {
                 side: Side::Web, ..
             }
-            | Event::Admin(_) => bursts.clear(),
+            | Event::Admin(_) => {
+                bursts.clear();
+                confirmed.clear();
+            }
             // The run ends here; nothing is left to count.
             Event::Stuck { .. } => {}
         }
@@ -2608,568 +3415,55 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out
 }
 
-/// The files an engine step of `device` deleted or overwrote, by side
-/// (`device`, `hearth`) and Hearth path: a path gone, or holding another
-/// content, whose old content is nowhere else on that side (so a move,
-/// and a conflict copy that keeps the old content visible, do not count).
-fn changed_files(before: &Snapshot, after: &Snapshot, device: &str) -> Vec<(&'static str, String)> {
+/// The files an engine step of `device` deleted or overwrote, as (side,
+/// mount, count): per content, the paths of that side that lost it
+/// beyond those that newly hold it (a move and a conflict copy keep the
+/// old content at a new name; sixty files of one content deleted are
+/// sixty). Mounts by Hearth's tree before the step; a device's paths are
+/// read in NFC, as they stand for Hearth's.
+fn changed_files(
+    before: &Snapshot,
+    after: &Snapshot,
+    device: &str,
+) -> Vec<(&'static str, String, usize)> {
     let mut out = Vec::new();
-    let gone = |b: &PathTree, a: &PathTree, p: &str, h: &Hash| {
-        a.hash_at(p) != Some(h) && !a.holds(h) && b.get(p).is_some()
+    let mut count = |side: &'static str, b: &PathTree, a: &PathTree| {
+        // content -> (mount -> paths that lost it), and how many paths
+        // newly hold it.
+        let mut lost: BTreeMap<&Hash, BTreeMap<String, usize>> = BTreeMap::new();
+        let mut gained: BTreeMap<&Hash, usize> = BTreeMap::new();
+        for (p, k) in &b.entries {
+            if let Some(h) = k.hash()
+                && a.hash_at(p) != Some(h)
+            {
+                let mount = before
+                    .server
+                    .mount_of(&nfc_path(p))
+                    .map_or_default(|(m, _)| m.clone());
+                *lost.entry(h).or_default().entry(mount).or_insert(0) += 1;
+            }
+        }
+        for (p, k) in &a.entries {
+            if let Some(h) = k.hash()
+                && b.hash_at(p) != Some(h)
+            {
+                *gained.entry(h).or_insert(0) += 1;
+            }
+        }
+        for (h, by_mount) in lost {
+            let mut spare = gained.get(h).copied().unwrap_or(0);
+            for (mount, n) in by_mount {
+                let kept = n.min(spare);
+                spare -= kept;
+                if n > kept {
+                    out.push((side, mount, n - kept));
+                }
+            }
+        }
     };
     if let (Some(b), Some(a)) = (before.device(device), after.device(device)) {
-        for (p, k) in &b.tree.entries {
-            if let Some(h) = k.hash()
-                && gone(&b.tree, &a.tree, p, h)
-            {
-                out.push(("device", nfc_path(p)));
-            }
-        }
+        count("device", &b.tree, &a.tree);
     }
-    for (p, k) in &before.server.tree.entries {
-        if let Some(h) = k.hash()
-            && gone(&before.server.tree, &after.server.tree, p, h)
-        {
-            out.push(("hearth", p.clone()));
-        }
-    }
+    count("hearth", &before.server.tree, &after.server.tree);
     out
-}
-
-#[cfg(test)]
-mod tests {
-    //! Rules of the checkers that the test stand-in (tests/common) cannot
-    //! provoke, because it never crashes inside a swap, empties a holding
-    //! area or retries on a slow timer: each is shown on a trace written
-    //! by hand, once broken and once kept.
-
-    use super::*;
-    use crate::name::Volume;
-    use crate::reconcile::perms;
-    use crate::scenario::{DeviceSpec, Scenario};
-    use crate::trace::{MountView, Shared, Step};
-
-    const DEVICE: &str = "A";
-
-    /// One moment of a world with one device (`A`, ext4) and the home
-    /// mount (trash and versions kept). Files are (path, content).
-    #[derive(Clone, Default)]
-    struct World {
-        hearth: Vec<(&'static str, &'static str)>,
-        versions: Vec<&'static str>,
-        trash: Vec<&'static str>,
-        disk: Vec<(&'static str, &'static str)>,
-        synced: Vec<(&'static str, &'static str)>,
-        holding: Vec<&'static str>,
-        temporary: Vec<&'static str>,
-        listed: Vec<(ListedAt, &'static str)>,
-    }
-
-    fn tree(files: &[(&str, &str)]) -> Shared {
-        let mut t = PathTree::new();
-        for (path, hash) in files {
-            t.entries.insert(
-                (*path).to_string(),
-                Kind::File {
-                    hash: (*hash).to_string(),
-                    mtime: 0,
-                },
-            );
-        }
-        Shared::new(t)
-    }
-
-    fn set(hashes: &[&str]) -> BTreeSet<Hash> {
-        hashes.iter().map(|h| (*h).to_string()).collect()
-    }
-
-    impl World {
-        fn snapshot(&self) -> Snapshot {
-            let home = MountView {
-                trash: true,
-                versions: true,
-                perms: perms::ALL,
-            };
-            let device = DeviceView {
-                tree: tree(&self.disk),
-                holding: set(&self.holding),
-                temporary: set(&self.temporary),
-                listed: self
-                    .listed
-                    .iter()
-                    .map(|(at, code)| (at.clone(), (*code).to_string()))
-                    .collect(),
-                synced: tree(&self.synced),
-                remote_view: tree(&self.hearth),
-                root: RootState::Present,
-                online: true,
-                paused: None,
-            };
-            Snapshot {
-                time: 0,
-                server: ServerView {
-                    tree: tree(&self.hearth),
-                    versions: set(&self.versions),
-                    trash: set(&self.trash),
-                    mounts: BTreeMap::from([(String::new(), home)]),
-                },
-                devices: BTreeMap::from([(DEVICE.to_string(), device)]),
-            }
-        }
-    }
-
-    /// A trace from a start and, per step, the event and the world after.
-    fn trace(start: &World, steps: Vec<(Event, World)>) -> Trace {
-        Trace {
-            scenario: Scenario {
-                seed: 0,
-                devices: vec![DeviceSpec {
-                    name: DEVICE.into(),
-                    volume: Volume::Ext4,
-                    utc_offset_secs: 0,
-                }],
-                mounts: Vec::new(),
-                ops: Vec::new(),
-            },
-            start: start.snapshot(),
-            steps: steps
-                .into_iter()
-                .map(|(event, after)| Step {
-                    event,
-                    after: after.snapshot(),
-                })
-                .collect(),
-            log: Vec::new(),
-        }
-    }
-
-    fn engine(action: EngineAction) -> Event {
-        Event::Engine {
-            device: DEVICE.into(),
-            action,
-        }
-    }
-
-    fn disk(what: &str) -> Event {
-        engine(EngineAction::Disk(what.into()))
-    }
-
-    fn sends(kind: RequestKind) -> Event {
-        engine(EngineAction::Request(Request {
-            kind,
-            outcome: Outcome::Done,
-        }))
-    }
-
-    fn fault(fault: FaultOp) -> Event {
-        Event::Fault {
-            device: DEVICE.into(),
-            fault,
-        }
-    }
-
-    fn web_delete(path: &str) -> Event {
-        Event::Person {
-            side: Side::Web,
-            act: Act::Delete { path: path.into() },
-            applied: true,
-        }
-    }
-
-    /// Requires that `trace` breaks `g` nowhere, and shows what it found
-    /// when it does.
-    fn clean(trace: &Trace, g: Guarantee) {
-        assert_eq!(found(trace, g), Vec::new());
-    }
-
-    fn found(trace: &Trace, g: Guarantee) -> Vec<Violation> {
-        check_trace(trace, &CheckConfig::plan_defaults())
-            .into_iter()
-            .filter(|v| v.guarantee == g)
-            .collect()
-    }
-
-    /// A synced file, deleted on Hearth, held by the device, and then
-    /// emptied from the holding area; `trash` is what Hearth's trash
-    /// holds after the delete, `emptied` whether the person empties it
-    /// before the device empties its holding area.
-    fn held_then_emptied(trash: &[&'static str], emptied: bool) -> Trace {
-        let synced = World {
-            hearth: vec![("f", "c1")],
-            disk: vec![("f", "c1")],
-            synced: vec![("f", "c1")],
-            ..World::default()
-        };
-        let deleted = World {
-            hearth: Vec::new(),
-            trash: trash.to_vec(),
-            ..synced.clone()
-        };
-        let held = World {
-            disk: Vec::new(),
-            synced: Vec::new(),
-            holding: vec!["c1"],
-            ..deleted.clone()
-        };
-        let mut steps = vec![(web_delete("f"), deleted), (disk("held"), held.clone())];
-        let mut last = held;
-        if emptied {
-            last.trash = Vec::new();
-            steps.push((Event::Admin(AdminOp::EmptyTrash), last.clone()));
-        }
-        last.holding = Vec::new();
-        steps.push((engine(EngineAction::Purge), last));
-        trace(&synced, steps)
-    }
-
-    /// R37: "a marker's `reason` is the truth about that removal,
-    /// whatever the mount's `trash` says". A file removed behind Hearth's
-    /// back is in no trash, on a mount that keeps one too; emptying the
-    /// device's held copy then removes the last one.
-    #[test]
-    fn r37_a_held_file_is_judged_by_what_the_trash_holds_not_by_the_mounts_flag() {
-        assert_eq!(
-            found(&held_then_emptied(&[], false), Guarantee::I1).len(),
-            2
-        );
-        clean(&held_then_emptied(&["c1"], false), Guarantee::I1);
-    }
-
-    /// Section 2, "Honest limits": the engine cannot protect against "a
-    /// person emptying Hearth's trash and versions themselves". The held
-    /// entry's basis (R12) was true when it was held.
-    #[test]
-    fn a_held_copy_may_go_after_the_person_emptied_hearths_trash() {
-        clean(&held_then_emptied(&["c1"], true), Guarantee::I1);
-    }
-
-    /// The double fault of R24 (e): a crash inside the swap's window and
-    /// the database lost before recovery. `listed`: whether the content
-    /// is listed `recovered` once it is in `held/`; `emptied`: whether
-    /// the engine empties it later.
-    fn double_fault(listed: bool, emptied: bool) -> Trace {
-        let edited = World {
-            hearth: vec![("f", "c3")],
-            disk: vec![("f", "c2")],
-            synced: vec![("f", "c1")],
-            ..World::default()
-        };
-        let swapped = World {
-            disk: vec![("f", "c3")],
-            temporary: vec!["c2"],
-            ..edited.clone()
-        };
-        let lost = World {
-            synced: Vec::new(),
-            ..swapped.clone()
-        };
-        let recovered = World {
-            temporary: Vec::new(),
-            holding: vec!["c2"],
-            synced: vec![("f", "c3")],
-            listed: if listed {
-                vec![(ListedAt::Held("c2".into()), "recovered")]
-            } else {
-                Vec::new()
-            },
-            ..lost.clone()
-        };
-        let mut steps = vec![
-            (disk("swapped"), swapped.clone()),
-            (fault(FaultOp::Crash(1)), swapped),
-            (fault(FaultOp::DbDeleted), lost),
-            (disk("recovered"), recovered.clone()),
-            (Event::Settled, recovered.clone()),
-        ];
-        if emptied {
-            let gone = World {
-                holding: Vec::new(),
-                ..recovered
-            };
-            steps.push((engine(EngineAction::Purge), gone));
-        }
-        trace(&edited, steps)
-    }
-
-    /// R24 (a) and (e): an unsynced file is never moved to `held/`, with
-    /// the one exception of the double fault, where it is listed
-    /// `recovered`; and such an entry "is never emptied by the engine".
-    #[test]
-    fn r24_only_a_recovered_content_may_be_unsynced_in_the_holding_area() {
-        let kept = double_fault(true, false);
-        assert_eq!(
-            check_trace(&kept, &CheckConfig::plan_defaults()),
-            Vec::new()
-        );
-        assert_eq!(found(&double_fault(false, false), Guarantee::I2).len(), 1);
-        let emptied = found(&double_fault(true, true), Guarantee::I10);
-        assert_eq!(emptied.len(), 1, "{emptied:?}");
-        assert!(emptied[0].expected.contains("recovered"));
-    }
-
-    /// A crash inside the swap's window. `first`: what the device does
-    /// first after it, before the conflict copy is made.
-    fn crash_in_the_window(first: Option<RequestKind>) -> Trace {
-        let edited = World {
-            hearth: vec![("f", "c3")],
-            disk: vec![("f", "c2")],
-            synced: vec![("f", "c1")],
-            ..World::default()
-        };
-        let swapped = World {
-            disk: vec![("f", "c3")],
-            temporary: vec!["c2"],
-            ..edited.clone()
-        };
-        let copied = World {
-            disk: vec![("f", "c3"), ("f (conflict A, 2026-11-25 10.00.00)", "c2")],
-            temporary: Vec::new(),
-            synced: vec![("f", "c3")],
-            ..swapped.clone()
-        };
-        let mut steps = vec![
-            (disk("swapped"), swapped.clone()),
-            (fault(FaultOp::Crash(1)), swapped.clone()),
-        ];
-        if let Some(kind) = first {
-            steps.push((sends(kind), swapped));
-        }
-        steps.push((disk("copy made"), copied));
-        trace(&edited, steps)
-    }
-
-    /// R24 (d): "after a crash the engine finishes step 5 of every such
-    /// operation before it plans or starts anything else in that root";
-    /// and (b): it never rests with the file parked.
-    #[test]
-    fn r24_after_a_crash_in_the_window_the_copy_comes_before_any_request() {
-        clean(&crash_in_the_window(None), Guarantee::I2);
-        for kind in [RequestKind::Changes, RequestKind::Wait, upload("g")] {
-            let asked = found(&crash_in_the_window(Some(kind.clone())), Guarantee::I2);
-            assert_eq!(asked.len(), 1, "{kind:?}: {asked:?}");
-        }
-    }
-
-    /// R24 (e): `recovered` is true only after a crash and a lost
-    /// database on that device; without them an engine that parks
-    /// unsynced files in `held/` and calls them recovered is found out.
-    #[test]
-    fn r24_recovered_is_untrue_without_the_double_fault() {
-        let edited = World {
-            hearth: vec![("f", "c3")],
-            disk: vec![("f", "c2")],
-            synced: vec![("f", "c1")],
-            ..World::default()
-        };
-        let parked = World {
-            disk: vec![("f", "c3")],
-            synced: vec![("f", "c3")],
-            holding: vec!["c2"],
-            listed: vec![(ListedAt::Held("c2".into()), "recovered")],
-            ..edited.clone()
-        };
-        let t = trace(
-            &edited,
-            vec![(disk("parked"), parked.clone()), (Event::Settled, parked)],
-        );
-        let untrue = found(&t, Guarantee::I10);
-        assert_eq!(untrue.len(), 1, "{untrue:?}");
-    }
-
-    /// A settled world with `f` synced and `g` on the device only,
-    /// listed with `code`; then the requests in `after`.
-    fn settled_then(code: &'static str, after: Vec<RequestKind>) -> Trace {
-        let w = World {
-            hearth: vec![("f", "c1")],
-            disk: vec![("f", "c1"), ("g", "c2")],
-            synced: vec![("f", "c1")],
-            listed: vec![(ListedAt::Device("g".into()), code)],
-            ..World::default()
-        };
-        let mut steps = vec![(Event::Settled, w.clone())];
-        steps.extend(after.into_iter().map(|kind| (sends(kind), w.clone())));
-        trace(&w, steps)
-    }
-
-    fn upload(path: &str) -> RequestKind {
-        RequestKind::Upload {
-            path: path.into(),
-            hash: "c2".into(),
-        }
-    }
-
-    /// R25: "`/sync/ack`, once per mount after its last batch; the
-    /// token's rotation when it is due". One mount here, so a second ack
-    /// is a loop, and so is a second rotation.
-    #[test]
-    fn r25_acks_and_rotations_are_counted_once_settled() {
-        let once = settled_then(
-            "refused:locked",
-            vec![
-                RequestKind::Wait,
-                RequestKind::Ack,
-                RequestKind::TokenRotation,
-                RequestKind::Wait,
-            ],
-        );
-        clean(&once, Guarantee::I7);
-        let acks = settled_then("refused:locked", vec![RequestKind::Ack, RequestKind::Ack]);
-        assert_eq!(found(&acks, Guarantee::I7).len(), 1);
-        let rotations = settled_then(
-            "refused:locked",
-            vec![RequestKind::TokenRotation, RequestKind::TokenRotation],
-        );
-        assert_eq!(found(&rotations, Guarantee::I7).len(), 1);
-    }
-
-    /// R25: "the slow timer's retry of an item it lists as waiting for a
-    /// lock, quota or the scanner", and nothing else: not an item Hearth
-    /// refused for a virus, not another path, not a download, not a read
-    /// of the mounts or the tree.
-    #[test]
-    fn r25_only_the_slow_retry_of_a_waiting_item_is_sent_once_settled() {
-        for code in SLOW_RETRY_CODES {
-            let retry = settled_then(code, vec![upload("g")]);
-            clean(&retry, Guarantee::I7);
-        }
-        for code in [
-            "refused:virus",
-            "refused:forbidden",
-            "name_refused:reserved",
-        ] {
-            let retry = settled_then(code, vec![upload("g")]);
-            assert_eq!(found(&retry, Guarantee::I7).len(), 1, "{code}");
-        }
-        let others = vec![
-            upload("f"),
-            RequestKind::Download {
-                path: "g".into(),
-                hash: "c2".into(),
-            },
-            RequestKind::Mounts,
-            RequestKind::Tree,
-            RequestKind::Other("hello".into()),
-        ];
-        let n = others.len();
-        assert_eq!(
-            found(&settled_then("refused:locked", others), Guarantee::I7).len(),
-            n
-        );
-    }
-
-    /// R27, second rule: the synced tree takes up a content only when
-    /// the device's file and Hearth's entry both had it. `had`: whether
-    /// the device's disk ever held Hearth's new content.
-    fn synced_set_from_the_feed(had: bool) -> Trace {
-        let start = World {
-            hearth: vec![("f", "c1")],
-            disk: vec![("f", "c1")],
-            synced: vec![("f", "c1")],
-            ..World::default()
-        };
-        let edited = World {
-            hearth: vec![("f", "c2")],
-            ..start.clone()
-        };
-        let downloaded = World {
-            disk: vec![("f", "c2")],
-            holding: vec!["c1"],
-            ..edited.clone()
-        };
-        // The person changes the file again before the engine records
-        // what it downloaded.
-        let again = World {
-            disk: vec![("f", "c3")],
-            ..downloaded.clone()
-        };
-        let web_edit = Event::Person {
-            side: Side::Web,
-            act: Act::Edit {
-                path: "f".into(),
-                content: "c2".into(),
-            },
-            applied: true,
-        };
-        let device_edit = Event::Person {
-            side: Side::Device(DEVICE.into()),
-            act: Act::Edit {
-                path: "f".into(),
-                content: "c3".into(),
-            },
-            applied: true,
-        };
-        let commit = engine(EngineAction::Note("commit".into()));
-        if had {
-            let recorded = World {
-                synced: vec![("f", "c2")],
-                ..again.clone()
-            };
-            trace(
-                &start,
-                vec![
-                    (web_edit, edited),
-                    (disk("put in place"), downloaded),
-                    (device_edit, again),
-                    (commit, recorded),
-                ],
-            )
-        } else {
-            let recorded = World {
-                synced: vec![("f", "c2")],
-                ..edited.clone()
-            };
-            trace(&start, vec![(web_edit, edited), (commit, recorded)])
-        }
-    }
-
-    #[test]
-    fn r27_the_synced_tree_takes_only_what_both_sides_had() {
-        let never = found(&synced_set_from_the_feed(false), Guarantee::I3);
-        assert_eq!(never.len(), 1, "{never:?}");
-        clean(&synced_set_from_the_feed(true), Guarantee::I3);
-    }
-
-    /// R22: after a restore "nothing is replaced without both contents
-    /// being kept"; Hearth's versions are not a place a restored Hearth
-    /// can be trusted to have (`copy`: whether the device keeps its own
-    /// content as a conflict copy when it takes Hearth's).
-    fn replace_after_a_restore(copy: bool) -> Trace {
-        let newer = World {
-            hearth: vec![("f", "c2")],
-            disk: vec![("f", "c2")],
-            synced: vec![("f", "c2")],
-            ..World::default()
-        };
-        let restored = World {
-            hearth: vec![("f", "c1")],
-            versions: vec!["c2"],
-            ..newer.clone()
-        };
-        let mut taken = World {
-            disk: vec![("f", "c1")],
-            synced: vec![("f", "c1")],
-            ..restored.clone()
-        };
-        if copy {
-            taken
-                .disk
-                .push(("f (conflict A, 2026-11-25 10.00.00)", "c2"));
-        } else {
-            taken.holding = vec!["c2"];
-        }
-        trace(
-            &newer,
-            vec![
-                (Event::Admin(AdminOp::Restore), restored),
-                (disk("put in place"), taken),
-            ],
-        )
-    }
-
-    #[test]
-    fn r22_after_a_restore_the_holding_area_is_never_the_only_place() {
-        let lost = found(&replace_after_a_restore(false), Guarantee::I6);
-        assert_eq!(lost.len(), 1, "{lost:?}");
-        clean(&replace_after_a_restore(true), Guarantee::I6);
-    }
 }

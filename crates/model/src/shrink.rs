@@ -130,7 +130,8 @@ fn mentions_device(op: &Op, device: &str) -> bool {
             ..
         }
         | Op::Fault { device: d, .. }
-        | Op::Confirm { device: d } => d == device,
+        | Op::Confirm { device: d }
+        | Op::Remove { device: d, .. } => d == device,
         _ => false,
     }
 }
@@ -193,7 +194,13 @@ fn rename_everywhere(s: &Scenario, from: &str, to: &str) -> Scenario {
                 fault: FaultOp::Deny(p),
                 ..
             } => fix(p),
-            Op::Admin(AdminOp::Refuse { path, .. }) => fix(path),
+            Op::Admin(
+                AdminOp::Refuse { path, .. }
+                | AdminOp::BackendEdit { path, .. }
+                | AdminOp::BackendDelete { path }
+                | AdminOp::BackendRetype { path, .. },
+            )
+            | Op::Remove { path, .. } => fix(path),
             _ => {}
         }
     }

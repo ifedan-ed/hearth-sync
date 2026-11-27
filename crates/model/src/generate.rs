@@ -90,6 +90,14 @@ pub enum Pattern {
     Admin,
     /// A delete of many files at once.
     MassDelete,
+    /// Many files overwritten at once (sync.md 3.17, R1: "ten thousand
+    /// files encrypted by malware ... arrive as ten thousand edits").
+    MassOverwrite,
+    /// A change on Hearth's backend behind its back: an edit, a removal,
+    /// a change of kind (R37, R52).
+    Backend,
+    /// Two names swapped, or three rotated, on a device in one go (R53).
+    Swap,
 }
 
 /// The weights of the patterns. Weighted toward edits and conflicts, and
@@ -113,6 +121,9 @@ pub const WEIGHTS: &[(Pattern, u32)] = &[
     (Pattern::HeavyFault, 3),
     (Pattern::Admin, 4),
     (Pattern::MassDelete, 1),
+    (Pattern::MassOverwrite, 1),
+    (Pattern::Backend, 3),
+    (Pattern::Swap, 2),
 ];
 
 const DEVICE_NAMES: &[&str] = &[
@@ -305,6 +316,7 @@ impl Gen {
     }
 
     fn push(&mut self, side: Side, act: Act) {
+        self.note_mass_change(&act);
         let mut next = self.next_id;
         apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
         self.next_id = next;
@@ -621,7 +633,7 @@ impl Gen {
             }
             Pattern::HeavyFault => {
                 let d = self.device();
-                match self.rng.below(4) {
+                match self.rng.below(5) {
                     0 => {
                         self.fault(&d, FaultOp::RootVanish);
                         return After::RootBack(d);
@@ -631,9 +643,20 @@ impl Gen {
                         return After::Confirm;
                     }
                     2 => self.fault(&d, FaultOp::DbDeleted),
-                    _ => {
+                    3 => {
                         if let Some(p) = self.existing(false) {
                             self.fault(&d, FaultOp::Deny(p));
+                        }
+                    }
+                    // The computer has no trash for the root (R52); now
+                    // and then the person presses "Remove" on a file of
+                    // it (on one that is not listed it does nothing).
+                    _ => {
+                        self.fault(&d, FaultOp::NoTrash);
+                        if self.rng.chance(50)
+                            && let Some(path) = self.existing(false)
+                        {
+                            self.ops.push(Op::Remove { device: d, path });
                         }
                     }
                 }
@@ -704,8 +727,151 @@ impl Gen {
                 self.push(deleter, Act::Delete { path: folder });
                 return After::Confirm;
             }
+            Pattern::MassOverwrite => {
+                let folder = self.plain_name(true);
+                self.push(
+                    Side::Web,
+                    Act::Mkdir {
+                        path: folder.clone(),
+                    },
+                );
+                for i in 0..60 {
+                    let content = self.content();
+                    self.push(
+                        Side::Web,
+                        Act::Create {
+                            path: format!("{folder}/m{i}.txt"),
+                            content,
+                        },
+                    );
+                }
+                self.settle();
+                // One device away while the web overwrites them all: it
+                // meets sixty overwrites at once.
+                let away = self.device();
+                self.fault(&away, FaultOp::Offline);
+                for i in 0..60 {
+                    let content = self.content();
+                    self.push(
+                        Side::Web,
+                        Act::Edit {
+                            path: format!("{folder}/m{i}.txt"),
+                            content,
+                        },
+                    );
+                }
+                self.fault(&away, FaultOp::Online);
+                return After::Confirm;
+            }
+            Pattern::Backend => {
+                if let Some(path) = self.existing(false) {
+                    let op = match self.rng.below(3) {
+                        0 => AdminOp::BackendEdit {
+                            path,
+                            content: self.content(),
+                        },
+                        1 => {
+                            self.note_mass_change(&Act::Delete { path: path.clone() });
+                            self.forget(&path);
+                            AdminOp::BackendDelete { path }
+                        }
+                        _ => {
+                            let content = self.content();
+                            // The picture follows the change of kind.
+                            let mut next = self.next_id;
+                            let act = Act::Retype {
+                                path: path.clone(),
+                                content: content.clone(),
+                            };
+                            apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
+                            self.next_id = next;
+                            AdminOp::BackendRetype { path, content }
+                        }
+                    };
+                    self.ops.push(Op::Admin(op));
+                }
+            }
+            Pattern::Swap => {
+                // Offline, so that the device meets the whole circle at
+                // once (R53: "or a tool does it in one step").
+                let d = self.device();
+                let folder = self.folder();
+                let members: Vec<String> = self
+                    .paths(false)
+                    .into_iter()
+                    .filter(|p| parent(p) == folder)
+                    .take(if self.rng.chance(30) { 3 } else { 2 })
+                    .collect();
+                if members.len() >= 2 {
+                    let side = Side::Device(d.clone());
+                    let aside = join(&folder, &format!("swap-{}", self.content()));
+                    self.fault(&d, FaultOp::Offline);
+                    self.push(
+                        side.clone(),
+                        Act::Rename {
+                            from: members[0].clone(),
+                            to: aside.clone(),
+                        },
+                    );
+                    for pair in members.windows(2) {
+                        self.push(
+                            side.clone(),
+                            Act::Rename {
+                                from: pair[1].clone(),
+                                to: pair[0].clone(),
+                            },
+                        );
+                    }
+                    if let Some(last) = members.last() {
+                        self.push(
+                            side,
+                            Act::Rename {
+                                from: aside,
+                                to: last.clone(),
+                            },
+                        );
+                    }
+                    self.fault(&d, FaultOp::Online);
+                }
+            }
         }
         After::Nothing
+    }
+
+    /// Whether `act` takes away more files at once than the mass-change
+    /// guard lets go unasked (sync.md 3.11: 50): a folder of many files
+    /// deleted, replaced by a file, or renamed to a name outside sync, by
+    /// any pattern (seed 239: an ordinary delete of a folder that a mass
+    /// pattern had filled paused the device, and nobody confirmed). Then
+    /// every device confirms before the round's `settle`.
+    fn note_mass_change(&mut self, act: &Act) {
+        let path = match act {
+            Act::Delete { path } | Act::Retype { path, .. } => path,
+            Act::Rename { from, to } if has_ignored_path(to) => from,
+            _ => return,
+        };
+        let Some(id) = crate::apply::lookup(&self.world, Namespace::Hearth, path) else {
+            return;
+        };
+        let files = self
+            .world
+            .subtree(id)
+            .iter()
+            .filter(|n| self.world.get(**n).is_some_and(|n| !n.kind.is_folder()))
+            .count();
+        if files > 50 {
+            self.pending_confirm = true;
+        }
+    }
+
+    /// Takes `path` out of the generator's picture (an act the picture
+    /// does not follow by itself).
+    fn forget(&mut self, path: &str) {
+        if let Some(id) = crate::apply::lookup(&self.world, Namespace::Hearth, path) {
+            for gone in self.world.subtree(id) {
+                self.world.nodes.remove(&gone);
+            }
+        }
     }
 }
 
@@ -716,6 +882,15 @@ enum After {
     Confirm,
     /// The device's root comes back.
     RootBack(String),
+}
+
+/// Whether any name on `path` might be one the default rules ignore,
+/// as a folder's or a file's (sync.md 3.14): what a rename into it takes
+/// out of sync.
+fn has_ignored_path(path: &str) -> bool {
+    path.split('/').enumerate().any(|(i, name)| {
+        crate::name::is_ignored(name, i == 0, true) || crate::name::is_ignored(name, i == 0, false)
+    })
 }
 
 /// Whether any name on `path` is one the default rules ignore (sync.md
@@ -754,6 +929,7 @@ pub fn op_kind(op: &Op) -> String {
         Op::Admin(_) => format!("admin {}", words.get(1).map_or("", String::as_str)),
         Op::Fault { .. } => format!("fault {}", words.get(2).map_or("", String::as_str)),
         Op::Confirm { .. } => "confirm".into(),
+        Op::Remove { .. } => "remove".into(),
         Op::Settle => "settle".into(),
     }
 }

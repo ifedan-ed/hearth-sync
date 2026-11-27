@@ -129,15 +129,28 @@ pub fn long_name(c: char, bytes: usize) -> String {
 }
 
 /// The long names of 7.7: Hearth's limit, one over, the volumes' limits
-/// in bytes and in UTF-16 units, one over each.
+/// in bytes (255) and in UTF-16 units (255), one over each (the model's
+/// review, note 37). A name of 255 UTF-16 units is 510 bytes of a
+/// two-byte letter: past Hearth's limit, so such a name can only be a
+/// device's own (Hearth refuses it).
 #[must_use]
 pub fn long_names() -> Vec<(String, &'static str)> {
     vec![
         (long_name('a', 250), "250 bytes: Hearth's limit"),
         (long_name('a', 251), "251 bytes: Hearth refuses"),
+        (long_name('a', 255), "255 bytes: ext4's limit"),
+        (long_name('a', 256), "256 bytes: past ext4's limit"),
         (
             long_name('\u{E9}', 254),
             "127 two-byte characters: 254 bytes, 127 UTF-16 units",
+        ),
+        (
+            long_name('\u{E9}', 510),
+            "255 two-byte characters: 255 UTF-16 units, NTFS's limit",
+        ),
+        (
+            long_name('\u{E9}', 512),
+            "256 two-byte characters: past NTFS's limit",
         ),
         (
             long_name('\u{1F600}', 248),
