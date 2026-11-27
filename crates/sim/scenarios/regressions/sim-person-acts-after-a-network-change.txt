@@ -1,0 +1,26 @@
+# The simulator's own fault: a network change at a settled point had the
+# next steps judged as R25's settled engine ("a new wait and nothing
+# else") even after the person then changed something on the device, so
+# the delete of the file the person made a folder was a finding. Quick
+# seed 115 on sim-fix eec19f3, shrunk (19 -> 16 ops).
+hearth-sync-scenario 1
+seed 115
+device "Lap" hfsplus -18000
+mount "Team" trash=no versions=yes perms=31 at-start=yes
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d3/f4.txt" c1
+web create "f5.txt" c2
+web create "d1/f6.txt" c3
+web create "d1/f7.txt" c4
+web create "d2/f8.txt" c5
+web create "d2/f9.txt" c6
+settle
+fault "Lap" db-deleted
+"Lap" create "f10.txt" c7
+admin cursor-expire
+settle
+fault "Lap" network-change
+"Lap" retype "d1/f6.txt" c8
