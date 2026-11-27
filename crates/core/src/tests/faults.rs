@@ -2071,3 +2071,144 @@ fn e23_a_refused_request_is_never_sent_again_unchanged() {
         assert_converged(&w, &e);
     }
 }
+
+/// E25 from the simulator (quick seed 27): the person turned the synced
+/// folder `d3` into a file; the folder's delete on Hearth was refused for
+/// now (it backs off) and then the root vanished. The engine's next step
+/// found nothing due and was idle, not paused, with the delete waiting in
+/// its journal; the old checker took that for a deletion in flight while
+/// the root is missing. The ruling: nothing is sent and nothing planned
+/// while the root is missing, but a removal journalled before it went,
+/// from a real delete, may wait. Here the waiting delete is not judged a
+/// violation, the step that comes to it pauses with nothing sent, and the
+/// delete goes ahead once the root is back.
+#[test]
+fn e25_a_delete_journalled_before_the_root_vanished_may_wait() {
+    use crate::engine::{PauseReason, StepOutcome};
+    use crate::tree::OpKind;
+    let removal = |o: &crate::observe::OpView| {
+        matches!(o.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder)
+    };
+    let (mut w, mut e) = synced(
+        9251,
+        VolumeRules::LINUX,
+        &[
+            (&["d3", "f4.txt"], b"c1"),
+            (&["d3", "f5.txt"], b"c2"),
+            (&["d3", "f7.txt"], b"c4"),
+            (&["keep.txt"], b"k"),
+        ],
+    );
+    w.fs.remove(&["d3"]);
+    w.fs.write(&["d3"], b"c7");
+    e.notify(Event::FolderChanged(
+        crate::names::LocalPath::from_strs(&[]),
+    ));
+    w.remote
+        .faults
+        .push_back(crate::testkit::Fault::RefuseRequest(
+            "delete_folder".into(),
+            503,
+            "unavailable".into(),
+        ));
+    // Step until the folder's delete was refused and waits for its retry.
+    let mut steps = 0;
+    while !e
+        .observe()
+        .expect("ok")
+        .ops
+        .iter()
+        .any(|o| removal(o) && o.attempt > 0)
+    {
+        step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "the delete is tried");
+    }
+    w.fs.set_root_present(false);
+    let sent = w.remote.log.len();
+    let before = e.observe().expect("ok");
+    let out = e.step(&mut w.env()).expect("ok");
+    let after = e.observe().expect("ok");
+    // The case the old checker judged a violation: not paused, a delete
+    // in the journal, the root missing.
+    assert!(matches!(out, StepOutcome::Idle { .. }), "{out:?}");
+    assert!(after.ops.iter().any(removal));
+    let v = guarantees::i6_no_deletion_from_missing_root(&before, &after, false);
+    assert!(v.is_empty(), "{v:#?}");
+    // The retry comes: the step meets the root and pauses, nothing sent.
+    let mut before = after;
+    let paused = loop {
+        let out = step_or_wake(&mut w, &mut e);
+        let after = e.observe().expect("ok");
+        let v = guarantees::i6_no_deletion_from_missing_root(&before, &after, false);
+        assert!(v.is_empty(), "{v:#?}");
+        before = after;
+        if let StepOutcome::Paused(p) = out {
+            break p;
+        }
+        steps += 1;
+        assert!(steps < BOUND, "pauses in the end");
+    };
+    assert_eq!(paused, PauseReason::RootUnavailable);
+    assert!(
+        !w.remote
+            .busy_requests_since(sent)
+            .iter()
+            .any(|r| r.starts_with("delete")),
+        "nothing deleted while the root is missing"
+    );
+    assert!(before.ops.iter().any(removal), "the delete still waits");
+    // The root is back: the person's retype reaches Hearth.
+    w.fs.set_root_present(true);
+    e.resume();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.read_path(&["d3"]).as_deref(), Some(&b"c7"[..]));
+    assert_nothing_lost(&w, &[b"c1", b"c2", b"c4", b"c7", b"k"]);
+}
+
+/// E25's other side: the checker still finds a removal planned, or
+/// stepped, while the root is missing.
+#[test]
+fn e25_the_checker_finds_a_removal_planned_or_done_while_the_root_is_missing() {
+    use crate::tree::OpKind;
+    let (mut w, mut e) = synced(9252, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    let empty = e.observe().expect("ok");
+    w.fs.remove(&["a.txt"]);
+    e.notify(Event::FolderChanged(
+        crate::names::LocalPath::from_strs(&[]),
+    ));
+    let mut steps = 0;
+    while !e
+        .observe()
+        .expect("ok")
+        .ops
+        .iter()
+        .any(|o| o.kind == OpKind::DeleteRemote)
+    {
+        step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "the delete is planned");
+    }
+    let planned = e.observe().expect("ok");
+    let v = guarantees::i6_no_deletion_from_missing_root(&empty, &planned, false);
+    assert_eq!(v.len(), 1, "planned: {v:#?}");
+    assert!(guarantees::i6_no_deletion_from_missing_root(&empty, &planned, true).is_empty());
+    // Stepped: the same journal, its try counted.
+    let mut tried = planned.clone();
+    for o in &mut tried.ops {
+        o.attempt += 1;
+    }
+    let v = guarantees::i6_no_deletion_from_missing_root(&planned, &tried, false);
+    assert_eq!(v.len(), 1, "stepped: {v:#?}");
+    // Done: gone from the journal, the feed where it was.
+    let mut done = planned.clone();
+    done.ops.clear();
+    let v = guarantees::i6_no_deletion_from_missing_root(&planned, &done, false);
+    assert_eq!(v.len(), 1, "done: {v:#?}");
+    // Dropped by a resync (the cursor moved): not judged here.
+    for m in &mut done.mounts {
+        m.cursor = None;
+    }
+    assert!(guarantees::i6_no_deletion_from_missing_root(&planned, &done, false).is_empty());
+}

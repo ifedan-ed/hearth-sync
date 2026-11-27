@@ -16,10 +16,11 @@ fn a_missing_root_is_never_everything_deleted() {
     w.fs.set_root_present(false);
     e.notify(Event::WatcherOverflow);
     let before = w.remote.log.len();
+    let at_start = e.observe().expect("ok");
     let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
     assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
     let obs = e.observe().expect("ok");
-    assert!(guarantees::i6_no_deletion_from_missing_root(&obs, false).is_empty());
+    assert!(guarantees::i6_no_deletion_from_missing_root(&at_start, &obs, false).is_empty());
     assert!(
         !w.remote
             .busy_requests_since(before)

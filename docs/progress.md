@@ -2,6 +2,34 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, late night: E25, I6 judged over a step as ruled (core-fix)
+
+- E25 (quick seed 27): the person made the synced folder `d3` a file;
+  the folder's delete waited in the journal when the root vanished, and
+  the engine's next step, finding nothing due, was idle and not paused.
+  The core's checker took any removal in the journal of an engine not
+  paused for a deletion in flight. The engine did nothing wrong; the
+  checker said more than the ruling. `guarantees::i6_no_deletion_from_
+  missing_root(before, after, root_present)` now judges one step from
+  the observations either side of it: no removal journalled while the
+  root is missing (nothing planned from a scan that met it); none
+  stepped (same state and count of tries, and none gone from the journal
+  while its mount's epoch and cursor stayed); a removal journalled before
+  the root went may wait, paused or not. Its doc comment says so.
+- Regressions: `faults::e25_a_delete_journalled_before_the_root_
+  vanished_may_wait` (the folder's delete refused 503, then the root
+  goes; the next step is idle with the delete waiting, the state the old
+  checker judged a violation; the retry's step pauses, nothing sent; the
+  root back, the retype reaches Hearth) and `faults::e25_the_checker_
+  finds_a_removal_planned_or_done_while_the_root_is_missing`.
+- The seed replays `ok` (a scratch worktree of sim-fix 1c57f27 with
+  this change, removed afterwards).
+
+For the owner of crates/sim: `i6_no_deletion_from_missing_root` takes
+the observation before the step as a new first argument; run.rs's
+`judge_step` passes `before_obs` (the scratch replay did exactly that).
+docs/observation.md's table says so.
+
 ## 2026-11-27, late night: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Done on this branch

@@ -225,7 +225,7 @@ byte-identical logs). Each returns `Vec<Violation>`; empty means it holds.
 | I3 | `i3_conditions_seen(obs, request)` | each write request the fake Hearth received, with the state the engine had seen |
 | I4 | `i4_nothing_half_written(disk)` | a disk snapshot: no engine temp name outside `.hearthsync/tmp` except the documented beside-the-target form while its op exists |
 | I5 | `i5_hashes_verified(disk, obs)` | a disk snapshot: every file the local tree records as synced has the hash recorded |
-| I6 | `i6_no_deletion_from_missing_root(obs, root_present)` | whether the simulated root is present |
+| I6 | `i6_no_deletion_from_missing_root(before, after, root_present)` | the observations either side of one step and whether the simulated root was present during it: no removal journalled and none stepped while it is missing; one journalled before it went may wait (E25) |
 | I7 | (trace) the model counts steps and requests after faults stop |
 | I8 | `i8_converged(obs)` | the observation alone, when the engine is idle; an unknown hash on Hearth is not a difference (R19: etag and size stand in) |
 | I9 | `i9_conflict_copies(obs, copies)` | the conflict copy log |
