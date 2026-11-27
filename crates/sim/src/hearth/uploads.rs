@@ -85,6 +85,9 @@ pub struct JoinDone {
     pub before: Option<Hash>,
     /// Contents the join removed from Hearth for good.
     pub gone: Vec<Hash>,
+    /// Hearth right after the join, before the request during which it
+    /// went on is handled: what a recorder shows at the join's step.
+    pub after: super::Picture,
 }
 
 impl Upload {
@@ -317,6 +320,7 @@ impl Hearth {
                 replaced_entry,
                 before,
                 gone,
+                after: self.picture(),
             });
         }
     }

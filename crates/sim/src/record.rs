@@ -74,6 +74,10 @@ pub enum SimEvent {
         device: String,
         /// The request.
         logged: Logged,
+        /// The last request of its engine step: what the step did to its
+        /// device's disk and state is shown from this record on, and
+        /// before it the device as the step found it.
+        last: bool,
     },
     /// An engine changed its disk in a way a reader could see.
     Disk {
@@ -138,6 +142,9 @@ pub trait Recorder {
     /// that engine finds it (after any race's change of the person's, and
     /// before the step does anything). The events of the step follow.
     fn step_begins(&mut self, device: &str, world: &WorldView<'_>);
+    /// Whether each request is to carry Hearth as that request left it
+    /// (`Logged::after`).
+    fn wants_pictures(&self) -> bool;
 }
 
 /// A recorder that keeps nothing (runs judged by the engine's guarantee
@@ -148,4 +155,7 @@ impl Recorder for NoRecorder {
     fn start(&mut self, _world: &WorldView<'_>) {}
     fn event(&mut self, _event: SimEvent, _world: &WorldView<'_>) {}
     fn step_begins(&mut self, _device: &str, _world: &WorldView<'_>) {}
+    fn wants_pictures(&self) -> bool {
+        false
+    }
 }

@@ -75,7 +75,7 @@ use hearth_sync_core::remote::{
 };
 use hearth_sync_core::tree::Condition;
 
-use crate::hearth::{Answer, Hearth, JoinDone, Request};
+use crate::hearth::{Answer, Hearth, JoinDone, Picture, Request};
 use crate::rng::SimRng;
 
 /// A fault at a numbered request.
@@ -258,6 +258,9 @@ pub struct Logged {
     pub session: Option<String>,
     /// How it ended.
     pub outcome: Outcome,
+    /// Hearth as this request left it, when the link takes pictures
+    /// (`Link::pictures`, for a recorder).
+    pub after: Option<Rc<Picture>>,
 }
 
 /// One file content a write takes out of Hearth's current files.
@@ -307,6 +310,7 @@ impl Logged {
             left_for_good: j.gone.clone(),
             session: Some(j.session.clone()),
             outcome: Outcome::AnswerLost,
+            after: Some(Rc::new(j.after.clone())),
         }
     }
 }
@@ -324,6 +328,10 @@ pub struct Link {
     dead: Rc<Cell<bool>>,
     replays: Vec<(u64, Request)>,
     log: Vec<Logged>,
+    /// Whether each logged request carries Hearth as it left it
+    /// (`Logged::after`): set when a recorder wants it, off otherwise (a
+    /// picture per request costs a walk of Hearth's tree).
+    pub pictures: bool,
     fired: Vec<&'static str>,
     sessions: BTreeSet<String>,
     seen_etags: BTreeSet<(RemoteId, Etag)>,
@@ -385,6 +393,7 @@ impl Link {
             seen_hashes: BTreeSet::new(),
             i3: Vec::new(),
             misannounced: Vec::new(),
+            pictures: false,
         }
     }
 
@@ -705,25 +714,7 @@ impl Link {
             condition,
             before,
         } = Link::facts(&self.hearth.borrow(), req);
-        let removed = match (&write, &path, before) {
-            (Some(WriteFacts::DeleteFolder), Some(p), _) => self
-                .hearth
-                .borrow()
-                .files_below(p)
-                .into_iter()
-                .map(|(id, path, hash)| Removed { id, path, hash })
-                .collect(),
-            (Some(WriteFacts::Replace | WriteFacts::DeleteFile), Some(p), Some(h)) => self
-                .written_entry(req)
-                .map(|id| Removed {
-                    id,
-                    path: p.clone(),
-                    hash: h,
-                })
-                .into_iter()
-                .collect(),
-            _ => Vec::new(),
-        };
+        let removed = self.removed_by(req, write.as_ref(), path.as_ref(), before);
         let entry = Link::entry_of(&self.hearth.borrow(), req);
         let mut log = Logged {
             n,
@@ -745,6 +736,7 @@ impl Link {
                 _ => None,
             },
             outcome: Outcome::Failed,
+            after: None,
         };
         // What left Hearth for good before this request is not its doing.
         let _ = self.hearth.borrow_mut().take_gone_for_good();
@@ -767,6 +759,12 @@ impl Link {
             ));
         }
         let (r, fate) = self.deliver(n, req);
+        // Joins answered 202 that Hearth carried out while handling this
+        // request, whoever's sessions they are: logged before it, in the
+        // order they happened (the runner gives each to its session's
+        // device).
+        let joins = self.hearth.borrow_mut().take_joins();
+        self.log.extend(joins.iter().map(Logged::of_join));
         log.left_for_good = self.hearth.borrow_mut().take_gone_for_good();
         log.outcome = match (&r, fate) {
             (Ok(_), _) => Outcome::Done,
@@ -780,12 +778,15 @@ impl Link {
         };
         // A finish answered 202 has written nothing yet (10.5), whether
         // or not the 202 arrived: the join is logged when Hearth carries
-        // it out (`Logged::of_join`).
+        // it out (`Logged::of_join`, above).
         if fate == Fate::Joining {
             log.write = None;
             log.condition = None;
             log.before = None;
             log.removed.clear();
+        }
+        if self.pictures {
+            log.after = Some(Rc::new(self.hearth.borrow().picture()));
         }
         self.log.push(log);
         match &r {
@@ -793,6 +794,37 @@ impl Link {
             Err(e) => self.note_error(e),
         }
         r
+    }
+
+    /// Every file content a write, if carried out, takes out of Hearth's
+    /// current files (`Logged::removed`): every file below a folder a
+    /// delete names, or the file a replace or a delete names.
+    fn removed_by(
+        &self,
+        req: &Request,
+        write: Option<&WriteFacts>,
+        path: Option<&String>,
+        before: Option<Hash>,
+    ) -> Vec<Removed> {
+        match (write, path, before) {
+            (Some(WriteFacts::DeleteFolder), Some(p), _) => self
+                .hearth
+                .borrow()
+                .files_below(p)
+                .into_iter()
+                .map(|(id, path, hash)| Removed { id, path, hash })
+                .collect(),
+            (Some(WriteFacts::Replace | WriteFacts::DeleteFile), Some(p), Some(h)) => self
+                .written_entry(req)
+                .map(|id| Removed {
+                    id,
+                    path: p.clone(),
+                    hash: h,
+                })
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// The id of the entry a request names (R50: "a trace carries, for

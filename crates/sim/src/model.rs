@@ -48,7 +48,7 @@ use hearth_sync_model::trace as mt;
 use hearth_sync_model::tree::{self as mt_tree, Kind as MKind, PathTree};
 
 use crate::disk::{RootState, SimDisk};
-use crate::hearth::name_refusal;
+use crate::hearth::{Picture, name_refusal};
 use crate::judge::{
     engine_path, holds_saved_content, in_recovered, in_tmp, is_temp_name, named_by_journal,
 };
@@ -363,10 +363,40 @@ impl TraceRecorder {
     /// A step, with the device as its engine held it when the engine step
     /// began, when the request is judged against that (`Step::held`).
     fn push_held(&mut self, event: mt::Event, world: &WorldView<'_>, held: Option<mt::DeviceView>) {
+        let hearth = world.hearth.borrow().picture();
+        self.push_at(event, world, Some(&hearth), None, held);
+    }
+
+    /// A step whose Hearth is `hearth` (a request's: Hearth as that
+    /// request left it, `Logged::after`), or Hearth as in the snapshot
+    /// before when None (an upload commits nothing); with `stand_in` in
+    /// place of what the world shows of that device (the device as its
+    /// engine step found it, for a request before the step's last).
+    fn push_at(
+        &mut self,
+        event: mt::Event,
+        world: &WorldView<'_>,
+        hearth: Option<&Picture>,
+        stand_in: Option<(String, mt::DeviceView)>,
+        held: Option<mt::DeviceView>,
+    ) {
         // Trees are shared with the snapshot before (`trace::share`): a
         // trace costs memory for what changed, not a world per step.
         let previous = self.steps.last().map(|s| &s.after).or(self.start.as_ref());
-        let after = snapshot(world, &self.names, previous, &mut self.entries);
+        let mut after = if let Some(h) = hearth {
+            snapshot(world, h, &self.names, previous, &mut self.entries)
+        } else {
+            let h = world.hearth.borrow().picture();
+            let mut s = snapshot(world, &h, &self.names, previous, &mut self.entries);
+            if let Some(p) = previous {
+                s.server = p.server.clone();
+                s.time = p.time;
+            }
+            s
+        };
+        if let Some((name, view)) = stand_in {
+            after.devices.insert(name, view);
+        }
         let mut step = mt::Step::new(event, after);
         step.held = held;
         self.steps.push(step);
@@ -406,7 +436,18 @@ fn same_device(a: &mt::DeviceView, b: &mt::DeviceView) -> bool {
 
 impl Recorder for TraceRecorder {
     fn start(&mut self, world: &WorldView<'_>) {
-        self.start = Some(snapshot(world, &self.names, None, &mut self.entries));
+        let hearth = world.hearth.borrow().picture();
+        self.start = Some(snapshot(
+            world,
+            &hearth,
+            &self.names,
+            None,
+            &mut self.entries,
+        ));
+    }
+
+    fn wants_pictures(&self) -> bool {
+        true
     }
 
     fn step_begins(&mut self, device: &str, world: &WorldView<'_>) {
@@ -480,21 +521,47 @@ impl Recorder for TraceRecorder {
                     world,
                 );
             }
-            SimEvent::Request { device, logged } => {
-                for kind in request_kinds(&logged, &self.names) {
+            SimEvent::Request {
+                device,
+                logged,
+                last,
+            } => {
+                // Hearth as this request left it; the link takes the
+                // picture for every request when a recorder wants it.
+                let hearth = logged.after.as_deref().cloned();
+                let hearth = hearth.unwrap_or_else(|| world.hearth.borrow().picture());
+                let kinds = request_kinds(&logged, &self.names);
+                let count = kinds.len();
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    // What the engine step did to its own device shows
+                    // from the step's last record on; before it, the
+                    // device is shown as the step found it, so no request
+                    // is shown a synced row the step wrote after it (R27)
+                    // and none is judged against one (MI3).
+                    let closing = last && i + 1 == count;
+                    let stand_in = if closing {
+                        None
+                    } else {
+                        self.begun.clone().filter(|(on, _)| *on == device)
+                    };
+                    let held = if closing {
+                        self.held_for(&device)
+                    } else {
+                        None
+                    };
+                    // An upload commits nothing (docs/model-needs.md): its
+                    // record shows Hearth as before the request.
+                    let commits = !matches!(kind, mt::RequestKind::Upload { .. });
                     let r = mt::Request {
                         kind,
                         outcome: outcome(&logged.outcome),
                     };
-                    let held = self.held_for(&device);
-                    self.push_held(
-                        mt::Event::Engine {
-                            device: device.clone(),
-                            action: mt::EngineAction::Request(r),
-                        },
-                        world,
-                        held,
-                    );
+                    let event = mt::Event::Engine {
+                        device: device.clone(),
+                        action: mt::EngineAction::Request(r),
+                    };
+                    let shown = commits.then_some(&hearth);
+                    self.push_at(event, world, shown, stand_in, held);
                 }
             }
         }
@@ -664,38 +731,37 @@ fn shared(before: Option<&mt::Shared>, tree: PathTree) -> mt::Shared {
 /// before it, whose trees are handed on where nothing changed in them.
 fn snapshot(
     world: &WorldView<'_>,
+    h: &Picture,
     names: &Names,
     previous: Option<&mt::Snapshot>,
     entries: &mut EntryMemory,
 ) -> mt::Snapshot {
-    let h = world.hearth.borrow();
     let mut tree = PathTree {
-        ids: h.person_ids(),
+        ids: h.ids.clone(),
         ..PathTree::default()
     };
-    for (p, v) in h.person_tree() {
+    for (p, v) in &h.tree {
         let kind = match v {
             Some((hash, mtime)) => MKind::File {
-                hash: names.name(&hash),
-                mtime,
+                hash: names.name(hash),
+                mtime: *mtime,
             },
             None => MKind::Folder,
         };
-        tree.entries.insert(p, kind);
+        tree.entries.insert(p.clone(), kind);
     }
     let mut server = mt::ServerView {
         tree: shared(previous.map(|p| &p.server.tree), tree),
         // The server's own record of what its writes put into each
         // entry's versions and trash (R52), never a mount's flag (R37).
         kept: h
-            .state
             .kept
             .iter()
             .map(|(id, hashes)| (*id, hashes.iter().map(|x| names.name(x)).collect()))
             .collect(),
         mounts: BTreeMap::new(),
     };
-    for m in h.state.mounts.iter().filter(|m| m.present) {
+    for m in &h.mounts {
         server.mounts.insert(
             m.path.clone(),
             mt::MountView {
@@ -706,8 +772,7 @@ fn snapshot(
             },
         );
     }
-    let time = h.time.now_us();
-    drop(h);
+    let time = h.time_us;
     let mut devices = BTreeMap::new();
     for d in &world.devices {
         let before = previous.and_then(|p| p.devices.get(d.name));
@@ -1170,6 +1235,24 @@ mod tests {
             .expect("the step wrote before its request");
         assert!(held.synced.entries.contains_key("b"));
         assert!(rec.held_for("Desk").is_none(), "another device's step");
+    }
+
+    /// An upload that sends its bytes and then writes is judged clean by
+    /// the model: the `Upload` step shows Hearth as before the write (the
+    /// request's own picture), the `Write` step the file made; and a
+    /// second device's edit goes up as a replace of the entry the first
+    /// one made.
+    #[test]
+    fn a_plain_upload_and_replace_pass_the_model() {
+        let sc = Scenario::parse(&format!(
+            "{}\nseed 3\ndevice \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +0\n---\n\
+             \"Lap\" create \"a\" c1\nweb mkdir \"D\"\nsettle\n\"Desk\" edit \"a\" c2\nsettle\n",
+            crate::scenario::HEADER
+        ))
+        .expect("parses");
+        let r = judged_run(&sc, &RunConfig::named());
+        assert_eq!(r.model_judged, Some(true));
+        assert!(!r.failed(), "{}", r.summary(5));
     }
 
     /// A crash is recorded as `Died`, a step of its device's engine.
