@@ -37,8 +37,11 @@ pub struct FakeFs {
     rules: VolumeRules,
     /// The volume id it reports.
     pub volume: u64,
-    /// Free bytes it reports.
-    pub free: u64,
+    /// The bytes the volume holds. Its free space is this less the bytes
+    /// of the files reachable from the root, and an engine's write that
+    /// would grow past it fails with `NoSpace` (the person's writes are
+    /// never refused: they may fill it).
+    pub capacity: u64,
     /// The next call fails with this error, once.
     pub fail_next: Option<FsError>,
     /// Every call the engine made, by name, in order (for tests that
@@ -69,7 +72,7 @@ impl FakeFs {
             tick: 1_000_000_000,
             rules,
             volume: 7,
-            free: 1 << 40,
+            capacity: 1 << 40,
             fail_next: None,
             calls: Vec::new(),
             fail_at: None,
@@ -83,6 +86,21 @@ impl FakeFs {
 
     fn key(&self, name: &[u8]) -> Option<NameKey> {
         name_key(&LocalName(name.to_vec()), &self.rules)
+    }
+
+    /// The bytes of every file reachable from the root (an unlinked
+    /// inode holds none, as on a real volume once it is closed).
+    pub fn used_bytes(&self) -> u64 {
+        let mut used: u64 = 0;
+        let mut stack = vec![self.root];
+        while let Some(i) = stack.pop() {
+            match self.inodes.get(&i).map(|n| &n.content) {
+                Some(Content::File(b)) => used = used.saturating_add(b.len() as u64),
+                Some(Content::Dir(m)) => stack.extend(m.values().copied()),
+                _ => {}
+            }
+        }
+        used
     }
 
     fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
@@ -411,12 +429,17 @@ impl Fs for FakeFs {
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
         self.check_fault("write_at")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
+        let free = self.capacity.saturating_sub(self.used_bytes());
         let t = self.now();
         let n = self.inodes.get_mut(&i).ok_or(FsError::NotFound)?;
         let Content::File(b) = &mut n.content else {
             return Err(FsError::Io("not a file".into()));
         };
         let off = usize::try_from(offset).map_err(|_| FsError::NoSpace)?;
+        let growth = (off + data.len()).saturating_sub(b.len()) as u64;
+        if growth > free {
+            return Err(FsError::NoSpace);
+        }
         if b.len() < off + data.len() {
             b.resize(off + data.len(), 0);
         }
@@ -557,6 +580,6 @@ impl Fs for FakeFs {
 
     fn free_space(&mut self) -> FsResult<u64> {
         self.check_fault("free_space")?;
-        Ok(self.free)
+        Ok(self.capacity.saturating_sub(self.used_bytes()))
     }
 }

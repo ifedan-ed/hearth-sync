@@ -5,6 +5,11 @@
 //! retry soon, wait for a change (and list the item), plan again, or stop
 //! the root. Code that meets an error asks here and acts on the answer; it
 //! never decides by a status number of its own.
+//!
+//! A full local disk is a wait for one item, not a stop of the root: only
+//! what does not fit is held back and listed, everything else syncs on
+//! (I10; docs/decisions.md, "A full disk holds back items, not the
+//! engine").
 
 use crate::fs::FsError;
 use crate::remote::{ErrorCode, RemoteError};
@@ -28,8 +33,9 @@ pub enum Failure {
     /// assumed. Drop the operation, take in what the answer says, plan
     /// again.
     Replan,
-    /// Signed out, refused client, root gone, disk full: stop the whole
-    /// root and say why; touch nothing.
+    /// Signed out, refused client, root gone: stop the whole root and say
+    /// why; touch nothing. A full disk is not among them: it holds back
+    /// only the item that does not fit (I10; `ProblemKind::NoSpace`).
     Stop(StopReason),
 }
 
@@ -46,8 +52,6 @@ pub enum StopReason {
     InstanceChanged(String),
     /// The sync root is not there.
     RootUnavailable,
-    /// The disk is full.
-    DiskFull,
 }
 
 /// The answer for a failed request.
@@ -143,7 +147,13 @@ pub fn classify_fs(e: &FsError) -> Failure {
             "this device cannot hold the name".into(),
         ),
         FsError::InUse | FsError::Io(_) => Failure::Retry { after_s: None },
-        FsError::NoSpace => Failure::Stop(StopReason::DiskFull),
+        // I10: the item waits for room; the feed, the wait, uploads,
+        // moves and removals go on, and a removal Hearth asks for may be
+        // what frees the room.
+        FsError::NoSpace => Failure::WaitForChange(
+            ProblemKind::NoSpace,
+            "waiting for space: the disk is too full for this item".into(),
+        ),
         FsError::RootUnavailable => Failure::Stop(StopReason::RootUnavailable),
     }
 }
@@ -218,10 +228,11 @@ mod tests {
             classify_remote(&api(418, "new_thing")),
             Failure::WaitForChange(ProblemKind::Refused, _)
         ));
-        assert_eq!(
+        // A full disk holds back the item, never the root (I10).
+        assert!(matches!(
             classify_fs(&FsError::NoSpace),
-            Failure::Stop(StopReason::DiskFull)
-        );
+            Failure::WaitForChange(ProblemKind::NoSpace, _)
+        ));
     }
 
     #[test]

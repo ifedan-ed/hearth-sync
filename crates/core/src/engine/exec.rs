@@ -32,6 +32,11 @@
 //!   root marker and the volume are the ones set up at that moment (I6).
 //! - While a folder listing is pending, no removal that has not begun
 //!   runs (contract 6.3).
+//! - A full disk holds back only the item that does not fit: a download
+//!   begins only when the free space covers it, the reserve and what the
+//!   downloads under way have still to write; otherwise, and on any disk
+//!   call refused for lack of space, the item is listed waiting for space
+//!   and everything else goes on (I10). It is never a pause.
 //! - No step runs of an operation whose node, or the folder it goes into,
 //!   is an item missing but not yet confirmed gone or below one (the
 //!   scanner's "missing, not yet confirmed"), except in the replaced
@@ -53,7 +58,7 @@ use crate::remote::{
 use crate::store::{Batch, Store, Write};
 use crate::tree::{
     Condition, ConflictRow, HeldReason, HeldRow, LocalRow, NodeRecord, OpKind, OpRow, OpState,
-    ProblemKind, PurgeBasis, RemoteRow, Subject, SyncedRow, TransferRow,
+    ProblemKind, ProblemRow, PurgeBasis, RemoteRow, Subject, SyncedRow, TransferRow,
 };
 use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
@@ -483,6 +488,10 @@ impl<S: Store> Engine<S> {
             Failure::WaitForChange(kind, why) => {
                 if kind == ProblemKind::Quota {
                     self.note_quota_full(&op, f.quota_owner)?;
+                }
+                if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
+                    self.next_space_check_ns =
+                        Some(now.saturating_add(super::secs(self.cfg.space_check_s)));
                 }
                 self.runtime.remove(&op.id);
                 // A temp file is removed only while it holds downloaded
@@ -1002,6 +1011,110 @@ impl<S: Store> Engine<S> {
         Ok(None)
     }
 
+    /// Why a download of `size` bytes cannot begin now for lack of room
+    /// on the device's disk, or `None` when it fits. It fits when the free
+    /// space covers it, the reserve kept free (`Config::disk_reserve_
+    /// bytes`), and what the downloads already under way (other than
+    /// `op`) have still to write: each of those measured the same free
+    /// space when it began, and counting them is what keeps two downloads
+    /// that fit one at a time from filling the disk together, failing,
+    /// and starting again in step for ever. The cost is a look at the
+    /// journal's transfers, once per download begun.
+    fn no_room_for(
+        &self,
+        env: &mut Env<'_>,
+        op: crate::ids::OpId,
+        size: u64,
+    ) -> EngineResult<Option<String>> {
+        let free = match env.fs.free_space() {
+            Ok(f) => f,
+            Err(e) => {
+                return Ok(Some(format!(
+                    "waiting for space: the free space cannot be measured ({e:?})"
+                )));
+            }
+        };
+        let promised = self.bytes_promised_to_downloads(op)?;
+        let needed = size
+            .saturating_add(self.cfg.disk_reserve_bytes)
+            .saturating_add(promised);
+        if free >= needed {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "waiting for space: {size} bytes to download, {} kept free and \
+             {promised} still to come for other downloads, {free} free",
+            self.cfg.disk_reserve_bytes
+        )))
+    }
+
+    /// The bytes the downloads under way, other than `except`, have still
+    /// to write to their temp files.
+    fn bytes_promised_to_downloads(&self, except: crate::ids::OpId) -> EngineResult<u64> {
+        let mut promised: u64 = 0;
+        for o in self.store.ops()? {
+            if o.id == except || o.kind != OpKind::Download || o.state != OpState::Transferring {
+                continue;
+            }
+            if let Some(t) = self.store.transfer(o.id)? {
+                promised = promised.saturating_add(t.total.saturating_sub(t.done));
+            }
+        }
+        Ok(promised)
+    }
+
+    /// The timer of the items waiting for space (`ProblemKind::NoSpace`):
+    /// free space is measured once, and the items that fit in it, taken in
+    /// the order they were listed, are planned again; the rest stay listed
+    /// and the timer is set again. A download planned this way checks the
+    /// room again when it begins (`no_room_for`), so this choice only
+    /// spares replanning what cannot fit. Without anything waiting the
+    /// timer stops.
+    pub(super) fn check_space(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<()> {
+        let mut waiting: Vec<ProblemRow> = self
+            .store
+            .problems()?
+            .into_iter()
+            .filter(|p| p.kind == ProblemKind::NoSpace)
+            .collect();
+        if waiting.is_empty() {
+            self.next_space_check_ns = None;
+            return Ok(());
+        }
+        waiting.sort_by_key(|p| (p.first_ns, p.subject.clone()));
+        let mut room = env
+            .fs
+            .free_space()
+            .unwrap_or(0)
+            .saturating_sub(self.cfg.disk_reserve_bytes);
+        let mut b = Vec::new();
+        let mut still_waiting = false;
+        for p in waiting {
+            let Subject::Node(n) = p.subject else {
+                continue;
+            };
+            let Some(rec) = self.store.node(n)? else {
+                continue;
+            };
+            // What a download brings; another item that met a full disk
+            // (a folder made, a conflict copy) needs only the reserve.
+            let need = rec
+                .remote
+                .as_ref()
+                .filter(|r| r.kind == Kind::File)
+                .map_or(0, |r| r.size);
+            if need <= room {
+                room -= need;
+                b.push(Write::MarkDirty(n));
+            } else {
+                still_waiting = true;
+            }
+        }
+        self.next_space_check_ns =
+            still_waiting.then(|| now.saturating_add(super::secs(self.cfg.space_check_s)));
+        self.commit(b)
+    }
+
     /// The longest name both Hearth and the volume take.
     fn name_limit(&self) -> usize {
         let hearth = self.hello.as_ref().map_or(250, |h| h.limits.name_bytes_max);
@@ -1047,14 +1160,10 @@ impl<S: Store> Engine<S> {
         let temp = layout::temp_for(op.id);
         match op.state {
             OpState::Planned => {
-                let free = match env.fs.free_space() {
-                    Ok(f) => f,
-                    Err(e) => return fail(Fail::fs(&e)),
-                };
-                if free < r.size.saturating_add(self.cfg.disk_reserve_bytes) {
-                    return fail(Fail::new(Failure::Stop(
-                        crate::failure::StopReason::DiskFull,
-                    )));
+                // A download that does not fit waits for space, listed;
+                // nothing else waits with it (I10).
+                if let Some(why) = self.no_room_for(env, op.id, r.size)? {
+                    return fail(Fail::new(Failure::WaitForChange(ProblemKind::NoSpace, why)));
                 }
                 match env.fs.create(&temp) {
                     Ok(()) => {}

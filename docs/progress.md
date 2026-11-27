@@ -2,6 +2,63 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, night: F4, a full disk holds back items, not the engine (core-fix)
+
+Continues core-fix from 3082fbc. Same contract text; `CONTRACT` is not
+moved. Not merged; waits for its review. The lead set the order anew:
+F4 first, then E21, E22, E23, E24 (below), R52, R53's journalled
+operation, R42 to R51, findings 18, 19, 41 and the notes, then 15.
+
+- F4's cause, confirmed in the stage's c.trace: `FsError::NoSpace` and
+  the download's free-space check were `StopReason::DiskFull`, a pause;
+  a paused engine sends nothing, so the feed's deletes never arrived,
+  and `resume` replanned the same downloads into the same pause. Now a
+  full disk is I10's "wait for a change" of the one item
+  (`ProblemKind::NoSpace`, new, stored code 19, reason "waiting for
+  space: ..."): a download begins only when the free space covers its
+  size, the reserve and what the downloads under way have still to write
+  (`no_room_for`, `bytes_promised_to_downloads`); a write refused
+  `NoSpace` mid-transfer lists it too and drops its temp file. The feed,
+  the wait, uploads, moves and removals go on. Free space is measured
+  again every `Config::space_check_s` (new, 60 s) while anything waits
+  (`check_space`); the items that fit, in the order listed, are planned
+  again. A change or removal of the entry plans it again as before.
+  docs/decisions.md says why this departs from the plan's 3.10 wording.
+- The test kit's disk has a `capacity` (it was a fixed `free`): its free
+  space is the capacity less the files reachable from the root, and an
+  engine's write past it fails `NoSpace`.
+- Regressions in faults.rs: `f4_a_full_disk_then_the_waiting_files_
+  deleted_on_hearth_settles` and `f4_a_full_disk_then_room_made_on_the_
+  device_resumes_the_downloads` (six files, room for three: three
+  downloaded, three listed, the wait still sent; then Hearth deletes the
+  folder and the device settles without it, or room is made and the
+  rest arrive with no event or resume). With the old stop put back both
+  fail ("a full disk paused"). Until R52, a copy removed on the device
+  goes to the holding area on the same volume, so the removal frees no
+  room yet; with R52's unlink after a `trashed` marker it does, and the
+  first test then checks the free space too.
+
+For the owners of crates/fs, crates/remote, crates/sim and the client:
+`PauseReason::DiskFull` and `StopReason::DiskFull` are gone (the
+client's "the disk is too full ... tried again every minute" pause has
+no cause any more; show the `NoSpace` listings instead). `ProblemKind::
+NoSpace` and `Config::space_check_s` are new. `FsError::NoSpace` from
+any call now lists the item; it must still be returned for a full disk,
+never folded into `Io`.
+
+Queued from the lead, after E23: E24 (simulator, not yet shrunk; replay
+from sim-fix with `HS_TARGET=hearth-sync-target-sim-fix-mut ci/cargo.sh
+run -q --release -p hearth-sync-sim --features model --locked -- seeds
+--model --from-model 93`): Lap synced d1/f8.txt (c11); the web deletes
+it and makes a new d1/f8.txt (c14); Lap's root vanishes and returns;
+later a crash, a stall, edits c18 (web) and c19 (Lap). Lap uploads a
+conflict copy dated 1970 holding c11, the deleted content. Rules: a
+conflict copy keeps only a local change (local hash differs from the
+base); find where the root's absence or the crash loses the base; a
+lost base is recovered by hash, never taken for a new change. Also
+check the copy's date comes from the clock (3.15), not an mtime Hearth
+dated zero.
+
 ## 2026-11-27, night: E13, one hash mismatch is not final (core-fix)
 
 Next, in the lead's order (none begun): E21, E22, E23 (the brief's items
