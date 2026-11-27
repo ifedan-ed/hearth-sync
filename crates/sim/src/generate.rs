@@ -912,7 +912,17 @@ impl Gen {
                 return;
             }
         };
+        // A restore puts Hearth back by a day's work: every device may see
+        // that as a mass change and pause (R1; each pause is still judged
+        // due). The person's "go on" stands until the next settle
+        // (quick seeds 20, 119, 147 on sim-fix 0c6c53d ended unconfirmed).
+        let restore = matches!(a, Admin::Restore | Admin::RestoreUnseen);
         self.ops.push(Op::Admin(a));
+        if restore {
+            for d in self.devices.clone() {
+                self.ops.push(Op::Confirm { device: d });
+            }
+        }
     }
 }
 
@@ -928,5 +938,34 @@ mod tests {
             assert_eq!(Scenario::parse(&a.to_text()).unwrap(), a);
         }
         assert!(corpus_names().len() > 40);
+    }
+
+    /// A restore may make every device pause for a mass change (R1), so
+    /// every generated restore is followed by a `confirm` for each
+    /// device (quick seeds 20, 119, 147 on sim-fix 0c6c53d).
+    #[test]
+    fn every_generated_restore_is_confirmed_by_every_device() {
+        let mut restores = 0;
+        for seed in 0..400 {
+            let sc = generate(seed, &GenConfig::small());
+            for (i, op) in sc.ops.iter().enumerate() {
+                if !matches!(op, Op::Admin(Admin::Restore | Admin::RestoreUnseen)) {
+                    continue;
+                }
+                restores += 1;
+                let confirmed: Vec<&String> = sc.ops[i + 1..]
+                    .iter()
+                    .map_while(|o| match o {
+                        Op::Confirm { device } => Some(device),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(confirmed.len(), sc.devices.len(), "seed {seed}");
+            }
+        }
+        assert!(
+            restores > 0,
+            "no seed of 400 restores: the test tests nothing"
+        );
     }
 }

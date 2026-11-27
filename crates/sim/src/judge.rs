@@ -47,6 +47,7 @@ use crate::hearth::{Hearth, Refusal, name_refusal};
 #[cfg(test)]
 use crate::link::Removed;
 use crate::link::{Logged, Outcome, WriteFacts};
+use crate::scenario::Act;
 use crate::volume::VolumeKind;
 
 /// One thing the world's judge found.
@@ -886,6 +887,26 @@ pub struct SettledFacts<'a> {
     pub cfg: &'a Config,
     /// Hearth.
     pub hearth: &'a Hearth,
+    /// Every name (a path's last part, NFC) a person gave a file or wrote
+    /// a file's content under, on any side, in the run so far
+    /// (`person_file_name`): a file a person named like a conflict copy
+    /// and then changed on two sides is a conflict like any other (I9).
+    pub person_names: &'a BTreeSet<String>,
+}
+
+/// The name a person's act gives a file or writes a file's content
+/// under (NFC), if it does: a create, an edit, a copy's target, a
+/// rename's target, a folder made a file. What I9 needs to tell a
+/// conflict of a file a person named like a copy from a copy of the
+/// engine's own copy.
+#[must_use]
+pub fn person_file_name(act: &Act) -> Option<String> {
+    let path = match act {
+        Act::Create { path, .. } | Act::Edit { path, .. } | Act::Retype { path, .. } => path,
+        Act::Copy { to, .. } | Act::Rename { to, .. } => to,
+        _ => return None,
+    };
+    Some(name_of(path).nfc().collect())
 }
 
 /// Judges a settled device: I2's bound, I8, I9 and I10 as the world
@@ -935,7 +956,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     let (untrue, excused) = listings(w, f, &tree);
     out.extend(untrue);
     out.extend(i8_trees_equal(f, &tree, &excused));
-    out.extend(i9_conflict_copies(&tree));
+    out.extend(i9_conflict_copies(&tree, f.person_names));
     w.settled();
     out
 }
@@ -1125,7 +1146,7 @@ fn excused_below(k: ProblemKind) -> Below {
 
 /// Update, create and delete (sync-api.md 5.2: 2, 4 and 8): a mount with
 /// all three refuses nothing for lack of rights.
-const FULL_RIGHTS: u32 = 0b1110;
+pub const FULL_RIGHTS: u32 = 0b1110;
 
 /// Why a listing is not true, or none when the world agrees with it.
 #[allow(clippy::too_many_lines)] // one arm per kind of listing, each with the world's test of it
@@ -1424,6 +1445,17 @@ fn conflict_base(name: &str) -> Option<(String, String)> {
     Some((format!("{stem}{ext}"), label.to_owned()))
 }
 
+/// The name of the file a copy of a copy was made beside: `name` with
+/// its last conflict marker taken out (the marker's bracket and what is
+/// in it), in NFC as `person_names` holds names.
+fn copied_name(name: &str) -> String {
+    let Some((stem, rest)) = name.rsplit_once(CONFLICT_MARK) else {
+        return name.nfc().collect();
+    };
+    let ext = rest.split_once(')').map_or("", |(_, ext)| ext);
+    format!("{stem}{ext}").nfc().collect()
+}
+
 /// I9 as Hearth's tree shows it at a settled point: no conflict copy of
 /// a conflict copy, no losing version copied twice, and no copy of a
 /// content equal to the file it was made beside. A losing version is one
@@ -1431,7 +1463,16 @@ fn conflict_base(name: &str) -> Option<(String, String)> {
 /// the file when their databases were lost, or after a restore) each
 /// make their copy, under their own label, and that is one copy per
 /// losing version.
-fn i9_conflict_copies(tree: &BTreeMap<String, Option<(Hash, i64)>>) -> Vec<Found> {
+///
+/// A copy of a copy is a finding unless a person named or wrote the
+/// copy it was made beside (`person_names`): I9 forbids copies of copies
+/// "while nothing else changes", and a file people named like a conflict
+/// copy (or a real copy they edited) that is then changed on two sides
+/// is a new conflict (seed 41 of the quick set on sim-fix 0c6c53d).
+fn i9_conflict_copies(
+    tree: &BTreeMap<String, Option<(Hash, i64)>>,
+    person_names: &BTreeSet<String>,
+) -> Vec<Found> {
     let mut out = Vec::new();
     let mut seen: BTreeMap<(String, Hash, String), String> = BTreeMap::new();
     for (path, v) in tree {
@@ -1440,7 +1481,7 @@ fn i9_conflict_copies(tree: &BTreeMap<String, Option<(Hash, i64)>>) -> Vec<Found
         let Some((base, label)) = conflict_base(name) else {
             continue;
         };
-        if name.matches(CONFLICT_MARK).count() > 1 {
+        if name.matches(CONFLICT_MARK).count() > 1 && !person_names.contains(&copied_name(name)) {
             out.push(found(
                 "I9",
                 Some(path.clone()),
@@ -1506,6 +1547,7 @@ mod tests {
     #[test]
     fn conflict_copies_are_judged_from_names_and_contents() {
         let copy = "d/Budget (conflict Lap, 2026-11-24 14.03.22).xlsx";
+        let none = BTreeSet::new();
         assert_eq!(
             conflict_base(name_of(copy)),
             Some(("Budget.xlsx".to_owned(), "Lap".to_owned()))
@@ -1513,35 +1555,62 @@ mod tests {
         // Another device's copy of the same bytes is its own losing
         // version.
         let other = "d/Budget (conflict Desk, 2026-11-24 14.03.25).xlsx";
-        assert_none(&i9_conflict_copies(&tree(&[
-            ("d/Budget.xlsx", b"new"),
-            (copy, b"old"),
-            (other, b"old"),
-        ])));
+        assert_none(&i9_conflict_copies(
+            &tree(&[("d/Budget.xlsx", b"new"), (copy, b"old"), (other, b"old")]),
+            &none,
+        ));
         assert_eq!(conflict_base("plain.txt"), None);
         // One copy of a different content beside its file: fine.
-        assert_none(&i9_conflict_copies(&tree(&[
-            ("d/Budget.xlsx", b"new"),
-            (copy, b"old"),
-        ])));
+        assert_none(&i9_conflict_copies(
+            &tree(&[("d/Budget.xlsx", b"new"), (copy, b"old")]),
+            &none,
+        ));
         // Equal content: a copy that should never have been made.
-        let equal = i9_conflict_copies(&tree(&[("d/Budget.xlsx", b"same"), (copy, b"same")]));
+        let equal =
+            i9_conflict_copies(&tree(&[("d/Budget.xlsx", b"same"), (copy, b"same")]), &none);
         assert_eq!(equal.len(), 1);
         assert_eq!(equal[0].guarantee, "I9");
         // The same losing version twice.
         let twice = "d/Budget (conflict Lap, 2026-11-24 14.03.22 2).xlsx";
         assert_eq!(
-            i9_conflict_copies(&tree(&[
-                ("d/Budget.xlsx", b"new"),
-                (copy, b"old"),
-                (twice, b"old")
-            ]))
+            i9_conflict_copies(
+                &tree(&[("d/Budget.xlsx", b"new"), (copy, b"old"), (twice, b"old")]),
+                &none
+            )
             .len(),
             1
         );
         // A copy of a copy.
         let nested = "d/Budget (conflict Lap, 2026-11-24 14.03.22) (conflict Desk, 2026-11-24 15.00.00).xlsx";
-        assert_eq!(i9_conflict_copies(&tree(&[(nested, b"x")])).len(), 1);
+        assert_eq!(i9_conflict_copies(&tree(&[(nested, b"x")]), &none).len(), 1);
+    }
+
+    /// I9 forbids copies of copies "while nothing else changes": a file
+    /// a person named like a conflict copy and that was then changed on
+    /// two sides is a conflict like any other (seed 41 of the quick set
+    /// on sim-fix 0c6c53d). A copy of a copy beside a name no person gave
+    /// or wrote is still a finding.
+    #[test]
+    fn a_copy_of_a_file_a_person_named_like_a_copy_is_no_copy_of_a_copy() {
+        let parent = "Budget (conflict Lap, 2026-11-24 14.03.22).xlsx";
+        let nested =
+            "d/Budget (conflict Lap, 2026-11-24 14.03.22) (conflict Lap, 2026-11-26 03.04.11).xlsx";
+        assert_eq!(copied_name(name_of(nested)), parent);
+        let named: BTreeSet<String> = [parent.to_owned()].into();
+        assert_none(&i9_conflict_copies(&tree(&[(nested, b"x")]), &named));
+        let other: BTreeSet<String> = ["Budget.xlsx".to_owned()].into();
+        assert_eq!(
+            i9_conflict_copies(&tree(&[(nested, b"x")]), &other).len(),
+            1
+        );
+        assert_eq!(
+            person_file_name(&Act::Rename {
+                from: "f8.txt".into(),
+                to: format!("d/{parent}"),
+            }),
+            Some(parent.to_owned())
+        );
+        assert_eq!(person_file_name(&Act::Delete { path: "x".into() }), None);
     }
 
     #[test]
@@ -2249,11 +2318,13 @@ mod tests {
             count: 1,
         });
         let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let names = BTreeSet::new();
         let f = SettledFacts {
             disk: &disk,
             obs: &o,
             cfg: &cfg,
             hearth,
+            person_names: &names,
         };
         let tree = hearth.person_tree();
         listings(&Witness::default(), &f, &tree)

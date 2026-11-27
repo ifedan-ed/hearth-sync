@@ -19,7 +19,7 @@ replay races/upload-edit-12`), a seed of a set with `hearth-sim seeds
 <n>`; add `--model` for the second judge; all through `ci/cargo.sh run -p
 hearth-sync-sim --features model --release --`.
 
-What ran: branch sim-fix, the engine of core-fix through 9b41be7 and the
+What ran: branch sim-fix, the engine of core-fix through 67ef797 and the
 model of model-3 (c48af85). The generator changed on this branch (races,
 roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
@@ -135,15 +135,20 @@ one scenario only, and by its `expect` lines only:
   67ef797) the rename is then sent (`move`) and every side ends with the
   new name. On the mutant the person's rename is undone and every side
   ends with `big.bin`.
-- What sees it: the scenario's `expect` lines (`expect[Run]`). The
-  world's judges and the model both pass the mutant's run. The undone
-  rename converges, so I8 holds, and the model reads the base from the
-  engine's snapshot, where the mutant's base makes Hearth's place look
-  like a move made on Hearth. A world rule that the engine moves a local
-  item only to follow a move made on Hearth by somebody else (with R18's
-  rollback and concurrent moves as its exceptions) would see it without
-  an `expect`; it is owed, with N33's rule of the same kind. The
-  model's side is a question for the model's author (sent with MI3).
+- What sees it: the world's rule that a person's move is not undone
+  (`run.rs` `undone_moves`, judged as I8 at every settled point: an item
+  a person moved on a device since the last settled point is not back at
+  its old place by its file id, unless somebody else may have moved it
+  or a move was refused 403, R18), and the scenario's `expect` lines.
+  Before the rule the world's judges passed the mutant's run (the undone
+  rename converges), and the model passes it still: it reads the base
+  from the engine's snapshot, where the mutant's base makes Hearth's
+  place look like a move made on Hearth. The owner's ruling, sent to the
+  model's author: the model derives the expected outcome from the
+  people's and Hearth's acts alone. tools/mutants.py requires the
+  scenario among the mutant's catches (`REQUIRED`). The rule is shown
+  called by the runner (`tests/judges.rs`,
+  `a_persons_move_put_back_is_found`).
 - Found on the way: on core-fix before 14f384a (the tree at 9b41be7)
   the same scenario fails on the unmutated engine. After the lost answer
   the engine takes its own upload for a new file of Hearth's, downloads
@@ -163,24 +168,58 @@ happened. Determinism: 30 seeds twice, 0 differed. By cause
 - MI3, 78 seeds: the model's I3 alone (as in the named corpus).
 - MX, 5 seeds (9 33 60 74 169): the model's other checkers alone; not
   classed.
-- Not yet classed on this tree, each with what the run shows (ids `U-`,
-  by the first finding not the model's). Candidates for the engine, to
-  be shrunk and replayed before they are sent as faults:
-  - U-run-Run (27, 158, 173): the engine stops, `Store(Constraint("dirty
-    mark on missing nN"))`.
-  - U-I6-Engine (183): a delete in flight while the root is missing
-    (E19's kind).
-  - U-I9-World (41): a conflict copy of a conflict copy on Hearth.
-  - U-I8-Engine (103, 125), U-I8-World (50, 67): not converged.
-  - U-I7-World (177): a loop, `read d1/f8.txt` refused 412 a thousand
-    times; (65, 179): `changes` sent at a settled point.
-  - U-I10-World (3, 8, 31, 43, 57): untrue listings (31: `Stuck`, E10's
-    kind; 3: a `NameClash` the judge finds no other item for, which may
-    be this branch's judge (N2) or the engine).
-  - U-scenario-Run (20, 119, 147): a mass-change pause at the settled
-    point that the generated scenario does not confirm (the generator
-    or core-fix's count across passes; open).
-
+- The twenty seeds not classed on 13b3b84 (`U-` there), shrunk,
+  replayed and classed on core-fix 67ef797 (seed numbers as the quick
+  set of 0c6c53d gives them; odd seeds come from the model's generator,
+  so `seeds <n> --model --from-model` replays them). Engine faults, each
+  archived in crates/sim/seeds/ and sent to the lead:
+  - E20 (27, 158, 173): the engine stops, `Store(Constraint("dirty
+    mark on missing nN"))`: it commits a dirty mark for a node it no
+    longer has (crates/store has the same check). Three paths in: the
+    upload of a folder the person made a file, inside a folder the web
+    deleted (158); the feed after a case clash on APFS and the web's
+    delete of the folder one of the pair went into (27); the feed after
+    a final-sigma clash on FAT and a file made a folder (173).
+    `seeds/e20-*`.
+  - E13, the download side (67): a download altered in flight once is
+    listed as Hearth's copy not matching its hash and never read again;
+    Hearth's file is whole. `seeds/e13-download-altered-once-never-
+    read-again`. Seed 50 is E13's upload side.
+  - E21 (103): a file made just before the root vanished: the engine
+    works against the missing root without a pause or a request and,
+    the root back, settles with the file unsent. The owner's ruling: the
+    engine pauses on meeting a missing root and keeps the hint until
+    the folder is read after its return; the simulator gives no watcher
+    event for a root leaving or coming back. `seeds/e21-*`.
+  - E22 (125): a file edited while the engine was denied reading it is
+    never read again once the denial ends, and was never listed. The
+    owner's ruling: denials end with no event (a lock released gives
+    none); the engine lists the item and retries on a timer.
+    `seeds/e22-*`.
+  - E23 (177): after a restore a device reads a file with the etag of
+    before it, is refused 412 and sends the same read a thousand times.
+    `seeds/e23-*`.
+- E10's kind (3, 8, 31, 43, 57): an item listed `Stuck` ("waiting for
+  another item that cannot change") that nothing in the world causes.
+  Seed 3's own first finding (a `NameClash` on `d2/Ångström` after the
+  device renamed `d2` to `D2`) was lost in shrinking, which keeps only
+  the guarantee and the judge; it is open. To be run again when
+  core-fix pushes 389cfcf (nested moves and a remade folder name no
+  longer end `Stuck`, the lead says).
+- MI3 alone on this engine (41, 65, 179, 183): 183's I6 in flight is
+  gone with core-fix; 41, 65 and 179 were the simulator's (below).
+- The simulator's own (fixed, below): 41 (I9), 65 and 179 (R25), 20
+  (an unconfirmed pause after a restore). With the generator confirming
+  after a restore, seed 20 shows a device pausing a third time under one
+  confirmation (`U-pause-World`, open, not yet shrunk).
+- MG1 (119, 147), the model's generator: its scenarios restore Hearth
+  and confirm no pause, and every device pauses for a mass change
+  (`scenario[Run]`). The simulator's generator confirms after a restore
+  now; the model's is the model author's (sent).
+- MR25 (148), the model: a power cut kills a device in the quiet steps
+  and the model's R25 calls its restart's hello a request at a settled
+  point; the owner's ruling (a death ends the rule) is on model-fix
+  6415778, not merged here yet.
 
 ## Questions for the contract
 
@@ -353,3 +392,25 @@ test:
   once per mount or side was left paused at the settled point and
   reported as the scenario's defect. The person's "go on" stands until
   the next settled point; each pause is still checked to be due.
+- `hearth-sim run`/`replay` refused the races' generated names
+  (`races/upload-edit-12`), which this page tells readers to replay; and
+  ran an archived seed as a named scenario, so a shrunk seed with an act
+  that came to nothing ended `scenario[Run]` instead of as archived. The
+  generator is asked which names exist; a file with `# status:` runs with
+  the generated settings, as the archive test runs it.
+- I9's "a conflict copy of a conflict copy" was found where a person had
+  named a file like a conflict copy and it was then changed on two sides
+  (quick seed 41): I9 forbids copies of copies only "while nothing else
+  changes". A copy beside a name a person gave or wrote is a new conflict
+  (`judge::tests::a_copy_of_a_file_a_person_named_like_a_copy_is_no_copy_of_a_copy`).
+- R25's quiet after a network change was judged on a process that had
+  died in the quiet steps (quick seed 65: its restart's hello), and on a
+  device whose wait was answered with news another device's move had
+  just made (seed 179: its read of the feed). A death ends the rule (the
+  owner's ruling: a new life's start-up requests are allowed), and so
+  does news (`seeds/sim-crash-in-the-quiet-steps-then-a-network-change`,
+  `regressions/sim-news-after-a-network-change`).
+- The generator confirmed no pause after `admin restore` or `admin
+  restore-unseen`, which may make every device pause for a mass change
+  (seed 20 ended `scenario[Run]`; 119 and 147 are the model generator's,
+  MG1): it confirms each device now (`generate::tests::every_generated_restore_is_confirmed_by_every_device`).

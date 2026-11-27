@@ -104,6 +104,12 @@ pub enum Sabotage {
     /// download put in place unverified would leave it: only I5 sees it
     /// (review N37).
     FlipAfter(u64, String),
+    /// At the first settled point, the person's move of the item now at
+    /// the second path is put back to the first, on the device and on
+    /// Hearth alike, as an engine that undoes a person's rename would
+    /// leave both: the trees agree, and only the world's rule that a
+    /// person's move is not undone sees it (`undone_moves`).
+    UndoMove(String, String),
 }
 
 /// The settings of a run.
@@ -307,6 +313,17 @@ struct Device {
     race: Option<(RaceKind, u32, String)>,
     /// What a race changed that the watcher has not told the engine yet.
     late_watch: Option<LateWatch>,
+    /// The person's own moves and renames on this device since the last
+    /// settled point, by the item's file id: (where it was, where the
+    /// person put it). The latest move of an item stands; a person's
+    /// delete at or above where it went drops it (`undone_moves`).
+    person_moves: BTreeMap<u128, (LocalPath, LocalPath)>,
+    /// Since the last settled point somebody other than this device's
+    /// person may have moved its items on Hearth (a web act other than a
+    /// create, edit or new folder; an operator's act; another device's
+    /// move, delete or retype), or a move it sent was refused 403 and
+    /// rightly rolled back (R18): no undone move is judged then.
+    moves_excused: bool,
 }
 
 /// The watcher's word of a race's change, held back until the operation
@@ -354,6 +371,11 @@ pub struct World<'r> {
     /// How many races the scenario has armed so far: the next one saves
     /// `race_content(races_armed)`.
     races_armed: usize,
+    /// Every name a person's carried-out act gave a file or wrote a
+    /// file's content under, on any side (`judge::person_file_name`):
+    /// I9 tells a conflict of a file people named like a copy from a copy
+    /// of the engine's own copy by it.
+    person_names: BTreeSet<String>,
     tick: u64,
 }
 
@@ -463,6 +485,8 @@ impl<'r> World<'r> {
                     sent: BTreeMap::new(),
                     repeated: (String::new(), 0),
                     race: None,
+                    person_moves: BTreeMap::new(),
+                    moves_excused: false,
                     late_watch: None,
                 }
             })
@@ -486,6 +510,7 @@ impl<'r> World<'r> {
             trash_emptied: BTreeSet::new(),
             settle_tally: BTreeMap::new(),
             races_armed: 0,
+            person_names: BTreeSet::new(),
             pause_allowance: 2 * (u32::try_from(sc.mounts.len()).unwrap_or(u32::MAX / 4) + 1),
             tick: 0,
         };
@@ -802,6 +827,13 @@ impl<'r> World<'r> {
         }
         let mut requests = std::mem::take(&mut self.devices[d].joined);
         requests.extend(logged);
+        if requests
+            .iter()
+            .any(|r| r.name == "move" && matches!(r.outcome, crate::link::Outcome::Refused(403, _)))
+        {
+            // R18: a move Hearth refused is rolled back on the device.
+            self.devices[d].moves_excused = true;
+        }
         let seen = StepSeen {
             before_held,
             power_cut,
@@ -815,6 +847,14 @@ impl<'r> World<'r> {
         if was_paused {
             let all = judge::paused_step(still_paused, &seen.requests, &before_files, &after_files);
             self.find_all(Judge::World, Some(&name), all);
+        }
+        if self.devices[d].quiet_watch > 0 && line.ends_with("waited: news") {
+            // Hearth changed for this device (another device's write
+            // reached it in the same settle): its wait was answered with
+            // news, and reading it is right. R25 speaks of an engine told
+            // only that the network changed; from here it is an ordinary
+            // settle (seed 179 of the quick set on sim-fix 0c6c53d).
+            self.devices[d].quiet_watch = 0;
         }
         if self.devices[d].quiet_watch > 0 {
             // At a settled point, and after a network change at one
@@ -912,6 +952,7 @@ impl<'r> World<'r> {
                 // away): the race waits for the next step.
                 break;
             };
+            self.person_names.extend(judge::person_file_name(act));
             touched.extend(paths);
         }
         if touched.is_empty() {
@@ -1166,6 +1207,13 @@ impl<'r> World<'r> {
         self.report.crashes += 1;
         self.report.deaths.push(self.tick);
         let dev = &mut self.devices[d];
+        // A process that died is not a settled engine: its restart says
+        // hello and reads the feed, as 3.6 asks, and R25's "a new wait
+        // and nothing else" no longer applies (seed 65 of the quick set
+        // on sim-fix 0c6c53d: a crash in the quiet steps, then a network
+        // change).
+        dev.quiet_watch = 0;
+        dev.quiet = false;
         let mut line = format!(
             "{}: process died ({})",
             dev.spec.name,
@@ -1301,6 +1349,10 @@ impl<'r> World<'r> {
                 };
                 self.note_hearth_contents();
                 self.log(format!("  applied {applied}"));
+                if applied {
+                    self.person_names.extend(judge::person_file_name(act));
+                    self.excuse_moves(op);
+                }
                 self.record(SimEvent::Person {
                     side: side.clone(),
                     act: act.clone(),
@@ -1311,6 +1363,9 @@ impl<'r> World<'r> {
             Op::Admin(a) => {
                 let applied = self.admin(a);
                 self.log(format!("  applied {applied}"));
+                if applied {
+                    self.excuse_moves(op);
+                }
                 self.note_hearth_contents();
                 self.record(SimEvent::Admin {
                     op: a.clone(),
@@ -1715,7 +1770,110 @@ impl<'r> World<'r> {
         {
             self.person_saves(content);
         }
+        if ok {
+            self.note_person_move(d, act);
+        }
         ok.then_some(touched)
+    }
+
+    /// Keeps the account `undone_moves` judges: a person's move or rename
+    /// on device `d` by the item's file id, and drops what a person's
+    /// delete or retype took away.
+    fn note_person_move(&mut self, d: usize, act: &Act) {
+        let dev = &mut self.devices[d];
+        match act {
+            Act::Rename { from, to } => {
+                let (from, to) = (lp(from), lp(to));
+                if let Some(id) = dev.disk.item_id(&to) {
+                    dev.person_moves.insert(id, (from, to));
+                }
+            }
+            Act::Delete { path } | Act::Retype { path, .. } => {
+                let gone = lp(path);
+                dev.person_moves
+                    .retain(|_, (_, to)| !to.0.starts_with(&gone.0));
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a carried-out act may move items of devices other than the
+    /// actor's on Hearth: then no undone move is judged on them until the
+    /// next settled point.
+    fn excuse_moves(&mut self, op: &Op) {
+        let actor = match op {
+            // A device's move, delete or retype may move what the other
+            // devices hold; its other acts, and the web's creates, edits
+            // and new folders, move nothing anywhere.
+            Op::Person {
+                side: Side::Device(name),
+                act: Act::Rename { .. } | Act::Delete { .. } | Act::Retype { .. },
+            } => Some(name.clone()),
+            Op::Person {
+                side: Side::Device(_),
+                ..
+            }
+            | Op::Person {
+                side: Side::Web,
+                act: Act::Create { .. } | Act::Edit { .. } | Act::Mkdir { .. },
+            } => return,
+            _ => None,
+        };
+        for dev in &mut self.devices {
+            if actor.as_ref() != Some(&dev.spec.name) {
+                dev.moves_excused = true;
+            }
+        }
+    }
+
+    /// The world's rule that a person's move is not undone (the end-to-end
+    /// kill stage's fault, `races/rename-before-finish-answer-lost`): at a
+    /// settled point an item the person moved or renamed on this device
+    /// since the last one is not back at its old place, by its file id,
+    /// unless somebody else may have moved it (`moves_excused`), or the
+    /// move went into or out of a mount that lacks a right: the engine
+    /// rolls such a move back, sent or not (R18; Nextcloud's
+    /// testMoveSyncedFileIntoReadOnlyFolderRestoresContent). A move
+    /// whose two places are one name on this volume (a change of case on
+    /// a case-insensitive one) cannot be told from its undoing and is not
+    /// judged. Judged as I8: the device converged on a tree the people
+    /// did not make.
+    fn undone_moves(&mut self, d: usize) -> Vec<Found> {
+        let dev = &mut self.devices[d];
+        let moves = std::mem::take(&mut dev.person_moves);
+        if std::mem::take(&mut dev.moves_excused) {
+            return Vec::new();
+        }
+        let kind = dev.disk.kind();
+        let same_name = |a: &LocalPath, b: &LocalPath| {
+            a.0.len() == b.0.len()
+                && a.0
+                    .iter()
+                    .zip(&b.0)
+                    .all(|(x, y)| kind.key(&x.0) == kind.key(&y.0))
+        };
+        let h = self.hearth.borrow();
+        let lacks_a_right = |p: &LocalPath| {
+            h.perms_at(&p.display())
+                .is_some_and(|r| r & judge::FULL_RIGHTS != judge::FULL_RIGHTS)
+        };
+        let mut out = Vec::new();
+        for (id, (from, to)) in moves {
+            if same_name(&from, &to) || lacks_a_right(&from) || lacks_a_right(&to) {
+                continue;
+            }
+            if dev.disk.item_id(&from) == Some(id) && dev.disk.item_id(&to) != Some(id) {
+                out.push(found(
+                    "I8",
+                    format!(
+                        "the person moved {:?} to {:?}, and at the settled point it is back at its old place: a person's move undone",
+                        from.display(),
+                        to.display()
+                    ),
+                ));
+            }
+        }
+        out
     }
 
     /// What the watcher of device `d` says of a person's change to these
@@ -2229,7 +2387,7 @@ impl<'r> World<'r> {
             let Some(mut obs) = self.devices[d].obs.clone() else {
                 continue;
             };
-            self.sabotage_settled(&mut obs);
+            self.sabotage_settled(d, &mut obs);
             for p in &obs.problems {
                 self.log(format!(
                     "  {name} lists {:?} {:?}: {}",
@@ -2258,17 +2416,32 @@ impl<'r> World<'r> {
                 obs: &obs,
                 cfg: &dev.cfg,
                 hearth: &h,
+                person_names: &self.person_names,
             };
             let all = judge::settled(&mut dev.witness, &facts);
             drop(h);
             self.find_all(Judge::World, Some(&name), all);
+            let undone = self.undone_moves(d);
+            self.find_all(Judge::World, Some(&name), undone);
         }
     }
 
     /// The sabotages of a settled point (tests/judges.rs): a listing
-    /// nothing gives, two copies of one losing version on Hearth.
-    fn sabotage_settled(&mut self, obs: &mut Observation) {
+    /// nothing gives, two copies of one losing version on Hearth, a
+    /// person's move put back on the device and on Hearth.
+    fn sabotage_settled(&mut self, d: usize, obs: &mut Observation) {
         match self.cfg.sabotage.clone() {
+            Some(Sabotage::UndoMove(from, to)) => {
+                let undone = self.devices[d]
+                    .disk
+                    .person_rename(&lp(&to), &lp(&from))
+                    .is_ok()
+                    && self.hearth.borrow_mut().web_rename(&to, &from);
+                if undone {
+                    self.cfg.sabotage = None;
+                    self.log(format!("  sabotage: {to:?} moved back to {from:?}"));
+                }
+            }
             Some(Sabotage::FalseListing(path)) => {
                 obs.problems.push(hearth_sync_core::observe::ProblemView {
                     node: None,
@@ -2320,15 +2493,20 @@ impl<'r> World<'r> {
             dev.quiet = false;
             dev.waited = false;
             dev.quiet_watch = QUIET_STEPS;
+            let deaths = self.report.crashes;
             for _ in 0..QUIET_STEPS {
                 if self.stop() || self.devices[d].paused.is_some() {
                     break;
                 }
                 self.step(d);
             }
+            let died = self.report.crashes != deaths;
             let dev = &mut self.devices[d];
             dev.quiet_watch = 0;
-            dev.quiet = true;
+            // A process that died in these steps restarts at its next
+            // step (hello, the feed): it is not quiet, so a network change
+            // after this point is not judged as R25's (`crash`).
+            dev.quiet = !died;
         }
     }
 

@@ -263,7 +263,9 @@ Rules of the judging that the review of 2026-11-27 asked for:
   a file removed as a process dies or after a lost database (I1, I2), an
   unsynced file moved into the holding area (I2), a listing nothing
   gives (I10), one losing version copied twice on Hearth (I9), a synced
-  file's byte changed with its size and times kept (I5).
+  file's byte changed with its size and times kept (I5), a person's
+  move put back on the device and on Hearth alike (the undone-move rule
+  of I8).
 
 ### Where each guarantee is checked
 
@@ -276,7 +278,7 @@ Rules of the judging that the review of 2026-11-27 asked for:
 | I5 | | every step: a file recorded as synced and unchanged since (id, size, both times) holds the recorded content; every upload: the hash announced is the hash of the bytes the engine handed over | with I4 |
 | I6 | every step: no delete in flight while the root is missing | every step: no delete sent while the root is missing, replaced or another volume's | while the root is missing |
 | I7 | | the settle bound (20,000 steps), or sooner one request for one path answered the same way a thousand times in a row (a loop); four quiet steps after every settle; quiet after a network change at a settled point (R25); an error or pause in those steps | after each settled point |
-| I8 | settle: the engine's three pictures | settle: every disk against Hearth's tree | settle |
+| I8 | settle: the engine's three pictures | settle: every disk against Hearth's tree; a person's move or rename on a device since the last settled point is not undone (the item back at its old place, by file id), unless somebody else may have moved it or a move was refused 403 (R18) | settle |
 | I9 | settle: the engine's own conflict rows | settle, on Hearth's tree: no copy of a copy, no losing version copied twice, no copy equal to its file | settle |
 | I10 | settle: derived from its I8 | settle: every listing is checked against the world by kind, and only a true one excuses its path from I8 | settle and every step |
 | I11 | store consistency after every crash and at settle | the dying step's I1, I2, I3, I5, I6 | no completed transfer redone |

@@ -108,7 +108,9 @@ kept with the server. `CONTRACT` names the version this code implements.
   of the simulator's own that reads the disk, Hearth and the requests,
   by the engine's guarantee functions, and by the reference model. A
   failure prints its seed, shrinks to a short scenario, is saved in
-  `crates/sim/seeds/` and replays exactly. Named scenarios replicate the
+  `crates/sim/seeds/` and replays exactly (`hearth-sim replay <file>`
+  takes a saved seed, a named scenario's file, or a generated scenario's
+  name). Named scenarios replicate the
   Nextcloud desktop client's test classes and known failures and state
   the outcomes the plan's rulings ask for; the nasty-names corpus runs
   on every kind of volume. Scenarios and seeds that fail for a known

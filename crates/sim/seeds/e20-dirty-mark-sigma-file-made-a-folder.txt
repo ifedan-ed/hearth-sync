@@ -1,0 +1,22 @@
+# found: on sim-fix 0c6c53d with core-fix 67ef797 (quick set, seed 173), as E20 in docs/sim-findings.md:
+# the engine stops (a dirty mark on a node it no longer has) reading the feed, after a final-sigma clash on FAT and a file the person made a folder.
+# outcome: run[Run]+I3 no remote write without a seen condition[Model]
+# detail: the engine stopped: Store(Constraint("dirty mark on missing n7"))
+# status: open
+hearth-sync-scenario 1
+seed 173
+device "Lap" fat +3600
+device "Desk" ntfs +3600
+device "Phone-1" hfsplus +46800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/f3.txt" c1
+web create "f6.txt" c4
+settle
+"Phone-1" edit "d2/f3.txt" c5
+"Phone-1" rename "d1/f4.txt" "f4.txt"
+"Desk" create "d1/\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c7
+web create "d1/\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}" c8
+"Desk" delete "d1/\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}"
+"Desk" mkdir "d1/\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}"

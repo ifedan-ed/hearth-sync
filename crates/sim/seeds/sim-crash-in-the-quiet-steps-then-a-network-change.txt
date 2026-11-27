@@ -1,0 +1,17 @@
+# found: on sim-fix 0c6c53d (quick seed 65), as the simulator's own fault:
+# the process dies in the quiet steps of a settled point, then the host
+# says the network changed; the restart's hello was judged as a request
+# at a settled point (R25 is for a settled engine, and one that died is
+# not). Fixed in the runner (`crash`, `judge_quiet`): the world's judges
+# pass it. The model's I7 still calls the restart's hello a request after
+# a network change at a settled point (sent to the model's author).
+# outcome: I7 convergence and quiescence[Model]
+# status: open
+hearth-sync-scenario 1
+seed 65
+device "Lap" ext4 +46800
+---
+web create "d1/f4.txt" c3
+fault "Lap" crash 6
+settle
+fault "Lap" network-change
