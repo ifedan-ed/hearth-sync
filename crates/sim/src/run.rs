@@ -55,9 +55,9 @@ use std::rc::Rc;
 
 use hearth_sync_core::engine::{EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::guarantees::{self, DiskFile, Violation};
-use hearth_sync_core::ids::{Hash, OpId};
+use hearth_sync_core::ids::{Hash, NodeId, OpId};
 use hearth_sync_core::names::{LocalName, LocalPath};
-use hearth_sync_core::observe::{Observation, Phase};
+use hearth_sync_core::observe::{LocalView, Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
@@ -70,8 +70,8 @@ use crate::link::{Link, Logged, NetFault, Standing};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
 use crate::scenario::{
-    Act, Admin, DeviceSpec, Expect, Fault, Item, Op, RaceKind, RefuseCode, Scenario, Side,
-    content_bytes, op_text, race_content,
+    Act, Admin, DeviceSpec, Expect, Fault, Item, Op, RaceKind, RaceOrder, RefuseCode, Scenario,
+    Side, content_bytes, op_text, race_content,
 };
 use crate::store::SimStore;
 
@@ -306,13 +306,17 @@ struct Device {
     /// Its last request (name, path, outcome) and how many times in a
     /// row it has now sent exactly that, with nothing else in between.
     repeated: (String, u64),
-    /// An armed `race`: what the person will do, the content token it
-    /// saves where it saves bytes (`race_content`), and how many more
-    /// engine steps that start with an operation in flight on an item of
-    /// the disk come before it (1: the next such step).
-    race: Option<(RaceKind, u32, String)>,
+    /// An armed `race`: what the person will do, how many more engine
+    /// steps that start with an operation in flight on an item of the
+    /// disk come before it (1: the next such step), the content token it
+    /// saves where it saves bytes (`race_content`), and when the engine
+    /// hears of it.
+    race: Option<(RaceKind, u32, String, RaceOrder)>,
     /// What a race changed that the watcher has not told the engine yet.
     late_watch: Option<LateWatch>,
+    /// A `then-scan` race whose change the engine was told of at once,
+    /// until the engine is seen to have read it before the raced step.
+    then_scan: Option<ThenScan>,
     /// The person's own moves and renames on this device since the last
     /// settled point, by the item's file id: (where it was, where the
     /// person put it). The latest move of an item stands; a person's
@@ -336,6 +340,21 @@ struct LateWatch {
     state: String,
     /// The most further steps the word is held for: a watcher is late,
     /// not deaf.
+    steps_left: u8,
+}
+
+/// A `then-scan` race waiting to be seen in its order: the engine reads
+/// the change (its picture of the item changes) while the raced
+/// operation is still at the point it was raced at.
+struct ThenScan {
+    /// The operation raced, and the durable point it was at.
+    op: OpId,
+    state: String,
+    /// The raced item's node, and the engine's picture of it on the disk
+    /// (its local view and path) when the person changed it.
+    node: NodeId,
+    picture: Option<(Option<LocalView>, Option<LocalPath>)>,
+    /// The most further steps the engine may take to read it.
     steps_left: u8,
 }
 
@@ -489,6 +508,7 @@ impl<'r> World<'r> {
                     sent: BTreeMap::new(),
                     repeated: (String::new(), 0),
                     race: None,
+                    then_scan: None,
                     person_moves: BTreeMap::new(),
                     moves_excused: false,
                     late_watch: None,
@@ -932,6 +952,7 @@ impl<'r> World<'r> {
             self.paused(d, &p);
         }
         self.late_watch_after_step(d, line.starts_with("worked"));
+        self.then_scan_after_step(d);
     }
 
     /// `Fault::Race`: when armed and due, a person changes the item of
@@ -942,17 +963,21 @@ impl<'r> World<'r> {
     /// it out, as a real watcher's latency lets it (review N35).
     fn race_before_step(&mut self, d: usize) {
         let dev = &self.devices[d];
-        let Some((kind, left, content)) = dev.race.clone() else {
+        let Some((kind, left, content, order)) = dev.race.clone() else {
             return;
         };
-        if dev.paused.is_some() || dev.engine.is_none() || dev.late_watch.is_some() {
+        if dev.paused.is_some()
+            || dev.engine.is_none()
+            || dev.late_watch.is_some()
+            || dev.then_scan.is_some()
+        {
             return;
         }
         let Some(obs) = &dev.obs else { return };
         let disk = &dev.disk;
         // Operations whose item is on the disk outside the engine's own
         // places, by op id (the observation lists them in id order).
-        let mut targets: Vec<(OpId, String, LocalPath, bool)> = Vec::new();
+        let mut targets: Vec<(OpId, String, LocalPath, bool, NodeId)> = Vec::new();
         for o in &obs.ops {
             let Some(p) = obs.node(o.node).and_then(|n| n.local_path.clone()) else {
                 continue;
@@ -968,18 +993,22 @@ impl<'r> World<'r> {
                 continue;
             }
             if targets.iter().all(|t| t.2 != p) {
-                targets.push((o.id, o.state.clone(), p, file));
+                targets.push((o.id, o.state.clone(), p, file, o.node));
             }
         }
         if targets.is_empty() {
             return;
         }
         if left > 1 {
-            self.devices[d].race = Some((kind, left - 1, content));
+            self.devices[d].race = Some((kind, left - 1, content, order));
             return;
         }
         let pick = usize::try_from(self.rng.below(targets.len() as u64)).unwrap_or(0);
-        let (op, state, path, file) = targets.swap_remove(pick);
+        let (op, state, path, file, node) = targets.swap_remove(pick);
+        // What the engine knew of the item before the person's change.
+        let picture = obs
+            .node(node)
+            .map(|n| (n.local.clone(), n.local_path.clone()));
         let acts = self.race_acts(d, kind, &path, file, &content);
         if acts.is_empty() {
             // Nothing that kind can do to this item now (no folder to
@@ -1018,13 +1047,67 @@ impl<'r> World<'r> {
         }
         let dev = &mut self.devices[d];
         dev.race = None;
-        *dev.fired.entry("race").or_default() += 1;
-        dev.late_watch = Some(LateWatch {
-            paths: touched,
-            op,
-            state,
-            steps_left: LATE_WATCH_STEPS,
-        });
+        match order {
+            RaceOrder::Late => {
+                *dev.fired.entry("race").or_default() += 1;
+                dev.late_watch = Some(LateWatch {
+                    paths: touched,
+                    op,
+                    state,
+                    steps_left: LATE_WATCH_STEPS,
+                });
+            }
+            RaceOrder::ThenScan => {
+                // Told at once: the step that follows may read the folder
+                // before the raced operation's step runs. Counted as
+                // happened only once that order is seen
+                // (`then_scan_after_step`).
+                dev.then_scan = Some(ThenScan {
+                    op,
+                    state,
+                    node,
+                    picture,
+                    steps_left: LATE_WATCH_STEPS,
+                });
+                self.tell_watcher(d, touched);
+            }
+        }
+    }
+
+    /// Watches a `then-scan` race after each step: it happened as meant
+    /// when the engine's picture of the raced item changed while the
+    /// operation is still at the point it was raced at, or gone without
+    /// having moved on (the read put it aside). Not met, and so not
+    /// counted, when the operation moved on first, or the engine took
+    /// `LATE_WATCH_STEPS` steps without reading the change.
+    fn then_scan_after_step(&mut self, d: usize) {
+        let dev = &mut self.devices[d];
+        let Some(watch) = dev.then_scan.as_mut() else {
+            return;
+        };
+        let Some(obs) = dev.obs.as_ref() else {
+            return;
+        };
+        let op_now = obs.ops.iter().find(|x| x.id == watch.op);
+        let moved_on = op_now.is_some_and(|x| x.state != watch.state);
+        let picture = obs
+            .node(watch.node)
+            .map(|n| (n.local.clone(), n.local_path.clone()));
+        let read = picture != watch.picture;
+        let line = if read && !moved_on {
+            *dev.fired.entry("race-then-scan").or_default() += 1;
+            "read by the engine before the raced step"
+        } else if moved_on {
+            "not met: the raced operation moved on before the engine read the change"
+        } else if watch.steps_left == 0 {
+            "not met: the engine did not read the change"
+        } else {
+            watch.steps_left -= 1;
+            return;
+        };
+        let op = watch.op.0;
+        dev.then_scan = None;
+        self.log(format!("  race then-scan on op {op}: {line}"));
     }
 
     /// The person's acts of a race of `kind` on the item at `path`: none
@@ -2174,10 +2257,10 @@ impl<'r> World<'r> {
             // the simulated disk gets its trash and this switch with that
             // operation.
             Fault::NoTrash => {}
-            Fault::Race(kind, n) => {
+            Fault::Race(kind, n, order) => {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;
-                self.devices[d].race = Some((*kind, (*n).max(1), content));
+                self.devices[d].race = Some((*kind, (*n).max(1), content, *order));
             }
         }
     }
@@ -2339,6 +2422,12 @@ impl<'r> World<'r> {
         }
         self.log(format!("settled after {} steps", self.tick - start));
         self.judge_settled();
+        // The settled point is recorded before the quiet steps that follow
+        // it (docs/model-needs.md: "After `Settled`, the runner lets every
+        // engine run until it waits, and records those steps too"): a
+        // death in them is after the settled point, and ends that
+        // device's quiet for the model as for the world (quick seed 148).
+        self.record(SimEvent::Settled);
         if !self.stop() {
             self.judge_quiet();
         }
@@ -2350,8 +2439,6 @@ impl<'r> World<'r> {
         let mut h = self.hearth.borrow_mut();
         h.settled();
         h.take_backup();
-        drop(h);
-        self.record(SimEvent::Settled);
     }
 
     /// A loop needs no 20,000 steps to be one: the same request for the

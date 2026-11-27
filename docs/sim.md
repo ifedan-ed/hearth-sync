@@ -362,7 +362,7 @@ words, which the model does not know:
     admin share-top-rename <share> <name>   the owner renames the shared top (R30)
     fault "<device>" crash-db-lost <n>      killed at the n-th disk call, the
                                             database lost before the restart
-    fault "<device>" race edit|rename|move|delete|remake <n>
+    fault "<device>" race edit|rename|move|delete|remake <n> [then-scan]
                                             at the n-th step that starts with an
                                             operation in flight on an item of
                                             the disk, the person changes that
@@ -399,7 +399,24 @@ removal and transfer path (local delete, folder removal, the download's
 swap, upload, local move), and one where a rename before an upload's
 finish meets a lost answer, so the repeated finish is answered after the
 engine has seen the rename (`races/rename-before-finish-answer-lost`, the
-end-to-end kill stage's case); the generator arms races of every kind.
+end-to-end kill stage's case); the generator arms races of every kind,
+in both orders.
+
+`then-scan` is the other order, the one the kill stage met with nothing
+lost on the way (the lead, on N35): the person's change is made, the
+watcher's word is given at once, the engine's scan of the folder records
+the change in the item's local picture, and only then does the raced
+operation's step run (an upload planned for `P` finishing while the
+local row already says `Q`). The engine chooses its own order of work,
+so the runner watches for it (`then_scan_after_step`): the race counts
+as happened (`race-then-scan`) only when the engine's picture of the item
+changed while the operation was still at the point it was raced at; if
+the operation moved on first, or nothing read the change within eight
+steps, it did not happen, which a named scenario reports. Each scenario
+of the two families comes in both orders (`races/upload-<kind>-<n>` and
+`races/upload-<kind>-<n>-then-scan`, the same for downloads), and
+tools/mutants.py requires `base-at-current-place` to be caught by one of
+the `-then-scan` ones, besides `races/rename-before-finish-answer-lost`.
 The content a race saves is `c90000` for the scenario's first race,
 `c90001` for its second, and so on (`scenario::race_content`).
 

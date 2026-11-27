@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 
 use crate::rng::SimRng;
 use crate::scenario::{
-    Act, Admin, DeviceSpec, Fault, MountSpec, Op, RaceKind, RefuseCode, Scenario, Side,
+    Act, Admin, DeviceSpec, Fault, MountSpec, Op, RaceKind, RaceOrder, RefuseCode, Scenario, Side,
 };
 use crate::volume::VolumeKind;
 
@@ -222,6 +222,14 @@ pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
 pub fn race_scenarios() -> Vec<(String, Scenario)> {
     const UPLOAD_STEPS: u32 = 12;
     const DOWNLOAD_STEPS: u32 = 8;
+    // Each race in both orders: the watcher late, and the change scanned
+    // before the raced step (the kill stage's order).
+    const ORDERS: [(RaceOrder, &str); 2] =
+        [(RaceOrder::Late, ""), (RaceOrder::ThenScan, " then-scan")];
+    let suffix = |o: RaceOrder| match o {
+        RaceOrder::Late => "",
+        RaceOrder::ThenScan => "-then-scan",
+    };
     let parse = |t: String| Scenario::parse(&t).expect("the race scenarios parse");
     let head = |devices: &str| {
         format!(
@@ -237,12 +245,15 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
         RaceKind::Delete,
     ] {
         for n in 1..=UPLOAD_STEPS {
-            let text = format!(
-                "{}fault \"Lap\" race {} {n}\nrun 0\n\"Lap\" create \"big.bin\" c28\nsettle\n",
-                head("device \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +3600\n"),
-                kind.word()
-            );
-            out.push((format!("races/upload-{}-{n:02}", kind.word()), parse(text)));
+            for (order, word) in ORDERS {
+                let text = format!(
+                    "{}fault \"Lap\" race {} {n}{word}\nrun 0\n\"Lap\" create \"big.bin\" c28\nsettle\n",
+                    head("device \"Lap\" ext4 +0\ndevice \"Desk\" ntfs +3600\n"),
+                    kind.word()
+                );
+                let name = format!("races/upload-{}-{n:02}{}", kind.word(), suffix(order));
+                out.push((name, parse(text)));
+            }
         }
     }
     for kind in [
@@ -252,15 +263,15 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
         RaceKind::Remake,
     ] {
         for n in 1..=DOWNLOAD_STEPS {
-            let text = format!(
-                "{}web create \"big.bin\" c28\nsettle\nfault \"Lap\" race {} {n}\nrun 0\nweb edit \"big.bin\" c11\nsettle\n",
-                head("device \"Lap\" ext4 +0\n"),
-                kind.word()
-            );
-            out.push((
-                format!("races/download-{}-{n:02}", kind.word()),
-                parse(text),
-            ));
+            for (order, word) in ORDERS {
+                let text = format!(
+                    "{}web create \"big.bin\" c28\nsettle\nfault \"Lap\" race {} {n}{word}\nrun 0\nweb edit \"big.bin\" c11\nsettle\n",
+                    head("device \"Lap\" ext4 +0\n"),
+                    kind.word()
+                );
+                let name = format!("races/download-{}-{n:02}{}", kind.word(), suffix(order));
+                out.push((name, parse(text)));
+            }
         }
     }
     out
@@ -757,7 +768,13 @@ impl Gen {
             // its step, of any kind, at one of the next few such steps.
             31 | 32 => {
                 let kind = *self.rng.pick(&RaceKind::ALL).unwrap_or(&RaceKind::Edit);
-                Fault::Race(kind, self.rng.small(1, 4))
+                let at = self.rng.small(1, 4);
+                let order = if self.rng.chance(50) {
+                    RaceOrder::ThenScan
+                } else {
+                    RaceOrder::Late
+                };
+                Fault::Race(kind, at, order)
             }
             _ => return self.admin(),
         };
