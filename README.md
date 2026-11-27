@@ -84,14 +84,8 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
-<<<<<<< HEAD
-- `docs/model.md`: the model's rules, the scenario format, open findings.
-=======
-- `crates/fs`, `crates/remote`, `crates/sim`, `crates/cli`, `crates/ffi`
-  and `crates/desktop` are placeholders so far.
 - `docs/model.md`: the model's rules, the checkers, the scenario format,
-  the seed archive.
->>>>>>> origin/model-3
+  the seed archive, open findings.
 - `docs/model-needs.md`: what a runner must observe for the checkers.
 - `crates/fs`, `crates/remote`, `crates/cli`, `crates/ffi` and
   `crates/desktop` are placeholders so far.
