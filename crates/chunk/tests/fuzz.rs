@@ -69,8 +69,6 @@ fn stream(n: usize, s: u64) -> Vec<u8> {
     out
 }
 
-/// Every case: its bytes from the recipe, then size, whole hash, every
-/// length and the manifest digest as the reference made them.
 /// A case's bytes, built from its recipe.
 fn recipe_bytes(case: &Value) -> Vec<u8> {
     let mut data = Vec::new();
@@ -147,6 +145,8 @@ fn edges_in_tiny_pieces() {
     assert_eq!(sizes, lengths, "zeros-20m");
 }
 
+/// Every case: its bytes from the recipe, then size, whole hash, every
+/// length and the manifest digest as the reference made them.
 #[test]
 fn every_fuzz_case() {
     let f = read_data("fuzz.json", FUZZ_SHA256);

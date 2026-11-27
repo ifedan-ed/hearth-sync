@@ -39,7 +39,9 @@ server implement section 21). New crate `crates/chunk`
   met until measured on a quiet machine; memory 3 MB, met
   (docs/performance.md).
 
-Not reviewed yet; not merged. Next: the review; then the engine's use
+Reviewed: docs/reviews/2026-11-27-chunk.md (no blocking finding; the
+four must-fix findings answered, the second look at 96c05b02 found it
+ready). Merged to main. Next: the engine's use
 (the local chunk index, upload and download by manifest in crates/core,
 the requests in crates/remote, the simulated Hearth's section 21), and
 what (k) left to them: crates/remote decodes a manifest into
