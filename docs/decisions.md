@@ -53,6 +53,16 @@ Choices with lasting effect, and why. Newest first.
 - The replaced file of a download is compared with the base by content,
   not only by file identity: a synced content under another identity is
   held, not made a conflict copy.
+- An upload in one request that may have reached Hearth (its answer was
+  lost, or the process stopped) is kept across a restart and, if the
+  file changed meanwhile, waits for the feed before it is given up: an
+  entry at its place with exactly the hash that was sent is the device's
+  own upload and becomes the base (contract 8.5; R27: both the device's
+  file and Hearth's entry had that content). Otherwise the newer edit
+  would end as a conflict copy of a file nobody else ever wrote.
+- A folder's one-request delete refused with "changed since the cursor"
+  is tried again after the feed has been read, not split for good: the
+  device's own writes are above its cursor until then.
 - `PauseReason::NoHomeMount` is gone: a mounts answer without the home
   mount is a failure of the server, retried (R31).
 - The engine's own folder at the sync root is not counted among the

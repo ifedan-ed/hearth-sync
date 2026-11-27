@@ -291,6 +291,10 @@ pub struct Engine<S: Store> {
     /// be listed after the abort (R26). In memory: after a restart the
     /// node is planned again instead, and listed again if the cause stands.
     after_abort: BTreeMap<OpId, (ProblemKind, String)>,
+    /// One-request uploads that may have reached Hearth and whose file
+    /// changed since, with the feed round at which each began to wait
+    /// for the feed to say what Hearth holds (`settle_own_upload`).
+    awaiting_echo: BTreeMap<OpId, u64>,
     mass_approved: Option<u64>,
     // Timers.
     next_rescan_ns: Option<i64>,
@@ -341,6 +345,7 @@ impl<S: Store> Engine<S> {
             split_deletes: BTreeSet::new(),
             runtime: BTreeMap::new(),
             after_abort: BTreeMap::new(),
+            awaiting_echo: BTreeMap::new(),
             mass_approved: None,
             next_rescan_ns: None,
             next_problem_retry_ns: None,

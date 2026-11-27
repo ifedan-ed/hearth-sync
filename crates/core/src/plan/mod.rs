@@ -582,7 +582,19 @@ impl<'a> Planner<'a> {
         let Some(r) = &rec.remote else {
             return Ok(None);
         };
-        if self.problems.contains_key(&n)
+        // Of the listed items, the ones that are listed because this
+        // device cannot take them: a name it cannot hold, a name clash,
+        // an encrypted folder. Not one that merely waits (a lock, a
+        // retry): that one syncs later.
+        let cannot_take = matches!(
+            self.problems.get(&n),
+            Some(
+                ProblemKind::NameNotHoldable
+                    | ProblemKind::NameClash
+                    | ProblemKind::E2eeUnsupported
+            )
+        );
+        if cannot_take
             || self.remote_filtered(&rec)?.is_some()
             || self.exclusion(&rec)? != view::Exclusion::None
             || r.crypt == crate::tree::Crypt::E2ee
@@ -1076,8 +1088,14 @@ impl<'a> Planner<'a> {
         let kids = self.store.remote_children(&r.id)?;
         if kids.is_empty() {
             // Hearth's folder is empty but the one-request delete was
-            // refused: list nothing, plan it again when the feed moves.
-            return Ok(Decision::Wait(None));
+            // refused: nothing to do until the feed has been read, which
+            // makes this node dirty again (it is not a wait on another
+            // item, and must not end listed as one that cannot move).
+            return Ok(if self.split_deletes.contains(&rec.node) {
+                Decision::NotReady
+            } else {
+                Decision::Wait(None)
+            });
         }
         let first = kids.first().copied();
         for c in kids {

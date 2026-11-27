@@ -199,7 +199,11 @@ paths. `Engine::approve_mass_change(token)` lets exactly that plan go on.
 
 - `Engine::conflict_copies()`: every conflict copy the engine made, with
   the node it came from, the losing version's hash, and the name given.
-  I9 counts these.
+  I9 counts these. `name` is the copy's file name alone, as given when
+  it was made, never a path: the copy is in the folder its node (`copy`)
+  is in, and may have been renamed, moved or removed by the person
+  since. A client that shows it reads the node's present path, and falls
+  back to the bare name when the node is gone.
 - The holding area (`held`) is the device's own place where bytes the
   engine removed still exist (I1).
 - `Observation::ops` shows intent written before effect (I11): an op

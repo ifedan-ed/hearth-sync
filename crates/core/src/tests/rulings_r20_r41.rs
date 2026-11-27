@@ -1951,3 +1951,149 @@ fn regression_a_hint_deep_below_a_renamed_or_moved_folder_is_not_lost() {
         }
     }
 }
+
+// ----- found by the kill stage of the real client's end-to-end runs -----
+
+/// Found by the end-to-end kill stage: folders the device made and
+/// removed moments later ended listed as stuck, still on Hearth. The
+/// folder's delete in one request is conditional on "nothing below
+/// changed since my cursor", and the device's own creation of the folder
+/// is above its cursor until it reads the feed; the refusal was
+/// remembered for good, and an empty folder then had nothing to delete
+/// child by child. After such a refusal the feed is read and the delete
+/// planned again.
+#[test]
+fn regression_a_folder_made_and_removed_before_the_feed_is_read_leaves_hearth() {
+    let (mut w, mut e) = synced(360, VolumeRules::LINUX, &[(&["keep.txt"], b"k")]);
+    w.fs.mkdir_all(&["d", "sub"]);
+    w.fs.mkdir_all(&["empty"]);
+    e.notify(Event::WatcherOverflow);
+    // The folders go up; the device does not get to read the feed before
+    // the person removes them again.
+    while count(&w, 0, "make_folder") < 3 || !obs(&e).ops.is_empty() {
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    w.fs.remove(&["d"]);
+    w.fs.remove(&["empty"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert!(w.remote.id_at(&["d"]).is_none(), "removed on Hearth");
+    assert!(w.remote.id_at(&["empty"]).is_none(), "removed on Hearth");
+    assert_eq!(kinds(&e), vec![], "{:#?}", obs(&e).problems);
+    assert_converged(&w, &e);
+}
+
+/// The same refusal where something below the folder did change on
+/// Hearth: after the feed is read the new entry is known, survives, and
+/// keeps its folder, which comes back on the device.
+#[test]
+fn regression_a_refused_folder_delete_is_planned_again_from_the_feed() {
+    let (mut w, mut e) = synced(361, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.remote
+        .client_write(&["d", "new.txt"], b"made on Hearth meanwhile");
+    w.fs.remove(&["d"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["d", "new.txt"]).as_deref(),
+        Some(&b"made on Hearth meanwhile"[..])
+    );
+    assert!(w.remote.files().contains_key("d/new.txt"));
+    assert!(
+        !w.remote.files().contains_key("d/a.txt"),
+        "the deleted file is deleted"
+    );
+    assert_eq!(kinds(&e), vec![]);
+    assert_converged(&w, &e);
+}
+
+/// Found by the same stage: a file only this device ever wrote ended as
+/// a conflict copy of itself. Its creation reached Hearth, the answer
+/// was lost (or the process killed), and the file was edited before the
+/// device heard of its own upload; with no base, Hearth's copy and the
+/// edit looked like two unrelated versions. An entry at the place with
+/// exactly the hash that was sent is the device's own upload: it becomes
+/// the base and the edit goes up as an edit. With and without a restart
+/// in between, for a new file and for a replaced one.
+#[test]
+fn regression_an_edit_after_an_upload_whose_answer_was_lost_is_a_plain_edit() {
+    for restart in [false, true] {
+        for replace in [false, true] {
+            let tag = format!("restart {restart}, replace {replace}");
+            let (mut w, mut e) = synced(362, VolumeRules::LINUX, &[(&["old.txt"], b"v0")]);
+            let (name, request) = if replace {
+                ("old.txt", "replace_content")
+            } else {
+                ("new.txt", "create_file")
+            };
+            w.fs.write(&[name], b"first content");
+            w.remote.faults.push_back(Fault::LostAfter);
+            e.notify(Event::WatcherOverflow);
+            let before = w.remote.log.len();
+            while count(&w, before, request) == 0 {
+                assert_eq!(
+                    e.step(&mut w.env()).expect("ok"),
+                    StepOutcome::Worked,
+                    "{tag}"
+                );
+            }
+            assert_eq!(
+                w.remote.read_path(&[name]).as_deref(),
+                Some(&b"first content"[..]),
+                "{tag}: it did reach Hearth"
+            );
+            if restart {
+                e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+            }
+            w.fs.write(&[name], b"edited before hearing of it");
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+            assert!(
+                conflict_copies(&w).is_empty(),
+                "{tag}: {:?}",
+                local_names(&w)
+            );
+            assert_eq!(
+                w.remote.read_path(&[name]).as_deref(),
+                Some(&b"edited before hearing of it"[..]),
+                "{tag}"
+            );
+            assert_eq!(
+                count(&w, before, "create_file"),
+                usize::from(!replace),
+                "{tag}"
+            );
+            assert!(e.conflict_copies().expect("ok").is_empty(), "{tag}");
+            assert_converged(&w, &e);
+            assert_nothing_lost(
+                &w,
+                &[b"v0", b"first content", b"edited before hearing of it"],
+            );
+        }
+    }
+}
+
+/// And when what Hearth holds at the place is not what this device sent
+/// (somebody else made a file of that name), nothing is assumed: two
+/// versions, one conflict copy.
+#[test]
+fn regression_an_upload_never_sent_is_not_taken_for_ones_own() {
+    let (mut w, mut e) = synced(363, VolumeRules::LINUX, &[(&["old.txt"], b"v0")]);
+    w.fs.write(&["new.txt"], b"first content");
+    w.remote.faults.push_back(Fault::LostBefore);
+    e.notify(Event::WatcherOverflow);
+    while count(&w, 0, "create_file") == 0 {
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    w.remote.client_write(&["new.txt"], b"somebody else's");
+    w.fs.write(&["new.txt"], b"edited here");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["new.txt"]).as_deref(),
+        Some(&b"somebody else's"[..])
+    );
+    assert_eq!(conflict_copies(&w).len(), 1);
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"somebody else's", b"edited here"]);
+}

@@ -940,6 +940,7 @@ impl<S: Store> Engine<S> {
         }
         if !page.more {
             self.settle_unexplained(env, &m.id, round)?;
+            self.replan_refused_folder_deletes(&m.id)?;
         }
         if departed {
             // Rule 7: a round over every other mount resolves it.
@@ -1182,6 +1183,32 @@ impl<S: Store> Engine<S> {
             ov.push(Write::MarkDirty(node));
         }
         Ok(())
+    }
+
+    /// The feed of a mount is read to its end: folders whose one-request
+    /// delete Hearth refused ("something below changed since the cursor",
+    /// which the device's own writes above its cursor also cause) are
+    /// planned again from what the feed showed, with the new cursor.
+    fn replan_refused_folder_deletes(&mut self, mount: &MountId) -> EngineResult<()> {
+        if self.split_deletes.is_empty() {
+            return Ok(());
+        }
+        let mut batch = Vec::new();
+        let mut done = Vec::new();
+        for n in &self.split_deletes {
+            match self.store.node(*n)? {
+                Some(rec) if &rec.mount == mount => {
+                    batch.push(Write::MarkDirty(*n));
+                    done.push(*n);
+                }
+                Some(_) => {}
+                None => done.push(*n),
+            }
+        }
+        for n in done {
+            self.split_deletes.remove(&n);
+        }
+        self.commit(batch)
     }
 
     /// Records a 404 for an entry the engine holds (rule 8): the feed is
