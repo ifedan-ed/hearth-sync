@@ -228,7 +228,8 @@ Some facts live only in memory, each rebuilt by a start (a full scan,
 every listed node planned again): the scan and hash queues, the missing
 items, a name clash's listed nodes by the node holding the name, the
 refused moves, the folders deleted child by child, mount roots absent
-on disk. None outlives its node: the batch that removes a node from the
+on disk, when free space is measured next for what waits for space.
+None outlives its node: the batch that removes a node from the
 store is followed, once committed, by `Engine::forget_node`, which
 drops it from every one of them. Otherwise a later batch would write for
 a node the store no longer has, and the store refuses that (the
@@ -368,11 +369,20 @@ facts: the engine looks for itself.
 
 - `Paused(reason)`: nothing changes anywhere until the host calls the
   matching method: `resume()` after the cause is gone (`RootUnavailable`:
-  the disk is back; `DiskFull`; `SignedOut`, also for a removed device,
+  the disk is back; `SignedOut`, also for a removed device,
   R32: connected again; `ClientRefused`; `ApiVersion`),
   `approve_mass_change(token)`, `confirm_new_instance()`,
   `confirm_replaced_root(env)`. A paused engine answers `Paused` to
   every `step` and sends nothing.
+- A full disk is no pause (I10, F4): a download that does not fit beside
+  the reserve and what the downloads under way have still to write, and
+  any disk call refused `NoSpace`, lists its item `NoSpace` ("waiting
+  for space") and holds back that item alone. The feed, the wait,
+  uploads, moves and removals go on. A waiting item is planned again
+  when its entry changes or goes, at a start, and when the engine
+  measures free space again (every `Config::space_check_s`, 60 s, while
+  anything waits; a local call, no request) and the item fits. The host
+  needs to do nothing; `Idle { wake_at }` names the next measurement.
 - "Pause sync" by the person is the host's: stop calling `step` and end
   the open wait. To go on: if the watcher was stopped meanwhile,
   `notify(WatcherOverflow)`; then step.
@@ -439,7 +449,7 @@ Errors by class, which is what the engine acts on:
 | `PermissionDenied` | access refused, a read-only volume | lists the item |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
 | `InUse`, `Io(text)` | a sharing violation; anything else, with the system's words | tries again with backoff |
-| `NoSpace` | disk or quota full | pauses the root (`DiskFull`) |
+| `NoSpace` | disk or quota full | the item waits for space, listed `NoSpace`; the engine goes on |
 | `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
 
 What the test kit's fake disk does silently and a real one must do

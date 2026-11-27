@@ -244,7 +244,6 @@ impl<S: Store> Engine<S> {
                 now,
             },
             StopReason::RootUnavailable => PauseReason::RootUnavailable,
-            StopReason::DiskFull => PauseReason::DiskFull,
         }
     }
 

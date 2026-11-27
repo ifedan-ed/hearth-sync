@@ -53,6 +53,11 @@ pub struct Config {
     /// How often items listed as "wait for a change" are tried anyway, in
     /// seconds (3.10's slow timer).
     pub problem_retry_s: u64,
+    /// While items wait for space on the device's disk, how often free
+    /// space is measured again, in seconds; the items that fit then are
+    /// planned again with no act of the person (I10). A measurement is a
+    /// local call, no request.
+    pub space_check_s: u64,
     /// How often a file that keeps changing while hashed is tried before it
     /// is listed as still being written (3.3).
     pub hash_attempts: u32,
@@ -94,6 +99,7 @@ impl Config {
             rescan_interval_s: 6 * 3600,
             missing_confirm_s: 10,
             problem_retry_s: 3600,
+            space_check_s: 60,
             hash_attempts: 5,
             max_ops_in_flight: 1000,
             wait_s: 55,
@@ -110,6 +116,7 @@ impl Config {
             (self.backoff_cap_ms, "backoff_cap_ms"),
             (self.max_ops_in_flight as u64, "max_ops_in_flight"),
             (u64::from(self.hash_attempts), "hash_attempts"),
+            (self.space_check_s, "space_check_s"),
         ] {
             if v == 0 {
                 return Err(ConfigError::Zero(name));

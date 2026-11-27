@@ -495,11 +495,18 @@ pub enum ProblemKind {
     /// operation of the journal names: moved to the holding area, never
     /// unlinked (R14, R17), listed once.
     Recovered,
+    /// Waiting for space: the device's disk has too little room for this
+    /// item (a download that does not fit beside the reserve, or a disk
+    /// call refused for lack of space). It is the one item held back,
+    /// never the engine (I10): it is planned again when its entry changes
+    /// or goes, and when the engine measures enough free space for it
+    /// (`Config::space_check_s`).
+    NoSpace,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 19] = [
+    pub const ALL: [ProblemKind; 20] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -519,6 +526,8 @@ impl ProblemKind {
         ProblemKind::Stuck,
         ProblemKind::Refused,
         ProblemKind::Recovered,
+        // New kinds go last: the position is the stored code.
+        ProblemKind::NoSpace,
     ];
 
     /// A stable small number for storage.

@@ -91,8 +91,6 @@ pub enum PauseReason {
     ClientRefused(String),
     /// Hearth speaks no contract version this engine speaks.
     ApiVersion,
-    /// The disk is too full for the next download.
-    DiskFull,
 }
 
 /// What `Engine::wait_remote` came to: what the host does next.
@@ -318,6 +316,10 @@ pub struct Engine<S: Store> {
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
+    /// When free space is measured again for the items listed as waiting
+    /// for space (`ProblemKind::NoSpace`); none while nothing waits. In
+    /// memory: a start plans every listed item again, which measures.
+    next_space_check_ns: Option<i64>,
     /// The latest time read from the clock, to see it move back.
     last_now_ns: Option<i64>,
     /// A network change was reported: operations that back off are tried
@@ -373,6 +375,7 @@ impl<S: Store> Engine<S> {
             mass_approved: None,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
+            next_space_check_ns: None,
             last_now_ns: None,
             retry_ops_now: false,
         })
@@ -466,6 +469,9 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         }
         self.fire_timers(now)?;
+        if self.next_space_check_ns.is_some_and(|t| t <= now) {
+            self.check_space(env, now)?;
+        }
         let remote_ready = self.remote_retry_at.is_none_or(|t| t <= now);
         if remote_ready && self.remote_work(env)? {
             return Ok(true);
@@ -532,13 +538,14 @@ impl<S: Store> Engine<S> {
     }
 
     /// Tries again after a pause whose cause the person or host fixed (the
-    /// disk plugged in again, space freed, signed in again).
+    /// disk plugged in again, signed in again). A full disk is no pause:
+    /// what waits for space is tried again when space is measured
+    /// (`Config::space_check_s`).
     pub fn resume(&mut self) {
         if matches!(
             self.pause,
             Some(
                 PauseReason::RootUnavailable
-                    | PauseReason::DiskFull
                     | PauseReason::SignedOut(_)
                     | PauseReason::ClientRefused(_)
                     | PauseReason::ApiVersion
@@ -934,6 +941,7 @@ impl<S: Store> Engine<S> {
         };
         take(self.next_rescan_ns);
         take(self.next_problem_retry_ns);
+        take(self.next_space_check_ns);
         take(self.next_missing_confirm_ns());
         take(self.remote_retry_at);
         if self.orphan_temps_pending {
@@ -1001,6 +1009,7 @@ impl<S: Store> Engine<S> {
             for t in [
                 &mut self.next_rescan_ns,
                 &mut self.next_problem_retry_ns,
+                &mut self.next_space_check_ns,
                 &mut self.orphan_retry_ns,
             ] {
                 *t = t.map(|x| x.min(now));

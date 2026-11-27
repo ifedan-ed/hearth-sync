@@ -1787,3 +1787,103 @@ fn e13_a_transfer_altered_every_time_is_listed_and_tried_again() {
         Some(&b"two"[..])
     );
 }
+
+/// The files of the full-disk scenes: six of 20 bytes in `too-much/`.
+const F4_FILES: usize = 6;
+
+/// F4's opening (the strict disk-full stage): Hearth holds six files of
+/// 20 bytes and the device's volume has room for three beside its
+/// reserve. Steps until the engine is idle and returns it there: three
+/// files downloaded, three listed as waiting for space, never a pause.
+fn f4_disk_fills(seed: u64) -> (World, Engine<MemStore>) {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.disk_reserve_bytes = 10;
+    let mut w = World::new(seed, VolumeRules::LINUX);
+    let mut e = Engine::new(MemStore::new(), cfg).expect("ok");
+    settle(&mut w, &mut e);
+    w.fs.capacity = w.fs.used_bytes() + 10 + 3 * 20 + 5;
+    for i in 0..F4_FILES {
+        let name = format!("part-{i:03}.bin");
+        w.remote
+            .client_write(&["too-much", &name], format!("{i:020}").as_bytes());
+    }
+    e.notify(Event::RemoteHint);
+    e.wait_remote(&mut w.env(), 0).expect("ok");
+    let mut steps = 0;
+    loop {
+        match e.step(&mut w.env()).expect("no store failure") {
+            crate::engine::StepOutcome::Worked => {}
+            crate::engine::StepOutcome::Idle { .. } => break,
+            crate::engine::StepOutcome::Paused(p) => panic!("a full disk paused: {p:?}"),
+        }
+        steps += 1;
+        assert!(steps < BOUND, "idle in the end");
+    }
+    let held_back: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .filter(|p| p.kind == crate::tree::ProblemKind::NoSpace)
+        .collect();
+    let on_disk =
+        w.fs.user_files()
+            .keys()
+            .filter(|k| k.starts_with("too-much/"))
+            .count();
+    assert_eq!(on_disk, 3, "{:?}", w.fs.user_files().keys());
+    assert_eq!(held_back.len(), F4_FILES - 3, "{held_back:#?}");
+    assert!(
+        held_back
+            .iter()
+            .all(|p| p.reason.starts_with("waiting for space")),
+        "{held_back:#?}"
+    );
+    // The engine still follows Hearth: the idle engine's one request, the
+    // wait, goes out (the stage's device sent nothing for 30 minutes).
+    let before = w.remote.log.len();
+    let out = e.wait_remote(&mut w.env(), 0).expect("ok");
+    assert!(
+        matches!(out, crate::engine::WaitOutcome::Answered { .. }),
+        "{out:?}"
+    );
+    assert!(w.remote.log[before..].iter().any(|r| r == "wait"));
+    (w, e)
+}
+
+/// F4, from the strict disk-full end-to-end stage: a device whose small
+/// volume filled stopped the whole engine (`StopReason::DiskFull` was a
+/// pause), sent no request for 30 minutes, never learnt that the person
+/// deleted the files on Hearth and kept its copies. A full disk now holds
+/// back only the downloads that do not fit (I10); the feed goes on, and
+/// the removals Hearth asks for go ahead: the device removes its copies,
+/// drops the waiting ones and settles.
+#[test]
+fn f4_a_full_disk_then_the_waiting_files_deleted_on_hearth_settles() {
+    let (mut w, mut e) = f4_disk_fills(9201);
+    w.remote.client_delete(&["too-much"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["too-much"]), "{:?}", w.fs.user_files());
+    assert!(!listed(&e, crate::tree::ProblemKind::NoSpace));
+}
+
+/// F4's other half: room made on the device (the person freed space
+/// elsewhere) is found by the engine's own measurement of free space,
+/// and the waiting downloads go ahead with no act of the person: no
+/// event, no resume.
+#[test]
+fn f4_a_full_disk_then_room_made_on_the_device_resumes_the_downloads() {
+    let (mut w, mut e) = f4_disk_fills(9202);
+    w.fs.capacity += 1000;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let on_disk =
+        w.fs.user_files()
+            .keys()
+            .filter(|k| k.starts_with("too-much/"))
+            .count();
+    assert_eq!(on_disk, F4_FILES);
+    assert!(!listed(&e, crate::tree::ProblemKind::NoSpace));
+}
