@@ -736,7 +736,7 @@ impl Scenario {
                         name: (*name).to_owned(),
                         volume: VolumeKind::from_code(vol)
                             .ok_or_else(|| at(format!("unknown volume {vol:?}")))?,
-                        utc_offset: off.parse().map_err(|_| at(format!("bad offset {off:?}")))?,
+                        utc_offset: utc_offset(off).map_err(at)?,
                     }),
                     ["mount", path, rest @ ..] => {
                         sc.mounts.push(parse_mount(path, rest).map_err(at)?);
@@ -755,6 +755,19 @@ impl Scenario {
     #[must_use]
     pub fn has_device(&self, name: &str) -> bool {
         self.devices.iter().any(|d| d.name == name)
+    }
+}
+
+/// A device's time zone in seconds from UTC, as the header writes it:
+/// refused outside what any zone is (UTC-12 to UTC+14), so that no
+/// offset is ever taken for another (review N21).
+fn utc_offset(text: &str) -> Result<i64, String> {
+    const ZONES: std::ops::RangeInclusive<i64> = -12 * 3600..=14 * 3600;
+    match text.parse::<i64>() {
+        Ok(s) if ZONES.contains(&s) => Ok(s),
+        _ => Err(format!(
+            "bad offset {text:?}: seconds from UTC, -43200 to +50400"
+        )),
     }
 }
 
@@ -1200,6 +1213,12 @@ mod tests {
                 "{line} must be refused"
             );
         }
+        // A time zone no zone has (review N21).
+        let far = format!("{HEADER}\ndevice \"Lap\" ext4 +90000\n---\n");
+        assert!(
+            Scenario::parse(&far).is_err(),
+            "an offset of 25 hours must be refused"
+        );
         assert_eq!(unquote("\"a\\u{e9} b\"").unwrap(), "a\u{e9} b");
         assert!(unquote("plain").is_err());
         assert!(unquote("\"a\" \"b\"").is_err());
