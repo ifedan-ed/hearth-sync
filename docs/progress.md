@@ -71,7 +71,13 @@ Done, in `crates/core` and `crates/store`:
   9,911) and fixed with a named regression: three folders waiting for
   each other in a circle that goes through a folder sitting inside the
   one that should go into it ended listed as stuck. The circle is now
-  followed through that, and broken where a name is held.
+  followed through that, and broken where a name is held. (The first
+  form of that fix was itself caught by the next 20,000 cases: a folder
+  waited for one folder where a third frees it. Corrected, with the two
+  shrunk cases as a regression.)
+- Proof on the last code change (4a608cf): 182 tests of the core, the
+  store's 9 and its crash test; fmt; clippy as CI runs it; the three
+  random-run properties at 20,000 cases each, twice, clean.
 - Found while following R24 and fixed: a step that failed after it had
   recorded a further durable point was written back at the point it
   began with (a download put back before its swap; a case-only rename
