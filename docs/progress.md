@@ -67,6 +67,11 @@ Done, in `crates/core` and `crates/store`:
   is now taken as the device's own and becomes the base). A folder is
   listed `kept_for_ignored` only for what the device cannot take, no
   longer for an item that merely waits.
+- Found by a 20,000-case run of the case-insensitive property (case
+  9,911) and fixed with a named regression: three folders waiting for
+  each other in a circle that goes through a folder sitting inside the
+  one that should go into it ended listed as stuck. The circle is now
+  followed through that, and broken where a name is held.
 - Found while following R24 and fixed: a step that failed after it had
   recorded a further durable point was written back at the point it
   began with (a download put back before its swap; a case-only rename

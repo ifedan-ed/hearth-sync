@@ -651,3 +651,32 @@ fn regression_a_folder_moved_twice_into_a_share() {
     )
     .expect("converges");
 }
+
+/// Regression, from a 20,000-case run (2026-11-27, case 9,911 of the
+/// case-insensitive property): the device moves folder `a` into `c`;
+/// meanwhile Hearth moves `c` into `a`, a new `c` is made there with a
+/// file, and `a` (with the old `c` in it) is moved into the new `c`.
+/// Three items then waited for each other in a circle that was not seen
+/// as one (the old `c` cannot go into `a` while `a` is inside it on
+/// disk; `a` cannot go into the new `c` before that is on disk; the new
+/// `c` cannot be made while the old one holds its name), and all three
+/// ended listed as stuck. The circle is now followed through a folder
+/// that sits inside the one that should go into it, and broken where a
+/// name is held: the old `c` steps aside.
+#[test]
+fn regression_two_folders_moved_into_each_other_and_a_new_one_of_the_name() {
+    for rules in [VolumeRules::WINDOWS, VolumeRules::LINUX] {
+        random_case(
+            rules,
+            0,
+            &[Change::MoveFolder(0, 2)],
+            &[
+                Change::MoveFolder(2, 0),
+                Change::Write(2, 0, 0),
+                Change::MoveFolder(0, 2),
+            ],
+            None,
+        )
+        .expect("settles with nothing stuck");
+    }
+}
