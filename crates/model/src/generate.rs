@@ -542,18 +542,36 @@ impl Gen {
                     if b == a {
                         b = Side::Web;
                     }
+                    // Sometimes each side also moves the file (or only
+                    // moves it), so that the cells of moves against moves
+                    // and edits are reached (sync.md 3.5: C, and A at a
+                    // new place; the review's finding 35).
+                    let moving = self.rng.chance(35);
                     for side in [a, b] {
                         let content = self.content();
                         if self.rng.chance(15) {
                             self.push(side, Act::Delete { path: path.clone() });
-                        } else {
+                            continue;
+                        }
+                        let edit = !moving || self.rng.chance(60);
+                        if edit {
                             self.push(
-                                side,
+                                side.clone(),
                                 Act::Edit {
                                     path: path.clone(),
                                     content,
                                 },
                             );
+                        }
+                        if moving {
+                            let to = join(&self.folder(), &self.name_for(&side, false));
+                            self.ops.push(Op::Person {
+                                side,
+                                act: Act::Rename {
+                                    from: path.clone(),
+                                    to,
+                                },
+                            });
                         }
                     }
                 }

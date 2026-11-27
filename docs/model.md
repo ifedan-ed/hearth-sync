@@ -515,7 +515,9 @@ shrinking and timing may remove what an act needed.
 and time zones, sometimes a second mount (a share, possibly read-only,
 possibly without trash or versions, possibly arriving later), a few web
 folders and files, then one to four rounds, each ending in `settle`.
-A round may start with some devices offline (so their changes meet the
+Whatever pattern takes away more than fifty files at once (a delete of
+a folder a mass pattern filled, by anyone), every device confirms before
+the round's `settle` (seed 239). A round may start with some devices offline (so their changes meet the
 others' at once) and holds up to ten patterns, chosen with the weights
 below. After one round in seven or so, the network changes under one
 device that has nothing to do, and the run settles again (R25).
@@ -524,7 +526,7 @@ device that has nothing to do, and the run settles again (R25).
 | --- | --- | --- |
 | create | 12 | a new file |
 | edit | 12 | new content |
-| concurrent edit | 8 | two sides edit (or one deletes) one file |
+| concurrent edit | 8 | two sides edit (or one deletes) one file; a third of the time each also moves it, or only moves it (the cells of C, and A at a new place) |
 | delete | 7 | a file or a folder |
 | rename | 6 | in place |
 | move | 5 | to another folder |
@@ -537,9 +539,12 @@ device that has nothing to do, and the run settles again (R25).
 | deep rename | 2 | a chain of 5 to 28 folders, renamed at the top |
 | copy | 2 | a second file with one content |
 | fault | 12 | drop, stall, lost answer, crash, disk full, corruption, a network change, clock skew of an hour to three years |
-| heavy fault | 3 | root vanishing (and back), root replaced (and confirmed), lost database, denied path |
+| heavy fault | 3 | root vanishing (and back), root replaced (and confirmed), lost database, denied path, a computer without a trash (and now and then the person's "Remove") |
 | admin | 4 | restart, cursor expiry, empty trash, restore, a refused path, a share leaving or arriving |
 | mass delete | 1 | 60 files made on the web, then their folder deleted, then confirmed |
+| mass overwrite | 1 | 60 files made on the web, then all overwritten there while one device is away, then confirmed (R1's reason for counting overwrites) |
+| backend | 3 | an edit, a removal or a change of kind on Hearth's backend behind its back (R37, R52) |
+| swap | 2 | two names swapped, or three rotated, on a device in one go, offline (R53) |
 
 New names come from the corpus of sync.md 7.7 (crates/model/src/corpus.rs)
 35 percent of the time: composed and decomposed pairs, case pairs
