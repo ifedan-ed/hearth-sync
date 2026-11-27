@@ -76,6 +76,20 @@ moved. Not merged; waits for its review.
   were not reproduced apart from this; whether they were this fault's
   consequence under continued churn is for the lead's rerun to show.
 
+- Found by the 20,000-case run on 8e53e76 (and present before this
+  work: the shrunk case fails on 9b41be7 too):
+  `props::regression_folders_moved_into_each_other_and_a_write_during_
+  the_sync`. The person deletes `b` and moves `a` into `c` while Hearth
+  moves `c` into `a`; row C gives Hearth's place, so `a` is to come back
+  to its name, which the person has meanwhile given to a new folder `a`.
+  The new folder waited for the old one to leave Hearth's name (its
+  local place differs from the base), but that move is undone, not
+  sent, so both waited and ended `Stuck`. A holder leaves Hearth's name
+  only if its local move will be sent (`local_move_is_sent`: not refused
+  by the rights, not a cycle against a move made on Hearth); otherwise
+  the new item steps aside as a conflict copy (3.5, "server keeps the
+  name"), and the old folder comes back.
+
 For the owners of crates/fs, crates/remote and crates/sim: one public
 addition, `ids::FileId::NOT_ON_DISK` (what a base records as the local
 identity of a file no longer on disk when the device's own write is

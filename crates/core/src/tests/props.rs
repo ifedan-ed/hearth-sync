@@ -611,6 +611,24 @@ fn regression_a_folder_made_again_before_its_delete_is_sent() {
     .expect("converges and loses nothing");
 }
 
+/// Regression, found by the 20,000-case run of
+/// `random_changes_during_a_sync_converge_and_lose_nothing` on 8e53e76:
+/// the person deletes `b` and moves `a` into `c` while Hearth moves `c`
+/// into `a` (a move against a move that would make a cycle: Hearth's
+/// wins, 3.5 C), and writes `a/f.txt` three steps into the sync.
+#[test]
+fn regression_folders_moved_into_each_other_and_a_write_during_the_sync() {
+    midway_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::DeleteFolder(1), Change::MoveFolder(0, 2)],
+        &[Change::MoveFolder(2, 0)],
+        &[Change::Write(0, 0, 0)],
+        3,
+    )
+    .expect("converges and loses nothing");
+}
+
 /// Regression, from the build copy's CI (2026-11-24): on a
 /// case-insensitive volume Hearth moves `c/f.txt` to `a/F.txt` (one name
 /// with `a/f.txt` here, so it is listed and stays in `c`) and then deletes

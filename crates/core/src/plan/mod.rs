@@ -1828,7 +1828,9 @@ impl<'a> Planner<'a> {
                 // at this name, Hearth's place wins and it stays.
                 (Some(_), Some(_)) => {
                     let base = view::base_place(&orec);
-                    self.remote_place(&orec)? == base && self.local_place(&orec) != base
+                    self.remote_place(&orec)? == base
+                        && self.local_place(&orec) != base
+                        && self.local_move_is_sent(&orec)?
                 }
                 // Gone from the disk: it leaves Hearth's name by a delete,
                 // unless Hearth itself moved it to this name (then Hearth's
@@ -2095,6 +2097,32 @@ impl<'a> Planner<'a> {
                 .and_then(|l| l.parent);
         }
         Ok(false)
+    }
+
+    /// Whether the move the person made of this node on the device will be
+    /// sent to Hearth, so that it leaves its name there. Not when the
+    /// device undoes it instead: the rights refuse it (R18), or it would
+    /// put a folder into itself on Hearth against a move made there (3.5,
+    /// C: Hearth's place wins). An item that waits for its name on Hearth
+    /// behind such a holder would wait for ever; it steps aside instead.
+    fn local_move_is_sent(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        if self.refused_moves.contains(&rec.node) {
+            return Ok(false);
+        }
+        if self
+            .mounts
+            .get(&rec.mount)
+            .is_some_and(|m| !m.perms.allows(Perms::DELETE | Perms::CREATE))
+        {
+            return Ok(false);
+        }
+        let Some(place) = self.local_place(rec) else {
+            return Ok(false);
+        };
+        Ok(!matches!(
+            self.remote_cycle(rec.node, place.parent)?,
+            RemoteCycle::MovedOnHearth
+        ))
     }
 
     /// Whether putting `node` into `parent` on Hearth would put a folder
