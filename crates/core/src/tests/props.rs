@@ -820,6 +820,20 @@ fn regression_a_folder_moved_twice_into_a_share() {
     .expect("converges");
 }
 
+/// Regression, from the 20,000-case run on the circle fix (2026-11-27):
+/// the device moves `a` into `b` and `b` into the share, while Hearth
+/// moves `a` into `b` too. `b` ended `Stuck`.
+#[test]
+fn regression_a_folder_moved_into_a_share_after_both_sides_moved_into_it() {
+    mixed_case(
+        0,
+        &[Change::MoveFolder(0, 1), Change::MoveFolder(1, 2)],
+        &[Change::MoveFolder(0, 1)],
+        None,
+    )
+    .expect("converges");
+}
+
 /// Regression, from a 20,000-case run (2026-11-27, case 9,911 of the
 /// case-insensitive property): the device moves folder `a` into `c`;
 /// meanwhile Hearth moves `c` into `a`, a new `c` is made there with a

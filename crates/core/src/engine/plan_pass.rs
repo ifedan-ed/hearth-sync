@@ -256,9 +256,15 @@ impl<S: Store> Engine<S> {
             writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
         }
         if let Some(r) = record {
-            // The record first; the decisions made before it stand too.
-            let mut b = r;
-            b.extend(writes);
+            // The decisions made before it stand, and the record comes
+            // after them in the batch: what it changes is newer than they
+            // are. A node decided clean earlier in this pass that the
+            // record then changes (a split moves it into a new folder)
+            // must stay dirty; with the record first, its `ClearDirty`
+            // undid the record's `MarkDirty`, and the node was never
+            // planned again (its old folder waited for it for ever).
+            let mut b = writes;
+            b.extend(r);
             self.commit(b)?;
             return Ok(true);
         }

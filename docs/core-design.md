@@ -157,6 +157,11 @@ one that had in fact succeeded is seen as such through the feed.
 Remote writes cannot be written without a condition: the request types
 of the `Remote` trait have no "unconditional" form (I3 by the compiler).
 
+A pass that ends in a change of the store alone (a `Record`: a split, a
+merge, an agreement) commits the decisions it made before that record
+first and the record after them, so a node the record changes stays
+dirty even if it was decided clean earlier in the pass.
+
 ## The store
 
 One `apply` per batch, all or nothing. The SQLite store runs a batch as
