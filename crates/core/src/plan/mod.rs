@@ -1087,22 +1087,21 @@ impl<'a> Planner<'a> {
         if kids.is_empty() {
             return Ok(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)));
         }
-        let mut unknown = false;
+        let mut unknown = None;
         let mut leaving = None;
         for c in kids {
             match self.local_child_survives(c)? {
                 Some(true) => return self.mkdir_remote(rec, mount),
                 Some(false) => leaving = leaving.or(Some(c)),
-                None => unknown = true,
+                None => unknown = unknown.or(Some(c)),
             }
         }
-        // Wait for a child that leaves: its going (or its being listed)
-        // wakes this folder.
-        Ok(if unknown {
-            Decision::NotReady
-        } else {
-            Decision::Wait(leaving)
-        })
+        // Wait for a child whose content is not known yet (its hash, or
+        // its going before it was hashed, wakes this folder: "not ready"
+        // would wake nothing, and the folder was left on the device for
+        // ever), else for a child that leaves: its going (or its being
+        // listed) wakes this folder.
+        Ok(Decision::Wait(unknown.or(leaving)))
     }
 
     /// Whether a local item inside a folder Hearth deleted stays (it is
