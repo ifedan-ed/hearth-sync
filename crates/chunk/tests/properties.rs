@@ -7,8 +7,8 @@
 //! bytes, around MIN, and up to past MAX.
 //!
 //! A failure is fixed at the root and its shrunk case kept as a named
-//! regression test (AGENTS.md); proptest also records it in
-//! proptest-regressions/properties.txt.
+//! regression test (AGENTS.md); proptest also records its seed in
+//! tests/properties.proptest-regressions, beside this file.
 
 use hearth_sync_chunk::cdc1::{BITS_LARGE, BITS_SMALL, GEAR, MAX, MIN, NORMAL, WINDOW};
 use hearth_sync_chunk::{
