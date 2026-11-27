@@ -503,6 +503,9 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
 /// One op from its words. Keywords are bare words and names are quoted
 /// ([`Word`]): the side `web` is the bare word only, so a device named
 /// `web` is that device, written `"web"`.
+// One arm per op of the grammar (docs/model.md, "The scenario format"),
+// in its order: a reader checks the parser against it in one place.
+#[allow(clippy::too_many_lines)]
 fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
     let device = |d: &str| -> Result<String, String> {
         sc.device(d)

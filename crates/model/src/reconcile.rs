@@ -898,8 +898,7 @@ pub fn reconcile(
         for (id, device_only) in alive {
             let parents = decided
                 .get(&id)
-                .map(|d| [d.server.parent, d.device.parent])
-                .unwrap_or_default();
+                .map_or_default(|d| [d.server.parent, d.device.parent]);
             for parent in parents {
                 let Some(p) = decided.get_mut(&parent) else {
                     continue;
@@ -1567,8 +1566,11 @@ fn free_conflict_name(
 /// "Remote" is the node Hearth already holds at that name; a node placed
 /// there by this device is the one that steps aside, by a rename of its
 /// own entry where Hearth has it (R11, R51).
-// One branch per rule, in the order above.
-#[allow(clippy::too_many_lines)]
+// One branch per rule, in the order above. It reads the three trees and
+// the context and writes the four things the stage decides (the nodes,
+// the outcome, the folders made one, the items kept apart); bundling them
+// into a struct for this one call would hide which it changes.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn resolve_server_clashes(
     decided: &mut BTreeMap<NodeId, Decided>,
     base: &IdTree,

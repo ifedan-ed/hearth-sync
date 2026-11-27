@@ -305,11 +305,7 @@ impl<'a> EverHeld<'a> {
 /// The contents in `d`'s own places: its real names, its temporary names
 /// (only contents this disk has held at a real name: a download being
 /// written is no saved file), and `recovered/` (sync.md 3.17, R17, R52).
-fn device_places<'a>(
-    d: &'a DeviceView,
-    device: &str,
-    ever: &EverHeld<'_>,
-) -> BTreeSet<&'a Hash> {
+fn device_places<'a>(d: &'a DeviceView, device: &str, ever: &EverHeld<'_>) -> BTreeSet<&'a Hash> {
     let mut out: BTreeSet<&Hash> = d.tree.entries.values().filter_map(Kind::hash).collect();
     out.extend(d.temporary.iter().filter(|h| ever.on_disk(device, h)));
     out.extend(d.recovered.iter());
@@ -590,10 +586,7 @@ impl Removal<'_> {
     ) -> Option<EntryId> {
         let listings = Listings::of(a);
         entries.iter().find_map(|(id, row)| {
-            let versions = before
-                .server
-                .mount_of(row)
-                .is_some_and(|(_, m)| m.versions);
+            let versions = before.server.mount_of(row).is_some_and(|(_, m)| m.versions);
             let written = self.backend.get(id)?.iter().any(|(old, _)| {
                 old == h
                     && a.tree.entries.iter().any(|(q, k)| {
@@ -885,7 +878,14 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             continue;
         };
         let before = trace.before(i);
-        out.extend(synced_without_both(i, dev, &step.event, before, &step.after, &held));
+        out.extend(synced_without_both(
+            i,
+            dev,
+            &step.event,
+            before,
+            &step.after,
+            &held,
+        ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
         let changed =
             !std::sync::Arc::ptr_eq(hearth_before, hearth_after) && hearth_before != hearth_after;
@@ -1114,9 +1114,8 @@ fn synced_without_both(
         let hearth_had = held.entries.get(&id).is_some_and(|s| s.contains(hash));
         let file_has = a.tree.entries.iter().any(|(q, k)| {
             k.hash() == Some(hash) && (nfc_path(q) == *path || listings.to_hearth(q) == *path)
-        }) || uploaded.is_some_and(|(entry, h, p)| {
-            h == hash && (entry == Some(id) || p == path)
-        });
+        }) || uploaded
+            .is_some_and(|(entry, h, p)| h == hash && (entry == Some(id) || p == path));
         if !(hearth_had && file_has) {
             out.push(violation(
                 Guarantee::I3,
@@ -1163,14 +1162,14 @@ fn write_condition_problem(w: &Write, hearth: &PathTree) -> Option<(String, Stri
         }
         (WriteOp::Move(_), Some((_, None))) => (w.condition != Some(Condition::Seq))
             .then(|| ("a folder's move to carry its seq".into(), found.clone())),
-        (WriteOp::DeleteFolder, Some((_, None))) => (w.condition
-            != Some(Condition::UnchangedSince))
-        .then(|| {
-            (
-                "a folder's delete to carry the unchanged-since condition".into(),
-                found.clone(),
-            )
-        }),
+        (WriteOp::DeleteFolder, Some((_, None))) => {
+            (w.condition != Some(Condition::UnchangedSince)).then(|| {
+                (
+                    "a folder's delete to carry the unchanged-since condition".into(),
+                    found.clone(),
+                )
+            })
+        }
         (WriteOp::Replace, Some((_, None))) => {
             Some(("a replace to name a file".into(), found.clone()))
         }
@@ -1179,12 +1178,13 @@ fn write_condition_problem(w: &Write, hearth: &PathTree) -> Option<(String, Stri
             "a delete to name an entry of its kind".into(),
             found.clone(),
         )),
-        (WriteOp::Replace | WriteOp::DeleteFile | WriteOp::Move(_) | WriteOp::DeleteFolder, None) => {
-            Some((
-                "a write to name an entry Hearth held (3.17, R50)".into(),
-                found.clone(),
-            ))
-        }
+        (
+            WriteOp::Replace | WriteOp::DeleteFile | WriteOp::Move(_) | WriteOp::DeleteFolder,
+            None,
+        ) => Some((
+            "a write to name an entry Hearth held (3.17, R50)".into(),
+            found.clone(),
+        )),
     }
 }
 
@@ -1786,10 +1786,7 @@ impl Quiet {
         // A new attempt: the period since the last ones (one more at a
         // lock's `until`, which a trace does not show, R46).
         if previous.flatten().as_deref() != Some(item.as_str()) {
-            let starts = self
-                .attempts
-                .entry((device.to_string(), item))
-                .or_default();
+            let starts = self.attempts.entry((device.to_string(), item)).or_default();
             let recent = starts
                 .iter()
                 .filter(|t| time - **t < cfg.slow_period_us)
@@ -2189,17 +2186,15 @@ pub fn check_i9(trace: &Trace) -> Vec<Violation> {
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
             Event::Person {
-                act,
+                act:
+                    Act::Create { path, .. }
+                    | Act::Rename { to: path, .. }
+                    | Act::Copy { to: path, .. }
+                    | Act::Mkdir { path },
                 applied: true,
                 ..
             } => {
-                if let Act::Create { path, .. }
-                | Act::Rename { to: path, .. }
-                | Act::Copy { to: path, .. }
-                | Act::Mkdir { path } = act
-                {
-                    person_names.insert(nfc(base_name(path)));
-                }
+                person_names.insert(nfc(base_name(path)));
             }
             Event::Settled => {
                 for path in step.after.server.tree.entries.keys() {
@@ -2307,7 +2302,13 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
         }
         history.note(&step.event, &before.server, &step.after.server);
         if matches!(step.event, Event::Settled) {
-            out.extend(invented_names(i, None, &step.after.server.tree, &given, None));
+            out.extend(invented_names(
+                i,
+                None,
+                &step.after.server.tree,
+                &given,
+                None,
+            ));
             for (name, d) in &step.after.devices {
                 let Some(spec) = trace.scenario.device(name) else {
                     continue;
@@ -2346,7 +2347,9 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
                         i,
                         Some(dev),
                         None,
-                        format!("recovered content {h} never removed by the engine (3.17, R17, R52)"),
+                        format!(
+                            "recovered content {h} never removed by the engine (3.17, R17, R52)"
+                        ),
                         "it left .hearthsync/recovered/".into(),
                     ));
                 }
@@ -2471,7 +2474,8 @@ impl DepartedShares {
         }
         for mount in after.server.mounts.keys() {
             if !before.server.mounts.contains_key(mount) {
-                self.watched.retain(|(_, folder)| nfc_path(folder) != *mount);
+                self.watched
+                    .retain(|(_, folder)| nfc_path(folder) != *mount);
             }
         }
         match &trace.steps[i].event {
@@ -2775,7 +2779,9 @@ fn unlisted_recovered(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
                 step,
                 Some(facts.device_name),
                 None,
-                format!("every content in .hearthsync/recovered/ listed recovered ({h}; 3.17, R17, R52)"),
+                format!(
+                    "every content in .hearthsync/recovered/ listed recovered ({h}; 3.17, R17, R52)"
+                ),
                 "not listed".into(),
             )
         })
@@ -2890,7 +2896,11 @@ fn invented_names(
                 Some(path),
                 format!(
                     "only names people gave, or conflict copy names, on {} (3.17, R15)",
-                    if device.is_some() { "the device" } else { "Hearth" }
+                    if device.is_some() {
+                        "the device"
+                    } else {
+                        "Hearth"
+                    }
                 ),
                 format!("the name {name:?}, which nobody gave"),
             ));
@@ -3118,10 +3128,9 @@ fn touched_device_item<'a>(
         })
         .filter(|(entry, kind)| {
             let kept = if name_only {
-                now.tree
-                    .entries
-                    .iter()
-                    .any(|(q, k)| base_name(q) == base_name(entry) && k.is_folder() == kind.is_folder())
+                now.tree.entries.iter().any(|(q, k)| {
+                    base_name(q) == base_name(entry) && k.is_folder() == kind.is_folder()
+                })
             } else {
                 now.tree.get(entry) == Some(*kind)
                     || (entry.as_str() != path && moved_back(was, now, path, entry, kind))

@@ -1364,7 +1364,11 @@ fn r51_two_entries_of_hearths_are_never_made_one() {
     let names: Vec<String> = s.server.nodes.values().map(|n| n.name.clone()).collect();
     assert_eq!(s.server.nodes.len(), 2, "{names:?}");
     assert!(s.server.get(W).is_some_and(|n| n.name == "taxes"));
-    assert!(s.server.get(D).is_some_and(|n| n.name.contains(" (conflict Lap, ")));
+    assert!(
+        s.server
+            .get(D)
+            .is_some_and(|n| n.name.contains(" (conflict Lap, "))
+    );
     // Two files of one content, both Hearth's: still two entries.
     let mut b = IdTree::new();
     b.insert(30, ROOT, "A.txt", file("c1"));
@@ -1375,7 +1379,11 @@ fn r51_two_entries_of_hearths_are_never_made_one() {
     let s = reconcile(&b, &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     assert_eq!(s.server.nodes.len(), 2);
     assert!(s.server.get(31).is_some_and(|n| n.name == "B.txt"));
-    assert!(s.server.get(30).is_some_and(|n| n.name.contains(" (conflict Lap, ")));
+    assert!(
+        s.server
+            .get(30)
+            .is_some_and(|n| n.name.contains(" (conflict Lap, "))
+    );
 }
 
 #[test]

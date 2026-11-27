@@ -889,7 +889,10 @@ mod tests {
             );
         }
         // Full folding is not applied: sharp s stays itself.
-        assert_ne!(name_key(Volume::Ntfs, "\u{DF}"), name_key(Volume::Ntfs, "ss"));
+        assert_ne!(
+            name_key(Volume::Ntfs, "\u{DF}"),
+            name_key(Volume::Ntfs, "ss")
+        );
     }
 
     /// Note 38 of the model's review (contract-questions M20): a copy's

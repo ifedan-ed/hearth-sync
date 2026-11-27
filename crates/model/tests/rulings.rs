@@ -22,6 +22,8 @@
 #[allow(dead_code)]
 mod common;
 
+use std::fmt::Write as _;
+
 use common::{Mutant, run};
 use hearth_sync_model::check::{CheckConfig, check_trace};
 use hearth_sync_model::scenario::Scenario;
@@ -380,11 +382,15 @@ fn r42_clash_rename_and_freed() {
     assert_eq!(hearth(s, "REPORT.TXT"), Some("c7".into()));
     let listed = &s.devices[DEVICE].listed;
     assert_eq!(
-        listed.get(&ListedAt::Hearth("REPORT.TXT".into())).map(String::as_str),
+        listed
+            .get(&ListedAt::Hearth("REPORT.TXT".into()))
+            .map(String::as_str),
         Some("name_clash")
     );
     assert_eq!(
-        listed.get(&ListedAt::Device("x.txt".into())).map(String::as_str),
+        listed
+            .get(&ListedAt::Device("x.txt".into()))
+            .map(String::as_str),
         Some("other_name:REPORT.TXT")
     );
     let freed = play_with(NTFS, &format!("{ops}\n\"A\" delete \"report.txt\"\nsettle"));
@@ -462,11 +468,15 @@ fn r44_holds_denied() {
     assert_eq!(disk(s, "d/den.txt"), Some("c2".into()));
     let listed = &s.devices[DEVICE].listed;
     assert_eq!(
-        listed.get(&ListedAt::Device("d".into())).map(String::as_str),
+        listed
+            .get(&ListedAt::Device("d".into()))
+            .map(String::as_str),
         Some("holds_listed")
     );
     assert_eq!(
-        listed.get(&ListedAt::Device("d/den.txt".into())).map(String::as_str),
+        listed
+            .get(&ListedAt::Device("d/den.txt".into()))
+            .map(String::as_str),
         Some("denied")
     );
     assert!(s.server.tree.get("d").is_none());
@@ -566,8 +576,14 @@ fn r52_outside_delete_and_replace() {
     );
     let s = end(&t);
     let trash = &s.devices[DEVICE].trash;
-    assert!(trash.contains(&("Team/a".to_string(), "c1".to_string())), "{trash:?}");
-    assert!(trash.contains(&("Team/b".to_string(), "c2".to_string())), "{trash:?}");
+    assert!(
+        trash.contains(&("Team/a".to_string(), "c1".to_string())),
+        "{trash:?}"
+    );
+    assert!(
+        trash.contains(&("Team/b".to_string(), "c2".to_string())),
+        "{trash:?}"
+    );
     assert_eq!(disk(s, "Team/b"), Some("c3".into()));
 }
 
@@ -606,7 +622,7 @@ fn r52_behind_the_back_edit() {
             .trash
             .contains(&("Team/f".to_string(), "c1".to_string()))
     );
-    assert!(hearth_sync_model::check::outside_changes(&t).is_empty());
+    assert_eq!(hearth_sync_model::check::outside_changes(&t).len(), 0);
 }
 
 /// R52, trash-outlived: "the device away until after Hearth's trash was
@@ -654,11 +670,15 @@ fn r52_no_trash() {
     assert_eq!(hearth(s, "Team/b"), Some("c3".into()));
     let listed = &s.devices[DEVICE].listed;
     assert_eq!(
-        listed.get(&ListedAt::Device("Team/b".into())).map(String::as_str),
+        listed
+            .get(&ListedAt::Device("Team/b".into()))
+            .map(String::as_str),
         Some("no_trash")
     );
     assert_eq!(
-        listed.get(&ListedAt::Hearth("Team/b".into())).map(String::as_str),
+        listed
+            .get(&ListedAt::Hearth("Team/b".into()))
+            .map(String::as_str),
         Some("no_trash")
     );
 }
@@ -670,11 +690,11 @@ fn r52_no_trash() {
 fn r52_mass_delete_from_web() {
     let mut ops = String::new();
     for i in 0..100 {
-        ops.push_str(&format!("web create \"f{i}\" c{i}\n"));
+        let _ = writeln!(ops, "web create \"f{i}\" c{i}");
     }
     ops.push_str("settle\nfault \"A\" offline\n");
     for i in 0..60 {
-        ops.push_str(&format!("web delete \"f{i}\"\n"));
+        let _ = writeln!(ops, "web delete \"f{i}\"");
     }
     ops.push_str("fault \"A\" online\nconfirm \"A\"\nsettle");
     let t = play(&ops);
@@ -683,7 +703,10 @@ fn r52_mass_delete_from_web() {
         .iter()
         .position(|s| matches!(s.event, Event::Confirm { .. }))
         .expect("a confirmation");
-    assert_eq!(t.steps[confirm].after.devices[DEVICE].tree.entries.len(), 100);
+    assert_eq!(
+        t.steps[confirm].after.devices[DEVICE].tree.entries.len(),
+        100
+    );
     assert_eq!(end(&t).devices[DEVICE].tree.entries.len(), 40);
 }
 
@@ -721,7 +744,10 @@ fn r53_swap_two_folders() {
         .filter(|w| matches!(w.op, WriteOp::Move(_)))
         .count();
     assert_eq!(moves, 3);
-    assert!(!w.iter().any(|w| matches!(w.op, WriteOp::DeleteFile | WriteOp::DeleteFolder)));
+    assert!(
+        !w.iter()
+            .any(|w| matches!(w.op, WriteOp::DeleteFile | WriteOp::DeleteFolder))
+    );
     assert!(s.devices[DEVICE].listed.is_empty());
     assert!(
         !s.server
@@ -750,7 +776,11 @@ fn r53_rotate_three() {
         .expect("settled");
     let before = &t.steps[settled].after.server.tree;
     for (old, new) in [("a", "b"), ("b", "c"), ("c", "a")] {
-        assert_eq!(s.server.tree.id_at(new), before.id_at(old), "{old} -> {new}");
+        assert_eq!(
+            s.server.tree.id_at(new),
+            before.id_at(old),
+            "{old} -> {new}"
+        );
         assert_eq!(s.server.tree.hash_at(new), before.hash_at(old));
     }
     let moves = writes(&t)

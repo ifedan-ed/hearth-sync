@@ -1081,7 +1081,11 @@ impl World {
         }
         // (Before identities are forgotten: the nodes are named by the
         // ids they had when the share left.)
-        if self.devs.get(name).is_some_and(|d| !d.pending_removal.is_empty()) {
+        if self
+            .devs
+            .get(name)
+            .is_some_and(|d| !d.pending_removal.is_empty())
+        {
             if let Some(d) = self.devs.get_mut(name) {
                 for id in std::mem::take(&mut d.pending_removal) {
                     d.tree.nodes.remove(&id);
@@ -1089,7 +1093,10 @@ impl World {
                 }
                 d.listed.retain(|_, why| why != "no_longer_shared");
             }
-            self.engine(name, EngineAction::Disk("took a departed share away".into()));
+            self.engine(
+                name,
+                EngineAction::Disk("took a departed share away".into()),
+            );
         }
         self.forget_identities(name);
         let Some(dev) = self.devs.get(name).cloned() else {
@@ -1219,7 +1226,6 @@ impl World {
         let holders: BTreeSet<NodeId> = kept_back.iter().chain(&shut_out).copied().collect();
         Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders);
 
-        self.give_new_entries_new_ids(name, &mut dev, &mut s);
         let server_changes = s.server != self.server;
         let device_changes = s.device != dev.tree;
         if !server_changes && !device_changes {
@@ -1263,6 +1269,9 @@ impl World {
             self.engine(name, EngineAction::Note("disk full".into()));
             return true;
         }
+        // Only now that the round goes ahead (seed 924: a round stopped
+        // by a full disk left the folder renumbered for the next one).
+        self.give_new_entries_new_ids(name, &mut dev, &mut s);
         // The round's listings are known before it acts.
         if let Some(d) = self.devs.get_mut(name) {
             d.listed = listed;
@@ -2241,7 +2250,10 @@ impl World {
                     Change::Place(id, ..) => Some(*id),
                     _ => None,
                 }) else {
-                    panic!("the stand-in could not send a write it planned: {:?}", pending.len());
+                    panic!(
+                        "the stand-in could not send a write it planned: {:?}",
+                        pending.len()
+                    );
                 };
                 let aside = self.transient_place(name, first);
                 self.send(name, &aside, outcome(left + 1));
@@ -2260,7 +2272,10 @@ impl World {
             d.lose_next_answer = false;
             d.remote_view = self.server.to_paths_with_ids();
         }
-        sends.into_iter().map(|(path, _, hash)| (path, hash)).collect()
+        sends
+            .into_iter()
+            .map(|(path, _, hash)| (path, hash))
+            .collect()
     }
 
     /// Sends one write and makes it on Hearth, keeping what Hearth's write
@@ -2302,10 +2317,7 @@ impl World {
         let Some(node) = self.server.get(id) else {
             panic!("the stand-in set aside an entry Hearth does not have");
         };
-        let offset = self
-            .devs
-            .get(name)
-            .map_or(0, |d| d.ctx.utc_offset_secs);
+        let offset = self.devs.get(name).map_or(0, |d| d.ctx.utc_offset_secs);
         let stamp = Stamp::local(self.time, offset);
         // One of the first names is free: the folder holds fewer entries
         // than there are numbers.
@@ -2492,7 +2504,9 @@ impl World {
             // Its folders stay on the disk with it.
             let mut at = now.parent;
             while at != ROOT {
-                let Some(folder) = dev.tree.get(at) else { break };
+                let Some(folder) = dev.tree.get(at) else {
+                    break;
+                };
                 if !s.device.has(at) {
                     s.device.nodes.insert(at, folder.clone());
                     if let Some(b) = dev.base.get(at) {
@@ -2606,7 +2620,10 @@ impl World {
                     d.recovered.extend(removed.iter().map(|(_, h)| h.clone()));
                 }
             }
-            self.engine(name, EngineAction::Disk("moved, and took away what goes".into()));
+            self.engine(
+                name,
+                EngineAction::Disk("moved, and took away what goes".into()),
+            );
         }
         let incoming: Vec<(String, NodeId, Hash)> = s
             .device
@@ -2625,13 +2642,9 @@ impl World {
                     .holds(n.kind.hash().map_or("", String::as_str))
             })
             .filter_map(|(id, n)| {
-                s.device.path(*id).map(|p| {
-                    (
-                        p.join("/"),
-                        *id,
-                        n.kind.hash().cloned().unwrap_or_default(),
-                    )
-                })
+                s.device
+                    .path(*id)
+                    .map(|p| (p.join("/"), *id, n.kind.hash().cloned().unwrap_or_default()))
             })
             .collect();
         let redownload_all = self.mutant == Mutant::RedownloadAfterDbLoss && dev.after_db_loss;

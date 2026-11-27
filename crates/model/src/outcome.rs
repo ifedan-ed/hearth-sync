@@ -521,7 +521,7 @@ fn live_after_restore(after: &Snapshot, last_disk: &BTreeMap<String, Shared>) ->
         } else {
             last_disk.get(name)
         };
-        for (h, n) in disk.map(|t| t.hash_counts()).unwrap_or_default() {
+        for (h, n) in disk.map_or_default(|t| t.hash_counts()) {
             let e = live.entry(h).or_insert(0);
             *e = (*e).max(n);
         }
@@ -593,7 +593,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 && d.root == RootState::Present
             {
                 let volume = trace.scenario.device(&dev).map(|spec| spec.volume);
-                keep_what_differs(&mut live, &mut may, &d.tree, &step.after.server.tree, volume);
+                keep_what_differs(
+                    &mut live,
+                    &mut may,
+                    &d.tree,
+                    &step.after.server.tree,
+                    volume,
+                );
                 lost_db.remove(&dev);
             }
         }
@@ -809,7 +815,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     } else {
                         last_disk.get(name)
                     };
-                    for (h, n) in disk.map(|t| t.hash_counts()).unwrap_or_default() {
+                    for (h, n) in disk.map_or_default(|t| t.hash_counts()) {
                         *copies.entry(h).or_insert(0) += n;
                     }
                 }

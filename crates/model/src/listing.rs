@@ -331,9 +331,7 @@ impl<'a> Listings<'a> {
     fn device_end_kept(&self, device: &str) -> bool {
         self.device.iter().any(|(d, r)| {
             (*d == device && r.explains_device_item())
-                || (*d != device
-                    && is_within(device, d)
-                    && matches!(r, Reason::NameRefused(_)))
+                || (*d != device && is_within(device, d) && matches!(r, Reason::NameRefused(_)))
         })
     }
 
@@ -479,6 +477,9 @@ pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
 }
 
 /// The truth of a device item's listing.
+// One arm per reason code, each its rule's sentence beside it: a reader
+// checks a code against docs/model-needs.md in one place.
+#[allow(clippy::too_many_lines)]
 fn device_listing_is_true(
     path: &str,
     reason: Reason<'_>,
@@ -631,7 +632,9 @@ fn device_listing_is_true(
 fn no_trash_on_device(
     path: &str,
     here: &crate::tree::Kind,
-    all: &Listings<'_>, facts: &Facts<'_>) -> bool {
+    all: &Listings<'_>,
+    facts: &Facts<'_>,
+) -> bool {
     let Some(hash) = here.hash() else {
         return false;
     };
@@ -653,11 +656,7 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
         .tree
         .path_of(id)
         .is_some_and(|p| facts.server.tree.hash_at(p).is_some_and(|h| h == hash));
-    let kept = facts
-        .server
-        .kept
-        .get(&id)
-        .is_some_and(|k| k.contains(hash));
+    let kept = facts.server.kept.get(&id).is_some_and(|k| k.contains(hash));
     !still && !kept
 }
 
@@ -750,8 +749,9 @@ fn hearth_listing_is_true(
         }
         // R53, point 6: Hearth has the item under a transient name of
         // this device's making.
-        Reason::SwapInterrupted => crate::name::parse_swap_name(name)
-            .is_some_and(|parsed| parsed.device == crate::name::conflict_device_label(facts.device_name)),
+        Reason::SwapInterrupted => crate::name::parse_swap_name(name).is_some_and(|parsed| {
+            parsed.device == crate::name::conflict_device_label(facts.device_name)
+        }),
         Reason::NameRefused(_)
         | Reason::ReadOnlyEdit
         | Reason::ReadOnlyCreate
@@ -787,9 +787,7 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
     // differ, or when the device has never synced the item (seed 15434:
     // a new folder of the device's at the name of a file Hearth keeps).
     let own_id = facts.device.synced.id_at(&own);
-    let is_own = |q: &str| {
-        q == own && own_id.is_some() && facts.server.tree.id_at(q) == own_id
-    };
+    let is_own = |q: &str| q == own && own_id.is_some() && facts.server.tree.id_at(q) == own_id;
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
         !is_own(q) && parent_path(q) == hearth_folder && name_key(facts.volume, base_name(q)) == key
     });

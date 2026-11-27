@@ -1718,7 +1718,8 @@ fn seed_10717_an_edit_under_a_name_hearth_refuses_is_not_sent() {
     // sent; Hearth's end of the pair no longer exists, so the listing is
     // untrue.
     let wrong = last_settled_changed(&scenario(header, ops), |s| {
-        s.server.tree = hearth_sync_model::trace::Shared::new(hearth_sync_model::tree::PathTree::new());
+        s.server.tree =
+            hearth_sync_model::trace::Shared::new(hearth_sync_model::tree::PathTree::new());
     });
     assert!(reported(
         &wrong,
@@ -1871,9 +1872,11 @@ fn seed_60_a_change_that_waits_stays_the_persons_change() {
     passes(header, ops);
     // One change away: the edit itself gone is a lost version.
     let wrong = last_settled_changed(&scenario(header, ops), |s| {
-        s.server.tree = hearth_sync_model::trace::Shared::new(hearth_sync_model::tree::PathTree::new());
+        s.server.tree =
+            hearth_sync_model::trace::Shared::new(hearth_sync_model::tree::PathTree::new());
         for d in s.devices.values_mut() {
-            d.tree = hearth_sync_model::trace::Shared::new(hearth_sync_model::tree::PathTree::new());
+            d.tree =
+                hearth_sync_model::trace::Shared::new(hearth_sync_model::tree::PathTree::new());
         }
     });
     assert!(reported(
@@ -1999,6 +2002,27 @@ fn seed_988_an_entry_made_again_has_a_new_id() {
          fault \"Desk\" offline\n\
          \"Desk\" edit \"d2/n2\" c7\n\
          admin backend-retype \"d2/n2\" c11\n\
+         settle",
+    );
+}
+
+/// Seed 924 (I7 reported). A stand-in fault, made by this work: an entry
+/// made again took its new id on the device's own tree in a round that a
+/// full disk then stopped; the next round took the folder for a new one,
+/// and R8 kept a file the web had deleted with its folder. Fixed: the
+/// new id is given when the round goes ahead.
+#[test]
+fn seed_924_a_new_id_only_in_a_round_that_goes_ahead() {
+    passes(
+        "device \"Lap\" ntfs +46800",
+        "web mkdir \"d2\"\n\
+         web create \"d2/n2\" c1\n\
+         web create \"d2/n3\" c2\n\
+         fault \"Lap\" offline\n\
+         \"Lap\" retype \"d2/n3\" c4\n\
+         fault \"Lap\" disk-full 1\n\
+         web delete \"d2\"\n\
+         fault \"Lap\" online\n\
          settle",
     );
 }

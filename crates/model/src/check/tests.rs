@@ -209,7 +209,13 @@ fn device_edit(path: &str, content: &str) -> Event {
     }
 }
 
-fn write(op: WriteOp, path: &str, entry: Option<EntryId>, condition: Option<Condition>, before: Option<&str>) -> RequestKind {
+fn write(
+    op: WriteOp,
+    path: &str,
+    entry: Option<EntryId>,
+    condition: Option<Condition>,
+    before: Option<&str>,
+) -> RequestKind {
     RequestKind::Write(Write {
         op,
         path: path.into(),
@@ -219,8 +225,8 @@ fn write(op: WriteOp, path: &str, entry: Option<EntryId>, condition: Option<Cond
     })
 }
 
-fn version(h: &str) -> Option<Condition> {
-    Some(Condition::Version(h.into()))
+fn version(h: &str) -> Condition {
+    Condition::Version(h.into())
 }
 
 fn upload(path: &str, hash: &str) -> RequestKind {
@@ -279,7 +285,11 @@ fn removed_behind_the_back(trashed: bool) -> Trace {
     let taken = World {
         disk: Vec::new(),
         synced: Vec::new(),
-        trash: if trashed { vec![("f", "c1")] } else { Vec::new() },
+        trash: if trashed {
+            vec![("f", "c1")]
+        } else {
+            Vec::new()
+        },
         ..gone.clone()
     };
     trace(
@@ -393,7 +403,7 @@ fn r52_a_backend_edit_on_a_mount_with_versions_is_the_accepted_risk() {
     clean(&accepted, Guarantee::I1);
     assert_eq!(outside_changes(&accepted).len(), 1);
     let without_versions = found(&edited_behind_the_back(false, false), Guarantee::I1);
-    assert!(!without_versions.is_empty());
+    assert_ne!(without_versions.len(), 0);
     let trashed = edited_behind_the_back(false, true);
     clean(&trashed, Guarantee::I1);
     assert_eq!(outside_changes(&trashed), Vec::new());
@@ -594,7 +604,10 @@ fn r24_recovered_is_untrue_without_the_double_fault() {
     };
     let t = trace(
         &edited,
-        vec![(disk_step("parked"), parked.clone()), (Event::Settled, parked)],
+        vec![
+            (disk_step("parked"), parked.clone()),
+            (Event::Settled, parked),
+        ],
     );
     one(&t, Guarantee::I10, "true of this item");
 }
@@ -673,7 +686,13 @@ fn hearths_files_change_only_by_a_carried_out_write() {
             (device_edit("f", "c2"), edited),
             (sends(upload("f", "c2")), start.clone()),
             (
-                sends(write(WriteOp::Replace, "f", Some(1), version("c1"), Some("c1"))),
+                sends(write(
+                    WriteOp::Replace,
+                    "f",
+                    Some(1),
+                    Some(version("c1")),
+                    Some("c1"),
+                )),
                 replaced,
             ),
         ],
@@ -718,7 +737,7 @@ fn r50_a_write_over_a_version_the_device_never_saw_is_judged_by_id() {
                     WriteOp::Replace,
                     "Team/q",
                     Some(2),
-                    version("cA"),
+                    Some(version("cA")),
                     Some("cA"),
                 )),
                 overwritten,
@@ -726,9 +745,9 @@ fn r50_a_write_over_a_version_the_device_never_saw_is_judged_by_id() {
         ],
     );
     assert!(
-        found(&t, Guarantee::I3)
-            .iter()
-            .any(|v| v.expected.contains("the device's synced content for that entry")),
+        found(&t, Guarantee::I3).iter().any(|v| v
+            .expected
+            .contains("the device's synced content for that entry")),
         "{:#?}",
         found(&t, Guarantee::I3)
     );
@@ -802,7 +821,13 @@ fn a_writes_before_is_checked_against_hearths_tree() {
     let wrong = trace(
         &start,
         vec![(
-            sends(write(WriteOp::DeleteFile, "f", Some(1), version("c9"), Some("c9"))),
+            sends(write(
+                WriteOp::DeleteFile,
+                "f",
+                Some(1),
+                Some(version("c9")),
+                Some("c9"),
+            )),
             deleted,
         )],
     );
@@ -868,15 +893,11 @@ fn settled_then(code: &'static str, after: Vec<(RequestKind, Outcome, i64)>) -> 
         ..World::default()
     };
     let mut steps = vec![(Event::Settled, w.clone())];
-    steps.extend(after.into_iter().map(|(kind, outcome, time)| {
-        (
-            sends_with(kind, outcome),
-            World {
-                time,
-                ..w.clone()
-            },
-        )
-    }));
+    steps.extend(
+        after
+            .into_iter()
+            .map(|(kind, outcome, time)| (sends_with(kind, outcome), World { time, ..w.clone() })),
+    );
     trace(&w, steps)
 }
 
@@ -1044,7 +1065,10 @@ fn a_disk_change_once_settled_is_a_finding_of_i7() {
     let w = synced_f();
     let t = trace(
         &w,
-        vec![(Event::Settled, w.clone()), (disk_step("touched"), w.clone())],
+        vec![
+            (Event::Settled, w.clone()),
+            (disk_step("touched"), w.clone()),
+        ],
     );
     one(&t, Guarantee::I7, "no change on disk");
 }
@@ -1070,7 +1094,7 @@ fn a_root_away_at_settled_is_the_runners_slip() {
         ..synced_f()
     };
     let t = trace(&w, vec![(Event::Settled, w.clone())]);
-    assert!(!found(&t, Guarantee::Runner).is_empty());
+    assert_ne!(found(&t, Guarantee::Runner).len(), 0);
 }
 
 /// Finding 22: I1's second rule, a step that removes a content's last
@@ -1097,7 +1121,7 @@ fn i1_no_step_removes_a_contents_last_copy_but_a_final_write() {
                 WriteOp::DeleteFile,
                 "Team/f",
                 Some(1),
-                version("c1"),
+                Some(version("c1")),
                 Some("c1"),
             )),
             deleted.clone(),
@@ -1126,7 +1150,13 @@ fn hearth_holding_a_content_nobody_saved_is_i5() {
     let t = trace(
         &start,
         vec![(
-            sends(write(WriteOp::Replace, "f", Some(1), version("c1"), Some("c1"))),
+            sends(write(
+                WriteOp::Replace,
+                "f",
+                Some(1),
+                Some(version("c1")),
+                Some("c1"),
+            )),
             altered,
         )],
     );
@@ -1150,10 +1180,7 @@ fn nothing_leaves_hearth_while_the_root_is_away() {
     };
     let t = trace(
         &start,
-        vec![
-            (fault(FaultOp::RootVanish), away),
-            (commit(), deleted),
-        ],
+        vec![(fault(FaultOp::RootVanish), away), (commit(), deleted)],
     );
     one(&t, Guarantee::I6, "nothing removed");
 }
@@ -1197,9 +1224,18 @@ fn i8_judges_the_synced_tree_and_both_sides() {
 #[test]
 fn a_malformed_conflict_copy_name_is_i9() {
     let w = World {
-        hearth: vec![("f", "c1", 1), ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1", 2)],
-        disk: vec![("f", "c1"), ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1")],
-        synced: vec![("f", "c1", 1), ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1", 2)],
+        hearth: vec![
+            ("f", "c1", 1),
+            ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1", 2),
+        ],
+        disk: vec![
+            ("f", "c1"),
+            ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1"),
+        ],
+        synced: vec![
+            ("f", "c1", 1),
+            ("f (conflict Nobody, 2026-11-25 10.00.00)", "c1", 2),
+        ],
         ..World::default()
     };
     let t = trace(&w, vec![(Event::Settled, w.clone())]);
@@ -1246,7 +1282,13 @@ fn i3_judges_each_condition() {
         &trace(
             &start,
             vec![(
-                sends(write(WriteOp::DeleteFile, "f", Some(1), version("c7"), Some("c1"))),
+                sends(write(
+                    WriteOp::DeleteFile,
+                    "f",
+                    Some(1),
+                    Some(version("c7")),
+                    Some("c1"),
+                )),
                 deleted_f,
             )],
         ),
@@ -1343,7 +1385,13 @@ fn deletes_on_hearth(home: usize, team: usize, same: bool, confirm_after: Option
         now.disk.retain(|(p, _)| p != path);
         now.kept.push((*id, *h));
         steps.push((
-            sends(write(WriteOp::DeleteFile, path, Some(*id), version(h), Some(h))),
+            sends(write(
+                WriteOp::DeleteFile,
+                path,
+                Some(*id),
+                Some(version(h)),
+                Some(h),
+            )),
             now.clone(),
         ));
     }
@@ -1354,7 +1402,11 @@ fn deletes_on_hearth(home: usize, team: usize, same: bool, confirm_after: Option
 fn r1_the_mass_change_guard_counts_by_mount_by_file_and_by_burst() {
     // 60 of the home mount's 60 files, beside a share of 300.
     assert_eq!(
-        found(&deletes_on_hearth(60, 300, false, None), Guarantee::MassChange).len(),
+        found(
+            &deletes_on_hearth(60, 300, false, None),
+            Guarantee::MassChange
+        )
+        .len(),
         1
     );
     // 60 files of one content count 60.
@@ -1364,7 +1416,10 @@ fn r1_the_mass_change_guard_counts_by_mount_by_file_and_by_burst() {
     );
     // A confirmation answers the burst it was asked about; 60 more
     // deletes after the next outside event are a new burst.
-    clean(&deletes_on_hearth(60, 0, false, Some(0)), Guarantee::MassChange);
+    clean(
+        &deletes_on_hearth(60, 0, false, Some(0)),
+        Guarantee::MassChange,
+    );
 }
 
 /// The review's finding 21: the names a share brings when it arrives

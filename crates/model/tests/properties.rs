@@ -81,9 +81,7 @@ fn run_caught(sc: &Scenario) -> Option<hearth_sync_model::trace::Trace> {
 
 /// The run's trace and the cells its merges reached, or `None` when the
 /// stand-in panicked.
-fn run_counted(
-    sc: &Scenario,
-) -> Option<(hearth_sync_model::trace::Trace, BTreeSet<String>)> {
+fn run_counted(sc: &Scenario) -> Option<(hearth_sync_model::trace::Trace, BTreeSet<String>)> {
     std::panic::catch_unwind(|| run_with_cells(sc, Mutant::None)).ok()
 }
 
@@ -97,6 +95,10 @@ fn digest(value: &impl std::fmt::Debug) -> u64 {
     h.finish()
 }
 
+// One run over the span and its report: what was played, what failed
+// and shrunk, the cells reached, the digests. Split, the report's parts
+// would each need the whole run handed to them.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn naive_sync_satisfies_every_checker() {
     let cfg = GenConfig::small();
@@ -119,7 +121,11 @@ fn naive_sync_satisfies_every_checker() {
     for seed in first_seed()..first_seed() + seeds() {
         let sc = generate(seed, &cfg);
         let Some((trace, reached)) = run_counted(&sc) else {
-            let _ = writeln!(digests, "seed {seed} scenario {:016x} panicked", digest(&sc.to_text()));
+            let _ = writeln!(
+                digests,
+                "seed {seed} scenario {:016x} panicked",
+                digest(&sc.to_text())
+            );
             failing.entry(None).or_default().push(seed);
             failures.entry(key(None, seed)).or_insert_with(|| {
                 let small = shrink(&sc, |s| run_caught(s).is_none(), 3000);
