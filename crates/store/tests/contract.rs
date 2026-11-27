@@ -69,7 +69,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 1);
+        assert_eq!(s.schema_version().expect("ok"), 2);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -94,6 +94,48 @@ fn a_database_from_a_newer_engine_is_refused() {
         Err(e) => panic!("{e:?}"),
         Ok(_) => panic!("a newer schema must be refused"),
     }
+}
+
+/// A database written by schema version 1 is brought to version 2 with its
+/// rows kept: a mount's owner is empty until the mounts are read again,
+/// and no base is marked as trashed on Hearth (the side that proves
+/// nothing, R37).
+#[test]
+fn a_version_1_database_migrates_to_version_2() {
+    let dir = Scratch::new("migrate-1-2");
+    let path = dir.0.join("state.db");
+    {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch(&format!(
+            "{} PRAGMA user_version = 1;
+             INSERT INTO mount VALUES ('home', 0, 'home:1', 'e1', '100', 1, x'', 31, 1, 1, 0, 1,
+                                       'c1', NULL, NULL, NULL, NULL, 1, 4);
+             INSERT INTO node VALUES (1, 'home');
+             INSERT INTO node VALUES (2, 'home');
+             INSERT INTO synced VALUES (2, 1, 'a.txt', 0, 3, NULL, 't1', 7, x'00000000000000000000000000000009', 5, 0);",
+            hearth_sync_store::schema_v1_for_tests()
+        ))
+        .expect("a version 1 database");
+    }
+    let s = SqliteStore::open(&path).expect("migrates");
+    assert_eq!(s.schema_version().expect("ok"), 2);
+    let mounts = s.mounts().expect("ok");
+    assert_eq!(mounts.len(), 1);
+    assert_eq!(mounts[0].owner, "");
+    assert_eq!(mounts[0].owner_name, "");
+    assert_eq!(mounts[0].caught_up_round, 4);
+    let base = s
+        .node(hearth_sync_core::ids::NodeId(2))
+        .expect("ok")
+        .and_then(|r| r.synced)
+        .expect("the base is kept");
+    assert_eq!(base.name, "a.txt");
+    assert_eq!(base.trashed, None);
+    assert!(s.synced_trashed().expect("ok").is_empty());
+    // A second opening changes nothing.
+    drop(s);
+    let s = SqliteStore::open(&path).expect("reopens");
+    assert_eq!(s.schema_version().expect("ok"), 2);
 }
 
 /// Sets `user_version` through a second connection (as a newer engine

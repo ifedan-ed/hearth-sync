@@ -2,6 +2,67 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27: the engine follows R20 to R41 and contract (f), (g) (core-rulings)
+
+Built against the contract's working text in the Hearth repository with
+changelog entries 2026-11-25 (f) and 2026-11-26 (g). `CONTRACT` is not
+moved (it moves when the engine and the simulator both follow (g)).
+Branch core-rulings; not merged; waits for its review.
+
+Done, in `crates/core` and `crates/store`:
+
+- R21: the engine's own names are checked before the ignore list (listed
+  `engine_name` on Hearth, counted on the device); ignored names are left
+  out of both pictures, so a rename into one is a delete for the other
+  side and a rename out of one a creation; a folder is deleted on Hearth
+  in one request only when everything held below it is synced and
+  unchanged, and a folder kept on Hearth for what the device does not
+  sync comes back on the device, listed `kept_for_ignored`.
+- R22: after `epoch`, `ahead`, `invalid` the mount's remote pictures,
+  bases, ids and operations are dropped before the listing, and recorded
+  proofs resting on that storage are void; an unknown hash is downloaded
+  and compared before anything is decided; a creation answered with a
+  held id, an entry of another kind than held and a 404 the feed does
+  not explain are not applied and resync the mount; no 404 removes an
+  entry; a mount is the same only by id, storage and root.
+- R23: tested (the feed client already took the arriving number).
+- R24: the swap and the check are one step; a refused check is retried
+  before anything else; after a crash the check precedes the hello; an
+  operation in the window stays in the journal until its temporary name
+  is clear.
+- R25: a network change reads nothing; the wait is not sent while
+  backing off; `Engine::wait_remote` answers a `WaitOutcome`.
+- R26 and contract (g): `OpState::Aborting`; the session is aborted
+  before the node is planned again, across a 503 to the abort and a
+  restart; a 202 to the finish is asked again.
+- R31: a mounts answer without the home mount is not acted on
+  (`PauseReason::NoHomeMount` is removed); a 503 naming a mount holds
+  that mount back alone (`MountView::held_back`).
+- R32: tested. R35: `owner` and `ownerName` on `MountInfo` and the mount
+  row; uploads held by owner key after a 507. R37: the trash basis from
+  a `trashed` marker only, kept on the base (`SyncedRow::trashed`), and
+  a restore gives the entry back to its node. Schema version 2, with its
+  migration test.
+- The simulator's findings (docs/sim-findings.md on branch sim-2), each
+  fixed at the root with a regression in the core's own test kit: E1 (a
+  clash that ends), E5 (a move on Hearth between mounts read as a local
+  one), E6 (a share that leaves is listed once and syncs again when it
+  returns), E7 (two names one volume folds together), E8 (a clock set
+  back stranding a retry), E9 (the same as R22's impossible answer).
+- The test kit's Hearth has several mounts on storages of their own, a
+  trash with restore, the `list` flag, storages that are down, full
+  quotas, slow finishes, and the three answers that cannot be true.
+- docs/core-design.md: "What a host must do" (the loop, the events, each
+  interface's duties) and the table of every ruling.
+
+Asked: docs/contract-questions.md Q7 (the versions basis for a held
+file, the question R37 answered for the trash).
+
+Next: the review of this branch; then the simulator's failing seeds
+once branch sim-2 is merged. The simulator must follow the changed
+public types (the list is in the review's hand-over): it does not
+build against this branch until it does.
+
 ## 2026-11-25: rulings R20 to R41 (contract changelog (f))
 
 Docs only; nothing built here. The questions of

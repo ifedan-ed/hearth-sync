@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 1;
+pub(crate) const CURRENT: i64 = 2;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -203,6 +203,20 @@ CREATE INDEX dirty_waits ON dirty(waits_on) WHERE waits_on IS NOT NULL;
 CREATE TABLE unselected(node INTEGER PRIMARY KEY);
 ";
 
+/// Version 2 (contract 2026-11-25 (f)): a mount's `owner` key and the
+/// name shown for it (R35), and on a base the id of Hearth's entry that
+/// left by a `trashed` marker (R37), with an index of the few bases so
+/// marked. A mount row written by version 1 has
+/// an empty owner until the mounts are read again, which every start does
+/// before anything else of Hearth's side; a base written by version 1 is
+/// not marked, the side that proves nothing.
+const V2: &str = "
+ALTER TABLE mount ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE mount ADD COLUMN owner_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE synced ADD COLUMN trashed TEXT;
+CREATE INDEX synced_trashed ON synced(node) WHERE trashed IS NOT NULL;
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -219,5 +233,17 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
         ))
         .map_err(sql_err)?;
     }
+    if version < 2 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V2} PRAGMA user_version = 2; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
     Ok(())
+}
+
+/// The statements that make an empty database of schema version 1, for
+/// the migration test: every later version is reached from a copy of it.
+pub(crate) const fn v1() -> &'static str {
+    V1
 }

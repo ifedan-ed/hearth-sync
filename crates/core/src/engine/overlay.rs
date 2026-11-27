@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{NodeId, RemoteId};
 use crate::store::{Batch, Store, StoreResult, Write};
-use crate::tree::{NodeRecord, RemoteRow};
+use crate::tree::{NodeRecord, RemoteRow, SyncedRow};
 
 /// Pending writes over a store, readable for the remote picture.
 pub(super) struct Overlay<'a> {
@@ -20,6 +20,10 @@ pub(super) struct Overlay<'a> {
     nodes: BTreeMap<NodeId, Option<NodeRecord>>,
     by_remote: BTreeMap<RemoteId, Option<NodeId>>,
     added_kids: BTreeMap<RemoteId, BTreeSet<NodeId>>,
+    /// The nodes whose base is marked as trashed on Hearth, by the id that
+    /// left (R37): read from the store once per overlay, then kept in step
+    /// with the bases written here. None for an id whose mark was cleared.
+    trashed: Option<BTreeMap<RemoteId, Option<NodeId>>>,
     /// The writes, in order.
     pub(super) writes: Batch,
 }
@@ -32,6 +36,7 @@ impl<'a> Overlay<'a> {
             nodes: BTreeMap::new(),
             by_remote: BTreeMap::new(),
             added_kids: BTreeMap::new(),
+            trashed: None,
             writes: Vec::new(),
         }
     }
@@ -123,6 +128,57 @@ impl<'a> Overlay<'a> {
             self.nodes.insert(n, Some(rec));
         }
         self.writes.push(Write::DelRemote(n));
+        Ok(())
+    }
+
+    /// Adds a write of the base.
+    pub(super) fn put_synced(&mut self, row: SyncedRow) -> StoreResult<()> {
+        let n = row.node;
+        let Some(mut rec) = self.node(n)? else {
+            return Ok(());
+        };
+        self.trashed_index()?;
+        if let Some(map) = self.trashed.as_mut() {
+            if let Some(old) = rec.synced.as_ref().and_then(|s| s.trashed.clone()) {
+                map.insert(old, None);
+            }
+            if let Some(id) = row.trashed.clone() {
+                map.insert(id, Some(n));
+            }
+        }
+        rec.synced = Some(row.clone());
+        self.nodes.insert(n, Some(rec));
+        self.writes.push(Write::PutSynced(row));
+        Ok(())
+    }
+
+    /// The node whose base says this id left Hearth for its trash, after
+    /// the writes so far.
+    pub(super) fn trashed_holder(&mut self, id: &RemoteId) -> StoreResult<Option<NodeId>> {
+        self.trashed_index()?;
+        Ok(self
+            .trashed
+            .as_ref()
+            .and_then(|m| m.get(id).copied())
+            .flatten())
+    }
+
+    fn trashed_index(&mut self) -> StoreResult<()> {
+        if self.trashed.is_some() {
+            return Ok(());
+        }
+        let mut map = BTreeMap::new();
+        for n in self.store.synced_trashed()? {
+            if let Some(id) = self
+                .store
+                .node(n)?
+                .and_then(|r| r.synced)
+                .and_then(|s| s.trashed)
+            {
+                map.insert(id, Some(n));
+            }
+        }
+        self.trashed = Some(map);
         Ok(())
     }
 

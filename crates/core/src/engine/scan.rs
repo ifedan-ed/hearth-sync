@@ -219,12 +219,23 @@ impl<S: Store> Engine<S> {
         let mut ignored_here = 0u64;
         for e in entries {
             let child_path = path.join(&e.name);
-            // The engine's own names are left alone, except a parking name
-            // a node of this folder holds (a circle of moves being undone).
+            // The engine's own names are left alone, whatever the ignore
+            // list says (R14, R21 part 1): counted among the ignored, never
+            // listed. The exception is a parking name a node of this
+            // folder holds (a circle of moves being undone).
             if let Some(s) = e.name.as_str()
                 && is_engine_name(s, dir == root, &self.cfg.volume)
                 && !parked_here.contains(&e.name)
             {
+                // The engine's own folder at the root is its place, not an
+                // item of the person's: only stray `*.hearthtmp` names
+                // are counted.
+                let own_folder = dir == root
+                    && crate::names::key_of_str(s, &self.cfg.volume)
+                        == crate::names::key_of_str(crate::names::ENGINE_DIR, &self.cfg.volume);
+                if !own_folder {
+                    ignored_here += 1;
+                }
                 continue;
             }
             let Some(key) = name_key(&e.name, &self.cfg.volume) else {
@@ -271,11 +282,13 @@ impl<S: Store> Engine<S> {
                 && self.ignore.is_ignored(&parts, kind == Kind::Folder)
             {
                 // Ignored: never uploaded, never deleted, not a problem
-                // (3.14, R16): counted for the client's view. A node
-                // already held under this name is kept as it is.
-                if let Some(n) = by_key.get(&key) {
-                    seen.insert(*n);
-                }
+                // (3.14, R16): counted for the client's view, and left out
+                // of the disk's picture (R21 part 2). So a synced item
+                // renamed to an ignored name is, for sync, gone from here
+                // (its node is not found under any name and its delete
+                // goes to Hearth by the ordinary rows), and a node held
+                // under a name that a new rule ignores loses its picture
+                // without the file being touched.
                 ignored_here += 1;
                 continue;
             }

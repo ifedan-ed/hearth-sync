@@ -116,6 +116,12 @@ pub struct MountRow {
     pub local_path: Vec<String>,
     /// The person's rights in the mount.
     pub perms: Perms,
+    /// The key of whoever a write here counts against (sync-api.md 4,
+    /// R35): compared for equality only, with another mount's or with a
+    /// 507's `details.owner`.
+    pub owner: String,
+    /// The owner's name for showing; never compared.
+    pub owner_name: String,
     /// Deletes go to Hearth's trash.
     pub trash: bool,
     /// Replaced content is kept as a version.
@@ -133,6 +139,16 @@ pub struct MountRow {
     /// The feed round counter at the last request that answered
     /// `more: false`; departed entries are resolved against it.
     pub caught_up_round: u64,
+}
+
+impl MountRow {
+    /// Whether this is a mount that left Hearth's list (R6): its folder
+    /// stays on disk, shut out of sync, and the row is kept so that the
+    /// same mount coming back is recognised. (A mount Hearth said to ask
+    /// about, not chosen yet, still has its first listing pending.)
+    pub fn has_left(&self) -> bool {
+        !self.selected && self.cursor.is_none() && self.listing.is_none()
+    }
 }
 
 /// The remote picture of one entry: what Hearth last reported (sync-api.md
@@ -248,6 +264,14 @@ pub struct SyncedRow {
     pub local_mtime_ns: i64,
     /// The execute bit then.
     pub exec: bool,
+    /// Set when Hearth's entry left by a marker whose reason was
+    /// `trashed`: the id it had. The base's content is then in Hearth's
+    /// trash, and this is the one fact from which a held file's basis may
+    /// be "Hearth's trash has it" (R37: never the mount's `trash` flag).
+    /// Cleared when that id comes back (a restore from the trash is an
+    /// upsert of the same id, sync-api.md 6.10), which also gives the
+    /// entry back to this node; gone with the base.
+    pub trashed: Option<RemoteId>,
 }
 
 /// What an operation does. Each is one small state machine
@@ -327,17 +351,23 @@ pub enum OpState {
     Swapped,
     /// An upload's finish was sent and answered 202 (Hearth is joining).
     Finishing,
+    /// An upload given up after its session was started: the session is
+    /// aborted on Hearth before the operation leaves the journal, so no
+    /// late or repeated finish can land after the node is planned again
+    /// (sync-api.md 10.5 and 10.6, R26).
+    Aborting,
 }
 
 impl OpState {
     /// Every state, for storage.
-    pub const ALL: [OpState; 6] = [
+    pub const ALL: [OpState; 7] = [
         OpState::Planned,
         OpState::Transferring,
         OpState::Verified,
         OpState::Swapping,
         OpState::Swapped,
         OpState::Finishing,
+        OpState::Aborting,
     ];
 
     /// A stable small number for storage.

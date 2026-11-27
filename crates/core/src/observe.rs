@@ -45,10 +45,18 @@ pub struct MountView {
     pub selected: bool,
     /// Rights bits.
     pub perms: Perms,
+    /// The name to show for whoever its writes count against (never
+    /// compared: R35).
+    pub owner_name: String,
     /// Deletes go to Hearth's trash.
     pub trash: bool,
     /// Replaced content becomes a version.
     pub versions: bool,
+    /// Hearth said this mount's storage is down (503 `unavailable` naming
+    /// it): its transfers are held back together and nothing of it
+    /// changes on disk until it answers again. The mount has not left
+    /// (R31).
+    pub held_back: bool,
 }
 
 /// Hearth's picture of a node.
@@ -279,6 +287,7 @@ pub fn observe(
     absent_roots: &BTreeSet<NodeId>,
     ignore: &crate::ignore::IgnoreRules,
     ignored: u64,
+    held_back: &BTreeSet<MountId>,
 ) -> StoreResult<Observation> {
     let unselected: BTreeSet<NodeId> = store.unselected()?.into_iter().collect();
     let mount_rows = store.mounts()?;
@@ -299,8 +308,10 @@ pub fn observe(
             settled: m.cursor.is_some() && m.listing.is_none() && m.caught_up && !departed,
             selected: m.selected,
             perms: m.perms,
+            owner_name: m.owner_name.clone(),
             trash: m.trash,
             versions: m.versions,
+            held_back: held_back.contains(&m.id),
         })
         .collect();
     let problems_rows = store.problems()?;

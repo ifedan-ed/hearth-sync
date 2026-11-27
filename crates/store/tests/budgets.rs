@@ -52,6 +52,8 @@ fn mount() -> MountRow {
         root_node: NodeId(1),
         local_path: vec![],
         perms: Perms(31),
+        owner: "Maintainer".into(),
+        owner_name: "Maintainer".into(),
         trash: true,
         versions: true,
         prompt_ask: false,
@@ -127,6 +129,7 @@ fn rows(n: u64, folders: u64, synced: bool) -> Vec<Write> {
             local_file_id: fid,
             local_mtime_ns: 1,
             exec: false,
+            trashed: None,
         }));
     }
     w
@@ -152,6 +155,7 @@ fn planner_pass(store: &SqliteStore, nodes: &[NodeId]) -> (f64, BTreeMap<String,
     let cfg = Config::recommended("Bench", VolumeRules::LINUX);
     let mounts: BTreeMap<MountId, MountRow> = [(MountId("home".into()), mount())].into();
     let none = BTreeSet::new();
+    let listed = BTreeMap::new();
     let (ignore, _) = IgnoreRules::new(&cfg.ignore);
     let next = Cell::new(10_000_000_000);
     let planner = Planner::new(
@@ -164,10 +168,11 @@ fn planner_pass(store: &SqliteStore, nodes: &[NodeId]) -> (f64, BTreeMap<String,
         BTreeSet::new(),
         &none,
         250,
-        &none,
+        &listed,
         &none,
         NodeId(1),
         &next,
+        BTreeMap::new(),
     );
     let t = Instant::now();
     let mut kinds: BTreeMap<String, u64> = BTreeMap::new();

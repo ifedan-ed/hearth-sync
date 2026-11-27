@@ -568,7 +568,7 @@ fn create_local_folder_against_remote_file_the_folder_keeps_the_name() {
 
 fn read_only_world(seed: u64) -> (World, Engine<MemStore>) {
     let (mut w, e) = synced(seed, VolumeRules::LINUX, &[(&["r.txt"], b"orig")]);
-    w.remote.perms = 1;
+    w.remote.home_mut().perms = 1;
     (w, e)
 }
 

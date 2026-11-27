@@ -70,7 +70,7 @@ fn fid_of(volume: i64, b: Vec<u8>) -> StoreResult<FileId> {
 // ----- mount -----
 
 /// The columns read for a mount.
-pub(crate) const MOUNT_COLS: &str = "id, kind, storage, epoch, root_remote, root_node, local_path, perms, trash, versions, prompt_ask, selected, cursor, listing_reason, listing_page, listing_cursor, listing_generation, caught_up, caught_up_round";
+pub(crate) const MOUNT_COLS: &str = "id, kind, storage, epoch, root_remote, root_node, local_path, perms, trash, versions, prompt_ask, selected, cursor, listing_reason, listing_page, listing_cursor, listing_generation, caught_up, caught_up_round, owner, owner_name";
 
 fn mount_kind_code(k: MountKind) -> i64 {
     match k {
@@ -132,7 +132,7 @@ fn path_parts(b: Vec<u8>) -> StoreResult<Vec<String>> {
 pub(crate) fn put_mount(tx: &Transaction<'_>, m: &MountRow) -> StoreResult<()> {
     let l = m.listing.as_ref();
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO mount({MOUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+        "INSERT OR REPLACE INTO mount({MOUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -155,6 +155,8 @@ pub(crate) fn put_mount(tx: &Transaction<'_>, m: &MountRow) -> StoreResult<()> {
         l.map(|l| l.generation as i64),
         m.caught_up,
         m.caught_up_round as i64,
+        m.owner,
+        m.owner_name,
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -181,6 +183,8 @@ pub(crate) fn read_mount(r: &Row<'_>) -> rusqlite::Result<StoreResult<MountRow>>
     let generation: Option<i64> = r.get(16)?;
     let caught_up: bool = r.get(17)?;
     let round: i64 = r.get(18)?;
+    let owner: String = r.get(19)?;
+    let owner_name: String = r.get(20)?;
     Ok((|| {
         let listing = match reason {
             None => None,
@@ -200,6 +204,8 @@ pub(crate) fn read_mount(r: &Row<'_>) -> rusqlite::Result<StoreResult<MountRow>>
             root_node: NodeId(root_node as u64),
             local_path: path_parts(path)?,
             perms: Perms(perms as u32),
+            owner,
+            owner_name,
             trash,
             versions,
             prompt_ask,
@@ -371,12 +377,12 @@ pub(crate) fn read_local(r: &Row<'_>) -> rusqlite::Result<StoreResult<LocalRow>>
 // ----- synced -----
 
 /// The columns read for a base.
-pub(crate) const SYNCED_COLS: &str = "node, parent, name, is_dir, size, hash, remote_etag, local_volume, local_file_id, local_mtime_ns, exec";
+pub(crate) const SYNCED_COLS: &str = "node, parent, name, is_dir, size, hash, remote_etag, local_volume, local_file_id, local_mtime_ns, exec, trashed";
 
 /// Writes a base.
 pub(crate) fn put_synced(tx: &Transaction<'_>, x: &SyncedRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO synced({SYNCED_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+        "INSERT OR REPLACE INTO synced({SYNCED_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -391,6 +397,7 @@ pub(crate) fn put_synced(tx: &Transaction<'_>, x: &SyncedRow) -> StoreResult<()>
         fid_bytes(x.local_file_id),
         x.local_mtime_ns,
         x.exec,
+        x.trashed.as_ref().map(|t| t.0.clone()),
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -408,6 +415,7 @@ pub(crate) fn read_synced(r: &Row<'_>) -> rusqlite::Result<StoreResult<SyncedRow
     let fid = fid_of(r.get(7)?, r.get(8)?);
     let mtime: i64 = r.get(9)?;
     let exec: bool = r.get(10)?;
+    let trashed: Option<String> = r.get(11)?;
     Ok((|| {
         Ok(SyncedRow {
             node: NodeId(node as u64),
@@ -420,6 +428,7 @@ pub(crate) fn read_synced(r: &Row<'_>) -> rusqlite::Result<StoreResult<SyncedRow
             local_file_id: fid?,
             local_mtime_ns: mtime,
             exec,
+            trashed: trashed.map(RemoteId),
         })
     })())
 }

@@ -27,7 +27,7 @@ fn run(w: &mut World, e: &mut Engine<MemStore>) {
 fn r18_a_read_only_move_is_undone_and_not_listed() {
     let (mut w, mut e) = synced(100, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
     w.remote.client_mkdir(&["b"]);
-    w.remote.perms = 1;
+    w.remote.home_mut().perms = 1;
     run(&mut w, &mut e);
     w.fs.rename(&["a", "f.txt"], &["b", "f.txt"]);
     run(&mut w, &mut e);

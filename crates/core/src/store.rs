@@ -250,6 +250,10 @@ pub trait Store {
     fn waiting(&self, limit: usize) -> StoreResult<Vec<NodeId>>;
     /// Nodes whose remote picture is marked departed (contract 6.6 rule 5).
     fn remote_departed(&self) -> StoreResult<Vec<NodeId>>;
+    /// Nodes whose base is marked as trashed on Hearth (`SyncedRow::trashed`):
+    /// few at any time, between a `trashed` marker and the local removal
+    /// that follows it.
+    fn synced_trashed(&self) -> StoreResult<Vec<NodeId>>;
     /// Folders the person chose not to sync.
     fn unselected(&self) -> StoreResult<Vec<NodeId>>;
     /// Applies a batch: every write or none.

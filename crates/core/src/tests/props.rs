@@ -277,7 +277,7 @@ proptest! {
         let before_dump = crate::store::conformance::dump(e.store());
         let mounts = e.store().mounts().expect("ok");
         let mut m = mounts[0].clone();
-        m.cursor = Some(crate::ids::Cursor(format!("c{}.1", w.remote.epoch)));
+        m.cursor = Some(crate::ids::Cursor(format!("c{}|home|1", w.remote.epoch)));
         m.caught_up = false;
         e.store_mut().apply(vec![crate::store::Write::PutMount(m)]).expect("ok");
         let before = w.remote.log.len();

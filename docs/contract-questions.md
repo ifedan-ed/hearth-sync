@@ -82,6 +82,38 @@ what that is for the engine, the simulator and the model.
 | Server review 1 to 10 | R28 to R37 | engine: R28 (crates/remote), R31, R32, R35, R36, R37; simulator: R29, R30, R31, R35, R37 |
 | The write path's three | R38 to R41 | none yet (`replace` is not built here) |
 
+What the engine does about each ruling, one by one, and which belong to
+the HTTP crate or the server, is the table "The rulings of 2026-11-25 in
+the engine" in docs/core-design.md. In short, for `crates/core` on
+branch core-rulings: R21, R22, R23, R24, R25, R26 (with the contract's
+(g) for 10.5 and 10.6), R31, R32, R35 and R37 are followed, each with a
+test named after it; R20, R27, R36, R39, R40 need nothing of the engine;
+R28 and R38 are the HTTP crate's; R29, R30, R33, R34 and R41 are the
+server's or the host's.
+
+## Asked since (2026-11-27)
+
+Q7. The versions basis for a held file. When a download replaces a
+synced file, the engine holds the replaced content and records "Hearth
+keeps it as a version" when the mount's `versions` is true (the plan's
+3.7; the contract's 8.3: on mounts with `versions`, the content a write
+replaced is kept as a version). R37 ruled the same question for the
+trash: the mount's flag says only where this API's own deletes go, and
+the proof may come from a `trashed` marker alone. For versions there is
+no such marker: an upsert with a new content does not say whether the
+old one became a version (a write through Hearth: yes; a change on the
+backend behind Hearth's back, found by the scanner: no). So a file
+changed behind Hearth's back on a mount with versions leaves the
+device's copy of the old content held with a proof that is not true,
+and it is emptied after seven days.
+
+Meanwhile: as before (`RemoteVersions` from the mount's flag), since no
+ruling covers it and the safe alternative (never record it, so every
+replaced file stays held until the person empties "Removed by sync")
+has a price in disk that Maintainer should see. Asked: should the feed say
+it (a field on the upsert, "the content this replaced is a version"),
+or should the device never record a versions basis?
+
 The questions as they were asked follow.
 
 ## Q1. The holding area needs to know whether Hearth still has some bytes

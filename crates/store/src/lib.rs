@@ -27,6 +27,14 @@
 mod codec;
 mod schema;
 
+/// The statements that make an empty database of schema version 1. For
+/// the migration tests only (each later version must be reached from a
+/// copy of every earlier one, docs/sync.md 3.2); nothing else may use it.
+#[doc(hidden)]
+pub fn schema_v1_for_tests() -> &'static str {
+    schema::v1()
+}
+
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -492,6 +500,13 @@ impl Store for SqliteStore {
     fn remote_departed(&self) -> StoreResult<Vec<NodeId>> {
         self.ids(
             "SELECT node FROM remote WHERE departed IS NOT NULL ORDER BY node",
+            [],
+        )
+    }
+
+    fn synced_trashed(&self) -> StoreResult<Vec<NodeId>> {
+        self.ids(
+            "SELECT node FROM synced WHERE trashed IS NOT NULL ORDER BY node",
             [],
         )
     }
