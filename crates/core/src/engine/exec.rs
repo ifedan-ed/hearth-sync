@@ -52,6 +52,7 @@ use crate::tree::{
     ProblemKind, PurgeBasis, RemoteRow, Subject, SyncedRow, TransferRow,
 };
 use crate::view;
+use std::collections::BTreeMap;
 
 /// What one step of an operation came to.
 enum Outcome {
@@ -610,6 +611,60 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// Whether Hearth's picture still holds the entry that an operation
+    /// following Hearth was planned from, of the kind it brings, at the
+    /// place the operation takes it to (F3 of the kill stage). The feed
+    /// may have applied a removal, a move or a change of kind between the
+    /// plan and this step; the step then acts on nothing on disk and is
+    /// planned again. Without this, a folder made on disk after Hearth's
+    /// entry had gone had no base, was taken for the person's new folder,
+    /// and was made again on Hearth.
+    ///
+    /// `check_name`: false for a move on disk, whose target may be a name
+    /// this device holds in place of Hearth's (R10) or one of the engine's
+    /// parking names; its folder is still checked unless it parks.
+    fn hearth_still_holds_it_there(
+        &self,
+        rec: &NodeRecord,
+        op: &OpRow,
+        kind: Option<Kind>,
+        check_name: bool,
+    ) -> EngineResult<bool> {
+        let Some(r) = &rec.remote else {
+            return Ok(false);
+        };
+        if kind.is_some_and(|k| k != r.kind) {
+            return Ok(false);
+        }
+        let Some(target_parent) = op.target_parent else {
+            // A download over the file in place: the etag check decides.
+            return Ok(true);
+        };
+        let Some(root) = self.root else {
+            return Ok(false);
+        };
+        let mounts: BTreeMap<_, _> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
+        let Some(place) = view::remote_place(&self.store, &mounts, root, &self.cfg.volume, rec)?
+        else {
+            return Ok(false);
+        };
+        let parks = op.target_name.as_deref().is_some_and(|n| {
+            crate::names::is_engine_name(n, target_parent == root, &self.cfg.volume)
+        });
+        if parks {
+            return Ok(true);
+        }
+        if place.parent != Some(target_parent) {
+            return Ok(false);
+        }
+        Ok(!check_name || op.target_name.as_deref().map(to_nfc) == Some(place.name))
+    }
+
     /// The path an operation puts something at: its target folder's path
     /// and its name, written in NFC (3.8).
     fn target_path(&self, op: &OpRow) -> EngineResult<Option<LocalPath>> {
@@ -850,6 +905,13 @@ impl<S: Store> Engine<S> {
         };
         if r.etag.as_ref() != Some(&etag) && op.state < OpState::Swapping {
             // The feed moved on: the plan is stale.
+            return fail(Fail::replan());
+        }
+        if op.state < OpState::Swapping
+            && !self.hearth_still_holds_it_there(&rec, &op, Some(Kind::File), true)?
+        {
+            // Moved or gone on Hearth since the plan (F3): nothing is
+            // shown on disk.
             return fail(Fail::replan());
         }
         let temp = layout::temp_for(op.id);
@@ -1288,6 +1350,9 @@ impl<S: Store> Engine<S> {
         let Some(path) = self.target_path(op)? else {
             return fail(Fail::replan());
         };
+        if !self.hearth_still_holds_it_there(&rec, op, Some(Kind::Folder), true)? {
+            return fail(Fail::replan());
+        }
         if self.name_taken_locally(op)? {
             return fail(Fail::replan().rescan(op.target_parent));
         }
@@ -2126,6 +2191,13 @@ impl<S: Store> Engine<S> {
             {
                 return finish(self, env);
             }
+        }
+        // A move that follows Hearth, not yet begun: Hearth must still
+        // hold the entry in the folder the move takes it to (F3).
+        if op.state == OpState::Planned
+            && !self.hearth_still_holds_it_there(&rec, &op, None, false)?
+        {
+            return fail(Fail::replan());
         }
         match env.fs.stat(&from) {
             Ok(Some(m)) if m.file_id == l.file_id => {}

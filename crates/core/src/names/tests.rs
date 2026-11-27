@@ -208,6 +208,25 @@ fn conflict_names_follow_the_plan() {
     assert!(c.contains("(conflict dev, "));
 }
 
+/// R53's transient name: 3.5.1's form with `swap`; a folder's whole
+/// name is the stem, a file keeps its extension after the marker.
+#[test]
+fn swap_names_follow_the_plan() {
+    let t = 1_795_615_402; // 2026-11-25 14:03:22 UTC
+    assert_eq!(
+        swap_name("Photos.2024", false, "Daniels-Laptop", t, 1, 250).unwrap(),
+        "Photos.2024 (swap Daniels-Laptop, 2026-11-25 14.03.22)"
+    );
+    assert_eq!(
+        swap_name("Budget.xlsx", true, "Daniels-Laptop", t, 2, 250).unwrap(),
+        "Budget (swap Daniels-Laptop, 2026-11-25 14.03.22 2).xlsx"
+    );
+    let long = "x".repeat(300);
+    let c = swap_name(&long, false, "dev", t, 1, 250).unwrap();
+    assert!(c.len() <= 250);
+    assert!(c.ends_with("(swap dev, 2026-11-25 14.03.22)"));
+}
+
 #[test]
 fn device_names_are_cleaned() {
     assert_eq!(device_label("Dan's:Laptop?"), "Dan'sLaptop");

@@ -611,6 +611,75 @@ fn regression_a_folder_made_again_before_its_delete_is_sent() {
     .expect("converges and loses nothing");
 }
 
+/// Regression, found by the 20,000-case run of
+/// `random_changes_during_a_sync_converge_and_lose_nothing` on 8e53e76:
+/// the person deletes `b` and moves `a` into `c` while Hearth moves `c`
+/// into `a` (a move against a move that would make a cycle: Hearth's
+/// wins, 3.5 C), and writes `a/f.txt` three steps into the sync.
+#[test]
+fn regression_folders_moved_into_each_other_and_a_write_during_the_sync() {
+    midway_case(
+        VolumeRules::LINUX,
+        0,
+        &[Change::DeleteFolder(1), Change::MoveFolder(0, 2)],
+        &[Change::MoveFolder(2, 0)],
+        &[Change::Write(0, 0, 0)],
+        3,
+    )
+    .expect("converges and loses nothing");
+}
+
+/// Regression, found by the 20,000-case run of
+/// `random_changes_during_a_sync_converge_and_lose_nothing` on 389cfcf
+/// (and older: it fails on 9b41be7 too). The person writes `a/f.txt`,
+/// moves `b` into `a` and writes `a/g.txt`; three steps into the sync
+/// they write `b/f.txt` (a new folder `b`), move `a` into it and write
+/// `a/f.txt` (a new folder `a`). OPEN: the run ends with every node of
+/// the moved folders `Stuck` and the new `b` listed `NameClash`. The scan
+/// follows 3.4 (the new `a` keeps the old node by its name, rule 2, so
+/// the old `a` found in `b/moved` is a new folder); the planner then
+/// meets a circle of waits across Hearth's side: the old `b` waits for
+/// its new parent (`b/moved`, not on Hearth) to be made, that one for
+/// the new `b`, and the new `b` for the old one to leave Hearth's name
+/// `b`. Breaking it needs a transient name on Hearth (R53's means).
+#[test]
+fn regression_folders_moved_into_new_folders_of_their_old_names() {
+    midway_case(
+        VolumeRules::LINUX,
+        0,
+        &[
+            Change::Write(0, 0, 0),
+            Change::MoveFolder(1, 0),
+            Change::Write(0, 1, 0),
+        ],
+        &[],
+        &[
+            Change::Write(1, 0, 0),
+            Change::MoveFolder(0, 1),
+            Change::Write(0, 0, 0),
+        ],
+        3,
+    )
+    .expect("converges and loses nothing");
+}
+
+/// Regression, from the 20,000-case run after the circle fix
+/// (2026-11-27): the circle of `regression_folders_moved_into_new_folders_
+/// of_their_old_names` while Hearth deletes `a` and makes a new `a` with a
+/// file. Every member ended `Stuck` or listed.
+#[test]
+fn regression_folders_moved_into_new_folders_while_hearth_remakes_one() {
+    midway_case(
+        VolumeRules::LINUX,
+        80_657_253_278_861_178,
+        &[Change::MoveFolder(1, 0), Change::Write(2, 0, 0)],
+        &[Change::DeleteFolder(0), Change::Write(0, 0, 0)],
+        &[Change::Write(1, 0, 0), Change::MoveFolder(0, 1)],
+        3,
+    )
+    .expect("converges and loses nothing");
+}
+
 /// Regression, from the build copy's CI (2026-11-24): on a
 /// case-insensitive volume Hearth moves `c/f.txt` to `a/F.txt` (one name
 /// with `a/f.txt` here, so it is listed and stays in `c`) and then deletes
@@ -746,6 +815,20 @@ fn regression_a_folder_moved_twice_into_a_share() {
             Change::Write(0, 1, 0),
         ],
         &[],
+        None,
+    )
+    .expect("converges");
+}
+
+/// Regression, from the 20,000-case run on the circle fix (2026-11-27):
+/// the device moves `a` into `b` and `b` into the share, while Hearth
+/// moves `a` into `b` too. `b` ended `Stuck`.
+#[test]
+fn regression_a_folder_moved_into_a_share_after_both_sides_moved_into_it() {
+    mixed_case(
+        0,
+        &[Change::MoveFolder(0, 1), Change::MoveFolder(1, 2)],
+        &[Change::MoveFolder(0, 1)],
         None,
     )
     .expect("converges");

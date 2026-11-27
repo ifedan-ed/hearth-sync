@@ -36,7 +36,11 @@
 //! Hearth (a replace, a delete, a folder's delete) is planned only for
 //! content the base holds for that entry (I3 as R27 states it); a folder
 //! goes from Hearth in one request only when everything the remote
-//! picture holds below it, unfiltered, is in the base unchanged (R21).
+//! picture holds below it, unfiltered, is in the base unchanged (R21);
+//! a circle of waits is broken, never waited out: on disk by a parking
+//! name of the engine's own (R15), on Hearth by a conditioned move to
+//! R53's transient name, the only name the planner invents there besides
+//! a conflict copy's.
 
 pub mod table;
 
@@ -133,14 +137,15 @@ enum Side {
     Remote,
 }
 
-/// Why a node cannot take its place on disk yet.
+/// Why a node cannot take its place yet, on disk (for a step that follows
+/// Hearth) or on Hearth (for a step that follows the disk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Blocked {
     /// Another node holds the name there.
     Name,
-    /// The folder there is not on disk yet.
+    /// The folder there is not on that side yet.
     NoFolder,
-    /// The folder there is, on disk, inside the node itself.
+    /// The folder there is, on that side, inside the node itself.
     Inside,
 }
 
@@ -188,6 +193,11 @@ pub struct Planner<'a> {
     /// The next node id to give (for splits); the engine stores it after.
     pub next_node: &'a Cell<u64>,
     deletable: RefCell<BTreeMap<NodeId, bool>>,
+    /// Per pass: `local_child_survives`'s answers. A pass changes no row
+    /// before it ends (a `Record` ends it), so an answer holds for the
+    /// pass; the circle walk on Hearth's side asks it for every folder
+    /// on its way, and a big folder is then walked once.
+    survives: RefCell<BTreeMap<NodeId, Option<bool>>>,
     /// Per pass: each folder's exclusion and its path on Hearth, so a
     /// first sync of a million files reads each folder once, not once per
     /// file below it.
@@ -205,6 +215,10 @@ pub struct Planner<'a> {
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
     /// The engine's own names under this volume's rules.
     engine_names: crate::names::EngineNames,
+    /// When this pass plans, in seconds of local time: the time in a
+    /// transient name on Hearth (R53, point 2). Passed in, because the
+    /// planner reads no clock.
+    planned_local_s: i64,
 }
 
 /// The words of a mount that left (R6), on its folder.
@@ -238,6 +252,7 @@ impl<'a> Planner<'a> {
         root: NodeId,
         next_node: &'a Cell<u64>,
         claimed: BTreeMap<(NodeId, NameKey), NodeId>,
+        planned_local_s: i64,
     ) -> Planner<'a> {
         Planner {
             store,
@@ -254,12 +269,14 @@ impl<'a> Planner<'a> {
             root,
             next_node,
             deletable: RefCell::new(BTreeMap::new()),
+            survives: RefCell::new(BTreeMap::new()),
             excluded: RefCell::new(BTreeMap::new()),
             notes: RefCell::new(BTreeMap::new()),
             remote_paths: RefCell::new(BTreeMap::new()),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
+            planned_local_s,
         }
     }
 
@@ -1045,6 +1062,17 @@ impl<'a> Planner<'a> {
     /// Whether a local item inside a folder Hearth deleted stays (it is
     /// new, or edited, or holds something that stays). None: not known yet.
     fn local_child_survives(&self, n: NodeId) -> StoreResult<Option<bool>> {
+        if let Some(known) = self.survives.borrow().get(&n) {
+            return Ok(*known);
+        }
+        let answer = self.compute_local_child_survives(n)?;
+        self.survives.borrow_mut().insert(n, answer);
+        Ok(answer)
+    }
+
+    /// `local_child_survives` without the pass's memory of earlier
+    /// answers.
+    fn compute_local_child_survives(&self, n: NodeId) -> StoreResult<Option<bool>> {
         let Some(rec) = self.store.node(n)? else {
             return Ok(Some(false));
         };
@@ -1482,7 +1510,14 @@ impl<'a> Planner<'a> {
         match self.remote_cycle(rec.node, place.parent)? {
             RemoteCycle::None => {}
             RemoteCycle::MovedOnHearth => return self.move_local(rec),
-            RemoteCycle::WaitsFor(n) => return Ok(Decision::Wait(Some(n))),
+            RemoteCycle::WaitsFor(n) => {
+                return Ok(
+                    match self.wait_or_break_remote_cycle(rec, n, Blocked::Inside)? {
+                        Target::Instead(d) => d,
+                        Target::Free | Target::Wait(_) => Decision::Wait(Some(n)),
+                    },
+                );
+            }
         }
         match self.check_remote_target(rec, &place)? {
             Target::Free => {}
@@ -1746,6 +1781,233 @@ impl<'a> Planner<'a> {
         Ok(Target::Wait(Some(o)))
     }
 
+    /// What a node waits for before its step that follows the disk on
+    /// Hearth (a creation, or a move the person made) can go, and why:
+    /// the same three waits `check_remote_target` and `move_remote` answer,
+    /// worked out for a node other than the one being planned. None when
+    /// the node does not want a new place on Hearth, or nothing blocks it.
+    ///
+    /// A node wants one when it is new on the device, or the person moved
+    /// it and Hearth did not (and the move will be sent, not undone). A
+    /// guess wider than that would only find circles that are not there;
+    /// narrower, it would miss one, and the members would end listed
+    /// `Stuck` (a fault, never a loss).
+    fn remote_blocker(&self, n: NodeId) -> StoreResult<Option<(NodeId, Blocked)>> {
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(None);
+        };
+        let Some(place) = self.local_place(&rec) else {
+            return Ok(None);
+        };
+        let follows_disk = match (&rec.remote, &rec.synced) {
+            (None, None) => true,
+            (Some(_), Some(_)) => {
+                let base = view::base_place(&rec);
+                self.remote_place(&rec)? == base
+                    && Some(&place) != base.as_ref()
+                    && self.local_move_is_sent(&rec)?
+            }
+            // Deleted on Hearth, and made again there because it holds
+            // (or is) something that stays (3.5, F).
+            (None, Some(_)) => self.local_child_survives(n)? == Some(true),
+            (Some(_), None) => false,
+        };
+        if !follows_disk {
+            return Ok(None);
+        }
+        if rec.remote.is_some()
+            && let RemoteCycle::WaitsFor(p) = self.remote_cycle(n, place.parent)?
+        {
+            return Ok(Some((p, Blocked::Inside)));
+        }
+        let Some(parent) = place.parent else {
+            return Ok(None);
+        };
+        let Some(pr) = self.store.node(parent)?.and_then(|p| p.remote) else {
+            return Ok(Some((parent, Blocked::NoFolder)));
+        };
+        if pr.kind != Kind::Folder {
+            return Ok(Some((parent, Blocked::NoFolder)));
+        }
+        for o in self.store.remote_children(&pr.id)? {
+            if o == n {
+                continue;
+            }
+            if self
+                .store
+                .node(o)?
+                .and_then(|x| x.remote)
+                .is_some_and(|x| x.name == place.name)
+            {
+                return Ok(Some((o, Blocked::Name)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether a node can step aside on Hearth to a transient name to
+    /// break a circle of waits there: it is on Hearth where the base has
+    /// it (so the step is the person's move, not one against Hearth's),
+    /// its move will be sent, nothing is in flight for it, and its entry
+    /// gives the condition a move carries.
+    fn can_step_aside_on_hearth(&self, n: NodeId) -> StoreResult<bool> {
+        if self.busy(&n) || self.problems.contains_key(&n) {
+            return Ok(false);
+        }
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(false);
+        };
+        let (Some(r), Some(_)) = (&rec.remote, &rec.synced) else {
+            return Ok(false);
+        };
+        let has_condition = match r.kind {
+            Kind::Folder => true,
+            Kind::File => file_condition(r).is_some(),
+        };
+        Ok(has_condition
+            && self.remote_place(&rec)? == view::base_place(&rec)
+            && self.local_move_is_sent(&rec)?)
+    }
+
+    /// Waits for what blocks a node's step on Hearth (`o`, for the reason
+    /// `why`), unless the nodes wait for each other there in a circle: the
+    /// person moved folders into new folders that bear their old names, so
+    /// a new folder waits for an old one to leave its name on Hearth, and
+    /// the old one waits, through folders not yet made there, for the new
+    /// one. Nothing in the circle can go first.
+    ///
+    /// The circle is broken as R53 (3.17) breaks one: the lowest of its
+    /// nodes that hold a name another one of the circle wants on Hearth,
+    /// and that can step aside (`can_step_aside_on_hearth`), moves on
+    /// Hearth by id to a transient name in its own folder there
+    /// (`step_aside_on_hearth`). That frees the name; the others are made
+    /// or moved; the next pass moves it on to the place the person gave
+    /// it. Every step is an ordinary move with its condition, no content
+    /// is touched, and every state between is a whole tree.
+    fn wait_or_break_remote_cycle(
+        &self,
+        rec: &NodeRecord,
+        o: NodeId,
+        why: Blocked,
+    ) -> StoreResult<Target> {
+        let me = rec.node;
+        let mut cycle = vec![me, o];
+        let mut holds_a_name = BTreeSet::new();
+        if why == Blocked::Name {
+            holds_a_name.insert(o);
+        }
+        let mut cur = o;
+        for _ in 0..64 {
+            match self.remote_blocker(cur)? {
+                Some((next, kind)) if next == me => {
+                    if kind == Blocked::Name {
+                        holds_a_name.insert(me);
+                    }
+                    let mut aside: Option<NodeId> = None;
+                    for m in &cycle {
+                        if holds_a_name.contains(m)
+                            && aside.is_none_or(|a: NodeId| *m < a)
+                            && self.can_step_aside_on_hearth(*m)?
+                        {
+                            aside = Some(*m);
+                        }
+                    }
+                    if aside == Some(me)
+                        && let Some(d) = self.step_aside_on_hearth(rec)?
+                    {
+                        return Ok(Target::Instead(d));
+                    }
+                    return Ok(Target::Wait(Some(o)));
+                }
+                Some((next, _)) if cycle.contains(&next) => break,
+                Some((next, kind)) => {
+                    if kind == Blocked::Name {
+                        holds_a_name.insert(next);
+                    }
+                    cycle.push(next);
+                    cur = next;
+                }
+                None => break,
+            }
+        }
+        Ok(Target::Wait(Some(o)))
+    }
+
+    /// The move on Hearth that takes a node out of a circle of waits: in
+    /// its own folder there, to R53's transient name (`names::swap_name`)
+    /// with the time of this pass, the first number whose name is free in
+    /// that folder on Hearth, accepted by Hearth, holdable on this device,
+    /// not ignored by the root's rules and not one of the engine's own.
+    /// The name is in the operation's journal row before the request goes
+    /// (its target), so a stop that loses the answer is settled like any
+    /// move (`start_recover`). None when no such name is found (the
+    /// circle then waits, and ends listed).
+    fn step_aside_on_hearth(&self, rec: &NodeRecord) -> StoreResult<Option<Decision>> {
+        let Some(r) = &rec.remote else {
+            return Ok(None);
+        };
+        let Some(rp) = &r.parent else {
+            return Ok(None);
+        };
+        let Some(pn) = self.store.node_by_remote(rp)? else {
+            return Ok(None);
+        };
+        let Some(folder) = self.folder_remote_path(pn)? else {
+            return Ok(None);
+        };
+        let Some(pr) = self.store.node(pn)?.and_then(|p| p.remote) else {
+            return Ok(None);
+        };
+        let mut taken = BTreeSet::new();
+        for c in self.store.remote_children(&pr.id)? {
+            if let Some(x) = self.store.node(c)?.and_then(|x| x.remote) {
+                taken.insert(x.name);
+            }
+        }
+        let cond = match r.kind {
+            Kind::Folder => Condition::IfSeq(r.seq),
+            Kind::File => match file_condition(r) {
+                Some(c) => c,
+                None => return Ok(None),
+            },
+        };
+        let device = crate::names::device_label(&self.cfg.device_name);
+        let at_root = pn == self.root;
+        for k in 1..1000 {
+            let Some(name) = crate::names::swap_name(
+                &r.name,
+                r.kind == Kind::File,
+                &device,
+                self.planned_local_s,
+                k,
+                self.name_bytes_max,
+            ) else {
+                return Ok(None);
+            };
+            let mut path: Vec<&str> = folder.iter().map(String::as_str).collect();
+            path.push(&name);
+            let usable = !taken.contains(&name)
+                && remote_refusal(
+                    &crate::names::LocalName::from_str_nfc(&name),
+                    self.name_bytes_max,
+                )
+                .is_none()
+                && hold_refusal(&name, &self.cfg.volume, at_root).is_none()
+                && !self.engine_names.matches(&name, at_root)
+                && !self.ignore.is_ignored(&path, r.kind == Kind::Folder);
+            if usable {
+                let place = Place {
+                    parent: Some(pn),
+                    name,
+                };
+                return Ok(Some(Decision::Op(
+                    PlannedOp::new(OpKind::MoveRemote).cond(cond).to(&place),
+                )));
+            }
+        }
+        Ok(None)
+    }
+
     /// Checks a place on Hearth for a node to be put at: the folder exists
     /// there, Hearth accepts the name, and the name is free or its holder
     /// will leave; otherwise Hearth keeps the name and the local item
@@ -1776,8 +2038,9 @@ impl<'a> Planner<'a> {
             return Ok(Target::Wait(None));
         };
         let Some(pr) = &prec.remote else {
-            // The folder is not on Hearth yet: its own step brings it.
-            return Ok(Target::Wait(Some(parent)));
+            // The folder is not on Hearth yet: its own step brings it
+            // (unless it waits, through others, for this node).
+            return self.wait_or_break_remote_cycle(rec, parent, Blocked::NoFolder);
         };
         if pr.kind != Kind::Folder {
             return Ok(Target::Wait(Some(parent)));
@@ -1828,7 +2091,9 @@ impl<'a> Planner<'a> {
                 // at this name, Hearth's place wins and it stays.
                 (Some(_), Some(_)) => {
                     let base = view::base_place(&orec);
-                    self.remote_place(&orec)? == base && self.local_place(&orec) != base
+                    self.remote_place(&orec)? == base
+                        && self.local_place(&orec) != base
+                        && self.local_move_is_sent(&orec)?
                 }
                 // Gone from the disk: it leaves Hearth's name by a delete,
                 // unless Hearth itself moved it to this name (then Hearth's
@@ -1842,8 +2107,13 @@ impl<'a> Planner<'a> {
                 }
                 _ => false,
             };
-            if o_leaves || self.busy(&o) {
+            if self.busy(&o) {
                 return Ok(Target::Wait(Some(o)));
+            }
+            if o_leaves {
+                // It leaves by its own move, which may itself wait,
+                // through others, for this node.
+                return self.wait_or_break_remote_cycle(rec, o, Blocked::Name);
             }
             return Ok(Target::Instead(Decision::Op(PlannedOp::new(
                 OpKind::ConflictAsideLocal,
@@ -2095,6 +2365,32 @@ impl<'a> Planner<'a> {
                 .and_then(|l| l.parent);
         }
         Ok(false)
+    }
+
+    /// Whether the move the person made of this node on the device will be
+    /// sent to Hearth, so that it leaves its name there. Not when the
+    /// device undoes it instead: the rights refuse it (R18), or it would
+    /// put a folder into itself on Hearth against a move made there (3.5,
+    /// C: Hearth's place wins). An item that waits for its name on Hearth
+    /// behind such a holder would wait for ever; it steps aside instead.
+    fn local_move_is_sent(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        if self.refused_moves.contains(&rec.node) {
+            return Ok(false);
+        }
+        if self
+            .mounts
+            .get(&rec.mount)
+            .is_some_and(|m| !m.perms.allows(Perms::DELETE | Perms::CREATE))
+        {
+            return Ok(false);
+        }
+        let Some(place) = self.local_place(rec) else {
+            return Ok(false);
+        };
+        Ok(!matches!(
+            self.remote_cycle(rec.node, place.parent)?,
+            RemoteCycle::MovedOnHearth
+        ))
     }
 
     /// Whether putting `node` into `parent` on Hearth would put a folder

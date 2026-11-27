@@ -122,6 +122,73 @@ Next: shrink and replay the `U-` seeds, archive the engine ones and send
 them; R52 once core-fix has the trash interface; the base-at-current-
 place mutant against the race families; MI3 with the model's author.
 
+## 2026-11-27, evening: the circle on Hearth's side, F3, and a lost dirty mark (core-fix)
+
+Continues core-fix from aa99037. Same contract text; `CONTRACT` is not
+moved. Not merged; waits for its review.
+
+- The OPEN test of aa99037 (`props::regression_folders_moved_into_new_
+  folders_of_their_old_names`) passes. A circle of waits on Hearth's side
+  (a new folder waits for an old one to leave its name there, the old
+  one waits, through folders not yet made there, for the new one) is
+  found by `Planner::wait_or_break_remote_cycle` and broken as R53 does:
+  the lowest member holding a name another wants, on Hearth where the
+  base has it and with its move to be sent, moves on Hearth by id, with
+  its condition, to R53's transient name (`names::swap_name`, `<name>
+  (swap <device>, <time planned>)`, checked against the folder's names,
+  Hearth's and the device's rules, the ignore rules and the engine's
+  names; journalled as the operation's target). The base records the
+  transient place (docs/decisions.md says why, against R53 point 3,
+  until R53's journalled operation is built). The planner takes the
+  plan's local time as a new argument of `Planner::new` (crates/store's
+  budget test updated). Regression: `faults::folders_moved_into_new_
+  folders_of_their_old_names_step_aside_on_hearth` (the later moves after
+  0 to 7 steps; fails with the breaker off). With it, a swap of two
+  names on the device is carried through on Hearth (three moves) instead
+  of listed: `rulings_r20_r41::regression_a_hint_in_one_of_two_folders_
+  that_swapped_names_is_not_lost` now asserts R53's outcome (Q8 marked
+  answered). The 20,000-case run then found the same circle with a
+  member that Hearth deleted and that is made again there because it
+  holds something that stays (3.5, F): the walk now counts such a node
+  as following the disk (`local_child_survives`, whose answers are kept
+  for the pass so a big folder is walked once). Regression:
+  `props::regression_folders_moved_into_new_folders_while_hearth_
+  remakes_one`.
+- Found by the 20,000-case run of the circle fix, older than it (fails
+  with both fixes here off): `props::regression_a_folder_moved_into_a_
+  share_after_both_sides_moved_into_it` (`b` ended `Stuck`). A pass that
+  ended in a store-only `Record` committed the record first and the
+  pass's earlier decisions after it, so a `ClearDirty` of a node decided
+  clean earlier undid the record's `MarkDirty` of it (here the split of
+  `b` into the share re-parented `a`, which was never planned again, and
+  the old `b` waited for it for ever). The decisions now go first.
+- F3 from the lead's kill stage (deleted folders came back empty): a
+  `MkdirLocal` planned from Hearth's picture ran after the feed brought
+  the folder's removal; the folder had no base and was uploaded as new.
+  `MkdirLocal`, `Download` (before its swap) and `MoveLocal` (before it
+  begins) check that Hearth's picture still holds the entry, of the kind
+  brought, at the target (`Engine::hearth_still_holds_it_there`), and
+  replan otherwise. Regressions: `faults::a_folder_removed_on_hearth_
+  between_its_plan_and_its_mkdir_is_not_made` (fails without the check),
+  `faults::a_file_removed_on_hearth_during_its_download_is_never_shown`
+  (removal before the first step and between reads; it passes without
+  the new check too, because a download already replans when the entry
+  is gone: kept as the guard the lead asked for). A folder the engine
+  made from Hearth's picture keeps its base, so when Hearth's entry goes
+  it is removed by the ordinary row, not uploaded; under R52 that delete
+  becomes the checked delete.
+
+For the owners of crates/fs, crates/remote and crates/sim: no trait,
+answer or observation changed. `plan::Planner::new` takes one more
+argument (the pass's local time); `names::swap_name` is new.
+
+Next, in the order the lead set: missing-not-confirmed, E20, E13, E21,
+E22, E23, then R52 (the trash operation on the core's `Fs` trait, its
+use and the test kit's fake only; no crates/fs/src/linux/trash.rs, which
+goes on the client's branch), R42 to R51 and R53's journalled
+operation, findings 18, 19, 41 and the notes, then 15. Finding 16 was
+done earlier (9b41be7).
+
 ## 2026-11-27, later: the open fault, then R52 (core-fix, continued)
 
 Continues core-fix from 8fabad3. Same contract text; `CONTRACT` is not
@@ -196,6 +263,39 @@ moved. Not merged; waits for its review.
   were not reproduced apart from this; whether they were this fault's
   consequence under continued churn is for the lead's rerun to show.
 
+- Found by the 20,000-case run on 8e53e76 (and present before this
+  work: the shrunk case fails on 9b41be7 too):
+  `props::regression_folders_moved_into_each_other_and_a_write_during_
+  the_sync`. The person deletes `b` and moves `a` into `c` while Hearth
+  moves `c` into `a`; row C gives Hearth's place, so `a` is to come back
+  to its name, which the person has meanwhile given to a new folder `a`.
+  The new folder waited for the old one to leave Hearth's name (its
+  local place differs from the base), but that move is undone, not
+  sent, so both waited and ended `Stuck`. A holder leaves Hearth's name
+  only if its local move will be sent (`local_move_is_sent`: not refused
+  by the rights, not a cycle against a move made on Hearth); otherwise
+  the new item steps aside as a conflict copy (3.5, "server keeps the
+  name"), and the old folder comes back.
+
+- OPEN, found by the 20,000-case run on 389cfcf (older: it fails on
+  9b41be7 too), kept as the failing test
+  `props::regression_folders_moved_into_new_folders_of_their_old_names`.
+  The person moves `b` into `a`, then (three steps into the sync) makes a
+  new `b`, moves `a` into it and makes a new `a`. The scan follows 3.4:
+  the new `a` keeps the old node by its name (rule 2), so the old `a`,
+  now at `b/moved`, is found as a new folder. The planner then meets a
+  circle of waits that crosses Hearth's side, which
+  `wait_or_break_cycle` (local side only) does not see: the old `b`
+  (node of Hearth's `b`, now at `b/moved/moved` on the device) waits for
+  its new parent `b/moved` to be made on Hearth; that waits for its
+  parent, the new `b`; the new `b` waits for the old one to leave
+  Hearth's name `b`. Every node ends `Stuck`. Nothing is lost (no
+  removal is planned), but it never converges. The way out is a
+  transient name on Hearth for the old `b` (R53's means, item 4 below):
+  the fix belongs with R53. The three other random-run properties and
+  the replayed feed passed at 20,000 cases on 389cfcf; 213 core tests;
+  clippy clean.
+
 For the owners of crates/fs, crates/remote and crates/sim: one public
 addition, `ids::FileId::NOT_ON_DISK` (what a base records as the local
 identity of a file no longer on disk when the device's own write is
@@ -212,6 +312,62 @@ changed at or below the path it names is read") is wider than what
 `hint_folder` does for a non-recursive read. To be ruled or fixed.
 
 Next, in order (the brief's items 3 to 5; nothing of them is begun):
+
+0. Asked by the lead after F2 (before R52): a missing item is "missing,
+   not yet confirmed". The client's watcher hints both folders of a move,
+   but through a debounce, one news item per folder, so the destination's
+   hint may come after the source folder is read. No delete is sent for
+   such an item, or for anything below it, until a scan after a quiet
+   period finds its file id nowhere (the store's (volume, file id) index
+   and the folders hinted since), or a full scan has run since it went
+   missing. If the id turns up elsewhere, it is a move. The condition
+   chosen is stated in docs/core-design.md, and its cost at a million
+   entries is measured if it needs a lookup. Named test: the F2 case
+   with a hint for the root alone (seen above).
+0b. E20 from the simulator (sim-fix on 67ef797): the engine stops with
+   `Store(Constraint("dirty mark on missing nN"))`, a MarkDirty for a node
+   the same batch removed. Shrunk paths: sim-fix crates/sim/seeds/e20-*.txt
+   (seed 158: a folder turned into a file, its upload's finish, inside a
+   folder the web deleted; seed 27: an APFS case clash with the web
+   deleting the folder one of them went into; seed 173: a FAT final-sigma
+   clash with a file turned into a folder). Rule: a dirty mark never
+   outlives its node within one batch. Three named core regressions.
+0c. E13 from the simulator: a single hash mismatch is a transfer fault,
+   not a verdict. A download altered once is listed `HashMismatch` and
+   never read again; an upload with one chunk altered is answered 422,
+   its session aborted, and never sent again (quick seed 50; seed 67,
+   sim-fix crates/sim/seeds/e13-download-altered-once-never-read-again.txt).
+   Retry with the transfer backoff (a new session; a read from the start);
+   list only after mismatches repeat on the same etag or local content
+   past a stated count; try again on any change, and keep the slow retry
+   going. I5 as now. Named core tests for both sides.
+0d. E21 from the simulator: a file made just before the sync root
+   vanished is never sent (sim-fix crates/sim/seeds/e21-new-file-before-
+   the-root-vanished-never-sent.txt, quick seed 103). A scan that meets a
+   missing root or any read error must not use up the hint: the folder
+   stays dirty and is read again once the root is back. A missing root
+   met in the middle of a pass pauses with `RootUnavailable`, like the
+   start guard. On resume, everything whose hint was taken while the root
+   was away is scanned again, or the whole tree is. The root's return is
+   not taken from a watcher event. Named core test.
+0e. E22 from the simulator (same family as E21): an edit made while the
+   engine is refused reading the file is never sent; the scan keeps a
+   local row with no hash and lists nothing (sim-fix crates/sim/seeds/
+   e22-edit-under-a-denied-path-never-read-again.txt, quick seed 125). A
+   file the engine cannot read is listed at once with its reason (I10).
+   It stays dirty and is read again on the slow retry timer and on any
+   hint for its folder, until it is read or gone. A row with no hash
+   never lets the planner settle the node as clean. Named core test.
+0f. E23 from the simulator (the E16 family): after an admin restore, a
+   read with the etag from before the restore, refused 412, is sent
+   unchanged 1,000 times; neither the feed nor the entry is read again
+   (sim-fix crates/sim/seeds/e23-read-refused-412-after-a-restore-sent-
+   for-ever.txt, quick seed 177). No refused request is repeated
+   unchanged. After a 412 or 404 the step replans, the node's remote
+   picture is marked stale, and the entry or a feed round is read before
+   the node is planned again. Check every request kind. A property-level
+   guard: the same request with the same condition never goes out twice
+   in a row after a 4xx. Named core test.
 
 1. R52 at Hearth 4f31298d (plan 3.7 "Taking a file away", 3.17 R52).
    One commit per step, each with its tests:
