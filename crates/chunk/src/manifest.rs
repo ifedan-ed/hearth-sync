@@ -68,6 +68,13 @@ use crate::hash::Sha256Hash;
 /// The server's limits for block transfer, from `limits` of
 /// `GET /api/v1/sync/hello` (21.2). Always the server's own numbers:
 /// this crate has no defaults for them.
+///
+/// The type takes any numbers; the contract's are far from the edges.
+/// Whoever reads the hello refuses the feature when `blocksMinFile` or
+/// `blocksChunksMax` is below 1 (with `min_file` 0 a manifest of an
+/// empty file would pass; with `chunks_max` 0 no file of any content
+/// would), and uses it only when
+/// `blocksChunker` is `cdc1`, which is not part of this value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// `blocksMinFile`: files smaller than this have no manifest and go
@@ -78,6 +85,12 @@ pub struct Limits {
 }
 
 /// A manifest as the wire carries it (21.4), not yet checked.
+///
+/// Its lists have no bound of their own: [`Manifest::validate`] checks
+/// the count before it allocates anything, but by then the lists exist.
+/// The decoder that fills this value (the HTTP crate) caps the number of
+/// entries at `blocksChunksMax` and, for a gzip body, the bytes it
+/// inflates, before it builds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestParts {
     /// The chunker's name; `cdc1` is the only one.

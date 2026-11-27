@@ -149,8 +149,13 @@ fn byte_count(n: usize) -> u64 {
 
 /// Reads `reader` to its end and cuts and hashes what it gave.
 ///
-/// Memory is one buffer of [`READ_BUFFER`] bytes and the list of chunks,
-/// whatever the file's size. A read interrupted by a signal is repeated;
+/// Memory is one buffer of [`READ_BUFFER`] bytes and the list of chunks:
+/// 48 bytes a chunk, with no stop of its own. A caller decides by size
+/// before cutting: block transfer is tried only for a file of at most
+/// `blocksChunksMax * MAX` bytes, and a cut that passes
+/// `blocksChunksMax` chunks is given up (the file goes through section
+/// 10), which bounds the list at about 4.8 MB for the contract's
+/// 100,000. A read interrupted by a signal is repeated;
 /// every other error ends the call.
 ///
 /// # Errors
