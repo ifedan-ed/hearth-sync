@@ -2,7 +2,8 @@
 # after a restore Desk reads a file with the etag of before it, is refused 412, and sends the same read again a thousand times, never asking the feed or the entry again.
 # outcome: I7[World]+I7 convergence and quiescence[Model] @"loop: read Some(\"d1/f8.txt\") Refused(412, \"Precondition\")"
 # detail: a sync loop: Desk sent read Some("d1/f8.txt") Refused(412, "Precondition") 1000 times in a row while settling
-# status: open
+# status: fixed
+# fixed: passes with every judge on core-fix 14d1f06 (E23)
 hearth-sync-scenario 1
 seed 177
 device "Lap" fat -18000
