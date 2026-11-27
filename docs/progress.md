@@ -2,6 +2,63 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27 (later): N35 proved, the quick set's unclassed seeds classed (sim-fix)
+
+Continues the entry below on the same branch, with origin/core-fix
+merged through 67ef797 (the kill stage's F1 and F2); the model is still
+model-3's (c48af85) here; model-fix (6415778) is merged next. Built
+against the same contract text; `CONTRACT` is not moved.
+
+- N35, the kill stage's class: `base-at-current-place` is met by none of
+  the 80 family scenarios (run). It needs the finish's answer to come
+  after the scan has seen the rename: `races/rename-before-finish-answer-
+  lost` (a race before the finish, the finish's answer lost). A world
+  rule sees it now: a person's move on a device is not undone at the
+  next settled point (`run.rs` `undone_moves`, as I8; excused when
+  somebody else may have moved the item, a move was refused 403, or the
+  move went into or out of a mount lacking a right, R18), shown called
+  by the runner (`tests/judges.rs`, `a_persons_move_put_back_is_found`).
+  tools/mutants.py requires that scenario among the mutant's catches
+  (`REQUIRED`, verdict `MISSED ITS SCENARIO`). On 9b41be7 the unmutated
+  engine failed the same scenario (F1: its own upload taken for a new
+  file), fixed by core-fix 14f384a and 8e53e76.
+- The 20 `U-` seeds shrunk, replayed and classed (docs/sim-findings.md,
+  the quick set): engine faults E20 (a dirty mark on a node the engine
+  no longer has: 27, 158, 173), E13's download side (67; 50 is E13's
+  upload side), E21 (a file made just before the root vanished never
+  sent: 103), E22 (a denied read never retried, never listed: 125), E23
+  (a read refused 412 after a restore sent for ever: 177), each archived
+  in crates/sim/seeds/ and sent to the lead; E10's kind (Stuck with no
+  cause: 3, 8, 31, 43, 57), to be rerun when core-fix pushes 389cfcf;
+  MI3 alone on this engine (41, 65, 179, 183). The simulator's own:
+  seed 41's I9 (a copy beside a name a person gave is a new conflict),
+  65 and 179's R25 (a death and news end it; the owner's ruling), 20
+  (the generator confirms the pauses a restore makes). 119 and 147 are
+  the model generator's (MG1, sent); 148 is the model's R25 (MR25).
+- `hearth-sim run`/`replay` take every generated name, and run an
+  archived seed (`# status:`) with the generated settings, as the
+  archive test does.
+
+Results (through ci/cargo.sh, volume hearth-sync-target-sim-fix):
+clippy pedantic with `--features model` clean; `test --release -p
+hearth-sync-sim --features model`: lib 77, archive 1 (12 seeds, 8 open),
+corpus 1, determinism 2, judges 11, all pass; `named --model`: 307
+scenarios, 45 failing, all listed, 0 differences; quick set 200 seeds,
+104 failing, all listed and classed but seed 20 (`U-pause-World`, open);
+determinism 30 seeds, 0 differed. tools/mutants.py was not run whole
+(the machine is shared); `base-at-current-place` was run against the
+families and the new scenario only.
+
+Next: merge model-fix (6415778: `Step::held` for MI3, the acts as the
+expected outcome, `EngineAction::Died`, entry ids, no holding area) and
+adapt crates/sim/src/model.rs (a trial merge gives 9 compile errors;
+the substance is the entry ids, `ServerView::kept` per entry, which the
+simulated server does not record yet, `recovered` and the computer's
+trash, `held` per request, `Died` at a death), then rerun and rewrite
+the lists; rerun E10's seeds when core-fix pushes 389cfcf; shrink seed
+20; R52 in the disk and server once core-fix has the trash operation;
+N6, N8, the notes.
+
 ## 2026-11-27: the simulator's review answered, and races (sim-fix)
 
 Branch sim-fix from sim-3 (5279f38), with core-fix merged through

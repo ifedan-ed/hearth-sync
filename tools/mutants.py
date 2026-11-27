@@ -20,7 +20,9 @@ mutant is one of:
                     guarantees that the baseline's outcome does not have;
   CAUGHT OTHERWISE  outcomes differ, but by other guarantees only: the
                     judge meant for this defect did not see it (a hole);
-  NOT CAUGHT        every scenario ends as on the unmutated engine (a hole).
+  NOT CAUGHT        every scenario ends as on the unmutated engine (a hole);
+  MISSED ITS SCENARIO  caught, but not by a scenario REQUIRED names for it
+                    (the scenario written to meet it no longer does).
 
 The unmutated tree itself is run a second time against its own baseline
 and must be NOT CAUGHT: a tool that calls the unbroken engine caught
@@ -124,14 +126,25 @@ MUTANTS = {
         " (the kill stage's lost file, fixed in core-fix 8fabad3: a rename between plan and step undone)",
         # Met only by races/rename-before-finish-answer-lost (the finish's
         # answer lost after a rename, so the repeated finish sees the
-        # local row at its new place). The undone rename converges, so
-        # neither the world's I8 nor the model sees it today; the
-        # scenario's `expect` lines do (docs/sim-findings.md, N35).
-        ["expect", "I8", "I7"],
+        # local row at its new place), which REQUIRED holds it to. The
+        # undone rename converges; the world's rule that a person's move
+        # is not undone (run.rs `undone_moves`, I8) sees it, and the
+        # scenario's `expect` lines (docs/sim-findings.md, N35).
+        ["I8", "I7", "expect"],
         [(EXEC, "            (_, OpKind::UploadNew) => match &op.target_name {\n                Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),\n                _ => return fail(Fail::replan()),\n            },",
                 "            (_, OpKind::UploadNew) => match l {\n                Some(l) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),\n                None => return fail(Fail::replan()),\n            },")],
     ),
 }
+
+# Scenarios that must be among a mutant's catches: the one written to meet
+# that defect at its narrowest point. A mutant caught as meant elsewhere
+# but not by its scenario means the scenario stopped meeting it.
+REQUIRED = {
+    # The kill stage's class: only a lost finish answer after a rename
+    # meets it (docs/sim-findings.md, N35).
+    "base-at-current-place": ["races/rename-before-finish-answer-lost"],
+}
+
 
 def copy_of_head(work):
     """A scratch copy of the committed tree only."""
@@ -212,6 +225,11 @@ def main():
         shutil.copy(kept, os.path.join(work, "baseline.txt"))
         stdout, stderr = hunt(work, count, "--baseline", "/src/baseline.txt")
         v, lines = verdict(stdout, meant)
+        caught_by = {l.split(": baseline ", 1)[0][len("CAUGHT BY "):]
+                     for l in stdout.splitlines() if l.startswith("CAUGHT BY ")}
+        missed = [n for n in REQUIRED.get(name, []) if n not in caught_by]
+        if missed and v != "FAILED TO RUN":
+            v = "MISSED ITS SCENARIO " + ", ".join(missed)
         ok = ok and v == "CAUGHT AS MEANT"
         shown = "".join("\n    " + l for l in lines[:5])
         if v == "FAILED TO RUN":

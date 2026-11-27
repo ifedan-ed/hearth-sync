@@ -160,7 +160,6 @@ fn conclude(
 }
 
 fn run_files(files: &[String], model: bool, verbose: bool) -> Result<(), Failed> {
-    let cfg = RunConfig::named();
     let mut failed = 0;
     let (mut steps, mut runs) = (0, 0);
     for f in files {
@@ -175,6 +174,17 @@ fn run_files(files: &[String], model: bool, verbose: bool) -> Result<(), Failed>
             None => std::fs::read_to_string(f).map_err(|e| usage(format!("{f}: {e}")))?,
         };
         let sc = Scenario::parse(&text).map_err(|e| usage(format!("{f}: {e}")))?;
+        // An archived seed (its `# status:` line, crates/sim/seeds/) is a
+        // shrunk generated scenario: it runs as the archive test runs it,
+        // with acts and faults that may come to nothing (the shrinker
+        // keeps such an act when taking it out changes the run). Every
+        // other file is a named scenario, held to all it says.
+        let archived = text.lines().any(|l| l.starts_with("# status:"));
+        let cfg = if archived {
+            RunConfig::generated()
+        } else {
+            RunConfig::named()
+        };
         let r = judged(&sc, &cfg, model);
         runs += 1;
         steps += r.steps;

@@ -205,3 +205,27 @@ fn a_synced_file_whose_bytes_changed_unseen_is_found_by_i5() {
         broken.summary(5)
     );
 }
+
+/// The world's rule that a person's move is not undone (the end-to-end
+/// kill stage's class, races/rename-before-finish-answer-lost): the
+/// person renames a synced file, and at the settled point it is back at
+/// its old name on the device and on Hearth alike, so the trees agree.
+/// Only that rule sees it.
+#[test]
+fn a_persons_move_put_back_is_found() {
+    let sc =
+        scenario("web create \"a.txt\" c1\nsettle\n\"Lap\" rename \"a.txt\" \"b.txt\"\nsettle\n");
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    let broken = play(
+        &sc,
+        Some(Sabotage::UndoMove("a.txt".into(), "b.txt".into())),
+    );
+    assert!(
+        broken.findings.iter().any(|f| f.guarantee == "I8"
+            && f.judge == Judge::World
+            && f.detail.contains("a person's move undone")),
+        "{}",
+        broken.summary(5)
+    );
+}
