@@ -43,7 +43,8 @@ has planned a removal nobody made, and the run fails.
 With `--trace` each device writes the client's trace beside its log
 (`<device>.trace`, through `HEARTH_SYNC_TRACE`): every change it made to
 its folder, every request to Hearth with its answer, and every hint of
-the watcher, one line each, stamped in milliseconds. Laid beside
+the watcher, one line each, stamped in milliseconds (a write to Hearth
+also gets a `send` line before it goes, so one cut off by a kill shows). Laid beside
 `acts.log`, it shows which side did what to a path a check failed on.
 
 Stages (`--stage`, several allowed):

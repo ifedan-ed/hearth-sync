@@ -16,6 +16,9 @@
 //!   what was asked, not every look (that would bury the story).
 //! - A failure to write the trace never reaches the engine: the line is
 //!   lost, the sync is not.
+//! - Every write to Hearth is written twice: `send ...` before the request
+//!   and the call with its answer after, so a request whose answer was
+//!   lost to a kill still shows.
 
 use std::fs::File;
 use std::io::Write as _;
@@ -189,6 +192,13 @@ impl<R> TracedRemote<R> {
         self.trace.line("hearth", &format!("{call} -> {r:?}"));
         r
     }
+
+    /// Writes a write's request before it is sent: a process killed while
+    /// the request is in flight leaves this line and no answer, which is
+    /// exactly the case of a lost answer (contract 8.5).
+    fn sending(&self, call: &str) {
+        self.trace.line("hearth", &format!("send {call}"));
+    }
 }
 
 impl<R: Remote> Remote for TracedRemote<R> {
@@ -257,13 +267,12 @@ impl<R: Remote> Remote for TracedRemote<R> {
         mtime_us: i64,
         exec: bool,
     ) -> RemoteResult<Entry> {
+        let call = format!("create_file {parent:?} {name:?} +{} {hash:?}", body.len());
+        self.sending(&call);
         let r = self
             .inner
             .create_file(parent, name, body, hash, mtime_us, exec);
-        self.note(
-            &format!("create_file {parent:?} {name:?} +{} {hash:?}", body.len()),
-            r,
-        )
+        self.note(&call, r)
     }
     fn replace_content(
         &mut self,
@@ -273,24 +282,27 @@ impl<R: Remote> Remote for TracedRemote<R> {
         hash: Hash,
         mtime_us: i64,
     ) -> RemoteResult<Entry> {
+        let call = format!(
+            "replace_content {id:?} {condition:?} +{} {hash:?}",
+            body.len()
+        );
+        self.sending(&call);
         let r = self
             .inner
             .replace_content(id, condition, body, hash, mtime_us);
-        self.note(
-            &format!(
-                "replace_content {id:?} {condition:?} +{} {hash:?}",
-                body.len()
-            ),
-            r,
-        )
+        self.note(&call, r)
     }
     fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
+        let call = format!("make_folder {parent:?} {name:?}");
+        self.sending(&call);
         let r = self.inner.make_folder(parent, name);
-        self.note(&format!("make_folder {parent:?} {name:?}"), r)
+        self.note(&call, r)
     }
     fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
+        let call = format!("move {id:?} {req:?}");
+        self.sending(&call);
         let r = self.inner.move_entry(id, req);
-        self.note(&format!("move {id:?} {req:?}"), r)
+        self.note(&call, r)
     }
     fn copy(
         &mut self,
@@ -299,28 +311,36 @@ impl<R: Remote> Remote for TracedRemote<R> {
         name: &str,
         if_hash: Hash,
     ) -> RemoteResult<Entry> {
+        let call = format!("copy {id:?} {parent:?} {name:?} {if_hash:?}");
+        self.sending(&call);
         let r = self.inner.copy(id, parent, name, if_hash);
-        self.note(&format!("copy {id:?} {parent:?} {name:?} {if_hash:?}"), r)
+        self.note(&call, r)
     }
     fn delete_file(
         &mut self,
         id: &RemoteId,
         condition: &FileCondition,
     ) -> RemoteResult<GoneReason> {
+        let call = format!("delete_file {id:?} {condition:?}");
+        self.sending(&call);
         let r = self.inner.delete_file(id, condition);
-        self.note(&format!("delete_file {id:?} {condition:?}"), r)
+        self.note(&call, r)
     }
     fn delete_folder(
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
     ) -> RemoteResult<GoneReason> {
+        let call = format!("delete_folder {id:?} {unchanged_since:?}");
+        self.sending(&call);
         let r = self.inner.delete_folder(id, unchanged_since);
-        self.note(&format!("delete_folder {id:?} {unchanged_since:?}"), r)
+        self.note(&call, r)
     }
     fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession> {
+        let call = format!("upload_start {start:?}");
+        self.sending(&call);
         let r = self.inner.upload_start(start);
-        self.note(&format!("upload_start {start:?}"), r)
+        self.note(&call, r)
     }
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
         let r = self.inner.upload_chunk(id, n, body, hash);
@@ -331,12 +351,16 @@ impl<R: Remote> Remote for TracedRemote<R> {
         self.note(&format!("upload_status {id}"), r)
     }
     fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
+        let call = format!("upload_finish {id}");
+        self.sending(&call);
         let r = self.inner.upload_finish(id);
-        self.note(&format!("upload_finish {id}"), r)
+        self.note(&call, r)
     }
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
+        let call = format!("upload_abort {id}");
+        self.sending(&call);
         let r = self.inner.upload_abort(id);
-        self.note(&format!("upload_abort {id}"), r)
+        self.note(&call, r)
     }
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
         let r = self.inner.hashes_have(mount, hashes);
