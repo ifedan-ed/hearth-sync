@@ -1252,9 +1252,8 @@ impl<S: Store> Engine<S> {
                     Some(n) => self.store.node(n)?.and_then(|rec| rec.remote),
                     None => None,
                 };
-                explained |= now.is_none_or(|r| {
-                    r.seq != *seq || r.departed.is_some() || r.mount != u.mount
-                });
+                explained |=
+                    now.is_none_or(|r| r.seq != *seq || r.departed.is_some() || r.mount != u.mount);
             }
             unexplained |= !explained;
         }

@@ -169,7 +169,12 @@ impl<'a> Overlay<'a> {
         }
         let mut map = BTreeMap::new();
         for n in self.store.synced_trashed()? {
-            if let Some(id) = self.store.node(n)?.and_then(|r| r.synced).and_then(|s| s.trashed) {
+            if let Some(id) = self
+                .store
+                .node(n)?
+                .and_then(|r| r.synced)
+                .and_then(|s| s.trashed)
+            {
                 map.insert(id, Some(n));
             }
         }

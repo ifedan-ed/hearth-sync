@@ -26,8 +26,8 @@
 //!   `trashed` marker took its entry (R37).
 
 use super::overlay::Overlay;
-use super::scan::read_hash;
 use super::remote_sync::Upserted;
+use super::scan::read_hash;
 use super::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
@@ -386,8 +386,10 @@ impl<S: Store> Engine<S> {
                 if f.not_found {
                     // Rule 8: a 404 removes nothing. The feed is read first
                     // and must explain it.
-                    let named: Vec<NodeId> =
-                        [Some(op.node), op.target_parent].into_iter().flatten().collect();
+                    let named: Vec<NodeId> = [Some(op.node), op.target_parent]
+                        .into_iter()
+                        .flatten()
+                        .collect();
                     self.note_not_found(&named)?;
                 }
                 let mut b = Vec::new();
@@ -474,7 +476,12 @@ impl<S: Store> Engine<S> {
         let mut b = vec![Write::DelOp(op.id)];
         match self.after_abort.remove(&op.id) {
             Some((kind, why)) => {
-                b.push(self.problem_write(Subject::Node(op.node), kind, why, env.clock.now_ns())?);
+                b.push(self.problem_write(
+                    Subject::Node(op.node),
+                    kind,
+                    why,
+                    env.clock.now_ns(),
+                )?);
                 b.push(Write::ClearDirty(op.node));
             }
             // Also after a restart, which forgets why the operation was
@@ -1259,7 +1266,10 @@ impl<S: Store> Engine<S> {
             // count against it wait, listed, without being sent.
             return fail(Fail::new(Failure::WaitForChange(
                 ProblemKind::Quota,
-                format!("waiting for space: the quota of {} is used up", m.owner_name),
+                format!(
+                    "waiting for space: the quota of {} is used up",
+                    m.owner_name
+                ),
             )));
         }
         let body_max = self
@@ -1618,7 +1628,9 @@ impl<S: Store> Engine<S> {
         may_be_repeat: bool,
     ) -> EngineResult<Outcome> {
         let impossible = match op.kind {
-            OpKind::UploadNew => self.creation_cannot_be_true(rec, entry, Kind::File, may_be_repeat)?,
+            OpKind::UploadNew => {
+                self.creation_cannot_be_true(rec, entry, Kind::File, may_be_repeat)?
+            }
             _ => Self::answer_changed_kind(rec, entry),
         };
         match impossible {

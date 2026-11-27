@@ -28,10 +28,7 @@ impl<S: Store> Engine<S> {
     pub(super) fn start_hello(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         // Offline at start: the hello waits for its backoff like any other
         // request, instead of being sent again at every step.
-        if self
-            .remote_retry_at
-            .is_some_and(|t| t > env.clock.now_ns())
-        {
+        if self.remote_retry_at.is_some_and(|t| t > env.clock.now_ns()) {
             return Ok(false);
         }
         let hello = match env.remote.hello() {

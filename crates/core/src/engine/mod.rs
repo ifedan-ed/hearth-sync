@@ -518,10 +518,7 @@ impl<S: Store> Engine<S> {
     /// ordinary folder of the person's own files and uploads from then on.
     pub fn keep_in_my_files(&mut self, mount: &MountId) -> EngineResult<()> {
         let mounts = self.store.mounts()?;
-        let Some(gone) = mounts
-            .iter()
-            .find(|m| &m.id == mount && m.has_left())
-        else {
+        let Some(gone) = mounts.iter().find(|m| &m.id == mount && m.has_left()) else {
             return Ok(());
         };
         let Some(home) = mounts.iter().find(|m| m.local_path.is_empty()) else {

@@ -46,9 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::config::Config;
 use crate::ids::{Hash, Kind, MountId, NodeId, Perms};
 use crate::ignore::IgnoreRules;
-use crate::names::{
-    HoldRefusal, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal,
-};
+use crate::names::{HoldRefusal, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal};
 use crate::store::{Store, StoreResult, Write};
 use crate::tree::{Condition, MountRow, NodeRecord, OpKind, ProblemKind, SyncedRow};
 use crate::view::{self, Place};
@@ -845,10 +843,7 @@ impl<'a> Planner<'a> {
                     Some(kept_for) => {
                         // Looked at again when that entry changes or goes.
                         self.blockers.borrow_mut().insert(rec.node, kept_for);
-                        Decision::Problem(
-                            ProblemKind::KeptForIgnored,
-                            Self::KEPT_ON_HEARTH.into(),
-                        )
+                        Decision::Problem(ProblemKind::KeptForIgnored, Self::KEPT_ON_HEARTH.into())
                     }
                     None => Decision::Clean,
                 })
@@ -1075,9 +1070,9 @@ impl<'a> Planner<'a> {
                 // new or edited entry keeps it, that entry simply arrives.
                 let back = self.mkdir_local(rec)?;
                 return Ok(match back {
-                    Decision::Op(op) if self.unsynced_below(rec)?.is_some() => Decision::Op(
-                        op.listing(ProblemKind::KeptForIgnored, Self::KEPT_ON_HEARTH),
-                    ),
+                    Decision::Op(op) if self.unsynced_below(rec)?.is_some() => {
+                        Decision::Op(op.listing(ProblemKind::KeptForIgnored, Self::KEPT_ON_HEARTH))
+                    }
                     other => other,
                 });
             }
@@ -1745,9 +1740,7 @@ impl<'a> Planner<'a> {
             (Kind::Folder, Kind::Folder) => Ok(Decision::Record(self.merge(local, remote)?)),
             (Kind::File, Kind::File) => match (l.hash, r.hash) {
                 (None, _) => Ok(Decision::NotReady),
-                (Some(h), Some(rh)) if h == rh => {
-                    Ok(Decision::Record(self.merge(local, remote)?))
-                }
+                (Some(h), Some(rh)) if h == rh => Ok(Decision::Record(self.merge(local, remote)?)),
                 // Hearth does not know its file's hash: the two become one
                 // node without a base, whose next step downloads Hearth's
                 // file to the temporary place and compares before anything
@@ -1756,9 +1749,7 @@ impl<'a> Planner<'a> {
                 // part 2). Stepping the local file aside unseen would make
                 // a copy of every file after a resync.
                 (Some(_), None) => Ok(Decision::Record(self.merge(local, remote)?)),
-                (Some(_), Some(_)) => {
-                    Ok(aside(local, PlannedOp::new(OpKind::ConflictAsideLocal)))
-                }
+                (Some(_), Some(_)) => Ok(aside(local, PlannedOp::new(OpKind::ConflictAsideLocal))),
             },
             (Kind::File, Kind::Folder) => {
                 Ok(aside(local, PlannedOp::new(OpKind::ConflictAsideLocal)))

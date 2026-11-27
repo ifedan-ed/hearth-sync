@@ -192,7 +192,10 @@ fn r21_an_entry_renamed_to_an_ignored_name_is_not_deleted_with_its_folder() {
     settle(&mut w, &mut e);
     run(&mut w, &mut e);
     assert_eq!(remote_names(&w), vec!["d/a.tmp".to_owned()]);
-    assert_eq!(w.remote.read_path(&["d", "a.tmp"]).as_deref(), Some(&b"a"[..]));
+    assert_eq!(
+        w.remote.read_path(&["d", "a.tmp"]).as_deref(),
+        Some(&b"a"[..])
+    );
     assert!(w.remote.kept.contains(&Hash::of(b"b")));
     assert!(
         count(&w, before, "delete_folder") <= 1,
@@ -209,7 +212,8 @@ fn r21_an_entry_renamed_to_an_ignored_name_is_not_deleted_with_its_folder() {
 #[test]
 fn r21_an_engine_name_is_listed_on_hearth_and_only_counted_on_the_device() {
     let (mut w, mut e) = synced(215, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    w.remote.client_write(&["sub", "x.hearthtmp"], b"somebody's");
+    w.remote
+        .client_write(&["sub", "x.hearthtmp"], b"somebody's");
     w.fs.write(&["y.hearthtmp"], b"mine");
     let before = w.remote.log.len();
     run(&mut w, &mut e);
@@ -261,7 +265,11 @@ fn r21_a_rule_added_drops_the_node_and_touches_neither_side() {
     );
     let o = obs(&e);
     assert!(o.held.is_empty());
-    assert!(o.nodes.iter().all(|n| n.synced.is_none() || n.local.is_some()));
+    assert!(
+        o.nodes
+            .iter()
+            .all(|n| n.synced.is_none() || n.local.is_some())
+    );
     assert!(o.problems.is_empty());
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     let before = w.remote.log.len();
@@ -337,7 +345,9 @@ fn r22_the_base_and_the_ids_are_dropped_before_the_listing() {
         if o.mounts[0].cursor.is_none() && !seen {
             seen = true;
             assert!(
-                o.nodes.iter().all(|n| n.synced.is_none() && n.remote.is_none()),
+                o.nodes
+                    .iter()
+                    .all(|n| n.synced.is_none() && n.remote.is_none()),
                 "nothing held from Hearth is kept: {:#?}",
                 o.nodes
             );
@@ -505,7 +515,10 @@ fn r22_a_repeated_delete_answered_404_waits_for_the_feed() {
     assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
     assert_eq!(count(&w, before, "delete_file"), 2);
     assert!(
-        obs(&e).nodes.iter().any(|n| n.remote.as_ref().is_some_and(|r| r.name == "a.txt")),
+        obs(&e)
+            .nodes
+            .iter()
+            .any(|n| n.remote.as_ref().is_some_and(|r| r.name == "a.txt")),
         "the 404 removed nothing from the remote picture"
     );
     settle(&mut w, &mut e);
@@ -716,7 +729,10 @@ fn r24_the_check_follows_the_swap_in_the_same_step_without_a_network() {
     let before = w.remote.log.len();
     assert!(edit_visible(&w));
     assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
-    assert!(edit_at_copy_name(&w), "one step: swap, check, conflict copy");
+    assert!(
+        edit_at_copy_name(&w),
+        "one step: swap, check, conflict copy"
+    );
     assert!(
         w.remote.log[before..].is_empty(),
         "no request before the check"
@@ -816,7 +832,10 @@ fn r24_after_a_crash_in_the_window_the_check_comes_before_any_request() {
             w.remote.log[before..].first(),
             obs(&e).ops,
             obs(&e).problems,
-            w.fs.files().iter().map(|f| f.path.display()).collect::<Vec<_>>()
+            w.fs.files()
+                .iter()
+                .map(|f| f.path.display())
+                .collect::<Vec<_>>()
         );
         e.notify(Event::WatcherOverflow);
         e.notify(Event::RemoteHint);
@@ -849,7 +868,10 @@ fn r24_a_crash_in_the_window_and_a_lost_database_hold_the_edit() {
     assert!(kinds(&e).contains(&ProblemKind::Recovered));
     w.clock.advance(30 * 86_400 * 1_000_000_000);
     settle(&mut w, &mut e);
-    assert!(held_on_disk(&w, b"local edit"), "never emptied without proof");
+    assert!(
+        held_on_disk(&w, b"local edit"),
+        "never emptied without proof"
+    );
     assert_nothing_lost(&w, &[b"base", b"local edit", b"edited on Hearth"]);
 }
 
@@ -864,7 +886,10 @@ fn r25_a_network_change_while_settled_sends_only_a_wait() {
     e.notify(Event::NetworkChanged);
     settle(&mut w, &mut e);
     let busy = w.remote.busy_requests_since(before);
-    assert!(busy.is_empty(), "only waits after a network change: {busy:?}");
+    assert!(
+        busy.is_empty(),
+        "only waits after a network change: {busy:?}"
+    );
     assert!(
         w.remote.log[before..].iter().any(|r| r == "wait"),
         "a new wait was started"
@@ -928,7 +953,11 @@ fn r25_a_failed_wait_is_not_sent_again_before_its_retry_time() {
             until_ns: retry_at_ns
         }
     );
-    assert_eq!(count(&w, before, "wait"), 1, "nothing sent while backing off");
+    assert_eq!(
+        count(&w, before, "wait"),
+        1,
+        "nothing sent while backing off"
+    );
     w.remote.faults.clear();
     w.clock.set(retry_at_ns);
     assert!(matches!(
@@ -997,7 +1026,11 @@ fn r26_a_refused_finish_aborts_the_session_before_planning_again() {
         .expect("a finish");
     assert_eq!(log[refused + 1], "upload_abort", "{:?}", &log[refused..]);
     assert!(w.remote.open_uploads().is_empty());
-    assert_eq!(count(&w, 0, "upload_start"), 2, "then planned and sent again");
+    assert_eq!(
+        count(&w, 0, "upload_start"),
+        2,
+        "then planned and sent again"
+    );
     assert_converged(&w, &e);
 }
 
@@ -1181,7 +1214,11 @@ fn r31_a_503_naming_a_mount_holds_back_that_mount_only() {
             .iter()
             .any(|m| m.id.as_str() == "share:1" && m.held_back && m.selected)
     );
-    assert!(o.mounts.iter().any(|m| m.id.as_str() == "home" && !m.held_back));
+    assert!(
+        o.mounts
+            .iter()
+            .any(|m| m.id.as_str() == "home" && !m.held_back)
+    );
     assert!(
         o.problems.is_empty(),
         "nothing listed as no longer shared: {:#?}",
@@ -1265,7 +1302,8 @@ fn r35_a_full_quota_holds_uploads_by_the_owner_key_only() {
     let (mut w, mut e) = setup(290, VolumeRules::LINUX);
     w.remote.add_mount("share:1", "share", "home:9", "A", "ada");
     w.remote.add_mount("share:2", "share", "home:8", "B", "ada");
-    w.remote.add_mount("share:3", "share", "home:7", "C", "grace");
+    w.remote
+        .add_mount("share:3", "share", "home:7", "C", "grace");
     // The names shown are the same for two different owners, and differ
     // for the two mounts of one owner: only the key counts.
     w.remote.mount_mut("share:1").owner_name = "Ada L.".into();
@@ -1344,7 +1382,10 @@ fn r37_the_trash_basis_comes_from_a_trashed_marker_only() {
         w.clock.advance(3601 * 1_000_000_000);
         settle(&mut w, &mut e);
     }
-    assert!(!held_on_disk(&w, b"trashed"), "proven: emptied after its days");
+    assert!(
+        !held_on_disk(&w, b"trashed"),
+        "proven: emptied after its days"
+    );
     assert!(held_on_disk(&w, b"removed behind"), "the last copy stays");
 }
 
@@ -1387,7 +1428,11 @@ fn e1_a_case_clash_ends_when_the_other_name_leaves_hearth() {
     assert_eq!(kinds(&e), vec![ProblemKind::NameClash]);
     let on_disk = local_names(&w);
     assert_eq!(on_disk.len(), 1);
-    let other = if on_disk[0] == "A.txt" { "a.txt" } else { "A.txt" };
+    let other = if on_disk[0] == "A.txt" {
+        "a.txt"
+    } else {
+        "A.txt"
+    };
     w.remote.client_delete(&[on_disk[0].as_str()]);
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
@@ -1603,4 +1648,54 @@ fn e8_a_network_change_retries_what_backs_off_now() {
     while matches!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked) {}
     assert_eq!(w.clock.now_ns(), at, "no waiting for a timer");
     assert_eq!(w.remote.read_path(&["b.txt"]).as_deref(), Some(&b"b"[..]));
+}
+
+// ----- found while following R24 -----
+
+/// A step that fails after it reached and recorded a further durable
+/// point is failed from that point, not from the one it began with.
+/// Found by the R24 tests above (a download whose check the disk refused
+/// was put back before its swap, and its retry would have taken the
+/// replaced file for its own leftover); the same fault could leave an
+/// item under a temporary name when the second half of a case-only
+/// rename failed. Here: Hearth renames `a.txt` to `A.txt`, a volume that
+/// folds case does it through a temp name, and the disk refuses the
+/// second rename once.
+#[test]
+fn regression_a_failed_step_is_failed_from_the_point_it_reached() {
+    let renames = |w: &World| {
+        w.fs.calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c == "rename_noreplace")
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let scene = || {
+        let (mut w, mut e) = synced(330, VolumeRules::WINDOWS, &[(&["a.txt"], b"a")]);
+        w.remote.client_move(&["a.txt"], &["A.txt"]);
+        e.notify(Event::RemoteHint);
+        (w, e)
+    };
+    // The index of the second rename of the two, from a run without
+    // faults.
+    let (mut w, mut e) = scene();
+    let before = renames(&w).len();
+    settle(&mut w, &mut e);
+    let all = renames(&w);
+    assert_eq!(all.len(), before + 2, "a rename through a temp name");
+    let second = all[before + 1];
+
+    let (mut w, mut e) = scene();
+    w.fs.fail_at = Some((second, crate::fs::FsError::Io("refused once".into())));
+    settle(&mut w, &mut e);
+    assert!(w.fs.fail_at.is_none(), "the fault was met");
+    assert_eq!(local_names(&w), vec!["A.txt".to_owned()]);
+    assert!(
+        w.fs.files()
+            .iter()
+            .all(|f| !f.path.display().ends_with(".hearthtmp")),
+        "nothing is left under a temporary name"
+    );
+    assert_converged(&w, &e);
 }

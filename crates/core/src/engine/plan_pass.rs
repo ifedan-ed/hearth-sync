@@ -38,7 +38,10 @@ impl<S: Store> Engine<S> {
                 OpKind::Download | OpKind::MkdirLocal | OpKind::MoveLocal
             ) && let (Some(p), Some(name)) = (o.target_parent, &o.target_name)
             {
-                claimed.insert((p, crate::names::key_of_str(name, &self.cfg.volume)), o.node);
+                claimed.insert(
+                    (p, crate::names::key_of_str(name, &self.cfg.volume)),
+                    o.node,
+                );
             }
         }
         let listed: BTreeMap<NodeId, ProblemKind> = self

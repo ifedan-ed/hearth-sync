@@ -379,6 +379,33 @@ rulings_r20_r41.rs, named after the ruling.
 | R40 a create whose folder moved | Nothing: the answer's entry says where the file is, and the feed says where the folder is. |
 | R41 between the backend and the rows | The server's. A 503 `unavailable` for an entry being put right is retried with backoff like any other. |
 
+The same by the contract's changelog, entry by entry, for whoever reads
+from that side:
+
+| Contract (f) and (g) | In the engine |
+| --- | --- |
+| 1.4 an id is never given out twice | Relied on; when it is broken all the same, R22 part 3. |
+| 3.1, 3.2, 3.6, 14.4 the typed code; 3.2, 3.5 guests | The host's sign-in; nothing in the core. |
+| 3.3, 6.7 events without data; streams end with the device | `Event::RemoteHint` has no data. Ending a stream is HTTP's. |
+| 3.4 the replaced token's 60 seconds | HTTP (R28). |
+| 3.6, 14.1 `unauthorized` and `device_revoked` | One handling (R32). |
+| 4 `owner`, `ownerName`; no mount left out; the same mount; one instant | R35; R31; R22 part 5; the last is the server's. |
+| 5, 6.10 a change of kind is a removal and a new id; a marker's reason is the truth | R22 part 3 when it is broken; R37. |
+| 6.2, 6.3, 6.6 rule 4, 6.10, 9.5, 9.7 numbers never cross storages | R23. A folder's delete sends the cursor of the folder's own mount. |
+| 6.3, 6.7, 6.9 F10, F11; what a settled client sends | R25. The engine keeps the cursor of every `more: false` answer and gives it to the wait. |
+| 6.6 rules 8 and 9, 6.8 | R22. |
+| 6.8, 18.6 the restore guard | The server's. |
+| 8.2, 14.5 between the backend and the rows; an id means the entry where it is | R41, R40: nothing. |
+| 8.4 `replace.ifHash`; an etag learnt from a refusal | R38 (HTTP passes it through); R27 (a refusal's entry is applied and the node planned again). |
+| 1.6, 9.2, 9.3 `mtime` | R39: nothing. |
+| 9.7, 13 what a device does not hold as synced; the engine's names | R21. |
+| 10.5 a refused finish leaves the session open | R26. |
+| 12 the hash check | R20: nothing. |
+| 17 rows I1, I2, I3, I6, I7 | R37 and R22 (the proofs); R24; R27; R22; R25. |
+| (g) 10.5 a finish whose predecessor died answers 202 for up to 30 s | Asked again after `Retry-After`; no state of the engine depends on why it was 202. |
+| (g) 10.5 the target and conditions checked before the join | Nothing: a refusal is a refusal, sooner. |
+| (g) 10.6 an abort may answer 503 | Asked again with backoff; the node waits for the abort's answer. |
+
 ## Decisions taken here
 
 See docs/decisions.md.
