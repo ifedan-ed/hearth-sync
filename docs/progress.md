@@ -2,6 +2,73 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-27, evening: the circle on Hearth's side, F3, and a lost dirty mark (core-fix)
+
+Continues core-fix from aa99037. Same contract text; `CONTRACT` is not
+moved. Not merged; waits for its review.
+
+- The OPEN test of aa99037 (`props::regression_folders_moved_into_new_
+  folders_of_their_old_names`) passes. A circle of waits on Hearth's side
+  (a new folder waits for an old one to leave its name there, the old
+  one waits, through folders not yet made there, for the new one) is
+  found by `Planner::wait_or_break_remote_cycle` and broken as R53 does:
+  the lowest member holding a name another wants, on Hearth where the
+  base has it and with its move to be sent, moves on Hearth by id, with
+  its condition, to R53's transient name (`names::swap_name`, `<name>
+  (swap <device>, <time planned>)`, checked against the folder's names,
+  Hearth's and the device's rules, the ignore rules and the engine's
+  names; journalled as the operation's target). The base records the
+  transient place (docs/decisions.md says why, against R53 point 3,
+  until R53's journalled operation is built). The planner takes the
+  plan's local time as a new argument of `Planner::new` (crates/store's
+  budget test updated). Regression: `faults::folders_moved_into_new_
+  folders_of_their_old_names_step_aside_on_hearth` (the later moves after
+  0 to 7 steps; fails with the breaker off). With it, a swap of two
+  names on the device is carried through on Hearth (three moves) instead
+  of listed: `rulings_r20_r41::regression_a_hint_in_one_of_two_folders_
+  that_swapped_names_is_not_lost` now asserts R53's outcome (Q8 marked
+  answered). The 20,000-case run then found the same circle with a
+  member that Hearth deleted and that is made again there because it
+  holds something that stays (3.5, F): the walk now counts such a node
+  as following the disk (`local_child_survives`, whose answers are kept
+  for the pass so a big folder is walked once). Regression:
+  `props::regression_folders_moved_into_new_folders_while_hearth_
+  remakes_one`.
+- Found by the 20,000-case run of the circle fix, older than it (fails
+  with both fixes here off): `props::regression_a_folder_moved_into_a_
+  share_after_both_sides_moved_into_it` (`b` ended `Stuck`). A pass that
+  ended in a store-only `Record` committed the record first and the
+  pass's earlier decisions after it, so a `ClearDirty` of a node decided
+  clean earlier undid the record's `MarkDirty` of it (here the split of
+  `b` into the share re-parented `a`, which was never planned again, and
+  the old `b` waited for it for ever). The decisions now go first.
+- F3 from the lead's kill stage (deleted folders came back empty): a
+  `MkdirLocal` planned from Hearth's picture ran after the feed brought
+  the folder's removal; the folder had no base and was uploaded as new.
+  `MkdirLocal`, `Download` (before its swap) and `MoveLocal` (before it
+  begins) check that Hearth's picture still holds the entry, of the kind
+  brought, at the target (`Engine::hearth_still_holds_it_there`), and
+  replan otherwise. Regressions: `faults::a_folder_removed_on_hearth_
+  between_its_plan_and_its_mkdir_is_not_made` (fails without the check),
+  `faults::a_file_removed_on_hearth_during_its_download_is_never_shown`
+  (removal before the first step and between reads; it passes without
+  the new check too, because a download already replans when the entry
+  is gone: kept as the guard the lead asked for). A folder the engine
+  made from Hearth's picture keeps its base, so when Hearth's entry goes
+  it is removed by the ordinary row, not uploaded; under R52 that delete
+  becomes the checked delete.
+
+For the owners of crates/fs, crates/remote and crates/sim: no trait,
+answer or observation changed. `plan::Planner::new` takes one more
+argument (the pass's local time); `names::swap_name` is new.
+
+Next, in the order the lead set: missing-not-confirmed, E20, E13, E21,
+E22, E23, then R52 (the trash operation on the core's `Fs` trait, its
+use and the test kit's fake only; no crates/fs/src/linux/trash.rs, which
+goes on the client's branch), R42 to R51 and R53's journalled
+operation, findings 18, 19, 41 and the notes, then 15. Finding 16 was
+done earlier (9b41be7).
+
 ## 2026-11-27, later: the open fault, then R52 (core-fix, continued)
 
 Continues core-fix from 8fabad3. Same contract text; `CONTRACT` is not

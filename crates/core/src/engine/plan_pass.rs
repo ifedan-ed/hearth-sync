@@ -158,6 +158,10 @@ impl<S: Store> Engine<S> {
         let unselected: BTreeSet<NodeId> = self.store.unselected()?.into_iter().collect();
         let name_max = self.hello.as_ref().map_or(250, |h| h.limits.name_bytes_max);
         let next_node = Cell::new(self.ids.node);
+        // The time in a transient name on Hearth (R53), in local time.
+        let planned_at = env.clock.now_ns();
+        let planned_local_s =
+            planned_at.div_euclid(1_000_000_000) + i64::from(env.clock.utc_offset_s(planned_at));
         let mut planned: Vec<(NodeId, PlannedOp)> = Vec::new();
         let mut writes = Vec::new();
         let mut record: Option<Vec<Write>> = None;
@@ -179,6 +183,7 @@ impl<S: Store> Engine<S> {
                 root,
                 &next_node,
                 claimed,
+                planned_local_s,
             );
             let mut after = None;
             'pages: loop {
@@ -251,9 +256,15 @@ impl<S: Store> Engine<S> {
             writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
         }
         if let Some(r) = record {
-            // The record first; the decisions made before it stand too.
-            let mut b = r;
-            b.extend(writes);
+            // The decisions made before it stand, and the record comes
+            // after them in the batch: what it changes is newer than they
+            // are. A node decided clean earlier in this pass that the
+            // record then changes (a split moves it into a new folder)
+            // must stay dirty; with the record first, its `ClearDirty`
+            // undid the record's `MarkDirty`, and the node was never
+            // planned again (its old folder waited for it for ever).
+            let mut b = writes;
+            b.extend(r);
             self.commit(b)?;
             return Ok(true);
         }

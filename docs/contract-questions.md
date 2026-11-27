@@ -114,7 +114,9 @@ has a price in disk that Maintainer should see. Asked: should the feed say
 it (a field on the upsert, "the content this replaced is a version"),
 or should the device never record a versions basis?
 
-Q8. Two names swapped on the device. A person renames `x` to a third
+Q8 (answered by R53 at Hearth 4f31298d: one transient name on Hearth,
+`<name> (swap <device>, <time>)`; the engine carries swaps through since
+core-fix's circle commit). Two names swapped on the device. A person renames `x` to a third
 name, `y` to `x`, and the third to `y` (or a tool does it in one step).
 Each of the two wants the name the other holds on Hearth, and a move
 there never replaces a folder; so the swap needs a third name on Hearth
