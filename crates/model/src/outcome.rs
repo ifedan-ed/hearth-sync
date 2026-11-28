@@ -731,6 +731,8 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // (NFC); both last for the rest of the run.
     let mut refused: Vec<String> = Vec::new();
     let mut denied: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // Each device's files in use (3.10, NFC), while the disk says so.
+    let mut in_use: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // What each device's person changed and may not have sent yet.
     let mut unsent: BTreeMap<String, Unsent> = BTreeMap::new();
     // What each device's person made and renamed since the last settled
@@ -997,6 +999,25 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     .entry(device.clone())
                     .or_default()
                     .push(nfc_path(path));
+            }
+            // A file in use (3.10) holds back what is to be done with it
+            // while the disk reports it so, as a denied path does.
+            Event::Fault {
+                device,
+                fault: FaultOp::InUse(path),
+            } => {
+                in_use
+                    .entry(device.clone())
+                    .or_default()
+                    .push(nfc_path(path));
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::InUseEnd(path),
+            } => {
+                if let Some(paths) = in_use.get_mut(device) {
+                    paths.retain(|p| *p != nfc_path(path));
+                }
             }
             Event::Fault {
                 device,
@@ -1378,6 +1399,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             if let Some(paths) = denied.get(device) {
                 pending.extend(changes.under(paths));
             }
+            if let Some(paths) = in_use.get(device) {
+                pending.extend(changes.under(paths));
+            }
             waiting.extend(pending.values().map(|h| (*h).clone()));
             let mut kept: BTreeMap<usize, &Hash> = pending;
             kept.extend(changes.refused_by_rights(&step.after.server));
@@ -1634,8 +1658,9 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 | FaultOp::RestoreUnderWrite => {}
                 // A denied path and a computer without a trash last for
                 // the rest of the run, and the merge knows nothing of
-                // either.
-                FaultOp::Deny(_) | FaultOp::NoTrash => {
+                // either; nor of a file in use (3.10), which ends no
+                // sooner than the run is no longer exact.
+                FaultOp::Deny(_) | FaultOp::NoTrash | FaultOp::InUse(_) | FaultOp::InUseEnd(_) => {
                     blocked_ever = true;
                     w.clean = false;
                 }

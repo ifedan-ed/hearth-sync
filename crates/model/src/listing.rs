@@ -60,6 +60,10 @@ pub enum Reason<'a> {
     ReadOnlyMove,
     /// `denied`: the device's file system denies access to the path.
     Denied,
+    /// `in_use`: the disk reports the file in use by another program, and
+    /// the engine failed at it twice in a row for that reason (sync.md
+    /// 3.10, "File in use", Hearth main c609e721).
+    InUse,
     /// `no_longer_shared`: the folder of a mount that left (R6).
     NoLongerShared,
     /// `kept_for_ignored`: a folder kept only for the ignored files in it
@@ -114,6 +118,7 @@ impl<'a> Reason<'a> {
             "read_only_create" => Reason::ReadOnlyCreate,
             "read_only_move" => Reason::ReadOnlyMove,
             "denied" => Reason::Denied,
+            "in_use" => Reason::InUse,
             "no_longer_shared" => Reason::NoLongerShared,
             "kept_for_ignored" => Reason::KeptForIgnored,
             "holds_listed" => Reason::HoldsListed,
@@ -138,6 +143,7 @@ impl<'a> Reason<'a> {
                 | Reason::KeptForIgnored
                 | Reason::HoldsListed
                 | Reason::Denied
+                | Reason::InUse
                 | Reason::Refused(_)
                 | Reason::NoTrash
         )
@@ -160,6 +166,7 @@ impl<'a> Reason<'a> {
                 | Reason::NameClash
                 | Reason::HoldsListed
                 | Reason::Denied
+                | Reason::InUse
                 | Reason::Refused(_)
                 | Reason::NoTrash
                 | Reason::SwapInterrupted
@@ -170,7 +177,7 @@ impl<'a> Reason<'a> {
     /// it moves in either direction while it lasts (I10: "left untouched
     /// on the side that has them").
     fn blocks_both_sides(self) -> bool {
-        matches!(self, Reason::Denied | Reason::Refused(_))
+        matches!(self, Reason::Denied | Reason::InUse | Reason::Refused(_))
     }
 }
 
@@ -187,6 +194,10 @@ pub struct History {
     left: BTreeSet<String>,
     /// The devices that lost their database at some point.
     lost_database: BTreeSet<String>,
+    /// Per (device, file path in NFC) the disk reports in use (`fault
+    /// <device> in-use`, until `in-use-end`), how many of the engine's
+    /// disk operations on it the disk refused for that since (3.10).
+    in_use: std::collections::BTreeMap<(String, String), usize>,
     /// The devices whose computer has no trash for the root's volume
     /// (`fault <device> no-trash`; it lasts to the end of the run).
     no_trash: BTreeSet<String>,
@@ -255,6 +266,37 @@ impl History {
                 fault: FaultOp::NoTrash,
             } => {
                 self.no_trash.insert(device.clone());
+            }
+            // Only a file the disk has can be in use (a path with none:
+            // the fault does nothing).
+            Event::Fault {
+                device,
+                fault: FaultOp::InUse(path),
+            } => {
+                let path = nfc_path(path);
+                let a_file = before.devices.get(device).is_some_and(|d| {
+                    d.tree
+                        .entries
+                        .iter()
+                        .any(|(p, k)| nfc_path(p) == path && !k.is_folder())
+                });
+                if a_file {
+                    self.in_use.insert((device.clone(), path), 0);
+                }
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::InUseEnd(path),
+            } => {
+                self.in_use.remove(&(device.clone(), nfc_path(path)));
+            }
+            Event::Engine {
+                device,
+                action: crate::trace::EngineAction::DiskRefused { path, reason },
+            } if reason == "in_use" => {
+                if let Some(n) = self.in_use.get_mut(&(device.clone(), nfc_path(path))) {
+                    *n += 1;
+                }
             }
             Event::Person {
                 side: Side::Device(device),
@@ -365,6 +407,16 @@ impl History {
         self.refused
             .iter()
             .any(|(p, c)| c == code && is_within(path, p))
+    }
+
+    /// Whether `device`'s disk reports the file at `path` (NFC) in use, and
+    /// the engine was refused at it for that twice since (3.10: "listed
+    /// 'in use' after two failures in a row for that reason"; before that
+    /// it is retried like a transient error, and a listing is untrue).
+    fn listed_in_use(&self, device: &str, path: &str) -> bool {
+        self.in_use
+            .get(&(device.to_string(), path.to_string()))
+            .is_some_and(|n| *n >= 2)
     }
 
     /// Whether `device`'s disk denies access at `path` (NFC).
@@ -755,6 +807,12 @@ fn device_listing_is_true(
                 })
         }
         Reason::Denied => facts.history.denies(facts.device_name, &nfc_path(path)),
+        Reason::InUse => {
+            !here.is_folder()
+                && facts
+                    .history
+                    .listed_in_use(facts.device_name, &nfc_path(path))
+        }
         // Hearth refuses writes where this item would go: its own path
         // there, or the path of the Hearth item it stands for.
         Reason::Refused(code) => {
@@ -775,6 +833,7 @@ fn device_listing_is_true(
                             | Reason::NameClash
                             | Reason::Refused(_)
                             | Reason::Denied
+                            | Reason::InUse
                             | Reason::SwapInterrupted
                     )
                 )
@@ -913,6 +972,9 @@ fn hearth_listing_is_true(
         Reason::Denied => facts
             .history
             .denies(facts.device_name, &all.to_device(path)),
+        Reason::InUse => facts
+            .history
+            .listed_in_use(facts.device_name, &all.to_device(path)),
         Reason::Refused(code) => facts.history.refuses(path, code),
         // Hearth's end of a pair whose reason is on the device's side
         // (its own listing, or a folder above it whose name Hearth
@@ -930,6 +992,7 @@ fn hearth_listing_is_true(
                             Reason::NameRefused(_)
                                 | Reason::NameClash
                                 | Reason::Denied
+                                | Reason::InUse
                                 | Reason::Refused(_)
                                 | Reason::ReadOnlyMove
                         ))

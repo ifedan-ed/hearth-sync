@@ -212,7 +212,68 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_i12(trace));
     out.extend(check_mass_change(trace, cfg));
     out.extend(check_one_disk_change_per_step(trace));
+    out.extend(check_in_use(trace));
     out.extend(crate::outcome::check_outcomes(trace));
+    out
+}
+
+/// sync.md 3.10, "File in use" (Hearth main c609e721): "A retry never
+/// writes a download into a file in use (I2)." Checked at every engine
+/// step: a file the disk reports in use (`fault <device> in-use`, until
+/// `in-use-end`) keeps its content at its path; what its engine puts
+/// there instead is reported. (The listing "in use", after two failures
+/// in a row, is judged with the other listings: [`crate::listing`].)
+#[must_use]
+pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // (device, the file's path in NFC) while the disk reports it in use.
+    let mut in_use: BTreeSet<(String, String)> = BTreeSet::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        match &step.event {
+            Event::Fault {
+                device,
+                fault: FaultOp::InUse(path),
+            } => {
+                in_use.insert((device.clone(), nfc_path(path)));
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::InUseEnd(path),
+            } => {
+                in_use.remove(&(device.clone(), nfc_path(path)));
+            }
+            Event::Engine { device, .. } => {
+                let (Some(b), Some(a)) =
+                    (trace.before(i).device(device), step.after.device(device))
+                else {
+                    continue;
+                };
+                for (d, path) in &in_use {
+                    if d != device {
+                        continue;
+                    }
+                    let at = |t: &PathTree| {
+                        t.entries
+                            .iter()
+                            .find(|(p, _)| nfc_path(p) == *path)
+                            .and_then(|(_, k)| k.hash().cloned())
+                    };
+                    let (was, now) = (at(&b.tree), at(&a.tree));
+                    if was.is_some() && now.is_some() && was != now {
+                        out.push(violation(
+                            Guarantee::I2,
+                            i,
+                            Some(device),
+                            Some(path),
+                            "a retry never writes a download into a file in use (3.10, I2)".into(),
+                            format!("its content went from {was:?} to {now:?}"),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     out
 }
 
@@ -2285,10 +2346,13 @@ fn resync_without_history<'a>(
 /// slow timer (3.17, R25: "an item it lists as waiting for a lock, quota
 /// or the scanner"; R46). Not `refused:virus` ("do not retry until its
 /// content changes", sync-api 14.2) and not `refused:forbidden`.
-const SLOW_RETRY_CODES: [&str; 3] = [
+const SLOW_RETRY_CODES: [&str; 4] = [
     "refused:locked",
     "refused:quota",
     "refused:scan_unavailable",
+    // A file the disk reports in use: "then retried on the slow timer and
+    // on any hint (R46)" (sync.md 3.10, Hearth main c609e721).
+    "in_use",
 ];
 
 /// The listed item a settled device's request is a slow retry of (3.17,
@@ -2299,15 +2363,18 @@ const SLOW_RETRY_CODES: [&str; 3] = [
 /// (the feed, a tree, the mounts, the hello, the hash check), a write
 /// elsewhere.
 fn slow_retry_of(kind: &RequestKind, device: Option<&DeviceView>) -> Option<(String, String)> {
-    let path = match kind {
-        RequestKind::Upload { path, .. } => path,
-        RequestKind::Write(w) => &w.path,
+    // A download is the retry only of an item in use: it is the download
+    // that could not be put in place (3.10).
+    let (path, download) = match kind {
+        RequestKind::Upload { path, .. } => (path, false),
+        RequestKind::Write(w) => (&w.path, false),
+        RequestKind::Download { path, .. } => (path, true),
         _ => return None,
     };
     let d = device?;
     let listings = Listings::of(d);
     d.listed.iter().find_map(|(at, code)| {
-        if !SLOW_RETRY_CODES.contains(&code.as_str()) {
+        if !SLOW_RETRY_CODES.contains(&code.as_str()) || (download && code != "in_use") {
             return None;
         }
         let listed = match at {
@@ -2395,10 +2462,73 @@ impl Quiet {
                 "only the wait, an ack per mount, the token's rotation and the slow retry of a listed item once settled (3.17, R25, R46)",
             );
         };
+        self.attempt(
+            device,
+            previous.flatten().as_deref(),
+            &item,
+            &code,
+            time,
+            cfg,
+        )
+    }
+
+    /// A settled device's disk operation that the disk refused (3.10): a
+    /// retry of the file it lists `in_use` at that path, held to the slow
+    /// timer like any retry, and itself a retry refused again.
+    fn disk_refused(
+        &mut self,
+        device: &str,
+        path: &str,
+        view: Option<&DeviceView>,
+        time: i64,
+        cfg: &CheckConfig,
+    ) -> Option<&'static str> {
+        let item = view.and_then(|d| {
+            let listings = Listings::of(d);
+            d.listed.iter().find_map(|(at, code)| match at {
+                ListedAt::Device(listed) if code == "in_use" && is_within(path, listed) => {
+                    Some(listings.to_hearth(listed))
+                }
+                _ => None,
+            })
+        });
+        let Some(item) = item else {
+            return Some(
+                "no disk operation once settled but the slow retry of an item listed in use (3.10, R46)",
+            );
+        };
+        let previous = self
+            .attempting
+            .insert(device.to_string(), Some(item.clone()));
+        let found = self.attempt(
+            device,
+            previous.flatten().as_deref(),
+            &item,
+            "in_use",
+            time,
+            cfg,
+        );
+        self.refused_again.insert(device.to_string(), Some(item));
+        found
+    }
+
+    /// One more request or disk operation of a slow retry of `item`
+    /// (listed with `code`), after `previous`, the item of the device's
+    /// last one: "a retry refused again ... followed by no other request
+    /// for it until a wait", and at most once per period (R46).
+    fn attempt(
+        &mut self,
+        device: &str,
+        previous: Option<&str>,
+        item: &str,
+        code: &str,
+        time: i64,
+        cfg: &CheckConfig,
+    ) -> Option<&'static str> {
         if self
             .refused_again
             .get(device)
-            .is_some_and(|r| r.as_deref() == Some(item.as_str()))
+            .is_some_and(|r| r.as_deref() == Some(item))
         {
             return Some(
                 "a retry refused again to be followed by no other request for its item (3.17, R46)",
@@ -2406,8 +2536,11 @@ impl Quiet {
         }
         // A new attempt: the period since the last ones (one more at a
         // lock's `until`, which a trace does not show, R46).
-        if previous.flatten().as_deref() != Some(item.as_str()) {
-            let starts = self.attempts.entry((device.to_string(), item)).or_default();
+        if previous != Some(item) {
+            let starts = self
+                .attempts
+                .entry((device.to_string(), item.to_string()))
+                .or_default();
             let recent = starts
                 .iter()
                 .filter(|t| time - **t < cfg.slow_period_us)
@@ -2522,6 +2655,13 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         found
                     }
                     EngineAction::Disk(_) => Some("no change on disk once settled"),
+                    EngineAction::DiskRefused { path, .. } => quiet.disk_refused(
+                        device,
+                        path,
+                        before.device(device),
+                        step.after.time,
+                        cfg,
+                    ),
                     // (A death is handled above: a dead engine is not
                     // quiet.)
                     EngineAction::Note(_) | EngineAction::Died => None,
@@ -3226,7 +3366,8 @@ impl DepartedShares {
             // no longer watched as part of it.
             Event::Person {
                 side: Side::Device(device),
-                act: Act::Delete { path } | Act::Retype { path, .. } | Act::Rename { from: path, .. },
+                act:
+                    Act::Delete { path } | Act::Retype { path, .. } | Act::Rename { from: path, .. },
                 applied: true,
             } => {
                 self.watched.retain(|(d, folder)| {

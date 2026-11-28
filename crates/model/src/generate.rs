@@ -165,6 +165,12 @@ struct Gen {
     /// it left every scenario without one as it was (the seed archive's
     /// numbers keep their scenarios).
     second: Rng,
+    /// A stream of its own for the files in use (sync.md 3.10), so that
+    /// adding them left every other scenario as it was.
+    in_use: Rng,
+    /// Files made in use in this round, (device, path): each ends before
+    /// the round's `settle` or lasts on, by a draw of `in_use`.
+    in_use_now: Vec<(String, String)>,
     /// Roots made to vanish in this round, to come back before the next
     /// `settle` (seed 2552: a mass pattern's own settle came while a root
     /// was away, and its confirmation answered nothing).
@@ -192,6 +198,8 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         devices: Vec::new(),
         mounts: Vec::new(),
         second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
+        in_use: Rng::new(seed ^ 0x0001_15e0_f11e),
+        in_use_now: Vec::new(),
         away: Vec::new(),
         offline_now: std::collections::BTreeSet::new(),
         at_settle: IdTree::new(),
@@ -459,6 +467,14 @@ impl Gen {
         // confirmations answer.
         for d in std::mem::take(&mut self.away) {
             self.fault(&d, FaultOp::RootBack);
+        }
+        // A file in use is let go before the settle half the time; the
+        // other half it stays in use to the end of the run, and the
+        // settle finds it listed.
+        for (d, path) in std::mem::take(&mut self.in_use_now) {
+            if self.in_use.chance(50) {
+                self.fault(&d, FaultOp::InUseEnd(path));
+            }
         }
         // A person answers the pause a device shows, and a confirmation
         // where nothing waits does nothing (docs/model.md, the guard).
@@ -777,6 +793,16 @@ impl Gen {
                     ),
                 };
                 self.fault(&d, fault);
+                // Now and then a file of the device is in use by another
+                // program (3.10; 7.3: "a file locked by another program"),
+                // from a stream of its own.
+                if self.in_use.chance(15) {
+                    let files = self.paths(false);
+                    if let Some(path) = self.in_use.pick(&files).cloned() {
+                        self.fault(&d, FaultOp::InUse(path.clone()));
+                        self.in_use_now.push((d, path));
+                    }
+                }
             }
             Pattern::HeavyFault => {
                 let d = self.device();
@@ -1116,6 +1142,29 @@ mod tests {
     /// R21 part 2 rules on renames into and out of ignored names, so the
     /// generator makes them: some scenario of the first thousands does
     /// each (the cases the ruling's tests a to c are about).
+    /// Plan 3.10 (the review of 2026-11-28, finding 11): files in use are
+    /// generated, some let go before the settle and some left in use.
+    #[test]
+    fn files_in_use_are_generated_and_let_go() {
+        let (mut used, mut ended) = (0, 0);
+        for seed in 0..500 {
+            for op in &generate(seed, &GenConfig::small()).ops {
+                match op {
+                    Op::Fault {
+                        fault: FaultOp::InUse(_),
+                        ..
+                    } => used += 1,
+                    Op::Fault {
+                        fault: FaultOp::InUseEnd(_),
+                        ..
+                    } => ended += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(used > ended && ended > 0, "in use {used}, let go {ended}");
+    }
+
     #[test]
     fn renames_into_and_out_of_ignored_names_are_generated() {
         let (mut into, mut out_of) = (0, 0);

@@ -43,6 +43,17 @@ runner records a step for:
   away or putting it in the computer's trash, a rename, a folder made or
   removed. Several invisible system calls may share one step; two
   visible changes must not (I4 is checked between steps);
+- every disk operation of an engine that the disk refused because the
+  file is in use by another program (sync.md 3.10, Hearth main
+  c609e721), as `EngineAction::DiskRefused { path, reason: "in_use" }`
+  at that engine's step, path as on the disk: the listing "in use" is
+  true only after two of them in a row for that file, and a settled
+  device's slow retry of it (its download, then the refusal) is judged
+  as R46's. The scenario's `fault <device> in-use <path>` and
+  `in-use-end <path>` say when the disk reports the file in use; only a
+  file the disk has at that path can be (at a path with none the fault
+  does nothing). While it is in use no engine step may change that
+  file's content ("A retry never writes a download into a file in use");
 - anything else an engine does that changes what a snapshot shows of
   it (`EngineAction::Note`): a commit that changes its synced tree or
   its listings shows at a step of that engine, never at somebody else's

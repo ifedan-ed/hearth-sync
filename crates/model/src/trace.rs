@@ -323,6 +323,17 @@ pub enum EngineAction {
     /// trash, a rename, a folder made). The snapshot shows its effect;
     /// the text is for people reading a counterexample.
     Disk(String),
+    /// A disk operation on the item at `path` (as on the disk) that the
+    /// disk refused, with the reason: `in_use` where the disk reports the
+    /// file in use by another program (sync.md 3.10: listed "in use" after
+    /// two failures in a row for that reason). Nothing changed on the
+    /// disk.
+    DiskRefused {
+        /// The item's path on the disk.
+        path: String,
+        /// Why: `in_use`.
+        reason: String,
+    },
     /// Anything else the runner wants in the record (a scan, a commit).
     /// Never a request: every request is [`EngineAction::Request`].
     Note(String),

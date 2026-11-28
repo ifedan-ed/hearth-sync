@@ -239,6 +239,9 @@ struct Dev {
     local_only: BTreeSet<NodeId>,
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
+    /// Files the disk reports in use (3.10), by path in NFC, with how many
+    /// of this engine's operations on each the disk refused since.
+    in_use: BTreeMap<String, usize>,
     /// The mass-change guard's counts and approval (3.11, R1, R1W).
     mass: MassGuard,
     // Pending one-shot faults.
@@ -374,48 +377,8 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
     }
     let epochs = w.present_epochs();
     for d in &sc.devices {
-        w.devs.insert(
-            d.name.clone(),
-            Dev {
-                ctx: DeviceContext {
-                    device: d.name.clone(),
-                    utc_offset_secs: d.utc_offset_secs,
-                    volume: d.volume,
-                    mounts: Vec::new(),
-                },
-                tree: w.server.clone(),
-                base: w.server.clone(),
-                temporary: BTreeSet::new(),
-                recovered: BTreeSet::new(),
-                trash: Vec::new(),
-                no_trash: false,
-                remove_allowed: BTreeSet::new(),
-                replaced_disk: None,
-                before_edit: BTreeMap::new(),
-                answer_lost: BTreeSet::new(),
-                pending_removal: BTreeSet::new(),
-                aliases: BTreeMap::new(),
-                listed: BTreeMap::new(),
-                online: true,
-                root: RootState::Present,
-                paused: None,
-                saved_tree: None,
-                skew: 0,
-                remote_view: w.server.to_paths_with_ids(),
-                local_only: BTreeSet::new(),
-                denied: BTreeSet::new(),
-                mass: MassGuard::default(),
-                fail_next_request: false,
-                lose_next_answer: false,
-                crash_next_round: false,
-                corrupt_next_download: false,
-                disk_full_next: false,
-                restore_under_write: false,
-                epochs: epochs.clone(),
-                after_crash: false,
-                after_db_loss: false,
-            },
-        );
+        w.devs
+            .insert(d.name.clone(), Dev::new(d, &w.server, epochs.clone()));
     }
 
     w.backup = w.take_backup();
@@ -1138,6 +1101,21 @@ impl World {
                 FaultOp::Deny(p) => {
                     d.denied.insert(nfc(p));
                 }
+                // Only a file the disk has can be in use; at a path with
+                // none the fault does nothing.
+                FaultOp::InUse(p) => {
+                    if d.tree
+                        .to_paths()
+                        .entries
+                        .iter()
+                        .any(|(q, k)| nfc(q) == nfc(p) && !k.is_folder())
+                    {
+                        d.in_use.insert(nfc(p), 0);
+                    }
+                }
+                FaultOp::InUseEnd(p) => {
+                    d.in_use.remove(&nfc(p));
+                }
                 FaultOp::Skew(s) => d.skew += s,
                 FaultOp::Corrupt(_) => d.corrupt_next_download = true,
                 FaultOp::RootVanish => {
@@ -1468,6 +1446,7 @@ impl World {
         self.mutate(&dev, &mut s);
         let mut listed: BTreeMap<ListedAt, String> = BTreeMap::new();
         let mut kept_back = self.hold_back(&dev, &mut s, &mut listed);
+        self.refused_in_use(name, &dev, &listed);
         // The merge's listings, by the paths the items have once what is
         // kept back is kept back (a conflict copy that is not made is not
         // listed: seed 2455).
@@ -2093,6 +2072,10 @@ impl World {
             .map(|(p, c)| (p.clone(), format!("refused:{c}")))
             .collect();
         blocked.extend(dev.denied.iter().map(|p| (p.clone(), "denied".to_string())));
+        // A file in use is held back as a denied path is: nothing is put
+        // into it, nothing read from it (3.10); listed `in_use`, which
+        // the round makes true by its two refusals ([`Self::refused_in_use`]).
+        blocked.extend(dev.in_use.keys().map(|p| (p.clone(), "in_use".to_string())));
         if blocked.is_empty() {
             return Vec::new();
         }
@@ -2126,7 +2109,18 @@ impl World {
                 .map(|p| nfc(&p.join("/")))
                 .collect();
             let Some((root, reason)) = blocked.iter().find(|(b, r)| {
-                let candidates = if r == "denied" { &local_paths } else { &paths };
+                // (A file in use is the one on the disk at that path now.)
+                let here: Vec<String> = dev
+                    .tree
+                    .path(id)
+                    .map(|p| nfc(&p.join("/")))
+                    .into_iter()
+                    .collect();
+                let candidates = match r.as_str() {
+                    "denied" => &local_paths,
+                    "in_use" => &here,
+                    _ => &paths,
+                };
                 candidates.iter().any(|p| is_within(p, b))
             }) else {
                 continue;
@@ -2182,7 +2176,7 @@ impl World {
                     listed.insert(ListedAt::Hearth(h.clone()), format!("other_name:{d}"));
                 } else if hearth_in && !device_in {
                     listed.insert(ListedAt::Device(d.clone()), format!("other_name:{h}"));
-                } else if !device_in && !hearth_in && reason == "denied" {
+                } else if !device_in && !hearth_in && (reason == "denied" || reason == "in_use") {
                     // Kept back for where the round meant to put it: Hearth
                     // moved it to a place that stands, through a pair, for
                     // one the disk denies (seed 8044). Hearth's item cannot
@@ -2257,6 +2251,41 @@ impl World {
         // items and the folders kept for them.
         blocked_nodes.extend(kept_folders);
         blocked_nodes
+    }
+
+    /// sync.md 3.10: an item the disk reports in use "is listed 'in use'
+    /// after two failures in a row for that reason ...; before that, it is
+    /// retried with backoff like a transient error". The round that holds
+    /// such a file back tries it, is refused, tries again at once (the
+    /// stand-in's backoff takes no time) and is refused again: two
+    /// refusals, recorded before the listing shows. Later rounds keep the
+    /// listing; the stand-in has no slow timer, so it tries no more.
+    fn refused_in_use(&mut self, name: &str, dev: &Dev, listed: &BTreeMap<ListedAt, String>) {
+        for (path, refusals) in &dev.in_use {
+            let held = listed.iter().any(|(at, code)| {
+                code == "in_use" && matches!(at, ListedAt::Device(p) if nfc(p) == *path)
+            });
+            if !held {
+                continue;
+            }
+            let on_disk = lookup(&dev.tree, Namespace::Device(dev.ctx.volume), path)
+                .and_then(|id| dev.tree.path(id))
+                .map_or_else(|| path.clone(), |p| p.join("/"));
+            for _ in *refusals..2 {
+                self.engine(
+                    name,
+                    EngineAction::DiskRefused {
+                        path: on_disk.clone(),
+                        reason: "in_use".into(),
+                    },
+                );
+            }
+            if let Some(d) = self.devs.get_mut(name)
+                && let Some(n) = d.in_use.get_mut(path)
+            {
+                *n = (*n).max(2);
+            }
+        }
     }
 
     /// The review's finding 5 (seed 15434): a kept-back item put back on
@@ -3711,6 +3740,55 @@ impl World {
 }
 
 impl Dev {
+    /// A device of the scenario at the run's start: its disk and synced
+    /// tree as Hearth's, online, with nothing pending.
+    fn new(
+        spec: &hearth_sync_model::scenario::DeviceSpec,
+        server: &IdTree,
+        epochs: BTreeMap<String, String>,
+    ) -> Dev {
+        Dev {
+            ctx: DeviceContext {
+                device: spec.name.clone(),
+                utc_offset_secs: spec.utc_offset_secs,
+                volume: spec.volume,
+                mounts: Vec::new(),
+            },
+            tree: server.clone(),
+            base: server.clone(),
+            temporary: BTreeSet::new(),
+            recovered: BTreeSet::new(),
+            trash: Vec::new(),
+            no_trash: false,
+            remove_allowed: BTreeSet::new(),
+            replaced_disk: None,
+            before_edit: BTreeMap::new(),
+            answer_lost: BTreeSet::new(),
+            pending_removal: BTreeSet::new(),
+            aliases: BTreeMap::new(),
+            listed: BTreeMap::new(),
+            online: true,
+            root: RootState::Present,
+            paused: None,
+            saved_tree: None,
+            skew: 0,
+            remote_view: server.to_paths_with_ids(),
+            local_only: BTreeSet::new(),
+            denied: BTreeSet::new(),
+            in_use: BTreeMap::new(),
+            mass: MassGuard::default(),
+            fail_next_request: false,
+            lose_next_answer: false,
+            crash_next_round: false,
+            corrupt_next_download: false,
+            disk_full_next: false,
+            restore_under_write: false,
+            epochs,
+            after_crash: false,
+            after_db_loss: false,
+        }
+    }
+
     /// What is shut out of sync on this disk (R6): a departed share's
     /// folder and everything in it now, also what the person has made
     /// in it since (seed 192: a folder made there had no parent in the

@@ -211,6 +211,12 @@ pub enum FaultOp {
     DiskFull(u32),
     /// Permission denied on this path (locally).
     Deny(String),
+    /// From now on the disk reports the file at this path in use by
+    /// another program (sync.md 3.10, "File in use"; 7.3: "a file locked
+    /// by another program"), until `InUseEnd` of the same path.
+    InUse(String),
+    /// The other program lets the file at this path go.
+    InUseEnd(String),
     /// The device's clock moves by this many seconds.
     Skew(i64),
     /// The n-th download's bytes are altered in flight.
@@ -469,6 +475,8 @@ pub fn op_text(op: &Op) -> String {
                 FaultOp::Crash(n) => format!("fault {d} crash {n}"),
                 FaultOp::DiskFull(n) => format!("fault {d} disk-full {n}"),
                 FaultOp::Deny(p) => format!("fault {d} deny {}", quote(p)),
+                FaultOp::InUse(p) => format!("fault {d} in-use {}", quote(p)),
+                FaultOp::InUseEnd(p) => format!("fault {d} in-use-end {}", quote(p)),
                 FaultOp::Skew(s) => format!("fault {d} skew {s:+}"),
                 FaultOp::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 FaultOp::RootVanish => format!("fault {d} root-vanish"),
@@ -593,6 +601,8 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
                 ["crash", n] => FaultOp::Crash(num(n)?),
                 ["disk-full", n] => FaultOp::DiskFull(num(n)?),
                 ["deny", p] => FaultOp::Deny((*p).to_string()),
+                ["in-use", p] => FaultOp::InUse((*p).to_string()),
+                ["in-use-end", p] => FaultOp::InUseEnd((*p).to_string()),
                 ["skew", s] => FaultOp::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
                 ["corrupt", n] => FaultOp::Corrupt(num(n)?),
                 ["root-vanish"] => FaultOp::RootVanish,

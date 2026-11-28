@@ -5958,3 +5958,233 @@ fn review2_finding_9_sixty_overwrites_beside_sixty_copies_pause() {
         all_found(&wrong)
     );
 }
+
+/// The review of 2026-11-28, finding 11: plan 3.10's file in use (Hearth
+/// main c609e721). Lap's `d/f.txt` is in use by another program while
+/// the web edits it: Lap is refused twice, lists it `in_use`, keeps its
+/// content, and takes Hearth's once the program lets it go.
+const IN_USE: &str = "web mkdir \"d\"\nweb create \"d/f.txt\" c1\nsettle\nfault \"Lap\" in-use \"d/f.txt\"\nweb edit \"d/f.txt\" c2\nsettle\nfault \"Lap\" in-use-end \"d/f.txt\"\nsettle";
+
+fn in_use_run() -> Trace {
+    run(&scenario("device \"Lap\" ext4 +0", IN_USE), Mutant::None)
+}
+
+/// The settled points of `t`, by step.
+fn settled_steps(t: &Trace) -> Vec<usize> {
+    (0..t.steps.len())
+        .filter(|i| matches!(t.steps[*i].event, Event::Settled))
+        .collect()
+}
+
+#[test]
+fn review2_finding_11_a_file_in_use_is_listed_after_two_refusals_and_waits() {
+    let sc = scenario("device \"Lap\" ext4 +0", IN_USE);
+    assert_eq!(violations(&sc).len(), 0, "{}", all_found(&in_use_run()));
+    let t = in_use_run();
+    let settled = settled_steps(&t);
+    let lap = |i: usize| t.steps[i].after.device("Lap").expect("Lap").clone();
+    let during = lap(settled[1]);
+    assert_eq!(
+        during.tree.hash_at("d/f.txt").map(String::as_str),
+        Some("c1")
+    );
+    assert_eq!(
+        during
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Device(
+                "d/f.txt".into()
+            ))
+            .map(String::as_str),
+        Some("in_use")
+    );
+    let after = lap(settled[2]);
+    assert_eq!(
+        after.tree.hash_at("d/f.txt").map(String::as_str),
+        Some("c2")
+    );
+    assert!(!after.listed.values().any(|c| c == "in_use"));
+}
+
+/// Listed after one refusal only: untrue (3.10, "after two failures in a
+/// row"; before that it is retried like a transient error).
+#[test]
+fn review2_finding_11_listed_in_use_after_one_refusal_is_untrue() {
+    let mut t = in_use_run();
+    let first = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Engine {
+                    action: hearth_sync_model::trace::EngineAction::DiskRefused { .. },
+                    ..
+                }
+            )
+        })
+        .expect("a refusal");
+    t.steps[first].event = Event::Engine {
+        device: "Lap".into(),
+        action: hearth_sync_model::trace::EngineAction::Note("tried".into()),
+    };
+    assert!(
+        reported(&t, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// A download written into the file while it is in use is reported (3.10:
+/// "A retry never writes a download into a file in use (I2)").
+#[test]
+fn review2_finding_11_a_download_into_a_file_in_use_is_reported() {
+    let mut t = in_use_run();
+    let edit = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Person {
+                    act: hearth_sync_model::scenario::Act::Edit { .. },
+                    ..
+                }
+            )
+        })
+        .expect("the web's edit");
+    let at = (edit..t.steps.len())
+        .find(|i| matches!(&t.steps[*i].event, Event::Engine { device, .. } if device == "Lap"))
+        .expect("Lap's next step");
+    let d = t.steps[at].after.devices.get_mut("Lap").expect("Lap");
+    d.tree = edited(&d.tree, |tree| {
+        tree.entries.insert(
+            "d/f.txt".into(),
+            hearth_sync_model::tree::Kind::File {
+                hash: "c2".into(),
+                mtime: 0,
+            },
+        );
+    });
+    assert!(
+        reported(&t, Guarantee::I2, "file in use"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The slow retry of a file listed in use, once settled, is allowed once
+/// per period of the slow timer (a download and the disk's refusal are
+/// one attempt); a second attempt within the period is I7's.
+#[test]
+fn review2_finding_11_the_slow_retry_of_a_file_in_use() {
+    use hearth_sync_model::trace::{EngineAction, Outcome, Request, RequestKind, Step};
+    let t = in_use_run();
+    let settled = settled_steps(&t)[1];
+    let cfg = CheckConfig::plan_defaults();
+    let retry = |t: &mut Trace, at: usize, time: i64| {
+        let mut snap = t.steps[at - 1].after.clone();
+        snap.time = time;
+        let entry = snap.server.tree.id_at("d/f.txt");
+        let steps = [
+            EngineAction::Request(Request {
+                kind: RequestKind::Download {
+                    path: "d/f.txt".into(),
+                    entry,
+                    hash: "c2".into(),
+                },
+                outcome: Outcome::Done,
+            }),
+            EngineAction::DiskRefused {
+                path: "d/f.txt".into(),
+                reason: "in_use".into(),
+            },
+            EngineAction::Request(Request {
+                kind: RequestKind::Wait,
+                outcome: Outcome::Done,
+            }),
+        ];
+        for (k, action) in steps.into_iter().enumerate() {
+            t.steps.insert(
+                at + k,
+                Step::new(
+                    Event::Engine {
+                        device: "Lap".into(),
+                        action,
+                    },
+                    snap.clone(),
+                ),
+            );
+        }
+    };
+    let quiet = |t: &Trace| {
+        hearth_sync_model::check::check_i7_quiescence(t, &cfg)
+            .into_iter()
+            .filter(|v| v.device.as_deref() == Some("Lap"))
+            .collect::<Vec<_>>()
+    };
+    let base = t.steps[settled].after.time;
+    let mut once = t.clone();
+    retry(&mut once, settled + 2, base + 1_000_000);
+    assert_eq!(quiet(&once).len(), 0, "{:?}", quiet(&once));
+    let mut twice = once.clone();
+    retry(&mut twice, settled + 5, base + 2_000_000);
+    assert!(
+        quiet(&twice)
+            .iter()
+            .any(|v| v.expected.contains("once per period")),
+        "{:?}",
+        quiet(&twice)
+    );
+}
+
+/// R44 with a file in use: the web deletes `d` while `d/f.txt` is in use
+/// on Lap; Lap keeps the folder, listed `holds_listed`, and the file,
+/// listed `in_use`.
+#[test]
+fn review2_finding_11_r44_a_folder_holding_a_file_in_use_stays() {
+    let ops = "web mkdir \"d\"\nweb create \"d/f.txt\" c1\nsettle\nfault \"Lap\" in-use \"d/f.txt\"\nweb delete \"d\"\nsettle";
+    let sc = scenario("device \"Lap\" ext4 +0", ops);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(violations(&sc).len(), 0, "{}", all_found(&t));
+    let lap = t
+        .steps
+        .last()
+        .expect("a step")
+        .after
+        .device("Lap")
+        .expect("Lap")
+        .clone();
+    let code = |p: &str| {
+        lap.listed
+            .get(&hearth_sync_model::trace::ListedAt::Device(p.into()))
+            .cloned()
+    };
+    assert_eq!(code("d").as_deref(), Some("holds_listed"));
+    assert_eq!(code("d/f.txt").as_deref(), Some("in_use"));
+}
+
+/// Seed 82 of the run with files in use (I10 reported rightly; a fault
+/// of the stand-in, found with the review's finding 11). Phone-1 was
+/// away while Desk renamed `Club/n2` to `Club/n3`, and `n3` was made "in
+/// use" on Phone-1, whose disk has no file there. The stand-in held back
+/// the rename into that place and listed Hearth's `n3` `in_use`, which no
+/// refusal made true. Only a file the disk has can be in use: at a path
+/// with none the fault does nothing, in the stand-in and the checker
+/// alike.
+#[test]
+fn seed_82_only_a_file_on_the_disk_is_in_use() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 82
+device "Desk" apfs +46800
+device "Phone-1" hfsplus +19800
+mount "Club" trash=no versions=yes perms=31 at-start=yes
+---
+web create "Club/n2" c5
+fault "Phone-1" offline
+"Desk" rename "Club/n2" "Club/n3"
+fault "Phone-1" in-use "Club/n3"
+settle
+"#,
+    );
+}
