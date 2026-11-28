@@ -271,6 +271,20 @@ R52). `fault <device> root-replaced` puts another, empty folder at the root's pl
 rest of the run (`settle` does not bring it back), and `remove <device>
 <path>` is the person's "Remove" on a `no_trash` listing.
 
+A folder's identity follows the person's acts (sync.md 3.4 rule 3, as
+changed at Hearth main 517c4d97 for E36): a `rename` keeps the folder,
+wherever its children went (turning `A/B` into `B/A` moves `A` on
+Hearth), and a `delete` ends it, so a folder made afterwards is a new
+one, even where the disk hands it the old file id. The engine can tell
+the two apart only by the folder's birth time, so the runner's disk must
+show a folder's birth time wherever its volume has one, which is every
+volume the model knows (statx `btime` on Linux; the creation time on
+macOS, Windows and FAT): a rename keeps it, a new folder gets a new one,
+also when its file id is a reused one. A simulated disk that reuses file
+ids should do so, to exercise the rule. A volume with no birth time
+(where only the known-child test applies) is not in the model's
+`Volume` list; a runner must not play one until it is.
+
 ## Filling it from the engine (docs/observation.md)
 
 The core's docs/observation.md (2026-11-24) offers what is needed. How

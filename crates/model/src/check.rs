@@ -1226,18 +1226,34 @@ fn stale_epochs(w: &Write, server: &ServerView) -> Vec<String> {
 /// folder deleted only with the person's folder above it, R8's move out of
 /// it notwithstanding, is inside that folder; a share's leaving deletes
 /// nothing on Hearth.)
+///
+/// And the other way round (sync.md 3.4 rule 3, E36): a folder is the
+/// same folder by its file id and an unchanged birth time, wherever its
+/// children went, so a person's rename keeps it, and turning `A/B` into
+/// `B/A` moves `A` on Hearth (its delete there is the finding above). A
+/// folder its person deleted (or made a file) is gone: what the person
+/// makes afterwards is a new folder with a new birth time, even where the
+/// system hands it the old file id, so its device never moves the old
+/// folder's entry on Hearth to a new place (that would give the deleted
+/// folder's shares to a folder nobody shared). Every volume the model
+/// knows gives a folder's birth time (3.4: statx on Linux, the creation
+/// time on macOS, Windows and FAT); a volume without one would need the
+/// known-child test of the same rule instead.
 #[must_use]
 pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     // Per device, since the last settled point: its person's renames, in
-    // order (NFC), and the entries its person removed.
+    // order (NFC), the entries its person removed, and of those the
+    // folders its person deleted or made files.
     let mut renames: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
     let mut removed: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
+    let mut deleted_folders: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
             Event::Settled => {
                 renames.clear();
                 removed.clear();
+                deleted_folders.clear();
             }
             Event::Person {
                 side: Side::Device(d),
@@ -1263,11 +1279,17 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
                     let at = meant_on_disk(&dv.tree, volume, path);
                     let moves = renames.get(d.as_str()).map_or(&[][..], Vec::as_slice);
                     let ids = removed.entry(d.as_str()).or_default();
+                    // A rename out of sync is not a delete: the folder
+                    // keeps its birth time and may come back by its id.
+                    let deleted = matches!(act, Act::Delete { .. } | Act::Retype { .. });
                     for (row, id) in &dv.synced.ids {
                         if current_place(&nfc_path(row), moves)
                             .is_some_and(|now| is_within(&now, &at))
                         {
                             ids.insert(*id);
+                            if deleted && dv.synced.get(row).is_some_and(Kind::is_folder) {
+                                deleted_folders.entry(d.as_str()).or_default().insert(*id);
+                            }
                         }
                     }
                 }
@@ -1287,6 +1309,21 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
         let Some((dev, w)) = carried_write(&step.event) else {
             continue;
         };
+        if let WriteOp::Move(to) = &w.op
+            && let Some(entry) = w.entry
+            && deleted_folders
+                .get(dev)
+                .is_some_and(|ids| ids.contains(&entry))
+        {
+            out.push(violation(
+                Guarantee::I1,
+                i,
+                Some(dev),
+                Some(&w.path),
+                "a folder its person deleted stays deleted on Hearth: what is made after it is a new folder, also under a reused file id (3.4 rule 3: a new birth time)".into(),
+                format!("the deleted folder's entry moved to {to:?}"),
+            ));
+        }
         if w.op != WriteOp::DeleteFolder {
             continue;
         }

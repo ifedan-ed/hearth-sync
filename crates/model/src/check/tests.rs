@@ -2499,3 +2499,185 @@ fn r1b_a_pause_already_asking_never_runs_out() {
     t.steps.push(Step::new(Event::Settled, end));
     clean(&t, Guarantee::MassChange);
 }
+
+/// A person's act on the test device, carried out.
+fn person(act: Act) -> Event {
+    Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act,
+        applied: true,
+    }
+}
+
+/// Sync.md 3.4 rule 3 as changed for E36 (Hearth main 517c4d97): where
+/// the system gives a folder's birth time, the same file id with an
+/// unchanged birth time is the same folder wherever its children went.
+/// The person turns `A/B` into `B/A`: `A` keeps its identity, so its
+/// device moves it on Hearth. Kept: both folders moved by id. Broken: `A`
+/// deleted on Hearth and made again inside `B`, as the old known-child
+/// test would have it (no child of `A` is still inside it); its person
+/// deleted nothing.
+#[test]
+fn e36_a_b_into_b_a_keeps_a_where_birth_times_exist() {
+    let start = World {
+        hearth: vec![("A", "", 5), ("A/B", "", 6)],
+        disk: vec![("A", ""), ("A/B", "")],
+        synced: vec![("A", "", 5), ("A/B", "", 6)],
+        ..World::default()
+    };
+    let b_out = World {
+        disk: vec![("A", ""), ("B", "")],
+        ..start.clone()
+    };
+    let turned = World {
+        disk: vec![("B", ""), ("B/A", "")],
+        ..start.clone()
+    };
+    let rename = |from: &str, to: &str| {
+        person(Act::Rename {
+            from: from.into(),
+            to: to.into(),
+        })
+    };
+    let acts = vec![
+        (rename("A/B", "B"), b_out),
+        (rename("A", "B/A"), turned.clone()),
+    ];
+    let b_out_on_hearth = World {
+        hearth: vec![("A", "", 5), ("B", "", 6)],
+        ..turned.clone()
+    };
+    let both_moved = World {
+        hearth: vec![("B", "", 6), ("B/A", "", 5)],
+        ..turned.clone()
+    };
+    let send_b_out = sends(write(
+        WriteOp::Move("B".into()),
+        "A/B",
+        Some(6),
+        Some(Condition::Seq),
+        None,
+    ));
+    let mut kept = acts.clone();
+    kept.push((send_b_out.clone(), b_out_on_hearth.clone()));
+    kept.push((
+        sends(write(
+            WriteOp::Move("B/A".into()),
+            "A",
+            Some(5),
+            Some(Condition::Seq),
+            None,
+        )),
+        both_moved,
+    ));
+    clean(&trace(&start, kept), Guarantee::I1);
+    let mut broken = acts;
+    broken.push((send_b_out, b_out_on_hearth));
+    broken.push((
+        sends(write(
+            WriteOp::DeleteFolder,
+            "A",
+            Some(5),
+            Some(Condition::UnchangedSince),
+            None,
+        )),
+        World {
+            hearth: vec![("B", "", 6)],
+            ..turned.clone()
+        },
+    ));
+    broken.push((
+        sends(write(
+            WriteOp::Mkdir,
+            "B/A",
+            None,
+            Some(Condition::Absent),
+            None,
+        )),
+        World {
+            hearth: vec![("B", "", 6), ("B/A", "", 7)],
+            ..turned
+        },
+    ));
+    one(
+        &trace(&start, broken),
+        Guarantee::I1,
+        "one its person deleted",
+    );
+}
+
+/// Sync.md 3.4 rule 3 (E36): "A reused inode has a new birth time and
+/// stays delete plus create." The person deletes folder `A` and makes
+/// `C`, which the system may give `A`'s old file id. Kept: `A` deleted on
+/// Hearth and `C` made there. Broken: `A`'s entry moved to `C`, which
+/// would hand the deleted folder's shares to a folder nobody shared.
+#[test]
+fn e36_a_reused_file_id_with_a_new_birth_time_is_a_delete_plus_create() {
+    let start = World {
+        hearth: vec![("A", "", 5)],
+        disk: vec![("A", "")],
+        synced: vec![("A", "", 5)],
+        ..World::default()
+    };
+    let deleted = World {
+        disk: vec![],
+        ..start.clone()
+    };
+    let made = World {
+        disk: vec![("C", "")],
+        ..start.clone()
+    };
+    let acts = vec![
+        (person(Act::Delete { path: "A".into() }), deleted),
+        (person(Act::Mkdir { path: "C".into() }), made.clone()),
+    ];
+    let mut kept = acts.clone();
+    kept.push((
+        sends(write(
+            WriteOp::DeleteFolder,
+            "A",
+            Some(5),
+            Some(Condition::UnchangedSince),
+            None,
+        )),
+        World {
+            hearth: vec![],
+            synced: vec![],
+            ..made.clone()
+        },
+    ));
+    kept.push((
+        sends(write(
+            WriteOp::Mkdir,
+            "C",
+            None,
+            Some(Condition::Absent),
+            None,
+        )),
+        World {
+            hearth: vec![("C", "", 8)],
+            synced: vec![],
+            ..made.clone()
+        },
+    ));
+    clean(&trace(&start, kept), Guarantee::I1);
+    let mut broken = acts;
+    broken.push((
+        sends(write(
+            WriteOp::Move("C".into()),
+            "A",
+            Some(5),
+            Some(Condition::Seq),
+            None,
+        )),
+        World {
+            hearth: vec![("C", "", 5)],
+            ..made
+        },
+    ));
+    one(
+        &trace(&start, broken),
+        Guarantee::I1,
+        "stays deleted on Hearth",
+    );
+}

@@ -864,3 +864,33 @@ fn mq11_a_restore_found_later_renews_the_epochs_there() {
     let before: Vec<&String> = t.start.server.mounts.values().map(|m| &m.epoch).collect();
     assert_ne!(epochs, before);
 }
+
+/// Sync.md 3.4 rule 3 as changed for E36 (Hearth main 517c4d97): "turning
+/// A/B into B/A moves A on Hearth and keeps its id, shares and versions".
+/// The device's person does it by two renames. `A`'s one child, `B`, moved
+/// out, so the old known-child test would have made `A` a delete plus a
+/// create; with birth times the device moves both folders by id, deletes
+/// no folder on Hearth, and `A`'s entry is at `B/A` when the run ends.
+#[test]
+fn e36_a_b_into_b_a_moves_a_on_hearth_by_its_id() {
+    let t = play(
+        "web mkdir \"A\"\n\
+         web mkdir \"A/B\"\n\
+         web create \"A/B/f\" c1\n\
+         settle\n\
+         \"A\" rename \"A/B\" \"B\"\n\
+         \"A\" rename \"A\" \"B/A\"\n\
+         settle",
+    );
+    let start_id = t
+        .steps
+        .iter()
+        .find(|s| matches!(s.event, Event::Settled))
+        .and_then(|s| s.after.server.tree.id_at("A"))
+        .expect("A on Hearth at the first settled point");
+    let ws = writes(&t);
+    assert!(ws.iter().all(|w| w.op != WriteOp::DeleteFolder), "{ws:?}");
+    let last = &end(&t).server.tree;
+    assert_eq!(last.id_at("B/A"), Some(start_id));
+    assert_eq!(hearth(end(&t), "B/f").as_deref(), Some("c1"));
+}
