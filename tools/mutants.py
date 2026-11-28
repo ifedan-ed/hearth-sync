@@ -18,6 +18,8 @@ mutant is one of:
 
   CAUGHT AS MEANT   a scenario's outcome gained a finding of one of those
                     guarantees that the baseline's outcome does not have;
+  CAUGHT AS MEANT BY THE MODEL ONLY  as above, but only the model's
+                    judge gained it: the world's and the engine's missed it;
   CAUGHT OTHERWISE  outcomes differ, but by other guarantees only: the
                     judge meant for this defect did not see it (a hole);
   NOT CAUGHT        every scenario ends as on the unmutated engine (a hole);
@@ -47,8 +49,8 @@ STARTUP = "crates/core/src/engine/startup.rs"
 OVERLAY = "crates/core/src/engine/overlay.rs"
 ROOT_AS_EMPTY = (
     SCAN,
-    "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.pause = Some(PauseReason::RootUnavailable);\n                return Ok(());",
-    "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.mark_missing(dir)?;\n                return Ok(());",
+    "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.root_away_keeping(dir, recursive);\n                return Ok(());",
+    "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.mark_missing(dir, now)?;\n                return Ok(());",
 )
 
 # name: (what the defect is, the guarantees meant to catch it, [(file, old, new)])
@@ -60,10 +62,10 @@ MUTANTS = {
                 "if let Some(want) = r.hash\n                    && false\n                    && want != got")],
     ),
     "drop-conflict-copy": (
-        "a replaced local file that differs from the base is held, not kept as a conflict copy",
+        "a replaced local file that differs from the base is taken away, not kept as a conflict copy",
         ["I2", "I9"],
-        [(EXEC, "let aside = if is_synced || old_hash == new_hash {",
-                "let aside = if true || is_synced || old_hash == new_hash {")],
+        [(EXEC, "                if is_synced || old_hash == new_hash {\n                    return self.download_take_away(",
+                "                if true || is_synced || old_hash == new_hash {\n                    return self.download_take_away(")],
     ),
     "missing-root-as-empty": (
         "a sync root that cannot be listed is read as a folder whose contents were deleted",
@@ -117,10 +119,22 @@ MUTANTS = {
                 "                // MUTANT: taken as done.")],
     ),
     "local-delete-unchecked": (
-        "a local removal does not look at the file on disk before taking it (review N35)",
+        "a local removal takes the file under its temporary name away without comparing it with the synced content (review N35, 3.7 step 5)",
         ["I1", "I2"],
-        [(EXEC, "        match env.fs.stat(&path) {\n            Ok(Some(m)) if l.same_metadata(&m) => {}\n            Ok(_) => return fail(Fail::replan().rescan(l.parent)),\n            Err(e) => return fail(Fail::fs(&e)),\n        }\n        if l.hash.is_none() || l.hash != op.expect_hash {",
-                "        if l.hash.is_none() || l.hash != op.expect_hash {")],
+        [(EXEC, "        let is_synced = content.is_some() && content == synced_hash;\n        if !is_synced || !Self::delete_as_planned(&op, rec) {",
+                "        let is_synced = content.is_some() && content == synced_hash;\n        if !Self::delete_as_planned(&op, rec) {")],
+    ),
+    "unlink-instead-of-trash": (
+        "a delete where Hearth keeps nothing unlinks the file instead of moving it to the computer's trash (R52)",
+        ["I1"],
+        [(EXEC, "        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {",
+                "        if true || self.hearth_keeps_what_a_delete_takes(&op, rec, content) {")],
+    ),
+    "keep-a-copy": (
+        "a delete keeps what it takes away in the engine's folder (the retired holding area) instead of removing it (R52)",
+        ["R52"],
+        [(EXEC, "        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {\n            if let Err(e) = remove_temp_durably(env, &temp) {",
+                "        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {\n            let _ = env.fs.mkdir(&crate::fs::layout::old_held_dir());\n            let kept = crate::fs::layout::old_held_dir().join(&crate::names::LocalName(op.id.0.to_string().into_bytes()));\n            if let Err(e) = env.fs.rename_noreplace(&temp, &kept) {")],
     ),
     "base-at-current-place": (
         "a new file's base after its upload is the local row's present place, not the place sent"
@@ -186,11 +200,16 @@ def hunt(work, count, *args):
 
 
 def guarantees(outcome):
-    """The guarantee ids in an outcome's text: `I2[World]+I1 no ...[Model] @"p"`."""
+    """The (guarantee id, judge) pairs in an outcome's text:
+    `I2[World]+I1 no ...[Model] @"p"` gives {("I2", "World"), ("I1", "Model")}."""
     kinds = outcome.split(" @")[0]
     if kinds == "pass":
         return set()
-    return {k.split("[")[0].split(" ")[0] for k in kinds.split("+")}
+    out = set()
+    for k in kinds.split("+"):
+        judge = k[k.rfind("[") + 1:k.rfind("]")] if "[" in k else ""
+        out.add((k.split("[")[0].split(" ")[0], judge))
+    return out
 
 
 def verdict(stdout, meant):
@@ -200,12 +219,22 @@ def verdict(stdout, meant):
         if any(l.startswith("NOT CAUGHT") for l in stdout.splitlines()):
             return "NOT CAUGHT", []
         return "FAILED TO RUN", []
-    as_meant = []
+    # The review's N23: a catch by the model alone is not the simulator's
+    # own judges seeing the defect, and is told apart.
+    as_meant, by_model = [], []
     for l in caught:
         was, now = l.split(": baseline ", 1)[1].split("; now ", 1)
-        if (guarantees(now) - guarantees(was)) & set(meant):
+        gained = {g for g, judge in guarantees(now) - guarantees(was) if g in meant}
+        judges = {judge for g, judge in guarantees(now) - guarantees(was) if g in meant}
+        if gained and judges - {"Model"}:
             as_meant.append(l)
-    return ("CAUGHT AS MEANT", as_meant) if as_meant else ("CAUGHT OTHERWISE", caught)
+        elif gained:
+            by_model.append(l)
+    if as_meant:
+        return "CAUGHT AS MEANT", as_meant
+    if by_model:
+        return "CAUGHT AS MEANT BY THE MODEL ONLY", by_model
+    return "CAUGHT OTHERWISE", caught
 
 
 def main():

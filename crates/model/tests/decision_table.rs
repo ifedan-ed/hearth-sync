@@ -568,6 +568,44 @@ fn r9_edit_against_delete_with_the_right_to_create_is_uploaded_again() {
     assert!(s.listed.is_empty());
 }
 
+/// Seed 15703: a file of a read-only mount that the person renamed and
+/// edited, while Hearth deleted it. Cell B keeps the edit, R9 keeps it on
+/// the device alone, listed `read_only_edit`; R18's undoing of the move
+/// has no place on Hearth to go back to, so the file stays where the
+/// person put it, whether its old name is free or taken.
+#[test]
+fn r9_a_renamed_and_edited_file_hearth_deleted_stays_where_the_person_put_it() {
+    for old_name_taken in [false, true] {
+        let mut local = base();
+        local.insert(X, D, "y.txt", file("c1"));
+        if old_name_taken {
+            local.insert(30, D, "x.txt", file("c3"));
+        }
+        let mut remote = base();
+        remote.nodes.remove(&X);
+        let s = reconcile(
+            &base(),
+            &local,
+            &remote,
+            &ctx(Volume::Ext4, read_only()),
+            100,
+        )
+        .expect("ok");
+        assert!(files(&s.server).is_empty(), "taken {old_name_taken}");
+        let mut device = vec![("d/y.txt", "c1")];
+        if old_name_taken {
+            device.push(("d/x.txt", "c3"));
+        }
+        assert_eq!(files(&s.device), want(&device), "taken {old_name_taken}");
+        assert_eq!(
+            s.listed.get(&X),
+            Some(&Listing::ReadOnlyEdit),
+            "taken {old_name_taken}"
+        );
+        assert!(!s.moved_back.contains(&X), "taken {old_name_taken}");
+    }
+}
+
 #[test]
 fn permissions_read_only_delete_downloaded_again() {
     let mut local = base();
@@ -1417,4 +1455,94 @@ fn every_cell_is_reached() {
         .filter(|c| !reached.contains(c))
         .collect();
     assert!(missing.is_empty(), "cells never reached: {missing:?}");
+}
+
+/// The lead's ruling on seed 9779 (R4): two spellings on the device and
+/// Hearth's own file of that name, of another content. The spelling R4
+/// prefers loses the name to Hearth's file and becomes a conflict copy;
+/// the other is then alone at the name and becomes one too, and Hearth's
+/// file comes down. The same at once as round by round: merging the
+/// outcome again changes nothing.
+#[test]
+fn r4_two_spellings_meet_hearths_own_file_the_same_at_once_and_round_by_round() {
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let mut local = IdTree::new();
+    local.insert(30, ROOT, "\u{212b}ngstr\u{f6}m", file("c9"));
+    local.insert(31, ROOT, "\u{c5}ngstr\u{f6}m", file("c10"));
+    let mut remote = IdTree::new();
+    remote.insert(8, ROOT, "\u{c5}ngstr\u{f6}m", file("c11"));
+    let s = reconcile(&IdTree::new(), &local, &remote, &ext4, 100).expect("ok");
+    let server = files(&s.server);
+    assert_eq!(server.len(), 3, "{server:?}");
+    assert!(server.contains(&("\u{c5}ngstr\u{f6}m".into(), "c11".into())));
+    for h in ["c9", "c10"] {
+        assert!(
+            server
+                .iter()
+                .any(|(p, c)| c == h && p.contains(" (conflict ")),
+            "{h} not a conflict copy: {server:?}"
+        );
+    }
+    assert_eq!(files(&s.device), server);
+    assert!(s.listed.is_empty(), "{:?}", s.listed);
+    // Round by round: the outcome merged again is the outcome.
+    let again = reconcile(&s.base, &s.device, &s.server, &ext4, 200).expect("ok");
+    assert_eq!(files(&again.server), server);
+    assert_eq!(files(&again.device), server);
+    assert!(again.listed.is_empty(), "{:?}", again.listed);
+}
+
+/// Seed 15506: without a base (after a restore), the disk's folder `D8`
+/// and Hearth's folders `D8` and `d8`, all holding one equal file, on a
+/// volume that holds `D8` and `d8` as one name. The disk's `D8` becomes
+/// one with Hearth's `D8` (3.5, "folder and folder"), and as the item on
+/// the device under that name it keeps the name (3.8: "the first to
+/// arrive is synced"; R7: the disk holds it): Hearth's `d8` waits, listed
+/// `name_clash`. The same for a file adopted as Hearth's file of equal
+/// content. Before, the made-one node was not known as the disk's, the
+/// name went to `d8`, and the device took its folder away to download the
+/// same files again.
+#[test]
+fn r7_a_disk_item_made_one_with_hearths_keeps_its_name_against_another_spelling() {
+    const DISK_FOLDER: NodeId = 40;
+    const DISK_FILE: NodeId = 41;
+    const DISK_TOP: NodeId = 42;
+    const LOWER: NodeId = 50;
+    const UPPER: NodeId = 51;
+    let mut local = IdTree::new();
+    local.insert(DISK_FOLDER, ROOT, "D8", Kind::Folder);
+    local.insert(DISK_FILE, DISK_FOLDER, "n2", file("c1"));
+    local.insert(DISK_TOP, ROOT, "A.txt", file("c5"));
+    let mut remote = IdTree::new();
+    remote.insert(LOWER, ROOT, "d8", Kind::Folder);
+    remote.insert(52, LOWER, "n2", file("c1"));
+    remote.insert(UPPER, ROOT, "D8", Kind::Folder);
+    remote.insert(53, UPPER, "n2", file("c1"));
+    remote.insert(54, ROOT, "a.txt", file("c5"));
+    remote.insert(55, ROOT, "A.txt", file("c5"));
+    let s = reconcile(
+        &IdTree::new(),
+        &local,
+        &remote,
+        &ctx(Volume::Apfs, vec![]),
+        100,
+    )
+    .expect("ok");
+    assert_eq!(
+        files(&s.device),
+        want(&[("D8/n2", "c1"), ("A.txt", "c5")]),
+        "the disk keeps what it holds"
+    );
+    assert_eq!(
+        files(&s.server),
+        want(&[
+            ("D8/n2", "c1"),
+            ("d8/n2", "c1"),
+            ("A.txt", "c5"),
+            ("a.txt", "c5")
+        ])
+    );
+    assert_eq!(s.listed.get(&LOWER), Some(&Listing::NameClash));
+    assert_eq!(s.listed.get(&54), Some(&Listing::NameClash));
+    assert!(!s.listed.contains_key(&UPPER) && !s.listed.contains_key(&55));
 }

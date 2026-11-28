@@ -271,11 +271,14 @@ impl Unsent {
 
     /// The contents whose files are now under one of `blocked` (paths in
     /// NFC).
-    fn under<'a>(&'a self, blocked: &'a [String]) -> impl Iterator<Item = &'a Hash> {
-        self.files.iter().filter_map(move |(h, path, _)| {
-            let p = nfc_path(path);
-            blocked.iter().any(|b| is_within(&p, b)).then_some(h)
-        })
+    fn under<'a>(&'a self, blocked: &'a [String]) -> impl Iterator<Item = (usize, &'a Hash)> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, (h, path, _))| {
+                let p = nfc_path(path);
+                blocked.iter().any(|b| is_within(&p, b)).then_some((i, h))
+            })
     }
 
     /// The contents Hearth holds, at this moment, under one of `blocked`
@@ -287,14 +290,17 @@ impl Unsent {
         &'a self,
         blocked: &'a [String],
         hearth: &'a PathTree,
-    ) -> impl Iterator<Item = &'a Hash> {
-        self.files.iter().filter_map(move |(h, _, _)| {
-            hearth
-                .entries
-                .iter()
-                .any(|(p, k)| k.hash() == Some(h) && blocked.iter().any(|b| is_within(p, b)))
-                .then_some(h)
-        })
+    ) -> impl Iterator<Item = (usize, &'a Hash)> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, (h, _, _))| {
+                hearth
+                    .entries
+                    .iter()
+                    .any(|(p, k)| k.hash() == Some(h) && blocked.iter().any(|b| is_within(p, b)))
+                    .then_some((i, h))
+            })
     }
 
     /// The contents whose files now sit, on the device, at a path holding
@@ -302,12 +308,15 @@ impl Unsent {
     /// is listed"; 3.5, "Names the other side cannot hold: the item stays
     /// where it is, untouched"). The change cannot be sent, and Hearth
     /// keeps what it had (the review's finding 6, seed 10717).
-    fn under_refused_names(&self) -> impl Iterator<Item = &Hash> {
-        self.files.iter().filter_map(|(h, path, _)| {
-            path.split('/')
-                .any(|name| crate::name::hearth_refuses_local(name).is_some())
-                .then_some(h)
-        })
+    fn under_refused_names(&self) -> impl Iterator<Item = (usize, &Hash)> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (h, path, _))| {
+                path.split('/')
+                    .any(|name| crate::name::hearth_refuses_local(name).is_some())
+                    .then_some((i, h))
+            })
     }
 
     /// The contents Hearth holds, at this moment, under a name that is
@@ -322,17 +331,20 @@ impl Unsent {
         &'a self,
         hearth: &'a crate::trace::ServerView,
         volume: crate::name::Volume,
-    ) -> impl Iterator<Item = &'a Hash> {
-        self.files.iter().filter_map(move |(h, _, _)| {
-            hearth
-                .tree
-                .entries
-                .iter()
-                .any(|(p, k)| {
-                    k.hash() == Some(h) && crate::check::outside_sync(&hearth.tree, p, volume)
-                })
-                .then_some(h)
-        })
+    ) -> impl Iterator<Item = (usize, &'a Hash)> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, (h, _, _))| {
+                hearth
+                    .tree
+                    .entries
+                    .iter()
+                    .any(|(p, k)| {
+                        k.hash() == Some(h) && crate::check::outside_sync(&hearth.tree, p, volume)
+                    })
+                    .then_some((i, h))
+            })
     }
 
     /// The contents Hearth holds, at this moment, in a mount whose
@@ -346,20 +358,23 @@ impl Unsent {
     fn refused_by_rights<'a>(
         &'a self,
         hearth: &'a crate::trace::ServerView,
-    ) -> impl Iterator<Item = &'a Hash> {
-        self.files.iter().filter_map(move |(h, _, needed)| {
-            hearth
-                .tree
-                .entries
-                .iter()
-                .any(|(p, k)| {
-                    k.hash() == Some(h)
-                        && hearth
-                            .mount_of(p)
-                            .is_some_and(|(_, m)| m.perms & needed != *needed)
-                })
-                .then_some(h)
-        })
+    ) -> impl Iterator<Item = (usize, &'a Hash)> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, (h, _, needed))| {
+                hearth
+                    .tree
+                    .entries
+                    .iter()
+                    .any(|(p, k)| {
+                        k.hash() == Some(h)
+                            && hearth
+                                .mount_of(p)
+                                .is_some_and(|(_, m)| m.perms & needed != *needed)
+                    })
+                    .then_some((i, h))
+            })
     }
 }
 
@@ -552,6 +567,24 @@ fn recovered(d: &crate::trace::DeviceView) -> impl Iterator<Item = &Hash> {
 /// was live but not counted) and its listed `recovered/` contents. The
 /// computer's trash is not among them: a content only there is no
 /// version anybody kept (R52 puts there only what Hearth let go).
+/// The files on the devices outside sync (ignored names, engine names),
+/// by content: each a file of its own beside whatever Hearth holds.
+fn outside_sync_files(trace: &Trace, after: &Snapshot) -> BTreeMap<Hash, usize> {
+    let mut out = BTreeMap::new();
+    for (name, d) in &after.devices {
+        for (p, k) in &d.tree.entries {
+            let outside = match trace.scenario.device(name) {
+                Some(spec) => crate::check::outside_sync(&d.tree, p, spec.volume),
+                None => crate::check::ignored_path(&d.tree, p),
+            };
+            if outside && let Some(h) = k.hash() {
+                *out.entry(h.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    out
+}
+
 fn visible(trace: &Trace, after: &Snapshot) -> BTreeMap<Hash, usize> {
     let mut seen = after.server.tree.hash_counts();
     for (name, d) in &after.devices {
@@ -632,11 +665,19 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // Files deleted only with their folder since the last settled point:
     // (content, the folder's path on Hearth).
     let mut with_folder: Vec<(Hash, String)> = Vec::new();
+    // Per device, the files its person deleted by themselves since the
+    // last settled point that its engine has not yet observed gone from a
+    // folder still there: (content, path as the device spells it). Their
+    // folder deleted too before any such observation, the engine cannot
+    // tell the file's delete from the folder's, and R8 holds for them
+    // (the lead's ruling on seed 14383).
+    let mut unseen_alone: BTreeMap<String, Vec<(Hash, String)>> = BTreeMap::new();
     // Devices that lost their database, until their disk is seen again.
     let mut lost_db: BTreeSet<String> = BTreeSet::new();
     // The original disks of replaced roots, until they come back or the
     // person confirms the new root (MQ7).
-    let mut replaced: BTreeMap<String, Shared> = BTreeMap::new();
+    // What each replacement took out of the live counts, to give back.
+    let mut replaced: BTreeMap<String, BTreeMap<Hash, usize>> = BTreeMap::new();
     // The disks as their databases were lost, until the settled point.
     let mut lost_disks: BTreeMap<String, LostDisk> = BTreeMap::new();
     // What each departed share held that was live, for its return.
@@ -651,6 +692,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // out (seed 60), so its allowance outlives the settled point and the
     // content does not become live again.
     let mut waiting: BTreeSet<Hash> = BTreeSet::new();
+    // From a restore to the next settled point: the resync then has no
+    // base (R22), and every device content that differs from Hearth's
+    // goes up as a conflict copy (the lead's ruling MQ10).
+    let mut restored = false;
     // Each device's disk as last seen with its root present: what a
     // replaced root takes away, and what an absent root brings back.
     let mut last_disk: BTreeMap<String, Shared> = trace
@@ -726,13 +771,35 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         right_needed(&act),
                     ));
                 }
-                if let Some(folder) = file.with_folder {
-                    with_folder.push((h.clone(), nfc_path(&folder)));
+                match file.with_folder {
+                    Some(folder) => with_folder.push((h.clone(), nfc_path(&folder))),
+                    None => {
+                        if let (Side::Device(d), Act::Delete { .. }) = (&side, &act) {
+                            unseen_alone
+                                .entry(d.clone())
+                                .or_default()
+                                .push((h.clone(), file.path.clone()));
+                        }
+                    }
                 }
                 // Two people replacing the same file (one of them stale)
                 // retire it once: the file is known by its entry.
                 if retired.insert((h.clone(), place)) {
                     retire(&mut live, &h);
+                }
+            }
+            // A folder deleted (or made a file) on the device takes along,
+            // for R8, the files deleted in it before that the engine never
+            // saw gone while the folder was there.
+            if let (Side::Device(d), Act::Delete { path } | Act::Retype { path, .. }) =
+                (&side, &act)
+                && let Some(files) = unseen_alone.get(d)
+            {
+                let folder = nfc_path(path);
+                for (h, p) in files {
+                    if is_within(&nfc_path(p), &folder) && nfc_path(p) != folder {
+                        with_folder.push((h.clone(), folder.clone()));
+                    }
                 }
             }
             if let Side::Device(d) = &side {
@@ -801,10 +868,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             } if replaced.contains_key(device) => {
                 // The original disk is back with everything it held (the
                 // lead's ruling MQ7): what was saved there is live again.
-                if let Some(disk) = replaced.remove(device) {
-                    for (h, n) in disk.hash_counts() {
-                        let e = live.entry(h).or_insert(0);
-                        *e = (*e).max(n);
+                // What the replacement took out of the live counts comes
+                // back; what people replaced meanwhile stays replaced (seed
+                // 7180: the web edited the file while the root was away).
+                if let Some(taken) = replaced.remove(device) {
+                    for (h, n) in taken.into_iter().filter(|(_, n)| *n > 0) {
+                        *live.entry(h).or_insert(0) += n;
                     }
                 }
             }
@@ -817,11 +886,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 device,
                 fault: FaultOp::RootReplaced,
             } => {
-                if let Some(old) = last_disk.get(device) {
-                    replaced
-                        .entry(device.clone())
-                        .or_insert_with(|| old.clone());
-                }
+                let taken = replaced.entry(device.clone()).or_default();
                 // The files of the old root went with it, by an act
                 // outside the engine (an unplugged disk, a folder
                 // replaced). Each content that disk held stays live only
@@ -849,7 +914,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             .max()
                             .unwrap_or(0);
                         if let Some(n) = live.get_mut(&h) {
+                            let was = *n;
                             *n = (*n).min(elsewhere);
+                            *taken.entry(h.clone()).or_insert(0) += was - *n;
                             if *n == 0 {
                                 live.remove(&h);
                             }
@@ -918,25 +985,34 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let folder = nfc_path(path);
                 // A file a person had moved out of the share on a device,
                 // not yet sent, is theirs and goes up from where it is
-                // (seed 7525): its content stays live. Known as a file
-                // outside the share that the device's synced tree does not
-                // record there (a copy still where Hearth had it before the
-                // web moved it in is no such file: seed 15003).
-                let moved_out = |h: &Hash| {
+                // (seed 7525): its content stays live. Known by the entry:
+                // the device's synced row of that very entry is inside the
+                // share (the device held it there), and its disk holds the
+                // content outside the share at a path its synced tree does
+                // not record so. A file the device never held inside the
+                // share is no such file, wherever its person moved it: the
+                // web moved it in, and the share took it along (seed 15003,
+                // a copy left where Hearth had it before, and again with
+                // the device's own rename of it meanwhile).
+                let moved_out = |id: Option<crate::tree::EntryId>, h: &Hash| {
                     before.devices.values().any(|d| {
-                        d.tree.entries.iter().any(|(q, k)| {
-                            let q = nfc_path(q);
-                            k.hash() == Some(h)
-                                && !is_within(&q, &folder)
-                                && d.synced.hash_at(&q) != Some(h)
-                        })
+                        let held_inside = id
+                            .and_then(|id| d.synced.path_of(id))
+                            .is_some_and(|row| is_within(&nfc_path(row), &folder));
+                        held_inside
+                            && d.tree.entries.iter().any(|(q, k)| {
+                                let q = nfc_path(q);
+                                k.hash() == Some(h)
+                                    && !is_within(&q, &folder)
+                                    && d.synced.hash_at(&q) != Some(h)
+                            })
                     })
                 };
                 for (p, k) in &before.server.tree.entries {
                     if is_within(p, &folder)
                         && let Some(h) = k.hash()
                         && live.contains_key(h)
-                        && !moved_out(h)
+                        && !moved_out(before.server.tree.id_at(p), h)
                     {
                         *kept.entry(h.clone()).or_insert(0) += 1;
                         retire(&mut live, h);
@@ -945,6 +1021,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 away.insert(path.clone(), kept);
             }
             Event::Admin(AdminOp::Restore) => {
+                restored = true;
                 // What was only on Hearth after the backup is gone by the
                 // operator's act; everything on a disk comes back by the
                 // resync by hashes (sync.md 3.11), and so does the backup.
@@ -1053,10 +1130,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // a folder renamed to an ignored name after a lost database;
                 // Hearth's copy stayed and came down again, and deleting the
                 // ignored one leaves Hearth's live).
-                for h in on_hearth.keys() {
+                // (Outside sync only: a listed item stands for Hearth's own
+                // file and is no second one; seed 6580.)
+                let outside = outside_sync_files(trace, after);
+                for (h, n) in &on_hearth {
                     if may.get(h).copied().unwrap_or(0) > 0 && !waiting.contains(h) {
                         let e = live.entry(h.clone()).or_insert(0);
-                        *e = (*e).max(seen.get(h).copied().unwrap_or(0));
+                        *e = (*e).max(n + outside.get(h).copied().unwrap_or(0));
                     }
                 }
                 for (h, n) in &mut live {
@@ -1078,34 +1158,71 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // matched is an ordinary delete).
         if let Some(dev) = crate::check::engine_device(&step.event) {
             lost_disks.remove(dev);
+            // The engine observes its disk: a deleted file whose folder it
+            // sees still there is known as deleted on its own (cell D).
+            if let (Some(files), Some(disk)) = (unseen_alone.get_mut(dev), before.device(dev)) {
+                files.retain(|(_, p)| {
+                    let folder = crate::tree::parent_path(p);
+                    !folder.is_empty() && disk.tree.get(folder).is_none()
+                });
+            }
         }
         for (dev, lost) in &mut lost_disks {
             let now = step.after.device(dev).map(|d| &*d.tree);
             lost.update(&mut live, &mut may, &step.after.server.tree, now);
         }
+        // The lead's ruling MQ10 (contract 6.8, R22): after a restore a
+        // device compares without a base, and every content of its disk
+        // that differs from Hearth's restored one goes up as a conflict
+        // copy, which keeps work made after the backup. Such a copy may be
+        // on Hearth even when a person had replaced that content (one
+        // device's replace reached Hearth, its answer was lost, and the
+        // person edited again; another device had downloaded it): no
+        // device sent a content it did not hold. Allowed: a new conflict
+        // copy on Hearth, made by an engine step of a device whose disk
+        // held that content when the step began. A copy of a content the
+        // sending device no longer holds stays a finding.
+        if restored
+            && let Some(dev) = crate::check::engine_device(&step.event)
+            && let Some(disk) = before.device(dev).map(|d| &d.tree)
+        {
+            for (p, k) in &step.after.server.tree.entries {
+                if let Some(h) = k.hash()
+                    && before.server.tree.get(p).is_none()
+                    && crate::name::parse_conflict_name(crate::tree::base_name(p)).is_some()
+                    && disk.holds(h)
+                {
+                    let n = may.get(h).copied().unwrap_or(0) + 1;
+                    may.insert(h.clone(), n);
+                }
+            }
+        }
+        if matches!(step.event, Event::Settled) {
+            restored = false;
+        }
         // A change that sits under a refused or denied path, or a name
         // Hearth refuses, is not sent, whichever came first, the change or
         // the refusal (seeds 239, 320, 902, 10717): what it replaced may
         // stay on Hearth.
+        // Each unsent change counts once, however many of the rules hold
+        // it back (seed 239's companion: a change under a refused path is
+        // both "under" it and "held under" it, and was let stay twice).
         let mut held_back: Vec<Hash> = Vec::new();
         waiting.clear();
         for (device, changes) in &unsent {
-            held_back.extend(changes.refused_by_rights(&step.after.server).cloned());
-            let mut pending: Vec<&Hash> = changes.under(&refused).collect();
+            let mut pending: BTreeMap<usize, &Hash> = changes.under(&refused).collect();
             pending.extend(changes.held_under(&refused, &step.after.server.tree));
             pending.extend(changes.under_refused_names());
             if let Some(paths) = denied.get(device) {
                 pending.extend(changes.under(paths));
             }
-            waiting.extend(pending.iter().map(|h| (*h).clone()));
-            held_back.extend(pending.into_iter().cloned());
+            waiting.extend(pending.values().map(|h| (*h).clone()));
+            let mut kept: BTreeMap<usize, &Hash> = pending;
+            kept.extend(changes.refused_by_rights(&step.after.server));
             if let Some(spec) = trace.scenario.device(device) {
-                held_back.extend(
-                    changes
-                        .outside_sync(&step.after.server, spec.volume)
-                        .cloned(),
-                );
+                kept.extend(changes.outside_sync(&step.after.server, spec.volume));
             }
+            held_back.extend(kept.into_values().cloned());
         }
         // R8 (3.17): "an item that one side moved out of a folder which
         // the other side deleted survives, at the place it was moved to,
@@ -1139,6 +1256,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             unsent.retain(|_, changes| !changes.files.is_empty());
             made.clear();
             with_folder.clear();
+            unseen_alone.clear();
         }
     }
     out

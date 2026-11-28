@@ -209,7 +209,12 @@ outcome is a set. The model describes it by versions:
   also where the person moved the file away from it first, seeds 3554
   and 3563, a denied path, a name Hearth refuses: the review's finding
   6, seed 10717), R8, or a resync without history (a lost database, a restore,
-  a replaced root, a mount that returns). Such an allowance lasts to the
+  a replaced root, a mount that returns). After a restore, to the next
+  settled point, also a new conflict copy that a device's engine step
+  puts on Hearth of a content that device's disk held when the step
+  began (the lead's ruling MQ10: without a base every differing content
+  goes up as a copy; a copy of a content the device no longer holds
+  stays a finding). Such an allowance lasts to the
   next settled point and no longer (the review's finding 12): what is on
   Hearth by a rule at that point is from then on an ordinary live file.
 - At every settled point, every live content is on Hearth, or on a
@@ -247,7 +252,7 @@ step, device, path, what was expected and what was found.
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place. | `check_i11` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13, R48). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs; the property run writes per-seed digests of the scenario, every step and the findings (`MODEL_DIGESTS`) for two processes to be compared. | `check_i13`, tests/properties.rs |
-| 3.11, R1 | No engine run deletes or overwrites more than 50 files and a quarter of a mount's synced files (the mount each path is in) on one side without the person's confirmation of that very burst; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). | `check_mass_change` |
+| 3.11, R1 | No engine run deletes or overwrites more than 50 files and a quarter of a mount's synced files (the mount each path is in) on one side without the person's confirmation of that very burst; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. And no pause where none is due: a mass-change pause confirmed with no outside event between must be followed, in the burst it lets go, by a change past both thresholds (not judged where another device's write changed Hearth in between: seed 7728). | `check_mass_change` |
 
 What a listing explains, and when it is true, is one module
 (`listing`), used by I8, I10 and the version check alike. A reason
@@ -452,7 +457,7 @@ the same day (and section 12, answer 8, as he confirmed it):
 | --- | --- |
 | R42 Hearth renames an item into a name another item here holds | The merge's stage 8: the renamed item keeps the name it has here, listed `other_name` on the device and `name_clash` on Hearth, and syncs by identity; where Hearth also moved it to another folder it follows there under its own name when that is free (point 4), for R10's case too. The pairing without a base (its last point) is the stand-in's: a disk name keeps its entry only when Hearth has that very entry at exactly that place. Table test `r42_an_item_kept_under_its_name_follows_hearths_move_where_the_name_is_free`; rulings `r42_clash_rename_and_freed`. |
 | R43 the folder kept for ignored files, and its name | A folder of Hearth's of the same mount, not a mount's root, at the kept folder's name: one folder; a file waits, listed `name_clash` (stage "3.14" of the merge, and stage 8). Rulings `r43_kept_folder_returns`, `r43_kept_folder_file`. |
-| R44 a folder sync would remove, holding what cannot sync | The merge keeps it on that side alone, listed `holds_listed`, never made again on Hearth (stages 6 and 9; the review's findings 7 and 8); the checkers require it, and the folder, at a settled point (I8 explains the folder only by that listing). Table test `r44_a_folder_hearth_deleted_stays_on_the_device_alone_for_what_cannot_go_up`; rulings `r44_holds_denied`. |
+| R44 a folder sync would remove, holding what cannot sync | The merge keeps it on that side alone, listed `holds_listed`, never made again on Hearth (stages 6 and 9; the review's findings 7 and 8); the checkers require it, and the folder, at a settled point (I8 explains the folder only by that listing). Held as R43 says ("A folder so kept holds its name as R43 says"): a folder of Hearth's of the same mount at its place and name makes the two one, and the listing ends (`join_kept_folders`; seeds 10544, 11162, 12047). Table test `r44_a_folder_hearth_deleted_stays_on_the_device_alone_for_what_cannot_go_up`; rulings `r44_holds_denied`. |
 | R45 the hash check and a settled device | Nothing: a settled device's hash check is `Other`, against I7. |
 | R46 the slow retry, the ack, the rotation | `Quiet`: one attempt per listed item per period of the slow timer (`CheckConfig::slow_period_us`), once more for a lock; a retry refused again followed by no other request for it until a wait; 404, 409, 412 end the device's quiet; acks and rotations as before. Unit tests `r46_*`. |
 | R47 R24 (b) in a trace | Nothing new: `check_i2`'s three rules; the comment names docs/observation.md section 1 (the review's note 25). |
@@ -530,12 +535,25 @@ shrinking and timing may remove what an act needed.
 ## The generator
 
 `generate(seed, config)` makes one to three devices on random volumes
-and time zones, sometimes a second mount (a share, possibly read-only,
-possibly without trash or versions, possibly arriving later), a few web
+and time zones, sometimes one or two shares besides home (`Team`, and
+`Club` from a random stream of its own so that adding it left every
+scenario without it as it was; each possibly read-only, possibly
+without trash or versions, possibly arriving later; the review's note
+36: R1's count per mount across two shares, moves between them), a few web
 folders and files, then one to four rounds, each ending in `settle`.
-Whatever pattern takes away more than fifty files at once (a delete of
-a folder a mass pattern filled, by anyone), every device confirms before
-the round's `settle` (seed 239). A round may start with some devices offline (so their changes meet the
+Wherever a pattern may take away more than fifty files at once (a mass
+delete or overwrite, any delete or type change by anyone, on the web,
+a device or the backend, whatever the generator's picture holds there,
+a rename to a name outside sync, a restore, a replaced root), every
+device confirms before the round's `settle` (seeds 239, 4050, 8424;
+MG1), as many times over as there are
+devices, since one device's confirmed burst may pause the next, and
+after bringing every device back online (a pause shows only online:
+seed 7784). A
+confirmation answers only a pause the device shows, as a person answers
+only a question asked: in the stand-in and in the checker one given
+where nothing waits does nothing, so confirming where no pause is due
+hides nothing (the checker's row for 3.11 above). A round may start with some devices offline (so their changes meet the
 others' at once) and holds up to ten patterns, chosen with the weights
 below. After one round in seven or so, the network changes under one
 device that has nothing to do, and the run settles again (R25).
@@ -589,8 +607,10 @@ prints it.
 
 ## Shrinking and the seed archive
 
-`shrink(scenario, still_fails, budget)` removes runs of ops (halving),
-drops devices and mounts, replaces corpus names by plain ones and moves
+`shrink(scenario, still_fails, budget)` removes runs of ops (halving;
+the confirmations in a run stay, and go only one at a time afterwards,
+so that a pause never loses its answer together with its cause: seeds
+8424, 15506), drops devices and mounts, replaces corpus names by plain ones and moves
 fault positions to the first request, keeping each change only while the
 failure stays. The shrunk scenario's text is what the archive keeps.
 
@@ -618,14 +638,17 @@ review-model), every finding that blocked or had to be fixed soon is
 answered; of its notes these remain, each said here so that nobody takes
 the gap for strength:
 
-- Note 36, in part: the generator has one mount besides home (`Team`),
-  so nothing generated meets R1's count across two shares or a move
-  between two mounts; and a mount's rights never change during a run (a
-  403 after the rights changed, R18, 7.3). Both need the stand-in to
-  learn them first.
-- Note 40, in part: the seventeen checker faults archived before this
-  work are still held by `passes` alone; companions one change away are
-  written for the faults of this work (findings 1, 2, 6; seed 60).
+- Note 36, in part: a mount's rights never change during a run (a 403
+  after the rights changed, R18, 7.3): the scenario format has no such
+  act, and the stand-in and the version check would have to learn it
+  first. (The second mount is generated.)
+- Note 40, in part: of the checker faults archived before this work,
+  those that narrowed I1 or let a content stay on Hearth have
+  companions (seeds 17, 298, 7797, 219: the content that must survive,
+  lost, is reported; seeds 113, 239, 1952, 3437, 7298, 1300, 8451: a
+  second copy beyond the allowance is reported); the listing, I2, I3,
+  I6 and exact-outcome faults among them (seeds 286, 3852, 1439, 1363,
+  8005, 563, 408, 1137, 2621) are still held by `passes` alone.
 - Note 23's last point is ended by R50; note 32's limits are listed
   above.
 - The readings M20 (a conflict name that cannot fit), M21 (a move into
