@@ -1,8 +1,10 @@
 # found: on sim-fix 55c9d7d with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 27, shrunk 49 -> 13 ops), as E25 in docs/sim-findings.md:
 # Desk's person makes the synced folder d3 (three files) a file; Desk deletes the files on Hearth one by one, and after the first the root vanishes: in the next step the engine, not paused, still holds a DeleteRemote in its journal (the engine's own I6; no delete is sent, so the world's I6 passes).
 # fixed: passes every judge on core-fix e9b3b01 (merged into sim-fix with core-fix 07600c4).
-# outcome: pass
-# status: fixed
+# now (sim-fix with the folder rule after E33) the same cut shows E33: the empty folder d1, made by Desk's engine and never flushed into the root, is lost by the root's vanishing and Desk deletes it on Hearth, a delete no person made.
+# outcome: I8[World] @"d1"
+# detail: delete-folder deleted the folder on Hearth, and no person of this device took it away (a delete, a move from there, a change of kind) since the last settled point
+# status: open
 hearth-sync-scenario 1
 seed 27
 device "Lap" apfs +19800

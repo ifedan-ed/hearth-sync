@@ -802,11 +802,13 @@ fn device_view(
         Some(obs) => from_observation(obs, d.disk, &files, names, memory),
         None => Default::default(),
     };
-    // What is in `.hearthsync/recovered/` (R52: the one place of the
-    // engine's own that keeps a content).
+    // Every content under `.hearthsync/recovered/` (R52: the one place
+    // of the engine's own that keeps a content). Saved or not: after a
+    // lost database the engine cannot tell its own download stub from a
+    // person's file, and keeps either (the lead's ruling MQ9).
     let recovered: std::collections::BTreeSet<mt_tree::Hash> = files
         .iter()
-        .filter(|f| in_recovered(&f.path) && holds_saved_content(d.disk, f))
+        .filter(|f| in_recovered(&f.path))
         .map(|f| names.name(&f.hash))
         .collect();
     mt::DeviceView {

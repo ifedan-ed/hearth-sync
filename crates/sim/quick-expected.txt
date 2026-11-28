@@ -1,11 +1,11 @@
 seed-1 R51 I10 unsyncable items listed and untouched[Model] @"d2/KK"
 seed-103 U-settled-outcome I7 convergence and quiescence[Model] @"d1"
-seed-111 R1W 3.11 mass change pauses[Model] @""
+seed-111 R1W pause[World]+3.11 mass change pauses[Model]
 seed-113 U-names I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"d3/\u{212b}ngstr\u{f6}m"
-seed-119 R1W 3.11 mass change pauses[Model] @""
-seed-125 R1W 3.11 mass change pauses[Model] @""
+seed-119 R1W pause[World]
+seed-125 R1W pause[World]
 seed-127 R1W 3.11 mass change pauses[Model] @""
-seed-131 R1W 3.11 mass change pauses[Model] @""
+seed-131 R1W pause[World]
 seed-137 R51 I10 unsyncable items listed and untouched[Model] @"d3/report.pdf"
 seed-15 U-content-back-on-hearth I7 convergence and quiescence[Model] @"d2/f5.txt"
 seed-163 R1W 3.11 mass change pauses[Model] @""
@@ -14,11 +14,14 @@ seed-166 E30 I6 missing root or restored server is not a deletion[Model]+I1 no s
 seed-171 E30 I6 missing root or restored server is not a deletion[Model] @"d1/f6.txt"
 seed-19 R1W 3.11 mass change pauses[Model] @""
 seed-195 U-settled-outcome I7 convergence and quiescence[Model] @"Club/Nul.tar.gz"
+seed-23 R1W pause[World]
+seed-27 E33 I8[World] @"d1"
 seed-33 R1W 3.11 mass change pauses[Model] @""
-seed-45 R1W 3.11 mass change pauses[Model] @""
+seed-45 R1W pause[World]
 seed-61 U-engine-not-converged I8[Engine]+I10[Engine]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]
 seed-67 U-settled-outcome I7 convergence and quiescence[Model] @"d1"
 seed-81 R1W 3.11 mass change pauses[Model] @""
-seed-85 U-folder-on-device-only I8[World]+I8 equal after convergence[Model] @"d1"
+seed-85 U-folder-delete-unasked I8[World] @"d10"
+seed-86 U-folder-delete-unasked I8[World] @"n1.jpg"
 seed-9 R1W 3.11 mass change pauses[Model] @""
-seed-99 R1W 3.11 mass change pauses[Model] @""
+seed-99 R1W pause[World]
