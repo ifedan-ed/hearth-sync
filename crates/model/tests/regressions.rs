@@ -5411,7 +5411,7 @@ fn remove_on_an_unlisted_item(press_remove: bool) -> Vec<Violation> {
     );
     let sc = scenario(header, &ops);
     let mut t = run(&sc, Mutant::None);
-    assert!(check_trace(&t, &CheckConfig::plan_defaults()).is_empty());
+    assert_eq!(check_trace(&t, &CheckConfig::plan_defaults()).len(), 0);
     // The engine unlinks instead of trashing: `c1` never enters the trash.
     let in_trash = |s: &Snapshot| {
         s.device("Lap")
@@ -5465,7 +5465,7 @@ fn folder_delete_undone(copy_outside: bool) -> Vec<Violation> {
         }
     );
     let sc = scenario(header, &ops);
-    assert!(violations(&sc).is_empty());
+    assert_eq!(violations(&sc).len(), 0);
     let wrong = last_settled_changed(&sc, |s| {
         s.server.tree = edited(&s.server.tree, |t| {
             t.entries
@@ -5514,8 +5514,11 @@ fn review2_finding_5_r8_lets_the_moved_item_stay_once() {
     let sc = scenario(header, ops);
     let t = run(&sc, Mutant::None);
     let last = &t.steps.last().expect("a step").after;
-    assert_eq!(last.server.tree.hash_at("n2").map(String::as_str), Some("c2"));
-    assert!(violations(&sc).is_empty());
+    assert_eq!(
+        last.server.tree.hash_at("n2").map(String::as_str),
+        Some("c2")
+    );
+    assert_eq!(violations(&sc).len(), 0);
     let wrong = last_settled_changed(&sc, |s| {
         s.server.tree = edited(&s.server.tree, |t| {
             t.entries
@@ -5550,7 +5553,7 @@ fn review2_finding_6_mq10_one_copy_per_losing_version() {
     let header = "device \"Lap\" apfs +0";
     let ops = "web create \"n1\" c1\nsettle\n\"Lap\" edit \"n1\" c2\nsettle\nfault \"Lap\" offline\n\"Lap\" edit \"n1\" c3\nadmin restore\nfault \"Lap\" online\nsettle";
     let sc = scenario(header, ops);
-    assert!(violations(&sc).is_empty());
+    assert_eq!(violations(&sc).len(), 0);
     let mut t = run(&sc, Mutant::None);
     let restore = t
         .steps
@@ -5572,7 +5575,9 @@ fn review2_finding_6_mq10_one_copy_per_losing_version() {
                 .tree
                 .entries
                 .iter()
-                .find(|(p, k)| before.get(p).is_none() && p.contains("(conflict") && k.hash().is_some())
+                .find(|(p, k)| {
+                    before.get(p).is_none() && p.contains("(conflict") && k.hash().is_some()
+                })
                 .map(|(p, k)| (i, p.clone(), k.hash().cloned().unwrap_or_default()))
         })
         .expect("a conflict copy after the restore");
@@ -5605,9 +5610,9 @@ fn review2_finding_6_mq10_one_copy_per_losing_version() {
         }
     }
     assert!(
-        check_trace(&t, &CheckConfig::plan_defaults())
-            .iter()
-            .any(|v| v.guarantee == Guarantee::I9 && v.expected.contains(&format!("content {hash}"))),
+        check_trace(&t, &CheckConfig::plan_defaults()).iter().any(
+            |v| v.guarantee == Guarantee::I9 && v.expected.contains(&format!("content {hash}"))
+        ),
         "{}",
         all_found(&t)
     );
@@ -5619,6 +5624,9 @@ fn review2_finding_6_mq10_one_copy_per_losing_version() {
 /// home files on Hearth, B its 60 Team files; A then takes B's 60 Team
 /// deletes off its disk without a pause. That is a burst the person was
 /// never shown: reported now as it is after a settled point.
+// A hand-made trace of two devices and some 190 steps, written out once
+// in the order it happens; split, it would only be harder to follow.
+#[allow(clippy::too_many_lines)]
 fn approval_and_another_devices_write(settle_between: bool) -> Trace {
     use hearth_sync_model::name::Volume;
     use hearth_sync_model::reconcile::perms;
@@ -5686,7 +5694,11 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
         hearth.push((format!("h{i}"), file(&format!("ch{i}")), 100 + i));
         hearth.push((format!("Team/t{i}"), file(&format!("ct{i}")), 1000 + i));
     }
-    let files = |e: &Rows| e.iter().map(|(p, k, _)| (p.clone(), k.clone())).collect::<Vec<_>>();
+    let files = |e: &Rows| {
+        e.iter()
+            .map(|(p, k, _)| (p.clone(), k.clone()))
+            .collect::<Vec<_>>()
+    };
     let (mut a_synced, mut b_synced) = (hearth.clone(), hearth.clone());
     // A's person deleted the home files before; B's person the Team files.
     let mut a_disk: Vec<(String, Kind)> = files(&hearth)
@@ -5714,23 +5726,43 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
             outcome: Outcome::Done,
         })
     };
-    let start = snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false));
+    let start = snap(
+        &hearth,
+        (&a_disk, &a_synced, false),
+        (&b_disk, &b_synced, false),
+    );
     let mut steps = vec![
         Step::new(
             engine("A", EngineAction::Note("paused".into())),
-            snap(&hearth, (&a_disk, &a_synced, true), (&b_disk, &b_synced, false)),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, true),
+                (&b_disk, &b_synced, false),
+            ),
         ),
         Step::new(
             engine("B", EngineAction::Note("paused".into())),
-            snap(&hearth, (&a_disk, &a_synced, true), (&b_disk, &b_synced, true)),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, true),
+                (&b_disk, &b_synced, true),
+            ),
         ),
         Step::new(
             Event::Confirm { device: "A".into() },
-            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, true)),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, true),
+            ),
         ),
         Step::new(
             Event::Confirm { device: "B".into() },
-            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
         ),
     ];
     for i in 0..60u64 {
@@ -5739,7 +5771,11 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
         a_synced.retain(|(q, _, _)| *q != p);
         steps.push(Step::new(
             engine("A", delete(&p, 100 + i, &format!("ch{i}"))),
-            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
         ));
     }
     for i in 0..60u64 {
@@ -5748,13 +5784,24 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
         b_synced.retain(|(q, _, _)| *q != p);
         steps.push(Step::new(
             engine("B", delete(&p, 1000 + i, &format!("ct{i}"))),
-            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
         ));
     }
     if settle_between {
-        let now = snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false));
+        let now = snap(
+            &hearth,
+            (&a_disk, &a_synced, false),
+            (&b_disk, &b_synced, false),
+        );
         steps.push(Step::new(Event::Settled, now.clone()));
-        steps.push(Step::new(engine("A", EngineAction::Note("feed".into())), now));
+        steps.push(Step::new(
+            engine("A", EngineAction::Note("feed".into())),
+            now,
+        ));
     }
     for i in 0..60u64 {
         let p = format!("Team/t{i}");
@@ -5762,10 +5809,18 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
         a_synced.retain(|(q, _, _)| *q != p);
         steps.push(Step::new(
             engine("A", EngineAction::Disk(format!("delete {p}"))),
-            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
         ));
     }
-    let end = snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false));
+    let end = snap(
+        &hearth,
+        (&a_disk, &a_synced, false),
+        (&b_disk, &b_synced, false),
+    );
     steps.push(Step::new(Event::Settled, end));
     let spec = |name: &str| DeviceSpec {
         name: name.into(),
@@ -5789,11 +5844,13 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
 fn review2_finding_7_an_approval_ends_at_another_devices_write() {
     let cfg = CheckConfig::plan_defaults();
     for settle_between in [false, true] {
-        let found: Vec<Violation> =
-            hearth_sync_model::check::check_mass_change(&approval_and_another_devices_write(settle_between), &cfg)
-                .into_iter()
-                .filter(|v| v.device.as_deref() == Some("A"))
-                .collect();
+        let found: Vec<Violation> = hearth_sync_model::check::check_mass_change(
+            &approval_and_another_devices_write(settle_between),
+            &cfg,
+        )
+        .into_iter()
+        .filter(|v| v.device.as_deref() == Some("A"))
+        .collect();
         assert!(
             found.iter().any(|v| v.expected.contains("a pause before")),
             "settled between: {settle_between}\n{}",
@@ -5804,4 +5861,100 @@ fn review2_finding_7_an_approval_ends_at_another_devices_write() {
                 .join("\n")
         );
     }
+}
+
+/// The review of 2026-11-28, finding 9 (the checker and the stand-in,
+/// wider than R1): sixty files settled, then, while Lap is away, the web
+/// copies each `n<i>` to `m<i>` and edits `n<i>`. Lap's downloads over
+/// its sixty synced files are sixty overwrites (3.11: "a plain download
+/// over a synced file" counts). The stand-in put the whole round in one
+/// step, and the checker cancelled each overwrite against its old
+/// content arriving at `m<i>` in that step: Lap never paused and nothing
+/// was reported. Now a loss is counted per path (`check::disk_losses`),
+/// a step holds one visible change (`check_one_disk_change_per_step`),
+/// and the stand-in makes its round step by step: Lap pauses, and its
+/// person's confirmation lets the plan go.
+fn copies_then_edits(confirm: bool) -> Scenario {
+    let mut ops = String::new();
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"n{i}\" a{i}");
+    }
+    ops.push_str("settle\nfault \"Lap\" offline\n");
+    for i in 0..60 {
+        let _ = writeln!(ops, "web copy \"n{i}\" \"m{i}\"\nweb edit \"n{i}\" b{i}");
+    }
+    ops.push_str("fault \"Lap\" online\n");
+    if confirm {
+        ops.push_str("confirm \"Lap\"\n");
+    }
+    ops.push_str("settle");
+    scenario("device \"Lap\" ext4 +0", &ops)
+}
+
+#[test]
+fn review2_finding_9_sixty_overwrites_beside_sixty_copies_pause() {
+    let sc = copies_then_edits(true);
+    assert!(
+        violations(&sc).is_empty(),
+        "{}",
+        all_found(&run(&sc, Mutant::None))
+    );
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .any(|s| s.after.device("Lap").and_then(|d| d.paused.as_deref()) == Some("mass_change")),
+        "Lap pauses for the sixty overwrites"
+    );
+    // The same round put on Lap's disk in one step: reported as the
+    // runner's slip, and its sixty overwrites as unasked.
+    let mut wrong = run(&copies_then_edits(false), Mutant::NoMassGuard);
+    let online = wrong
+        .steps
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Fault { .. }))
+        .expect("Lap comes online");
+    let disk_steps: Vec<usize> = (online..wrong.steps.len())
+        .filter(|i| {
+            matches!(&wrong.steps[*i].event, Event::Engine { device, action: hearth_sync_model::trace::EngineAction::Disk(_) } if device == "Lap")
+                && wrong.before(*i).device("Lap").map(|d| d.tree.clone())
+                    != wrong.steps[*i].after.device("Lap").map(|d| d.tree.clone())
+        })
+        .collect();
+    let (first, last) = (disk_steps[0], *disk_steps.last().expect("disk steps"));
+    let end = wrong.steps[last]
+        .after
+        .device("Lap")
+        .expect("Lap")
+        .tree
+        .clone();
+    // (Lap's disk as it was before the round, up to the one step that
+    // does all of it.)
+    let before_round = wrong.before(first).device("Lap").expect("Lap").tree.clone();
+    for step in &mut wrong.steps[first..last] {
+        if let Some(d) = step.after.devices.get_mut("Lap") {
+            d.tree = before_round.clone();
+        }
+    }
+    wrong.steps[last]
+        .after
+        .devices
+        .get_mut("Lap")
+        .expect("Lap")
+        .tree = end;
+    let found = check_trace(&wrong, &CheckConfig::plan_defaults());
+    assert!(
+        found
+            .iter()
+            .any(|v| v.guarantee == Guarantee::Runner && v.expected.contains("one visible change")),
+        "{}",
+        all_found(&wrong)
+    );
+    assert!(
+        found
+            .iter()
+            .any(|v| v.guarantee == Guarantee::MassChange && v.expected.contains("a pause before")),
+        "{}",
+        all_found(&wrong)
+    );
 }

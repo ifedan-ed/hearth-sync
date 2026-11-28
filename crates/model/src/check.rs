@@ -45,8 +45,11 @@ use crate::trace::{
 };
 use crate::tree::{EntryId, Hash, Kind, PathTree, base_name, is_within, nfc_path, parent_path};
 
+mod disk;
 #[cfg(test)]
 mod tests;
+
+pub use disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 
 /// Which guarantee a violation breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -208,7 +211,38 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_i11(trace));
     out.extend(check_i12(trace));
     out.extend(check_mass_change(trace, cfg));
+    out.extend(check_one_disk_change_per_step(trace));
     out.extend(crate::outcome::check_outcomes(trace));
+    out
+}
+
+/// The runner's rule of docs/model-needs.md: "at least one step per
+/// change that a reader of the disk could see ... two visible changes
+/// must not" share one. The guard counts a step's losses by its shape
+/// ([`disk_change`]), and I4 is checked between steps, so a runner that
+/// puts a round's changes in one step could hide what they are (the
+/// review of 2026-11-28, finding 9). Reported as the runner's slip.
+#[must_use]
+pub fn check_one_disk_change_per_step(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let Some(device) = engine_device(&step.event) else {
+            continue;
+        };
+        let (Some(b), Some(a)) = (trace.before(i).device(device), step.after.device(device)) else {
+            continue;
+        };
+        if disk_change(&b.tree, &a.tree) == DiskChange::Several {
+            out.push(violation(
+                Guarantee::Runner,
+                i,
+                Some(device),
+                None,
+                "one visible change of the disk per engine step (docs/model-needs.md)".into(),
+                "several changes in one step".into(),
+            ));
+        }
+    }
     out
 }
 
@@ -497,9 +531,10 @@ fn removable_items(before: &Snapshot, device: &str, path: &str) -> Vec<(String, 
     d.listed
         .iter()
         .filter_map(|(at, code)| match at {
-            ListedAt::Device(p) if code == "no_trash" && nfc_path(p) == path => {
-                d.tree.hash_at(p).map(|h| (device.to_string(), path.clone(), h.clone()))
-            }
+            ListedAt::Device(p) if code == "no_trash" && nfc_path(p) == path => d
+                .tree
+                .hash_at(p)
+                .map(|h| (device.to_string(), path.clone(), h.clone())),
             _ => None,
         })
         .collect()
@@ -4038,6 +4073,9 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
 /// mount: the unit R1 counts in.
 type Counted = BTreeMap<(&'static str, String), usize>;
 
+/// What one step changed for the guard: (side, mount, files).
+type Changes = Vec<(&'static str, String, usize)>;
+
 /// The quiet that ends a mass-change count (Maintainer's option (b) of R1;
 /// the lead: "at least 86,400 s with no counted removal or overwrite in
 /// that mount and side"), in microseconds of the device's elapsed time.
@@ -4150,7 +4188,9 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     g.quiet_days_end_all(elapsed(&step.after, device));
                 }
                 let start = *g.run_start.get_or_insert(i);
-                let changed = changed_files(before, &step.after, device);
+                let (mut changed, waiting) = changed_files(before, &step.after, device);
+                changed.extend(released(&mut g.waiting, before, &step.after, device));
+                g.waiting.extend(waiting);
                 g.quiet_days_end(&changed, elapsed(&step.after, device));
                 if let Some(approval) = &mut g.approval {
                     add(&mut approval.counted, changed);
@@ -4258,6 +4298,9 @@ struct Guard {
     /// Per mount and side, the device's elapsed time ([`elapsed`]) at its
     /// last counted change there.
     last_change: BTreeMap<(&'static str, String), (bool, i64)>,
+    /// Contents the device's disk lost into its temporary place, by
+    /// mount, until they leave it ([`released`]).
+    waiting: Vec<(Hash, String)>,
 }
 
 /// A confirmation's approved plan, while it runs.
@@ -4441,54 +4484,89 @@ fn past_thresholds(
 }
 
 /// The files an engine step of `device` deleted or overwrote, as (side,
-/// mount, count): per content, the paths of that side that lost it
-/// beyond those that newly hold it (a move and a conflict copy keep the
-/// old content at a new name; sixty files of one content deleted are
-/// sixty). Mounts by Hearth's tree before the step; a device's paths are
-/// read in NFC, as they stand for Hearth's.
-fn changed_files(
+/// mount, count), counted per path on the disk ([`disk_losses`]) and per
+/// entry on Hearth ([`hearth_losses`]): a move and a conflict copy keep
+/// the old content, sixty files of one content deleted are sixty, and an
+/// equal content arriving at another path cancels nothing (the review of
+/// 2026-11-28, finding 9). Mounts by Hearth's tree before the step; a
+/// device's paths are read in NFC, as they stand for Hearth's. Shared
+/// with the stand-in, which counts its own steps by it, so that the two
+/// judges cannot part (the review's note 19).
+#[must_use]
+pub fn files_changed_at(
     before: &Snapshot,
     after: &Snapshot,
     device: &str,
 ) -> Vec<(&'static str, String, usize)> {
-    let mut out = Vec::new();
-    let mut count = |side: &'static str, b: &PathTree, a: &PathTree| {
-        // content -> (mount -> paths that lost it), and how many paths
-        // newly hold it.
-        let mut lost: BTreeMap<&Hash, BTreeMap<String, usize>> = BTreeMap::new();
-        let mut gained: BTreeMap<&Hash, usize> = BTreeMap::new();
-        for (p, k) in &b.entries {
-            if let Some(h) = k.hash()
-                && a.hash_at(p) != Some(h)
-            {
-                let mount = before
-                    .server
-                    .mount_of(&nfc_path(p))
-                    .map_or_default(|(m, _)| m.clone());
-                *lost.entry(h).or_default().entry(mount).or_insert(0) += 1;
-            }
-        }
-        for (p, k) in &a.entries {
-            if let Some(h) = k.hash()
-                && b.hash_at(p) != Some(h)
-            {
-                *gained.entry(h).or_insert(0) += 1;
-            }
-        }
-        for (h, by_mount) in lost {
-            let mut spare = gained.get(h).copied().unwrap_or(0);
-            for (mount, n) in by_mount {
-                let kept = n.min(spare);
-                spare -= kept;
-                if n > kept {
-                    out.push((side, mount, n - kept));
-                }
-            }
-        }
+    changed_files(before, after, device).0
+}
+
+/// [`files_changed_at`], and apart from it the disk's losses whose
+/// content went to the engine's temporary name at this step (3.7: the
+/// old file waits there for its check, R24), by (content, mount): not
+/// counted until it leaves the temporary place other than back to a
+/// real name (a conflict copy, or a delete's way back).
+fn changed_files(
+    before: &Snapshot,
+    after: &Snapshot,
+    device: &str,
+) -> (Changes, Vec<(Hash, String)>) {
+    let mount = |p: &str| {
+        before
+            .server
+            .mount_of(&nfc_path(p))
+            .map_or_default(|(m, _)| m.clone())
     };
+    let mut counted: Counted = Counted::new();
+    let mut waiting = Vec::new();
     if let (Some(b), Some(a)) = (before.device(device), after.device(device)) {
-        count("device", &b.tree, &a.tree);
+        for (p, h) in disk_losses(&b.tree, &a.tree) {
+            if a.temporary.contains(&h) && !b.temporary.contains(&h) {
+                waiting.push((h, mount(&p)));
+            } else {
+                *counted.entry(("device", mount(&p))).or_insert(0) += 1;
+            }
+        }
     }
-    count("hearth", &before.server.tree, &after.server.tree);
+    for (p, _) in hearth_losses(&before.server.tree, &after.server.tree) {
+        *counted.entry(("hearth", mount(&p))).or_insert(0) += 1;
+    }
+    let out = counted
+        .into_iter()
+        .map(|((side, mount), n)| (side, mount, n))
+        .collect();
+    (out, waiting)
+}
+
+/// Of the contents waiting under a temporary name (`waiting`, by content
+/// and mount), those that left it at this step without coming back to a
+/// real name on the disk: taken away after their check, so counted now
+/// (3.7 step 5). Those kept come back at a path that did not hold them
+/// before the step (a conflict copy beside the target, or the delete's
+/// way back) and count nothing.
+fn released(
+    waiting: &mut Vec<(Hash, String)>,
+    before: &Snapshot,
+    after: &Snapshot,
+    device: &str,
+) -> Vec<(&'static str, String, usize)> {
+    let (Some(b), Some(a)) = (before.device(device), after.device(device)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for h in b.temporary.difference(&a.temporary) {
+        let Some(at) = waiting.iter().position(|(w, _)| w == h) else {
+            continue;
+        };
+        let (_, mount) = waiting.remove(at);
+        let back = a
+            .tree
+            .entries
+            .iter()
+            .any(|(p, k)| k.hash() == Some(h) && b.tree.hash_at(p) != Some(h));
+        if !back {
+            out.push(("device", mount, 1));
+        }
+    }
     out
 }

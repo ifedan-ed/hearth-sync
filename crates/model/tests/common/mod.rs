@@ -26,6 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hearth_sync_model::apply::{Namespace, apply_act, lookup};
+use hearth_sync_model::check::{
+    CheckConfig, QUIET_DAY_US, disk_losses, files_changed_at, hearth_losses,
+};
 use hearth_sync_model::name::{Stamp, conflict_name, name_key, nfc, swap_name, volume_key};
 use hearth_sync_model::reconcile::{
     CopyReason, DeviceContext, Listing, MountRule, Settled, perms, reconcile,
@@ -1549,7 +1552,7 @@ impl World {
             self.commit(name, s.base, listed);
             return false;
         }
-        let planned = self.mass_counts(&dev.tree, &s.device, &self.server, &s.server);
+        let planned = self.mass_counts(name, &dev.tree, &s, &self.server);
         if self.mass_change(&dev, &planned) {
             // The plan was judged on the counts after any quiet day; they
             // stay so while the pause asks.
@@ -1557,7 +1560,7 @@ impl World {
                 .mass
                 .last_change
                 .keys()
-                .filter(|key| self.quiet_day_since(&dev, key))
+                .filter(|key| self.quiet_day_since(&dev, key, self.time))
                 .cloned()
                 .collect();
             if let Some(d) = self.devs.get_mut(name) {
@@ -1607,6 +1610,7 @@ impl World {
         // What the round really changes is counted for the guard, also
         // when a refused write cuts it short (R1W: counts run on).
         let server_before = self.server.clone();
+        let first_step = self.trace.steps.len();
         // A write refused for its epoch ends the round: its operation is
         // dropped, and the next round resyncs (sync-api 6.8, 8.1).
         let pushed = self.push_to_server(name, &s);
@@ -1620,11 +1624,11 @@ impl World {
             }
         }
         let Some(uploads) = pushed else {
-            self.count_round(name, &dev.tree, &server_before);
+            self.count_round(name, first_step);
             return true;
         };
         self.pull_to_device(name, &dev, &s);
-        self.count_round(name, &dev.tree, &server_before);
+        self.count_round(name, first_step);
         if let Some(d) = self.devs.get_mut(name) {
             d.remote_view = self.server.to_paths_with_ids();
             let mut listed = d.listed.clone();
@@ -2545,91 +2549,65 @@ impl World {
         }
     }
 
-    /// The files deleted or overwritten from `tree_before` to `tree_after`
-    /// (the device) and from `server_before` to `server_after` (Hearth),
-    /// per side (`true`: Hearth) and per mount (the one each path is in),
-    /// counted step by step as the checker counts them (R1W: "the
-    /// stand-in and the generator count the same"). A content that leaves
-    /// a path counts unless a new path takes it in at the same step: a
-    /// move, a conflict copy. Sixty files of one content deleted count
-    /// sixty.
-    ///
-    /// The steps are the round's own: on the device, first the moves and
-    /// removals ([`moved_shape`]), then the contents put in place; on
-    /// Hearth, each write alone, so only an entry's own move keeps its
-    /// content. Compared across the whole round instead, a file deleted
-    /// and the same content arriving at another name later in the round
-    /// (a copy made elsewhere, then the original deleted) would cancel,
-    /// and the round would pass the line without a pause (seed 1343).
+    /// The files the round planned in `s` would delete or overwrite, from
+    /// the device's disk `tree_before` and Hearth's `server_before`, per
+    /// side (`true`: Hearth) and per mount, counted step by step as the
+    /// checker counts them (R1W: "the stand-in and the generator count the
+    /// same"; one function for both, `check::disk_losses` and
+    /// `check::hearth_losses`, the review's note 19). On the device, the
+    /// round's own steps, one visible change each ([`Self::move_stages`],
+    /// [`Self::fill_stages`]), each path by itself: only the move of that
+    /// item and a replace that keeps a conflict copy keep a content (the
+    /// review of 2026-11-28, finding 9). On Hearth by entry: a file counts
+    /// when its entry goes or its content changes, wherever it moved
+    /// (seed 1343: compared across the whole round, a delete was cancelled
+    /// by its content arriving elsewhere later).
     fn mass_counts(
         &self,
+        name: &str,
         tree_before: &IdTree,
-        tree_after: &IdTree,
+        s: &Settled,
         server_before: &IdTree,
-        server_after: &IdTree,
     ) -> BTreeMap<(bool, String), usize> {
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
         let mut changed: BTreeMap<(bool, String), usize> = BTreeMap::new();
-        // One step of the device's disk, by path and content.
-        let mut step = |before: PathTree, after: PathTree| {
-            let mut lost: BTreeMap<Hash, BTreeMap<String, usize>> = BTreeMap::new();
-            let mut gained: BTreeMap<Hash, usize> = BTreeMap::new();
-            for (p, k) in &before.entries {
-                if let Some(h) = k.hash()
-                    && after.hash_at(p) != Some(h)
-                {
-                    *lost
-                        .entry(h.clone())
-                        .or_default()
-                        .entry(mount(p))
-                        .or_insert(0) += 1;
-                }
+        let mut stages = self.move_stages(name, tree_before, &moved_shape(tree_before, &s.device));
+        let placed = stages
+            .last()
+            .cloned()
+            .unwrap_or_else(|| tree_before.clone());
+        stages.extend(
+            Self::fill_stages(&placed, &s.device, s)
+                .into_iter()
+                .map(|(stage, _)| stage),
+        );
+        let mut prev = tree_before.to_paths();
+        for stage in stages {
+            let next = stage.to_paths();
+            for (p, _) in disk_losses(&prev, &next) {
+                *changed.entry((false, mount(&p))).or_insert(0) += 1;
             }
-            for (p, k) in &after.entries {
-                if let Some(h) = k.hash()
-                    && before.hash_at(p) != Some(h)
-                {
-                    *gained.entry(h.clone()).or_insert(0) += 1;
-                }
-            }
-            for (h, by_mount) in lost {
-                let mut spare = gained.get(&h).copied().unwrap_or(0);
-                for (m, n) in by_mount {
-                    let kept = n.min(spare);
-                    spare -= kept;
-                    if n > kept {
-                        *changed.entry((false, m)).or_insert(0) += n - kept;
-                    }
-                }
-            }
-        };
-        let moved = moved_shape(tree_before, tree_after);
-        step(tree_before.to_paths(), moved.to_paths());
-        step(moved.to_paths(), tree_after.to_paths());
-        // Hearth: each write is a step of its own, and the one write that
-        // takes a content to a new path is the move of its own entry. So
-        // a file counts when its entry goes or its content changes,
-        // wherever the entry moved, at the mount it was in.
-        for (id, was) in &server_before.nodes {
-            let Some(h) = was.kind.hash() else { continue };
-            let kept = server_after
-                .get(*id)
-                .is_some_and(|now| now.kind.hash() == Some(h));
-            if !kept && let Some(p) = server_before.path(*id) {
-                *changed.entry((true, mount(&p.join("/")))).or_insert(0) += 1;
-            }
+            prev = next;
+        }
+        for (p, _) in hearth_losses(
+            &server_before.to_paths_with_ids(),
+            &s.server.to_paths_with_ids(),
+        ) {
+            *changed.entry((true, mount(&p))).or_insert(0) += 1;
         }
         changed
     }
 
     /// The sides and mounts whose count in `counted` passes both of the
     /// guard's thresholds (3.11: above 50 and above a quarter of the
-    /// mount's files in the synced tree `base`).
+    /// mount's files in the synced tree `base`), with the checker's own
+    /// settings (`CheckConfig::plan_defaults`, the review's note 19).
     fn past_thresholds(
         &self,
         base: &IdTree,
         counted: &BTreeMap<(bool, String), usize>,
     ) -> Vec<(bool, String)> {
+        let cfg = CheckConfig::plan_defaults();
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
         let synced = base.to_paths();
         counted
@@ -2641,7 +2619,7 @@ impl World {
                     .filter(|(p, k)| !k.is_folder() && mount(p) == *m)
                     .count()
                     .max(1);
-                **n > 50 && **n * 4 > total
+                **n > cfg.mass_files && **n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -2661,7 +2639,7 @@ impl World {
         }
         let mut total = dev.mass.counted.clone();
         for (key, n) in planned {
-            if self.quiet_day_since(dev, key) {
+            if self.quiet_day_since(dev, key, self.time) {
                 total.remove(key);
             }
             *total.entry(key.clone()).or_insert(0) += n;
@@ -2672,59 +2650,75 @@ impl World {
             .any(|key| planned.get(key).is_some_and(|n| *n > 0))
     }
 
-    /// Whether a quiet day has passed on the device since its last counted
-    /// change at side and mount `key` (R1, option (b): at least 86,400 s).
-    fn quiet_day_since(&self, dev: &Dev, key: &(bool, String)) -> bool {
+    /// Whether a quiet day has passed on the device by Hearth's clock
+    /// `now` since its last counted change at side and mount `key` (R1,
+    /// option (b): at least `QUIET_DAY_US`).
+    fn quiet_day_since(&self, dev: &Dev, key: &(bool, String), now: i64) -> bool {
         self.mutant != Mutant::MassCountIgnoresQuietDay
             && dev
                 .mass
                 .last_change
                 .get(key)
-                .is_some_and(|then| self.time - then >= 86_400 * 1_000_000)
+                .is_some_and(|then| now - then >= QUIET_DAY_US)
     }
 
-    /// Adds what the round of `name` changed (from the device's tree
-    /// `tree_before` and Hearth's `server_before`) to its guard's counts,
-    /// or to the approved plan's while one runs.
-    fn count_round(&mut self, name: &str, tree_before: &IdTree, server_before: &IdTree) {
-        let Some(dev) = self.devs.get(name) else {
-            return;
-        };
-        let changed = self.mass_counts(tree_before, &dev.tree, server_before, &self.server);
-        // A quiet day since the last counted change of a side and mount
-        // ends its count before this round's is added (R1, option (b)).
-        // Not while a confirmation's plan runs: a pause already asking
-        // never runs out (R1, the quiet day).
-        let quiet: Vec<(bool, String)> = changed
-            .iter()
-            .filter(|(key, n)| {
-                **n > 0 && dev.mass.approval.is_none() && self.quiet_day_since(dev, key)
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        if quiet
-            .iter()
-            .any(|key| dev.mass.counted.get(key).is_some_and(|n| *n > 0))
-        {
-            self.cells
-                .insert("rule:R1 a quiet day ends the count".into());
-        }
-        let now = self.time;
-        if let Some(d) = self.devs.get_mut(name) {
-            for key in &quiet {
-                d.mass.counted.remove(key);
+    /// Adds what the round of `name` changed to its guard's counts, or to
+    /// the approved plan's while one runs: its own steps as recorded from
+    /// step `first` on, each read as the checker reads it
+    /// (`check::files_changed_at`), at the time of that step (the review
+    /// of 2026-11-28, note 18: the quiet day was timed at the round's end).
+    fn count_round(&mut self, name: &str, first: usize) {
+        for i in first..self.trace.steps.len() {
+            if !matches!(&self.trace.steps[i].event, Event::Engine { device, .. } if device == name)
+            {
+                continue;
             }
-            for (key, n) in &changed {
-                if *n > 0 {
-                    d.mass.last_change.insert(key.clone(), now);
-                }
-            }
-            let counted = match &mut d.mass.approval {
-                Some(approval) => &mut approval.counted,
-                None => &mut d.mass.counted,
+            let before = if i == 0 {
+                &self.trace.start
+            } else {
+                &self.trace.steps[i - 1].after
             };
-            for (key, n) in changed {
-                *counted.entry(key).or_insert(0) += n;
+            let after = &self.trace.steps[i].after;
+            let now = after.time;
+            let changed: Vec<((bool, String), usize)> = files_changed_at(before, after, name)
+                .into_iter()
+                .map(|(side, mount, n)| ((side == "hearth", mount), n))
+                .collect();
+            let Some(dev) = self.devs.get(name) else {
+                return;
+            };
+            // A quiet day since the last counted change of a side and mount
+            // ends its count before this step's is added (R1, option (b)).
+            // Not while a confirmation's plan runs: a pause already asking
+            // never runs out (R1, the quiet day).
+            let quiet: Vec<(bool, String)> = changed
+                .iter()
+                .filter(|(key, n)| {
+                    *n > 0 && dev.mass.approval.is_none() && self.quiet_day_since(dev, key, now)
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            if quiet
+                .iter()
+                .any(|key| dev.mass.counted.get(key).is_some_and(|n| *n > 0))
+            {
+                self.cells
+                    .insert("rule:R1 a quiet day ends the count".into());
+            }
+            if let Some(d) = self.devs.get_mut(name) {
+                for key in &quiet {
+                    d.mass.counted.remove(key);
+                }
+                let counted = match &mut d.mass.approval {
+                    Some(approval) => &mut approval.counted,
+                    None => &mut d.mass.counted,
+                };
+                for (key, n) in changed {
+                    if n > 0 {
+                        d.mass.last_change.insert(key.clone(), now);
+                        *counted.entry(key).or_insert(0) += n;
+                    }
+                }
             }
         }
     }
@@ -3248,38 +3242,211 @@ impl World {
         kept
     }
 
+    /// The moves, removals and new folders of a round on the device's
+    /// disk, from `now` to `kept` ([`moved_shape`]), one visible change
+    /// per stage (docs/model-needs.md: "two visible changes must not"
+    /// share a step; the review of 2026-11-28, finding 9: the guard reads
+    /// a step by its shape, and a round in one step hid what it did).
+    /// An item goes when nothing that stays is left in it; an item moves
+    /// or a folder is made when its folder is there and its name free as
+    /// the volume compares names; a circle of names goes through a
+    /// transient name (R53) when nothing else can move.
+    fn move_stages(&self, name: &str, now: &IdTree, kept: &IdTree) -> Vec<IdTree> {
+        let Some(dev) = self.devs.get(name) else {
+            return Vec::new();
+        };
+        let volume = dev.ctx.volume;
+        let mut cur = now.clone();
+        let adopted = Self::adopt_folders(&mut cur, kept, volume);
+        let mut out = Vec::new();
+        if adopted && cur == *kept {
+            // Only identities changed: one step that a reader of the disk
+            // cannot tell from none.
+            out.push(cur.clone());
+            return out;
+        }
+        // Each pass makes one change; the bound guards against a fault of
+        // this stand-in (every node moves at most twice, once aside).
+        for _ in 0..=2 * (now.nodes.len() + kept.nodes.len()) + 1 {
+            let removable = cur.nodes.iter().find_map(|(id, n)| {
+                let top = n.parent == ROOT || kept.has(n.parent) || !cur.has(n.parent);
+                (top && !kept.has(*id) && cur.subtree(*id).iter().all(|below| !kept.has(*below)))
+                    .then_some(*id)
+            });
+            if let Some(id) = removable {
+                for gone in cur.subtree(id) {
+                    cur.nodes.remove(&gone);
+                }
+                out.push(cur.clone());
+                continue;
+            }
+            let pending: Vec<NodeId> = kept
+                .nodes
+                .iter()
+                .filter(|(id, want)| {
+                    cur.get(**id)
+                        .is_none_or(|n| n.parent != want.parent || n.name != want.name)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if pending.is_empty() {
+                return out;
+            }
+            let free = |cur: &IdTree, id: NodeId, parent: NodeId, n: &str| {
+                let key = volume_key(volume, n);
+                (parent == ROOT || cur.has(parent))
+                    && !cur.subtree(id).contains(&parent)
+                    && !cur.nodes.iter().any(|(other, o)| {
+                        *other != id && o.parent == parent && volume_key(volume, &o.name) == key
+                    })
+            };
+            let ready = pending.iter().copied().find(|id| {
+                let want = &kept.nodes[id];
+                free(&cur, *id, want.parent, &want.name)
+            });
+            if let Some(id) = ready {
+                let want = &kept.nodes[&id];
+                let kind = cur.get(id).map_or(Kind::Folder, |n| n.kind.clone());
+                cur.insert(id, want.parent, &want.name, kind);
+            } else {
+                // Nothing can go: a name is held by an item that must
+                // leave it first, in a circle of names (R53) or as a
+                // folder that goes once what stays in it is out (seed
+                // 49: a share's folder back under a new id). That item
+                // steps aside under a transient name in its folder.
+                let blocker = pending.iter().find_map(|p| {
+                    let want = &kept.nodes[p];
+                    if want.parent != ROOT && !cur.has(want.parent) {
+                        return None;
+                    }
+                    let key = volume_key(volume, &want.name);
+                    cur.nodes
+                        .iter()
+                        .find(|(o, n)| {
+                            *o != p && n.parent == want.parent && volume_key(volume, &n.name) == key
+                        })
+                        .map(|(o, n)| (*o, n.clone()))
+                });
+                let Some((id, here)) = blocker else {
+                    panic!("the stand-in cannot place {pending:?} on {name}'s disk");
+                };
+                let stamp = Stamp::local(self.time, dev.ctx.utc_offset_secs);
+                let transient = (1..=u32::MAX)
+                    .map(|n| swap_name(&here.name, name, stamp, n, 250))
+                    .find(|t| free(&cur, id, here.parent, t))
+                    .unwrap_or_default();
+                cur.insert(id, here.parent, &transient, here.kind.clone());
+            }
+            out.push(cur.clone());
+        }
+        panic!("the stand-in did not finish the moves on {name}'s disk");
+    }
+
+    /// "Two folders become one" (3.5 creation rows, R43, R44): where the
+    /// round makes a new folder at the very place of a folder of the disk
+    /// that it takes away, the disk's folder is that folder; the stand-in
+    /// keeps trees by id, so the disk's folder takes the new id, and what
+    /// is in it stays where it is (seed 10544: a folder kept for what it
+    /// holds joins Hearth's folder of its name; taken away and made again
+    /// step by step, a listed file in it would have moved). Returns whether
+    /// any folder took a new id.
+    fn adopt_folders(
+        cur: &mut IdTree,
+        kept: &IdTree,
+        volume: hearth_sync_model::name::Volume,
+    ) -> bool {
+        let mut adopted = false;
+        // Each pass adopts one folder; a folder above goes first.
+        for _ in 0..=kept.nodes.len() {
+            let pair = kept.nodes.iter().find_map(|(new, want)| {
+                if cur.has(*new) || !want.kind.is_folder() {
+                    return None;
+                }
+                let key = volume_key(volume, &want.name);
+                cur.nodes
+                    .iter()
+                    .find(|(old, n)| {
+                        !kept.has(**old)
+                            && n.kind.is_folder()
+                            && n.parent == want.parent
+                            && volume_key(volume, &n.name) == key
+                    })
+                    .map(|(old, _)| (*old, *new))
+            });
+            let Some((old, new)) = pair else {
+                return adopted;
+            };
+            if let Some(node) = cur.nodes.remove(&old) {
+                cur.nodes.insert(new, node);
+            }
+            for n in cur.nodes.values_mut() {
+                if n.parent == old {
+                    n.parent = new;
+                }
+            }
+            adopted = true;
+        }
+        adopted
+    }
+
+    /// The contents of a round put in place on the device's disk, from
+    /// `now` (every item at its place) to `finished`, one visible change
+    /// per stage: a download put in place, or a replace swapped with the
+    /// conflict copy that keeps the old content (3.7 steps 4 and 5).
+    /// Each stage with the nodes it changed.
+    fn fill_stages(now: &IdTree, finished: &IdTree, s: &Settled) -> Vec<(IdTree, Vec<NodeId>)> {
+        let mut cur = now.clone();
+        let mut out = Vec::new();
+        let changing: Vec<NodeId> = finished
+            .nodes
+            .iter()
+            .filter(|(id, n)| cur.get(**id) != Some(*n))
+            .map(|(id, _)| *id)
+            .collect();
+        let mut done: BTreeSet<NodeId> = BTreeSet::new();
+        for id in &changing {
+            if done.contains(id) {
+                continue;
+            }
+            let mut group = vec![*id];
+            // The copy that keeps this item's old content goes with it.
+            for c in &s.copies {
+                if c.from == *id && c.id != *id && changing.contains(&c.id) && !now.has(c.id) {
+                    group.push(c.id);
+                }
+            }
+            // A copy waits for its item's swap.
+            if s.copies.iter().any(|c| {
+                c.id == *id && c.from != *id && changing.contains(&c.from) && !now.has(*id)
+            }) {
+                continue;
+            }
+            for g in &group {
+                if let Some(n) = finished.get(*g) {
+                    cur.nodes.insert(*g, n.clone());
+                }
+                done.insert(*g);
+            }
+            out.push((cur.clone(), group));
+        }
+        out
+    }
+
     /// Makes the device's side of the outcome in the order of sync.md
-    /// 3.7: first what moves and what goes, then the downloads, then every
-    /// new content put in place at once. A file whose content is replaced
-    /// keeps its old content at its name until that last step, where old
-    /// and new are swapped and the old one examined and taken away (3.7
-    /// steps 4 and 5: a reader of the path sees the whole old content or
-    /// the whole new one, never nothing). What goes is unlinked where
-    /// Hearth has it, and put in the computer's trash where Hearth keeps
-    /// nothing of it (R52).
+    /// 3.7: first what moves and what goes, then the downloads, then each
+    /// new content put in place. A file whose content is replaced keeps
+    /// its old content at its name until its own swap, where old and new
+    /// are swapped and the old one examined and taken away (3.7 steps 4
+    /// and 5: a reader of the path sees the whole old content or the
+    /// whole new one, never nothing). What goes is unlinked where Hearth
+    /// has it, and put in the computer's trash where Hearth keeps nothing
+    /// of it (R52). Every visible change is a step of its own
+    /// (docs/model-needs.md).
     // The steps of 3.7 in order, with each mutant's defect at the step
     // it breaks.
     #[allow(clippy::too_many_lines)]
     fn pull_to_device(&mut self, name: &str, dev: &Dev, s: &Settled) {
         let kept = moved_shape(&dev.tree, &s.device);
-        // (entry, content) of the files that go, and of those replaced.
-        let mut removed: Vec<(NodeId, Hash)> = Vec::new();
-        let mut replaced: Vec<(NodeId, Hash)> = Vec::new();
-        for (id, after) in &s.device.nodes {
-            if let Some(now) = dev.tree.get(*id)
-                && !now.kind.same_content(&after.kind)
-                && let Some(h) = now.kind.hash()
-            {
-                replaced.push((*id, h.clone()));
-            }
-        }
-        for (id, now) in &dev.tree.nodes {
-            if !s.device.has(*id)
-                && let Some(h) = now.kind.hash()
-            {
-                removed.push((*id, h.clone()));
-            }
-        }
         // What is still on the disk afterwards needs no place: the same
         // device under another name (I1).
         let stays: BTreeSet<Hash> = s
@@ -3303,11 +3470,13 @@ impl World {
                 .collect::<Vec<_>>()
         };
         if kept != dev.tree {
-            // The synced tree follows the moves in the same step (a move
-            // is committed with its own record, sync.md 3.7 step 6), with
-            // the contents still as they were synced: a file moved and
+            // The synced tree follows the moves at the last of them (a
+            // move is committed with its own record, sync.md 3.7 step 6),
+            // with the contents still as they were synced: a file moved and
             // then replaced is known as synced at its new place when the
             // replace comes (I2 reads the synced tree there; seed 3083).
+            // Not before the last: a row leaves with its file, never ahead
+            // of it (I1 finds a removed file's entry by its row).
             let mut moved_base = IdTree::new();
             for (id, after) in &s.base.nodes {
                 match dev.base.get(*id) {
@@ -3329,28 +3498,45 @@ impl World {
                     None => {}
                 }
             }
-            let trashed = trash_of(self, &dev.tree, &removed, false);
-            let mutant = self.mutant;
-            let on_hearth = &self.ever_on_hearth;
-            if let Some(d) = self.devs.get_mut(name) {
-                d.tree = kept;
-                d.base = moved_base;
-                // The rows written here are of the round's outcome: a node
-                // that is an entry of Hearth's by now is that entry (its
-                // alias ends with this write of its row, not at the commit
-                // after it; seed 5492: an edit under a name Hearth moved out
-                // of sync went up as a new entry, and its row, shown at this
-                // step, still named the old one).
-                d.aliases.retain(|new, _| !on_hearth.contains(new));
-                d.trash.extend(trashed);
-                if mutant == Mutant::KeepsCopies {
-                    d.recovered.extend(removed.iter().map(|(_, h)| h.clone()));
+            let stages = self.move_stages(name, &dev.tree, &kept);
+            let last = stages.len().saturating_sub(1);
+            let mut prev = dev.tree.clone();
+            for (k, stage) in stages.into_iter().enumerate() {
+                let removed: Vec<(NodeId, Hash)> = prev
+                    .nodes
+                    .iter()
+                    .filter(|(id, _)| !stage.has(**id))
+                    .filter_map(|(id, n)| n.kind.hash().map(|h| (*id, h.clone())))
+                    .collect();
+                let trashed = trash_of(self, &prev, &removed, false);
+                let mutant = self.mutant;
+                let on_hearth = &self.ever_on_hearth;
+                if let Some(d) = self.devs.get_mut(name) {
+                    d.tree = stage.clone();
+                    if k == last {
+                        d.base = moved_base.clone();
+                        // The rows written here are of the round's outcome:
+                        // a node that is an entry of Hearth's by now is that
+                        // entry (its alias ends with this write of its row,
+                        // not at the commit after it; seed 5492: an edit
+                        // under a name Hearth moved out of sync went up as
+                        // a new entry, and its row, shown at this step,
+                        // still named the old one).
+                        d.aliases.retain(|new, _| !on_hearth.contains(new));
+                    }
+                    d.trash.extend(trashed);
+                    if mutant == Mutant::KeepsCopies {
+                        d.recovered.extend(removed.iter().map(|(_, h)| h.clone()));
+                    }
                 }
+                let what = if removed.is_empty() && prev.nodes.len() <= stage.nodes.len() {
+                    "moved"
+                } else {
+                    "took away what goes"
+                };
+                self.engine(name, EngineAction::Disk(what.into()));
+                prev = stage;
             }
-            self.engine(
-                name,
-                EngineAction::Disk("moved, and took away what goes".into()),
-            );
         }
         let incoming: Vec<(String, NodeId, Hash)> = s
             .device
@@ -3493,25 +3679,34 @@ impl World {
                 }
             }
         }
-        let at_swap = self.devs.get(name).map_or_default(|d| d.tree.clone());
-        let trashed = trash_of(self, &at_swap, &replaced, true);
-        let mutant = self.mutant;
-        if let Some(d) = self.devs.get_mut(name) {
-            let changes = d.tree != finished;
-            d.tree = finished;
-            if mutant == Mutant::LeavesUnsyncedInTemp {
-                d.temporary.extend(replaced.iter().map(|(_, h)| h.clone()));
-            } else {
-                d.trash.extend(trashed);
+        let now = self.devs.get(name).map_or_default(|d| d.tree.clone());
+        for (stage, group) in Self::fill_stages(&now, &finished, s) {
+            let at_swap = self.devs.get(name).map_or_default(|d| d.tree.clone());
+            // The files this stage replaces, with the content they held.
+            let replaced: Vec<(NodeId, Hash)> = group
+                .iter()
+                .filter_map(|id| {
+                    let old = at_swap.get(*id)?;
+                    let new = stage.get(*id)?;
+                    let h = old.kind.hash()?;
+                    (!old.kind.same_content(&new.kind)).then(|| (*id, h.clone()))
+                })
+                .collect();
+            let trashed = trash_of(self, &at_swap, &replaced, true);
+            let mutant = self.mutant;
+            if let Some(d) = self.devs.get_mut(name) {
+                d.tree = stage;
+                if mutant == Mutant::LeavesUnsyncedInTemp {
+                    d.temporary.extend(replaced.iter().map(|(_, h)| h.clone()));
+                } else {
+                    d.trash.extend(trashed);
+                }
+                if mutant == Mutant::KeepsCopies {
+                    d.recovered.extend(replaced.iter().map(|(_, h)| h.clone()));
+                }
             }
-            if mutant == Mutant::KeepsCopies {
-                d.recovered.extend(replaced.iter().map(|(_, h)| h.clone()));
-            }
-            if !changes {
-                return;
-            }
+            self.engine(name, EngineAction::Disk("put in place".into()));
         }
-        self.engine(name, EngineAction::Disk("put in place".into()));
     }
 }
 

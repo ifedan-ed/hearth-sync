@@ -1347,7 +1347,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     && before.server.tree.get(p).is_none()
                     && crate::name::parse_conflict_name(crate::tree::base_name(p)).is_some()
                 {
-                    let made = restore_copies.entry((dev.to_string(), h.clone())).or_insert(0);
+                    let made = restore_copies
+                        .entry((dev.to_string(), h.clone()))
+                        .or_insert(0);
                     if *made < held.get(h).copied().unwrap_or(0) {
                         *made += 1;
                         let n = may.get(h).copied().unwrap_or(0) + 1;
