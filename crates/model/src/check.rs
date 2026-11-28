@@ -3353,7 +3353,7 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
             deleted.settled(&step.after);
         }
         if let Some(dev) = engine_device(&step.event) {
-            out.extend(touched_listed_items(trace, i, dev));
+            out.extend(touched_listed_items(trace, i, dev, &history));
             out.extend(outside_sync_touched(trace, i, dev));
             out.extend(listed_gone_while_present(trace, i, dev, &history));
             out.extend(departed.touched(trace, i, dev));
@@ -4009,7 +4009,7 @@ fn moved_back(b: &DeviceView, a: &DeviceView, listed: &str, p: &str, kind: &Kind
 ///   other end of an item kept back on the device, is not written by
 ///   this device. (One listed for an engine name is outside sync, which
 ///   [`outside_sync_touched`] holds every device to.)
-fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
+fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -> Vec<Violation> {
     let mut out = Vec::new();
     let step = &trace.steps[i];
     let (Some(was), Some(now)) = (trace.before(i).device(dev), step.after.device(dev)) else {
@@ -4037,10 +4037,30 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
         // it: the device has nothing of it to send, and a rename that
         // makes it fit is what 3.8 forbids. Everything else is held only
         // while it stays listed through this run.
+        // But only while its reason holds (the lead's ruling on the
+        // simulator's seed 43, as on seed 9779): once the clash is gone
+        // (the person deleted the other spelling), 3.5's creation row
+        // applies at the exact name, and the item may step aside on
+        // Hearth like any other.
         let always = match (at, reason) {
             // (Unless the device holds the waiting item under another
             // name: then its content goes on syncing, R10.)
-            (ListedAt::Hearth(path), Reason::NameClash) => !listings.hearth_end_of_pair(path),
+            (ListedAt::Hearth(path), Reason::NameClash) => {
+                !listings.hearth_end_of_pair(path)
+                    && trace.scenario.device(dev).is_some_and(|spec| {
+                        crate::listing::is_true(
+                            at,
+                            code,
+                            &Facts {
+                                device_name: dev,
+                                volume: spec.volume,
+                                device: was,
+                                server: &trace.before(i).server,
+                                history,
+                            },
+                        )
+                    })
+            }
             _ => false,
         };
         if !always && !still.contains_key(at) {

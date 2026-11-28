@@ -6237,3 +6237,81 @@ settle
 "#,
     );
 }
+
+/// The simulator's seed 43 (E41), the lead's ruling (I10 reported
+/// wrongly; a checker fault): a `name_clash` listing lasts only while its
+/// reason holds, as on seed 9779. Desk's `K\u{212a}` (the Kelvin sign) is
+/// one name with Hearth's `kk` on APFS only, so Hearth's `kk` waits,
+/// listed `name_clash`. Offline, Desk's person deletes their file and
+/// makes a folder named exactly `kk`: the clash is gone, and 3.5's
+/// creation row applies at the exact name. Hearth's file steps aside as a
+/// conflict copy and the folder goes up. I10 held the waiting item for
+/// ever; it holds it now only while the listing is true.
+const SEED_E41: &str = r#"hearth-sync-scenario 1
+seed 43
+device "Desk" apfs +3600
+---
+"Desk" create "K\u{212a}" c12
+web create "kk" c13
+settle
+fault "Desk" offline
+"Desk" delete "kk"
+"Desk" mkdir "kk"
+fault "Desk" online
+settle
+"#;
+
+#[test]
+fn sim_seed_43_a_name_clash_ends_with_its_reason() {
+    passes_text(SEED_E41);
+    let t = run(
+        &Scenario::parse(SEED_E41).expect("the scenario"),
+        Mutant::None,
+    );
+    let last = &t.steps.last().expect("a step").after;
+    assert!(last.server.tree.get("kk").is_some_and(|k| k.is_folder()));
+}
+
+/// Its companion: while Desk still holds `K\u{212a}`, Hearth's `kk` waits,
+/// and Desk's rename of it to a conflict copy's name is reported (R42:
+/// it stays listed and untouched).
+#[test]
+fn sim_seed_43_companion_while_the_clash_holds_the_item_waits() {
+    use hearth_sync_model::trace::{
+        Condition, EngineAction, Outcome, Request, RequestKind, Step, Write, WriteOp,
+    };
+    let text = SEED_E41
+        .replace("fault \"Desk\" offline\n\"Desk\" delete \"kk\"\n\"Desk\" mkdir \"kk\"\nfault \"Desk\" online\nsettle\n", "");
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let mut after = t.steps.last().expect("a step").after.clone();
+    let id = after.server.tree.id_at("kk").expect("Hearth's kk");
+    let aside = "kk (conflict Desk, 2026-11-25 15.03.26)";
+    after.server.tree = edited(&after.server.tree, |tree| {
+        let k = tree.entries.remove("kk").expect("kk");
+        tree.ids.remove("kk");
+        tree.entries.insert(aside.into(), k);
+        tree.ids.insert(aside.into(), id);
+    });
+    t.steps.push(Step::new(
+        Event::Engine {
+            device: "Desk".into(),
+            action: EngineAction::Request(Request {
+                kind: RequestKind::Write(Write {
+                    op: WriteOp::Move(aside.into()),
+                    path: "kk".into(),
+                    entry: Some(id),
+                    condition: Some(Condition::Version("c13".into())),
+                    before: Some("c13".into()),
+                    epochs: None,
+                }),
+                outcome: Outcome::Done,
+            }),
+        },
+        after,
+    ));
+    assert!(
+        reported(&t, Guarantee::I10, "not written by this device"),
+        "{}",
+        all_found(&t)
+    );
+}
