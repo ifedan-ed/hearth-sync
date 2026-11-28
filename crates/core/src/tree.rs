@@ -686,11 +686,18 @@ pub enum ProblemKind {
     /// `scan_unavailable`): the upload waits, listed, and the slow timer
     /// tries it again (R46); downloads go on.
     ScanUnavailable,
+    /// In use: the disk refused a step of this item because another
+    /// program holds it open (a sharing violation), twice in a row (3.10,
+    /// at Hearth c609e721). Tried again on the slow timer and on any read
+    /// of its folder; nothing else waits for it (I10). A download waits
+    /// with its bytes in the engine's temporary folder and is never
+    /// written into the file while it is in use (I2).
+    InUse,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 26] = [
+    pub const ALL: [ProblemKind; 27] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -718,6 +725,7 @@ impl ProblemKind {
         ProblemKind::HoldsListed,
         ProblemKind::Denied,
         ProblemKind::ScanUnavailable,
+        ProblemKind::InUse,
     ];
 
     /// A stable small number for storage.
@@ -734,9 +742,10 @@ impl ProblemKind {
     }
 
     /// Whether the slow timer tries such an item again (3.10, R25): only
-    /// one that waits for something Hearth alone can end and no change on
-    /// the device announces, a lock, a full quota or a scanner that is
-    /// down (R46), and a transfer whose
+    /// one that waits for something no change announces: on Hearth a
+    /// lock, a full quota or a scanner that is down (R46); on the device a
+    /// file another program holds open (3.10's "in use": the program's
+    /// closing it tells no watcher); and a transfer whose
     /// bytes failed their hash check again and again (E13: the fault may
     /// be on the way and pass, with no change to tell). Every other listed
     /// item is planned again when it, or what it waits for, changes; an
@@ -748,6 +757,7 @@ impl ProblemKind {
             ProblemKind::Locked
                 | ProblemKind::Quota
                 | ProblemKind::ScanUnavailable
+                | ProblemKind::InUse
                 | ProblemKind::HashMismatch
         )
     }

@@ -2,6 +2,30 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: a file in use waits, listed, and is never written into (3.10, the lead)
+
+The lead's ruling, in the plan's 3.10 at Hearth c609e721: a file in use
+is a wait for a change. An item is listed `in_use` (`ProblemKind::InUse`,
+stored code 26) at the second refusal in a row for that reason, then
+tried again on the slow timer and on any hint for it (R46); no retry
+writes a download into a file in use (I2).
+
+- The first refusal is retried with the backoff: a file held open for a
+  moment (an editor saving, a virus scanner looking) passes.
+- The count is in memory, per node, and ends with any other outcome of a
+  step of that node. A restart costs one more try, never a loss.
+- A download keeps its verified bytes and waits before its swap, in the
+  journal, rather than being dropped and fetched again: the slow retry is
+  never a download (R46), so its next tries are the local swap alone,
+  and a device with a file open for days sends nothing for it. The price
+  is the temp file's room while it waits; Hearth's change of the entry,
+  or the person's edit, sends the download back to the planner as
+  before a swap.
+- The refused swap or rename is taken as "nothing moved": the disk's
+  exchange and rename are atomic by the `Fs` contract, and the engine
+  already relies on that for `Exists`. So no in-use file ever holds the
+  replaced file's window (R24) open while it waits.
+
 ## 2026-11-28: the mass-change count ends after a quiet day (R1, Maintainer)
 
 Maintainer chose R1's option (b), in his words "fewer questions": the count

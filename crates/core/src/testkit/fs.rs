@@ -121,6 +121,11 @@ pub struct FakeFs {
     /// anything below, is refused `InUse` until it is taken out again.
     /// Reads still work, as they do for a file opened for writing.
     pub in_use: Vec<LocalPath>,
+    /// Paths open elsewhere in a way that blocks reading them too (a file
+    /// opened without sharing, as some programs keep their data files): a
+    /// read of one of them, or of anything below, is refused `InUse`, as
+    /// are its renames and exchanges, until it is taken out again.
+    pub locked: Vec<LocalPath>,
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
     unflushed: Vec<Unflushed>,
@@ -170,6 +175,7 @@ impl FakeFs {
             fail_call: None,
             denied: Vec::new(),
             in_use: Vec::new(),
+            locked: Vec::new(),
             unflushed: Vec::new(),
             trash: Vec::new(),
             no_trash: None,
@@ -323,9 +329,14 @@ impl FakeFs {
         Ok(())
     }
 
-    /// `InUse` for a path at or below one of `in_use`.
+    /// `InUse` for a path at or below one of `in_use` or `locked`.
     fn check_in_use(&self, path: &LocalPath) -> FsResult<()> {
-        if self.in_use.iter().any(|d| path.0.starts_with(&d.0)) {
+        if self
+            .in_use
+            .iter()
+            .chain(&self.locked)
+            .any(|d| path.0.starts_with(&d.0))
+        {
             return Err(FsError::InUse);
         }
         Ok(())
@@ -662,6 +673,9 @@ impl Fs for FakeFs {
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
         self.check_fault("read")?;
         self.check_denied(path)?;
+        if self.locked.iter().any(|d| path.0.starts_with(&d.0)) {
+            return Err(FsError::InUse);
+        }
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         match &self.inodes[&i].content {
             Content::File(b) => {

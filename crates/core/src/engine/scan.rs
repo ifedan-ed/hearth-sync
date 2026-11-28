@@ -613,6 +613,30 @@ impl<S: Store> Engine<S> {
             }
         }
         batch.extend(finals);
+        // 3.10's "in use": a read of the folder is a hint for what is
+        // listed in use in it, which is tried again now (a download kept
+        // before its swap, at once; anything else is planned again).
+        let in_use_here: BTreeSet<NodeId> = claimed
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|n| {
+                self.in_use
+                    .get(n)
+                    .is_some_and(|c| *c >= super::exec::IN_USE_BEFORE_LISTING)
+            })
+            .collect();
+        if !in_use_here.is_empty() {
+            for n in &in_use_here {
+                batch.push(Write::MarkDirty(*n));
+            }
+            for mut op in self.store.ops()? {
+                if in_use_here.contains(&op.node) && op.next_try_ns.is_some() {
+                    op.next_try_ns = None;
+                    batch.push(Write::PutOp(op));
+                }
+            }
+        }
         if ignored_here == 0 {
             self.ignored.remove(&dir);
         } else {
@@ -990,6 +1014,7 @@ impl<S: Store> Engine<S> {
                 return Ok(());
             }
             Err(FsError::PermissionDenied) => return self.read_refused(n, now),
+            Err(FsError::InUse) => return self.read_in_use(n, now),
             Err(_) => {
                 self.retry_hash(n, now)?;
                 return Ok(());
@@ -1009,6 +1034,7 @@ impl<S: Store> Engine<S> {
         row.hash = Some(hash);
         self.hash_tries.remove(&n);
         self.refused_reads.remove(&n);
+        self.in_use.remove(&n);
         let mut b = vec![Write::PutLocal(row), Write::MarkDirty(n)];
         self.clear_problem(n, &mut b);
         self.commit(b)?;
@@ -1048,6 +1074,31 @@ impl<S: Store> Engine<S> {
             Subject::Node(n),
             ProblemKind::Denied,
             "the system refused access to this item: it is read again when it may be".into(),
+            now,
+        )?;
+        self.commit(vec![w])
+    }
+
+    /// Another program holds a file open so that it cannot be read (3.10's
+    /// "in use"): the first time it is read again with the next turn of
+    /// the hash queue, like a file still being written, and at the second
+    /// in a row it is listed `in_use` and read again on the slow timer and
+    /// whenever its folder is read, as a refused read is (E22). Its
+    /// picture keeps no hash meanwhile, so it is never planned as clean.
+    /// Not a try of a file that keeps changing.
+    fn read_in_use(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
+        let count = self.in_use.entry(n).or_insert(0);
+        *count = count.saturating_add(1);
+        if *count < super::exec::IN_USE_BEFORE_LISTING {
+            self.hash_queue.insert(n);
+            return Ok(());
+        }
+        self.hash_tries.remove(&n);
+        self.refused_reads.insert(n);
+        let w = self.problem_write(
+            Subject::Node(n),
+            ProblemKind::InUse,
+            "in use by another program: tried again when it may be free".into(),
             now,
         )?;
         self.commit(vec![w])

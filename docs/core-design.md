@@ -322,6 +322,24 @@ with no operation naming it, and the next start lists it `recovered`.
 At a start, a temp file no operation names that is empty holds no saved
 bytes and is removed, unlisted (MQ9); one with bytes is kept and listed.
 
+A file another program holds open (3.10's "file in use", Hearth
+c609e721). The disk refuses a step of it `InUse`: the first refusal is
+retried with the backoff, the second in a row lists the item `in_use`
+(`exec::IN_USE_BEFORE_LISTING`, counted in memory per node, ended by any
+other outcome of a step of it). The swap of a download and a removal's
+rename to its temporary name are atomic, so a refusal there moved
+nothing: the operation goes back before that step in the same step
+(`Verified`, `Planned`), and nothing waits under a temporary name. A
+listed download stays in the journal with its verified bytes, its next
+try the swap alone at the slow timer's period, or at once when a read of
+its folder (a hint) finds the item; it never sends a request again (the
+slow retry is never a download, R46), and an edit meanwhile sends it
+back to the planner (I2). Anything else listed in use is dropped and
+planned again on the slow timer (`ProblemKind::retried_by_slow_timer`)
+or a read of its folder; a file the system will not let the engine read
+is read again the same way (as E22's refused reads). A synced file in
+use in a folder Hearth deleted keeps the folder (R44, `holds_listed`).
+
 From a download's swap to the check of what it replaced (R24), the step
 runs whatever Hearth's picture became meanwhile: a change there sends a
 download back to the planner only before its swap.
@@ -369,7 +387,8 @@ system refused the engine reading (both read again on the slow timer),
 the last request of each node that Hearth refused for the state it
 assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space,
 the items found under a moving name that nothing names (taken to
-`recovered/`).
+`recovered/`), how many steps of each node in a row the disk refused as
+in use (listed at the second: a restart costs one more try).
 None outlives its node: the batch that removes a node from the
 store is followed, once committed, by `Engine::forget_node`, which
 drops it from every one of them. Otherwise a later batch would write for
@@ -592,7 +611,8 @@ Errors by class, which is what the engine acts on:
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
 | `PermissionDenied` | access refused, a read-only volume | lists the item |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
-| `InUse`, `Io(text)` | a sharing violation; anything else, with the system's words | tries again with backoff |
+| `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
+| `Io(text)` | anything else, with the system's words | tries again with backoff |
 | `NoSpace` | disk or quota full | the item waits for space, listed `NoSpace`; the engine goes on |
 | `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
 | `NoTrash(text)` | `move_to_system_trash` only: the computer has no trash for this place | undoes the step (the file back at its name; a replace swapped back) and lists the item `no_trash`, until a change or the person's Remove (`Engine::remove_without_trash`) |
@@ -732,7 +752,7 @@ after the plan's tests.
 | R43 the kept folder's name | A folder on Hearth of the kept folder's name becomes one with it; a file of that name waits there, listed. Tests `r43_kept_folder_returns`, `r43_kept_folder_file`. |
 | R44 a folder that holds what cannot sync | A folder Hearth deleted that holds an item sync cannot take (`Planner::held_by_device`: denied by the disk, a link or special file listed by its path, a name refused or clashing, an R10 or R42 item, an item without trash or on another volume, a folder kept so) stays, listed `holds_listed`, and is never made again on Hearth; what else is in it leaves; it goes with its last such item (the scanner plans a folder again when the items it lists by path change). A folder that holds only folders kept for ignored files is itself `kept_for_ignored` (3.14). An edit or a creation still makes the folder again (3.5 F). Tests `r44_holds_denied`, `r44_holds_in_use`, `r44_holds_a_symlink`, `r44_holds_an_item_kept_by_r42`, `props::regression_a_folder_holding_only_a_folder_kept_for_ignored_files`. |
 | R45 the hash check and a settled device | Moot (R52): the engine sends no hash check. |
-| R46 the slow retry | Only items listed `refused:locked`, `refused:quota` or `refused:scan_unavailable` (and hash mismatches, not settled) are tried by the slow timer, once per `problem_retry_s`; a retry refused again sends nothing more; the mounts are not read for the quota. 503 `scan_unavailable` is `ErrorCode::ScanUnavailable`, listed `ProblemKind::ScanUnavailable`, no backoff loop. A 423's `lock.until` brings one more try at that time (`Engine::lock_ends`, in memory). Tests `r46_slow_retry`, `r46_a_lock_is_tried_again_at_its_until`, `r46_scan_unavailable_is_a_slow_retry`. |
+| R46 the slow retry | Only items listed `refused:locked`, `refused:quota` or `refused:scan_unavailable` (and hash mismatches, not settled) are tried by the slow timer, once per `problem_retry_s`; a retry refused again sends nothing more; the mounts are not read for the quota. 503 `scan_unavailable` is `ErrorCode::ScanUnavailable`, listed `ProblemKind::ScanUnavailable`, no backoff loop. A 423's `lock.until` brings one more try at that time (`Engine::lock_ends`, in memory). Tests `r46_slow_retry`, `r46_a_lock_is_tried_again_at_its_until`, `r46_scan_unavailable_is_a_slow_retry`. On the device's side, a file in use (3.10) is tried by the slow timer too, with no request: its download waits before the swap (tests in crates/core/src/tests/in_use.rs). |
 
 ## Decisions taken here
 

@@ -295,12 +295,17 @@ fn r44_holds_in_use() {
     let from = w.remote.log.len();
     w.remote.client_delete(&["d"]);
     e.notify(Event::RemoteHint);
-    // While the file is held its removal is retried with backoff (3.10
-    // "retry soon"), so the run does not settle: step it a while.
-    let held = crate::testkit::run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
-    assert!(
-        matches!(held, crate::testkit::Settled::Unbounded),
-        "{held:?}"
+    // While the file is held its removal is listed `in_use` at the second
+    // refusal (3.10, Hearth c609e721), and its folder stays on the device
+    // alone for it, listed `holds_listed`; the run settles.
+    settle(&mut w, &mut e);
+    let mut listed = vec![listed_at(&e, "d"), listed_at(&e, "d/held.txt")];
+    listed.sort();
+    assert_eq!(
+        listed,
+        vec![vec![ProblemKind::HoldsListed], vec![ProblemKind::InUse]],
+        "{:?}",
+        reasons(&e)
     );
     assert!(!w.fs.exists(&["d", "a.txt"]));
     assert_eq!(
@@ -308,7 +313,12 @@ fn r44_holds_in_use() {
         Some(&b"h"[..])
     );
     assert!(w.remote.files().is_empty(), "{:?}", w.remote.files());
+    // The program lets go; the slow timer's try takes the file away, and
+    // the folder goes with it.
     w.fs.in_use.clear();
+    let period = World::config(VolumeRules::WINDOWS).problem_retry_s;
+    let t = w.clock.now_ns() + i64::try_from(period).expect("small") * 1_000_000_000 + 1;
+    w.clock.set(t);
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&["d"]), "{:?}", w.fs.user_files());
     assert!(

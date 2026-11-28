@@ -1327,7 +1327,9 @@ impl<'a> Planner<'a> {
     const HOLDS_LISTED: &'static str = "holds_listed: Hearth deleted this folder; it stays on this device for an item in it that cannot sync";
 
     /// Whether a local item is one sync cannot take, listed where it is
-    /// (R44): a path the disk denies, a name Hearth refuses or that clashes
+    /// (R44): a path the disk denies, a file another program holds open
+    /// (listed `in_use`: "a synced file that was in use"), a name Hearth
+    /// refuses or that clashes
     /// here (R4's second name, an item kept under its own name by R10 or
     /// R42), an item whose removal the computer cannot take (no trash,
     /// another volume), or a folder itself kept for such an item or for
@@ -1342,6 +1344,7 @@ impl<'a> Planner<'a> {
         let cannot_take = matches!(
             kind,
             ProblemKind::Denied
+                | ProblemKind::InUse
                 | ProblemKind::NameRefused
                 | ProblemKind::NameClash
                 | ProblemKind::NameNotHoldable

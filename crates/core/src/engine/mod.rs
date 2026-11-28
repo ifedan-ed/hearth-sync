@@ -301,6 +301,11 @@ pub struct Engine<S: Store> {
     /// read again on the slow timer or a read of their folder. Rebuilt
     /// by a start's full scan, which reads every file with no hash.
     refused_reads: BTreeSet<NodeId>,
+    /// Steps of a node in a row that the disk refused because another
+    /// program holds the item open (3.10's "in use"), for the listing at
+    /// the second (`exec::IN_USE_BEFORE_LISTING`). In memory, as the hash
+    /// mismatches are: a restart costs one more try.
+    in_use: BTreeMap<NodeId, u32>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
@@ -414,6 +419,7 @@ impl<S: Store> Engine<S> {
             hash_queue: BTreeSet::new(),
             unread: BTreeMap::new(),
             refused_reads: BTreeSet::new(),
+            in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
@@ -807,6 +813,7 @@ impl<S: Store> Engine<S> {
         self.hash_queue.remove(&n);
         self.unread.remove(&n);
         self.refused_reads.remove(&n);
+        self.in_use.remove(&n);
         self.hash_tries.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);

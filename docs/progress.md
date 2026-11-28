@@ -2,6 +2,48 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: a file in use, as ruled (core-fix)
+
+Built against the plan's 3.10 at Hearth c609e721 (the lead's ruling:
+the engine follows c609e721); `CONTRACT` not moved.
+
+- An item the disk refuses `InUse` is retried with the backoff once and
+  listed `in_use` (`ProblemKind::InUse`, stored code 26) at the second
+  refusal in a row (`exec::IN_USE_BEFORE_LISTING`, counted per node in
+  memory). From then on the slow timer and any read of its folder (a
+  hint) try it again; nothing else waits for it.
+- A download's swap and a removal's rename are atomic, so their refusal
+  moved nothing: the operation goes back before that step at once and no
+  in-use file holds R24's window open. A listed download stays in the
+  journal with its verified bytes: its later tries are the swap alone,
+  no request (the slow retry is never a download, R46), and it is never
+  written into the file (I2); an edit sends it back to the planner.
+- A file the system will not let the engine read (`FsError::InUse` on a
+  read) is listed the same way at the second refusal, and read again on
+  the slow timer and on a read of its folder.
+- R44: a synced file in use in a folder Hearth deleted keeps the folder
+  (`holds_listed`); `r44_holds_in_use` now settles with both listings
+  and completes on the slow timer once the file is free (it did not
+  settle before).
+- Tests (crates/core/src/tests/in_use.rs): `in_use_a_download_waits_and_
+  is_never_written_into` (the ruling's test: listed at the second
+  refused swap, no request over the slow periods and a hint, the file
+  untouched, then downloaded once when free), `in_use_an_edit_while_the_
+  download_waits_keeps_both`, `in_use_a_removal_waits_listed_and_the_
+  slow_timer_completes_it`, `in_use_a_file_locked_against_reading_is_
+  listed_then_uploaded`. With the listing switched off (the count at
+  1,000) the three that count refusals fail; on fbf9d64 none of them
+  can be written (no such listing) and `r44_holds_in_use` does not
+  settle.
+
+For the owners of crates/fs, crates/remote, crates/sim and crates/cli
+(public changes): `ProblemKind::InUse` (`ALL` has 27; a match over
+`ProblemKind` gains it; the simulator and the model's word: `in_use`);
+`retried_by_slow_timer` is true for it. The test kit's disk:
+`FakeFs::locked` (reads, renames and exchanges of such a path refused
+`InUse`). A host's `Fs` answers `InUse` for a sharing violation on a
+read, rename or exchange, as before.
+
 ## 2026-11-28, evening: a crash never leaves a person's file under a parking name (core-fix)
 
 Built against the plan at Hearth main c609e721 (3.10's in-use wording;
