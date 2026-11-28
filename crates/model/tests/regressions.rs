@@ -4167,3 +4167,116 @@ fn seed_5685_a_folder_moved_into_a_share_that_left_is_taken_out_of_sync() {
          settle",
     );
 }
+
+// The same faults, found by the spans 6000 to 9999 of that run.
+
+/// Seed 6057: see seed 2136 (the Kelvin sign on HFS+).
+#[test]
+fn seed_6057_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 6057
+device "Lap" ntfs +3600
+device "Desk" hfsplus +46800
+---
+web mkdir "d2"
+"Lap" create "d2/K\u{212a}" c7
+"Lap" retype "d2/kk" c11
+"Desk" delete "d2/kk"
+settle
+"#,
+    );
+}
+
+/// Seed 6539: see seed 2136 (`Straße` names `STRAẞE` on APFS, made a folder behind Hearth's back).
+#[test]
+fn seed_6539_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 6539
+device "Lap" apfs +3600
+---
+web mkdir "d2"
+web create "d2/STRA\u{1e9e}E" c11
+admin backend-retype "d2/STRA\u{1e9e}E" c12
+"Lap" delete "d2/Stra\u{df}e"
+settle
+"#,
+    );
+}
+
+/// Seed 6612: see seed 5685 (moved into a share that then left).
+#[test]
+fn seed_6612_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 6612
+device "Phone-1" hfsplus +0
+mount "Team" trash=no versions=yes perms=5 at-start=yes
+---
+web mkdir "d1"
+fault "Phone-1" offline
+"Phone-1" rename "d1" "Team/d1"
+admin share-leave "Team"
+settle
+"#,
+    );
+}
+
+/// Seed 6875: see seed 2136 (`d2` names `D2` on NTFS).
+#[test]
+fn seed_6875_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 6875
+device "Desk" apfs +19800
+device "Phone-1" ntfs +0
+---
+web mkdir "d2"
+"Desk" rename "d2" "D2"
+web mkdir "D2/n3"
+"Phone-1" delete "d2/n3"
+settle
+"#,
+    );
+}
+
+/// Seed 8250: see seed 2136 (`KK` names `kk` on HFS+, deep in a renamed folder).
+#[test]
+fn seed_8250_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 8250
+device "Lap" hfsplus -18000
+device "Desk" ntfs +0
+---
+"Lap" mkdir "d10"
+"Lap" mkdir "d10/n2"
+"Lap" mkdir "d10/n2/n3"
+"Lap" mkdir "d10/n2/n3/n4"
+"Lap" mkdir "d10/n2/n3/n4/n5"
+"Lap" rename "d10" "d11"
+"Desk" mkdir "d11/n2/n3/n4/n5/kk"
+"Lap" delete "d11/n2/n3/n4/n5/KK"
+settle
+"#,
+    );
+}
+
+/// Seed 8395: see seed 2136 (`d1` names `D1` on APFS, made a folder behind Hearth's back).
+#[test]
+fn seed_8395_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 8395
+device "Lap" apfs +0
+---
+web mkdir "d1"
+web create "d1/n2" c1
+web rename "d1" "D1"
+admin backend-retype "D1/n2" c4
+"Lap" delete "d1/n2"
+settle
+"#,
+    );
+}
