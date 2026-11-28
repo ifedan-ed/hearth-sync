@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 6;
+pub(crate) const CURRENT: i64 = 7;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -293,6 +293,31 @@ CREATE TABLE removal_approval(
 ) WITHOUT ROWID;
 ";
 
+/// Version 7 (R53): the members of a `SwapRemote`, the one operation that
+/// carries a circle of names swapped on the device through on Hearth. A
+/// database of version 6 has no such operation (the step aside was then a
+/// plain move), so the table starts empty.
+const V7: &str = "
+CREATE TABLE swap_member(
+    op INTEGER NOT NULL REFERENCES op(id),
+    ord INTEGER NOT NULL,
+    node INTEGER NOT NULL REFERENCES node(id),
+    step INTEGER NOT NULL,
+    from_parent INTEGER,
+    from_name TEXT,
+    to_parent INTEGER,
+    to_name TEXT NOT NULL,
+    cond_kind INTEGER,
+    cond_text TEXT,
+    cond_hash BLOB,
+    cond_seq INTEGER,
+    at INTEGER NOT NULL,
+    verify INTEGER NOT NULL,
+    PRIMARY KEY(op, ord)
+) WITHOUT ROWID;
+CREATE INDEX swap_member_node ON swap_member(node);
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -336,6 +361,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 6 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V6} PRAGMA user_version = 6; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 7 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V7} PRAGMA user_version = 7; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

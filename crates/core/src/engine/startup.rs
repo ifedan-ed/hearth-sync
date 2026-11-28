@@ -266,6 +266,11 @@ impl<S: Store> Engine<S> {
                 // or its put back, or a two-step rename, may be half done:
                 // their steps look before acting.
                 (OpKind::DeleteLocal | OpKind::MoveLocal, _) => true,
+                // A circle carried through on Hearth is finished or undone,
+                // never dropped with a member under the transient name: its
+                // members are fetched by id before their next moves (R53
+                // point 5).
+                (OpKind::SwapRemote, _) => true,
                 _ => false,
             };
             if keep {
@@ -278,6 +283,14 @@ impl<S: Store> Engine<S> {
                 ) && op.state == OpState::Planned
                 {
                     op.attempt = op.attempt.max(1);
+                }
+                if op.kind == OpKind::SwapRemote {
+                    for mut m in self.store.swap_members(op.id)? {
+                        if m.at != crate::tree::SwapAt::Elsewhere && !m.verify {
+                            m.verify = m.step == crate::tree::SwapStep::Move;
+                            batch.push(Write::PutSwapMember(m));
+                        }
+                    }
                 }
                 batch.push(Write::PutOp(op));
             } else if !self.downloaded_temp_cleared(env, &op) {

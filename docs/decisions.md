@@ -2,6 +2,39 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: R53's circle as one journalled operation
+
+- A circle of waits on Hearth's side is one `SwapRemote` operation with a
+  row per member (schema 7), replacing the single step aside of
+  2026-11-27 whose answer was recorded as the base at the transient
+  place (against R53 point 3). Answers are kept in the member rows; only
+  the last answer writes the bases.
+- The circles the planner finds are wider than R53 point 1's (names
+  swapped or rotated): folders moved into new folders of their old names
+  make a circle through folders not yet on Hearth. Those new folders are
+  members too (`SwapStep::Make`): made in their turn, recorded at once
+  (they are the person's, at their real places) and kept on the way
+  back. Where a made folder took the first member's old name, the way
+  back is refused and the member ends `swap_interrupted` until its place
+  on the device is free on Hearth, which the rest of the plan then
+  frees.
+- The whole order of steps is checked against Hearth's picture before
+  the operation is planned (every step's folder there, every name free):
+  a circle that something outside it also blocks is not planned, since
+  its refusal would only be undone again.
+- R53 point 5's fetch by id is made lazily, before a member's next move,
+  for every member after a restart and for the member whose answer was
+  lost: the moves of the others carry their conditions, so a member
+  changed by someone else since is refused when its turn comes.
+- A circle through external or remote storage lists the member being
+  planned `name_clash`; the others wait inside that listing (they are
+  parked on each other), rather than each carrying a listing of its own.
+- What is kept in memory: the member Hearth refused (it steps aside first
+  next time) and the first refusal while going back (after a restart the
+  members are planned again instead). Both cost at most one more round.
+- An interrupted member waits for its place with the operations backoff,
+  checking Hearth's picture only (no request) until the place is free.
+
 ## 2026-11-28: one trash operation, asked at the trash step (R52)
 
 - The lead's ruling: the disk gets one operation for the computer's
@@ -98,6 +131,8 @@ Choices with lasting effect, and why. Newest first.
   journalled operation is built this choice is revisited.
 - With it, a two-name swap made on the device is carried through on
   Hearth (three moves) instead of listed (Q8 is answered by R53).
+- Superseded on 2026-11-28 by R53's journalled operation (above): the
+  transient place is no longer recorded as a base.
 
 ## 2026-11-27: the engine follows R20 to R41 and contract (f), (g)
 

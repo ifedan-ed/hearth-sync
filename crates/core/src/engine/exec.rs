@@ -79,6 +79,9 @@ use crate::tree::{
 use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod swap;
+pub(super) use swap::SwapRefusal;
+
 /// What one step of an operation came to.
 enum Outcome {
     /// A durable point was reached; these writes record it.
@@ -479,6 +482,7 @@ impl<S: Store> Engine<S> {
             OpKind::DeleteRemoteFolder => self.op_delete_remote_folder(env, &op)?,
             OpKind::ConflictAsideLocal => self.op_aside_local(env, &op)?,
             OpKind::ConflictAsideRemote => self.op_aside_remote(env, &op)?,
+            OpKind::SwapRemote => self.op_swap_remote(env, op.clone())?,
         };
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
@@ -1291,7 +1295,7 @@ impl<S: Store> Engine<S> {
             };
             let echo = orec.local.is_none()
                 && orec.synced.is_none()
-                && !self.store.ops()?.iter().any(|op| op.node == o);
+                && !self.nodes_in_flight(&self.store.ops()?)?.contains(&o);
             let Some(orow) = orec.remote.filter(|_| echo) else {
                 return Ok(false);
             };
@@ -1623,7 +1627,7 @@ impl<S: Store> Engine<S> {
             OpState::Swapping | OpState::Swapped => self.download_in_window(env, op, &rec),
             OpState::Trashing => self.download_to_trash(env, op, &rec),
             OpState::Restoring => self.download_unswap(env, op, &rec),
-            OpState::Finishing | OpState::Aborting => fail(Fail::replan()),
+            OpState::Finishing | OpState::Aborting | OpState::Interrupted => fail(Fail::replan()),
         }
     }
 
@@ -2473,8 +2477,7 @@ impl<S: Store> Engine<S> {
             },
             Kind::Folder => None,
         };
-        let busy: std::collections::BTreeSet<NodeId> =
-            self.store.ops()?.iter().map(|o| o.node).collect();
+        let busy = self.nodes_in_flight(&self.store.ops()?)?;
         for c in self.store.remote_children(&parent)? {
             let Some(crec) = self.store.node(c)? else {
                 continue;
@@ -3664,13 +3667,13 @@ impl<S: Store> Engine<S> {
             }
         }
         let removed: std::collections::BTreeSet<NodeId> = order.iter().copied().collect();
-        let busy: std::collections::BTreeSet<NodeId> = self
+        let others: Vec<OpRow> = self
             .store
             .ops()?
-            .iter()
+            .into_iter()
             .filter(|o| o.id != op.id)
-            .map(|o| o.node)
             .collect();
+        let busy = self.nodes_in_flight(&others)?;
         let mut b = Vec::new();
         for n in order.iter().rev() {
             b.push(Write::DelRemote(*n));

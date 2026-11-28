@@ -2,6 +2,53 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, day: R53's circle as one journalled operation (core-fix)
+
+Built against the plan at Hearth main (3.17 R53); `CONTRACT` not moved.
+
+- A circle of waits on Hearth's side is one `SwapRemote` operation naming
+  every member (schema 7, `swap_member`), written before the first
+  request, replacing 9357c9f's single step aside whose answer became the
+  base at the transient place (against R53 point 3). The planner
+  (`plan_swap`) takes moves "moved on the device, unchanged on Hearth"
+  and folders the circle runs through that the person made (or that are
+  made again, 3.5 F); checks rights, outside storage (listed, point 1),
+  the transient name (point 2) and the whole order against Hearth's
+  picture (`swap_order_fits`). The executor (engine/exec/swap.rs) sends
+  the moves with the condition of each member's last answer, keeps every
+  answer in the member's row and writes all bases with the last one;
+  goes back in reverse order after a refusal in the middle and then
+  handles the first refusal as a single move's; drops the operation on a
+  refused undo or a member found elsewhere (by the feed, a fetch by id or
+  a refusal), keeping the first member alone as `Interrupted`, listed
+  `swap_interrupted`, while it is still under the transient name; fetches
+  members by id after a lost answer or a restart (`verify`); retries
+  3.10's soon failures in place. R22's resync drops it with the mount's
+  others and plans every member again.
+- Tests (crates/core/src/tests/r53.rs): `r53_swap_two_folders` (fails on
+  bb4e81a: a base held the transient name), `r53_swap_killed` (a stop
+  after every request, with and without the answer lost),
+  `r53_swap_locked`, `r53_rotate_three`, `r53_rotate_three_locked`,
+  `r53_swap_last_refused`, `r53_swap_renamed_on_web`,
+  `r53_swap_interrupted_until_its_place_is_free`; the props regressions
+  of folders moved into new folders of their old names pass with the
+  folders made inside the operation.
+- Found on the way: a name's holder listed for a lock or a full quota
+  made the item wanting the name a name clash for good; such a holder
+  may still leave (the slow timer tries it again), so it is now waited
+  for, which is what lets a locked circle go through once the lock is
+  gone.
+
+For the owners of crates/fs, crates/remote and crates/sim (public types):
+`OpKind::SwapRemote` (stored code 13), `OpState::Interrupted` (code 9;
+`OpState::Restoring` is also a swap going back), `ProblemKind::
+SwapInterrupted` (code 22), `tree::{SwapStep, SwapAt, SwapMemberRow}`,
+`Write::PutSwapMember`, `Store::swap_members(op)` (a wrapping store
+delegates it; `DelOp` removes the members, `DelNode` is refused while a
+member names the node), `PlannedOp::swap`, `Planner::with_aside_first`.
+Schema 7. The simulator's generator should swap and rotate names on a
+device and kill and cut between the moves (R53's simulator paragraph).
+
 ## 2026-11-28, day: the person's Remove is durable (core-fix)
 
 The lead's rulings on the open choices of the morning's entry:

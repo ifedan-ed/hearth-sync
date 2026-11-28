@@ -53,7 +53,7 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::{ConflictRow, OpState, ProblemKind, ProblemRow, Subject};
+use crate::tree::{ConflictRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject};
 
 /// What one step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,6 +325,16 @@ pub struct Engine<S: Store> {
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
+    /// Members of a circle whose last carrying through Hearth was refused
+    /// at their move (R53 point 3): in that circle, one of them steps aside
+    /// first next time. In memory: after a restart the engine's own choice
+    /// (the lowest node) is as good, only possibly one round slower.
+    swap_refused: BTreeSet<NodeId>,
+    /// The first refusal of a `SwapRemote` that is going back, to be
+    /// handled as a single move's once every answered move is undone (R53
+    /// point 4). In memory: after a restart the members are planned again
+    /// instead, which finds the refusal again if its cause stands.
+    swap_refusal: BTreeMap<OpId, exec::SwapRefusal>,
     /// Why an upload now aborting its session was given up, when it is to
     /// be listed after the abort (R26). In memory: after a restart the
     /// node is planned again instead, and listed again if the cause stands.
@@ -398,6 +408,8 @@ impl<S: Store> Engine<S> {
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
             runtime: BTreeMap::new(),
+            swap_refused: BTreeSet::new(),
+            swap_refusal: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
             mass_approved: None,
@@ -777,6 +789,7 @@ impl<S: Store> Engine<S> {
         self.split_deletes.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
+        self.swap_refused.remove(&n);
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes
@@ -918,6 +931,23 @@ impl<S: Store> Engine<S> {
         self.ids.node += 1;
         self.ids.changed = true;
         n
+    }
+
+    /// Every node an operation of the journal acts on: each operation's
+    /// node, and every member of a `SwapRemote` (R53 point 3: none is
+    /// planned on its own while the operation is in the journal), but of
+    /// one `Interrupted`, which keeps its first member alone.
+    fn nodes_in_flight(&self, ops: &[OpRow]) -> EngineResult<BTreeSet<NodeId>> {
+        let mut out = BTreeSet::new();
+        for o in ops {
+            out.insert(o.node);
+            if o.kind == OpKind::SwapRemote && o.state != OpState::Interrupted {
+                for m in self.store.swap_members(o.id)? {
+                    out.insert(m.node);
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn alloc_op(&mut self) -> OpId {

@@ -40,6 +40,7 @@ pub(super) fn needs_root_check(kind: OpKind) -> bool {
             | OpKind::DeleteRemote
             | OpKind::DeleteRemoteFolder
             | OpKind::MoveRemote
+            | OpKind::SwapRemote
     )
 }
 
@@ -143,7 +144,7 @@ impl<S: Store> Engine<S> {
         let Some(root) = self.root else {
             return Ok(false);
         };
-        let in_flight: BTreeSet<NodeId> = ops.iter().map(|o| o.node).collect();
+        let in_flight = self.nodes_in_flight(&ops)?;
         let echoes = self.possible_own_echoes(&ops)?;
         // The names on disk that operations in flight are about to take.
         let mut claimed = BTreeMap::new();
@@ -210,7 +211,8 @@ impl<S: Store> Engine<S> {
                 &next_node,
                 claimed,
                 planned_local_s,
-            );
+            )
+            .with_aside_first(self.swap_refused.clone());
             let mut after = None;
             'pages: loop {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;
@@ -268,6 +270,9 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Op(op) => {
                             planner.mark_busy(n);
+                            for m in &op.swap {
+                                planner.mark_busy(m.node);
+                            }
                             planned.push((n, op));
                             if planned.len() >= budget {
                                 cut = true;
@@ -290,7 +295,10 @@ impl<S: Store> Engine<S> {
                 && !self.mass_counted_ahead
                 && planned.iter().any(|(_, op)| counts_for_mass(op.kind))
             {
-                let busy: BTreeSet<NodeId> = planned.iter().map(|(n, _)| *n).collect();
+                let busy: BTreeSet<NodeId> = planned
+                    .iter()
+                    .flat_map(|(n, op)| std::iter::once(*n).chain(op.swap.iter().map(|m| m.node)))
+                    .collect();
                 let mut after = None;
                 loop {
                     let page = self.store.dirty(after, DIRTY_PAGE)?;
@@ -402,10 +410,14 @@ impl<S: Store> Engine<S> {
             if let Some((k, why)) = &op.problem {
                 writes.push(self.problem_write(Subject::Node(n), *k, why.clone(), now)?);
             }
+            // A circle carried through on Hearth is journalled on the member
+            // that steps aside first, with every member (R53 point 3); each
+            // is no longer dirty while it is in the journal.
+            let node = op.swap.first().map_or(n, |m| m.node);
             writes.push(Write::PutOp(OpRow {
                 id,
                 kind: op.kind,
-                node: n,
+                node,
                 state: OpState::Planned,
                 attempt: 0,
                 next_try_ns: None,
@@ -415,6 +427,11 @@ impl<S: Store> Engine<S> {
                 expect_hash: op.expect_hash,
                 created_ns: now,
             }));
+            for mut m in op.swap {
+                m.op = id;
+                writes.push(Write::ClearDirty(m.node));
+                writes.push(Write::PutSwapMember(m));
+            }
             writes.push(Write::ClearDirty(n));
         }
         let changed = !writes.is_empty();

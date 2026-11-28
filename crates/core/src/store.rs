@@ -21,7 +21,7 @@ use crate::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use crate::names::NameKey;
 use crate::tree::{
     ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow, TransferRow,
 };
 
 #[cfg(any(test, feature = "testkit"))]
@@ -129,8 +129,12 @@ pub enum Write {
     DelSynced(NodeId),
     /// Insert or replace an operation.
     PutOp(OpRow),
-    /// Remove an operation and its transfer.
+    /// Remove an operation, its transfer and its swap members.
     DelOp(OpId),
+    /// Insert or replace one member of a `SwapRemote` (by operation and
+    /// position). Its operation and its node must exist; while it is
+    /// there, its node cannot be removed (an operation acts on it).
+    PutSwapMember(SwapMemberRow),
     /// Insert or replace a transfer's state. Its operation must exist.
     PutTransfer(TransferRow),
     /// Insert or replace a problem.
@@ -255,6 +259,8 @@ pub trait Store {
     fn ops(&self) -> StoreResult<Vec<OpRow>>;
     /// A transfer's state.
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>>;
+    /// The members of a `SwapRemote`, in the order of their steps.
+    fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>>;
     /// Every problem.
     fn problems(&self) -> StoreResult<Vec<ProblemRow>>;
     /// Every recovered file's record.

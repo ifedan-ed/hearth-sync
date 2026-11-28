@@ -125,22 +125,44 @@ the engine's own in its folder on disk (R15). On Hearth's side (the
 person swapped names, rotated them, or moved folders into new folders of
 their old names, so a new folder waits for an old one to leave its name
 there and the old one waits, through folders not yet made there, for the
-new one) one member steps aside on Hearth, by an ordinary conditioned
-move by id, to R53's transient name in its own folder
-(`Planner::wait_or_break_remote_cycle`, `names::swap_name`:
-`Photos (swap Daniels-Laptop, 2026-11-27 14.03.22)`). The member is the
-lowest node that holds a name another member wants, is on Hearth where
-the base has it, and whose own move will be sent; the name is checked
-against the folder's names on Hearth, Hearth's rules, this device's
-rules, the ignore rules and the engine's own names, and it is the
-operation's journalled target before the request. The answer is
-recorded as any move's (the base at the transient place), so the next
-pass sends the person's move from there; a stop that loses the answer is
-settled as any move is. What R53 asks beyond this (one journalled
-operation naming every member, the way back after a refusal in the
-middle, a circle through external storage left as it is) is not built
-yet; until it is, a refusal in the middle leaves the member under the
-transient name and the rest is planned again from the three trees.
+new one) the circle is carried through on Hearth as one operation, R53's
+(`Planner::plan_swap`, `OpKind::SwapRemote`, crates/core/src/engine/exec/
+swap.rs). Its members are moves "moved on the device, unchanged on
+Hearth", or folders the person made on the device that the circle runs
+through; all in the primary store (a circle through external or remote
+storage is listed `name_clash` and left, R53 point 1). The first member
+is one that holds a name another wants (one Hearth refused last time if
+there is one, otherwise the lowest node); it steps aside to R53's
+transient name in its own folder (`names::swap_name`: `Photos (swap
+Daniels-Laptop, 2026-11-27 14.03.22)`, checked against the folder's names
+on Hearth, Hearth's rules, this device's rules, the ignore rules and the
+engine's own names); the others go in the reverse of the waits, each to
+the place the one before freed or into the folder the one before made;
+last the first goes to its place. The whole order is checked against
+Hearth's picture before it is planned (`swap_order_fits`).
+
+The operation and every member (`SwapMemberRow`, schema 7) are written in
+the batch that journals it, before the first request; no member is
+planned on its own meanwhile (`Engine::nodes_in_flight`). Each answer is
+kept in its member's row (its place, the condition of its next move);
+only the last answer writes the bases of all members, so the transient
+name is never a synced place. A folder the operation makes is recorded at
+once (it is the person's, at its real place) and kept on the way back. A
+refusal after the first move turns the operation back (`Restoring`): the
+answered moves are undone in reverse order, each with the condition of
+its own last answer, the first member last; then the first refusal is
+handled as a single move's (planned again after a feed round; every
+member listed with a lock's or a quota's code; or, for rights, every
+move undone on the device, R18). A refused undo, or a member found
+somewhere the operation did not put it, drops the operation and plans
+the members again from the three trees; if the first member is still
+under the transient name as the operation left it, the operation keeps
+it alone (`Interrupted`), lists it `swap_interrupted`, and moves it to
+its place on the device as soon as that place is free on Hearth. A lost
+answer, or a restart, marks the member (every member, after a restart)
+to be fetched by id before its next move (`verify`); 3.10's soon
+failures are retried in place. R22's resync drops the operation with the
+mount's others and plans every member again.
 
 A node that cannot go yet is parked with the node it waits for (its
 folder, a name's holder). One that waits, directly or through other

@@ -571,7 +571,8 @@ impl<S: Store> Engine<S> {
             batch.push(Write::MarkDirty(*n));
         }
         for op in self.store.ops()? {
-            if !nodes.contains(&op.node) {
+            let members = self.nodes_in_flight(std::slice::from_ref(&op))?;
+            if members.is_disjoint(&nodes) {
                 continue;
             }
             if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
@@ -593,6 +594,12 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::PutOp(op));
             } else {
                 batch.push(Write::DelOp(op.id));
+                // A circle carried through on Hearth may have members in
+                // other mounts: they are planned again too (R22 drops the
+                // operation, R53 point 6).
+                for n in members {
+                    batch.push(Write::MarkDirty(n));
+                }
             }
         }
         // A folder listing of the mount is not needed any more: whatever

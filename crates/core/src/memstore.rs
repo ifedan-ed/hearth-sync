@@ -18,7 +18,7 @@ use crate::names::NameKey;
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use crate::tree::{
     ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow, TransferRow,
 };
 
 /// The state database in memory. Everything committed survives a dropped
@@ -48,6 +48,7 @@ pub struct MemStore {
     mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
     mass_counted: BTreeSet<(MountId, Side, NodeId)>,
     removal_approvals: BTreeMap<NodeId, Hash>,
+    swap_members: BTreeMap<(OpId, u32), SwapMemberRow>,
     fail_after: Option<usize>,
 }
 
@@ -73,6 +74,7 @@ enum Undo {
     MassCount((MountId, Side), Option<MassCountRow>),
     MassCounted((MountId, Side, NodeId), bool),
     RemovalApproval(NodeId, Option<Hash>),
+    SwapMember((OpId, u32), Option<SwapMemberRow>),
 }
 
 fn constraint<T>(msg: String) -> StoreResult<T> {
@@ -284,7 +286,9 @@ impl MemStore {
                 }
             }
             Write::DelNode(n) => {
-                if self.ops.values().any(|o| o.node == n) {
+                if self.ops.values().any(|o| o.node == n)
+                    || self.swap_members.values().any(|m| m.node == n)
+                {
                     return constraint(format!("{n} removed while an operation acts on it"));
                 }
                 if self.local_kids.contains_key(&n) || self.synced_kids.contains_key(&n) {
@@ -335,6 +339,14 @@ impl MemStore {
                 undo.push(Undo::Op(id, self.ops.insert(id, o)));
             }
             Write::DelOp(id) => {
+                let members: Vec<(OpId, u32)> = self
+                    .swap_members
+                    .range((id, 0)..=(id, u32::MAX))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for k in members {
+                    undo.push(Undo::SwapMember(k, self.swap_members.remove(&k)));
+                }
                 undo.push(Undo::Transfer(id, self.transfers.remove(&id)));
                 undo.push(Undo::Op(id, self.ops.remove(&id)));
             }
@@ -432,6 +444,16 @@ impl MemStore {
                     self.removal_approvals.insert(n, h),
                 ));
             }
+            Write::PutSwapMember(m) => {
+                if !self.ops.contains_key(&m.op) {
+                    return constraint(format!("swap member of missing {}", m.op));
+                }
+                if !self.nodes.contains_key(&m.node) {
+                    return constraint(format!("swap member {} missing", m.node));
+                }
+                let k = (m.op, m.ord);
+                undo.push(Undo::SwapMember(k, self.swap_members.insert(k, m)));
+            }
             Write::DelRemovalApproval(n) => {
                 undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
             }
@@ -528,6 +550,12 @@ impl MemStore {
                     } else {
                         self.mass_counted.remove(&k);
                     }
+                }
+                Undo::SwapMember(k, v) => {
+                    match v {
+                        Some(m) => self.swap_members.insert(k, m),
+                        None => self.swap_members.remove(&k),
+                    };
                 }
                 Undo::RemovalApproval(n, v) => {
                     match v {
@@ -699,6 +727,14 @@ impl Store for MemStore {
             .iter()
             .filter(|(m, s, _)| m == mount && *s == side)
             .map(|(_, _, n)| *n)
+            .collect())
+    }
+
+    fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>> {
+        Ok(self
+            .swap_members
+            .range((op, 0)..=(op, u32::MAX))
+            .map(|(_, m)| m.clone())
             .collect())
     }
 
