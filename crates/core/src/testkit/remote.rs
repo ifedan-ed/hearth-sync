@@ -884,6 +884,17 @@ impl FakeRemote {
         if self.child_named(parent, name).is_some() {
             return;
         }
+        self.relocate(id, parent, name);
+    }
+
+    /// Puts an entry at `parent` under `name`, as a move does on Hearth
+    /// (contract 9.5, 6.2): inside one storage it takes one number and what
+    /// is below it keeps its numbers; into another storage of the primary
+    /// store it and everything below it take new, consecutive numbers
+    /// there. Either way the old mount gets a `moved` marker when the
+    /// mount changes, a file a new etag, and a folder its `list`. The one
+    /// place both the web's moves and the API's move go through.
+    fn relocate(&mut self, id: u64, parent: u64, name: &str) {
         let (Some(src), Some(dst)) = (self.mount_of(id), self.mount_of(parent)) else {
             return;
         };
@@ -931,7 +942,7 @@ impl FakeRemote {
         }
         if let Some(e) = self.entries.get_mut(&id) {
             e.parent = Some(parent);
-            e.name = (*name).to_owned();
+            e.name = name.to_owned();
             if e.kind == Kind::File {
                 e.etag = etag;
             } else {
@@ -1538,7 +1549,12 @@ impl Remote for FakeRemote {
             let (Some(src), Some(dst)) = (s.mount_of(i), s.mount_of(p)) else {
                 return Err(not_found());
             };
-            if s.mounts[src].storage != s.mounts[dst].storage {
+            // 9.5: inside the primary store a move to another mount keeps
+            // the id; to or from external or remote storage it is refused.
+            let outside = |k: &str| k == "external" || k == "remote";
+            if s.mounts[src].storage != s.mounts[dst].storage
+                && (outside(&s.mounts[src].kind) || outside(&s.mounts[dst].kind))
+            {
                 return Err(api(409, "cross_storage", Details::default()));
             }
             s.check_name(&req.name)?;
@@ -1548,33 +1564,8 @@ impl Remote for FakeRemote {
             if let Some(o) = s.child_named(p, &req.name) {
                 return Err(api(409, "exists", s.details_entry(o)));
             }
-            let storage = s.mounts[src].storage.clone();
-            let seq = s.bump(&storage);
-            let etag = s.new_etag();
-            let marker = Marker {
-                seq,
-                id: i,
-                reason: GoneReason::Moved,
-                mount: s.mounts[src].id.clone(),
-            };
-            if let Some(st) = s.storages.get_mut(&storage) {
-                if src == dst {
-                    st.moves.push(marker);
-                } else {
-                    st.markers.push(marker);
-                }
-            }
-            let x = s.entries.get_mut(&i).ok_or_else(not_found)?;
-            x.parent = Some(p);
-            x.name = req.name.clone();
-            x.seq = seq;
-            if x.kind == Kind::File {
-                x.etag = etag;
-            }
-            let out = x.clone();
-            if out.kind == Kind::Folder {
-                s.placed.insert(i, seq);
-            }
+            s.relocate(i, p, &req.name);
+            let out = s.entries.get(&i).cloned().ok_or_else(not_found)?;
             Ok(s.entry_of(&out))
         })
     }

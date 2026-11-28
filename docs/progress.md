@@ -2,6 +2,19 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: notes 40 and 42 (core-fix)
+
+- Note 40: crates/store's tests wrote their databases under the system's
+  temporary folder (memory on the build server under a plain `cargo
+  test`); they now use Cargo's `CARGO_TARGET_TMPDIR`, under the target
+  folder, whatever runs them.
+- Note 42: `regression_a_refused_folder_delete_is_planned_again_from_
+  the_feed` passed with the replan switched off; it shows the child-by-
+  child path. Renamed `regression_a_folder_deleted_here_keeps_what_
+  hearth_made_in_it_meanwhile`, its text saying so; the replan is shown
+  by its sister `regression_a_folder_made_and_removed_before_the_feed_
+  is_read_leaves_hearth`.
+
 ## 2026-11-28, night: note 39, a folder learnt from a refusal is listed (core-fix)
 
 - Review b366666, note 39: `take_in_entry` threw away the folders the

@@ -51,8 +51,10 @@ struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let p =
-            std::env::temp_dir().join(format!("hearth-sync-store-{name}-{}", std::process::id()));
+        // Under the target folder (`CARGO_TARGET_TMPDIR`), never the system's
+        // temporary folder, which is memory on the build server (note 40).
+        let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("hearth-sync-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).expect("scratch folder");
         Scratch(p)

@@ -2291,11 +2291,15 @@ fn regression_a_folder_made_and_removed_before_the_feed_is_read_leaves_hearth() 
     assert_converged(&w, &e);
 }
 
-/// The same refusal where something below the folder did change on
-/// Hearth: after the feed is read the new entry is known, survives, and
-/// keeps its folder, which comes back on the device.
+/// Beside the one above: a folder the person deleted here while Hearth
+/// made a file in it. Once the feed is read the new entry is known,
+/// survives, and keeps its folder, which comes back on the device; the
+/// deleted file is deleted. This passes by the child-by-child path whether
+/// or not a refused folder delete is planned again (review note 42, the
+/// mutation check), so it is named for what it shows; the replan after a
+/// refusal is the test above.
 #[test]
-fn regression_a_refused_folder_delete_is_planned_again_from_the_feed() {
+fn regression_a_folder_deleted_here_keeps_what_hearth_made_in_it_meanwhile() {
     let (mut w, mut e) = synced(361, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
     w.remote
         .client_write(&["d", "new.txt"], b"made on Hearth meanwhile");
