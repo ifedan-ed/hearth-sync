@@ -187,7 +187,7 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
         // holding area's table still there (version 5 replaced it).
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch(
-            "ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE mass_counted; DROP TABLE recovered; DROP TABLE removal_approval; DROP TABLE swap_member;
+            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE mass_counted; DROP TABLE recovered; DROP TABLE removal_approval; DROP TABLE swap_member;
              CREATE TABLE held(id INTEGER PRIMARY KEY, original BLOB NOT NULL,
                  held BLOB NOT NULL, hash BLOB, size INTEGER NOT NULL,
                  reason INTEGER NOT NULL, basis INTEGER NOT NULL,
@@ -231,7 +231,7 @@ fn a_version_5_database_migrates_with_no_removal_approved() {
     {
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch(
-            "ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE swap_member; DROP TABLE removal_approval; PRAGMA user_version = 5;",
+            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE swap_member; DROP TABLE removal_approval; PRAGMA user_version = 5;",
         )
         .expect("a version 5 database");
     }
@@ -278,7 +278,7 @@ fn a_version_6_database_migrates_with_no_swap_members() {
     {
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch(
-            "ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE swap_member; PRAGMA user_version = 6;",
+            "ALTER TABLE local DROP COLUMN birth_ns; ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; DROP TABLE swap_member; PRAGMA user_version = 6;",
         )
             .expect("a version 6 database");
     }
@@ -348,7 +348,8 @@ fn a_version_7_database_migrates_with_its_counts_unread() {
     {
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch(
-            "ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; \
+            "ALTER TABLE local DROP COLUMN birth_ns; \
+             ALTER TABLE mass_count DROP COLUMN quiet_boot; ALTER TABLE mass_count DROP COLUMN quiet_mono; \
              ALTER TABLE mass_count DROP COLUMN quiet_ns; ALTER TABLE mass_count DROP COLUMN quiet_wall; \
              PRAGMA user_version = 7;",
         )

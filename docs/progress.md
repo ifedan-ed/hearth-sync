@@ -32,6 +32,10 @@ option 2, no fallback); `CONTRACT` not moved.
   birth time ignored (the old rule) the first two fail. Store:
   `a_version_8_database_migrates_with_its_birth_times_unread`; the
   conformance suite writes pictures with and without a birth time.
+- Put right in the next commit: the store's migration tests of versions
+  3, 5, 6 and 7 make their older database from a current one and did
+  not drop `local.birth_ns`, so version 9's step met the column already
+  there (9b22b91's store suite failed; the engine was not at fault).
 
 For the owners of crates/fs, crates/remote, crates/sim and crates/cli
 (public changes): `fs::Meta` gains `birth_ns: Option<i64>`; a host's
