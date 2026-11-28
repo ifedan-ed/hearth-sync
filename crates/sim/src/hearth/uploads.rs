@@ -448,16 +448,16 @@ impl Hearth {
         }
     }
 
-    /// 10.5: each storage the finish touches has a present epoch that the
-    /// start's epochs and the finish's both name (those a request did not
-    /// carry name everything: a client without the feature).
+    /// 10.5: every epoch the start carried and every epoch the finish
+    /// carries is still its storage's present one (changelog (m); a
+    /// request that carried none names nothing: a client without the
+    /// feature).
     fn session_epochs_hold(&self, id: &str) -> RemoteResult<()> {
         let Some(u) = self.state.uploads.get(id) else {
             return Ok(());
         };
-        let touched = self.touched_storages(&super::Request::UploadFinish(id.to_owned()));
         for named in [&u.start_epochs, &u.finish_epochs].into_iter().flatten() {
-            self.epochs_hold(named, &touched)?;
+            self.epochs_hold(named)?;
         }
         Ok(())
     }

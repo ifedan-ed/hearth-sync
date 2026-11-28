@@ -311,7 +311,7 @@ const QUIET_STEPS: u8 = 4;
 /// How far ahead a timer may be for a settling run to wait for it: the
 /// longest backoff (`Config::backoff_cap_ms`, five minutes) and a margin.
 /// The hourly retry of listed items and the six-hourly rescan are waited
-/// for only when a scenario lets the time pass (`admin wait`) or a change
+/// for only when a scenario lets the time pass (`wait`) or a change
 /// was missed by the watcher (then the rescan is what finds it).
 const RETRY_HORIZON_NS: i64 = 600 * 1_000_000_000;
 
@@ -1001,7 +1001,10 @@ impl<'r> World<'r> {
             if l.name == RESTORE_FOUND
                 && let Some(after) = l.after.clone()
             {
-                self.record(SimEvent::RestoreFound { after });
+                self.record(SimEvent::RestoreFound {
+                    device: Some(self.devices[owner].spec.name.clone()),
+                    after,
+                });
                 continue;
             }
             if l.name == RESTORE_UNDER_WRITE
@@ -1637,12 +1640,10 @@ impl<'r> World<'r> {
                     fault: fault.clone(),
                 });
             }
-            Op::Confirm { device } => {
-                self.confirm(device);
-                self.record(SimEvent::Confirm {
-                    device: device.clone(),
-                });
-            }
+            // The confirmation is recorded where it answers a pause
+            // (`answer_pause`), not here: a "go on" said before the engine
+            // has asked waits for the pause it is meant for.
+            Op::Confirm { device } => self.confirm(device),
             Op::Remove { device, path } => {
                 let pressed = self.remove(device, path);
                 self.record(SimEvent::Remove {
@@ -2439,7 +2440,10 @@ impl<'r> World<'r> {
             (h.take_outside_changed(), h.take_restore_found())
         };
         if let Some(at) = found {
-            self.record(SimEvent::RestoreFound { after: Rc::new(at) });
+            self.record(SimEvent::RestoreFound {
+                device: None,
+                after: Rc::new(at),
+            });
         }
         self.outside_changed.extend(outside);
         if let Admin::BackendChange(_, c) | Admin::BackendEdit(_, c) | Admin::BackendRetype(_, c) =
@@ -2651,6 +2655,13 @@ impl<'r> World<'r> {
         dev.waited = false;
         let name = dev.spec.name.clone();
         self.log(format!("  {name}: pause answered"));
+        // Every answer is one confirmation of a pause to a judge (the
+        // model's `Event::Confirm`): a "go on" kept for a later pause, or
+        // one that answers several plans, confirms at each answer, and one
+        // that never meets a pause confirms nothing.
+        self.record(SimEvent::Confirm {
+            device: name.clone(),
+        });
         if let Some(err) = failed {
             self.find(
                 Judge::Run,

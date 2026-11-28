@@ -135,6 +135,12 @@ pub enum AdminOp {
     /// Hearth is restored from a backup taken at the previous `settle`;
     /// the epoch changes (sync-api 6.8, sync.md 3.11).
     Restore,
+    /// Hearth finds, at a later request, a restore made by hand under the
+    /// running server, and renews the epochs of every storage there (the
+    /// lead's ruling MQ11; sync.md 3.17, R29). The restore itself is
+    /// `Restore` to a judge (docs/model-needs.md); this is the step at
+    /// which the epochs change when that restore did not change them.
+    RestoreFound,
     /// Hearth restarts (in-flight requests fail).
     Restart,
     /// Every device's cursor expires by retention (sync-api 6.8).
@@ -268,6 +274,13 @@ pub enum Op {
     /// Faults stop, every device comes online, everything is left to
     /// settle; then the convergence checks run (sync.md 7.3).
     Settle,
+    /// Hearth's clock moves on by `secs` seconds and nothing else happens
+    /// (no step of its own): the mass-change count of a mount and side
+    /// ends after a quiet day (3.17, R1, Maintainer's option (b)).
+    Wait {
+        /// How many seconds pass.
+        secs: u32,
+    },
 }
 
 /// A whole scenario.
@@ -431,6 +444,7 @@ pub fn op_text(op: &Op) -> String {
             AdminOp::ShareArrive { path } => format!("admin share-arrive {}", quote(path)),
             AdminOp::ShareLeave { path } => format!("admin share-leave {}", quote(path)),
             AdminOp::Restore => "admin restore".into(),
+            AdminOp::RestoreFound => "admin restore-found".into(),
             AdminOp::Restart => "admin restart".into(),
             AdminOp::CursorExpire => "admin cursor-expire".into(),
             AdminOp::EmptyTrash => "admin empty-trash".into(),
@@ -468,6 +482,7 @@ pub fn op_text(op: &Op) -> String {
         Op::Confirm { device } => format!("confirm {}", quote(device)),
         Op::Remove { device, path } => format!("remove {} {}", quote(device), quote(path)),
         Op::Settle => "settle".into(),
+        Op::Wait { secs } => format!("wait {secs}"),
     }
 }
 
@@ -531,6 +546,7 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
     let first = bare.first().copied().flatten();
     Ok(match (first, w.as_slice()) {
         (Some("settle"), ["settle"]) => Op::Settle,
+        (Some("wait"), ["wait", n]) => Op::Wait { secs: num(n)? },
         (Some("confirm"), ["confirm", d]) if quoted(1) => Op::Confirm { device: device(d)? },
         (Some("remove"), ["remove", d, p]) if quoted(1) && quoted(2) => Op::Remove {
             device: device(d)?,
@@ -544,6 +560,7 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
                 path: (*p).to_string(),
             },
             ["restore"] => AdminOp::Restore,
+            ["restore-found"] => AdminOp::RestoreFound,
             ["restart"] => AdminOp::Restart,
             ["cursor-expire"] => AdminOp::CursorExpire,
             ["empty-trash"] => AdminOp::EmptyTrash,

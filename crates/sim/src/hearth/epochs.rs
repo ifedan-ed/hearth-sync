@@ -33,23 +33,27 @@
 //!   one critical section of its entry (this server is one thread: nothing
 //!   falls between the judgment and the effect, and no restore can either,
 //!   which is 6.8's "new epochs wait for every write in its critical
-//!   section"). Every storage the write touches (where it changes
-//!   something, where a condition or a copy's source is read) must have
-//!   one of the named epochs as its present one, else 412 `epoch`, with no
-//!   entry in the refusal, and nothing changed. An id the server does not
-//!   know touches no storage here and is 404 from the write itself (1.4).
+//!   section"). A write is 412 `epoch`, with no entry in the refusal and
+//!   nothing changed, exactly when an epoch it names is not that storage's
+//!   present epoch (changelog (m)). An epoch is given to no other storage
+//!   or lineage, so that is an epoch no storage has as its present one,
+//!   and new epochs are made for every storage at once, so every write of
+//!   a plan made before a restore names one.
+//! - A storage the write touches whose epoch it did not name is not
+//!   evidence of a restore (the plan did not read it, most often because
+//!   someone moved the entry there since: the simulator's C1). It is
+//!   judged by the write's ordinary conditions alone, and a failed one is
+//!   the ordinary 412 `precondition` with the entry (8.4). So the
+//!   storages a write touches play no part in the epoch's judgment.
 //! - A session keeps the epochs its start carried (a start repeated with
 //!   the same body keeps those of the first), and every finish judges
-//!   them together with the finishing request's own: each storage the
-//!   finish touches must have a present epoch that both name. A join
-//!   answered 202 judges them again when it commits, so new epochs made
-//!   while the body is joined refuse it (412 `epoch`, the session open).
-
+//!   them together with the finishing request's own: each epoch of either
+//!   list must be its storage's present one (10.5, (m)). A join answered
+//!   202 judges them again when it commits, so new epochs made while the
+//!   body is joined refuse it (412 `epoch`, the session open).
 use std::collections::BTreeSet;
 
-use hearth_sync_core::remote::{
-    ApiError, Details, ErrorCode, MoveRequest, RemoteError, RemoteResult, UploadTarget,
-};
+use hearth_sync_core::remote::{ApiError, Details, ErrorCode, RemoteError, RemoteResult};
 
 use super::{Hearth, Request, refuse0};
 
@@ -139,59 +143,16 @@ impl Hearth {
         Ok(Some(named))
     }
 
-    /// Whether every storage in `touched` has one of `named` as its present
-    /// epoch; 412 `epoch` if not. Judged first among a write's conditions.
-    pub(crate) fn epochs_hold(&self, named: &[String], touched: &[String]) -> RemoteResult<()> {
-        let holds = touched.iter().all(|storage| {
-            self.state
-                .storages
-                .get(storage)
-                .is_some_and(|s| named.contains(&s.epoch))
-        });
-        if holds { Ok(()) } else { Err(epoch_refused()) }
-    }
-
-    /// The storages a write touches (8.1: where it changes something, and
-    /// where a condition or a copy's source is read), as far as the ids it
-    /// names are known; an unknown id touches nothing here and is the
-    /// write's own 404.
-    pub(crate) fn touched_storages(&self, req: &Request) -> Vec<String> {
-        let storage_of =
-            |id: &hearth_sync_core::ids::RemoteId| self.live(id).map(|e| e.storage.clone());
-        let ids: Vec<&hearth_sync_core::ids::RemoteId> = match req {
-            Request::CreateFile { parent, .. } | Request::MakeFolder { parent, .. } => {
-                vec![parent]
-            }
-            Request::Replace { id, .. }
-            | Request::DeleteFile { id, .. }
-            | Request::DeleteFolder { id, .. } => vec![id],
-            Request::Move {
-                id,
-                req: MoveRequest { parent, .. },
-            }
-            | Request::Copy { id, parent, .. } => vec![id, parent],
-            Request::UploadStart(s) => vec![target_id(&s.target)],
-            Request::UploadFinish(id) => {
-                return self
-                    .session_start(id)
-                    .and_then(|s| storage_of(target_id(&s.target)))
-                    .into_iter()
-                    .collect();
-            }
-            _ => Vec::new(),
-        };
-        let mut out: Vec<String> = ids.into_iter().filter_map(storage_of).collect();
-        out.sort();
-        out.dedup();
-        out
-    }
-}
-
-/// The entry a session's target names: the folder of a create, the file
-/// of a replace.
-pub(crate) fn target_id(t: &UploadTarget) -> &hearth_sync_core::ids::RemoteId {
-    match t {
-        UploadTarget::Create { parent, .. } => parent,
-        UploadTarget::Replace { file, .. } => file,
+    /// Whether every epoch in `named` is still a storage's present epoch;
+    /// 412 `epoch` if one is not (8.1 since changelog (m)). The judgment
+    /// of a session's epochs at its finish and at its join's commit,
+    /// where a restore may have come since the start was answered.
+    pub(crate) fn epochs_hold(&self, named: &[String]) -> RemoteResult<()> {
+        let present = |e: &String| self.state.storages.values().any(|s| &s.epoch == e);
+        if named.iter().all(present) {
+            Ok(())
+        } else {
+            Err(epoch_refused())
+        }
     }
 }

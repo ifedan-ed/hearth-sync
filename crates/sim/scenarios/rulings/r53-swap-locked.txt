@@ -23,7 +23,7 @@ expect hearth "y/in-y" file c2
 expect device "Lap" "x/in-y" file c2
 expect device "Lap" "y/in-x" file c1
 admin unrefuse "y/in-y"
-admin wait 3600
+wait 3600
 settle
 expect hearth "x/in-y" file c2
 expect hearth "y/in-x" file c1

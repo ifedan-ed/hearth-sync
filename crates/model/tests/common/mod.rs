@@ -93,6 +93,9 @@ pub(crate) enum Mutant {
     /// 3.17, R1W: restarts the guard's counts at every settled point, so
     /// deletes that arrive a few at a time never pause.
     MassCountEndsAtSettle,
+    /// 3.17, R1 (b): never ends a count after a quiet day, so it pauses
+    /// for deletes a day apart that are not a mass change.
+    MassCountIgnoresQuietDay,
     /// 3.11: takes a confirmation given where no pause waits as an
     /// answer to the next pause, and so deletes many files unasked.
     TakesConfirmationAhead,
@@ -192,8 +195,9 @@ struct Dev {
     /// Contents in `.hearthsync/recovered/`. The unbroken stand-in never
     /// crashes inside a swap, so it leaves nothing here.
     recovered: BTreeSet<Hash>,
-    /// What it put in the computer's trash: (path on the disk, content).
-    trash: BTreeSet<(String, Hash)>,
+    /// What it put in the computer's trash: (path on the disk, content),
+    /// once per time, in order (the trace's record, seed 1491).
+    trash: Vec<(String, Hash)>,
     /// The computer has no trash for this root's volume (R52).
     no_trash: bool,
     /// Paths (NFC) whose `no_trash` listing the person answered with
@@ -376,7 +380,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
                 base: w.server.clone(),
                 temporary: BTreeSet::new(),
                 recovered: BTreeSet::new(),
-                trash: BTreeSet::new(),
+                trash: Vec::new(),
                 no_trash: false,
                 remove_allowed: BTreeSet::new(),
                 replaced_disk: None,
@@ -525,6 +529,8 @@ impl World {
                         root: d.root,
                         online: d.online,
                         paused: d.paused.clone(),
+                        // Never rebooted: Hearth's clock stands in.
+                        on_time: None,
                     },
                 )
             })
@@ -672,6 +678,11 @@ impl World {
                 self.sync_all();
             }
             Op::Settle => self.settle(),
+            // Hearth's clock moves on; nothing else happens, and it is no
+            // step of its own (docs/model-needs.md).
+            Op::Wait { secs } => {
+                self.time += i64::from(*secs) * 1_000_000;
+            }
         }
     }
 
@@ -865,6 +876,9 @@ impl World {
                 }
             }
             AdminOp::Restore => self.restore_hearth(),
+            // Hearth renews every storage's epoch where it found a restore
+            // (MQ11); a write planned on the old ones is refused 412.
+            AdminOp::RestoreFound => self.restores += 1,
             // Emptying Hearth's trash is retention: what Hearth's writes
             // put there stays in the record (R52: "whatever its retention
             // did afterwards").
@@ -1503,7 +1517,19 @@ impl World {
         }
         let planned = self.mass_counts(&dev.tree, &s.device, &self.server, &s.server);
         if self.mass_change(&dev, &planned) {
+            // The plan was judged on the counts after any quiet day; they
+            // stay so while the pause asks.
+            let quiet: Vec<(bool, String)> = dev
+                .mass
+                .last_change
+                .keys()
+                .filter(|key| self.quiet_day_since(&dev, key))
+                .cloned()
+                .collect();
             if let Some(d) = self.devs.get_mut(name) {
+                for key in &quiet {
+                    d.mass.counted.remove(key);
+                }
                 d.paused = Some("mass_change".into());
             }
             self.engine(name, EngineAction::Note("paused: mass change".into()));
@@ -2186,6 +2212,18 @@ impl World {
     /// one Hearth has elsewhere goes back to where Hearth has it, a new
     /// one is not made there; on the device it stays as it is, listed
     /// `name_clash`, and Hearth's copy points at it.
+    /// The content the round agreed on for `id`: its synced row's, when
+    /// the device and Hearth hold that same content after the round.
+    /// `None` when they differ or one of the three lacks the item: then
+    /// nothing was agreed, and the old synced row stands.
+    fn agreed_content(s: &Settled, id: NodeId) -> Option<Kind> {
+        let row = s.base.get(id)?;
+        let both = [s.device.get(id)?, s.server.get(id)?];
+        both.iter()
+            .all(|n| n.kind.same_content(&row.kind))
+            .then(|| row.kind.clone())
+    }
+
     fn newcomers_wait_on_hearth(
         &self,
         dev: &Dev,
@@ -2209,9 +2247,19 @@ impl World {
             });
             let Some(id) = newcomer else { return };
             holders.push(id);
+            // Only the name waits (`name_clash` on the device, the pointer
+            // on Hearth): the content the round agreed on still syncs
+            // through the pair, both ways (the lead's ruling on seed 3861).
+            // So the item goes back to its place on Hearth with that
+            // content, and its synced row keeps its old place with it.
+            let agreed = Self::agreed_content(s, id);
             match self.server.get(id) {
                 Some(there) => {
-                    s.server.nodes.insert(id, there.clone());
+                    let mut back = there.clone();
+                    if let Some(kind) = &agreed {
+                        back.kind = kind.clone();
+                    }
+                    s.server.nodes.insert(id, back);
                 }
                 None => {
                     for gone in s.server.subtree(id) {
@@ -2219,8 +2267,16 @@ impl World {
                     }
                 }
             }
-            match dev.base.get(id) {
-                Some(row) => s.base.nodes.insert(id, row.clone()),
+            let row = match (dev.base.get(id), &agreed, self.server.has(id)) {
+                (Some(old), Some(kind), true) => {
+                    let mut row = old.clone();
+                    row.kind = kind.clone();
+                    Some(row)
+                }
+                (old, _, _) => old.cloned(),
+            };
+            match row {
+                Some(row) => s.base.nodes.insert(id, row),
                 None => s.base.nodes.remove(&id),
             };
             if let Some(d) = s.device.path(id).map(|p| p.join("/")) {
@@ -2518,12 +2574,26 @@ impl World {
         }
         let mut total = dev.mass.counted.clone();
         for (key, n) in planned {
+            if self.quiet_day_since(dev, key) {
+                total.remove(key);
+            }
             *total.entry(key.clone()).or_insert(0) += n;
         }
         // Only a count the plan adds to can be what this plan crosses.
         self.past_thresholds(&dev.base, &total)
             .iter()
             .any(|key| planned.get(key).is_some_and(|n| *n > 0))
+    }
+
+    /// Whether a quiet day has passed on the device since its last counted
+    /// change at side and mount `key` (R1, option (b): at least 86,400 s).
+    fn quiet_day_since(&self, dev: &Dev, key: &(bool, String)) -> bool {
+        self.mutant != Mutant::MassCountIgnoresQuietDay
+            && dev
+                .mass
+                .last_change
+                .get(key)
+                .is_some_and(|then| self.time - then >= 86_400 * 1_000_000)
     }
 
     /// Adds what the round of `name` changed (from the device's tree
@@ -2534,7 +2604,34 @@ impl World {
             return;
         };
         let changed = self.mass_counts(tree_before, &dev.tree, server_before, &self.server);
+        // A quiet day since the last counted change of a side and mount
+        // ends its count before this round's is added (R1, option (b)).
+        // Not while a confirmation's plan runs: a pause already asking
+        // never runs out (R1, the quiet day).
+        let quiet: Vec<(bool, String)> = changed
+            .iter()
+            .filter(|(key, n)| {
+                **n > 0 && dev.mass.approval.is_none() && self.quiet_day_since(dev, key)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if quiet
+            .iter()
+            .any(|key| dev.mass.counted.get(key).is_some_and(|n| *n > 0))
+        {
+            self.cells
+                .insert("rule:R1 a quiet day ends the count".into());
+        }
+        let now = self.time;
         if let Some(d) = self.devs.get_mut(name) {
+            for key in &quiet {
+                d.mass.counted.remove(key);
+            }
+            for (key, n) in &changed {
+                if *n > 0 {
+                    d.mass.last_change.insert(key.clone(), now);
+                }
+            }
             let counted = match &mut d.mass.approval {
                 Some(approval) => &mut approval.counted,
                 None => &mut d.mass.counted,
@@ -3542,6 +3639,10 @@ struct MassGuard {
     counted: BTreeMap<(bool, String), usize>,
     /// The plan a confirmation approved, while it runs.
     approval: Option<MassApproval>,
+    /// Per side and mount, Hearth's clock at the last counted change there
+    /// (the stand-in's device never reboots, so its elapsed time is
+    /// Hearth's): a quiet day since ends the count (R1, option (b)).
+    last_change: BTreeMap<(bool, String), i64>,
 }
 
 /// A plan a confirmation approved, while it runs (3.11, R1W): the

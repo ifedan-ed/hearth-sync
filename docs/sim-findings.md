@@ -25,6 +25,30 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix with model-fix 7e1afd2 and contract (m)
+
+What ran: sim-fix with core-fix through 8eb20f4 and model-fix through
+7e1afd2, the simulated Hearth of contract (m) (Hearth 8cf3ad8e).
+
+- C1 (the contract's; first listed as E37): a device renames a file
+  inside its home mount while the web moves the same file into a share.
+  Hearth answered the device's move 412 `epoch` though nothing was
+  restored (the share's epoch was not named, and (l) judged every
+  storage the write touched); the device resynced its mount as after a
+  lost database, found the renamed file only on itself and uploaded it,
+  so one content was in two files on Hearth (the model's I9 counts it;
+  the world's I9 rightly does not, as neither is a conflict copy). Ruled
+  a fault of the contract and changed as (m): the move is now the
+  ordinary 412 with the entry, and the file ends at its place in the
+  share only. `seeds/e26-a-move-refused-412-sent-for-ever` (fixed),
+  `rulings/c1-a-move-meets-the-web-moving-it-into-a-share`.
+- The simulator's own, fixed: a `confirm` said before the device paused
+  was shown to the model at the line, not at the pause it answered
+  (quick 127, `regressions/sim-confirm-recorded-where-it-answers`); the
+  model's `wait` was not read here (quick 9, 81).
+- `admin restore-by-hand` runs are judged by the model again (MQ11's
+  `admin restore-found`).
+
 ## On sim-fix with core-fix 8eb20f4 (R53, E30, R42) and model-fix c0fe3c9
 
 What ran: sim-fix with core-fix through 8eb20f4 (R53's swap as one

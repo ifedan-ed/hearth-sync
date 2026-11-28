@@ -18,6 +18,6 @@ expect device "Lap" "Team/f.txt" absent
 expect computer-trash "Lap" c1
 expect not-computer-trash "Desk" c1
 expect engine-folder-clean "Lap"
-admin wait 700000
+wait 700000
 settle
 expect computer-trash "Lap" c1

@@ -56,7 +56,8 @@ pub enum SimEvent {
         /// What.
         fault: Fault,
     },
-    /// A pause was confirmed.
+    /// A pause was confirmed: recorded at each pause a "go on" answers
+    /// (a confirmation said before the pause is recorded when it comes).
     Confirm {
         /// Which device.
         device: String,
@@ -93,6 +94,9 @@ pub enum SimEvent {
     /// storage's epoch (6.8, R29), at a request or at a restart: the
     /// moment the restore becomes visible (the lead's ruling on MQ11).
     RestoreFound {
+        /// The device whose request the guard found it at; none when it
+        /// was found at a restart, outside any engine step.
+        device: Option<String>,
         /// Hearth right then.
         after: Rc<crate::hearth::Picture>,
     },

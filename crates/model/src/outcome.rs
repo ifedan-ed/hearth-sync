@@ -70,6 +70,14 @@ pub fn check_outcomes(trace: &Trace) -> Vec<Violation> {
 /// the two retires only that one.
 type Live = BTreeMap<Hash, usize>;
 
+/// Whether the device path `path` is inside the folder of a share that
+/// left (`away` keeps its contents for a return) and is not back in
+/// `before` (a restore may bring it back while `away` still keeps them).
+fn in_departed(away: &BTreeMap<String, Live>, before: &Snapshot, path: &str) -> bool {
+    away.keys()
+        .any(|m| !before.server.mounts.contains_key(m) && is_within(&nfc_path(path), &nfc_path(m)))
+}
+
 /// Retires one live file with content `h`.
 fn retire(live: &mut Live, h: &Hash) {
     if let Some(n) = live.get_mut(h) {
@@ -682,6 +690,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut lost_disks: BTreeMap<String, LostDisk> = BTreeMap::new();
     // What each departed share held that was live, for its return.
     let mut away: BTreeMap<String, Live> = BTreeMap::new();
+    // Per device, the contents in a departed share's folder that count as
+    // live: made there by its person since the share left, or counted by
+    // a restore's recount of the disks.
+    let mut made_while_away: BTreeMap<String, BTreeSet<Hash>> = BTreeMap::new();
     // (content, file) pairs retired since the last settled point.
     let mut retired: BTreeSet<(Hash, Place)> = BTreeSet::new();
     // What may stay on Hearth in this window beyond what is live.
@@ -762,6 +774,23 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 Side::Web => (None, None),
             };
             for file in superseded(&trace.scenario.devices, &act, &side, before) {
+                // A file in a departed share's folder on a device is shut
+                // out of sync (R6). Its content, unless the person made it
+                // there since, is one the share held when it left, retired
+                // then and kept aside for the share's return: replacing it
+                // there retires nothing live elsewhere (seed 12827, second
+                // shape: a copy made out of that folder stays live when
+                // another device edits its own copy in the folder). What
+                // the person made there since is live as any edit, and is
+                // retired as usual.
+                if let Side::Device(d) = &side
+                    && in_departed(&away, before, &file.path)
+                    && !made_while_away
+                        .get(d)
+                        .is_some_and(|made| made.contains(&file.hash))
+                {
+                    continue;
+                }
                 let place = replaced_file(&side, &file, before, made_here, volume);
                 let h = file.hash;
                 if let Side::Device(d) = &side {
@@ -831,7 +860,22 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
                 made.entry(d.clone()).or_default().note(&act);
             }
+            let lands = match &act {
+                Act::Create { path, .. } | Act::Edit { path, .. } | Act::Retype { path, .. } => {
+                    Some(path)
+                }
+                Act::Copy { to, .. } | Act::Rename { to, .. } => Some(to),
+                Act::Mkdir { .. } | Act::Delete { .. } => None,
+            };
             for h in act_content(&trace.scenario.devices, &act, &side, before) {
+                if let Side::Device(d) = &side
+                    && lands.is_some_and(|p| in_departed(&away, before, p))
+                {
+                    made_while_away
+                        .entry(d.clone())
+                        .or_default()
+                        .insert(h.clone());
+                }
                 *live.entry(h).or_insert(0) += 1;
             }
         }
@@ -1031,6 +1075,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let old = std::mem::take(&mut live);
                 retired.clear();
                 live = live_after_restore(&step.after, &last_disk);
+                // That count takes in every disk, the folders of shares
+                // still away among them: what is there is live from now
+                // on, and replacing it there retires it (seed 49).
+                for (name, d) in &step.after.devices {
+                    for (p, k) in &d.tree.entries {
+                        if let Some(h) = k.hash()
+                            && in_departed(&away, &step.after, p)
+                        {
+                            made_while_away
+                                .entry(name.clone())
+                                .or_default()
+                                .insert(h.clone());
+                        }
+                    }
+                }
                 // Every device resyncs alone: each keeps what differs as
                 // a conflict copy of its own (R22's price: "what was
                 // edited since ... has a conflict copy"), so a content
