@@ -59,7 +59,7 @@ use hearth_sync_core::ids::{Hash, NodeId, OpId};
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath};
 use hearth_sync_core::observe::{LocalView, Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
-use hearth_sync_core::tree::ProblemKind;
+use hearth_sync_core::tree::{ProblemKind, Side as TreeSide};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
 use crate::clock::{SimClock, WorldTime};
@@ -1344,6 +1344,8 @@ impl<'r> World<'r> {
             hearth: &hearth_hashes,
             hearth_ever: &self.hearth_ever,
             let_go: &self.outside_changed,
+            mass_change_count: dev.cfg.mass_change_count,
+            mass_change_per_mille: dev.cfg.mass_change_per_mille,
             requests: &seen.requests,
             replaced_meanwhile: &seen.replaced,
             tick,
@@ -1436,6 +1438,8 @@ impl<'r> World<'r> {
         dev.waited = false;
         dev.lost_database = true;
         dev.witness.restarted(true);
+        // A new engine on an empty database starts R1's window afresh.
+        dev.witness.mass_confirmed(&[]);
         // What the new engine records (nothing) is what its first step is
         // judged against.
         self.observe(d);
@@ -2043,6 +2047,12 @@ impl<'r> World<'r> {
     /// delete or retype took away.
     fn note_person_move(&mut self, d: usize, act: &Act) {
         let dev = &mut self.devices[d];
+        if let Act::Rename { from: gone, .. }
+        | Act::Delete { path: gone }
+        | Act::Retype { path: gone, .. } = act
+        {
+            dev.witness.person_took_away(gone);
+        }
         match act {
             Act::Rename { from, to } => {
                 let (from, to) = (lp(from), lp(to));
@@ -2449,7 +2459,21 @@ impl<'r> World<'r> {
         let Some(e) = dev.engine.as_mut() else { return };
         let mut failed = None;
         match dev.paused.take() {
-            Some(PauseReason::MassChange(v)) => e.approve_mass_change(v.token),
+            Some(PauseReason::MassChange(v)) => {
+                e.approve_mass_change(v.token);
+                let approved: Vec<(String, &'static str, u64)> = v
+                    .items
+                    .iter()
+                    .map(|i| {
+                        let side = match i.side {
+                            TreeSide::Local => "device",
+                            TreeSide::Remote => "hearth",
+                        };
+                        (i.mount.0.clone(), side, i.count)
+                    })
+                    .collect();
+                dev.witness.mass_confirmed(&approved);
+            }
             Some(PauseReason::InstanceChanged { .. }) => {
                 failed = e.confirm_new_instance().err();
             }

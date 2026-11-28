@@ -2,6 +2,44 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, later: Hearth's epoch on every write; the folder rule after E33; R1's window as ruled (sim-fix)
+
+Continues the entry below. Merged model-fix 6df8de2 (4e90335). Done,
+each with its tests:
+
+- Contract (l) in the simulated server (a167b29): hello offers
+  `epoch-writes`; `X-Hearth-Epoch` read and judged as 8.1 and 8.2 say;
+  a session's epochs judged at the finish and at a 202 join's commit;
+  428 once sent. Seven table tests in hearth/tests.rs, a restore between
+  a device's plan and its write among them. The engine's `Remote` has no
+  epoch yet: every engine request is an old client's. E30's seeds wait
+  for core-fix's E30 (next there; it changes `Remote`).
+- The lead's rule after E33 (world, I8): a folder a device deletes on
+  Hearth is one its person took away, or below one. E33's scenario fails
+  by it on the unfixed engine; so does E25's archived seed (now E33).
+- R1W as ruled: the world counts R1 from the last confirmation (or a
+  new engine's first start), not from a settled point, the approved plan
+  excepted; `rulings/r52-mass-delete-arriving-a-few-at-a-time`.
+- The adapter's `recovered` is every file in `recovered/` (MQ9): the ten
+  double-fault scenarios pass.
+- Review N8: `judge::tests::n8_i5_finds_a_synced_file_changed_unseen_after_the_step`
+  and `n8_the_synced_content_moves_only_to_one_both_sides_had` give
+  `after_obs`. N23: tools/mutants.py tells a catch by the model alone
+  apart (`CAUGHT AS MEANT BY THE MODEL ONLY`); its four patches that no
+  longer applied follow the R52 engine; two R52 mutants added
+  (`unlink-instead-of-trash`, `keep-a-copy`). The full mutation run is
+  not done yet.
+
+Figures: named 10 of 397, quick 27 of 200 (docs/sim-findings.md, first
+section), determinism 30 seeds, none differed.
+
+Next: merge core-fix 96cf87d (SimStore: `removal_approval`,
+`swap_members`; `ProblemKind::SwapInterrupted` judged from R53;
+`OpKind::SwapRemote`, `OpState::Interrupted`; the disk already undoes an
+unflushed mkdir), rerun and rewrite the lists; E30 when it lands; class
+quick 85, 86 and the `U-` lines; tools/mutants.py in full; the notes
+N6, N11 to N13, N15, N17 to N19, N22, N24, N26 to N30, N32.
+
 ## 2026-11-28: core-fix's R52 merged; the computer's trash in the simulated disk (sim-fix)
 
 Continues sim-fix from 1a99ce0. Merged: core-fix through 07600c4 (R52,

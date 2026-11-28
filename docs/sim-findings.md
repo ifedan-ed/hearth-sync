@@ -77,6 +77,27 @@ keeps in `.hearthsync/` outside its temporary places and `recovered/`.
   device offline while the web deletes). R51 2, E30 2, and `U-` 7
   (settled outcome 3, names 1, content back on Hearth 1, engine not
   converged 1, a folder on the device only 1), to be classed.
+- The lead's rule after E33 is now the world's: a folder a device
+  deletes on Hearth is one its person took away, or below one (I8,
+  `judge::tests::a_folder_deleted_on_hearth_must_follow_a_persons_act`).
+  E33's scenario fails by it on this engine, and so does E25's archived
+  seed (`seeds/e25-delete-in-the-journal-when-the-root-vanishes`, the
+  empty `d1` deleted on Hearth after the root's cut).
+- R1W, ruled by the lead: R1 counts from the last confirmation or the
+  engine's first start; a settled point does not end it. The world
+  judges it so (`a_mass_removal_without_a_pause_is_found_across_settled_points`);
+  `rulings/r52-mass-delete-arriving-a-few-at-a-time` is the named case.
+  The engine (count restarts at a settle) and the model (bursts end at
+  `Settled` and at an operator's act) are both to change; the R1W
+  seeds stay listed until both have.
+- With both rules and the adapter's `recovered` read whole (every file
+  in `recovered/`, saved or not, as MQ9 has it): named 10 of 397 (E33,
+  E34, E35, R1W 1 each, R21, MQ3, MR16 4; MQ9's ten double-fault
+  scenarios pass); quick 27 of 200 (R1W 14, E33 1 (27), R51 2, E30 2,
+  `U-` 7: settled outcome 3, names 1, content back on Hearth 1, engine
+  not converged 1, and 85 and 86, a folder deleted on Hearth that no
+  person of that device took away, not yet replayed against core-fix's
+  E33 fix).
 
 ## On sim-fix with core-fix 2c4572a and model-fix 3945bdd
 

@@ -197,6 +197,34 @@ pub struct Witness {
     /// "Remove" on since the last settled point: from then to the next
     /// settled point the engine may remove them for good (3.7, R52).
     removed_by_choice: BTreeSet<Hash>,
+    /// The paths (NFC, as the scenario gave them) a person's act on this
+    /// device took an item away from since the last settled point: a
+    /// delete, a rename's or move's old place, a retype. A folder this
+    /// device deletes on Hearth must be at or below one of them
+    /// (`folder_deletes_follow_a_person`).
+    taken_away: BTreeSet<String>,
+    /// R1's count since the last confirmation of a mass change, or since
+    /// the engine's first start: per mount and side (`"device"` or
+    /// `"hearth"`), the files the engine removed or replaced there (by
+    /// file id on the device, by entry id on Hearth), the most synced
+    /// files the mount had meanwhile, and whether the crossing was found
+    /// already (`mass_change_window`).
+    mass: BTreeMap<(String, &'static str), MassCount>,
+}
+
+/// One mount and side's count in R1's window (`Witness::mass`).
+#[derive(Clone, Debug, Default)]
+struct MassCount {
+    /// The files removed or replaced so far.
+    items: BTreeSet<String>,
+    /// The most synced files the mount had in the window.
+    total: u64,
+    /// The crossing was reported.
+    found: bool,
+    /// How many files the confirmation that opened the window approved
+    /// for this mount and side: the plan the person waved through may
+    /// carry them out.
+    approved: u64,
 }
 
 impl Witness {
@@ -236,6 +264,26 @@ impl Witness {
         }
     }
 
+    /// The person confirmed a mass change approving these counts (mount,
+    /// side, files), or a new engine started on an empty database (its
+    /// first start, nothing approved): R1's window starts again (the
+    /// lead's ruling R1W: a settled point does not end it).
+    pub fn mass_confirmed(&mut self, approved: &[(String, &'static str, u64)]) {
+        self.mass.clear();
+        for (mount, side, n) in approved {
+            self.mass
+                .entry((mount.clone(), *side))
+                .or_default()
+                .approved += n;
+        }
+    }
+
+    /// A person's act on the device took the item at this path away
+    /// (deleted it, moved or renamed it from there, changed its kind).
+    pub fn person_took_away(&mut self, path: &str) {
+        self.taken_away.insert(path.nfc().collect());
+    }
+
     /// The person pressed "Remove" on a `no_trash` listing whose item
     /// holds this content (3.7, R52).
     pub fn person_chose_remove(&mut self, h: Hash) {
@@ -256,6 +304,7 @@ impl Witness {
         self.altered = false;
         self.crashed = false;
         self.removed_by_choice.clear();
+        self.taken_away.clear();
         // The windows of before the settled point were judged there
         // (`settled`); the double fault's allowance ends with them.
         self.lost_after_crash = false;
@@ -306,6 +355,10 @@ pub struct StepFacts<'a> {
     /// file changing while it is read): the person's doing, not the
     /// engine's.
     pub replaced_meanwhile: &'a BTreeSet<Hash>,
+    /// R1's thresholds: more than this many files...
+    pub mass_change_count: u64,
+    /// ...and more than this many per mille of the mount's synced files.
+    pub mass_change_per_mille: u64,
     /// The step's number.
     pub tick: u64,
 }
@@ -331,6 +384,8 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     swap_window_named(w, f, &at_real_name, &mut out);
     i3(w, f, &on_disk, &mut out);
     abort_after_a_refused_finish(w, f, &mut out);
+    folder_deletes_follow_a_person(w, f, &mut out);
+    mass_change_window(w, f, &mut out);
     i11_synced_files_survive_a_power_cut(f, &on_disk, &mut out);
     if let Some(obs) = f.after_obs {
         i5(obs, f, &mut out);
@@ -732,6 +787,131 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
                     ),
                 ));
             }
+        }
+    }
+}
+
+/// R1 as the plan words it and the lead ruled it (R1W): "between two
+/// confirmations, an engine that is not paused never removes or replaces
+/// more than that in one mount on one side". Counted from the last
+/// confirmation or the engine's first start; a settled point does not end
+/// the window. On the device: a synced file at a real name before the
+/// step whose content is at no real name of that file after it (removed
+/// or replaced), by file id. On Hearth: every file content a request of
+/// the step removed (a replace, a delete, each file of a folder's delete),
+/// by entry id. The mount's size is the most synced files it had in the
+/// window. Found once per window, at the step that crosses both
+/// thresholds.
+#[allow(clippy::many_single_char_names)] // the module's own short names: w, f, n a node, p its path, s its base, x a file
+fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    let synced_files = |mount: &str| {
+        f.before_obs
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.mount.0 == mount && n.synced.as_ref().is_some_and(|s| s.kind == Kind::File)
+            })
+            .count() as u64
+    };
+    let after: BTreeMap<u128, (&LocalPath, Hash)> = f
+        .after
+        .iter()
+        .filter(|x| !engine_path(&x.path))
+        .map(|x| (x.file_id.id, (&x.path, x.hash)))
+        .collect();
+    let mut counted: Vec<(String, &'static str, String)> = Vec::new();
+    for n in &f.before_obs.nodes {
+        let (Some(p), Some(s)) = (&n.local_path, &n.synced) else {
+            continue;
+        };
+        if s.kind != Kind::File {
+            continue;
+        }
+        let Some(x) = f.before.iter().find(|x| x.path == *p) else {
+            continue;
+        };
+        let kept = after.get(&x.file_id.id).is_some_and(|(_, h)| *h == x.hash);
+        if !kept && f.root_before == RootState::Present && f.disk.root_state() == RootState::Present
+        {
+            counted.push((n.mount.0.clone(), "device", x.file_id.id.to_string()));
+        }
+    }
+    for l in f.requests {
+        if !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost) {
+            continue;
+        }
+        for r in &l.removed {
+            if l.content == Some(r.hash) {
+                continue;
+            }
+            let mount = f
+                .before_obs
+                .nodes
+                .iter()
+                .find(|n| n.remote.as_ref().is_some_and(|x| x.id.0 == r.id))
+                .map(|n| n.mount.0.clone());
+            if let Some(m) = mount {
+                counted.push((m, "hearth", r.id.clone()));
+            }
+        }
+    }
+    for (mount, side, id) in counted {
+        let total = synced_files(&mount);
+        let c = w.mass.entry((mount.clone(), side)).or_default();
+        c.items.insert(id);
+        c.total = c.total.max(total);
+        let n = (c.items.len() as u64).saturating_sub(c.approved);
+        if !c.found
+            && n > f.mass_change_count
+            && n.saturating_mul(1000) > c.total.saturating_mul(f.mass_change_per_mille)
+        {
+            c.found = true;
+            out.push(found(
+                "pause",
+                None,
+                format!(
+                    "{n} files of mount {mount} removed or replaced on {side} since the last confirmation, of {} synced, with no pause (R1)",
+                    c.total
+                ),
+            ));
+        }
+    }
+}
+
+/// The lead's rule after E33: a folder a device deletes on Hearth (a
+/// folder's delete Hearth carried out, or whose answer was lost after it
+/// acted) is one that device's person took away since the last settled
+/// point, or lies below one: a delete, a rename's or a move's old place, a
+/// change of kind. An empty folder counts as much as a full one. What a
+/// rule makes of a person's delete stays inside it: the engine's split of
+/// a folder's delete into its children's (a folder's one-request delete
+/// refused, R21) and R8's survivor moved out of a deleted folder are
+/// deletes at or below the folder the person deleted. A folder a power cut
+/// undid on the disk, or one the engine lost track of, is nobody's delete
+/// (E33). Compared as the volume compares names, in NFC.
+fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    let kind = f.disk.kind();
+    let taken: Vec<String> = w.taken_away.iter().map(|p| key(kind, p)).collect();
+    for l in f.requests {
+        if !matches!(l.write, Some(WriteFacts::DeleteFolder))
+            || !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost)
+        {
+            continue;
+        }
+        let Some(path) = &l.path else { continue };
+        let k = key(kind, path);
+        let by_a_person = taken
+            .iter()
+            .any(|t| k == *t || k.starts_with(&format!("{t}/")));
+        if !by_a_person {
+            out.push(found(
+                "I8",
+                Some(path.clone()),
+                format!(
+                    "{} deleted the folder on Hearth, and no person of this device took it away (a delete, a move from there, a change of kind) since the last settled point",
+                    l.name
+                ),
+            ));
         }
     }
 }
@@ -1988,10 +2168,20 @@ mod tests {
             extra_held,
             power_cut,
             &none,
+            None,
         )
     }
 
-    /// `judged_from`, with the contents the plan lets go (`let_go`).
+    /// What a step recorded and what Hearth held, where a test gives them:
+    /// the observation after the step, and every content Hearth ever held
+    /// (by default every content the test names).
+    struct After<'a> {
+        obs: &'a Observation,
+        hearth_ever: &'a [&'a [u8]],
+    }
+
+    /// `judged_from`, with the contents the plan lets go (`let_go`), and
+    /// what the step recorded (`After`; none: the observation failed).
     #[allow(clippy::too_many_arguments)] // one test helper; each a fact of the step
     fn judged_all(
         w: &mut Witness,
@@ -2004,6 +2194,7 @@ mod tests {
         extra_held: Option<&BTreeSet<u128>>,
         power_cut: bool,
         let_go: &BTreeSet<Hash>,
+        recorded: Option<&After<'_>>,
     ) -> Vec<Found> {
         let after = d.files();
         let saved: BTreeSet<Hash> = before
@@ -2013,7 +2204,10 @@ mod tests {
             .chain(hearth.iter().map(|b| Hash::of(b)))
             .collect();
         let hearth: BTreeSet<Hash> = hearth.iter().map(|b| Hash::of(b)).collect();
-        let hearth_ever = saved.clone();
+        let hearth_ever = match recorded {
+            Some(a) => a.hearth_ever.iter().map(|b| Hash::of(b)).collect(),
+            None => saved.clone(),
+        };
         // The tests that remove a file from the engine's places take
         // this before they do (`judged_from`).
         let before_held = extra_held
@@ -2028,7 +2222,7 @@ mod tests {
                 power_cut,
                 after: &after,
                 before_obs,
-                after_obs: None,
+                after_obs: recorded.map(|a| a.obs),
                 disk: d,
                 root_before,
                 saved: &saved,
@@ -2036,6 +2230,8 @@ mod tests {
                 hearth_ever: &hearth_ever,
                 let_go,
                 requests,
+                mass_change_count: 50,
+                mass_change_per_mille: 250,
                 replaced_meanwhile: &BTreeSet::new(),
                 tick: 7,
             },
@@ -2126,6 +2322,7 @@ mod tests {
                 Some(held),
                 false,
                 go,
+                None,
             ))
         };
         let none = BTreeSet::new();
@@ -2163,6 +2360,190 @@ mod tests {
         d.move_to_system_trash(&p(".hearthsync/tmp/op1"), &p("a"))
             .unwrap();
         assert_none(&judge(&d, &before, &held, &[], &none));
+    }
+
+    /// What the engine records for files on `d` as synced with their
+    /// present contents, with the disk's own identities and times: "not
+    /// changed since it was recorded" (I5).
+    fn recorded_as_on_disk(d: &SimDisk, paths: &[&str]) -> Observation {
+        let bytes: Vec<(String, Vec<u8>)> = paths
+            .iter()
+            .map(|x| ((*x).to_owned(), d.content(&p(x)).expect("a file")))
+            .collect();
+        let named: Vec<(&str, &[u8])> = bytes
+            .iter()
+            .map(|(x, b)| (x.as_str(), b.as_slice()))
+            .collect();
+        let mut o = obs(&named);
+        for n in &mut o.nodes {
+            let at = n.local_path.clone().expect("a path");
+            let file = d
+                .files()
+                .into_iter()
+                .find(|f| f.path == at)
+                .expect("on the disk");
+            if let Some(l) = n.local.as_mut() {
+                l.file_id = file.file_id;
+                l.mtime_ns = file.mtime_ns;
+                l.ctime_ns = d.ctime(&at).expect("a change time");
+            }
+        }
+        o
+    }
+
+    /// Review N8: I5 judged by the runner's observation after the step
+    /// (`after_obs`), as every real step is: a byte that changes under a
+    /// file recorded as synced, its identity, size and times kept, is found.
+    #[test]
+    fn n8_i5_finds_a_synced_file_changed_unseen_after_the_step() {
+        let mut d = disk();
+        d.person_write(&p("a"), b"synced", 0).unwrap();
+        let before = d.files();
+        let recorded = recorded_as_on_disk(&d, &["a"]);
+        let after = |d: &SimDisk| {
+            kinds(&judged_all(
+                &mut Witness::default(),
+                d,
+                &before,
+                &recorded,
+                &[],
+                RootState::Present,
+                &[b"synced"],
+                None,
+                false,
+                &BTreeSet::new(),
+                Some(&After {
+                    obs: &recorded,
+                    hearth_ever: &[b"synced"],
+                }),
+            ))
+        };
+        assert_eq!(after(&d), Vec::<&str>::new());
+        assert!(d.rogue_flip(&p("a")));
+        assert_eq!(after(&d), ["I5"]);
+    }
+
+    /// Review N8: R27's second rule judged with `after_obs`: the synced
+    /// content of an entry becomes only a content the device's disk and
+    /// Hearth both had at some moment.
+    #[test]
+    fn n8_the_synced_content_moves_only_to_one_both_sides_had() {
+        let none = obs(&[]);
+        let became = obs(&[("a", b"theirs")]);
+        let judge = |d: &SimDisk, hearth_ever: &[&[u8]]| {
+            let before = d.files();
+            kinds(&judged_all(
+                &mut Witness::default(),
+                d,
+                &before,
+                &none,
+                &[],
+                RootState::Present,
+                &[],
+                None,
+                false,
+                &BTreeSet::new(),
+                Some(&After {
+                    obs: &became,
+                    hearth_ever,
+                }),
+            ))
+        };
+        let mut d = disk();
+        d.person_write(&p("a"), b"mine", 0).unwrap();
+        // The device never had "theirs".
+        assert_eq!(judge(&d, &[b"theirs"]), ["I3"]);
+        let mut d = disk();
+        d.person_write(&p("a"), b"theirs", 0).unwrap();
+        // Hearth never had it.
+        assert_eq!(judge(&d, &[b"mine"]), ["I3"]);
+        // Both had it.
+        assert_eq!(judge(&d, &[b"theirs"]), Vec::<&str>::new());
+    }
+
+    /// The lead's rule after E33: a folder a device deletes on Hearth is
+    /// one its person took away, or below one; an empty folder too.
+    #[test]
+    fn a_folder_deleted_on_hearth_must_follow_a_persons_act() {
+        let d = disk();
+        let before = d.files();
+        let mut delete = request("delete-folder", WriteFacts::DeleteFolder, "e/sub", b"");
+        delete.removed.clear();
+        delete.before = None;
+        let judge = |w: &mut Witness| {
+            kinds(&judged(
+                w,
+                &d,
+                &before,
+                &obs(&[]),
+                &[delete.clone()],
+                RootState::Present,
+                &[],
+            ))
+        };
+        let mut w = Witness::default();
+        assert_eq!(judge(&mut w), ["I8"]);
+        w.person_took_away("other");
+        assert_eq!(judge(&mut w), ["I8"]);
+        w.person_took_away("e");
+        assert_eq!(judge(&mut w), Vec::<&str>::new());
+        w.settled();
+        assert_eq!(
+            judge(&mut w),
+            ["I8"],
+            "the account ends at the settled point"
+        );
+    }
+
+    /// R1 as ruled (R1W): more than R1's thresholds removed in one mount on
+    /// one side between two confirmations, without a pause, is found, also
+    /// when a settled point falls between; a confirmation starts the count
+    /// again.
+    #[test]
+    fn a_mass_removal_without_a_pause_is_found_across_settled_points() {
+        let names: Vec<String> = (0..60).map(|i| format!("f{i}")).collect();
+        let setup = || {
+            let mut d = disk();
+            for n in &names {
+                d.person_write(&p(n), n.as_bytes(), 0).unwrap();
+            }
+            d
+        };
+        let all: Vec<&str> = names.iter().map(String::as_str).collect();
+        let contents: Vec<&[u8]> = names.iter().map(String::as_bytes).collect();
+        // Removes names[from..to] in one step and judges it.
+        let remove = |w: &mut Witness, d: &mut SimDisk, from: usize, to: usize| {
+            let before = d.files();
+            let base = recorded_as_on_disk(d, &all[from..]);
+            for n in &names[from..to] {
+                assert!(d.rogue_remove(&p(n)));
+            }
+            kinds(&judged(
+                w,
+                d,
+                &before,
+                &base,
+                &[],
+                RootState::Present,
+                &contents,
+            ))
+        };
+        let mut d = setup();
+        let mut w = Witness::default();
+        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
+        w.settled();
+        assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
+        let mut d = setup();
+        let mut w = Witness::default();
+        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
+        w.mass_confirmed(&[]);
+        assert_eq!(remove(&mut w, &mut d, 30, 51), Vec::<&str>::new());
+        // A confirmation approves the plan it answered, and no more.
+        let mut d = setup();
+        let mut w = Witness::default();
+        w.mass_confirmed(&[("home".to_owned(), "device", 51)]);
+        assert_eq!(remove(&mut w, &mut d, 0, 51), Vec::<&str>::new());
+        assert_eq!(remove(&mut w, &mut d, 51, 60), Vec::<&str>::new());
     }
 
     /// I2 since R52: unsynced content is never left only in the computer's
@@ -2375,6 +2756,9 @@ mod tests {
         // A folder's delete: every file in it (R21, part 3).
         let mut folder = request("delete-folder", WriteFacts::DeleteFolder, "d", b"known");
         folder.removed = vec![gone("d/known", b"known"), gone("d/unseen", b"unseen")];
+        // The person deleted `d` here (the folder rule after E33 is not
+        // what this test is about).
+        w.person_took_away("d");
         let found = judged(
             &mut w,
             &d,

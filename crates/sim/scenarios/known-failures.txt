@@ -4,16 +4,7 @@ names/from-hfsplus-to-hearth MR16 I10 unsyncable items listed and untouched[Mode
 names/from-ntfs-to-hearth MR16 I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"cafe\u{301}"
 rulings/r21b-web-renames-into-an-ignored-name E34 expect[Run]
 rulings/r21c-web-renames-into-an-ignored-name-edit-not-sent R21 I10 unsyncable items listed and untouched[Model] @"report.tmp"
-rulings/r24-window-double-fault-12 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-13 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-14 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-15 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-16 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-17 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-18 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-19 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-20 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
-rulings/r24-window-double-fault-21 MQ9 I10 unsyncable items listed and untouched[Model] @"c4"
 rulings/r30-owner-renames-a-shared-top MQ3 I7 convergence and quiescence[Model]
+rulings/r52-mass-delete-arriving-a-few-at-a-time R1W pause[World]
 rulings/r52-no-trash E35 I8 equal after convergence[Model] @"Ext/b.txt"
-world/folders-the-engine-made-last-a-power-cut E33 expect[Run]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]
+world/folders-the-engine-made-last-a-power-cut E33 I8[World] @"e"
