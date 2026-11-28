@@ -55,7 +55,7 @@ use std::rc::Rc;
 
 use hearth_sync_core::engine::{EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::guarantees::{self, DiskFile, Violation};
-use hearth_sync_core::ids::{Hash, NodeId, OpId};
+use hearth_sync_core::ids::{Hash, MountId, NodeId, OpId};
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath};
 use hearth_sync_core::observe::{LocalView, Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
@@ -352,6 +352,9 @@ struct Device {
     /// Steps still to be judged for quiet after a network change at a
     /// settled point (R25).
     quiet_watch: u8,
+    /// Acks this device sent since its quiet steps began: R25 lets a
+    /// settled device send one per mount, after its last batch.
+    quiet_acks: usize,
     /// Its database was just deleted and it has not stepped since.
     lost_database: bool,
     /// The next death of its process takes the database with it
@@ -528,6 +531,8 @@ struct StepSeen {
     root_before: RootState,
     requests: Vec<Logged>,
     replaced: BTreeSet<Hash>,
+    /// Files another program wrote into during the step (`take_written`).
+    written: Vec<DiskFile>,
 }
 
 /// Runs one scenario to its end and reports.
@@ -579,12 +584,7 @@ fn found(guarantee: &'static str, detail: String) -> Found {
 impl<'r> World<'r> {
     fn new(sc: &Scenario, cfg: &RunConfig, recorder: &'r mut dyn Recorder) -> World<'r> {
         let time = WorldTime::new();
-        let shares: Vec<(String, u32, bool, bool, bool)> = sc
-            .mounts
-            .iter()
-            .map(|m| (m.path.clone(), m.perms, m.trash, m.versions, m.at_start))
-            .collect();
-        let hearth = Rc::new(RefCell::new(Hearth::new(time.clone(), sc.seed, &shares)));
+        let hearth = Rc::new(RefCell::new(Hearth::new(time.clone(), sc.seed, &sc.mounts)));
         let devices = (7000u64..)
             .zip(&sc.devices)
             .map(|(volume_id, spec)| {
@@ -625,6 +625,7 @@ impl<'r> World<'r> {
                     confirm_pending: false,
                     answered: 0,
                     quiet_watch: 0,
+                    quiet_acks: 0,
                     lost_database: false,
                     lose_database_at_death: false,
                     denied_paths: Vec::new(),
@@ -917,6 +918,7 @@ impl<'r> World<'r> {
         let breaches = dev.disk.take_breaches();
         let misannounced = dev.link.take_misannounced();
         let replaced = dev.disk.take_replaced();
+        let written = dev.disk.take_written();
         for word in dev
             .link
             .take_fired()
@@ -1100,6 +1102,7 @@ impl<'r> World<'r> {
             root_before,
             requests,
             replaced,
+            written,
         };
         if let Some(obs) = &before_obs {
             self.judge_step(d, obs, &before_files, &after_files, &seen);
@@ -1121,7 +1124,9 @@ impl<'r> World<'r> {
             // (R25): a new wait and nothing else. An engine that pauses
             // there is not quiet either (finding 24 of the first review).
             self.devices[d].quiet_watch -= 1;
-            let mut all = judge::quiet(&seen.requests, &before_files, &after_files);
+            let mounts = self.hearth.borrow().mounts_present();
+            let acks = &mut self.devices[d].quiet_acks;
+            let mut all = judge::quiet(&seen.requests, &before_files, &after_files, acks, mounts);
             if let Some(p) = &newly_paused {
                 all.push(found(
                     "I7",
@@ -1466,8 +1471,10 @@ impl<'r> World<'r> {
             h.all_hashes().union(&h.kept_hashes()).copied().collect()
         };
         let tick = self.tick;
+        let hearth_now = self.hearth.borrow();
         let dev = &mut self.devices[d];
         let facts = judge::StepFacts {
+            hearth_now: &hearth_now,
             device: &name,
             before,
             before_held: &seen.before_held,
@@ -1486,6 +1493,7 @@ impl<'r> World<'r> {
             mass_change_per_mille: dev.cfg.mass_change_per_mille,
             requests: &seen.requests,
             replaced_meanwhile: &seen.replaced,
+            written_meanwhile: &seen.written,
             tick,
             now_ns: dev.clock.on_time_ns(),
         };
@@ -1498,6 +1506,7 @@ impl<'r> World<'r> {
                 seen.root_before == RootState::Present,
             )
         });
+        drop(hearth_now);
         self.find_all(Judge::World, Some(&name), all);
         self.find_engine(&name, i4);
         self.find_engine(&name, i6);
@@ -1660,6 +1669,11 @@ impl<'r> World<'r> {
             // (`answer_pause`), not here: a "go on" said before the engine
             // has asked waits for the pause it is meant for.
             Op::Confirm { device } => self.confirm(device),
+            Op::AllowMount { device, path } => {
+                let allowed = self.allow_mount(device, path);
+                self.log(format!("  applied {allowed}"));
+                self.act_carried_out(op, allowed);
+            }
             Op::Remove { device, path } => {
                 let pressed = self.remove(device, path);
                 self.record(SimEvent::Remove {
@@ -2189,6 +2203,14 @@ impl<'r> World<'r> {
         {
             dev.witness.person_took_away(gone);
         }
+        if let Act::Create { path: put, .. }
+        | Act::Mkdir { path: put }
+        | Act::Retype { path: put, .. }
+        | Act::Copy { to: put, .. }
+        | Act::Rename { to: put, .. } = act
+        {
+            dev.witness.person_put(put);
+        }
         // A rename into a name this device ignores is, for sync, a delete
         // (plan 3.17, R21): the item has not moved on as far as Hearth goes,
         // so its entry may go, and its old place counts as a delete's.
@@ -2426,6 +2448,12 @@ impl<'r> World<'r> {
             Admin::BackendEdit(p, c) => h.backend_edit(p, content_bytes(c)),
             Admin::BackendDelete(p) => h.backend_delete(p),
             Admin::BackendRetype(p, c) => h.backend_retype(p, content_bytes(c)),
+            Admin::BackendRename(a, b) => h.backend_rename(a, b),
+            // Applied: Hearth looked, whatever it found.
+            Admin::Scan => {
+                h.scan_outside();
+                true
+            }
             Admin::StorageDown(p) => h.set_storage_down(p, true),
             Admin::StorageUp(p) => h.set_storage_down(p, false),
             Admin::ShareTopRename(p, name) => h.owner_moves_top(p, name),
@@ -2635,6 +2663,7 @@ impl<'r> World<'r> {
                 // next steps are judged for that.
                 if was_quiet {
                     dev.quiet_watch = QUIET_STEPS;
+                    dev.quiet_acks = 0;
                 }
                 if let Some(e) = dev.engine.as_mut() {
                     e.notify(Event::NetworkChanged);
@@ -2675,6 +2704,36 @@ impl<'r> World<'r> {
         } else {
             self.log("  kept for the next pause".to_owned());
         }
+    }
+
+    /// The person says yes to syncing the mount at `path` on device
+    /// `name` (sync-api.md 4, `prompt: ask`; `Engine::select_mount`).
+    /// Whether Hearth has such a mount and the engine knows it.
+    fn allow_mount(&mut self, name: &str, path: &str) -> bool {
+        let id = {
+            let h = self.hearth.borrow();
+            h.state
+                .mounts
+                .iter()
+                .find(|m| m.present && m.path == path)
+                .map(|m| MountId(m.id.clone()))
+        };
+        let d = self.device_index(name);
+        let Some(id) = id else { return false };
+        let Some(e) = self.devices[d].engine.as_mut() else {
+            return false;
+        };
+        let known = e
+            .observe()
+            .is_ok_and(|o| o.mounts.iter().any(|m| m.id == id));
+        let allowed = known && e.select_mount(&id, true).is_ok();
+        if allowed {
+            self.devices[d]
+                .witness
+                .allowed_mounts
+                .insert(path.to_owned());
+        }
+        allowed
     }
 
     /// The person says "go on" to the pause device `d` is in.
@@ -2777,7 +2836,7 @@ impl<'r> World<'r> {
     /// that has not happened yet happens while settling, or is reported.
     fn settle(&mut self) {
         self.report.settles += 1;
-        {
+        let found = {
             let mut h = self.hearth.borrow_mut();
             h.service = Service::Up;
             h.all_storages_up();
@@ -2788,7 +2847,17 @@ impl<'r> World<'r> {
             if let Some(due) = h.guard_due_us() {
                 self.time.advance_to(due.saturating_mul(1000));
             }
+            // What changed on an outside storage's far side reaches
+            // Hearth by its scan (sync-api.md 4, `prompt`): a settled
+            // point is one after Hearth has looked.
+            h.scan_outside()
+        };
+        if found > 0 {
+            self.log(format!(
+                "  Hearth's scan of its outside storages found {found} changes"
+            ));
         }
+        self.note_hearth_contents();
         self.lift_device_conditions();
         let start = self.tick;
         self.settle_tally.clear();
@@ -2898,10 +2967,12 @@ impl<'r> World<'r> {
     /// What a host fixes without asking the person, whenever it arises
     /// while settling: the disk is plugged in again, space is freed.
     fn host_fixes(&mut self) {
+        let mut back = Vec::new();
         for dev in &mut self.devices {
             if dev.disk.root_state() != RootState::Present {
                 dev.disk.root_back();
                 dev.root_returned();
+                back.push(dev.spec.name.clone());
             }
             if dev.disk.faults.full {
                 dev.disk.faults.full = false;
@@ -2915,6 +2986,16 @@ impl<'r> World<'r> {
                 dev.quiet = false;
                 dev.waited = false;
             }
+        }
+        // The root's return is an event of the trace, as the scenario's
+        // own `root-back` is: the model gives a replaced root's contents
+        // back only there (MQ7; quick 165 on bcdeee8, where a settle
+        // brought the root back unrecorded).
+        for device in back {
+            self.record(SimEvent::Fault {
+                device,
+                fault: Fault::RootBack,
+            });
         }
     }
 
@@ -2976,6 +3057,7 @@ impl<'r> World<'r> {
             let h = self.hearth.borrow();
             let dev = &mut self.devices[d];
             let facts = judge::SettledFacts {
+                device: &dev.spec.name,
                 disk: &dev.disk,
                 obs: &obs,
                 cfg: &dev.cfg,
@@ -3057,6 +3139,7 @@ impl<'r> World<'r> {
             dev.quiet = false;
             dev.waited = false;
             dev.quiet_watch = QUIET_STEPS;
+            dev.quiet_acks = 0;
             let deaths = self.report.crashes;
             for _ in 0..QUIET_STEPS {
                 if self.stop() || self.devices[d].paused.is_some() {

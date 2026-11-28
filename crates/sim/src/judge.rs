@@ -153,6 +153,15 @@ pub fn persons_at_engine_names(disk: &SimDisk, files: &[DiskFile]) -> BTreeMap<u
 #[derive(Clone, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // four separate facts, each set by one kind of event
 pub struct Witness {
+    /// The mounts of kind `external` or `remote` (their paths) that this
+    /// device's person allowed to sync (sync-api.md 4, `prompt: ask`);
+    /// until then the device holds nothing of them and no settled point
+    /// compares them.
+    pub allowed_mounts: BTreeSet<String>,
+    /// Items (file ids) last seen at a real name inside a mount of kind
+    /// `external` or `remote`: when the engine takes one off the disk it
+    /// goes to the computer's trash (`outside_removals_trashed`).
+    outside_items: BTreeSet<u128>,
     /// The database was deleted after a crash since the last settled
     /// point, so a crash may have left an operation in its swap window
     /// with nothing naming it any more (R24 (e)): until the next settled
@@ -210,6 +219,18 @@ pub struct Witness {
     /// its entry on Hearth is no act of the person's (the lead's ruling
     /// on E36).
     moved_from: BTreeSet<String>,
+    /// Paths a new file's write (a create, a copy, an upload's start) was
+    /// refused 409 `exists` for, with no read of Hearth since
+    /// (`planned_again_after_exists`).
+    exists_refused: BTreeSet<String>,
+    /// The paths (NFC) a person's act on this device put an item at since
+    /// the last settled point: a creation, a new folder, a copy's or a
+    /// rename's target, a retype.
+    put: BTreeSet<String>,
+    /// Hearth's entry ids at the last settled point, by path as this
+    /// device's volume compares names (`key`): what a person's delete
+    /// since took away, by entry (`folder_deletes_keep_what_f_keeps`).
+    settled_ids: BTreeMap<String, u64>,
     /// R1's count since the last confirmation of a mass change, or since
     /// the engine's first start: per mount and side (`"device"` or
     /// `"hearth"`), the files the engine removed or replaced there (by
@@ -278,16 +299,22 @@ impl Witness {
 
     /// Whether a standing fault of kind `how` covered one of `paths`, or
     /// the file `file` (by id) since the last settled point.
+    ///
+    /// Paths are compared as the device's volume compares names, as the
+    /// disk applies the fault (quick 111: `deny "d3/readme"` on APFS
+    /// covers `d3/README`).
     fn was_blocked<'a>(
         &self,
+        kind: VolumeKind,
         how: Blocked,
         paths: impl IntoIterator<Item = &'a String>,
         file: Option<u128>,
     ) -> bool {
         let by_path = paths.into_iter().any(|path| {
+            let path = key(kind, path);
             self.blocked
                 .iter()
-                .any(|(b, hows)| hows.contains(&how) && within(path, b))
+                .any(|(b, hows)| hows.contains(&how) && within(&path, &key(kind, b)))
         });
         by_path
             || file.is_some_and(|f| self.blocked_files.get(&f).is_some_and(|h| h.contains(&how)))
@@ -307,6 +334,9 @@ impl Witness {
         if database_lost {
             self.lost_after_crash |= self.crashed;
             self.swap_names_ordinary = true;
+            // The person's yes to an outside mount was in the database:
+            // the new one asks again (4, `prompt: ask`).
+            self.allowed_mounts.clear();
         } else {
             self.crashed = true;
         }
@@ -347,6 +377,11 @@ impl Witness {
         self.taken_away.insert(path.nfc().collect());
     }
 
+    /// A person's act on the device put an item at this path.
+    pub fn person_put(&mut self, path: &str) {
+        self.put.insert(path.nfc().collect());
+    }
+
     /// A person's move or rename on the device took the item at this
     /// path to another place.
     pub fn person_moved_from(&mut self, from: &str) {
@@ -375,6 +410,7 @@ impl Witness {
         self.removed_by_choice.clear();
         self.taken_away.clear();
         self.moved_from.clear();
+        self.put.clear();
         // The windows of before the settled point were judged there
         // (`settled`); the double fault's allowance ends with them.
         self.lost_after_crash = false;
@@ -385,6 +421,9 @@ impl Witness {
 
 /// What one engine step showed.
 pub struct StepFacts<'a> {
+    /// Hearth as the step left it: its mounts, and its current files for
+    /// the judge of moves across the edge of the primary store.
+    pub hearth_now: &'a Hearth,
     /// The device's name, which the engine's marked names carry (its
     /// conflict copies' and its swaps' transient names: plan 3.5.1, R53).
     pub device: &'a str,
@@ -428,6 +467,12 @@ pub struct StepFacts<'a> {
     /// file changing while it is read): the person's doing, not the
     /// engine's.
     pub replaced_meanwhile: &'a BTreeSet<Hash>,
+    /// Files another program wrote into during the step, as each stood
+    /// right after the write: judged by I1 and I2 as files the step began
+    /// with (an edit written after the engine moved the file to its
+    /// temporary name and lost in the same step is in neither `before`
+    /// nor `after`: the mutant local-delete-unchecked).
+    pub written_meanwhile: &'a [DiskFile],
     /// R1's thresholds: more than this many files...
     pub mass_change_count: u64,
     /// ...and more than this many per mille of the mount's synced files.
@@ -462,6 +507,9 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     i3(w, f, &on_disk, &mut out);
     abort_after_a_refused_finish(w, f, &mut out);
     folder_deletes_follow_a_person(w, f, &mut out);
+    copy_before_delete_across_the_edge(f, &mut out);
+    planned_again_after_exists(w, f, &mut out);
+    outside_removals_trashed(w, f, &mut out);
     mass_change_window(w, f, &mut out);
     i11_synced_files_survive_a_power_cut(f, &on_disk, &mut out);
     if let Some(obs) = f.after_obs {
@@ -607,11 +655,14 @@ fn i1_and_i2(
         .collect();
     let trashed = f.disk.trash_hashes();
     let mut seen = BTreeSet::new();
-    for x in f.before {
+    let written = f.written_meanwhile.iter().map(|x| (x, true));
+    for (x, by_a_program) in f.before.iter().map(|x| (x, false)).chain(written) {
         // Only saved bytes count: a torn leftover of a power cut, a
         // download in progress and the engine's own marker are no one's
-        // content (plan 2, "saved").
-        let once_a_persons = !engine_path(&x.path) || f.before_held.contains(&x.file_id.id);
+        // content (plan 2, "saved"). What another program wrote is a
+        // person's, wherever it wrote it.
+        let once_a_persons =
+            by_a_program || !engine_path(&x.path) || f.before_held.contains(&x.file_id.id);
         if !f.saved.contains(&x.hash) || !once_a_persons {
             continue;
         }
@@ -1124,12 +1175,171 @@ fn moved_not_deleted(w: &Witness, f: &StepFacts<'_>, l: &Logged, k: &str) -> Opt
         .as_ref()
         .map(|l| l.file_id.id)
         .or_else(|| node.synced.as_ref().map(|s| s.local_file_id.id))?;
-    f.disk
+    let at = f
+        .disk
         .folders()
         .into_iter()
         .filter(|p| !engine_path(p))
         .find(|p| f.disk.item_id(p) == Some(id))
+        .map(|p| p.display())?;
+    // Into or out of external or remote storage a move is a copy there
+    // and a delete here (sync-api.md 9.5; plan 4.3): the delete is the
+    // move's own half, judged by `copy_before_delete_across_the_edge`.
+    let from = l.path.as_deref().unwrap_or_default();
+    if f.hearth_now.crosses_the_edge(from, &at) {
+        return None;
+    }
+    Some(at)
+}
+
+/// The place on the device, at a real name, of the item a request's entry
+/// stood for (by the file id of its local picture or its base, in what
+/// the engine held before the step).
+fn item_place(f: &StepFacts<'_>, l: &Logged) -> Option<String> {
+    let entry = l.entry.as_deref()?;
+    let node = f
+        .before_obs
+        .nodes
+        .iter()
+        .find(|n| n.remote.as_ref().is_some_and(|r| r.id.0 == entry))?;
+    let id = node
+        .local
+        .as_ref()
+        .map(|l| l.file_id.id)
+        .or_else(|| node.synced.as_ref().map(|s| s.local_file_id.id))?;
+    f.disk
+        .folders()
+        .into_iter()
+        .chain(f.after.iter().map(|x| x.path.clone()))
+        .filter(|p| !engine_path(p))
+        .find(|p| f.disk.item_id(p) == Some(id))
         .map(|p| p.display())
+}
+
+/// Contract 14, 409 `exists`: "8.5, else plan". A new file's write
+/// refused because the name is taken (its `details.entry` says by what)
+/// is planned again from what Hearth said; it is not sent again at once in
+/// another form to the same name, which can only meet the same refusal
+/// and sends the bytes for nothing (E43: a server copy refused, then the
+/// create with the bytes). Judged from the requests: after such a
+/// refusal, no create, copy or upload start for that path until the
+/// device has read Hearth (the feed, a listing or the entry).
+fn planned_again_after_exists(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    const NEW_FILE: [&str; 3] = ["create", "copy", "upload-start"];
+    for l in f.requests {
+        if matches!(l.name, "changes" | "tree" | "entry") {
+            w.exists_refused.clear();
+            continue;
+        }
+        if !NEW_FILE.contains(&l.name) {
+            continue;
+        }
+        let Some(path) = &l.path else { continue };
+        if w.exists_refused.contains(path) {
+            out.push(found(
+                "exists",
+                Some(path.clone()),
+                format!(
+                    "{} sent to a name Hearth had just answered 409 exists for, with no read of Hearth between (14: plan again)",
+                    l.name
+                ),
+            ));
+        }
+        if matches!(&l.outcome, Outcome::Refused(409, code) if code == "Exists") {
+            w.exists_refused.insert(path.clone());
+        }
+    }
+}
+
+/// A move into or out of external or remote storage, done by the device
+/// as the contract asks (9.5: "as an upload or a copy there and a delete
+/// here, so that each half is conditional and it never trusts a copy it
+/// did not verify"; plan 4.3: "a copy and a delete, by hash"): when Hearth
+/// carries out the delete of the half the item left, every content that
+/// delete takes away is already among Hearth's current files at the
+/// item's new place, by hash. A delete first would leave the person's
+/// file on one device alone, and on an outside storage the delete is
+/// final.
+fn copy_before_delete_across_the_edge(f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    for l in f.requests {
+        if !matches!(
+            l.write,
+            Some(WriteFacts::DeleteFolder | WriteFacts::DeleteFile)
+        ) || !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost)
+        {
+            continue;
+        }
+        let Some(from) = &l.path else { continue };
+        let Some(at) = item_place(f, l) else { continue };
+        if !f.hearth_now.crosses_the_edge(from, &at) {
+            continue;
+        }
+        let at_nfc: String = at.nfc().collect();
+        let there: BTreeSet<Hash> = f
+            .hearth_now
+            .person_tree()
+            .into_iter()
+            .filter(|(p, _)| within(p, &at_nfc))
+            .filter_map(|(_, v)| v.map(|x| x.0))
+            .collect();
+        for r in &l.removed {
+            if !there.contains(&r.hash) {
+                out.push(found(
+                    "edge",
+                    Some(r.path.clone()),
+                    format!(
+                        "{} deleted {:?} on Hearth, moved by the person across the edge of the primary store to {at:?}, before Hearth held its content {} there",
+                        l.name, from, r.hash
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// R52 for storage outside the primary store (plan 3.17: "outside
+/// storages mounted into Hearth, which have neither versions nor trash:
+/// files deleted or replaced there go to the computer's own Trash"): an
+/// item the engine takes off the disk that was last at a real name inside
+/// an `external` or `remote` mount is in the computer's trash, by the
+/// item's own content, whether a delete or a replace took it, unless the
+/// person pressed "Remove" on it (`no_trash`). Stricter than I1, which a
+/// copy of the same bytes elsewhere satisfies. A power cut's undoing is
+/// I1's and I11's to judge.
+fn outside_removals_trashed(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    let after: BTreeMap<u128, &DiskFile> = f.after.iter().map(|x| (x.file_id.id, x)).collect();
+    if !f.power_cut {
+        let trashed = f.disk.trash_hashes();
+        for x in f.before {
+            let id = x.file_id.id;
+            if !w.outside_items.contains(&id) || after.contains_key(&id) {
+                continue;
+            }
+            if !trashed.contains(&x.hash) && !w.removed_by_choice.contains(&x.hash) {
+                out.push(found(
+                    "R52",
+                    Some(x.path.display()),
+                    format!(
+                        "content {} of an item on outside storage was taken off the disk and is not in the computer's trash",
+                        x.hash
+                    ),
+                ));
+            }
+        }
+    }
+    // What the next step judges: the items at a real name in an outside
+    // mount now (an item a person moved out of one is judged by I1 alone).
+    w.outside_items.retain(|id| after.contains_key(id));
+    for x in f.after {
+        if engine_path(&x.path) {
+            continue;
+        }
+        if f.hearth_now.outside_mount_at(&x.path.display()).is_some() {
+            w.outside_items.insert(x.file_id.id);
+        } else {
+            w.outside_items.remove(&x.file_id.id);
+        }
+    }
 }
 
 /// R26, the device's half (contract 10.5): when a finish is refused for
@@ -1312,6 +1522,7 @@ fn i5(obs: &Observation, f: &StepFacts<'_>, out: &mut Vec<Found>) {
 /// replaced, no delete is sent to Hearth, whether or not it is still "in
 /// flight" when the step ends (plan 3.11: "nothing is deleted anywhere").
 fn i6(f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    i6_nothing_taken_for_gone(f, out);
     if f.root_before == RootState::Present {
         return;
     }
@@ -1326,6 +1537,38 @@ fn i6(f: &StepFacts<'_>, out: &mut Vec<Found>) {
                 format!(
                     "{} sent while the sync root was {:?}",
                     l.name, f.root_before
+                ),
+            ));
+        }
+    }
+}
+
+/// I6's earlier half (review N19): a delete decided while the root is not
+/// there may be sent only after it is back, when the check of the sent
+/// request above no longer sees it. The decision is the engine taking an
+/// item for gone: its local picture dropped. In a step that began or
+/// ended with the sync root missing, replaced or another volume's (also
+/// one in which it went: `root-vanish-at`), no item's local picture is
+/// dropped. The engine's own account is read here because the guarantee
+/// speaks of what the engine records ("never read as the person deleted
+/// everything").
+fn i6_nothing_taken_for_gone(f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    let Some(after) = f.after_obs else { return };
+    if f.root_before == RootState::Present && f.disk.root_state() == RootState::Present {
+        return;
+    }
+    for n in &f.before_obs.nodes {
+        let (Some(_), Some(path)) = (&n.local, &n.local_path) else {
+            continue;
+        };
+        if after.node(n.node).is_some_and(|a| a.local.is_none()) {
+            out.push(found(
+                "I6",
+                Some(path.display()),
+                format!(
+                    "taken for gone while the sync root was {:?} (before the step) and {:?} (after it)",
+                    f.root_before,
+                    f.disk.root_state()
                 ),
             ));
         }
@@ -1413,16 +1656,29 @@ pub fn pause_is_due(p: &PauseReason, cfg: &Config) -> Vec<Found> {
 
 /// I7's second half, for steps taken at a settled point, also after the
 /// host reported that the network changed and nothing else did: no
-/// request but the wait, nothing changed on disk.
-#[must_use]
-pub fn quiet(requests: &[Logged], before: &[DiskFile], after: &[DiskFile]) -> Vec<Found> {
+/// request but the wait and an ack per mount, nothing changed on disk.
+/// `acks` counts the device's acks since its quiet steps began; `mounts`
+/// is how many mounts the person has.
+pub fn quiet(
+    requests: &[Logged],
+    before: &[DiskFile],
+    after: &[DiskFile],
+    acks: &mut usize,
+    mounts: usize,
+) -> Vec<Found> {
     let mut out = Vec::new();
-    // R25: a settled device sends the wait, again each time one ends
-    // (and `ack`, the token's rotation and the slow timer's retry of an
-    // item listed as waiting, none of which goes through `Remote` in a
-    // run short of that timer). A read of the feed, a listing, the mounts
-    // or hello there is against I7, also after a network change.
+    // R25: a settled device sends the wait, again each time one ends, and
+    // `/sync/ack` once per mount after its last batch (the token's
+    // rotation and the slow timer's retry of an item listed as waiting do
+    // not go through `Remote` in a run short of that timer). A read of
+    // the feed, a listing, the mounts or hello there is against I7, also
+    // after a network change (quick 23 on bcdeee8: an ack after the last
+    // page was read was taken for one).
     for l in requests.iter().filter(|l| l.name != "wait") {
+        if l.name == "ack" && *acks < mounts {
+            *acks += 1;
+            continue;
+        }
         out.push(found(
             "I7",
             l.path.clone(),
@@ -1446,6 +1702,8 @@ pub fn quiet(requests: &[Logged], before: &[DiskFile], after: &[DiskFile]) -> Ve
 
 /// What a settled device shows.
 pub struct SettledFacts<'a> {
+    /// The device's name, as Hearth's note of who wrote names it.
+    pub device: &'a str,
     /// The device's disk.
     pub disk: &'a SimDisk,
     /// The engine's observation.
@@ -1519,10 +1777,33 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
             ));
         }
     }
-    let tree = f.hearth.person_tree();
+    let mut tree = f.hearth.person_tree();
+    // A mount Hearth said to ask about and this person has not allowed is
+    // not synced here (4, `prompt: ask`): its folder and what is in it are
+    // left out of the comparison. Whatever the device has there is still
+    // compared, as anything the device holds that Hearth does not.
+    for m in f
+        .hearth
+        .state
+        .mounts
+        .iter()
+        .filter(|m| m.present && m.is_outside())
+    {
+        if !w.allowed_mounts.contains(&m.path) {
+            tree.retain(|p, _| !within(p, &m.path));
+        }
+    }
     let (untrue, excused) = listings(w, f, &tree);
     out.extend(untrue);
     out.extend(i8_trees_equal(f, &tree, &excused));
+    out.extend(folder_deletes_keep_what_f_keeps(w, f));
+    let kind = f.disk.kind();
+    w.settled_ids = f
+        .hearth
+        .person_ids()
+        .into_iter()
+        .map(|(p, id)| (key(kind, &p), id))
+        .collect();
     out.extend(i9_conflict_copies(&tree, f.person_names));
     out.extend(transient_names_listed(w, f, &tree));
     w.settled();
@@ -2052,6 +2333,7 @@ fn listing_untrue(
             let file = node.and_then(|n| n.local.as_ref()).map(|x| x.file_id.id);
             untrue(
                 w.was_blocked(
+                    f.disk.kind(),
                     how,
                     [Some(&p.path), l.as_ref(), r.as_ref()]
                         .into_iter()
@@ -2139,6 +2421,95 @@ fn listing_untrue(
         | ProblemKind::NotSelected
         | ProblemKind::Stuck => Some("nothing in this world gives that reason".to_owned()),
     }
+}
+
+/// The plan's 3.5, F, with R8 (the lead's rule after E45): a folder this
+/// device's person deleted since the last settled point (a delete, a
+/// retype, a rename into an ignored name: R21) disappears from Hearth as
+/// far as everything in it was unchanged by the other sides. Its entry,
+/// wherever Hearth has it now (G: a move on the other side), keeps on
+/// Hearth only what another side made, wrote, restored or moved into it
+/// since (rows B and E; "a node moved into a folder that the other side
+/// deleted survives"), and the folders that lead to those. A child moved
+/// out of it (R8) is elsewhere and not asked about; a rename inside it is
+/// no change (row D's mirror: the delete applies).
+///
+/// Not judged where the delete cannot reach Hearth as the plan has it:
+/// the person put something back at or below the folder since (it may be
+/// the same name again), a refusal of Hearth's stood there, its mount
+/// lacks the right to delete, or the device lists something at or below
+/// it.
+fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
+    let kind = f.disk.kind();
+    let mut out = Vec::new();
+    let hearth = f.hearth;
+    let me = f.device;
+    for gone in w.taken_away.iter().filter(|t| !w.moved_from.contains(*t)) {
+        let gone_key = key(kind, gone);
+        let Some(&entry) = w.settled_ids.get(&gone_key) else {
+            continue;
+        };
+        let Some(e) = hearth.state.entries.get(&entry) else {
+            continue;
+        };
+        let refilled = w.put.iter().any(|p| within(&key(kind, p), &gone_key));
+        let listed = f
+            .obs
+            .problems
+            .iter()
+            .any(|p| within(&key(kind, &p.path), &gone_key));
+        let refused = hearth.refusal_stood(
+            gone,
+            &[
+                Refusal::Locked,
+                Refusal::Quota,
+                Refusal::Infected,
+                Refusal::ScanUnavailable,
+            ],
+        );
+        let may_delete = hearth.mount_of(e).is_some_and(|m| m.perms & 8 == 8);
+        if e.kind != Kind::Folder || e.trashed || refilled || listed || refused || !may_delete {
+            continue;
+        }
+        let by_others = |id: u64| {
+            hearth
+                .touched
+                .get(&id)
+                .is_some_and(|who| who.iter().any(|d| d != me))
+        };
+        // The files another side changed or brought, and every folder on
+        // the way down to one of them: what F keeps.
+        let mut keep: BTreeSet<u64> = BTreeSet::new();
+        for id in hearth.subtree(entry) {
+            if hearth.state.entries[&id].kind == Kind::File && by_others(id) {
+                let mut cur = Some(id);
+                while let Some(c) = cur {
+                    keep.insert(c);
+                    if c == entry {
+                        break;
+                    }
+                    cur = hearth.state.entries.get(&c).and_then(|x| x.parent);
+                }
+            }
+        }
+        for id in hearth.subtree(entry) {
+            let x = &hearth.state.entries[&id];
+            // A folder another side made counts as kept only through
+            // what it holds; an empty one it made is kept as well.
+            let made_empty =
+                x.kind == Kind::Folder && by_others(id) && hearth.children(id).is_empty();
+            if !keep.contains(&id) && !made_empty {
+                out.push(found(
+                    "I8",
+                    hearth.path_of(id),
+                    format!(
+                        "on Hearth after this device's person deleted the folder {gone:?}, unchanged by any other side since (plan 3.5, F; R8)"
+                    ),
+                ));
+            }
+        }
+    }
+    out
 }
 
 /// R14: `.hearthsync` and any `*.hearthtmp`, compared as the volume
@@ -2653,9 +3024,13 @@ mod tests {
         let before_held = extra_held
             .cloned()
             .unwrap_or_else(|| held_saved_content(d, &d.files()));
+        // A Hearth with no outside storage: the edge's and R52's outside
+        // judges have nothing to say here.
+        let hearth_now = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
         step(
             w,
             &StepFacts {
+                hearth_now: &hearth_now,
                 device: "Lap",
                 before,
                 before_held: &before_held,
@@ -2674,6 +3049,7 @@ mod tests {
                 mass_change_count: 50,
                 mass_change_per_mille: 250,
                 replaced_meanwhile: &BTreeSet::new(),
+                written_meanwhile: &[],
                 tick: 7,
                 now_ns,
             },
@@ -3460,8 +3836,25 @@ mod tests {
             name: "changes",
             ..wait.clone()
         };
-        assert_none(&quiet(std::slice::from_ref(&wait), &[], &[]));
-        assert_eq!(kinds(&quiet(&[wait, read], &[], &[])), ["I7"]);
+        assert_none(&quiet(std::slice::from_ref(&wait), &[], &[], &mut 0, 1));
+        assert_eq!(kinds(&quiet(&[wait, read], &[], &[], &mut 0, 1)), ["I7"]);
+    }
+
+    /// R25: "`/sync/ack`, once per mount after its last batch" (quick 23
+    /// on bcdeee8 was an ack taken for a fault): one per mount passes, the
+    /// next is found.
+    #[test]
+    fn a_settled_engine_may_ack_once_per_mount() {
+        let ack = Logged {
+            name: "ack",
+            write: None,
+            removed: Vec::new(),
+            ..request("ack", WriteFacts::Mkdir, "", b"")
+        };
+        let mut acks = 0;
+        assert_none(&quiet(std::slice::from_ref(&ack), &[], &[], &mut acks, 2));
+        assert_none(&quiet(std::slice::from_ref(&ack), &[], &[], &mut acks, 2));
+        assert_eq!(kinds(&quiet(&[ack], &[], &[], &mut acks, 2)), ["I7"]);
     }
 
     #[test]
@@ -3488,6 +3881,7 @@ mod tests {
         let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
         let names = BTreeSet::new();
         let f = SettledFacts {
+            device: "Lap",
             disk: &disk,
             obs: &o,
             cfg: &cfg,
@@ -3502,7 +3896,7 @@ mod tests {
         Hearth::new(
             crate::clock::WorldTime::new(),
             1,
-            &[("Team".to_owned(), perms, true, true, true)],
+            &[crate::scenario::MountSpec::share("Team", perms, true, true)],
         )
     }
 
@@ -3590,6 +3984,7 @@ mod tests {
         let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
         let names = BTreeSet::new();
         let f = SettledFacts {
+            device: "Lap",
             disk: &disk,
             obs: o,
             cfg: &cfg,

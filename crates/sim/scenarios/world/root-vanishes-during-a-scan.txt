@@ -5,7 +5,12 @@
 # for a root away, never for folders whose contents were deleted: nothing
 # leaves Hearth, and when the root comes back everything syncs as before.
 # Written for the mutant `missing-root-as-empty`, which the root guard of
-# a step's start hid from every other scenario.
+# a step's start hid from every other scenario. The root goes at the
+# step's sixth disk call: past the step's root check and the check of the
+# marker and volume, at the scan's listing of the root (at the third, the
+# marker check met it, which no mutant of the listing reaches). Under the
+# mutant the engine takes everything for gone and deletes d1 on Hearth
+# once the root is back, which the world's I6 sees at the decision.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
@@ -15,7 +20,7 @@ web create "d1/a.txt" c1
 web create "d1/b.txt" c2
 web create "c.txt" c3
 settle
-fault "Lap" root-vanish-at 3
+fault "Lap" root-vanish-at 6
 fault "Lap" watcher-overflow
 run 40
 fault "Lap" root-back

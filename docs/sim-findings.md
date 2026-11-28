@@ -25,6 +25,56 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix after bcdeee8 (core-fix 9bb3836): the U- seeds classed, outside storage
+
+Every `U-` seed of the quick set replayed and shrunk again on bcdeee8
+(target/arch-u2 on the worktree), and classed:
+
+- E43 (new, engine; quick 131, `nextcloud/conflicts/same-content-both-sides`):
+  a new file whose content Hearth holds elsewhere is sent as a server copy;
+  refused 409 `exists`, it is sent at once as a create with its bytes to
+  the same name, refused the same way. The contract's 14: 409 `exists` is
+  "8.5, else plan". The world's new judge `exists` sees it.
+  `seeds/e43-a-copy-refused-exists-is-sent-again-as-a-create`.
+- E44 (new, engine; quick 73, 85): after a lost database, a share that
+  leaves before its folder is read again is listed `no_longer_shared` at
+  the path "" (the sync root) for a step. `seeds/e44-a-share-that-leaves-before-its-folder-is-read-is-listed-at-the-root`.
+- E45 (new, engine; quick 15, 103; ruled by the lead): a folder the
+  person deleted (also by a rename into an ignored name, R21) while
+  another side renamed an unchanged file inside it comes back on the
+  device, the file downloaded again. Plan 3.5 F keeps only children
+  edited or created elsewhere; a rename inside is row D's mirror (the
+  delete applies). The world's new rule F sees it.
+  `seeds/e45-a-folder-deleted-while-another-device-renames-a-file-in-it-comes-back`,
+  `seeds/e45-a-folder-renamed-into-an-ignored-name-while-the-web-renames-in-it`.
+- E46 (new, engine; quick 172): a folder Hearth renames from an ignored
+  name to an ordinary one never brings down what it holds, and nothing is
+  listed. `seeds/e46-a-folder-renamed-out-of-an-ignored-name-is-never-brought-down`.
+- MR-E41 (the model, by the lead's ruling on seed 43): the model holds a
+  `name_clash` listing past its reason; the engine is right.
+- MR-I11 (the model; quick 131): I11's record of answered uploads outlived
+  a restore. Fixed on model-fix.
+- The simulator's own, fixed: a `deny` was compared by text, not by the
+  volume's keys (quick 111,
+  `regressions/sim-a-deny-covers-names-as-the-volume-does`); a listing of
+  a path with no node was read by the adapter as Hearth's item (quick
+  113, `regressions/sim-a-listing-by-path-is-the-devices`; three of the
+  four MR16 names scenarios were this, and pass now); the quiet steps
+  did not allow R25's ack per mount (quick 23; `judge::tests::a_settled_engine_may_ack_once_per_mount`);
+  a settle brought a missing or replaced root back without recording it,
+  so the model never saw the root return (quick 165; MQ7).
+
+Storage outside the primary store is built (docs/sim.md): mounts of kind
+`external` and `remote`, `prompt: ask` and the person's `allow-mount`,
+409 `cross_storage` for moves and copies across the edge, the web's move
+across it as a copy and a removal, far-side changes seen only at Hearth's
+scan, no hashing there. New judges: `edge` (the delete of a move across
+the edge only after Hearth holds every content at the new place) and
+R52 outside (an item of an outside mount taken off the disk is in the
+computer's trash, by its own content). Scenarios `world/outside-*`:
+a folder moved into and out of it, a delete, a replace and a far-side
+removal going to the computer's trash, a rename on the far side.
+
 ## On sim-fix 3bf969e (core-fix 9bb3836, model-fix 0322205)
 
 The three sets: named 6 of 432 failing, all listed (MR16 4, R21, MQ3);
@@ -672,6 +722,54 @@ happened. Determinism: 30 seeds twice, 0 differed. By cause
   silently.
 
 ## The mutation check
+
+### On sim-fix 3bf969e (core-fix 9bb3836)
+
+`tools/mutants.py` with 100 generated seeds, both judges: baseline 532
+scenarios (12 failing there).
+
+| Mutant | Meant for | Verdict |
+| --- | --- | --- |
+| the unmutated engine | | NOT CAUGHT, as it must be |
+| skip-download-hash | I5, I4 | CAUGHT AS MEANT |
+| drop-conflict-copy | I2, I9 | CAUGHT AS MEANT |
+| missing-root-as-empty | I6 | MISSED ITS SCENARIO world/root-vanishes-during-a-scan |
+| no-root-guard | I6 | CAUGHT AS MEANT |
+| blind-retry-after-412 | I3 | CAUGHT AS MEANT |
+| synced-from-the-feed | I3, I5 | CAUGHT AS MEANT |
+| ignore-precondition | I1, I2, I3, I8 | CAUGHT AS MEANT |
+| no-fsync-before-swap | I4, I1, I8 | CAUGHT AS MEANT |
+| skip-upload-rehash | I5 | CAUGHT AS MEANT |
+| folder-delete-ignores-412 | I8, I1, I3 | CAUGHT AS MEANT |
+| local-delete-unchecked | I1, I2 | CAUGHT OTHERWISE (its scenario, by `expect[Run]` only) |
+| unlink-instead-of-trash | I1 | CAUGHT AS MEANT |
+| keep-a-copy | R52 | CAUGHT AS MEANT |
+| base-at-current-place | I8, I7, expect | CAUGHT AS MEANT |
+| transient-base | R53 | CAUGHT AS MEANT |
+
+The four that failed to run before run now and are caught as meant.
+The two not as meant, replayed under the mutant:
+
+- missing-root-as-empty: at `root-vanish-at 3` the check of the root's
+  marker and volume met the missing root, so the scan's listing (the
+  mutant's place) was never reached. At 6 it is: the mutant takes
+  everything for gone and deletes `d1` on Hearth once the root is back,
+  which the world's I6 did not see (it judged deletes sent while the root
+  was missing: review N19). Neither dead code nor a gap in the fault; a
+  gap in the judge. The world's I6 now also holds that no item is taken
+  for gone in a step that begins or ends with the root missing, replaced
+  or another volume's; the scenario uses 6.
+- local-delete-unchecked: the edit written right after the move to the
+  temporary name and lost in the same step was in neither the step's
+  first nor its last picture of the disk, so I1 and I2 never saw it. The
+  disk now hands the judge every file another program wrote during the
+  step (`StepFacts::written_meanwhile`), and I1 sees the loss.
+- tools/mutants.py: a REQUIRED scenario now counts only when it is caught
+  as meant (one of the mutant's guarantees, by the world's or the
+  engine's judge), never by an `expect` line or the model alone.
+- The model has no word for either scenario (`root-vanish-at`,
+  `edit-after-rename`), so it cannot judge them; sent to the model's
+  author.
 
 ### On sim-fix 7bcae51 and 7b2a348 (core-fix f7e8e99)
 

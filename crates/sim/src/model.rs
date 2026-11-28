@@ -91,9 +91,7 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         // A race is told to the model as the person's acts it makes, when
         // it makes them (`SimEvent::Person`); the watcher's lateness is
         // the engine's affair.
-        Fault::Duplicate(_) | Fault::WatcherOverflow | Fault::WatcherMiss | Fault::Race(..) => {
-            Vec::new()
-        }
+        Fault::WatcherOverflow | Fault::WatcherMiss | Fault::Race(..) => Vec::new(),
         // A clean reboot loses nothing and shows only as time that passed
         // without the machine's time on (`on_time` in every snapshot); a
         // reused number is the disk's own doing, which the model expects
@@ -141,11 +139,13 @@ fn no_words(op: &Op) -> Option<&'static str> {
             }
             Admin::ShareMove(..) | Admin::SharePerms(..) => Some("a mount changed"),
             Admin::Maintenance(_) => Some("maintenance"),
+            Admin::BackendRename(..) | Admin::Scan => Some("a storage's far side"),
             // A right taken back is the mount's rights changing (contract
             // 5.2), which the model's `refuse ... forbidden` does not say.
             Admin::Refuse(_, crate::scenario::RefuseCode::Forbidden) => Some("a right taken back"),
             _ => None,
         },
+        Op::AllowMount { .. } => Some("a mount synced only when allowed"),
         Op::Fault { fault, .. } => match fault {
             Fault::SignedOut
             | Fault::Revoked
@@ -154,6 +154,10 @@ fn no_words(op: &Op) -> Option<&'static str> {
             | Fault::ApiUnsupported
             | Fault::Served => Some("a device Hearth does not serve"),
             Fault::CorruptUpload(_) => Some("an upload altered in flight"),
+            // The network delivers a request a second time and Hearth
+            // carries it out again: the model would see Hearth change with
+            // no request of its trace for it (review N18).
+            Fault::Duplicate(_) => Some("a request delivered twice"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
             Fault::EditAfterRename(..) => {
                 Some("a file written through an open handle after a rename")
@@ -194,6 +198,11 @@ pub fn model_view(sc: &Scenario) -> ModelView {
     // not in its list yet (docs/model-needs.md).
     if sc.devices.iter().any(|d| !d.volume.has_birth_times()) {
         return ModelView::NoWords("a volume without birth times");
+    }
+    // The model's mounts are shares of the primary store; it has no word
+    // for a storage outside it (docs/model-needs.md, `server.mounts`).
+    if sc.mounts.iter().any(|m| m.kind.is_outside()) {
+        return ModelView::NoWords("a storage outside the primary store");
     }
     let mut ops = Vec::new();
     for op in &sc.ops {
@@ -1128,8 +1137,14 @@ fn list_one(
         (l, r) => {
             // A name this device cannot hold, or one of the engine's
             // own, is Hearth's item; everything else is the device's
-            // where the device has it.
-            let hearth_side = p.kind == ProblemKind::NameNotHoldable || l.is_none();
+            // where the device has it. A listing with no node is of a
+            // path on the device (`Subject::Path`, a local path: the
+            // observation's `ProblemView::path`), so it is the device's
+            // (quick 113: a spelling Hearth's NFC makes one with another,
+            // listed `name_clash` by its device path, was read as Hearth's
+            // item).
+            let hearth_side =
+                p.kind == ProblemKind::NameNotHoldable || (l.is_none() && node.is_some());
             let path =
                 if hearth_side { r.or(l) } else { l.or(r) }.unwrap_or_else(|| p.path.clone());
             let code = listing_code(p, &name_of(&path), at_root(&path), node, disk.kind());

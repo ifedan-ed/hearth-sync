@@ -26,7 +26,7 @@ fn hearth() -> Hearth {
     let mut h = Hearth::new(
         WorldTime::new(),
         1,
-        &[("Team".to_owned(), 31, true, true, true)],
+        &[crate::scenario::MountSpec::share("Team", 31, true, true)],
     );
     h.page_max = 16;
     h
@@ -1337,7 +1337,7 @@ fn what_leaves_for_good_is_noted_and_only_that() {
     let mut h = Hearth::new(
         WorldTime::new(),
         1,
-        &[("Bare".to_owned(), 31, false, false, true)],
+        &[crate::scenario::MountSpec::share("Bare", 31, false, false)],
     );
     assert!(h.web_write("f", b"kept".to_vec(), true));
     assert!(h.web_write("Bare/g", b"gone".to_vec(), true));
@@ -1374,7 +1374,7 @@ fn what_hearths_writes_kept_is_recorded_per_entry() {
     let mut h = Hearth::new(
         WorldTime::new(),
         1,
-        &[("Bare".to_owned(), 31, false, false, true)],
+        &[crate::scenario::MountSpec::share("Bare", 31, false, false)],
     );
     let kept = |h: &Hearth, id: u64| h.state.kept.get(&id).cloned().unwrap_or_default();
     assert!(h.web_write("f", b"one".to_vec(), true));

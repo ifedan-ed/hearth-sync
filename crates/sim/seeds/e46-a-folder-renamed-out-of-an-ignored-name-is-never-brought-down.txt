@@ -1,0 +1,14 @@
+# found: on sim-fix bcdeee8 (core-fix 9bb3836), from quick seed 172, written by hand, as E46 in docs/sim-findings.md:
+# Hearth renames the folder Thumbs.db (an ignored name) to Shown: the file in it never comes down to the device and nothing is listed.
+# outcome: I8[Engine]+I10[Engine]+I8[World]+I8 equal after convergence[Model]+I7 convergence and quiescence[Model]
+# detail: n3 not converged: local false, remote true, base false
+# status: open
+hearth-sync-scenario 1
+seed 172
+device "Work" ext4 +19800
+---
+web mkdir "Thumbs.db"
+web create "Thumbs.db/Report.pdf" c1
+settle
+web rename "Thumbs.db" "Shown"
+settle

@@ -33,7 +33,7 @@ complete description of a run and any failure replays exactly.
    engines then run until each is quiet: idle, and Hearth's wait has
    nothing new. Then I2's bound and I7 to I10 are judged, every disk is
    compared with Hearth, and quiet is checked: four more steps of each
-   engine may make no request but the wait and change nothing on disk.
+   engine may make no request but the wait (and an ack per mount, R25) and change nothing on disk.
 5. Hearth takes a backup at every settle (what `admin restore` restores).
 6. At the end every numbered fault is counted as armed and as having
    happened or not. In a named scenario a fault that never happened is a
@@ -76,11 +76,12 @@ one confirmation than once per mount and side is found (`pause[World]`).
   a new item also on a reused number; shown on every volume but NFS
   (`VolumeKind::has_birth_times`). The world judges a folder the person
   moved and whose entry the engine deleted on Hearth (E36's rule) only
-  where birth times exist, across mounts too: the simulated Hearth has no
-  external storage, so every mount is in the primary store, where a
+  where birth times exist, across mounts too: inside the primary store a
   person's move between home and a share is one move by id with both
-  epochs (the lead's ruling; copy-and-delete only for external storage); the model has no volume without them, so an
-  NFS run is not judged by it.
+  epochs (the lead's ruling); into or out of an `external` or `remote`
+  mount it is a copy and a delete (below, "Storage outside the primary
+  store"); the model has no volume without birth times, so an NFS run is
+  not judged by it.
 - Durability as a directory flush promises it and no more (the
   invariants at the top of `disk.rs`): a change of names is certain to
   survive only after `sync_dir` of a folder that gains or loses a name by
@@ -183,6 +184,34 @@ be given twice and stay so (review N10). The server counts every id it
 gives a second time (`Hearth::ids_reused`) and keeps the epochs a
 restore replaced, for the `expect` words below.
 
+### Storage outside the primary store (`hearth/outside.rs`)
+
+A mount line may say `kind=external` or `kind=remote` (the contract
+treats the two alike in every rule): `mount "Ext" kind=external
+trash=no versions=no perms=31 at-start=yes`; the reader refuses such a
+mount with a trash or versions (4; R52: "neither versions nor trash").
+From docs/sync-api.md:
+
+- The mounts answer says `prompt: ask` (4): the engine syncs it only
+  once the person says yes, `"<device>" allow-mount "<path>"`
+  (`Engine::select_mount`). Until then a settled point does not compare
+  it for that device; a lost database forgets the yes.
+- Moves of the sync API into or out of it answer 409 `cross_storage`
+  (9.5), and so does any copy touching it (9.6). The web app's own move
+  across the edge is Hearth's copy with new ids and a removal (6.10:
+  gone `deleted` where it left).
+- Hearth learns of changes on the far side only by scanning (4,
+  `prompt`): a backend act there (`admin backend-change`, `-edit`,
+  `-delete`, `-retype`, `-rename`) waits, outside Hearth's database, for
+  `admin scan` or the next settle, which scans first. A rename on the far
+  side is found as a `deleted` marker and new entries.
+- Its hashing job is off (18.2): what the scan finds has `hash: null`
+  for good; files written through this API keep their hashes.
+- Its owner is its storage key (4, `owner`).
+
+The model has no word for such a mount; these runs are judged by the
+world and the engine (`model: not judged`).
+
 ### The network (`link.rs`)
 
 Per device, at numbered requests: reset before Hearth acts, stalled past
@@ -227,13 +256,12 @@ is the core's `fail_writes_after`.
   So of R30 the owner's rename or move of a shared top is simulated (the
   root entry changes, the mount does not), and an entry passing from one
   mount to another because a folder above a shared top moved is not.
-- External and remote storage (`prompt: ask`, `cross_storage`): every
-  mount is in the primary store, so a move across mounts is always
-  expected as one move by id, and nothing checks that a move into or out
-  of an external storage is a copy and a delete by hash, nor R52's
-  computer trash for a delete there (the lead's note; to be built from
-  docs/sync-api.md after the mutation run). A mount whose root is a file, end-to-end encrypted folders, Photos' resumable
-  door.
+- A mount whose root is a file, end-to-end encrypted folders, Photos'
+  resumable door.
+- Of outside storage: a far side that changes an entry between Hearth's
+  scan and a read (Hearth answers from what it last saw); the generator
+  makes no outside mounts yet (the model has no word for them), so only
+  the named `world/outside-*` scenarios reach them.
 - Waiting for the engine's types (its `MountInfo` and `Details`):
   `owner` and `ownerName` of a mount, and `details.owner` of a 507
   (R35); `details.mount` of the 503 a storage that is down answers (R31:
@@ -348,6 +376,10 @@ Rules of the judging that the review of 2026-11-27 asked for:
 | I12 | | the step after a deleted database is judged with nothing recorded as synced | no transfer of content both sides hold |
 | I13 | | tests/determinism.rs, `hearth-sim determinism` | `check_i13` |
 | pause | | a paused engine makes no request, changes nothing and stays paused (two steps after every pause); a mass-change pause names something over R1's thresholds; every step: no more than R1's thresholds of a mount's synced files removed or replaced on one side between two confirmations (or since the engine's first start) without a pause, a settled point not ending the count (the lead's ruling R1W), the plan a confirmation approved excepted; at least 86,400 s of elapsed time with nothing counted on that mount and side ends the count (the owner's option (b)), a clock's skew or jump never does | a device paused at a settled point |
+| edge | | every delete Hearth carries out of the half an item left when the person moved it into or out of an `external` or `remote` mount: each content it takes is already among Hearth's current files at the item's new place, by hash (9.5, plan 4.3: the copy first) | |
+| R52 outside | | every step: an item last at a real name inside an `external` or `remote` mount that the engine takes off the disk is in the computer's trash by its own content (stricter than I1, which a copy elsewhere satisfies), unless the person pressed "Remove" | |
+| F | | settle: a folder this device's person deleted (also by a retype or a rename into an ignored name) keeps on Hearth, by its entry wherever it now is, only what another side made, wrote, restored or moved into it since the last settled point, and the folders leading there (plan 3.5 F, R8; the lead's rule after E45); not judged where a refusal, a missing right, a listing or the person's own new item stands there | |
+| exists | | after a new file's write refused 409 `exists`, no create, copy or upload start for that path before the device reads Hearth again (14: "8.5, else plan"; E43) | |
 | R26 | | after a finish refused 404, 409 or 412, the abort of that session before the device's next write or other session for that path | |
 
 ### Every exception in front of a check
@@ -367,7 +399,7 @@ Each is at its check in `judge.rs` with its source. In short:
 | I3 | a write that leaves the content as it was | it removes nothing |
 | I3 | a folder's move | R27: the server's `ifSeq` is the guard |
 | I5 | the file changed since it was recorded (the change time shows it) | plan 7.3, "equal across a content change" |
-| I7 | requests named `wait` | R25 |
+| I7 | requests named `wait`, and one `ack` per mount at each settled point | R25 |
 | I7, settle | a timer more than ten minutes ahead is not waited for, unless the watcher missed a change (then the six-hourly scan is) | 3.10: the longest backoff is five minutes |
 | I8 | a path a true listing covers, with what is below it | I10 |
 | I8 | an item kept under its old name is compared under it | R10 |
@@ -441,6 +473,11 @@ words, which the model does not know:
     admin storage-down <share path>         its storage is down ("" is home; R31)
     admin storage-up <share path>
     admin share-top-rename <share> <name>   the owner renames the shared top (R30)
+    admin backend-rename <from> <to>        renamed on the storage behind Hearth's
+                                            back: found as a removal and a new entry
+    admin scan                              Hearth scans its outside storages
+    "<device>" allow-mount <path>           the person says yes to syncing a
+                                            mount Hearth said to ask about
     fault "<device>" crash-db-lost <n>      killed at the n-th disk call, the
                                             database lost before the restart
     fault "<device>" race edit|rename|move|delete|remake <n> [then-scan]

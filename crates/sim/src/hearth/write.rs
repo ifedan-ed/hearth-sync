@@ -32,7 +32,7 @@ use hearth_sync_core::remote::{
 };
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-use super::{Ent, Hearth, Refusal, refuse, refuse0, removal_reason};
+use super::{Ent, FarAct, Hearth, Refusal, refuse, refuse0, removal_reason};
 
 /// The rights bits (sync-api.md 5.2; reading, 1, is never refused here):
 /// replace content.
@@ -307,6 +307,7 @@ impl Hearth {
             trash_top: false,
         };
         self.state.entries.insert(id, e);
+        self.touch(id);
         self.wire(&self.state.entries[&id])
     }
 
@@ -340,6 +341,7 @@ impl Hearth {
         }
         let seq = self.next_seq(&e.storage);
         let etag = self.new_etag(&bytes);
+        self.touch(id);
         let n = self.state.entries.get_mut(&id).expect("checked above");
         n.bytes = bytes;
         n.hash = Some(hash);
@@ -372,6 +374,14 @@ impl Hearth {
             self.mark(&e.storage, id, seq, GoneReason::Moved, true);
         }
         let etag = (e.kind == Kind::File).then(|| self.new_etag(&e.bytes));
+        // Into another folder: what it brings is put there (plan 3.5:
+        // "a node moved into a folder that the other side deleted
+        // survives"); a rename in its own folder changes nothing it holds.
+        if e.parent != Some(parent.id) {
+            for i in self.subtree(id) {
+                self.touch(i);
+            }
+        }
         let n = self.state.entries.get_mut(&id).expect("checked above");
         n.parent = Some(parent.id);
         name.clone_into(&mut n.name);
@@ -449,6 +459,7 @@ impl Hearth {
             i += 1;
         }
         for i in ids {
+            self.touch(i);
             if let Some(x) = self.state.entries.get_mut(&i) {
                 x.trashed = false;
                 x.trash_top = false;
@@ -570,6 +581,11 @@ impl Hearth {
         if e.kind == Kind::Folder && self.subtree(e.id).contains(&target.id) {
             return Err(refuse0(409, "into_itself"));
         }
+        // To or from external or remote storage the client does the move
+        // itself, as a copy there and a delete here (9.5).
+        if self.across_the_edge(&e.storage, &target.storage) {
+            return Err(refuse0(409, "cross_storage"));
+        }
         if let Some(r) = name_refusal(&req.name) {
             return Err(name_error(r));
         }
@@ -618,6 +634,10 @@ impl Hearth {
         }
         self.file_condition(&src, &FileCondition::IfHash(if_hash))?;
         let p = self.create_checks(parent, name, WriteKind::Content, src.bytes.len() as u64)?;
+        // Source and target must be in the primary store (9.6).
+        if self.storage_is_outside(&src.storage) || self.storage_is_outside(&p.storage) {
+            return Err(refuse0(409, "cross_storage"));
+        }
         Ok(self.commit_create(
             &p,
             name,
@@ -764,7 +784,11 @@ impl Hearth {
         {
             return false;
         }
-        self.commit_move(id, &p, name);
+        if self.across_the_edge(&self.state.entries[&id].storage, &p.storage) {
+            self.web_move_across(id, &p, name);
+        } else {
+            self.commit_move(id, &p, name);
+        }
         true
     }
 
@@ -838,6 +862,9 @@ impl Hearth {
     /// The two backend edits: new bytes for the file at `path`, its hash
     /// known at once or only after the hashing job.
     fn backend_replace(&mut self, path: &str, bytes: Vec<u8>, hashed: bool) -> bool {
+        if self.held_for_the_scan(path, || FarAct::Change(path.to_owned(), bytes.clone())) {
+            return true;
+        }
         let Some(id) = self.at_path(path) else {
             return false;
         };
@@ -845,6 +872,7 @@ impl Hearth {
             return false;
         }
         let e = self.state.entries[&id].clone();
+        let hashed = hashed && self.scanner_hashes(&e);
         if self.mount_of(&e).is_some_and(|m| m.versions) && e.bytes != bytes {
             self.outside_changed.push(Hash::of(&e.bytes));
         }
@@ -852,6 +880,7 @@ impl Hearth {
         let seq = self.next_seq(&storage);
         let etag = self.new_etag(&bytes);
         let now = self.time.now_us();
+        self.touch(id);
         let Some(n) = self.state.entries.get_mut(&id) else {
             return false;
         };
@@ -870,6 +899,9 @@ impl Hearth {
     /// about that removal, whatever the mount's `trash` says. Returns
     /// false when nothing is there or it is a mount's root.
     pub fn backend_delete(&mut self, path: &str) -> bool {
+        if self.held_for_the_scan(path, || FarAct::Delete(path.to_owned())) {
+            return true;
+        }
         let Some(id) = self.at_path(path) else {
             return false;
         };
@@ -883,7 +915,7 @@ impl Hearth {
 
     /// Removes an entry and everything below it for good, with one
     /// `deleted` marker and one number.
-    fn remove_for_good(&mut self, id: u64) {
+    pub(crate) fn remove_for_good(&mut self, id: u64) {
         let storage = self.state.entries[&id].storage.clone();
         let ids = self.subtree(id);
         let seq = self.next_seq(&storage);
@@ -905,6 +937,9 @@ impl Hearth {
     /// hashing job runs. Returns false when nothing is there or it is a
     /// mount's root.
     pub fn backend_retype(&mut self, path: &str, bytes: Vec<u8>) -> bool {
+        if self.held_for_the_scan(path, || FarAct::Retype(path.to_owned(), bytes.clone())) {
+            return true;
+        }
         let Some(id) = self.at_path(path) else {
             return false;
         };
@@ -937,13 +972,13 @@ impl Hearth {
     }
 
     /// The hashing job: every file with an unknown hash gets it, a new
-    /// number and the same etag (18.2).
+    /// number and the same etag (18.2); off on outside storages.
     pub fn web_hash_all(&mut self) {
         let ids: Vec<u64> = self
             .state
             .entries
             .values()
-            .filter(|e| e.kind == Kind::File && e.hash.is_none())
+            .filter(|e| e.kind == Kind::File && e.hash.is_none() && self.scanner_hashes(e))
             .map(|e| e.id)
             .collect();
         for id in ids {

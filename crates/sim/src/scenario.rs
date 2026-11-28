@@ -38,11 +38,60 @@ pub struct DeviceSpec {
     pub utc_offset: i64,
 }
 
-/// A mount besides home: a share on a storage of its own.
+/// What a mount besides home is (sync-api.md 4, `kind`): a share in
+/// Hearth's primary store, or a storage outside it, whose far side is the
+/// truth (1.6, 6.10, 9.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageKind {
+    /// Somebody's folder shared with this person (`share`): the primary
+    /// store, with ids kept across moves between storages.
+    Share,
+    /// An outside storage mounted into Hearth (`external`): no trash, no
+    /// versions, moves into or out of it refused `cross_storage`, changes
+    /// on its far side seen only when Hearth scans it.
+    External,
+    /// Another server's storage (`remote`): the contract treats it as
+    /// `external` in every rule (4, 6.10, 9.5, 18.2), and so does this
+    /// Hearth.
+    Remote,
+}
+
+impl StorageKind {
+    /// The contract's word for it, as the mounts answer carries it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            StorageKind::Share => "share",
+            StorageKind::External => "external",
+            StorageKind::Remote => "remote",
+        }
+    }
+
+    /// Outside the primary store (`external` or `remote`).
+    #[must_use]
+    pub fn is_outside(self) -> bool {
+        !matches!(self, StorageKind::Share)
+    }
+
+    fn from_word(w: &str) -> Option<StorageKind> {
+        [
+            StorageKind::Share,
+            StorageKind::External,
+            StorageKind::Remote,
+        ]
+        .into_iter()
+        .find(|k| k.word() == w)
+    }
+}
+
+/// A mount besides home: a share, or an outside storage, each on a
+/// storage of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountSpec {
     /// Where it sits in the person's tree.
     pub path: String,
+    /// What it is; `share` unless the header says `kind=`.
+    pub kind: StorageKind,
     /// Deletes go to the trash.
     pub trash: bool,
     /// Replaced content is kept as a version.
@@ -51,6 +100,21 @@ pub struct MountSpec {
     pub perms: u32,
     /// Present from the start (else it arrives by `admin share-arrive`).
     pub at_start: bool,
+}
+
+impl MountSpec {
+    /// A share at `path`, present from the start (the table tests' form).
+    #[must_use]
+    pub fn share(path: &str, perms: u32, trash: bool, versions: bool) -> MountSpec {
+        MountSpec {
+            path: path.to_owned(),
+            kind: StorageKind::Share,
+            trash,
+            versions,
+            perms,
+            at_start: true,
+        }
+    }
 }
 
 /// Who acts.
@@ -200,6 +264,14 @@ pub enum Admin {
     /// sim: the storage is found to hold a folder where a file was, or a
     /// file with this content where a folder was (a new id: R37).
     BackendRetype(String, String),
+    /// sim: something is renamed or moved on the storage behind Hearth's
+    /// back: the scanner finds a removal and a new entry (sync-api.md 4,
+    /// `prompt`; 6.10).
+    BackendRename(String, String),
+    /// sim: Hearth scans its outside storages, and what changed on their
+    /// far side reaches its entries (4, `prompt`: they arrive late). Every
+    /// settle scans first.
+    Scan,
     /// sim: the storage of the share at this path (`""`: home) is down:
     /// the mount stays listed, contents are answered 503 (R31).
     StorageDown(String),
@@ -514,6 +586,15 @@ pub enum Op {
         /// Which device.
         device: String,
     },
+    /// sim: the person says yes to syncing a mount Hearth said to ask
+    /// about (sync-api.md 4, `prompt: ask`: external and remote mounts),
+    /// on this device, from now on.
+    AllowMount {
+        /// Which device.
+        device: String,
+        /// The mount's path in the person's tree.
+        path: String,
+    },
     /// The person presses "Remove" on an item the device lists
     /// `no_trash` (sync.md 3.7, R52): from then to the next settled point
     /// the engine may remove that file for good.
@@ -725,9 +806,16 @@ impl Scenario {
             );
         }
         for m in &self.mounts {
+            // `kind=` only when it is not a share: the reference model's
+            // format has no such key, and a share's line stays its own.
+            let kind = if m.kind == StorageKind::Share {
+                String::new()
+            } else {
+                format!(" kind={}", m.kind.word())
+            };
             let _ = writeln!(
                 out,
-                "mount {} trash={} versions={} perms={} at-start={}",
+                "mount {}{kind} trash={} versions={} perms={} at-start={}",
                 quote(&m.path),
                 yes(m.trash),
                 yes(m.versions),
@@ -827,6 +915,7 @@ fn utc_offset(text: &str) -> Result<i64, String> {
 fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
     let mut m = MountSpec {
         path: path.to_owned(),
+        kind: StorageKind::Share,
         trash: true,
         versions: true,
         perms: 31,
@@ -847,6 +936,10 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
             "versions" => m.versions = flag()?,
             "perms" => m.perms = v.parse().map_err(|_| format!("bad perms {v:?}"))?,
             "at-start" => m.at_start = flag()?,
+            "kind" => {
+                m.kind = StorageKind::from_word(v)
+                    .ok_or(format!("kind must be share, external or remote, not {v:?}"))?;
+            }
             _ => return Err(format!("unknown mount key {k:?}")),
         }
         seen.push(k);
@@ -855,6 +948,16 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
         if !seen.contains(&k) {
             return Err(format!("mount needs {k}="));
         }
+    }
+    // An outside storage has neither (sync-api.md 4: `trash` is false on
+    // external and remote storage; plan 3.17, R52: "outside storages
+    // mounted into Hearth, which have neither versions nor trash"). A
+    // header saying otherwise describes no storage there is.
+    if m.kind.is_outside() && (m.trash || m.versions) {
+        return Err(format!(
+            "a mount of kind {} has neither trash nor versions",
+            m.kind.word()
+        ));
     }
     Ok(m)
 }
@@ -918,6 +1021,10 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             })
         }
         ["confirm", d] => Op::Confirm { device: device(d)? },
+        [d, "allow-mount", p] => Op::AllowMount {
+            device: device(d)?,
+            path: (*p).to_owned(),
+        },
         ["remove", d, p] => Op::Remove {
             device: device(d)?,
             path: (*p).to_owned(),
@@ -951,6 +1058,8 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["backend-edit", p, c] => Admin::BackendEdit((*p).to_owned(), content_token(c)?),
             ["backend-delete", p] => Admin::BackendDelete((*p).to_owned()),
             ["backend-retype", p, c] => Admin::BackendRetype((*p).to_owned(), content_token(c)?),
+            ["backend-rename", a, b] => Admin::BackendRename((*a).to_owned(), (*b).to_owned()),
+            ["scan"] => Admin::Scan,
             ["storage-down", p] => Admin::StorageDown((*p).to_owned()),
             ["storage-up", p] => Admin::StorageUp((*p).to_owned()),
             ["share-top-rename", p, n] => Admin::ShareTopRename((*p).to_owned(), (*n).to_owned()),
@@ -1111,6 +1220,10 @@ pub fn op_text(op: &Op) -> String {
             Admin::BackendDelete(p) => format!("admin backend-delete {}", quote(p)),
             Admin::BackendEdit(p, c) => format!("admin backend-edit {} {c}", quote(p)),
             Admin::BackendRetype(p, c) => format!("admin backend-retype {} {c}", quote(p)),
+            Admin::BackendRename(a, b) => {
+                format!("admin backend-rename {} {}", quote(a), quote(b))
+            }
+            Admin::Scan => "admin scan".into(),
             Admin::StorageDown(p) => format!("admin storage-down {}", quote(p)),
             Admin::StorageUp(p) => format!("admin storage-up {}", quote(p)),
             Admin::ShareTopRename(p, n) => {
@@ -1173,6 +1286,9 @@ pub fn op_text(op: &Op) -> String {
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
+        Op::AllowMount { device, path } => {
+            format!("{} allow-mount {}", quote(device), quote(path))
+        }
         Op::Remove { device, path } => format!("remove {} {}", quote(device), quote(path)),
         Op::Settle => "settle".into(),
         Op::Run(n) => format!("run {n}"),

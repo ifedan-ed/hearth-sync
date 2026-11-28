@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 use crate::rng::SimRng;
 use crate::scenario::{
     Act, Admin, DeviceSpec, Fault, MountSpec, Op, RaceKind, RaceOrder, RefuseCode, Scenario, Side,
+    StorageKind,
 };
 use crate::volume::VolumeKind;
 
@@ -411,6 +412,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         let at_start = g.rng.chance(80);
         mounts.push(MountSpec {
             path: "Team".into(),
+            kind: StorageKind::Share,
             trash: g.rng.chance(70),
             versions: g.rng.chance(70),
             perms,

@@ -59,6 +59,7 @@
 
 mod epochs;
 mod feed;
+mod outside;
 #[cfg(test)]
 mod tests;
 mod uploads;
@@ -74,8 +75,10 @@ use hearth_sync_core::remote::{
 
 use crate::clock::WorldTime;
 use crate::rng::SimRng;
+use crate::scenario::MountSpec;
 
 pub use epochs::Caller;
+pub use outside::FarAct;
 pub use uploads::{JoinDone, Upload};
 pub use write::name_refusal;
 
@@ -473,7 +476,7 @@ pub struct Picture {
 pub struct MountDef {
     /// Its id.
     pub id: String,
-    /// `home` or `share`.
+    /// `home`, `share`, `external` or `remote` (4).
     pub kind: String,
     /// Its storage (one mount per storage here).
     pub storage: String,
@@ -489,6 +492,17 @@ pub struct MountDef {
     pub versions: bool,
     /// Present now (a share that left, or has not arrived, is not).
     pub present: bool,
+}
+
+impl MountDef {
+    /// Outside the primary store: `external` or `remote` (4). Hearth
+    /// refuses moves and copies across its edge (9.5, 9.6), its hashing
+    /// job is off there (18.2), and it learns of changes on the far side
+    /// only when it scans (4, `prompt`).
+    #[must_use]
+    pub fn is_outside(&self) -> bool {
+        self.kind == "external" || self.kind == "remote"
+    }
 }
 
 /// What a refused path answers to writes (an operator's or another
@@ -595,6 +609,21 @@ pub struct Hearth {
     /// Storages that are down (R31): their mounts stay listed, and the
     /// requests that need the storage are answered 503 `unavailable`.
     down: BTreeSet<String>,
+    /// Changes made on an outside storage's far side that Hearth has not
+    /// scanned yet (`outside.rs`). Outside `state`: a restore of Hearth's
+    /// database does not undo another server's changes.
+    far: Vec<FarAct>,
+    /// True while `scan_outside` applies the held acts.
+    scanning: bool,
+    /// The device whose request is being answered; empty for the web
+    /// user and the backend (`touched`).
+    writer: String,
+    /// Since the last settled point, per entry: who made it, wrote its
+    /// content, restored it or moved it into its folder from another
+    /// (the devices by name, `""` for the web user and the backend). What
+    /// the world's rule for a folder's delete (plan 3.5, F) reads: a
+    /// child that another side changed or put there survives it.
+    pub touched: BTreeMap<u64, BTreeSet<String>>,
     /// One more than the highest entry id ever given out, in any lineage.
     ids_given: u64,
     /// How many times an entry id was given that had been given before
@@ -640,7 +669,7 @@ impl Hearth {
     /// present when `present` is false).
     #[must_use]
     #[allow(clippy::too_many_lines)] // the whole first state in one place, field by field
-    pub fn new(time: WorldTime, seed: u64, shares: &[(String, u32, bool, bool, bool)]) -> Hearth {
+    pub fn new(time: WorldTime, seed: u64, shares: &[MountSpec]) -> Hearth {
         let mut rng = SimRng::split(seed, "hearth");
         let instance = format!("inst-{:016x}", rng.draw());
         let mut state = HearthState {
@@ -709,18 +738,27 @@ impl Hearth {
         add(
             &mut state, &mut rng, "home", "home", "home:1", "", 31, true, true, true,
         );
-        for (i, (path, perms, trash, versions, present)) in shares.iter().enumerate() {
+        for (i, m) in shares.iter().enumerate() {
+            // A share is somebody's storage in the primary store
+            // (`home:<n>`, that person's); an outside storage has a key of
+            // its own (`ext:<n>`), which is also whose quota it counts
+            // against (4, `owner`).
+            let storage = if m.kind.is_outside() {
+                format!("ext:{}", i + 2)
+            } else {
+                format!("home:{}", i + 2)
+            };
             add(
                 &mut state,
                 &mut rng,
                 &format!("share:{}", i + 1),
-                "share",
-                &format!("home:{}", i + 2),
-                path,
-                *perms,
-                *trash,
-                *versions,
-                *present,
+                m.kind.word(),
+                &storage,
+                &m.path,
+                m.perms,
+                m.trash,
+                m.versions,
+                m.at_start,
             );
         }
         let state_next_id = state.next_id;
@@ -744,6 +782,10 @@ impl Hearth {
             put_back_us: None,
             restore_found: None,
             down: BTreeSet::new(),
+            far: Vec::new(),
+            scanning: false,
+            writer: String::new(),
+            touched: BTreeMap::new(),
             ids_given: state_next_id,
             ids_reused: 0,
             epochs_before_restore: BTreeMap::new(),
@@ -774,6 +816,16 @@ impl Hearth {
     ///
     /// The refusal the contract gives for the request, with its body.
     pub fn request_from(&mut self, caller: &Caller<'_>, req: &Request) -> RemoteResult<Answer> {
+        // Every commit step this request makes is that device's write;
+        // anything else (the web user, the backend) is nobody's device.
+        caller.device.clone_into(&mut self.writer);
+        let answer = self.answer_request(caller, req);
+        self.writer.clear();
+        answer
+    }
+
+    /// `request_from` without the note of who writes.
+    fn answer_request(&mut self, caller: &Caller<'_>, req: &Request) -> RemoteResult<Answer> {
         if self.service == Service::Maintenance {
             return Err(RemoteError::Api(Box::new(ApiError {
                 status: 503,
@@ -986,10 +1038,25 @@ impl Hearth {
                     perms: m.perms,
                     trash: m.trash,
                     versions: m.versions,
-                    prompt: "always".into(),
+                    // 4: external and remote mounts are synced only once
+                    // the person says so.
+                    prompt: if m.is_outside() { "ask" } else { "always" }.into(),
                 })
                 .collect(),
         }
+    }
+
+    /// Notes that the present writer made, changed, restored or moved in
+    /// the entry (`touched`).
+    pub(crate) fn touch(&mut self, id: u64) {
+        let who = self.writer.clone();
+        self.touched.entry(id).or_default().insert(who);
+    }
+
+    /// How many mounts the person has now.
+    #[must_use]
+    pub fn mounts_present(&self) -> usize {
+        self.state.mounts.iter().filter(|m| m.present).count()
     }
 
     /// The present mount with this id.
@@ -1154,14 +1221,18 @@ impl Hearth {
 
     // ----- what the checkers read ------------------------------------------
 
-    /// Every content hash Hearth holds: current files, versions, trash.
+    /// Every content hash Hearth holds for this person: current files and
+    /// trash of the mounts the person has now, and versions. A share the
+    /// person no longer has is no place this person's bytes are kept
+    /// (review N13; plan 3.17, R52: "Hearth's current files of a mount
+    /// this person can read").
     #[must_use]
     pub fn all_hashes(&self) -> BTreeSet<Hash> {
         let mut out: BTreeSet<Hash> = self
             .state
             .entries
             .values()
-            .filter(|e| e.kind == Kind::File)
+            .filter(|e| e.kind == Kind::File && self.mount_of(e).is_some())
             .map(|e| Hash::of(&e.bytes))
             .collect();
         out.extend(self.state.versions.iter().copied());
@@ -1474,6 +1545,7 @@ impl Hearth {
     /// A settled point is passed: only the refusals standing now count as
     /// reasons from here on.
     pub fn settled(&mut self) {
+        self.touched.clear();
         self.refused_since = self
             .refused
             .iter()
@@ -1793,6 +1865,11 @@ fn unavailable_mount(mount: &str) -> Details {
 /// own (`home:<n>`), so the key is that person's username. The first is
 /// the person whose devices sync; each share is another person's.
 pub(crate) fn owner_of(storage: &str) -> (String, String) {
+    // An outside storage counts against itself: its key, and a name for
+    // showing (4, `owner` and `ownerName`).
+    if let Some(n) = storage.strip_prefix("ext:") {
+        return (storage.to_owned(), format!("Storage {n}"));
+    }
     let n = storage.strip_prefix("home:").unwrap_or(storage);
     if n == "1" {
         ("me".to_owned(), "Me".to_owned())
