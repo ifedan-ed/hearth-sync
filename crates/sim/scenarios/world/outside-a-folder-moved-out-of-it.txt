@@ -1,0 +1,29 @@
+# Plan 4.3 and contract 9.5: a folder the person moves out of an external
+# storage into home is an upload there and a delete on the external
+# storage, which is final (4: no trash): so the delete waits until home
+# holds every content (the world's judge `edge`). A second device follows
+# the move: its copy in the external mount goes to the computer's trash
+# (R52: a removal reported `deleted`), and the contents arrive in home.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+mount "Ext" kind=external trash=no versions=no perms=31 at-start=yes
+---
+web mkdir "Ext/d1"
+web create "Ext/d1/a.txt" c1
+web create "Ext/d1/b.txt" c2
+settle
+"Lap" allow-mount "Ext"
+"Desk" allow-mount "Ext"
+settle
+expect device "Desk" "Ext/d1/a.txt" file c1
+"Lap" rename "Ext/d1" "d1"
+settle
+expect hearth "d1/a.txt" file c1
+expect hearth "d1/b.txt" file c2
+expect hearth "Ext/d1" absent
+expect device "Desk" "d1/b.txt" file c2
+expect device "Desk" "Ext/d1" absent
+expect computer-trash "Desk" c1
+expect computer-trash "Desk" c2

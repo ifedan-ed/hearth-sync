@@ -443,6 +443,11 @@ pub struct SimDisk {
     read_once: bool,
     /// Contents another program replaced during the engine's calls.
     replaced: BTreeSet<Hash>,
+    /// Files another program wrote into during the engine's calls, as each
+    /// stood right after the write: saved content that may be born and
+    /// lost inside one engine step, which the step's judge must see
+    /// though the disk before and after the step shows neither.
+    written: Vec<DiskFile>,
     /// Numbered faults that happened, by their word, until taken.
     fired: Vec<&'static str>,
     /// Bytes the volume offers in all.
@@ -502,6 +507,7 @@ impl SimDisk {
             death: None,
             read_once: false,
             replaced: BTreeSet::new(),
+            written: Vec::new(),
             fired: Vec::new(),
             capacity: 1 << 40,
             trash: Vec::new(),
@@ -561,6 +567,19 @@ impl SimDisk {
     /// since the last call.
     pub fn take_replaced(&mut self) -> BTreeSet<Hash> {
         std::mem::take(&mut self.replaced)
+    }
+
+    /// Files another program wrote into while the engine was working,
+    /// since the last call (`written`).
+    pub fn take_written(&mut self) -> Vec<DiskFile> {
+        std::mem::take(&mut self.written)
+    }
+
+    /// Notes the file at `path` as another program just left it.
+    fn note_written(&mut self, path: &LocalPath) {
+        if let Some(f) = self.files().into_iter().find(|f| f.path == *path) {
+            self.written.push(f);
+        }
     }
 
     /// What the computer's trash took from this root so far, in order.
@@ -1863,6 +1882,7 @@ impl SimDisk {
         if let Some((_, bytes)) = self.faults.change_during_read.take()
             && self.person_write(path, &bytes, 0).is_ok()
         {
+            self.note_written(path);
             self.fired.push("change-during-read");
         }
     }
@@ -1883,6 +1903,7 @@ impl SimDisk {
         if let Some((_, bytes)) = self.faults.edit_after_rename.take()
             && self.person_write(to, &bytes, 0).is_ok()
         {
+            self.note_written(to);
             self.fired.push("edit-after-rename");
         }
     }

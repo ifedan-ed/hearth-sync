@@ -34,4 +34,16 @@ jobs:
           ulimit -c 0
           first=$(( ${{ github.run_number }} * 2000 + 10000000 ))
           echo "seeds $first to $(( first + 2000 ))"
-          cargo run --release -p hearth-sync-sim --features model --locked -- merge --model --first "$first" --count 2000 --commit "${{ github.sha }}" --archive crates/sim/seeds
+          cargo run --release -p hearth-sync-sim --features model --locked -- merge --model --first "$first" --count 2000 --commit "${{ github.sha }}" --archive merge-seeds
+      - name: Keep the failing seeds
+        # Review N29: the runner's checkout is thrown away, and this runner
+        # keeps no artifact. Every shrunk failure is printed whole into the
+        # log, which is kept: copy a file from there into crates/sim/seeds/
+        # to archive it.
+        if: always()
+        run: |
+          for f in merge-seeds/*.txt; do
+            [ -e "$f" ] || continue
+            echo "===== $f"
+            cat "$f"
+          done

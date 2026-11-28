@@ -160,9 +160,11 @@ MUTANTS = {
     ),
 }
 
-# Scenarios that must be among a mutant's catches: the one written to meet
-# that defect at its narrowest point. A mutant caught as meant elsewhere
-# but not by its scenario means the scenario stopped meeting it.
+# Scenarios that must be among a mutant's catches as meant (by one of its
+# guarantees, from the world's or the engine's judge): the one written to
+# meet that defect at its narrowest point. A mutant caught as meant
+# elsewhere but not so by its scenario means the scenario stopped meeting
+# it, or meets it by another judge only.
 REQUIRED = {
     # The kill stage's class (docs/sim-findings.md, N35): met by a lost
     # finish answer after a rename, and, as the kill stage met it with
@@ -176,10 +178,13 @@ REQUIRED = {
         re.compile(r"races/(upload|download)-[a-z]+-\d+-then-scan"),
     ],
     # The scanner's path for a root that goes inside a step, after the
-    # step's own check of it (the lead, after the run on 7b2a348).
+    # step's own check of it and the check of its marker and volume (the
+    # lead, after the runs on 7b2a348 and 3bf969e): the world's I6 sees the
+    # engine take everything for gone at that step.
     "missing-root-as-empty": ["world/root-vanishes-during-a-scan"],
     # I2's compare under the temporary name (R52): an edit written into
-    # the file right after its move there (the lead, the same day).
+    # the file right after its move there (the lead, the same day); the
+    # world's I1 sees the edit lost within the step (`written_meanwhile`).
     "local-delete-unchecked": ["races/edit-after-the-move-to-the-temporary-name"],
 }
 
@@ -297,8 +302,12 @@ def main():
         shutil.copy(kept, os.path.join(work, "baseline.txt"))
         stdout, stderr = hunt(work, count, "--baseline", "/src/baseline.txt")
         v, lines = verdict(stdout, meant)
+        # A required scenario counts only where it is caught as meant: by
+        # one of the mutant's guarantees, from a judge that is not the
+        # model's alone (the lead, after the run on 3bf969e: an `expect`
+        # line is not the judge the scenario was written for).
         caught_by = {l.split(": baseline ", 1)[0][len("CAUGHT BY "):]
-                     for l in stdout.splitlines() if l.startswith("CAUGHT BY ")}
+                     for l in lines} if v == "CAUGHT AS MEANT" else set()
         missed = missed_requirements(name, caught_by)
         if missed and v != "FAILED TO RUN":
             v = "MISSED ITS SCENARIO " + ", ".join(missed)

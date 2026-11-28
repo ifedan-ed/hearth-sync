@@ -44,6 +44,10 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lints of the simulator with the model (review N29)
+        # The feature adds the second judge and its adapter, which the
+        # workspace's lint above does not build.
+        run: cargo clippy -p hearth-sync-sim --features model --all-targets --locked -- -D warnings
       - name: Tests
         # Core dumps off: a crashed test once left two in the checkout.
         run: |

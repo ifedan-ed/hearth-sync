@@ -1,0 +1,27 @@
+# Plan 4.3 and contract 9.5: a folder the person moves from home into an
+# external storage is a copy there and a delete here, by hash; nothing is
+# lost on the way. The mount is one Hearth says to ask about (4, `prompt:
+# ask`), synced once the person allows it. The world's judge `edge` holds
+# the delete of the home half until Hearth has the contents in the
+# external mount.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Ext" kind=external trash=no versions=no perms=31 at-start=yes
+---
+web mkdir "d1"
+web create "d1/a.txt" c1
+web create "d1/b.txt" c2
+web create "Ext/e.txt" c3
+settle
+"Lap" allow-mount "Ext"
+settle
+expect device "Lap" "Ext/e.txt" file c3
+"Lap" rename "d1" "Ext/d1"
+settle
+expect hearth "Ext/d1/a.txt" file c1
+expect hearth "Ext/d1/b.txt" file c2
+expect hearth "d1" absent
+expect device "Lap" "Ext/d1/a.txt" file c1
+expect trash c1
+expect trash c2

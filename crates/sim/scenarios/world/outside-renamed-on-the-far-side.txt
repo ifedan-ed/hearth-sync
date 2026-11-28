@@ -1,0 +1,24 @@
+# Contract 4 (`prompt`): on an external storage Hearth learns of changes
+# only by scanning, so they arrive late and a rename looks like a delete
+# and a creation. The device keeps the file at its old name until the
+# scan; then the old copy goes to the computer's trash (R52: reported
+# `deleted`) and the new entry arrives, its hash unknown (18.2: no hashing
+# job there), verified by size and etag.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Ext" kind=external trash=no versions=no perms=31 at-start=yes
+---
+web mkdir "Ext/d"
+web create "Ext/d/a.txt" c1
+settle
+"Lap" allow-mount "Ext"
+settle
+admin backend-rename "Ext/d/a.txt" "Ext/d/b.txt"
+run 40
+expect device "Lap" "Ext/d/a.txt" file c1
+settle
+expect hearth "Ext/d/b.txt" file c1
+expect device "Lap" "Ext/d/b.txt" file c1
+expect device "Lap" "Ext/d/a.txt" absent
+expect computer-trash "Lap" c1

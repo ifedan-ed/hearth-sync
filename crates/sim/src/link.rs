@@ -760,6 +760,11 @@ impl Link {
                 epoch: header.as_deref(),
             };
             let _ = self.hearth.borrow_mut().request_from(&caller, &old);
+            // Counted when the second copy arrives, not when the network
+            // first held it back (review N18). What it changed on Hearth
+            // is taken into the log of the request it rode in on
+            // (`left_for_good`, and every judge reads Hearth after it).
+            self.fired.push(NetFault::Duplicate.word());
         }
     }
 
@@ -1074,7 +1079,6 @@ impl Link {
         }
         self.deliver_replays_due(n);
         if duplicate {
-            self.fired.push(NetFault::Duplicate.word());
             let at = n + self.rng.range(1, 5);
             self.replays
                 .push((at, req.clone(), self.epoch_header.clone()));
