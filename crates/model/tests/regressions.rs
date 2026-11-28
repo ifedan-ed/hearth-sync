@@ -4881,3 +4881,31 @@ settle
         all_found(&t)
     );
 }
+
+/// Seed 9843 (I10 reported wrongly: a true `name_clash` read as untrue).
+/// A checker fault, in `listing::device_item_clashes`: the synced file
+/// moved into a place the disk denies waits there, and Hearth keeps it at
+/// its old name `n3` (`other_name:n2` on Hearth); a new file took `n3` on
+/// the device. The rule took Hearth's `n3` for the new file's own entry
+/// because the synced row at `n3` names it, but that row is the waiting
+/// file's, the other end of the pair. Fixed: a Hearth path a pair ties to
+/// another device item is not this item's own.
+#[test]
+fn seed_9843_a_new_file_at_the_name_a_waiting_file_keeps_on_hearth_clashes() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 9843
+device "Lap" apfs +19800
+---
+web create "n1" c1
+fault "Lap" deny "n2"
+"Lap" create "n2" c9
+"Lap" rename "n1" "n3"
+fault "Lap" offline
+"Lap" rename "n3" "n4"
+"Lap" rename "n2" "n3"
+"Lap" rename "n4" "n2"
+settle
+"#,
+    );
+}

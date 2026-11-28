@@ -947,7 +947,18 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
     // differ, or when the device has never synced the item (seed 15434:
     // a new folder of the device's at the name of a file Hearth keeps).
     let own_id = facts.device.synced.id_at(&own);
-    let is_own = |q: &str| q == own && own_id.is_some() && facts.server.tree.id_at(q) == own_id;
+    // Nor is it this item's own where a pair ties that Hearth path to
+    // another device item: the synced row there is that item's (seed
+    // 9843: the synced file moved into a denied place waits there, Hearth
+    // keeps it at its old name, and a new file took that name here).
+    let paired_elsewhere = |q: &str| {
+        all.pairs
+            .iter()
+            .any(|(device, hearth)| *hearth == q && *device != path)
+    };
+    let is_own = |q: &str| {
+        q == own && own_id.is_some() && facts.server.tree.id_at(q) == own_id && !paired_elsewhere(q)
+    };
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
         !is_own(q) && parent_path(q) == hearth_folder && name_key(facts.volume, base_name(q)) == key
     });
