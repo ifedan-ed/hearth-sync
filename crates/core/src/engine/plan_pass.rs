@@ -20,12 +20,12 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineResult, PauseReason};
-use crate::env::Env;
+use crate::env::{Clock, Env};
 use crate::ids::{MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
 use crate::store::{Store, Write};
-use crate::tree::{MassCountRow, OpKind, OpRow, OpState, ProblemKind, Subject};
+use crate::tree::{MassCountRow, OpKind, OpRow, OpState, ProblemKind, QuietStamp, Subject};
 use crate::view;
 
 /// Whether an operation may only run while the sync root is the one set
@@ -71,6 +71,15 @@ struct MassCounted {
     /// The items counted for the first time by this pass, to be recorded
     /// with the counts (`Write::PutMassCounted`).
     items: Vec<(MountId, Side, NodeId)>,
+    /// The counts whose quiet period has run out (R1): they end before
+    /// this pass's are written (`Write::DelMassCount`), and what this pass
+    /// counts there starts from zero.
+    ended: Vec<(MountId, Side)>,
+    /// When the guard asks: the counts it asks about as they were stored,
+    /// with no quiet reading. A count whose question stands never runs
+    /// out, also across a restart, until the next counted change reads it
+    /// again (in doubt, the count goes on).
+    asked: Vec<MassCountRow>,
 }
 
 /// Whether an operation's creation on Hearth may have been made without
@@ -203,6 +212,7 @@ impl<S: Store> Engine<S> {
                 &self.absent_roots,
                 &unconfirmed,
                 &self.ignore,
+                &self.ignored_names,
                 in_flight,
                 &self.split_deletes,
                 name_max,
@@ -369,7 +379,8 @@ impl<S: Store> Engine<S> {
         if planned.iter().any(|(_, op)| needs_root_check(op.kind)) && !self.root_is_ours(env)? {
             return Ok(true);
         }
-        let mut counted = self.mass_change(planned.iter().chain(ahead.iter()), &mounts)?;
+        let mut counted =
+            self.mass_change(planned.iter().chain(ahead.iter()), &mounts, env.clock)?;
         if let Some(view) = &counted.view {
             if self.mass_approved == Some(view.token) {
                 // The person approved exactly what is shown: it is not
@@ -397,11 +408,20 @@ impl<S: Store> Engine<S> {
                 // approved.
                 self.mass_counted_ahead = false;
                 self.pause = Some(PauseReason::MassChange(view.clone()));
+                let asked = std::mem::take(&mut counted.asked);
+                self.commit(asked.into_iter().map(Write::PutMassCount).collect())?;
                 return Ok(true);
             }
         }
         // The counts and their items go in the batch that journals what
-        // they count.
+        // they count, after the ends of the counts whose quiet period ran
+        // out.
+        writes.extend(
+            counted
+                .ended
+                .into_iter()
+                .map(|(m, side)| Write::DelMassCount(m, side)),
+        );
         writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
         writes.extend(
             counted
@@ -545,17 +565,33 @@ impl<S: Store> Engine<S> {
     /// removals carried out later do not shrink it, and it grows by any
     /// item counted later that was not yet a file when it was taken. So the
     /// count is never more than the mount's files.
+    ///
+    /// A count ends after `Config::mass_change_quiet_s` of quiet, on the
+    /// machine's elapsed time (R1, Maintainer 2026-11-28: "fewer questions"):
+    /// a count that has run out is left out here, and what this pass
+    /// counts there starts from zero. Every counted change reads the
+    /// quiet period afresh.
     fn mass_change<'p>(
         &self,
         planned: impl IntoIterator<Item = &'p (NodeId, PlannedOp)>,
         mounts: &BTreeMap<MountId, crate::tree::MountRow>,
+        clock: &dyn Clock,
     ) -> EngineResult<MassCounted> {
-        let mut counts: BTreeMap<(MountId, Side), MassCountRow> = self
+        let stored: BTreeMap<(MountId, Side), MassCountRow> = self
             .store
             .mass_counts()?
             .into_iter()
             .map(|r| ((r.mount.clone(), r.side), r))
             .collect();
+        let mut ended = Vec::new();
+        let mut counts = BTreeMap::new();
+        for (key, row) in &stored {
+            if self.quiet_ran_out(row, clock) {
+                ended.push(key.clone());
+            } else {
+                counts.insert(key.clone(), row.clone());
+            }
+        }
         let mut touched: BTreeSet<(MountId, Side)> = BTreeSet::new();
         // The items this pass counts for the first time, by mount and side.
         let mut new_items: BTreeMap<(MountId, Side), BTreeSet<NodeId>> = BTreeMap::new();
@@ -585,14 +621,20 @@ impl<S: Store> Engine<S> {
                 count: 0,
                 total: None,
                 examples: Vec::new(),
+                quiet: None,
             });
             let fresh = new_items.entry(key.clone()).or_default();
+            // The items of a count that ended are counted again from zero.
+            let ran_out = ended.contains(&key);
             for item in items {
-                if fresh.contains(&item) || self.store.mass_counted(&rec.mount, side, item)? {
+                if fresh.contains(&item)
+                    || (!ran_out && self.store.mass_counted(&rec.mount, side, item)?)
+                {
                     continue;
                 }
                 fresh.insert(item);
                 row.count = row.count.saturating_add(1);
+                row.quiet = Some(QuietStamp::fresh(clock));
                 if row.examples.len() < MASS_EXAMPLES {
                     let p = view::local_path(&self.store, item)?
                         .map(|p| p.display())
@@ -645,8 +687,19 @@ impl<S: Store> Engine<S> {
                 view: None,
                 rows,
                 items: counted,
+                ended,
+                asked: Vec::new(),
             });
         }
+        let asked = items
+            .iter()
+            .filter_map(|i| stored.get(&(i.mount.clone(), i.side)))
+            .filter(|r| !ended.contains(&(r.mount.clone(), r.side)))
+            .map(|r| MassCountRow {
+                quiet: None,
+                ..r.clone()
+            })
+            .collect();
         // The token names exactly these counts, so an approval does not
         // carry over to a different plan.
         let mut token: u64 = 0xcbf2_9ce4_8422_2325;
@@ -666,7 +719,42 @@ impl<S: Store> Engine<S> {
             view: Some(MassChangeView { token, items }),
             rows,
             items: counted,
+            ended,
+            asked,
         })
+    }
+
+    /// Whether a count's quiet period has run out (R1): at least
+    /// `mass_change_quiet_s` of the machine's elapsed time with no counted
+    /// change. A count without a reading (one the guard asks about, or
+    /// one from an older schema) never runs out.
+    pub(super) fn quiet_ran_out(&self, row: &MassCountRow, clock: &dyn Clock) -> bool {
+        let limit_ns = self.cfg.mass_change_quiet_s.saturating_mul(1_000_000_000);
+        row.quiet
+            .as_ref()
+            .is_some_and(|q| q.read_again(clock).quiet_ns >= limit_ns)
+    }
+
+    /// The slow timer's reading of the quiet periods (R1): each count is
+    /// read again and stored, so that a reboot, after which elapsed time
+    /// starts again, loses at most one period of the timer's quiet time
+    /// (never adds any); a count whose quiet period ran out ends.
+    pub(super) fn read_quiet_periods(&mut self, clock: &dyn Clock) -> EngineResult<()> {
+        let mut b = Vec::new();
+        for row in self.store.mass_counts()? {
+            let Some(q) = &row.quiet else {
+                continue;
+            };
+            if self.quiet_ran_out(&row, clock) {
+                b.push(Write::DelMassCount(row.mount.clone(), row.side));
+            } else {
+                b.push(Write::PutMassCount(MassCountRow {
+                    quiet: Some(q.read_again(clock)),
+                    ..row
+                }));
+            }
+        }
+        self.commit(b)
     }
 
     /// When the engine has carried out everything it planned and nothing

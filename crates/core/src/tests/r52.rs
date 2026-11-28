@@ -509,7 +509,7 @@ fn r52_recovered_follows_what_the_person_does_with_it() {
 }
 
 /// A synced world of `n` files `f0.txt`... with these settings.
-fn many(seed: u64, n: usize, cfg: crate::config::Config) -> (World, Engine<MemStore>) {
+pub(super) fn many(seed: u64, n: usize, cfg: crate::config::Config) -> (World, Engine<MemStore>) {
     let mut w = World::new(seed, VolumeRules::LINUX);
     let mut e = Engine::new(MemStore::new(), cfg).expect("valid settings");
     for i in 0..n {

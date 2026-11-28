@@ -1,0 +1,13 @@
+# found: on sim-fix with core-fix 9b22b91 and model-fix 7e1afd2 (quick set before the NFS generator, shrunk to 3 ops), as E36 in docs/sim-findings.md:
+# A synced folder moved by the person from home into the share Team reaches Hearth as a delete of its entry and a new folder, not as a move (its id, shares and versions lost).
+# outcome: I8[World]+I1 no saved bytes lost[Model] @"d2"
+# detail: delete-folder deleted the folder's entry on Hearth, an item the person moved (it is on the device at "Team/d2") and did not delete
+# status: open
+hearth-sync-scenario 1
+seed 71
+device "Lap" ntfs -18000
+mount "Team" trash=yes versions=no perms=5 at-start=yes
+---
+web mkdir "d2"
+settle
+"Lap" rename "d2" "Team/d2"

@@ -1,0 +1,15 @@
+# The simulator's own fault (quick seed 103 on core-fix 9b22b91, shrunk):
+# the world took a folder renamed into a name the device ignores for a
+# folder the person moved, and its delete on Hearth for E36. A rename into
+# an ignored name is, for sync, a delete there (plan 3.17, R21), so the
+# folder's entry goes from Hearth.
+hearth-sync-scenario 1
+seed 103
+device "Lap" fat +0
+---
+web mkdir "d1"
+web mkdir "d2"
+"Lap" rename "d1" "~$lock.docx"
+settle
+expect hearth "d1" absent
+expect device "Lap" "~$lock.docx" folder

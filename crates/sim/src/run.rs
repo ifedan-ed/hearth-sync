@@ -401,6 +401,35 @@ struct Device {
 }
 
 impl Device {
+    /// The engine's process starts again on its store, as after a death
+    /// or a clean stop: what the old process held in memory is gone, its
+    /// database is kept. The store's consistency as the new process
+    /// finds it (I11).
+    fn start_again(&mut self) -> Result<Vec<hearth_sync_core::guarantees::Violation>, String> {
+        let mut store = self
+            .engine
+            .take()
+            .map(Engine::into_store)
+            .expect("an engine runs");
+        store.fail_writes_after(None);
+        self.dead.set(false);
+        let consistent = guarantees::i11_store_consistent(&store).map_err(|e| e.to_string());
+        let mut engine = Engine::new(store, self.cfg.clone()).expect("valid settings");
+        // A database cut armed and not yet met counts again from the
+        // restart: the store keeps no count across one.
+        if let Some(n) = self.store_cut {
+            engine.store_mut().fail_writes_after(Some(n as usize));
+        }
+        self.engine = Some(engine);
+        self.quiet = false;
+        self.waited = false;
+        self.paused = None;
+        self.witness.restarted(false);
+        consistent
+    }
+}
+
+impl Device {
     /// The root is there again after it was missing, replaced or another
     /// volume's (`root-back`, or the host plugging the disk in while
     /// settling). The host's watcher saw nothing while the volume was
@@ -1453,7 +1482,7 @@ impl<'r> World<'r> {
             requests: &seen.requests,
             replaced_meanwhile: &seen.replaced,
             tick,
-            now_ns: self.time.now_ns(),
+            now_ns: dev.clock.on_time_ns(),
         };
         let all = judge::step(&mut dev.witness, &facts);
         let i4 = guarantees::i4_nothing_half_written(after, &self.saved);
@@ -1494,25 +1523,7 @@ impl<'r> World<'r> {
             line.push_str("; ");
             line.push_str(&dev.disk.power_cut(&mut dev.random));
         }
-        let mut store = dev
-            .engine
-            .take()
-            .map(Engine::into_store)
-            .expect("an engine runs");
-        store.fail_writes_after(None);
-        dev.dead.set(false);
-        let consistent = guarantees::i11_store_consistent(&store);
-        let mut engine = Engine::new(store, dev.cfg.clone()).expect("valid settings");
-        // A database cut armed and not yet met counts again from the
-        // restart: the store keeps no count across one.
-        if let Some(n) = dev.store_cut {
-            engine.store_mut().fail_writes_after(Some(n as usize));
-        }
-        dev.engine = Some(engine);
-        dev.quiet = false;
-        dev.waited = false;
-        dev.paused = None;
-        dev.witness.restarted(false);
+        let consistent = dev.start_again();
         let name = dev.spec.name.clone();
         self.log(line);
         match consistent {
@@ -2173,8 +2184,20 @@ impl<'r> World<'r> {
         {
             dev.witness.person_took_away(gone);
         }
-        if let Act::Rename { from, .. } = act {
-            dev.witness.person_moved_from(from);
+        // A rename into a name this device ignores is, for sync, a delete
+        // (plan 3.17, R21): the item has not moved on as far as Hearth goes,
+        // so its entry may go, and its old place counts as a delete's.
+        if let Act::Rename { from, to } = act {
+            let (ignore, _) = hearth_sync_core::ignore::IgnoreRules::new(&dev.cfg.ignore);
+            // The new name, or a folder above it, is ignored (folders above
+            // it are folders; the item itself is what the rename left).
+            let parts: Vec<&str> = to.split('/').collect();
+            let last_is_folder = dev.disk.is_folder(&lp(to));
+            let into_ignored = (1..=parts.len())
+                .any(|n| ignore.is_ignored(&parts[..n], n < parts.len() || last_is_folder));
+            if !into_ignored {
+                dev.witness.person_moved_from(from);
+            }
         }
         match act {
             Act::Rename { from, to } => {
@@ -2519,12 +2542,14 @@ impl<'r> World<'r> {
             }
             Fault::Deny(p) => {
                 let keys = path_keys(&dev.disk, p);
-                dev.witness.blocked(p, files_below(&dev.disk, p));
+                dev.witness
+                    .blocked(p, files_below(&dev.disk, p), judge::Blocked::Denied);
                 dev.disk.deny(keys);
             }
             Fault::InUse(p) => {
                 let keys = path_keys(&dev.disk, p);
-                dev.witness.blocked(p, files_below(&dev.disk, p));
+                dev.witness
+                    .blocked(p, files_below(&dev.disk, p), judge::Blocked::InUse);
                 dev.disk.hold_open(keys);
             }
             Fault::Bitrot(n) => {
@@ -2539,6 +2564,29 @@ impl<'r> World<'r> {
                 dev.disk.faults.change_during_read = Some((path_keys(&dev.disk, p), bytes));
             }
             Fault::Skew(s) => dev.clock.skew(*s),
+            // A clean shutdown between engine steps: the system flushes the
+            // disk, the process stops, the machine is off for `secs` of the
+            // world's time and boots again (a new boot id, the monotonic
+            // clock from zero), and the engine starts on its database.
+            Fault::Reboot(secs) => {
+                dev.disk.shut_down();
+                dev.quiet_watch = 0;
+                let consistent = dev.start_again();
+                dev.clock
+                    .reboot(i64::from(*secs).saturating_mul(1_000_000_000));
+                let name = dev.spec.name.clone();
+                self.log(format!("  {name}: rebooted, off for {secs} s"));
+                match consistent {
+                    Ok(v) => self.find_engine(&name, v),
+                    Err(e) => self.find(
+                        Judge::Engine,
+                        Some(&name),
+                        found("I11", format!("store unreadable: {e}")),
+                    ),
+                }
+                self.observe(d);
+            }
+            Fault::ReuseNumber => dev.disk.faults.reuse_number = true,
             Fault::RootVanish => {
                 dev.witness.disk_cut();
                 let line = dev.disk.root_vanish(&mut dev.random);
@@ -3040,6 +3088,7 @@ fn world_view<'a>(hearth: &'a Rc<RefCell<Hearth>>, devices: &'a [Device]) -> Wor
                 disk: &d.disk,
                 obs: d.obs.as_ref(),
                 online: !d.link.faults.offline,
+                on_time_us: d.clock.on_time_ns() / 1000,
             })
             .collect(),
     }

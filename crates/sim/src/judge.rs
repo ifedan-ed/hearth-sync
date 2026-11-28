@@ -168,12 +168,14 @@ pub struct Witness {
     /// or on Hearth, at the next settled point (I2).
     window: BTreeMap<Hash, u64>,
     /// Paths (as given in the scenario) a standing fault of this device
-    /// covered since the last settled point: denied or held open.
-    blocked: BTreeSet<String>,
+    /// covered since the last settled point, with how: denied (`deny`)
+    /// or held open by another program (`in-use`). A listing `denied` is
+    /// true only for the first, `in_use` only for the second.
+    blocked: BTreeMap<String, BTreeSet<Blocked>>,
     /// The files that were at or below those paths when the fault was
-    /// set, by file id: an item the engine listed while it was blocked
-    /// may have been moved since, with its folder.
-    blocked_files: BTreeSet<u128>,
+    /// set, by file id, with how: an item the engine listed while it was
+    /// blocked may have been moved since, with its folder.
+    blocked_files: BTreeMap<u128, BTreeSet<Blocked>>,
     /// A read was altered (in flight or on disk), or a file changed while
     /// it was read, since the last settled point.
     altered: bool,
@@ -237,8 +239,8 @@ struct MassCount {
     /// for this mount and side: the plan the person waved through may
     /// carry them out.
     approved: u64,
-    /// World time (ns) of the last removal or replace counted here: a
-    /// window ends after a quiet day (`QUIET_DAY_NS`).
+    /// The device's time on (ns) at the last removal or replace counted
+    /// here: a window ends after a quiet day of it (`QUIET_DAY_NS`).
     last_ns: Option<i64>,
 }
 
@@ -247,9 +249,10 @@ struct MassCount {
 /// overwrite counted there, measured in elapsed time (never by wall-clock
 /// differences: a skew or a jump of the device's clock ends nothing). A
 /// slow delete spread over more than a quiet day is not one mass change;
-/// one within the window still is. The world's time is the elapsed time
-/// here: no simulated device is ever switched off yet (a reboot, whose
-/// time off would not count, is to come with the core's monotonic clock).
+/// one within the window still is. The elapsed time is the device's time
+/// on (`SimClock::on_time_ns`): across a `reboot` only the time it was
+/// running counts. A pause already asking never runs out: that is the
+/// paused engine's own judge (`paused_step`: it stays paused).
 const QUIET_DAY_NS: i64 = 24 * 3600 * 1_000_000_000;
 
 impl Witness {
@@ -266,9 +269,28 @@ impl Witness {
 
     /// A standing fault covers a path of this device, with these files
     /// at or below it.
-    pub fn blocked(&mut self, path: &str, files: impl IntoIterator<Item = u128>) {
-        self.blocked.insert(path.to_owned());
-        self.blocked_files.extend(files);
+    pub fn blocked(&mut self, path: &str, files: impl IntoIterator<Item = u128>, how: Blocked) {
+        self.blocked.entry(path.to_owned()).or_default().insert(how);
+        for f in files {
+            self.blocked_files.entry(f).or_default().insert(how);
+        }
+    }
+
+    /// Whether a standing fault of kind `how` covered one of `paths`, or
+    /// the file `file` (by id) since the last settled point.
+    fn was_blocked<'a>(
+        &self,
+        how: Blocked,
+        paths: impl IntoIterator<Item = &'a String>,
+        file: Option<u128>,
+    ) -> bool {
+        let by_path = paths.into_iter().any(|path| {
+            self.blocked
+                .iter()
+                .any(|(b, hows)| hows.contains(&how) && within(path, b))
+        });
+        by_path
+            || file.is_some_and(|f| self.blocked_files.get(&f).is_some_and(|h| h.contains(&how)))
     }
 
     /// Bytes were altered on their way to the engine.
@@ -412,8 +434,9 @@ pub struct StepFacts<'a> {
     pub mass_change_per_mille: u64,
     /// The step's number.
     pub tick: u64,
-    /// Elapsed time when the step was judged (ns): the world's time, which
-    /// no device clock's skew or jump touches (R1's quiet day).
+    /// The device's time on when the step was judged (ns): its monotonic
+    /// time summed over its boots, which no skew or jump of its clock
+    /// touches and which leaves out the time it was off (R1's quiet day).
     pub now_ns: i64,
 }
 
@@ -1010,11 +1033,18 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
                     l.name
                 ),
             ));
-        } else if let Some(at) = moved_not_deleted(w, f, l, &k) {
+        } else if kind.has_birth_times()
+            && let Some(at) = moved_not_deleted(w, f, l, &k)
+        {
             // The lead's ruling on E36: a rename's old place is the
             // person's act for what was renamed away from it, never for a
             // delete of that item itself. Its entry must follow it by a
             // move: deleting it loses its id, its shares and versions.
+            // Where the volume keeps birth times (plan 3.4 rule 3); on one
+            // without, only the known-child test can tell a moved folder,
+            // and the plan accepts that it cannot after an inversion (its
+            // child moved out is no evidence), so a delete and a creation
+            // there lose nothing and are no finding.
             out.push(found(
                 "I8",
                 Some(path.clone()),
@@ -1769,6 +1799,15 @@ enum Below {
     DeviceOnly,
 }
 
+/// How a standing fault of the disk kept the engine from an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Blocked {
+    /// The disk denies access (`fault deny`): the engine's `denied`.
+    Denied,
+    /// Another program holds it open (`fault in-use`): `in_use`.
+    InUse,
+}
+
 fn excused_below(k: ProblemKind) -> Below {
     match k {
         ProblemKind::NameNotHoldable
@@ -1786,9 +1825,19 @@ fn excused_below(k: ProblemKind) -> Below {
         // on the device at its place, which Hearth holds for another item
         // (else the listing is untrue): neither side's subtree can match
         // the other's until it is free.
-        | ProblemKind::SwapInterrupted => Below::Everything,
-        ProblemKind::ReadOnly | ProblemKind::Quota | ProblemKind::Infected => Below::DeviceOnly,
-        ProblemKind::Locked
+        | ProblemKind::SwapInterrupted
+        // A folder the disk will not let the engine read: nothing below it
+        // can be known either.
+        | ProblemKind::Denied => Below::Everything,
+        ProblemKind::ReadOnly
+        | ProblemKind::Quota
+        | ProblemKind::Infected
+        | ProblemKind::ScanUnavailable => Below::DeviceOnly,
+        // R44: the folder stays on the device alone for the listed item it
+        // holds, which keeps its own listing; nothing else is excused.
+        ProblemKind::HoldsListed
+        | ProblemKind::InUse
+        | ProblemKind::Locked
         | ProblemKind::KeptForIgnored
         | ProblemKind::Symlink
         | ProblemKind::Special
@@ -1980,27 +2029,47 @@ fn listing_untrue(
             refusal_seen(&[Refusal::Infected]),
             "the scanner refused nothing there",
         ),
-        // "Hearth refused for another reason", or the device's own system
-        // refused access.
-        ProblemKind::Refused => {
-            let blocked = [Some(&p.path), l.as_ref(), r.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|path| w.blocked.iter().any(|b| within(path, b)))
-                || node
-                    .and_then(|n| n.local.as_ref())
-                    .is_some_and(|local| w.blocked_files.contains(&local.file_id.id));
+        // "Hearth refused for another reason": never the device's own
+        // disk, whose refusals are `denied` and `in_use`.
+        ProblemKind::Refused => untrue(
+            refusal_seen(&[
+                Refusal::Locked,
+                Refusal::Quota,
+                Refusal::Infected,
+                Refusal::ScanUnavailable,
+            ]),
+            "Hearth refused nothing there",
+        ),
+        // The device's file system denied the engine the item (a `deny`
+        // fault covered it), or held it open for another program
+        // (`in-use`), each by the item's paths or its file.
+        ProblemKind::Denied | ProblemKind::InUse => {
+            let how = if p.kind == ProblemKind::Denied {
+                Blocked::Denied
+            } else {
+                Blocked::InUse
+            };
+            let file = node.and_then(|n| n.local.as_ref()).map(|x| x.file_id.id);
             untrue(
-                blocked
-                    || refusal_seen(&[
-                        Refusal::Locked,
-                        Refusal::Quota,
-                        Refusal::Infected,
-                        Refusal::ScanUnavailable,
-                    ]),
-                "neither Hearth nor the device refused anything there",
+                w.was_blocked(
+                    how,
+                    [Some(&p.path), l.as_ref(), r.as_ref()]
+                        .into_iter()
+                        .flatten(),
+                    file,
+                ),
+                if how == Blocked::Denied {
+                    "the disk denied nothing there"
+                } else {
+                    "no other program held it open"
+                },
             )
         }
+        // R46: Hearth's virus scanner was down for an upload there.
+        ProblemKind::ScanUnavailable => untrue(
+            refusal_seen(&[Refusal::ScanUnavailable]),
+            "Hearth's scanner was not down for it",
+        ),
         ProblemKind::HashMismatch | ProblemKind::StillChanging => untrue(
             w.altered,
             "no bytes were altered and no file changed while it was read",
@@ -2039,6 +2108,23 @@ fn listing_untrue(
                     .iter()
                     .any(|(path, v)| ignored_below(path, v.is_none()));
             untrue(holds_ignored, "no ignored item is in that folder")
+        }
+        // R44: a folder Hearth deleted, kept on the device alone for an
+        // item in it that sync cannot take, which is listed itself.
+        ProblemKind::HoldsListed => {
+            let folder = l.clone().unwrap_or_else(|| p.path.clone());
+            let on_device = matches!(local.get(&folder), Some(None));
+            let on_hearth =
+                r.as_ref().is_some_and(|r| tree.contains_key(r)) || tree.contains_key(&folder);
+            let holds = f
+                .obs
+                .problems
+                .iter()
+                .any(|q| q.path != folder && within(&q.path, &folder));
+            untrue(
+                on_device && !on_hearth && holds,
+                "not a folder on the device alone holding a listed item",
+            )
         }
         ProblemKind::Recovered => untrue(
             w.restarted,

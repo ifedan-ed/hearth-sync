@@ -227,6 +227,11 @@ pub struct LocalRow {
     pub exec: bool,
     /// The content hash, once hashed at rest; none until then.
     pub hash: Option<Hash>,
+    /// When the item was made, as the disk reported it (`fs::Meta::
+    /// birth_ns`); none where the system keeps no such time, or before it
+    /// was first read with it. Not compared as a change: it is how the
+    /// scanner tells the same folder from a reused inode (3.4 rule 3).
+    pub birth_ns: Option<i64>,
 }
 
 impl LocalRow {
@@ -668,11 +673,36 @@ pub enum ProblemKind {
     /// 6). Listed for as long as that lasts; it moves to its place on the
     /// device as soon as Hearth's place is free.
     SwapInterrupted,
+    /// A folder Hearth deleted that stays on the device because it holds
+    /// an item sync cannot take (R44): a path the disk denies, a symbolic
+    /// link or special file, a name Hearth refuses, the second of two
+    /// names that are one on Hearth (R4), an item kept here under its own
+    /// name by R10 or R42 while its entry lives elsewhere on Hearth. The
+    /// folder holds just that, is never uploaded nor made again on Hearth,
+    /// and goes once it is empty. The item keeps its own listing.
+    HoldsListed,
+    /// The device's file system denied the engine access to the item (its
+    /// permissions). A refused read is read again on the slow timer and on
+    /// a read of its folder (E22: that costs no request); anything else
+    /// waits for a change the disk reports. Never Hearth's refusal, which
+    /// is `Refused`.
+    Denied,
+    /// Hearth's virus scanner is down and it takes no upload (503
+    /// `scan_unavailable`): the upload waits, listed, and the slow timer
+    /// tries it again (R46); downloads go on.
+    ScanUnavailable,
+    /// In use: the disk refused a step of this item because another
+    /// program holds it open (a sharing violation), twice in a row (3.10,
+    /// at Hearth c609e721). Tried again on the slow timer and on any read
+    /// of its folder; nothing else waits for it (I10). A download waits
+    /// with its bytes in the engine's temporary folder and is never
+    /// written into the file while it is in use (I2).
+    InUse,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 23] = [
+    pub const ALL: [ProblemKind; 27] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -697,6 +727,10 @@ impl ProblemKind {
         ProblemKind::NoTrash,
         ProblemKind::OtherVolume,
         ProblemKind::SwapInterrupted,
+        ProblemKind::HoldsListed,
+        ProblemKind::Denied,
+        ProblemKind::ScanUnavailable,
+        ProblemKind::InUse,
     ];
 
     /// A stable small number for storage.
@@ -713,8 +747,10 @@ impl ProblemKind {
     }
 
     /// Whether the slow timer tries such an item again (3.10, R25): only
-    /// one that waits for something Hearth alone can end and no change on
-    /// the device announces, a lock or a full quota, and a transfer whose
+    /// one that waits for something no change announces: on Hearth a
+    /// lock, a full quota or a scanner that is down (R46); on the device a
+    /// file another program holds open (3.10's "in use": the program's
+    /// closing it tells no watcher); and a transfer whose
     /// bytes failed their hash check again and again (E13: the fault may
     /// be on the way and pass, with no change to tell). Every other listed
     /// item is planned again when it, or what it waits for, changes; an
@@ -723,7 +759,11 @@ impl ProblemKind {
     pub fn retried_by_slow_timer(self) -> bool {
         matches!(
             self,
-            ProblemKind::Locked | ProblemKind::Quota | ProblemKind::HashMismatch
+            ProblemKind::Locked
+                | ProblemKind::Quota
+                | ProblemKind::ScanUnavailable
+                | ProblemKind::InUse
+                | ProblemKind::HashMismatch
         )
     }
 }
@@ -844,6 +884,69 @@ pub struct MassCountRow {
     pub total: Option<u64>,
     /// The first few paths counted, for the person.
     pub examples: Vec<String>,
+    /// How long the count has been quiet, as of its last reading: `None`
+    /// while a question of the guard stands for it, or for a row of an
+    /// older schema; such a count never ends by quiet time until its next
+    /// counted change reads it again.
+    pub quiet: Option<QuietStamp>,
+}
+
+/// How long a mass-change count has gone without a counted change (R1's
+/// quiet period), read on the machine's elapsed time, never on the wall
+/// clock: a clock that is skewed or jumps never ends a count early.
+///
+/// Invariant: `quiet_ns` is quiet time the engine has seen up to the
+/// reading, in this boot and earlier ones; time the machine was off is
+/// never in it. Within the boot `boot_id`, the quiet time at a later
+/// reading is `quiet_ns` plus the elapsed time since `monotonic_ns`; in a
+/// later boot it is `quiet_ns` plus that boot's elapsed time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuietStamp {
+    /// The boot of the reading (`Clock::boot_id`).
+    pub boot_id: String,
+    /// The machine's elapsed time at the reading (`Clock::monotonic_ns`).
+    pub monotonic_ns: u64,
+    /// The quiet time seen up to the reading.
+    pub quiet_ns: u64,
+    /// The wall clock at the reading, for display only: nothing is decided
+    /// by it.
+    pub wall_ns: i64,
+}
+
+impl QuietStamp {
+    /// A reading at a counted change: quiet from now.
+    pub fn fresh(clock: &dyn crate::env::Clock) -> QuietStamp {
+        QuietStamp {
+            boot_id: clock.boot_id(),
+            monotonic_ns: clock.monotonic_ns(),
+            quiet_ns: 0,
+            wall_ns: clock.now_ns(),
+        }
+    }
+
+    /// The same count read again now: the quiet time grows by the elapsed
+    /// time since the reading in the same boot, or by the elapsed time of
+    /// this boot when the machine booted since. When the host cannot name
+    /// its boot, or elapsed time reads less than at the reading (which a
+    /// boot clock never does), nothing is added: in doubt, the count goes
+    /// on.
+    pub fn read_again(&self, clock: &dyn crate::env::Clock) -> QuietStamp {
+        let boot = clock.boot_id();
+        let now = clock.monotonic_ns();
+        let added = if boot.is_empty() || self.boot_id.is_empty() {
+            0
+        } else if boot == self.boot_id {
+            now.saturating_sub(self.monotonic_ns)
+        } else {
+            now
+        };
+        QuietStamp {
+            boot_id: boot,
+            monotonic_ns: now,
+            quiet_ns: self.quiet_ns.saturating_add(added),
+            wall_ns: clock.now_ns(),
+        }
+    }
 }
 
 /// Everything the store holds about one node.

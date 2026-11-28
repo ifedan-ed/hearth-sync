@@ -275,6 +275,15 @@ pub enum Fault {
     Deny(String),
     /// The clock moves by seconds.
     Skew(i64),
+    /// The machine shuts down cleanly (the engine stops between steps,
+    /// everything on the disk is flushed), stays off for this many
+    /// seconds while the world goes on, and boots again: a new boot id,
+    /// its monotonic clock from zero (R1's quiet day counts time on only).
+    Reboot(u32),
+    /// The next item made on the disk takes the number of the item
+    /// removed last, as a reused inode (plan 3.4 rule 3: only a new birth
+    /// time tells it from the old one).
+    ReuseNumber,
     /// The n-th download is altered in flight.
     Corrupt(u32),
     /// The root disappears.
@@ -949,6 +958,10 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["disk-full", n] => Fault::DiskFull(num(n)?),
                 ["deny", p] => Fault::Deny((*p).to_owned()),
                 ["skew", s] => Fault::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
+                ["reboot", n] => {
+                    Fault::Reboot(n.parse().map_err(|_| format!("bad seconds {n:?}"))?)
+                }
+                ["reuse-number"] => Fault::ReuseNumber,
                 ["corrupt", n] => Fault::Corrupt(num(n)?),
                 ["root-vanish"] => Fault::RootVanish,
                 ["root-back"] => Fault::RootBack,
@@ -1104,6 +1117,8 @@ pub fn op_text(op: &Op) -> String {
                 Fault::DiskFull(n) => format!("fault {d} disk-full {n}"),
                 Fault::Deny(p) => format!("fault {d} deny {}", quote(p)),
                 Fault::Skew(s) => format!("fault {d} skew {s:+}"),
+                Fault::Reboot(n) => format!("fault {d} reboot {n}"),
+                Fault::ReuseNumber => format!("fault {d} reuse-number"),
                 Fault::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 Fault::RootVanish => format!("fault {d} root-vanish"),
                 Fault::RootBack => format!("fault {d} root-back"),

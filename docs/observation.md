@@ -184,6 +184,16 @@ Which listing means what, since the rulings of 2026-11-25:
 - kind `Refused` on a node whose download or removal is between its swap
   and its check: the disk refuses a step of the check, which is being
   retried before anything else (R24).
+- kind `Denied` (the model's `denied`): the device's file system refused
+  the engine access to the item. Hearth's own refusals are `Refused`. A
+  refused read is read again on the slow timer and on a read of its
+  folder.
+- `holds_listed` (kind `HoldsListed`): a folder Hearth deleted that stays
+  on the device alone for an item in it that sync cannot take (R44): a
+  path the disk denies, a symbolic link or special file, a name Hearth
+  refuses or that clashes here, an item kept under its own name by R10 or
+  R42, a folder itself kept so. The item keeps its own listing; the
+  folder is never made again on Hearth, and goes once it is empty.
 
 ### RecoveredView
 

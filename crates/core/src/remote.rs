@@ -488,8 +488,12 @@ pub enum ErrorCode {
     Throttled,
     /// 500 `error` (and 502, 504 from a proxy).
     ServerError,
-    /// 503 `maintenance`, `draining`, `unavailable`, `scan_unavailable`.
+    /// 503 `maintenance`, `draining`, `unavailable`.
     Unavailable,
+    /// 503 `scan_unavailable`: the virus scanner is down, so Hearth takes
+    /// no upload (14.2: downloads go on). Not a server that is away: the
+    /// upload is listed and tried again by the slow timer (R46).
+    ScanUnavailable,
     /// 507 `quota`.
     Quota,
     /// A code this version does not know, with its status (1.8: acted on
@@ -539,9 +543,8 @@ impl ErrorCode {
             "precondition_required" => ErrorCode::PreconditionRequired,
             "throttled" => ErrorCode::Throttled,
             "error" => ErrorCode::ServerError,
-            "maintenance" | "draining" | "unavailable" | "scan_unavailable" => {
-                ErrorCode::Unavailable
-            }
+            "maintenance" | "draining" | "unavailable" => ErrorCode::Unavailable,
+            "scan_unavailable" => ErrorCode::ScanUnavailable,
             "quota" => ErrorCode::Quota,
             _ if status == 502 || status == 504 => ErrorCode::ServerError,
             other => ErrorCode::Unknown(other.to_owned()),

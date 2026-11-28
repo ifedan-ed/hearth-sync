@@ -13,6 +13,7 @@
 //! | HFS+ | insensitive, preserving | one name | decomposed (NFD) | as APFS |
 //! | NTFS | insensitive (upper-case table), preserving | different code points are different names | as given | Windows' characters, trailing dot or space, device names, over 255 UTF-16 units |
 //! | FAT, exFAT | as NTFS | as NTFS | as given | as NTFS |
+//! | NFS (of ext4) | as ext4 | as ext4 | as given | as ext4; no birth times |
 //!
 //! Invariants:
 //!
@@ -54,17 +55,37 @@ pub enum VolumeKind {
     Ntfs,
     /// FAT32 and exFAT.
     Fat,
+    /// A Linux server's ext4 through an NFS mount: ext4's names and reused
+    /// numbers, but no birth time (NFS carries none), so the engine can
+    /// tell a moved folder from a new one only by the known-child test
+    /// (plan 3.4 rule 3). The reference model has no such volume yet.
+    Nfs,
 }
 
 impl VolumeKind {
     /// Every kind, for generators.
-    pub const ALL: [VolumeKind; 5] = [
+    pub const ALL: [VolumeKind; 6] = [
         VolumeKind::Ext4,
         VolumeKind::Apfs,
         VolumeKind::HfsPlus,
         VolumeKind::Ntfs,
         VolumeKind::Fat,
+        VolumeKind::Nfs,
     ];
+
+    /// Whether the volume keeps a birth time for every item and shows it
+    /// (`Meta::birth_ns`): all but NFS.
+    #[must_use]
+    pub fn has_birth_times(self) -> bool {
+        self != VolumeKind::Nfs
+    }
+
+    /// Whether the volume gives a removed item's number to the next new
+    /// one (ext4's inode table; NFS shows the server's numbers).
+    #[must_use]
+    pub fn reuses_numbers(self) -> bool {
+        matches!(self, VolumeKind::Ext4 | VolumeKind::Nfs)
+    }
 
     /// The word for it in scenario files (the reference model's words).
     #[must_use]
@@ -75,6 +96,7 @@ impl VolumeKind {
             VolumeKind::HfsPlus => "hfsplus",
             VolumeKind::Ntfs => "ntfs",
             VolumeKind::Fat => "fat",
+            VolumeKind::Nfs => "nfs",
         }
     }
 
@@ -89,7 +111,7 @@ impl VolumeKind {
     #[must_use]
     pub fn rules(self) -> VolumeRules {
         match self {
-            VolumeKind::Ext4 => VolumeRules::LINUX,
+            VolumeKind::Ext4 | VolumeKind::Nfs => VolumeRules::LINUX,
             VolumeKind::Apfs | VolumeKind::HfsPlus => VolumeRules::MACOS,
             VolumeKind::Ntfs | VolumeKind::Fat => VolumeRules::WINDOWS,
         }
@@ -115,7 +137,7 @@ impl VolumeKind {
     pub fn estimated_key(self, name: &str) -> String {
         let nfc = name.nfc();
         match self {
-            VolumeKind::Ext4 => nfc.collect(),
+            VolumeKind::Ext4 | VolumeKind::Nfs => nfc.collect(),
             _ => nfc.map(fold_case).collect(),
         }
     }
@@ -127,7 +149,7 @@ impl VolumeKind {
             return name.to_vec();
         };
         match self {
-            VolumeKind::Ext4 => name.to_vec(),
+            VolumeKind::Ext4 | VolumeKind::Nfs => name.to_vec(),
             // Normalisation-insensitive and case-insensitive: decompose,
             // fold case, compose again (so the key is stable whatever form
             // came in).
@@ -157,7 +179,7 @@ impl VolumeKind {
         if name.is_empty() || name == b"." || name == b".." || name.contains(&b'/') {
             return false;
         }
-        if self == VolumeKind::Ext4 {
+        if matches!(self, VolumeKind::Ext4 | VolumeKind::Nfs) {
             return name.len() <= 255 && !name.contains(&0);
         }
         let Ok(s) = std::str::from_utf8(name) else {
@@ -169,7 +191,7 @@ impl VolumeKind {
         match self {
             VolumeKind::Apfs | VolumeKind::HfsPlus => !s.contains('\0'),
             VolumeKind::Ntfs | VolumeKind::Fat => windows_holds(s),
-            VolumeKind::Ext4 => true,
+            VolumeKind::Ext4 | VolumeKind::Nfs => true,
         }
     }
 }

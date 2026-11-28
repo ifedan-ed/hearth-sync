@@ -58,6 +58,13 @@ pub struct Meta {
     pub ctime_ns: i64,
     /// The execute bit (Unix; false on Windows).
     pub exec: bool,
+    /// When the item was made, nanoseconds since 1970, where the system
+    /// keeps it (statx's `btime` on Linux, the creation time on macOS,
+    /// Windows and FAT); none where it does not, never a guess. It never
+    /// changes for one item, and a reused inode number gets a new one, so
+    /// a folder found at a new place with the same file id and the same
+    /// birth time is the same folder (3.4 rule 3, E36).
+    pub birth_ns: Option<i64>,
 }
 
 /// One entry of a directory listing.

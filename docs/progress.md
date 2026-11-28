@@ -2,6 +2,49 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: core-fix 9b22b91 merged; the device's monotonic clock, reboots, birth times, NFS (sim-fix)
+
+Merged core-fix through 9b22b91 (R44, R42's ignored names, R1's quiet day
+on `Clock::monotonic_ns`/`boot_id`, R46, the parking folder, in-use at
+c609e721, E36 by birth time). Contract as before (Hearth 8cf3ad8e for
+(m)); `CONTRACT` not moved.
+
+- The device clock (clock.rs): `monotonic_ns` is the world's time since
+  the device's boot, untouched by skew; `boot_id` names the boot;
+  `fault <d> reboot <s>` is a clean shutdown (the disk flushed, the
+  engine stopped between steps and started on its database), the machine
+  off for s seconds while the world goes on, a new boot. `on_time_ns`
+  sums the boots; the world's R1 judge measures the quiet day on it, and
+  the model gets it as `DeviceView::on_time`. Scenarios
+  `rulings/r1-quiet-day-time-off-not-counted` (60 deletes across a reboot
+  off for 25 hours: the pause comes) and `rulings/r1-quiet-day-ends-the-count`
+  (the same with the machine on: no question).
+- Birth times (disk.rs): every item has one from the device's clock,
+  kept by renames, new for a new item also on a reused number; shown as
+  `Meta::birth_ns` on every volume but the new NFS kind (ext4's names and
+  number reuse, no birth times; the model has no such volume, so NFS runs
+  are judged by the world and the engine). `fault <d> reuse-number`: the
+  next item made takes the number removed last.
+  `world/a-reused-number-is-a-new-folder`; disk test
+  `a_reused_number_comes_with_a_new_birth_time`. The world's E36 rule
+  holds only where birth times exist.
+- The generator: NFS among the roots; `reboot` and `reuse-number` among
+  the faults. So the quick seeds' numbers are new scenarios again.
+- New listings judged: `denied` and `in_use` true only where a `deny` or
+  `in-use` fault covered the item (the witness keeps which), `refused`
+  now Hearth's alone, `scan_unavailable` where Hearth's scanner was down,
+  `holds_listed` for a folder on the device alone that holds a listed
+  item and that Hearth no longer has.
+- The simulator's own (quick 103 on the old generator, shrunk): a rename
+  into an ignored name was taken for a move, and the folder's delete on
+  Hearth for E36; R21 makes it a delete.
+  `regressions/sim-a-rename-into-an-ignored-name-is-a-delete`.
+- E36's ten quick seeds on the old generator with this engine: 27, 45,
+  47, 49, 171 and 193 pass; 103 was the simulator's; 71 and 72 still
+  show E36 for a folder moved across mounts (home into Team, Team into
+  home), shrunk to three ops; 113 shows a name the model expects on
+  Hearth (`d3/Ångström`), to be classed.
+
 ## 2026-11-28, night: model-fix 7e1afd2 merged; C1 and contract (m); a confirmation recorded where it answers (sim-fix)
 
 Merged model-fix through 7e1afd2 (R1W per mount and side, E35, MQ11's
@@ -96,6 +139,348 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+
+## 2026-11-28, evening: E36, a folder known by its birth time (core-fix)
+
+Built against the plan's 3.4 rule 3 at Hearth 517c4d97 (the lead's
+option 2, no fallback); `CONTRACT` not moved.
+
+- `fs::Meta::birth_ns` (`Option<i64>`): the item's birth time where the
+  system keeps one, none where it does not. The local picture keeps it
+  (`LocalRow::birth_ns`, the state database's schema 9: a column of the
+  `local` table; a picture of schema 8 has none until its next read and
+  is matched by the known-child rule meanwhile). It is not compared as a
+  change (`same_metadata` leaves it out).
+- The scanner (`find_moved` through `same_folder`, and the quiet rule's
+  `held_elsewhere`): a folder found at a new place under a known file id
+  is that folder when both readings have a birth time and they are
+  equal, and is not when they differ (a reused inode: a delete and a
+  creation, even with a known child inside). Where either has none, the
+  known-child test stands as before (`folder_still_holds_a_child`); a
+  child that moved out is never evidence.
+- The test kit's disk gives every inode a birth time at creation,
+  reports it unless `FakeFs::birth_times` is off, and reuses a removed
+  inode's number on request (`FakeFs::mkdir_reusing_id`, a new birth
+  time; `FakeFs::file_id_at`).
+- Tests (crates/core/src/tests/e36.rs): `e36_a_hierarchy_inverted_on_
+  the_device_moves_both_entries` (the drafted test, both volumes),
+  `e36_a_reused_inode_with_a_new_birth_time_is_a_delete_and_a_creation`
+  (the known-child test alone handed `A`'s entry to the new folder `C`),
+  `e36_without_birth_times_only_the_known_child_test_applies`. With the
+  birth time ignored (the old rule) the first two fail. Store:
+  `a_version_8_database_migrates_with_its_birth_times_unread`; the
+  conformance suite writes pictures with and without a birth time.
+
+For the owners of crates/fs, crates/remote, crates/sim and crates/cli
+(public changes): `fs::Meta` gains `birth_ns: Option<i64>`; a host's
+`Fs` fills it from statx `STATX_BTIME` on Linux (none when the mask
+lacks it), `st_birthtime` on macOS, the creation time on Windows
+(`FILE_BASIC_INFO::CreationTime`), never a substitute. `tree::LocalRow`
+gains `birth_ns`. The state database is schema 9. The simulator's disk
+should model birth times and inode reuse as the test kit does.
+
+## 2026-11-28, evening: a file in use, as ruled (core-fix)
+
+Built against the plan's 3.10 at Hearth c609e721 (the lead's ruling:
+the engine follows c609e721); `CONTRACT` not moved.
+
+- An item the disk refuses `InUse` is retried with the backoff once and
+  listed `in_use` (`ProblemKind::InUse`, stored code 26) at the second
+  refusal in a row (`exec::IN_USE_BEFORE_LISTING`, counted per node in
+  memory). From then on the slow timer and any read of its folder (a
+  hint) try it again; nothing else waits for it.
+- A download's swap and a removal's rename are atomic, so their refusal
+  moved nothing: the operation goes back before that step at once and no
+  in-use file holds R24's window open. A listed download stays in the
+  journal with its verified bytes: its later tries are the swap alone,
+  no request (the slow retry is never a download, R46), and it is never
+  written into the file (I2); an edit sends it back to the planner.
+- A file the system will not let the engine read (`FsError::InUse` on a
+  read) is listed the same way at the second refusal, and read again on
+  the slow timer and on a read of its folder.
+- R44: a synced file in use in a folder Hearth deleted keeps the folder
+  (`holds_listed`); `r44_holds_in_use` now settles with both listings
+  and completes on the slow timer once the file is free (it did not
+  settle before).
+- Tests (crates/core/src/tests/in_use.rs): `in_use_a_download_waits_and_
+  is_never_written_into` (the ruling's test: listed at the second
+  refused swap, no request over the slow periods and a hint, the file
+  untouched, then downloaded once when free), `in_use_an_edit_while_the_
+  download_waits_keeps_both`, `in_use_a_removal_waits_listed_and_the_
+  slow_timer_completes_it`, `in_use_a_file_locked_against_reading_is_
+  listed_then_uploaded`. With the listing switched off (the count at
+  1,000) the three that count refusals fail; on fbf9d64 none of them
+  can be written (no such listing) and `r44_holds_in_use` does not
+  settle.
+
+For the owners of crates/fs, crates/remote, crates/sim and crates/cli
+(public changes): `ProblemKind::InUse` (`ALL` has 27; a match over
+`ProblemKind` gains it; the simulator and the model's word: `in_use`);
+`retried_by_slow_timer` is true for it. The test kit's disk:
+`FakeFs::locked` (reads, renames and exchanges of such a path refused
+`InUse`). A host's `Fs` answers `InUse` for a sharing violation on a
+read, rename or exchange, as before.
+
+## 2026-11-28, evening: a crash never leaves a person's file under a parking name (core-fix)
+
+Built against the plan at Hearth main c609e721 (3.10's in-use wording;
+3.4 at 517c4d97, R1's quiet day at 6ed0732a); `CONTRACT` not moved.
+
+- The open random-run failure of R46's entry (seed 0, crash 13) predates
+  R46: the same case fails on 82cae94. Cause: a folder stepped to its
+  parking name (`.3.moving.hearthtmp`, a circle of folder waits) and the
+  crash's full scan read its folder. The scanner let a parking name its
+  node held past the engine-name check, but then the ignore list
+  (`*.hearthtmp`) took it: the folder went missing, was confirmed gone,
+  its delete went to Hearth, and its file stayed hidden under the
+  engine's name. Any read of that folder while the item waited (a
+  watcher's hint for the engine's own rename) did the same; so did a
+  read inside the parked folder, below an ignored name.
+- Fixed at the root, in the scanner: a moving name (`names::is_moving_
+  name`: a parking name, or a two-step rename's middle name) is the
+  item's place while its node's local picture holds it or a move on the
+  disk in the journal targets it, and is matched like any entry, never
+  ignored. A crash between the rename and its record now ends with the
+  start's read finding the item there by rule 3 and the kept `MoveLocal`
+  recording it (`op_move_local`, `from == to`). A folder under a moving
+  name is not read inside while it waits; it is read through when it
+  arrives. A moving name nothing names (a crash and a lost database) is
+  the person's item: its files go to `.hearthsync/recovered/`, listed
+  `recovered`, and the emptied folders are removed
+  (`Engine::recover_stray_moving`, R14 with R17).
+- Tests, each failing on ebd7f92: `props::regression_a_crash_while_a_
+  folder_waits_under_its_parking_name` (the shrunk case),
+  `recovery::a_crash_between_parking_and_its_record_completes_the_move`
+  (the store's write fails right after the rename),
+  `recovery::a_crash_while_an_item_is_parked_completes_the_move`,
+  `recovery::an_item_under_a_moving_name_after_a_lost_database_goes_to_
+  recovered`; and `names::tests::moving_names_are_exactly_the_engines_own`.
+
+No public change for crates/fs, crates/remote, crates/sim or crates/cli.
+For the simulator's and the model's authors: a device may hold an item
+under `.<node>.moving.hearthtmp` or `.op<id>.hearthtmp` only between two
+steps; at a settled point none is left, and after a lost database what
+was under one is in `recovered/`.
+
+## 2026-11-28, night: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Built against the plan at
+Hearth main 517c4d97 (R1's quiet day at 6ed0732a, E36's 3.4 at 517c4d97);
+`CONTRACT` not moved.
+
+Done tonight, each with its named tests, the core and store suites,
+20,000 cases of the random-run properties, fmt and clippy as CI runs
+them (R46's 20,000-case run excepted, below): R44 (95ecf3a); R42's gap,
+ignored holders, with R44's kept-for-ignored follow-up (67b4579); R1's
+quiet day, Maintainer's option (b) (82cae94); R46 (the commit before this).
+
+Next, in order:
+
+1. The open props failure under R46's entry (seed 0, crash 13, a
+   parking folder `.3.moving.hearthtmp` left on the device): fix at the
+   root, keep as a props regression, then run the 20,000 cases again.
+2. E36 as the lead ruled (option 2, no fallback) and as plan 3.4 rule 3
+   says at 517c4d97: `fs::Meta` gains a birth time (`Option`, none where
+   the system has none); a folder at a new place with the same file id
+   is the same folder when its birth time is unchanged; with no birth
+   time only the known-child test; a moved-out child is never evidence.
+   The test kit's disk models birth times (and a reused inode with a new
+   one). Tests: `e36_a_hierarchy_inverted_on_the_device_moves_both_
+   entries` (drafted, both volumes: B keeps its id, B/A keeps A's, no
+   delete, no make_folder) and a reuse test (a folder deleted and a new
+   one with the same inode and a new birth time is delete plus create).
+   Cause found: crates/core/src/engine/scan.rs `find_moved` and
+   `folder_still_holds_a_child`. A public change for crates/fs and
+   crates/sim.
+3. R47 to R51, one commit each, checked against the code first. Drafted
+   but not in the tree: R47 window-busy (a multi-range download in
+   flight while another's check is refused once: no wait, no request in
+   the window) and R51's three tests (seed 562, waiting-near-miss,
+   waiting-folder-shared); R48 restore-then-news; R49 (kept-listed-restart
+   is in `r44_holds_denied`; R21 (d) continued is still to write); R50
+   nothing for the engine.
+4. Findings 18, 19, 41 and the open notes of the review (b366666); then
+   15, clippy pedantic for crates/core and crates/store, its own commit.
+5. The final proof, the million-entry first sync measured again
+   (docs/performance.md), and the ready-for-review entry.
+
+Found, for the lead: the plan's 3.10 puts "file in use" among the waits
+for a change; the engine retries `FsError::InUse` with backoff (see
+R44's entry).
+
+## 2026-11-28, night: R46, the slow retry (core-fix)
+
+- Checked against the code: the slow timer already tried only locks,
+  full quotas and hash mismatches, once per period, and a retry refused
+  again sent nothing more (`r46_slow_retry`, the plan's slow-retry: three
+  periods, three uploads refused 423, nothing between but waits; it held
+  before this commit and stands as the ruling's test). The mounts are
+  not read for the quota at a settled point (no code path does).
+- Two gaps, now closed: 503 `scan_unavailable` was a server away (retry
+  soon with backoff, never listed, the device never settled); it is now
+  `ErrorCode::ScanUnavailable`, listed `ProblemKind::ScanUnavailable`
+  (stored code 25) and tried by the slow timer alone, downloads going on
+  (`r46_scan_unavailable_is_a_slow_retry`). A 423 with `lock.until` now
+  brings one more try at that time (`Engine::lock_ends`, in memory; the
+  slow timer covers a restart): `r46_a_lock_is_tried_again_at_its_until`.
+  Both fail on 82cae94.
+
+- Open, found by this commit's 20,000-case run (not yet known whether
+  it predates it; R46 touches no planner, scanner or feed code):
+  `random_changes_with_an_ignored_name_and_a_share` fails with seed 0,
+  locals `[DeleteFolder(1), MoveFolder(0, 2)]`, remotes
+  `[MoveFolder(0, 1), MoveFolder(1, 2), Write(1, 0, 0)]`, crash
+  `Some(13)`: at the end the device holds
+  `Team/.3.moving.hearthtmp/f.txt` (initial 0), a folder under the
+  engine's parking name (a circle of folder waits broken by stepping
+  aside, `wait_or_break_cycle`) that the crash left and nothing brought
+  back. To fix at the root and keep as a props regression before any
+  more cases (AGENTS.md). Log: the failing run's output is not kept in
+  the repository.
+
+For the owners of crates/fs, crates/remote and crates/sim (public
+changes): `ErrorCode::ScanUnavailable` (parsed from `scan_unavailable`;
+`Unavailable` no longer covers it); `ProblemKind::ScanUnavailable`
+(`ALL` has 26), mapped to `refused:scan_unavailable`.
+
+## 2026-11-28, night: R1's quiet day, Maintainer's option (b) (core-fix)
+
+- Maintainer chose (b), "fewer questions": the mass-change count of a mount
+  and side runs between confirmations, and also ends after a day with no
+  counted removal or overwrite there (docs/decisions.md has the rule and
+  its reasons). Built as the lead set it out: quiet time on the machine's
+  elapsed time since boot alone; at least `Config::mass_change_quiet_s`
+  (86,400 s, refused below) ends a count, and the next counted change
+  starts from zero; each count keeps a `QuietStamp` (boot id, elapsed
+  time, quiet seen, wall time for display), started afresh at every
+  counted change and read and stored on every slow timer
+  (`Engine::read_quiet_periods`); across a reboot only the new boot's
+  time is added; a question that stands is stored with no reading and so
+  never runs out, also across a restart. Schema 8 adds the four columns;
+  a count of schema 7 has no reading and does not run out until its next
+  counted change.
+- Tests (crates/core/src/tests/r1_quiet.rs):
+  `r1_sixty_deletes_within_an_hour_pause_before_the_fifty_first`,
+  `r1_sixty_deletes_with_a_quiet_day_between_ask_nothing` (30, a day, 30:
+  over 25 hours, no question), `r1_a_gap_shorter_than_a_day_ends_nothing`
+  (23 hours), `r1_a_wall_clock_that_jumps_a_year_does_not_end_the_count`,
+  `r1_a_process_restart_within_the_gap` (12 + 11 hours pauses, 12 + 12
+  does not), `r1_a_reboot_within_the_gap_counts_no_time_off` (10 hours, 20
+  off, 10: pauses; 10, 20 off, 16: does not), `r1_a_standing_question_
+  does_not_run_out` (two days unanswered across a restart: asked again,
+  nothing removed). Store: `a_version_7_database_migrates_with_its_
+  counts_unread`; the conformance suite writes a reading.
+- The plan's decision text is the Hearth repository's docs/sync.md R1 at
+  main 6ed0732a (carried there by the coordinator, quoting "fewer
+  questions"); built against that text. `CONTRACT` is not moved here.
+
+For the owners of crates/cli, crates/fs, crates/remote and crates/sim
+(public changes):
+
+- `Clock` gains `monotonic_ns() -> u64` (elapsed time since boot that
+  never goes back and counts time asleep: `CLOCK_BOOTTIME` on Linux,
+  `mach_continuous_time` on macOS, the interrupt time with suspend on
+  Windows) and `boot_id() -> String` (Linux's
+  `/proc/sys/kernel/random/boot_id`; empty when the host cannot tell,
+  which never lets quiet time grow). The host (crates/cli) implements
+  both; the simulator's clock needs both, and a reboot.
+- `Config::mass_change_quiet_s` (recommended 86,400) and
+  `ConfigError::TooShort(name, floor)`; `config::MASS_CHANGE_QUIET_MIN_S`.
+- `tree::MassCountRow::quiet: Option<QuietStamp>`, `tree::QuietStamp`
+  (`fresh`, `read_again`). The state database is schema 8.
+- The test kit's clock: `FakeClock::jump_wall` (the wall clock alone) and
+  `FakeClock::reboot(off_ns)`; `advance` and `set` move elapsed time too
+  (`set` only forward).
+- For the model's and the simulator's authors, the rule to match: a
+  count ends after at least 86,400 s of elapsed machine time with no
+  counted change in that mount and side, never by a wall-clock jump; time
+  the machine was off does not count; a count the guard has asked about
+  does not end while the question stands.
+
+## 2026-11-28, night: R42's gap, an ignored item holds its name (core-fix)
+
+- R42: "who holds a name: any item on the disk in that folder ...
+  ignored or not". The planner saw only the items the scanner pictures,
+  so on NTFS a `THUMBS.DB` Hearth gave an item, or a new one Hearth made,
+  beside the device's ignored `Thumbs.db` was downloaded onto it, met
+  `Exists`, and was planned again for ever (the run never settled). Now
+  the scanner keeps the ignored names of each folder in memory
+  (`Engine::ignored_names`, by key under the volume's rules; refilled by
+  every read, and a start reads before it places), the planner reads
+  them (`Planner::ignored_holder`, in `check_local_target`,
+  `staying_holder` and R42's move into another folder), and the clash's
+  blocker is the folder, which the scanner plans again when its ignored
+  names change.
+- Tests (r42_r51.rs): `r42_clash_rename_onto_an_ignored_file` (the item
+  keeps `x.txt`, listed; its edit reaches Hearth's `THUMBS.DB`; when the
+  person removes `Thumbs.db` it takes Hearth's name) and
+  `r42_a_new_file_onto_an_ignored_name_waits`. Both fail on 95ecf3a (the
+  run does not settle).
+
+- R44, put right in the same commit: a folder Hearth deleted that holds
+  only folders kept for ignored files stays for the same reason and is
+  listed `kept_for_ignored` (3.14), not `holds_listed`. Found by the
+  20,000-case run of `random_changes_with_an_ignored_name_and_a_share`
+  on this commit's first form: the person moves `a`, holding an ignored
+  `.tmp`, into `b` while Hearth deletes both. Kept as
+  `props::regression_a_folder_holding_only_a_folder_kept_for_ignored_files`.
+  (Before R44 such a `b` was made again on Hearth, empty.) The words are
+  one constant, `plan::KEPT_FOR_IGNORED`.
+
+For the owners of crates/fs, crates/remote and crates/sim: `Planner::new`
+takes the ignored names after the ignore rules (internal to the core; no
+host calls it).
+
+## 2026-11-28, night: R44, a folder that holds what cannot sync (core-fix)
+
+- R44 as ruled: a folder Hearth deleted that holds an item sync cannot
+  take stays on the device alone, holding just that, listed
+  `holds_listed` (`ProblemKind::HoldsListed`, stored code 23); it is
+  never uploaded nor made again on Hearth, what else is in it leaves by
+  its own rows, and it goes with its last such item. The planner's
+  `held_by_device` names those items: denied by the disk, a name Hearth
+  refuses or that clashes here (R4's second name, an item R10 or R42
+  keeps under its own name), no trash, another volume, and a folder kept
+  so itself (`holds_listed`, `kept_for_ignored`); an item listed by its
+  path (a symbolic link, a special file, a name that is not UTF-8) is
+  found through the folder's by-path listings (`holds_path_listed`). An
+  edit or a creation still makes the folder again (3.5 F), and an item
+  listed for a refusal of Hearth's counts as one, as before.
+- Before, such a folder was made again on Hearth for any listed child,
+  and a folder holding only a symbolic link looped (its removal met
+  `NotEmpty`, was planned again, for ever). The scanner now plans a folder
+  again when the set of items it lists there by path changes, so the
+  folder goes when the last of them does.
+- The disk's own refusal has a kind of its own, `ProblemKind::Denied`
+  (stored code 24; the model's `denied`): `classify_fs` gives it for
+  `PermissionDenied`, and the scanner for a folder or file it may not
+  read. Hearth's refusals stay `Refused`. R44 needs the difference: a
+  file the disk denies keeps its folder on the device alone, a file
+  Hearth refused (a lock, the quota) is an edit that makes it again.
+- Tests (crates/core/src/tests/r42_r51.rs): `r44_holds_denied` (the
+  plan's holds-denied, with a restart while it stands: R49's
+  kept-listed-restart for this listing), `r44_holds_in_use`,
+  `r44_holds_a_symlink`, `r44_holds_an_item_kept_by_r42`. With the
+  planner's step switched off three fail (the symlink case does not
+  settle); `r44_holds_in_use` held already and stands as the plan's
+  test. `faults::e22_...` now expects `Denied`.
+- Found, not changed (for the lead): the plan's 3.10 puts "file in use"
+  among the waits for a change (listed, retried on a change or the slow
+  timer); the engine classifies `FsError::InUse` as retry soon, so an
+  item held open for hours is retried every five minutes and never
+  listed. Changing it touches R46 (a slow retry sends no download), so it
+  waits for a ruling of how a disk-side wait is retried.
+
+For the owners of crates/fs, crates/remote and crates/sim (public
+changes):
+
+- `ProblemKind::HoldsListed` and `ProblemKind::Denied`; `ALL` has 25
+  kinds. A match over `ProblemKind` gains both. The simulator maps
+  `HoldsListed` to `holds_listed` and `Denied` to `denied`.
+- `classify_fs(PermissionDenied)` is `WaitForChange(Denied, ..)`: a
+  host's file system keeps answering `PermissionDenied` as it does.
+- The test kit's disk: `FakeFs::in_use` (a rename or exchange of such a
+  path is refused `InUse`).
 
 ## 2026-11-28, evening: where core-fix stands, and the queue (core-fix)
 

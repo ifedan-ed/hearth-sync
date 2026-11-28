@@ -85,6 +85,9 @@ struct Inode {
     mtime_ns: i64,
     ctime_ns: i64,
     exec: bool,
+    /// When it was made: set once, at creation (a reused number gets a
+    /// new one, `mkdir_reusing_id`).
+    birth_ns: i64,
 }
 
 /// The fake disk.
@@ -116,6 +119,20 @@ pub struct FakeFs {
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
     pub denied: Vec<LocalPath>,
+    /// Paths open elsewhere in a way that blocks moving them (a Windows
+    /// sharing violation): a rename or exchange of one of them, or of
+    /// anything below, is refused `InUse` until it is taken out again.
+    /// Reads still work, as they do for a file opened for writing.
+    pub in_use: Vec<LocalPath>,
+    /// Paths open elsewhere in a way that blocks reading them too (a file
+    /// opened without sharing, as some programs keep their data files): a
+    /// read of one of them, or of anything below, is refused `InUse`, as
+    /// are its renames and exchanges, until it is taken out again.
+    pub locked: Vec<LocalPath>,
+    /// Whether the volume reports birth times (`Meta::birth_ns`): true,
+    /// as on the usual systems; false for one that keeps none, where the
+    /// engine falls back to the known-child test (3.4 rule 3).
+    pub birth_times: bool,
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
     unflushed: Vec<Unflushed>,
@@ -148,6 +165,7 @@ impl FakeFs {
                 mtime_ns: 1,
                 ctime_ns: 1,
                 exec: false,
+                birth_ns: 1,
             },
         );
         FakeFs {
@@ -164,6 +182,9 @@ impl FakeFs {
             fail_at: None,
             fail_call: None,
             denied: Vec::new(),
+            in_use: Vec::new(),
+            locked: Vec::new(),
+            birth_times: true,
             unflushed: Vec::new(),
             trash: Vec::new(),
             no_trash: None,
@@ -317,6 +338,19 @@ impl FakeFs {
         Ok(())
     }
 
+    /// `InUse` for a path at or below one of `in_use` or `locked`.
+    fn check_in_use(&self, path: &LocalPath) -> FsResult<()> {
+        if self
+            .in_use
+            .iter()
+            .chain(&self.locked)
+            .any(|d| path.0.starts_with(&d.0))
+        {
+            return Err(FsError::InUse);
+        }
+        Ok(())
+    }
+
     fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
         self.calls.push(name);
         if let Some((at, _)) = &self.fail_at
@@ -402,6 +436,7 @@ impl FakeFs {
             mtime_ns: n.mtime_ns,
             ctime_ns: n.ctime_ns,
             exec: n.exec,
+            birth_ns: self.birth_times.then_some(n.birth_ns),
         }
     }
 
@@ -450,6 +485,7 @@ impl FakeFs {
                 mtime_ns: t,
                 ctime_ns: t,
                 exec: false,
+                birth_ns: t,
             },
         );
         self.dir_mut(p).insert(name, i);
@@ -524,6 +560,43 @@ impl FakeFs {
         let pending = self.unflushed.len();
         let _ = Fs::rename_noreplace(self, &LocalPath::from_strs(from), &LocalPath::from_strs(to));
         self.unflushed.truncate(pending);
+    }
+
+    /// Makes an empty folder under the inode number of an item that was
+    /// removed (`id`, from `file_id_at` before the removal), with a new
+    /// birth time: the number reuse of ext4 and others. Panics if that
+    /// number is still linked somewhere: a test that asks for it is wrong.
+    pub fn mkdir_reusing_id(&mut self, parts: &[&str], id: u128) {
+        assert!(!self.linked(id), "inode {id} is still in use");
+        let path = LocalPath::from_strs(parts);
+        let (p, name) = self.parent_of(&path).expect("its folder exists");
+        assert!(self.lookup(p, &name).is_none(), "the name is free");
+        let t = self.now();
+        self.inodes.insert(
+            id,
+            Inode {
+                content: Content::Dir(BTreeMap::new()),
+                mtime_ns: t,
+                ctime_ns: t,
+                exec: false,
+                birth_ns: t,
+            },
+        );
+        self.dir_mut(p).insert(name, id);
+        self.touch_dir(p);
+    }
+
+    /// The inode number of what is at a path.
+    pub fn file_id_at(&self, parts: &[&str]) -> Option<u128> {
+        self.resolve(&LocalPath::from_strs(parts)).ok().flatten()
+    }
+
+    /// Whether an inode number is linked in any folder.
+    fn linked(&self, id: u128) -> bool {
+        self.inodes.values().any(|n| match &n.content {
+            Content::Dir(m) => m.values().any(|c| *c == id),
+            _ => false,
+        })
     }
 
     /// Makes a symbolic link.
@@ -648,6 +721,9 @@ impl Fs for FakeFs {
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
         self.check_fault("read")?;
         self.check_denied(path)?;
+        if self.locked.iter().any(|d| path.0.starts_with(&d.0)) {
+            return Err(FsError::InUse);
+        }
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         match &self.inodes[&i].content {
             Content::File(b) => {
@@ -726,6 +802,7 @@ impl Fs for FakeFs {
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.check_fault("rename_noreplace")?;
+        self.check_in_use(from)?;
         self.check_same_volume(from, to)?;
         let (fp, fname) = self.parent_of(from)?;
         let (real, i) = self.lookup(fp, &fname).ok_or(FsError::NotFound)?;
@@ -767,6 +844,8 @@ impl Fs for FakeFs {
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
         self.check_fault("exchange")?;
+        self.check_in_use(a)?;
+        self.check_in_use(b)?;
         self.check_same_volume(a, b)?;
         let (ap, an) = self.parent_of(a)?;
         let (bp, bn) = self.parent_of(b)?;

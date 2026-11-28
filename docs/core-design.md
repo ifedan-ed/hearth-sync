@@ -82,7 +82,8 @@ The condition. An item is confirmed gone when either holds:
    hinted until then has been read (the scan queue is empty), and no
    other node's local picture holds its file id as rule 3 of 3.4 would
    pair them (of its kind; a file with its size and mtime; a folder
-   holding one of its known children), asked of the store's (volume,
+   with its birth time, or, where either has none, holding one of its
+   known children), asked of the store's (volume,
    file id) index. If one does, the quiet rule does not decide: a full
    scan is queued and decides.
 2. A full scan, begun after it went missing, has read every folder.
@@ -129,7 +130,23 @@ second never acts on a plan made before the first.
 Circles of waits. Nodes can wait for each other in a circle, which no
 operation in flight will open. On the disk's side (Hearth swapped names,
 or moved folders into each other) one member steps to a parking name of
-the engine's own in its folder on disk (R15). On Hearth's side (the
+the engine's own in its folder on disk (R15), `.<node>.moving.hearthtmp`
+(`names::parking_name`). An item under a parking name, or under a
+two-step rename's middle name (`.op<id>.hearthtmp`), is a person's item
+on its way between two places, never the engine's data, and a read never
+leaves it to the ignore list (`*.hearthtmp`): the name is the item's
+place for the scanner while its node's local picture holds it, or while
+a move on the disk in the journal targets it (a crash between the rename
+and its record: the start's read finds the item there by rule 3, and the
+kept operation records it, `op_move_local`). A folder under such a name
+is not read inside while it waits (every item in it would sit below an
+ignored name and be taken for deleted); it is read through when it
+arrives. One that no node or operation names (a crash and a lost
+database) is the person's item with nothing left to name it: each file
+in it goes to `.hearthsync/recovered/`, listed `recovered`
+(`recover_stray_moving`, R14 with R17), and the emptied folders under
+the engine's name are removed. A crash never leaves a person's file
+hidden under the engine's name. On Hearth's side (the
 person swapped names, rotated them, or moved folders into new folders of
 their old names, so a new folder waits for an old one to leave its name
 there and the old one waits, through folders not yet made there, for the
@@ -215,7 +232,13 @@ every completed download.
   for the count alone, before it journals anything; a mass change larger
   than one pass is asked about before any of it runs. The cost is one
   more planning of the dirty nodes per counting period, and only when
-  removals or overwrites are among them.
+  removals or overwrites are among them. A count also ends after
+  `mass_change_quiet_s` (at least a day) with no counted change in that
+  mount and side (R1, Maintainer 2026-11-28: "fewer questions"), measured on
+  the machine's elapsed time (`Clock::monotonic_ns`, `QuietStamp`), never
+  on the wall clock; across a reboot only the time the machine ran
+  counts; a count the guard asks about keeps no reading and does not run
+  out while the question stands.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies
@@ -300,6 +323,24 @@ with no operation naming it, and the next start lists it `recovered`.
 At a start, a temp file no operation names that is empty holds no saved
 bytes and is removed, unlisted (MQ9); one with bytes is kept and listed.
 
+A file another program holds open (3.10's "file in use", Hearth
+c609e721). The disk refuses a step of it `InUse`: the first refusal is
+retried with the backoff, the second in a row lists the item `in_use`
+(`exec::IN_USE_BEFORE_LISTING`, counted in memory per node, ended by any
+other outcome of a step of it). The swap of a download and a removal's
+rename to its temporary name are atomic, so a refusal there moved
+nothing: the operation goes back before that step in the same step
+(`Verified`, `Planned`), and nothing waits under a temporary name. A
+listed download stays in the journal with its verified bytes, its next
+try the swap alone at the slow timer's period, or at once when a read of
+its folder (a hint) finds the item; it never sends a request again (the
+slow retry is never a download, R46), and an edit meanwhile sends it
+back to the planner (I2). Anything else listed in use is dropped and
+planned again on the slow timer (`ProblemKind::retried_by_slow_timer`)
+or a read of its folder; a file the system will not let the engine read
+is read again the same way (as E22's refused reads). A synced file in
+use in a folder Hearth deleted keeps the folder (R44, `holds_listed`).
+
 From a download's swap to the check of what it replaced (R24), the step
 runs whatever Hearth's picture became meanwhile: a change there sends a
 download back to the planner only before its swap.
@@ -345,7 +386,10 @@ refused moves, the folders deleted child by child, mount roots absent
 on disk, the folders whose read the disk refused and the files the
 system refused the engine reading (both read again on the slow timer),
 the last request of each node that Hearth refused for the state it
-assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space.
+assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space,
+the items found under a moving name that nothing names (taken to
+`recovered/`), how many steps of each node in a row the disk refused as
+in use (listed at the second: a restart costs one more try).
 None outlives its node: the batch that removes a node from the
 store is followed, once committed, by `Engine::forget_node`, which
 drops it from every one of them. Otherwise a later batch would write for
@@ -559,7 +603,10 @@ links, never through them).
 `Meta`: `file_id` is the volume's own identity of the item (volume and
 inode, NTFS file id), the same before and after a rename; `size`,
 `mtime_ns` and `ctime_ns` as the system reports them (`ctime_ns` 0 where
-there is none); `exec` false where there is no such bit.
+there is none); `exec` false where there is no such bit; `birth_ns` the
+item's birth time where the system keeps one (statx `btime` on Linux,
+the creation time on macOS, Windows and FAT), and none, never a guess,
+where it does not (a Linux file system or kernel without `btime`).
 
 Errors by class, which is what the engine acts on:
 
@@ -568,7 +615,8 @@ Errors by class, which is what the engine acts on:
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
 | `PermissionDenied` | access refused, a read-only volume | lists the item |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
-| `InUse`, `Io(text)` | a sharing violation; anything else, with the system's words | tries again with backoff |
+| `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
+| `Io(text)` | anything else, with the system's words | tries again with backoff |
 | `NoSpace` | disk or quota full | the item waits for space, listed `NoSpace`; the engine goes on |
 | `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
 | `NoTrash(text)` | `move_to_system_trash` only: the computer has no trash for this place | undoes the step (the file back at its name; a replace swapped back) and lists the item `no_trash`, until a change or the person's Remove (`Engine::remove_without_trash`) |
@@ -580,9 +628,12 @@ answer `RootUnavailable`, not `NotFound`, whenever the root is gone;
 report links and special files as such; compare names as the volume
 does in `rename_noreplace`, `create` and `mkdir`; keep identities across
 `exchange`; refuse `remove_temp` and `move_to_system_trash` outside the
-temporary places. The fake's file ids are never reused; a real volume reuses
-inode numbers after a delete, which the engine's move detection already
-allows for (it also compares size and time, or a folder's known child).
+temporary places. The fake's file ids are reused only when a test asks
+(`FakeFs::mkdir_reusing_id`, with a new birth time); a real volume reuses
+inode numbers after a delete, which the engine's move detection allows
+for: a file also compares size and time; a folder its birth time, or,
+where either reading has none, a known child still inside (3.4 rule 3,
+E36). The fake reports birth times unless `FakeFs::birth_times` is off.
 
 ### `Remote`: Hearth's sync API
 
@@ -695,6 +746,20 @@ from that side:
 | (g) 10.5 a finish whose predecessor died answers 202 for up to 30 s | Asked again after `Retry-After`; no state of the engine depends on why it was 202. |
 | (g) 10.5 the target and conditions checked before the join | Nothing: a refusal is a refusal, sooner. |
 | (g) 10.6 an abort may answer 503 | Asked again with backoff; the node waits for the abort's answer. |
+
+## The rulings of 2026-11-27 in the engine
+
+docs/sync.md 3.17, R42 to R53, one by one. The tests are in
+crates/core/src/tests/r42_r51.rs (R42 to R51), r52.rs and r53.rs, named
+after the plan's tests.
+
+| Ruling | What the engine does |
+| --- | --- |
+| R42 a name another item here holds | The item keeps its name, listed `name_clash` with `other_name`, and syncs by identity; without a base a name pairs exactly first. An ignored item holds its name too: the scanner keeps the ignored names per folder (`Engine::ignored_names`), the planner reads them where it asks whether a name is free (`Planner::ignored_holder`), and the folder stands as the blocker, planned again when its ignored names change. Tests `r42_clash_rename`, `..._freed`, `..._lost_db`, `r42_clash_rename_onto_an_ignored_file`, `r42_a_new_file_onto_an_ignored_name_waits`. |
+| R43 the kept folder's name | A folder on Hearth of the kept folder's name becomes one with it; a file of that name waits there, listed. Tests `r43_kept_folder_returns`, `r43_kept_folder_file`. |
+| R44 a folder that holds what cannot sync | A folder Hearth deleted that holds an item sync cannot take (`Planner::held_by_device`: denied by the disk, a link or special file listed by its path, a name refused or clashing, an R10 or R42 item, an item without trash or on another volume, a folder kept so) stays, listed `holds_listed`, and is never made again on Hearth; what else is in it leaves; it goes with its last such item (the scanner plans a folder again when the items it lists by path change). A folder that holds only folders kept for ignored files is itself `kept_for_ignored` (3.14). An edit or a creation still makes the folder again (3.5 F). Tests `r44_holds_denied`, `r44_holds_in_use`, `r44_holds_a_symlink`, `r44_holds_an_item_kept_by_r42`, `props::regression_a_folder_holding_only_a_folder_kept_for_ignored_files`. |
+| R45 the hash check and a settled device | Moot (R52): the engine sends no hash check. |
+| R46 the slow retry | Only items listed `refused:locked`, `refused:quota` or `refused:scan_unavailable` (and hash mismatches, not settled) are tried by the slow timer, once per `problem_retry_s`; a retry refused again sends nothing more; the mounts are not read for the quota. 503 `scan_unavailable` is `ErrorCode::ScanUnavailable`, listed `ProblemKind::ScanUnavailable`, no backoff loop. A 423's `lock.until` brings one more try at that time (`Engine::lock_ends`, in memory). Tests `r46_slow_retry`, `r46_a_lock_is_tried_again_at_its_until`, `r46_scan_unavailable_is_a_slow_retry`. On the device's side, a file in use (3.10) is tried by the slow timer too, with no request: its download waits before the swap (tests in crates/core/src/tests/in_use.rs). |
 
 ## Decisions taken here
 

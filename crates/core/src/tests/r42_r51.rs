@@ -5,7 +5,10 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::env::Clock;
 use crate::names::LocalPath;
+use crate::remote::{Details, Lock};
+use crate::testkit::Fault;
 use crate::tree::ProblemKind;
 
 fn kinds(e: &Engine<MemStore>) -> Vec<ProblemKind> {
@@ -197,4 +200,416 @@ fn r43_kept_folder_file() {
         w.fs.read_file(&["build", "Thumbs.db"]).as_deref(),
         Some(&b"thumbs"[..])
     );
+}
+
+/// Whether any request since `from` made a folder or sent content up.
+fn made_or_uploaded(w: &World, from: usize) -> Vec<String> {
+    w.remote
+        .busy_requests_since(from)
+        .into_iter()
+        .filter(|r| {
+            matches!(
+                r.as_str(),
+                "make_folder" | "create_file" | "replace_content" | "upload_start"
+            )
+        })
+        .collect()
+}
+
+/// The kinds listed for one path.
+fn listed_at(e: &Engine<MemStore>, path: &str) -> Vec<ProblemKind> {
+    e.observe()
+        .expect("observable")
+        .problems
+        .iter()
+        .filter(|p| p.path == path)
+        .map(|p| p.kind)
+        .collect()
+}
+
+/// R44 holds-denied: the device's `d/` holds a synced `a.txt` and a file
+/// the disk refuses to read; the web deletes `d`. Settled: `a.txt` is gone
+/// from the device and in Hearth's trash, `d/` and the denied file are on
+/// the disk untouched, `d` is listed `holds_listed` and the file `denied`,
+/// Hearth has no `d`, and no folder was made there. Then the person deletes
+/// the denied file: `d/` goes and nothing is listed.
+#[test]
+fn r44_holds_denied() {
+    let (mut w, mut e) = synced(4401, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.fs.write(&["d", "b.bin"], b"secret");
+    w.fs.denied.push(LocalPath::from_strs(&["d", "b.bin"]));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "d/b.bin"), vec![ProblemKind::Denied]);
+    let from = w.remote.log.len();
+    w.remote.client_delete(&["d"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d", "a.txt"]));
+    assert!(
+        w.remote.keeps(&Hash::of(b"a")),
+        "a.txt is in Hearth's trash"
+    );
+    assert!(w.fs.exists(&["d"]));
+    w.fs.denied.clear();
+    assert_eq!(
+        w.fs.read_file(&["d", "b.bin"]).as_deref(),
+        Some(&b"secret"[..])
+    );
+    w.fs.denied.push(LocalPath::from_strs(&["d", "b.bin"]));
+    assert_eq!(listed_at(&e, "d"), vec![ProblemKind::HoldsListed]);
+    assert_eq!(listed_at(&e, "d/b.bin"), vec![ProblemKind::Denied]);
+    assert!(w.remote.files().is_empty(), "{:?}", w.remote.files());
+    assert!(w.remote.read_path(&["d"]).is_none());
+    assert!(
+        made_or_uploaded(&w, from).is_empty(),
+        "{:?}",
+        made_or_uploaded(&w, from)
+    );
+    // The listing outlives a restart (R49).
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "d"), vec![ProblemKind::HoldsListed]);
+    assert!(made_or_uploaded(&w, from).is_empty());
+    w.fs.remove(&["d", "b.bin"]);
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d"]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+    assert!(made_or_uploaded(&w, from).is_empty());
+}
+
+/// R44 holds-in-use: the kept item is a synced file the disk will not let
+/// go (open elsewhere), unchanged. While it is held the folder stays with
+/// it; once the disk lets go the file is removed (it is in Hearth's
+/// trash), `d/` goes, and neither an upload nor a folder was sent.
+#[test]
+fn r44_holds_in_use() {
+    let (mut w, mut e) = synced(
+        4402,
+        VolumeRules::WINDOWS,
+        &[(&["d", "a.txt"], b"a"), (&["d", "held.txt"], b"h")],
+    );
+    w.fs.in_use.push(LocalPath::from_strs(&["d", "held.txt"]));
+    let from = w.remote.log.len();
+    w.remote.client_delete(&["d"]);
+    e.notify(Event::RemoteHint);
+    // While the file is held its removal is listed `in_use` at the second
+    // refusal (3.10, Hearth c609e721), and its folder stays on the device
+    // alone for it, listed `holds_listed`; the run settles.
+    settle(&mut w, &mut e);
+    let mut listed = vec![listed_at(&e, "d"), listed_at(&e, "d/held.txt")];
+    listed.sort();
+    assert_eq!(
+        listed,
+        vec![vec![ProblemKind::HoldsListed], vec![ProblemKind::InUse]],
+        "{:?}",
+        reasons(&e)
+    );
+    assert!(!w.fs.exists(&["d", "a.txt"]));
+    assert_eq!(
+        w.fs.read_file(&["d", "held.txt"]).as_deref(),
+        Some(&b"h"[..])
+    );
+    assert!(w.remote.files().is_empty(), "{:?}", w.remote.files());
+    // The program lets go; the slow timer's try takes the file away, and
+    // the folder goes with it.
+    w.fs.in_use.clear();
+    let period = World::config(VolumeRules::WINDOWS).problem_retry_s;
+    let t = w.clock.now_ns() + i64::try_from(period).expect("small") * 1_000_000_000 + 1;
+    w.clock.set(t);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d"]), "{:?}", w.fs.user_files());
+    assert!(
+        w.remote.keeps(&Hash::of(b"h")),
+        "held.txt is in Hearth's trash"
+    );
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+    assert!(
+        made_or_uploaded(&w, from).is_empty(),
+        "{:?}",
+        made_or_uploaded(&w, from)
+    );
+    assert_converged(&w, &e);
+}
+
+/// R44 with a symbolic link (an item sync never takes, listed by its path):
+/// the folder stays holding just the link, listed `holds_listed`, and is
+/// not made again on Hearth; when the link goes, so does the folder.
+#[test]
+fn r44_holds_a_symlink() {
+    let (mut w, mut e) = synced(4403, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.fs.symlink(&["d", "link"], "/elsewhere");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    let from = w.remote.log.len();
+    w.remote.client_delete(&["d"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d", "a.txt"]));
+    assert!(w.fs.exists(&["d", "link"]));
+    assert_eq!(listed_at(&e, "d"), vec![ProblemKind::HoldsListed]);
+    assert_eq!(listed_at(&e, "d/link"), vec![ProblemKind::Symlink]);
+    assert!(w.remote.read_path(&["d"]).is_none());
+    assert!(
+        made_or_uploaded(&w, from).is_empty(),
+        "{:?}",
+        made_or_uploaded(&w, from)
+    );
+    w.fs.remove(&["d", "link"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d"]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+}
+
+/// R44 with R42's item: Hearth renames `d/x.txt` to `d/REPORT.TXT` beside
+/// the device's `d/report.txt` on NTFS (the item keeps its name here,
+/// R42), then moves it to the top as `REPORT.TXT` and deletes `d`. The top
+/// holds both a `report.txt` and an `x.txt` of the device's, so neither
+/// Hearth's name nor the item's own is free there (R42's fourth point):
+/// the item stays in `d`, `d` stays holding just it, listed `holds_listed`,
+/// and is not made again on Hearth.
+#[test]
+fn r44_holds_an_item_kept_by_r42() {
+    let (mut w, mut e) = synced(
+        4404,
+        VolumeRules::WINDOWS,
+        &[
+            (&["d", "x.txt"], b"x"),
+            (&["d", "report.txt"], b"r"),
+            (&["x.txt"], b"top"),
+            (&["report.txt"], b"top r"),
+        ],
+    );
+    w.remote.client_move(&["d", "x.txt"], &["d", "REPORT.TXT"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(listed_at(&e, "d/x.txt").contains(&ProblemKind::NameClash));
+    w.remote.client_move(&["d", "REPORT.TXT"], &["REPORT.TXT"]);
+    w.remote.client_delete(&["d"]);
+    e.notify(Event::RemoteHint);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["d", "x.txt"]).as_deref(), Some(&b"x"[..]));
+    assert!(!w.fs.exists(&["d", "report.txt"]));
+    assert!(w.remote.keeps(&Hash::of(b"r")));
+    assert_eq!(listed_at(&e, "d"), vec![ProblemKind::HoldsListed]);
+    assert!(w.remote.read_path(&["d"]).is_none());
+    assert_eq!(
+        w.remote.read_path(&["REPORT.TXT"]).as_deref(),
+        Some(&b"x"[..])
+    );
+    assert!(
+        made_or_uploaded(&w, from).is_empty(),
+        "{:?}",
+        made_or_uploaded(&w, from)
+    );
+}
+
+/// R42's gap: who holds a name is any item on the disk in that folder,
+/// "ignored or not". On NTFS the device's ignored `Thumbs.db` holds the
+/// name Hearth gives `x.txt` (`THUMBS.DB`, which the case-sensitive rule
+/// does not ignore on Hearth): the item keeps its name here, listed
+/// `name_clash`, its edit arrives in Hearth's `THUMBS.DB`, and the ignored
+/// file is untouched. Once the person removes the ignored file, the item
+/// takes Hearth's name.
+#[test]
+fn r42_clash_rename_onto_an_ignored_file() {
+    let (mut w, mut e) = synced(4204, VolumeRules::WINDOWS, &[(&["x.txt"], b"x")]);
+    w.fs.write(&["Thumbs.db"], b"litter");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.remote.client_move(&["x.txt"], &["THUMBS.DB"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["x.txt"]).as_deref(), Some(&b"x"[..]));
+    assert_eq!(
+        w.fs.read_file(&["Thumbs.db"]).as_deref(),
+        Some(&b"litter"[..])
+    );
+    assert!(w.fs.trash.is_empty());
+    assert!(
+        listed_at(&e, "x.txt").contains(&ProblemKind::NameClash),
+        "{:?}",
+        reasons(&e)
+    );
+    w.fs.write(&["x.txt"], b"x2");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["THUMBS.DB"]).as_deref(),
+        Some(&b"x2"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Thumbs.db"]).as_deref(),
+        Some(&b"litter"[..])
+    );
+    // The person removes the litter: the name is free, the item takes
+    // Hearth's name and nothing is listed.
+    w.fs.remove(&["Thumbs.db"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["THUMBS.DB"]).as_deref(), Some(&b"x2"[..]));
+    assert!(!w.fs.exists(&["x.txt"]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+}
+
+/// R42's gap, the arrival: a new `THUMBS.DB` on Hearth beside the
+/// device's ignored `Thumbs.db` waits on Hearth, listed `name_clash`
+/// (3.8), and the run settles: the download is not tried again and again
+/// against a name the disk holds.
+#[test]
+fn r42_a_new_file_onto_an_ignored_name_waits() {
+    let (mut w, mut e) = synced(4205, VolumeRules::WINDOWS, &[(&["a.txt"], b"a")]);
+    w.fs.write(&["Thumbs.db"], b"litter");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["THUMBS.DB"], b"from the web");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Thumbs.db"]).as_deref(),
+        Some(&b"litter"[..])
+    );
+    assert!(
+        kinds(&e).contains(&ProblemKind::NameClash),
+        "{:?}",
+        reasons(&e)
+    );
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r == "read"),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+}
+
+/// Queues `n` refusals of the next uploads of a new file.
+fn refuse_creates(w: &mut World, n: usize, status: u16, code: &str, details: Details) {
+    for _ in 0..n {
+        w.remote.faults.push_back(Fault::RefuseWith(
+            "create_file".into(),
+            status,
+            code.into(),
+            Box::new(details.clone()),
+        ));
+    }
+}
+
+/// The requests since `from`, waits left out, after the slow period has
+/// passed once more and the engine settled.
+fn after_a_slow_period(w: &mut World, e: &mut Engine<MemStore>) -> Vec<String> {
+    let from = w.remote.log.len();
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(w, e);
+    w.remote.busy_requests_since(from)
+}
+
+/// R46 slow-retry: a file listed `refused:locked` with no `until`. At the
+/// settled point three slow periods pass: three attempts, each the one
+/// upload, refused 423, and nothing between them but waits. Once the lock
+/// is gone the next period's attempt succeeds.
+#[test]
+fn r46_slow_retry() {
+    let (mut w, mut e) = synced(4601, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    refuse_creates(&mut w, 4, 423, "locked", Details::default());
+    w.fs.write(&["n.txt"], b"new");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    for period in 0..3 {
+        let asked = after_a_slow_period(&mut w, &mut e);
+        assert_eq!(asked, vec!["create_file".to_owned()], "period {period}");
+        assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    }
+    // The attempt that succeeds is the start of ordinary work (the feed
+    // brings its echo).
+    let asked = after_a_slow_period(&mut w, &mut e);
+    assert_eq!(asked.first().map(String::as_str), Some("create_file"));
+    assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+}
+
+/// R46: a lock's `until` brings one more attempt at that time, before the
+/// slow period; the attempt there is the one upload.
+#[test]
+fn r46_a_lock_is_tried_again_at_its_until() {
+    let (mut w, mut e) = synced(4602, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    let until_us = w.clock.now_ns() / 1_000 + 600_000_000;
+    let details = Details {
+        lock: Some(Lock {
+            kind: "office".into(),
+            by: "ada".into(),
+            until_us: Some(until_us),
+        }),
+        ..Details::default()
+    };
+    refuse_creates(&mut w, 1, 423, "locked", details);
+    w.fs.write(&["n.txt"], b"new");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    // Stepped in place: the runner's settle would jump to the lock's end.
+    for _ in 0..BOUND {
+        if listed_at(&e, "n.txt") == vec![ProblemKind::Locked] {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    // Ten minutes on, well inside the slow period (an hour): the engine
+    // wakes for the lock's end by itself, and tries the upload then.
+    let mut woke_at = None;
+    for _ in 0..BOUND {
+        if let crate::engine::StepOutcome::Idle { wake_at } = e.step(&mut w.env()).expect("ok") {
+            woke_at = wake_at;
+            break;
+        }
+    }
+    assert_eq!(
+        woke_at,
+        Some(until_us * 1_000),
+        "the engine wakes at the lock's end"
+    );
+    let from = w.remote.log.len();
+    w.clock.set(until_us * 1_000);
+    settle(&mut w, &mut e);
+    let asked = w.remote.busy_requests_since(from);
+    assert_eq!(
+        asked.first().map(String::as_str),
+        Some("create_file"),
+        "{asked:?}"
+    );
+    assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+}
+
+/// R46: an upload refused 503 `scan_unavailable` is listed with that
+/// reason and tried again by the slow timer alone, once per period, never
+/// in a backoff loop; a download goes on meanwhile.
+#[test]
+fn r46_scan_unavailable_is_a_slow_retry() {
+    let (mut w, mut e) = synced(4603, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    refuse_creates(&mut w, 2, 503, "scan_unavailable", Details::default());
+    w.fs.write(&["n.txt"], b"new");
+    w.remote.client_write(&["down.txt"], b"from the web");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::ScanUnavailable]);
+    assert_eq!(
+        w.fs.read_file(&["down.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    let creates = w.remote.log.iter().filter(|r| *r == "create_file").count();
+    assert_eq!(creates, 1, "no backoff loop: {:?}", w.remote.log);
+    assert_eq!(
+        after_a_slow_period(&mut w, &mut e),
+        vec!["create_file".to_owned()]
+    );
+    let asked = after_a_slow_period(&mut w, &mut e);
+    assert_eq!(asked.first().map(String::as_str), Some("create_file"));
+    assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
 }

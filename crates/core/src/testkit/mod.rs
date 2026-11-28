@@ -21,30 +21,62 @@ pub use remote::{FakeRemote, Fault};
 pub use watch::Watched;
 
 /// A clock that moves only when told (or when the runner jumps to a timer).
+/// It keeps a wall clock and, beside it, the machine's elapsed time since
+/// boot and the boot's number, so tests can jump the wall clock without
+/// moving elapsed time, and reboot the machine.
 #[derive(Debug)]
 pub struct FakeClock {
     now: Cell<i64>,
+    monotonic: Cell<u64>,
+    boot: Cell<u64>,
     /// The local offset from UTC it reports, in seconds.
     pub offset_s: i32,
 }
 
 impl FakeClock {
-    /// A clock at a moment.
+    /// A clock at a moment, in the machine's first boot.
     pub fn at(ns: i64) -> FakeClock {
         FakeClock {
             now: Cell::new(ns),
+            monotonic: Cell::new(0),
+            boot: Cell::new(1),
             offset_s: 0,
         }
     }
 
-    /// Moves time on.
+    /// Moves time on: the wall clock and the elapsed time alike.
     pub fn advance(&self, ns: i64) {
         self.now.set(self.now.get().saturating_add(ns));
+        self.monotonic.set(
+            self.monotonic
+                .get()
+                .saturating_add(ns.max(0).unsigned_abs()),
+        );
     }
 
-    /// Sets the time.
+    /// Sets the time, as the runner's jump to a timer: elapsed time moves
+    /// on by the same amount when it is later, and stays when it is
+    /// earlier (a wall clock set back does not take elapsed time back).
     pub fn set(&self, ns: i64) {
+        let ahead = ns.saturating_sub(self.now.get()).max(0).unsigned_abs();
+        self.monotonic
+            .set(self.monotonic.get().saturating_add(ahead));
         self.now.set(ns);
+    }
+
+    /// Sets the wall clock alone, as a person or a time service does:
+    /// elapsed time does not move.
+    pub fn jump_wall(&self, ns: i64) {
+        self.now.set(ns);
+    }
+
+    /// The machine is off for `off_ns` and boots again: the wall clock
+    /// moves on by that much, elapsed time starts again from zero, and the
+    /// boot has a new id.
+    pub fn reboot(&self, off_ns: i64) {
+        self.now.set(self.now.get().saturating_add(off_ns));
+        self.monotonic.set(0);
+        self.boot.set(self.boot.get() + 1);
     }
 }
 
@@ -55,6 +87,14 @@ impl Clock for FakeClock {
 
     fn utc_offset_s(&self, _at_ns: i64) -> i32 {
         self.offset_s
+    }
+
+    fn monotonic_ns(&self) -> u64 {
+        self.monotonic.get()
+    }
+
+    fn boot_id(&self) -> String {
+        format!("boot-{}", self.boot.get())
     }
 }
 

@@ -580,6 +580,7 @@ fn one_file_share_decision(
         ctime_ns: 1,
         exec: false,
         hash,
+        birth_ns: None,
     };
     let home = mount("home", MountKind::Home, 1, vec![]);
     let share = mount("share", MountKind::Share, 2, vec!["shared.txt".into()]);
@@ -616,6 +617,7 @@ fn one_file_share_decision(
     let problems = BTreeMap::new();
     let ignore = crate::ignore::IgnoreRules::new(&cfg.ignore).0;
     let next = std::cell::Cell::new(10);
+    let no_ignored = BTreeMap::new();
     let planner = crate::plan::Planner::new(
         &store,
         &cfg,
@@ -624,6 +626,7 @@ fn one_file_share_decision(
         &none,
         &none,
         &ignore,
+        &no_ignored,
         BTreeSet::new(),
         &none,
         250,
@@ -2076,7 +2079,7 @@ fn e22_an_edit_under_a_refused_path_is_read_again() {
         let problems = e.observe().expect("ok").problems;
         assert!(
             problems.iter().any(|p| p.path == "t/f5.txt"
-                && p.kind == crate::tree::ProblemKind::Refused
+                && p.kind == crate::tree::ProblemKind::Denied
                 && p.reason.starts_with("the system refused access")),
             "listed at once: {problems:#?}"
         );

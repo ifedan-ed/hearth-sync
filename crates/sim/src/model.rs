@@ -94,6 +94,11 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         Fault::Duplicate(_) | Fault::WatcherOverflow | Fault::WatcherMiss | Fault::Race(..) => {
             Vec::new()
         }
+        // A clean reboot loses nothing and shows only as time that passed
+        // without the machine's time on (`on_time` in every snapshot); a
+        // reused number is the disk's own doing, which the model expects
+        // of a disk (docs/model-needs.md, a folder's birth time).
+        Fault::Reboot(_) | Fault::ReuseNumber => Vec::new(),
         other => vec![other.clone()],
     }
 }
@@ -180,6 +185,11 @@ fn model_op(a: &Admin) -> Option<Admin> {
 /// The scenario as the model can read it.
 #[must_use]
 pub fn model_view(sc: &Scenario) -> ModelView {
+    // The model's volumes all keep birth times; a volume without them is
+    // not in its list yet (docs/model-needs.md).
+    if sc.devices.iter().any(|d| !d.volume.has_birth_times()) {
+        return ModelView::NoWords("a volume without birth times");
+    }
     let mut ops = Vec::new();
     for op in &sc.ops {
         if let Some(what) = no_words(op) {
@@ -897,10 +907,9 @@ fn device_view(
         },
         online: d.online,
         paused,
-        // Not yet given: the simulated devices have no monotonic clock of
-        // their own, so the model measures R1's quiet day on Hearth's
-        // clock (docs/model-needs.md, `on_time`).
-        on_time: None,
+        // The machine's time on over its boots (docs/model-needs.md,
+        // `on_time`): R1's quiet day, time off left out.
+        on_time: Some(d.on_time_us),
     }
 }
 
@@ -1088,15 +1097,19 @@ fn list_one(
         // One item under two paths: the reason on the side where the
         // obstacle is, the pointer on the other.
         (Some(l), Some(r)) if l != r => {
-            let blocked = disk.was_blocked_text(&l);
-            let on_device = matches!(p.kind, ProblemKind::NameRefused | ProblemKind::ReadOnly)
-                || (p.kind == ProblemKind::Refused && blocked);
+            let on_device = matches!(
+                p.kind,
+                ProblemKind::NameRefused
+                    | ProblemKind::ReadOnly
+                    | ProblemKind::Denied
+                    | ProblemKind::InUse
+            );
             let (reason_name, top) = if on_device {
                 (name_of(&l), at_root(&l))
             } else {
                 (name_of(&r), at_root(&r))
             };
-            let code = listing_code(p, &reason_name, top, node, disk.kind(), blocked);
+            let code = listing_code(p, &reason_name, top, node, disk.kind());
             if on_device {
                 listed.insert(mt::ListedAt::Hearth(r), format!("other_name:{l}"));
                 listed.insert(mt::ListedAt::Device(l), code);
@@ -1112,15 +1125,7 @@ fn list_one(
             let hearth_side = p.kind == ProblemKind::NameNotHoldable || l.is_none();
             let path =
                 if hearth_side { r.or(l) } else { l.or(r) }.unwrap_or_else(|| p.path.clone());
-            let blocked = disk.was_blocked_text(&path);
-            let code = listing_code(
-                p,
-                &name_of(&path),
-                at_root(&path),
-                node,
-                disk.kind(),
-                blocked,
-            );
+            let code = listing_code(p, &name_of(&path), at_root(&path), node, disk.kind());
             let at = if hearth_side && p.kind != ProblemKind::NameRefused {
                 mt::ListedAt::Hearth(path)
             } else {
@@ -1150,10 +1155,9 @@ fn leading_word(reason: &str) -> &str {
 /// the model's codes (`engine_name`, `read_only_edit`, `read_only_move`,
 /// `read_only_create`), the code is that word: the engine's own. Where
 /// the model's code says more than the kind and the engine gives no word
-/// (which Windows rule, which of Hearth's name rules, denied by the
-/// device or refused by Hearth), the rest is worked out here from the
-/// world: the name, the volume, the node's pictures, and whether a fault
-/// of the run blocked the path (`blocked`). What that cannot check is
+/// (which Windows rule, which of Hearth's name rules), the rest is worked out here from the
+/// world: the name, the volume and the node's pictures. What that cannot
+/// check is
 /// that the engine's reason is the right one of its kind:
 /// docs/sim-findings.md, O1.
 fn listing_code(
@@ -1162,7 +1166,6 @@ fn listing_code(
     at_root: bool,
     node: Option<&NodeView>,
     volume: VolumeKind,
-    blocked: bool,
 ) -> String {
     let word = leading_word(&p.reason);
     match p.kind {
@@ -1201,15 +1204,14 @@ fn listing_code(
         ProblemKind::Locked => "refused:locked".into(),
         ProblemKind::Quota => "refused:quota".into(),
         ProblemKind::Infected => "refused:virus".into(),
-        // "Hearth refused for another reason (its code is in the text)", or
-        // the device's own refusal of access.
-        ProblemKind::Refused => {
-            if blocked {
-                "denied".into()
-            } else {
-                "refused:forbidden".into()
-            }
-        }
+        // "Hearth refused for another reason (its code is in the text)":
+        // the device's own refusal is `Denied` since core-fix b160360.
+        ProblemKind::Refused => "refused:forbidden".into(),
+        // The disk's refusal; the model has no word for a file in use and
+        // reads the `in-use` fault as its `deny` (`model_faults`).
+        ProblemKind::Denied | ProblemKind::InUse => "denied".into(),
+        ProblemKind::ScanUnavailable => "refused:scan_unavailable".into(),
+        ProblemKind::HoldsListed => "holds_listed".into(),
         ProblemKind::MountGone => "no_longer_shared".into(),
         ProblemKind::KeptForIgnored => "kept_for_ignored".into(),
         ProblemKind::Recovered => "recovered".into(),

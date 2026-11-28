@@ -117,6 +117,7 @@ fn rows(n: u64, folders: u64, synced: bool) -> Vec<Write> {
             ctime_ns: 1,
             exec: false,
             hash,
+            birth_ns: Some(1),
         }));
         w.push(Write::PutSynced(SyncedRow {
             node: id,
@@ -162,6 +163,7 @@ fn planner_pass(
     let listed = BTreeMap::new();
     let (ignore, _) = IgnoreRules::new(&cfg.ignore);
     let next = Cell::new(10_000_000_000);
+    let no_ignored = BTreeMap::new();
     let planner = Planner::new(
         store,
         &cfg,
@@ -170,6 +172,7 @@ fn planner_pass(
         &none,
         unconfirmed,
         &ignore,
+        &no_ignored,
         BTreeSet::new(),
         &none,
         250,

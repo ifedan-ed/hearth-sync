@@ -143,6 +143,9 @@ pub struct DeviceView<'a> {
     pub obs: Option<&'a Observation>,
     /// Whether it has network.
     pub online: bool,
+    /// How long its machine has been on over all its boots, microseconds
+    /// (`SimClock::on_time_ns`): R1's quiet day for the model.
+    pub on_time_us: i64,
 }
 
 /// The whole world, read-only, at one moment.

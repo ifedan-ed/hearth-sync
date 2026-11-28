@@ -378,3 +378,25 @@ fn engine_names_by_the_quick_path_and_by_the_key_agree() {
         }
     }
 }
+
+/// The engine's moving names are exactly its parking names and the middle
+/// names of its two-step renames; anything else is not one, however close.
+#[test]
+fn moving_names_are_exactly_the_engines_own() {
+    assert_eq!(parking_name(crate::ids::NodeId(3)), ".3.moving.hearthtmp");
+    assert!(is_moving_name(".3.moving.hearthtmp"));
+    assert!(is_moving_name(".op12.hearthtmp"));
+    for name in [
+        "3.moving.hearthtmp",
+        "..moving.hearthtmp",
+        ".x.moving.hearthtmp",
+        ".op.hearthtmp",
+        ".opx.hearthtmp",
+        ".3.moving.HEARTHTMP",
+        ".report.op12.hearthtmp",
+        "x.hearthtmp",
+        ".hearthtmp",
+    ] {
+        assert!(!is_moving_name(name), "{name:?}");
+    }
+}
