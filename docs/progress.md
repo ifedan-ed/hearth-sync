@@ -2,6 +2,37 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: R47 to R51 (core-fix)
+
+Built against the plan at Hearth c609e721; `CONTRACT` not moved.
+
+- R47 (window-busy) held: `rulings_r20_r41::r47_window_busy` (drafted;
+  `big.bin` is now new to the device so the run's one exchange is
+  `f.txt`'s) passes on 9b79519's engine and stands as the ruling's test.
+- R48 held: `rulings_r20_r41::r48_restore_then_news` (a restore to an
+  older content, then the web deletes the file before the device
+  lists: the newer content never leaves the device and ends on Hearth
+  as a new file).
+- R49 held: R21's test (d) continued, in `r21_a_folder_is_not_deleted_
+  on_hearth_over_what_the_device_does_not_sync` (the litter deleted on
+  the web: the folder on both sides, empty, not listed, no delete sent);
+  kept-listed-restart is in `r44_holds_denied`.
+- R50: nothing for the engine.
+- R51, changed in the planner: a synced node the person moved onto the
+  exact name of an entry of Hearth's not in the base was a name clash
+  on both sides whenever that entry was listed (waiting for its name,
+  3.8), and nothing moved. Now 3.5's name wanted twice decides, the
+  listing no reason to stay: a file meeting a folder steps aside on
+  Hearth by a rename of its own entry (`check_local_target` through
+  `Planner::aside_on_hearth`, factored out of `pair`); otherwise the
+  moved node steps aside under a conflict copy's name by a rename of
+  its own entry (`check_remote_target`: `ConflictAsideLocal`, then the
+  move on Hearth by id). Tests (drafted): `r51_seed_562_...` and
+  `r51_waiting_folder_shared` fail on 9b79519; `r51_waiting_near_miss`
+  held.
+
+No public change for crates/fs, crates/remote, crates/sim or crates/cli.
+
 ## 2026-11-28, evening: E36, a folder known by its birth time (core-fix)
 
 Built against the plan's 3.4 rule 3 at Hearth 517c4d97 (the lead's

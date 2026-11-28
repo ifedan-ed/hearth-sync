@@ -159,10 +159,20 @@ fn r21_a_folder_is_not_deleted_on_hearth_over_what_the_device_does_not_sync() {
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert_eq!(kinds(&e), vec![ProblemKind::KeptForIgnored]);
-    // And goes when its cause does.
+    // And goes when its cause does (R49, R21's test (d) continued): the
+    // web deletes the litter; settled, the folder is on both sides, empty,
+    // not listed, and no delete was sent. The delete the device dropped
+    // is not kept in mind.
+    let before = w.remote.log.len();
     w.remote.client_delete(&["d", "Thumbs.db"]);
     run(&mut w, &mut e);
     assert_eq!(kinds(&e), vec![]);
+    assert!(w.fs.exists(&["d"]), "the folder stays on the device");
+    assert!(w.remote.id_at(&["d"]).is_some(), "and on Hearth");
+    assert!(local_names(&w).is_empty() && remote_names(&w).is_empty());
+    assert_eq!(count(&w, before, "delete_folder"), 0);
+    assert_eq!(count(&w, before, "delete_file"), 0);
+    assert_converged(&w, &e);
 }
 
 /// R21 (d), the other half: with nothing in it that the device does not
@@ -330,6 +340,41 @@ fn r22_a_changed_epoch_resyncs_the_mount_without_its_base() {
         obs(&e).recovered.is_empty() && w.fs.trash.is_empty(),
         "nothing went to the holding area"
     );
+}
+
+/// R48 restore-then-news: Hearth is restored from a backup older than the
+/// device's last synced edit, and before the device has listed again the
+/// web deletes that file. Nothing of the old base counts after the
+/// resync: the device's newer content is at a real name on the device at
+/// every step, and ends on Hearth as a new file.
+#[test]
+fn r48_restore_then_news() {
+    let (mut w, mut e) = synced(480, VolumeRules::LINUX, &[(&["f.txt"], b"at the backup")]);
+    w.fs.write(&["f.txt"], b"edited after the backup");
+    run(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.remote.client_write(&["f.txt"], b"at the backup");
+    w.remote.new_epoch("e2");
+    w.remote.client_delete(&["f.txt"]);
+    e.notify(Event::RemoteHint);
+    for _ in 0..BOUND {
+        let more = matches!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+        assert_eq!(
+            w.fs.read_file(&["f.txt"]).as_deref(),
+            Some(&b"edited after the backup"[..]),
+            "the newer content is never taken off the device"
+        );
+        if !more {
+            break;
+        }
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.files().get("f.txt").map(Vec::as_slice),
+        Some(&b"edited after the backup"[..])
+    );
+    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
 }
 
 /// R22 part 2: what the device held of the mount is dropped when the
@@ -2102,4 +2147,84 @@ fn regression_an_upload_never_sent_is_not_taken_for_ones_own() {
     assert_eq!(conflict_copies(&w).len(), 1);
     assert_converged(&w, &e);
     assert_nothing_lost(&w, &[b"somebody else's", b"edited here"]);
+}
+
+/// R47 window-busy: two downloads, the second replacing an unsynced file
+/// while the first, a file of several ranges, is still in flight. While
+/// the replaced edit is under its temporary name (the first call of its
+/// check refused) no wait is opened and no request at all goes out, the
+/// first download's included: the engine closes the window before
+/// anything else goes on (stricter than R47 asks, which allows other
+/// operations' requests). Then both downloads complete.
+#[test]
+fn r47_window_busy() {
+    let seed = 471;
+    let range = World::config(VolumeRules::LINUX).range_size;
+    let big = vec![7u8; usize::try_from(range * 3).expect("small")];
+    let busy = |seed| {
+        // `big.bin` is new to the device, so its download ends in a rename
+        // and the one exchange of the run is `f.txt`'s.
+        let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["f.txt"], b"base")]);
+        w.remote.client_write(&["big.bin"], &big);
+        w.remote.client_write(&["f.txt"], b"edited on Hearth");
+        w.fs.write(&["f.txt"], b"local edit");
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        (w, e)
+    };
+    // Where the swap falls, by a dry run of the same seed.
+    let at = {
+        let (mut w, mut e) = busy(seed);
+        let mut found = None;
+        for _ in 0..BOUND {
+            if let Some(i) = w.fs.calls.iter().position(|c| *c == "exchange") {
+                found = Some(i);
+                break;
+            }
+            let _ = e.step(&mut w.env()).expect("ok");
+        }
+        found.expect("a swap")
+    };
+    let (mut w, mut e) = busy(seed);
+    w.fs.fail_at = Some((at + 1, crate::fs::FsError::Io("refused once".into())));
+    while !w.fs.calls.contains(&"exchange") {
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    assert!(w.fs.fail_at.is_none() && !edit_visible(&w), "in the window");
+    let big_in_flight = obs(&e)
+        .ops
+        .iter()
+        .any(|o| o.kind == OpKind::Download && o.state != "Verified" && o.state != "Swapping");
+    assert!(
+        big_in_flight,
+        "the first download is in flight: {:#?}",
+        obs(&e).ops
+    );
+    let before = w.remote.log.len();
+    for _ in 0..200 {
+        if edit_at_copy_name(&w) {
+            break;
+        }
+        match e.step(&mut w.env()).expect("ok") {
+            StepOutcome::Idle { wake_at: Some(t) } => {
+                assert_eq!(
+                    e.wait_remote(&mut w.env(), 0).expect("ok"),
+                    WaitOutcome::NotAsked
+                );
+                w.clock.set(t);
+            }
+            StepOutcome::Idle { wake_at: None } => panic!("idle with nothing to wake it"),
+            _ => {}
+        }
+    }
+    assert!(edit_at_copy_name(&w), "the conflict copy is made");
+    assert!(
+        w.remote.log[before..].is_empty(),
+        "{:?}",
+        &w.remote.log[before..]
+    );
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["big.bin"]).as_deref(), Some(&big[..]));
+    assert_nothing_lost(&w, &[b"base", b"local edit", b"edited on Hearth"]);
 }
