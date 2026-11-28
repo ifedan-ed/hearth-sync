@@ -2,6 +2,54 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, afternoon: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Done today, each with
+named tests that fail on the commit before it: the durable Remove
+(bb4e81a), R53's journalled operation (b16d86b), E33, E34, E35 and R1W
+(dae62c0). On dae62c0: the whole core and store suites, clippy as CI
+runs it, and 20,000 cases of the random-run properties pass (b16d86b
+passed 20,000 too).
+
+Not begun, in the lead's order:
+
+1. E30, contract (l) at Hearth af63b034 (`epoch-writes`,
+   `X-Hearth-Epoch`, 412 `epoch` as 6.8's resync, 428 once sent then
+   left out). The shape I would build: an `Epochs` value (the applied
+   epochs of the storages a write's plan read) as a new last argument of
+   every write of the `Remote` trait (create_file, replace_content,
+   make_folder, move_entry, copy, delete_file, delete_folder,
+   upload_start, upload_finish), empty when hello does not offer the
+   feature and the device never sent it; a durable meta flag set before
+   the first write that carries it, so it is never dropped after a
+   restart; `ErrorCode::Epoch` for 412 `epoch`, which `fail_op` turns into
+   `resync_untrusted` of every mount whose epoch was sent (a SwapRemote's
+   refusal of that code goes the same way, not into its way back); the
+   test kit's Hearth gains the feature, the 412 and the 428. Core tests
+   first, each a restore (`FakeRemote::new_epoch`) landing between the
+   plan and the write (the seeds are crates/sim/seeds/e30-* of sim-fix).
+   This changes the `Remote` trait for crates/remote and crates/sim.
+2. R42 to R51.
+3. Findings 18, 19, 41 and the notes; then 15 (clippy pedantic for
+   crates/core and crates/store) in a commit of its own.
+4. The last full proof and the ready-for-review entry.
+
+For the simulator's author, from a scratch replay of sim-fix ff62070
+with dae62c0 merged (removed afterwards): `SimStore` must delegate
+`removal_approval` and `swap_members`; the judge must know
+`ProblemKind::SwapInterrupted` (R53 point 6: true while Hearth holds the
+item under a transient name of this device's making). Replayed with
+the model: folders-the-engine-made-last-a-power-cut, the e29 seed and
+r21b-web-renames-into-an-ignored-name pass; quick seed 19 passes;
+r52-no-trash still fails in the model's I8 at step 84 ("expected the
+device to hold Hearth's c3 (or list why not); found not held, not
+listed") although `Ext/b.txt`'s node is listed `NoTrash` (its path in
+the observation is the local one, which is also Hearth's here). E35's
+change (the listing stays until the step is done) is right on its own,
+but what the model takes as a listing of Hearth's waiting content is
+not known to this author (who does not read crates/model): open, for
+the lead and the model's author.
+
 ## 2026-11-28, day: E33, E34, E35 from the simulator (core-fix)
 
 The lead's three faults (sim-fix ff62070 with core-fix 07600c4), taken
