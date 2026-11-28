@@ -17,11 +17,11 @@
 
 use std::fmt;
 
-use crate::ids::{FileId, MountId, NodeId, OpId, RemoteId};
+use crate::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use crate::names::NameKey;
 use crate::tree::{
     ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow, TransferRow,
 };
 
 #[cfg(any(test, feature = "testkit"))]
@@ -129,8 +129,12 @@ pub enum Write {
     DelSynced(NodeId),
     /// Insert or replace an operation.
     PutOp(OpRow),
-    /// Remove an operation and its transfer.
+    /// Remove an operation, its transfer and its swap members.
     DelOp(OpId),
+    /// Insert or replace one member of a `SwapRemote` (by operation and
+    /// position). Its operation and its node must exist; while it is
+    /// there, its node cannot be removed (an operation acts on it).
+    PutSwapMember(SwapMemberRow),
     /// Insert or replace a transfer's state. Its operation must exist.
     PutTransfer(TransferRow),
     /// Insert or replace a problem.
@@ -172,6 +176,16 @@ pub enum Write {
     /// side, so that a later pass does not count it again (E31: a file
     /// planned again and again was counted once per pass, "51 of 1").
     PutMassCounted(MountId, Side, NodeId),
+    /// Record the person's Remove of a node listed `no_trash` (3.7, R52):
+    /// where the computer has no trash for it, the node's removal or
+    /// replace unlinks what it takes away if that is the content with this
+    /// hash. Durable, because it is the person's explicit decision and must
+    /// outlive a restart; bound to the content, so a file that changed
+    /// since is asked about again. Its node must exist.
+    PutRemovalApproval(NodeId, Hash),
+    /// Remove the person's Remove of a node: used, or found to be for
+    /// another content. `DelNode` removes it too.
+    DelRemovalApproval(NodeId),
 }
 
 /// A list of writes applied all or nothing.
@@ -245,6 +259,8 @@ pub trait Store {
     fn ops(&self) -> StoreResult<Vec<OpRow>>;
     /// A transfer's state.
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>>;
+    /// The members of a `SwapRemote`, in the order of their steps.
+    fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>>;
     /// Every problem.
     fn problems(&self) -> StoreResult<Vec<ProblemRow>>;
     /// Every recovered file's record.
@@ -277,6 +293,9 @@ pub trait Store {
     /// lowest first. Read only when the count first goes over the absolute
     /// threshold (the guard's denominator).
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
+    /// The content the person chose Remove for, of a node listed
+    /// `no_trash` (`Write::PutRemovalApproval`).
+    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>>;
     /// Applies a batch: every write or none.
     fn apply(&mut self, batch: Batch) -> StoreResult<()>;
     /// Makes the next `apply` calls fail at their `n`-th write (counting

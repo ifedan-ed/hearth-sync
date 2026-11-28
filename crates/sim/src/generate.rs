@@ -163,7 +163,14 @@ pub struct GenConfig {
 /// any request), and the same with the state database lost before the
 /// restart (`window-double-fault`: the content is kept, in
 /// `.hearthsync/recovered/` and listed `recovered` where nothing else has
-/// it, and still there after a week: R52 keeps it for good).
+/// it, and still there after a week: R52 keeps it for good). And R53's
+/// swap-killed: two synced folders swapped on the device, the process
+/// killed at each of the requests that carry the swap through on Hearth
+/// in turn (`r53-swap-killed-<n>`, half of them after Hearth acted, as
+/// the fault does), and the power cut at each disk call from the swap on
+/// (`r53-swap-cut-<n>`): after the restart the run settles as without the
+/// fault, and no transient name is left on Hearth (the judges' R15 and
+/// R53).
 ///
 /// # Panics
 ///
@@ -172,6 +179,8 @@ pub struct GenConfig {
 #[must_use]
 pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
     const CALLS: u32 = 24;
+    const SWAP_REQUESTS: u32 = 8;
+    const SWAP_CALLS: u32 = 12;
     let text = |fault: &str, n: u32, tail: &str| {
         format!(
             "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\n\
@@ -181,7 +190,32 @@ pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
         )
     };
     let parse = |t: String| Scenario::parse(&t).expect("the ruling scenarios parse");
+    let swap = |fault: &str, n: u32| {
+        format!(
+            "{}\nseed 0\ndevice \"Lap\" ext4 +0\n---\n\
+             web mkdir \"x\"\nweb mkdir \"y\"\nweb create \"x/in-x\" c1\nweb create \"y/in-y\" c2\nsettle\n\
+             fault \"Lap\" {fault} {n}\n\
+             \"Lap\" rename \"x\" \"t\"\nrun 0\n\"Lap\" rename \"y\" \"x\"\nrun 0\n\"Lap\" rename \"t\" \"y\"\nsettle\n\
+             expect hearth \"x/in-y\" file c2\nexpect hearth \"y/in-x\" file c1\nexpect hearth \"t\" absent\n\
+             expect never-sent \"Lap\" delete-folder\n",
+            crate::scenario::HEADER
+        )
+    };
     let mut out = Vec::new();
+    // The swap's requests: the feed and the wait around it, its three
+    // moves, and the fetches by id after a restart.
+    for n in 1..=SWAP_REQUESTS {
+        out.push((
+            format!("rulings/r53-swap-killed-{n:02}"),
+            parse(swap("kill-at-request", n)),
+        ));
+    }
+    for n in 1..=SWAP_CALLS {
+        out.push((
+            format!("rulings/r53-swap-cut-{n:02}"),
+            parse(swap("power-cut", n)),
+        ));
+    }
     for n in 1..=CALLS {
         out.push((
             format!("rulings/r24-window-crash-{n:02}"),

@@ -1,0 +1,32 @@
+# R53, rotate-three-locked: three files rotated on the device while one of
+# them is locked on Hearth. The circle is not carried through while the
+# lock stands: every name on Hearth is as before, and no transient name is
+# left there. Once the lock is gone the rotation is carried through.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a.txt" c1
+web create "b.txt" c2
+web create "c.txt" c3
+settle
+admin refuse "c.txt" locked
+"Lap" rename "a.txt" "t.txt"
+run 0
+"Lap" rename "c.txt" "a.txt"
+run 0
+"Lap" rename "b.txt" "c.txt"
+run 0
+"Lap" rename "t.txt" "b.txt"
+settle
+expect hearth "a.txt" file c1
+expect hearth "b.txt" file c2
+expect hearth "c.txt" file c3
+admin unrefuse "c.txt"
+admin wait 3600
+settle
+expect hearth "a.txt" file c3
+expect hearth "b.txt" file c1
+expect hearth "c.txt" file c2
+expect never-sent "Lap" delete-file
+expect lists-nothing "Lap"

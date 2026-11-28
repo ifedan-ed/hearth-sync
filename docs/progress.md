@@ -102,6 +102,184 @@ E10 5, E29 2, E24, E25, E27, E28 gone); determinism 30 seeds, none
 differed. New: E33, E34, E35 (docs/sim-findings.md, first section).
 The quick set's seven `U-` lines are classed with model-fix merged, next.
 
+## 2026-11-28, afternoon: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Done today, each with
+named tests that fail on the commit before it: the durable Remove
+(bb4e81a), R53's journalled operation (b16d86b), E33, E34, E35 and R1W
+(dae62c0). On dae62c0: the whole core and store suites, clippy as CI
+runs it, and 20,000 cases of the random-run properties pass (b16d86b
+passed 20,000 too).
+
+Not begun, in the lead's order:
+
+1. E30, contract (l) at Hearth af63b034 (`epoch-writes`,
+   `X-Hearth-Epoch`, 412 `epoch` as 6.8's resync, 428 once sent then
+   left out). The shape I would build: an `Epochs` value (the applied
+   epochs of the storages a write's plan read) as a new last argument of
+   every write of the `Remote` trait (create_file, replace_content,
+   make_folder, move_entry, copy, delete_file, delete_folder,
+   upload_start, upload_finish), empty when hello does not offer the
+   feature and the device never sent it; a durable meta flag set before
+   the first write that carries it, so it is never dropped after a
+   restart; `ErrorCode::Epoch` for 412 `epoch`, which `fail_op` turns into
+   `resync_untrusted` of every mount whose epoch was sent (a SwapRemote's
+   refusal of that code goes the same way, not into its way back); the
+   test kit's Hearth gains the feature, the 412 and the 428. Core tests
+   first, each a restore (`FakeRemote::new_epoch`) landing between the
+   plan and the write (the seeds are crates/sim/seeds/e30-* of sim-fix).
+   This changes the `Remote` trait for crates/remote and crates/sim.
+2. R42 to R51.
+3. Findings 18, 19, 41 and the notes; then 15 (clippy pedantic for
+   crates/core and crates/store) in a commit of its own.
+4. The last full proof and the ready-for-review entry.
+
+For the simulator's author, from a scratch replay of sim-fix ff62070
+with dae62c0 merged (removed afterwards): `SimStore` must delegate
+`removal_approval` and `swap_members`; the judge must know
+`ProblemKind::SwapInterrupted` (R53 point 6: true while Hearth holds the
+item under a transient name of this device's making). Replayed with
+the model: folders-the-engine-made-last-a-power-cut, the e29 seed and
+r21b-web-renames-into-an-ignored-name pass; quick seed 19 passes;
+r52-no-trash still fails in the model's I8 at step 84 ("expected the
+device to hold Hearth's c3 (or list why not); found not held, not
+listed") although `Ext/b.txt`'s node is listed `NoTrash` (its path in
+the observation is the local one, which is also Hearth's here). E35's
+change (the listing stays until the step is done) is right on its own,
+but what the model takes as a listing of Hearth's waiting content is
+not known to this author (who does not read crates/model): open, for
+the lead and the model's author.
+
+## 2026-11-28, day: E33, E34, E35 from the simulator (core-fix)
+
+The lead's three faults (sim-fix ff62070 with core-fix 07600c4), taken
+right after R53 (b16d86b; 20,000 cases of the random-run properties
+pass on it, with the whole core and store suites and clippy).
+
+- E33, a loss on Hearth: a folder the engine made was never flushed into
+  its parent, so a power cut after it was recorded took it away and the
+  next start deleted it on Hearth (and listed a mount's folder
+  `MountRootMissing` for good). Every folder the engine makes now goes
+  through `exec::mkdir_durably` (mkdir, then the parent flushed, before
+  the node is recorded): `op_mkdir_local` (which also makes mount
+  folders), the engine's own folders at a start, the temp folder made
+  again, `recovered/`'s folders. The other disk-changing calls were
+  checked for the same order: a download's temp file is flushed before
+  its rename and the rename flushed before the base (as before); moves,
+  removals and put-backs flush through `flush_rename` and
+  `remove_temp_durably`. The test kit's disk now undoes an unflushed
+  `mkdir` at a power cut (`Unflushed::Made`). Regression
+  `faults::e33_a_folder_the_engine_made_survives_a_power_cut`.
+- E34: a file the web renamed into an ignored name went to the computer's
+  trash though Hearth's current file holds the content. A removal that
+  would go to the trash first asks the hash check whether a current file
+  of the mount holds the content (`a_current_file_holds`), and unlinks
+  if one does. Regression `r52::e34_a_file_renamed_into_an_ignored_name_
+  is_not_trashed`.
+- E35: the person's Remove cleared the `no_trash` listing at once, so
+  between the press and the step that removes or replaces, Hearth's new
+  content was neither held nor listed. The listing now stays until that
+  step is done. Regression `r52::e35_a_no_trash_listing_stays_until_the_
+  removal_is_done`.
+
+- R1W (the simulator, seed 19; taken with E33): deletes reaching the
+  device a few per feed read were mirrored in full, because each settle
+  ended the mass-change count. The count now runs between confirmations
+  (from the last approval of that mount and side, or the first start),
+  of distinct files and durable; a settle only lets the next cut pass
+  count ahead again (`count_ahead_again_if_settled`); an approval takes a
+  new denominator at the next crossing. Regression `r52::r1w_deletes_in_
+  small_batches_pause_before_the_fifty_first` (60 of 100 in batches of 5
+  with a feed read, a settle and a restart between: pauses before the
+  51st). docs/decisions.md says the window has no time limit, a question
+  the lead put to the owner.
+- `rulings_r20_r41::r21_a_rename_on_hearth_to_an_ignored_name_takes_the_
+  file_off_the_device` now asks for no copy in the computer's trash (E34).
+
+For the owners of crates/fs and crates/sim: `Fs::sync_dir` on a folder
+must make a new entry in it durable (a folder made), as it already must
+for renames and removals. Nothing public changed shape.
+
+## 2026-11-28, day: R53's circle as one journalled operation (core-fix)
+
+Built against the plan at Hearth main (3.17 R53); `CONTRACT` not moved.
+
+- A circle of waits on Hearth's side is one `SwapRemote` operation naming
+  every member (schema 7, `swap_member`), written before the first
+  request, replacing 9357c9f's single step aside whose answer became the
+  base at the transient place (against R53 point 3). The planner
+  (`plan_swap`) takes moves "moved on the device, unchanged on Hearth"
+  and folders the circle runs through that the person made (or that are
+  made again, 3.5 F); checks rights, outside storage (listed, point 1),
+  the transient name (point 2) and the whole order against Hearth's
+  picture (`swap_order_fits`). The executor (engine/exec/swap.rs) sends
+  the moves with the condition of each member's last answer, keeps every
+  answer in the member's row and writes all bases with the last one;
+  goes back in reverse order after a refusal in the middle and then
+  handles the first refusal as a single move's; drops the operation on a
+  refused undo or a member found elsewhere (by the feed, a fetch by id or
+  a refusal), keeping the first member alone as `Interrupted`, listed
+  `swap_interrupted`, while it is still under the transient name; fetches
+  members by id after a lost answer or a restart (`verify`); retries
+  3.10's soon failures in place. R22's resync drops it with the mount's
+  others and plans every member again.
+- Tests (crates/core/src/tests/r53.rs): `r53_swap_two_folders` (fails on
+  bb4e81a: a base held the transient name), `r53_swap_killed` (a stop
+  after every request, with and without the answer lost),
+  `r53_swap_locked`, `r53_rotate_three`, `r53_rotate_three_locked`,
+  `r53_swap_last_refused`, `r53_swap_renamed_on_web`,
+  `r53_swap_interrupted_until_its_place_is_free`; the props regressions
+  of folders moved into new folders of their old names pass with the
+  folders made inside the operation.
+- Found on the way: a name's holder listed for a lock or a full quota
+  made the item wanting the name a name clash for good; such a holder
+  may still leave (the slow timer tries it again), so it is now waited
+  for, which is what lets a locked circle go through once the lock is
+  gone.
+
+For the owners of crates/fs, crates/remote and crates/sim (public types):
+`OpKind::SwapRemote` (stored code 13), `OpState::Interrupted` (code 9;
+`OpState::Restoring` is also a swap going back), `ProblemKind::
+SwapInterrupted` (code 22), `tree::{SwapStep, SwapAt, SwapMemberRow}`,
+`Write::PutSwapMember`, `Store::swap_members(op)` (a wrapping store
+delegates it; `DelOp` removes the members, `DelNode` is refused while a
+member names the node), `PlannedOp::swap`, `Planner::with_aside_first`.
+Schema 7. The simulator's generator should swap and rotate names on a
+device and kill and cut between the moves (R53's simulator paragraph).
+
+## 2026-11-28, day: the person's Remove is durable (core-fix)
+
+The lead's rulings on the open choices of the morning's entry:
+
+- No "has this place a trash?" check before a replace: accepted as
+  built; docs/decisions.md now says so as a decision.
+- The person's Remove for a `no_trash` item is durable: a row of its own
+  (`removal_approval`, schema 6) with the hash of the content listed.
+  `Engine::remove_without_trash` writes it with the dirty mark; the
+  removal or replace of that node unlinks what it takes away only when
+  it is that content, and drops the row in the same batch (or when it
+  finds it stale; `DelNode` takes it with the node). The in-memory
+  `remove_for_good` set is gone. Regressions
+  `r52::r52_no_trash_remove_survives_a_restart` (on 07600c4 the start
+  listed the item again and the file stayed) and
+  `r52_no_trash_remove_does_not_cover_a_content_changed_since` (on
+  07600c4 the edited file, sent up again and then deleted on the web,
+  was unlinked on the strength of a choice about the old bytes). Store:
+  `a_version_5_database_migrates_with_no_removal_approved`; the
+  conformance suite round-trips, cascades and randomises the new writes.
+- `TrashPlace` not stored: accepted until there is an activity list.
+
+To do at the merge (kept here until the merge entry takes it over):
+
+- The place the trash put a file (`TrashPlace`) is not kept; when the
+  client's activity list exists, it wants it for a replaced file trashed
+  from an engine folder on macOS and Windows (3.7).
+
+For the owners of crates/sim (and anyone wrapping a `Store`): the
+`Store` trait gains `removal_approval(node) -> Option<Hash>`; `Write`
+gains `PutRemovalApproval(NodeId, Hash)` and `DelRemovalApproval(NodeId)`
+(a wrapper such as `SimStore` delegates the read). Schema 6.
+
 ## 2026-11-28, morning: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. R52 is done in three

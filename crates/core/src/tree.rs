@@ -308,11 +308,17 @@ pub enum OpKind {
     ConflictAsideLocal,
     /// Rename a Hearth file to a conflict copy's name.
     ConflictAsideRemote,
+    /// Carry a circle of names the person swapped or rotated on the device
+    /// through on Hearth, through one transient name (3.17, R53): one
+    /// operation naming every member (`SwapMemberRow`), written before
+    /// the first request. Its node is the member that steps aside first;
+    /// its target is that member's transient place on Hearth.
+    SwapRemote,
 }
 
 impl OpKind {
     /// Every kind, for the store's mapping and the tests.
-    pub const ALL: [OpKind; 13] = [
+    pub const ALL: [OpKind; 14] = [
         OpKind::Download,
         OpKind::MkdirLocal,
         OpKind::Upload,
@@ -326,6 +332,8 @@ impl OpKind {
         OpKind::DeleteRemoteFolder,
         OpKind::ConflictAsideLocal,
         OpKind::ConflictAsideRemote,
+        // New kinds go last: the position is the stored code.
+        OpKind::SwapRemote,
     ];
 
     /// A stable small number for storage.
@@ -373,12 +381,21 @@ pub enum OpState {
     /// back to its name (`TransferRow::aside` says where, written before
     /// the rename); a replace swaps the two files back and drops the
     /// downloaded one. The file ids say after a crash how far it got.
+    /// For a `SwapRemote`: Hearth refused a move after the first, and the
+    /// moves already answered are being undone in reverse order (R53
+    /// point 4).
     Restoring,
+    /// A `SwapRemote` whose way back was itself refused while its first
+    /// member was still under the transient name as the operation left it
+    /// (R53 point 6): only that member is the operation's now. It is listed
+    /// `swap_interrupted` and moved by its condition to the place it has on
+    /// the device as soon as that place is free on Hearth.
+    Interrupted,
 }
 
 impl OpState {
     /// Every state, for storage.
-    pub const ALL: [OpState; 9] = [
+    pub const ALL: [OpState; 10] = [
         OpState::Planned,
         OpState::Transferring,
         OpState::Verified,
@@ -389,6 +406,7 @@ impl OpState {
         // New states go last: the position is the stored code.
         OpState::Trashing,
         OpState::Restoring,
+        OpState::Interrupted,
     ];
 
     /// A stable small number for storage.
@@ -444,6 +462,113 @@ pub struct OpRow {
     pub expect_hash: Option<Hash>,
     /// When it was written (ns).
     pub created_ns: i64,
+}
+
+/// What one member of a `SwapRemote` does (R53).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SwapStep {
+    /// A move by id on Hearth, from where the base has the item to where
+    /// the device has it.
+    Move,
+    /// A folder the person made on the device, made on Hearth at its place
+    /// (a circle of a folder moved into a new folder of its old name: the
+    /// new folder waits for the old one to leave the name, the old one for
+    /// the new folder to exist). Made folders are kept on the way back:
+    /// they are the person's, at their real places.
+    Make,
+}
+
+impl SwapStep {
+    /// A stable small number for storage.
+    pub fn code(self) -> u8 {
+        match self {
+            SwapStep::Move => 0,
+            SwapStep::Make => 1,
+        }
+    }
+
+    /// The inverse of `code`.
+    pub fn from_code(c: u8) -> Option<SwapStep> {
+        match c {
+            0 => Some(SwapStep::Move),
+            1 => Some(SwapStep::Make),
+            _ => None,
+        }
+    }
+}
+
+/// Where a member of a `SwapRemote` is on Hearth, as far as the operation
+/// knows from Hearth's answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SwapAt {
+    /// At the place it had before the operation (not moved yet, moved
+    /// back, or a folder not made yet).
+    From,
+    /// Under the transient name (the first member only).
+    Aside,
+    /// At its place at the end (moved, or made).
+    To,
+    /// Somewhere this operation did not put it (a fetch by id found it
+    /// moved, changed or gone): nothing more is sent for it (R53 point 4).
+    Elsewhere,
+}
+
+impl SwapAt {
+    /// A stable small number for storage.
+    pub fn code(self) -> u8 {
+        match self {
+            SwapAt::From => 0,
+            SwapAt::Aside => 1,
+            SwapAt::To => 2,
+            SwapAt::Elsewhere => 3,
+        }
+    }
+
+    /// The inverse of `code`.
+    pub fn from_code(c: u8) -> Option<SwapAt> {
+        match c {
+            0 => Some(SwapAt::From),
+            1 => Some(SwapAt::Aside),
+            2 => Some(SwapAt::To),
+            3 => Some(SwapAt::Elsewhere),
+            _ => None,
+        }
+    }
+}
+
+/// One member of a `SwapRemote` operation (`swap_member` table, R53 point
+/// 3), written in the batch that journals the operation. The members are
+/// in the order of their steps: the first steps aside to the transient
+/// name, each next one goes to the place the one before it left, and the
+/// first goes last from the transient name to its place. Bases are written
+/// only by the last answer: the transient name is never a synced place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwapMemberRow {
+    /// The operation.
+    pub op: OpId,
+    /// Its position in the order of steps (0 steps aside first).
+    pub ord: u32,
+    /// The member.
+    pub node: NodeId,
+    /// A move or a folder made.
+    pub step: SwapStep,
+    /// Its place on Hearth before the operation (none for a folder made).
+    pub from_parent: Option<NodeId>,
+    /// The name there.
+    pub from_name: Option<String>,
+    /// Its place at the end: where the device has it.
+    pub to_parent: Option<NodeId>,
+    /// The name there.
+    pub to_name: String,
+    /// The condition its next move carries: from the entry the device
+    /// held, then from the answer to its last move (`ifSeq` for a folder,
+    /// the etag for a file). None for a folder not made yet.
+    pub condition: Option<Condition>,
+    /// Where it is on Hearth, as the operation knows it.
+    pub at: SwapAt,
+    /// Its place is to be fetched by id before its next move: an answer
+    /// to it may have been lost, or the engine stopped (R53 point 5).
+    pub verify: bool,
 }
 
 /// Resumable state of a transfer (`transfer` table).
@@ -537,11 +662,17 @@ pub enum ProblemKind {
     /// a file in its place would need a copy across volumes, which the
     /// engine never makes (3.7). Left where it is (I10).
     OtherVolume,
+    /// A circle of names swapped on the device could not be carried
+    /// through on Hearth, and the way back was refused too: the item is
+    /// on Hearth under a transient name of this device's making (R53 point
+    /// 6). Listed for as long as that lasts; it moves to its place on the
+    /// device as soon as Hearth's place is free.
+    SwapInterrupted,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 22] = [
+    pub const ALL: [ProblemKind; 23] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -565,6 +696,7 @@ impl ProblemKind {
         ProblemKind::NoSpace,
         ProblemKind::NoTrash,
         ProblemKind::OtherVolume,
+        ProblemKind::SwapInterrupted,
     ];
 
     /// A stable small number for storage.

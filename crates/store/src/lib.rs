@@ -39,12 +39,12 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
+use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
     ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, Side, TransferRow,
+    RecoveredRow, Side, SwapMemberRow, TransferRow,
 };
 
 use codec::*;
@@ -158,7 +158,9 @@ impl SqliteStore {
             ),
             Write::DelNode(n) => {
                 let id = n.0 as i64;
-                if Self::exists(tx, "SELECT 1 FROM op WHERE node = ?1", [id])? {
+                if Self::exists(tx, "SELECT 1 FROM op WHERE node = ?1", [id])?
+                    || Self::exists(tx, "SELECT 1 FROM swap_member WHERE node = ?1", [id])?
+                {
                     return constraint(format!("{n} removed while an operation acts on it"));
                 }
                 if Self::exists(tx, "SELECT 1 FROM local WHERE parent = ?1", [id])?
@@ -173,6 +175,7 @@ impl SqliteStore {
                     "DELETE FROM synced WHERE node = ?1",
                     "DELETE FROM dirty WHERE node = ?1",
                     "DELETE FROM unselected WHERE node = ?1",
+                    "DELETE FROM removal_approval WHERE node = ?1",
                     "DELETE FROM node WHERE id = ?1",
                 ] {
                     Self::exec(tx, sql, [id])?;
@@ -217,6 +220,7 @@ impl SqliteStore {
                 put_op(tx, o)
             }
             Write::DelOp(id) => {
+                Self::exec(tx, "DELETE FROM swap_member WHERE op = ?1", [id.0 as i64])?;
                 Self::exec(tx, "DELETE FROM transfer WHERE op = ?1", [id.0 as i64])?;
                 Self::exec(tx, "DELETE FROM op WHERE id = ?1", [id.0 as i64])
             }
@@ -296,6 +300,30 @@ impl SqliteStore {
                 tx,
                 "INSERT OR IGNORE INTO mass_counted(mount, side, node) VALUES (?1, ?2, ?3)",
                 params![m.0, side_code(*side), n.0 as i64],
+            ),
+            Write::PutSwapMember(m) => {
+                if !Self::exists(tx, "SELECT 1 FROM op WHERE id = ?1", [m.op.0 as i64])? {
+                    return constraint(format!("swap member of missing {}", m.op));
+                }
+                if Self::need_node(tx, m.node).is_err() {
+                    return constraint(format!("swap member {} missing", m.node));
+                }
+                put_swap_member(tx, m)
+            }
+            Write::PutRemovalApproval(n, h) => {
+                if Self::need_node(tx, *n).is_err() {
+                    return constraint(format!("removal approval of missing {n}"));
+                }
+                Self::exec(
+                    tx,
+                    "INSERT OR REPLACE INTO removal_approval(node, hash) VALUES (?1, ?2)",
+                    params![n.0 as i64, h.0.to_vec()],
+                )
+            }
+            Write::DelRemovalApproval(n) => Self::exec(
+                tx,
+                "DELETE FROM removal_approval WHERE node = ?1",
+                [n.0 as i64],
             ),
         }
     }
@@ -601,6 +629,34 @@ impl Store for SqliteStore {
             v.push(NodeId(r.map_err(sql_err)? as u64));
         }
         Ok(v)
+    }
+
+    fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>> {
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {SWAP_COLS} FROM swap_member WHERE op = ?1 ORDER BY ord"
+            ))
+            .map_err(sql_err)?;
+        let rows = st
+            .query_map([op.0 as i64], read_swap_member)
+            .map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(r.map_err(sql_err)??);
+        }
+        Ok(v)
+    }
+
+    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
+        let b: Option<Vec<u8>> = self
+            .conn
+            .prepare_cached("SELECT hash FROM removal_approval WHERE node = ?1")
+            .map_err(sql_err)?
+            .query_row([node.0 as i64], |r| r.get(0))
+            .optional()
+            .map_err(sql_err)?;
+        hash_of(b)
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

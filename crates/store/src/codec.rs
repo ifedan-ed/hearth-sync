@@ -18,7 +18,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use hearth_sync_core::tree::{
     Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
     MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
-    Side, Subject, SyncedRow, TransferRow,
+    Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 use crate::sql_err;
@@ -46,7 +46,7 @@ fn hash_bytes(h: &Option<Hash>) -> Option<Vec<u8>> {
     h.map(|x| x.0.to_vec())
 }
 
-fn hash_of(b: Option<Vec<u8>>) -> StoreResult<Option<Hash>> {
+pub(crate) fn hash_of(b: Option<Vec<u8>>) -> StoreResult<Option<Hash>> {
     match b {
         None => Ok(None),
         Some(v) => {
@@ -586,6 +586,74 @@ pub(crate) fn read_transfer(r: &Row<'_>) -> rusqlite::Result<StoreResult<Transfe
             expect_etag: etag.map(Etag),
             new_file_id,
             aside: aside.map(|a| LocalPath::decode(&a)),
+        })
+    })())
+}
+
+// ----- swap members -----
+
+/// The columns read for a member of a `SwapRemote`.
+pub(crate) const SWAP_COLS: &str = "op, ord, node, step, from_parent, from_name, to_parent, to_name, cond_kind, cond_text, cond_hash, cond_seq, at, verify";
+
+/// Writes a member of a `SwapRemote`.
+pub(crate) fn put_swap_member(tx: &Transaction<'_>, m: &SwapMemberRow) -> StoreResult<()> {
+    let (ck, ct, ch, cs) = cond_cols(&m.condition);
+    tx.prepare_cached(&format!(
+        "INSERT OR REPLACE INTO swap_member({SWAP_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+    ))
+    .map_err(sql_err)?
+    .execute(params![
+        m.op.0 as i64,
+        i64::from(m.ord),
+        m.node.0 as i64,
+        i64::from(m.step.code()),
+        m.from_parent.map(|p| p.0 as i64),
+        m.from_name,
+        m.to_parent.map(|p| p.0 as i64),
+        m.to_name,
+        ck,
+        ct,
+        ch,
+        cs,
+        i64::from(m.at.code()),
+        m.verify,
+    ])
+    .map_err(sql_err)
+    .map(|_| ())
+}
+
+/// Reads a member of a `SwapRemote`.
+pub(crate) fn read_swap_member(r: &Row<'_>) -> rusqlite::Result<StoreResult<SwapMemberRow>> {
+    let op: i64 = r.get(0)?;
+    let ord: i64 = r.get(1)?;
+    let node: i64 = r.get(2)?;
+    let step: i64 = r.get(3)?;
+    let from_parent: Option<i64> = r.get(4)?;
+    let from_name: Option<String> = r.get(5)?;
+    let to_parent: Option<i64> = r.get(6)?;
+    let to_name: String = r.get(7)?;
+    let (ck, ct, ch, cs) = (r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?);
+    let at: i64 = r.get(12)?;
+    let verify: bool = r.get(13)?;
+    Ok((|| {
+        Ok(SwapMemberRow {
+            op: OpId(op as u64),
+            ord: u32::try_from(ord).map_err(|_| corrupt("swap member order"))?,
+            node: NodeId(node as u64),
+            step: u8::try_from(step)
+                .ok()
+                .and_then(SwapStep::from_code)
+                .ok_or_else(|| corrupt("swap step"))?,
+            from_parent: from_parent.map(|p| NodeId(p as u64)),
+            from_name,
+            to_parent: to_parent.map(|p| NodeId(p as u64)),
+            to_name,
+            condition: cond_of(ck, ct, ch, cs)?,
+            at: u8::try_from(at)
+                .ok()
+                .and_then(SwapAt::from_code)
+                .ok_or_else(|| corrupt("swap place"))?,
+            verify,
         })
     })())
 }

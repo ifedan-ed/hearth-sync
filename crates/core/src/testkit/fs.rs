@@ -46,6 +46,13 @@ enum Unflushed {
         dir: u128,
         name: Vec<u8>,
     },
+    /// A folder made (`mkdir`), committed with the folder it is in: the
+    /// cut takes it away again, with whatever was put in it (E33).
+    Made {
+        item: u128,
+        dir: u128,
+        name: Vec<u8>,
+    },
 }
 
 impl Unflushed {
@@ -53,7 +60,7 @@ impl Unflushed {
     fn committed_by(&self) -> u128 {
         match self {
             Unflushed::Rename { to_dir, .. } => *to_dir,
-            Unflushed::Unlink { dir, .. } => *dir,
+            Unflushed::Unlink { dir, .. } | Unflushed::Made { dir, .. } => *dir,
         }
     }
 }
@@ -247,6 +254,12 @@ impl FakeFs {
                 Unflushed::Unlink { item, dir, name } => {
                     if self.inodes.contains_key(&item) && self.name_free(dir, &name) {
                         self.dir_mut(dir).insert(name, item);
+                        undone += 1;
+                    }
+                }
+                Unflushed::Made { item, dir, name } => {
+                    if self.dir_holds(dir, &name) == Some(item) {
+                        self.dir_mut(dir).remove(&name);
                         undone += 1;
                     }
                 }
@@ -773,7 +786,10 @@ impl Fs for FakeFs {
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("mkdir")?;
-        self.insert(path, Content::Dir(BTreeMap::new())).map(|_| ())
+        let (dir, name) = self.parent_of(path)?;
+        let item = self.insert(path, Content::Dir(BTreeMap::new()))?;
+        self.unflushed.push(Unflushed::Made { item, dir, name });
+        Ok(())
     }
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {

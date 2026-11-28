@@ -19,7 +19,7 @@ use crate::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use crate::tree::{
     Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
     MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
-    Side, Subject, SyncedRow, TransferRow,
+    Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 /// A complete, deterministic text of everything a store holds, for
@@ -36,6 +36,9 @@ pub fn dump(store: &dyn Store) -> String {
     }
     for n in store.all_nodes().unwrap_or_default() {
         out.push_str(&format!("{:?}\n", store.node(n).ok().flatten()));
+        if let Ok(Some(h)) = store.removal_approval(n) {
+            out.push_str(&format!("  removal approved for {h:?}\n"));
+        }
         out.push_str(&format!(
             "  local kids {:?} synced kids {:?}\n",
             store.local_children(n).unwrap_or_default(),
@@ -45,6 +48,9 @@ pub fn dump(store: &dyn Store) -> String {
     for o in store.ops().unwrap_or_default() {
         out.push_str(&format!("{o:?}\n"));
         out.push_str(&format!("  {:?}\n", store.transfer(o.id).ok().flatten()));
+        for m in store.swap_members(o.id).unwrap_or_default() {
+            out.push_str(&format!("  {m:?}\n"));
+        }
     }
     for p in store.problems().unwrap_or_default() {
         out.push_str(&format!("{p:?}\n"));
@@ -190,6 +196,30 @@ fn op(id: u64, node: u64) -> OpRow {
 }
 
 /// The rows of a small tree: root folder 1, folder 2 inside, files 3 and 4.
+fn swap_member(op: u64, ord: u32, node: u64) -> SwapMemberRow {
+    SwapMemberRow {
+        op: OpId(op),
+        ord,
+        node: NodeId(node),
+        step: if ord == 2 {
+            SwapStep::Make
+        } else {
+            SwapStep::Move
+        },
+        from_parent: (ord != 2).then_some(NodeId(2)),
+        from_name: (ord != 2).then(|| format!("from-{ord}\u{e9}")),
+        to_parent: Some(NodeId(2)),
+        to_name: format!("to-{ord}"),
+        condition: match ord {
+            0 => Some(Condition::IfSeq(u64::MAX >> 1)),
+            1 => Some(Condition::IfMatch(Etag("e\u{e9}".into()))),
+            _ => None,
+        },
+        at: [SwapAt::From, SwapAt::Aside, SwapAt::To, SwapAt::Elsewhere][ord as usize % 4],
+        verify: ord == 1,
+    }
+}
+
 fn folder_list(mount: &str, folder: &str, page: Option<&str>) -> FolderListRow {
     FolderListRow {
         mount: MountId(mount.into()),
@@ -329,7 +359,30 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         Side::Remote,
         NodeId(3),
     ));
+    b.push(Write::PutSwapMember(swap_member(10, 1, 4)));
+    b.push(Write::PutSwapMember(swap_member(10, 0, 3)));
+    b.push(Write::PutSwapMember(swap_member(10, 2, 2)));
+    b.push(Write::PutSwapMember(swap_member(11, 0, 4)));
+    b.push(Write::PutRemovalApproval(NodeId(3), Hash([7; 32])));
+    b.push(Write::PutRemovalApproval(NodeId(4), Hash([8; 32])));
+    b.push(Write::PutRemovalApproval(NodeId(4), Hash([9; 32])));
+    b.push(Write::DelRemovalApproval(NodeId(2)));
     s.apply(b.clone()).expect("batch applies");
+    assert_eq!(
+        s.swap_members(OpId(10)).unwrap(),
+        vec![
+            swap_member(10, 0, 3),
+            swap_member(10, 1, 4),
+            swap_member(10, 2, 2)
+        ]
+    );
+    assert_eq!(
+        s.swap_members(OpId(11)).unwrap(),
+        vec![swap_member(11, 0, 4)]
+    );
+    assert_eq!(s.removal_approval(NodeId(3)).unwrap(), Some(Hash([7; 32])));
+    assert_eq!(s.removal_approval(NodeId(4)).unwrap(), Some(Hash([9; 32])));
+    assert_eq!(s.removal_approval(NodeId(2)).unwrap(), None);
 
     let rec = s.node(NodeId(3)).unwrap().unwrap();
     assert_eq!(rec.remote, Some(remote(3, Some(2), "a.txt", Kind::File)));
@@ -464,7 +517,20 @@ pub fn constraints_refuse_whole_batches<S: Store>(make: &dyn Fn() -> S) {
     // A node removed while an operation acts on it, or while it has
     // children.
     s.apply(vec![Write::PutOp(op(1, 3))]).unwrap();
+    // A swap member without its operation, or of a node not there.
+    assert!(
+        s.apply(vec![Write::PutSwapMember(swap_member(98, 0, 3))])
+            .is_err()
+    );
+    assert!(
+        s.apply(vec![Write::PutSwapMember(swap_member(1, 1, 50))])
+            .is_err()
+    );
+    s.apply(vec![Write::PutSwapMember(swap_member(1, 1, 4))])
+        .unwrap();
     let before = dump(&s);
+    // A node a swap names is acted on by that operation.
+    assert!(s.apply(vec![Write::DelNode(NodeId(4))]).is_err());
     assert!(s.apply(vec![Write::DelNode(NodeId(3))]).is_err());
     assert!(s.apply(vec![Write::DelNode(NodeId(2))]).is_err());
     assert!(s.apply(vec![Write::DelLocal(NodeId(2))]).is_err());
@@ -484,6 +550,10 @@ pub fn constraints_refuse_whole_batches<S: Store>(make: &dyn Fn() -> S) {
         Write::PutLocal(moved),
     ])
     .unwrap();
+    assert!(
+        s.swap_members(OpId(1)).unwrap().is_empty(),
+        "with its operation"
+    );
     assert_eq!(
         s.local_child_by_key(NodeId(2), &NameKey("a.txt".into()))
             .unwrap(),
@@ -505,9 +575,11 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
             last_ns: 0,
             count: 1,
         }),
+        Write::PutRemovalApproval(NodeId(4), Hash([1; 32])),
         Write::DelNode(NodeId(4)),
     ])
     .unwrap();
+    assert_eq!(s.removal_approval(NodeId(4)).unwrap(), None);
     assert!(s.node(NodeId(4)).unwrap().is_none());
     assert!(s.node_by_remote(&RemoteId("r4".into())).unwrap().is_none());
     assert!(s.dirty(None, 10).unwrap().is_empty());
@@ -631,12 +703,17 @@ fn random_write(rng: &mut Rng) -> Write {
                 [Side::Local, Side::Remote][rng.below(2) as usize],
             ),
         },
-        16 if rng.below(2) == 0 => Write::PutMassCounted(
-            MountId(["home", "share"][rng.below(2) as usize].into()),
-            [Side::Local, Side::Remote][rng.below(2) as usize],
-            NodeId(n),
-        ),
-        _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
+        16 => match rng.below(4) {
+            0 | 1 => Write::PutMassCounted(
+                MountId(["home", "share"][rng.below(2) as usize].into()),
+                [Side::Local, Side::Remote][rng.below(2) as usize],
+                NodeId(n),
+            ),
+            2 if rng.below(2) == 0 => Write::PutRemovalApproval(NodeId(n), Hash([p as u8; 32])),
+            2 => Write::DelRemovalApproval(NodeId(n)),
+            _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
+        },
+        _ => unreachable!("below(17)"),
     }
 }
 

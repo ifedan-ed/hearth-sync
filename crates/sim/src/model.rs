@@ -1166,6 +1166,7 @@ fn listing_code(
         ProblemKind::KeptForIgnored => "kept_for_ignored".into(),
         ProblemKind::Recovered => "recovered".into(),
         ProblemKind::NoTrash => "no_trash".into(),
+        ProblemKind::SwapInterrupted => "swap_interrupted".into(),
         ProblemKind::HashMismatch => "transient:hash_mismatch".into(),
         ProblemKind::StillChanging => "transient:still_changing".into(),
         // Kinds the model has no code for: reported as they are, unknown

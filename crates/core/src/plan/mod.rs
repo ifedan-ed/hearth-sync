@@ -52,7 +52,10 @@ use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::ignore::IgnoreRules;
 use crate::names::{HoldRefusal, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal};
 use crate::store::{Store, StoreResult, Write};
-use crate::tree::{Condition, MountRow, NodeRecord, OpKind, ProblemKind, SyncedRow};
+use crate::tree::{
+    Condition, MountKind, MountRow, NodeRecord, OpKind, ProblemKind, SwapAt, SwapMemberRow,
+    SwapStep, SyncedRow,
+};
 use crate::view::{self, Place};
 use table::{FileChange, FileStep, FolderCell, FolderChange, file_cell, file_step, folder_cell};
 
@@ -71,6 +74,9 @@ pub struct PlannedOp {
     pub expect_hash: Option<Hash>,
     /// A problem to list with it (a read-only restore says why).
     pub problem: Option<(ProblemKind, String)>,
+    /// The members of a `SwapRemote`, in the order of their steps (R53).
+    /// Their `op` is filled in when the operation is journalled.
+    pub swap: Vec<SwapMemberRow>,
 }
 
 impl PlannedOp {
@@ -82,6 +88,7 @@ impl PlannedOp {
             target_name: None,
             expect_hash: None,
             problem: None,
+            swap: Vec::new(),
         }
     }
 
@@ -224,6 +231,11 @@ pub struct Planner<'a> {
     /// transient name on Hearth (R53, point 2). Passed in, because the
     /// planner reads no clock.
     planned_local_s: i64,
+    /// Members of circles whose last carrying through Hearth refused at
+    /// their move: the next one steps aside first (R53 point 3: "after a
+    /// refusal the member that was refused"), so a member that is still
+    /// locked is refused at the first move, before anything else moved.
+    aside_first: BTreeSet<NodeId>,
 }
 
 /// The words of a mount that left (R6), on its folder.
@@ -284,7 +296,16 @@ impl<'a> Planner<'a> {
             blockers: RefCell::new(BTreeMap::new()),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
             planned_local_s,
+            aside_first: BTreeSet::new(),
         }
+    }
+
+    /// The members of circles that Hearth refused last time (R53 point 3):
+    /// in a circle they are in, one of them steps aside first.
+    #[must_use]
+    pub fn with_aside_first(mut self, nodes: BTreeSet<NodeId>) -> Planner<'a> {
+        self.aside_first = nodes;
+        self
     }
 
     /// The missing, not yet confirmed node that this node waits for: the
@@ -1922,18 +1943,13 @@ impl<'a> Planner<'a> {
         Ok(None)
     }
 
-    /// Whether a node can step aside on Hearth to a transient name to
-    /// break a circle of waits there: it is on Hearth where the base has
-    /// it (so the step is the person's move, not one against Hearth's),
-    /// its move will be sent, nothing is in flight for it, and its entry
-    /// gives the condition a move carries.
-    fn can_step_aside_on_hearth(&self, n: NodeId) -> StoreResult<bool> {
-        if self.busy(&n) || self.problems.contains_key(&n) {
-            return Ok(false);
-        }
-        let Some(rec) = self.store.node(n)? else {
-            return Ok(false);
-        };
+    /// Whether a node of a circle of waits on Hearth's side is one of R53's
+    /// moves: "moved on the device, unchanged on Hearth" (it is on Hearth
+    /// where the base has it, so the move is the person's and not one
+    /// against Hearth's: a member that also changed place on Hearth is
+    /// cell C first), its move will be sent, and its entry gives the
+    /// condition a move carries.
+    fn is_swap_move(&self, rec: &NodeRecord) -> StoreResult<bool> {
         let (Some(r), Some(_)) = (&rec.remote, &rec.synced) else {
             return Ok(false);
         };
@@ -1942,25 +1958,30 @@ impl<'a> Planner<'a> {
             Kind::File => file_condition(r).is_some(),
         };
         Ok(has_condition
-            && self.remote_place(&rec)? == view::base_place(&rec)
-            && self.local_move_is_sent(&rec)?)
+            && self.remote_place(rec)? == view::base_place(rec)
+            && self.local_place(rec) != view::base_place(rec)
+            && self.local_move_is_sent(rec)?)
+    }
+
+    /// Whether a node of a circle of waits on Hearth's side is a folder to
+    /// make there: new on the device, or deleted on Hearth and made again
+    /// because something below it stays (3.5, F), as `remote_blocker`
+    /// reads it.
+    fn is_swap_make(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        if rec.remote.is_some() || !rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder) {
+            return Ok(false);
+        }
+        Ok(rec.synced.is_none() || self.local_child_survives(rec.node)? == Some(true))
     }
 
     /// Waits for what blocks a node's step on Hearth (`o`, for the reason
-    /// `why`), unless the nodes wait for each other there in a circle: the
-    /// person moved folders into new folders that bear their old names, so
-    /// a new folder waits for an old one to leave its name on Hearth, and
-    /// the old one waits, through folders not yet made there, for the new
-    /// one. Nothing in the circle can go first.
-    ///
-    /// The circle is broken as R53 (3.17) breaks one: the lowest of its
-    /// nodes that hold a name another one of the circle wants on Hearth,
-    /// and that can step aside (`can_step_aside_on_hearth`), moves on
-    /// Hearth by id to a transient name in its own folder there
-    /// (`step_aside_on_hearth`). That frees the name; the others are made
-    /// or moved; the next pass moves it on to the place the person gave
-    /// it. Every step is an ordinary move with its condition, no content
-    /// is touched, and every state between is a whole tree.
+    /// `why`), unless the nodes wait for each other there in a circle:
+    /// the person swapped or rotated names, or moved folders into new
+    /// folders that bear their old names (a new folder waits for an old
+    /// one to leave its name on Hearth, and the old one waits, through
+    /// folders not yet made there, for the new one). Nothing in the circle
+    /// can go first, so it is carried through as one operation
+    /// (`plan_swap`, R53).
     fn wait_or_break_remote_cycle(
         &self,
         rec: &NodeRecord,
@@ -1980,18 +2001,7 @@ impl<'a> Planner<'a> {
                     if kind == Blocked::Name {
                         holds_a_name.insert(me);
                     }
-                    let mut aside: Option<NodeId> = None;
-                    for m in &cycle {
-                        if holds_a_name.contains(m)
-                            && aside.is_none_or(|a: NodeId| *m < a)
-                            && self.can_step_aside_on_hearth(*m)?
-                        {
-                            aside = Some(*m);
-                        }
-                    }
-                    if aside == Some(me)
-                        && let Some(d) = self.step_aside_on_hearth(rec)?
-                    {
+                    if let Some(d) = self.plan_swap(&cycle, &holds_a_name)? {
                         return Ok(Target::Instead(d));
                     }
                     return Ok(Target::Wait(Some(o)));
@@ -2010,16 +2020,221 @@ impl<'a> Planner<'a> {
         Ok(Target::Wait(Some(o)))
     }
 
-    /// The move on Hearth that takes a node out of a circle of waits: in
-    /// its own folder there, to R53's transient name (`names::swap_name`)
-    /// with the time of this pass, the first number whose name is free in
-    /// that folder on Hearth, accepted by Hearth, holdable on this device,
-    /// not ignored by the root's rules and not one of the engine's own.
-    /// The name is in the operation's journal row before the request goes
-    /// (its target), so a stop that loses the answer is settled like any
-    /// move (`start_recover`). None when no such name is found (the
-    /// circle then waits, and ends listed).
-    fn step_aside_on_hearth(&self, rec: &NodeRecord) -> StoreResult<Option<Decision>> {
+    /// R53's one operation for a circle of waits on Hearth's side
+    /// (`cycle`, in the order "each waits for the next, the last for the
+    /// first"; `holds_a_name`, the members another one wants the name of).
+    ///
+    /// Every member is a move of R53 point 1 (`is_swap_move`) or a folder
+    /// the person made on the device (`SwapStep::Make`), none in flight or
+    /// listed but for a lock or a quota that the slow timer tries again.
+    /// A circle through external or remote storage is not carried through
+    /// (point 1): the member planned is listed, and the others wait inside
+    /// that listing. A member whose rights forbid its step makes the
+    /// circle wait: that member's own plan undoes its move (R18).
+    ///
+    /// The first member is one that holds a name another wants and is a
+    /// move: one refused last time if there is one, otherwise the lowest
+    /// node (the same on every run). It steps aside to the transient name
+    /// in its own folder on Hearth; then the others go in the reverse of
+    /// the waits, each to the place the one before it freed (or into the
+    /// folder the one before it made); last the first goes to its place.
+    /// The whole order is checked against the names Hearth holds before
+    /// it is planned: every step's folder exists on Hearth by then and its
+    /// name is free. None when any of this fails (the circle then waits,
+    /// and ends listed if nothing else opens it).
+    fn plan_swap(
+        &self,
+        cycle: &[NodeId],
+        holds_a_name: &BTreeSet<NodeId>,
+    ) -> StoreResult<Option<Decision>> {
+        let mut recs = Vec::with_capacity(cycle.len());
+        for n in cycle {
+            let Some(rec) = self.store.node(*n)? else {
+                return Ok(None);
+            };
+            recs.push(rec);
+        }
+        let mut steps = Vec::with_capacity(recs.len());
+        for rec in &recs {
+            let listed_for_good = self
+                .problems
+                .get(&rec.node)
+                .is_some_and(|k| !k.retried_by_slow_timer());
+            if self.busy(&rec.node) || listed_for_good {
+                return Ok(None);
+            }
+            let step = if self.is_swap_move(rec)? {
+                SwapStep::Move
+            } else if self.is_swap_make(rec)? {
+                SwapStep::Make
+            } else {
+                return Ok(None);
+            };
+            let Some(mount) = self.mounts.get(&rec.mount) else {
+                return Ok(None);
+            };
+            if matches!(mount.kind, MountKind::External | MountKind::Remote) {
+                return Ok(Some(Decision::Problem(
+                    ProblemKind::NameClash,
+                    "the names were swapped on the device and Hearth cannot carry that through \
+                     on outside storage: each item keeps its name on both sides (R53)"
+                        .into(),
+                )));
+            }
+            let rights = match step {
+                SwapStep::Move => Perms::DELETE | Perms::CREATE,
+                SwapStep::Make => Perms::CREATE,
+            };
+            if !mount.perms.allows(rights) {
+                return Ok(None);
+            }
+            steps.push(step);
+        }
+        // The first member.
+        let first = (0..recs.len())
+            .filter(|&i| steps[i] == SwapStep::Move && holds_a_name.contains(&recs[i].node))
+            .min_by_key(|&i| (!self.aside_first.contains(&recs[i].node), recs[i].node));
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        // The order of steps: the first, then the reverse of the waits.
+        let mut order = vec![first];
+        let mut i = first;
+        for _ in 1..recs.len() {
+            i = (i + recs.len() - 1) % recs.len();
+            order.push(i);
+        }
+        let Some(aside) = self.transient_place(&recs[first])? else {
+            return Ok(None);
+        };
+        let mut members = Vec::with_capacity(order.len());
+        for (ord, &i) in order.iter().enumerate() {
+            let rec = &recs[i];
+            let Some(to) = self.local_place(rec) else {
+                return Ok(None);
+            };
+            let from = view::base_place(rec);
+            let condition = match (&rec.remote, steps[i]) {
+                (Some(r), SwapStep::Move) => match r.kind {
+                    Kind::Folder => Some(Condition::IfSeq(r.seq)),
+                    Kind::File => file_condition(r),
+                },
+                _ => None,
+            };
+            members.push(SwapMemberRow {
+                op: crate::ids::OpId(0),
+                ord: u32::try_from(ord).unwrap_or(u32::MAX),
+                node: rec.node,
+                step: steps[i],
+                from_parent: from.as_ref().and_then(|f| f.parent),
+                from_name: from.map(|f| f.name),
+                to_parent: to.parent,
+                to_name: to.name,
+                condition,
+                at: SwapAt::From,
+                verify: false,
+            });
+        }
+        if !self.swap_order_fits(&members, &aside)? {
+            return Ok(None);
+        }
+        let mut op = PlannedOp::new(OpKind::SwapRemote).to(&aside);
+        op.swap = members;
+        Ok(Some(Decision::Op(op)))
+    }
+
+    /// Whether the steps of a `SwapRemote` (`members` in their order, the
+    /// first aside to `aside`) each find, on Hearth as the steps before
+    /// them leave it, their folder there and their name free (as Hearth
+    /// compares names: NFC, exact case). A circle that something outside it
+    /// also blocks is not planned: its refusal would only be undone again.
+    fn swap_order_fits(&self, members: &[SwapMemberRow], aside: &Place) -> StoreResult<bool> {
+        // Names on Hearth by folder node, read once per folder.
+        let mut names: BTreeMap<Option<NodeId>, BTreeSet<String>> = BTreeMap::new();
+        let mut made: BTreeSet<NodeId> = BTreeSet::new();
+        // Whether a folder is on Hearth, or made by a step before.
+        let folder = |p: Option<NodeId>,
+                      made: &BTreeSet<NodeId>,
+                      names: &mut BTreeMap<Option<NodeId>, BTreeSet<String>>|
+         -> StoreResult<bool> {
+            if names.contains_key(&p) {
+                return Ok(true);
+            }
+            let Some(pn) = p else {
+                return Ok(false);
+            };
+            if made.contains(&pn) {
+                names.insert(p, BTreeSet::new());
+                return Ok(true);
+            }
+            let Some(pr) = self.store.node(pn)?.and_then(|r| r.remote) else {
+                return Ok(false);
+            };
+            if pr.kind != Kind::Folder {
+                return Ok(false);
+            }
+            let mut set = BTreeSet::new();
+            for c in self.store.remote_children(&pr.id)? {
+                if let Some(x) = self.store.node(c)?.and_then(|x| x.remote) {
+                    set.insert(x.name);
+                }
+            }
+            names.insert(p, set);
+            Ok(true)
+        };
+        let Some(m0) = members.first() else {
+            return Ok(false);
+        };
+        let Some(from0) = m0.from_name.clone() else {
+            return Ok(false);
+        };
+        // The first steps aside.
+        if !folder(m0.from_parent, &made, &mut names)? || !folder(aside.parent, &made, &mut names)?
+        {
+            return Ok(false);
+        }
+        let set = names.entry(m0.from_parent).or_default();
+        set.remove(&from0);
+        let set = names.entry(aside.parent).or_default();
+        if !set.insert(aside.name.clone()) {
+            return Ok(false);
+        }
+        // The others, then the first from the transient name.
+        for m in members.iter().skip(1).chain(std::iter::once(m0)) {
+            if !folder(m.to_parent, &made, &mut names)? {
+                return Ok(false);
+            }
+            match (m.ord, &m.from_name) {
+                (0, _) => {
+                    names.entry(aside.parent).or_default().remove(&aside.name);
+                }
+                (_, Some(f)) => {
+                    if !folder(m.from_parent, &made, &mut names)? {
+                        return Ok(false);
+                    }
+                    names.entry(m.from_parent).or_default().remove(f);
+                }
+                (_, None) => {}
+            }
+            let to = crate::names::to_nfc(&m.to_name);
+            if !names.entry(m.to_parent).or_default().insert(to) {
+                return Ok(false);
+            }
+            if m.step == SwapStep::Make {
+                made.insert(m.node);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The transient place of a circle's first member on Hearth (R53 point
+    /// 2): in its own folder there, `names::swap_name` with the time of
+    /// this pass, the first number whose name is free in that folder on
+    /// Hearth, accepted by Hearth, holdable on this device, not ignored by
+    /// the root's rules and not one of the engine's own (another device
+    /// would take that for a removal, R21). None when no such name is
+    /// found.
+    fn transient_place(&self, rec: &NodeRecord) -> StoreResult<Option<Place>> {
         let Some(r) = &rec.remote else {
             return Ok(None);
         };
@@ -2041,13 +2256,6 @@ impl<'a> Planner<'a> {
                 taken.insert(x.name);
             }
         }
-        let cond = match r.kind {
-            Kind::Folder => Condition::IfSeq(r.seq),
-            Kind::File => match file_condition(r) {
-                Some(c) => c,
-                None => return Ok(None),
-            },
-        };
         let device = crate::names::device_label(&self.cfg.device_name);
         let at_root = pn == self.root;
         for k in 1..1000 {
@@ -2073,13 +2281,10 @@ impl<'a> Planner<'a> {
                 && !self.engine_names.matches(&name, at_root)
                 && !self.ignore.is_ignored(&path, r.kind == Kind::Folder);
             if usable {
-                let place = Place {
+                return Ok(Some(Place {
                     parent: Some(pn),
                     name,
-                };
-                return Ok(Some(Decision::Op(
-                    PlannedOp::new(OpKind::MoveRemote).cond(cond).to(&place),
-                )));
+                }));
             }
         }
         Ok(None)
@@ -2178,7 +2383,14 @@ impl<'a> Planner<'a> {
                 return Ok(Target::Instead(Decision::Record(self.merge(rec, &orec)?)));
             }
             // Its holder cannot move (it is listed): this one cannot either.
-            if self.problems.contains_key(&o) {
+            // A holder listed for a lock or a full quota is tried again by
+            // the slow timer and may still leave (a circle that Hearth
+            // refused for a lock is carried through once it is gone, R53).
+            if self
+                .problems
+                .get(&o)
+                .is_some_and(|k| !k.retried_by_slow_timer())
+            {
                 return Ok(self.clash(
                     rec.node,
                     o,

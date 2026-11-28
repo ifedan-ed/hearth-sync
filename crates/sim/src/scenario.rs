@@ -558,6 +558,11 @@ pub enum Expect {
     /// A device has sent (true) or has not sent a request of this name
     /// in the whole run so far.
     Sent(String, String, bool),
+    /// The same, counting only the requests since the settled point before
+    /// the last one: what the device sent in the last round, its settle
+    /// included (`expect sent-in-round|never-sent-in-round`). A device that
+    /// synced in an earlier round has its first downloads behind it.
+    SentInRound(String, String, bool),
     /// Some current file on Hearth holds this content, under any name
     /// (a conflict copy's name carries a time, so it cannot be written).
     HearthHolds(String),
@@ -860,6 +865,8 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["paused", d, why] => Expect::Paused(device(d)?, s(why)),
                 ["never-sent", d, name] => Expect::Sent(device(d)?, s(name), false),
                 ["sent", d, name] => Expect::Sent(device(d)?, s(name), true),
+                ["never-sent-in-round", d, name] => Expect::SentInRound(device(d)?, s(name), false),
+                ["sent-in-round", d, name] => Expect::SentInRound(device(d)?, s(name), true),
                 ["hearth-holds", c] => Expect::HearthHolds(s(c)),
                 ["hearth-kept", c] => Expect::HearthKept(s(c)),
                 ["device-holds", d, c] => Expect::DeviceHolds(device(d)?, s(c)),
@@ -1146,6 +1153,10 @@ pub fn op_text(op: &Op) -> String {
                 Expect::EpochsRenewed => "expect epochs-renewed".into(),
                 Expect::Paused(d, why) => format!("expect paused {} {why}", quote(d)),
                 Expect::Sent(d, n, false) => format!("expect never-sent {} {n}", quote(d)),
+                Expect::SentInRound(d, n, false) => {
+                    format!("expect never-sent-in-round {} {n}", quote(d))
+                }
+                Expect::SentInRound(d, n, true) => format!("expect sent-in-round {} {n}", quote(d)),
                 Expect::Sent(d, n, true) => format!("expect sent {} {n}", quote(d)),
                 Expect::HearthHolds(c) => format!("expect hearth-holds {c}"),
                 Expect::HearthKept(c) => format!("expect hearth-kept {c}"),
@@ -1204,7 +1215,7 @@ mod tests {
              expect hearth \"a b\" file c7\nexpect hearth \"d\" folder\nexpect hearth \"x\" absent\nexpect trash c1\n\
              expect no-trash c2\nexpect device \"Lap\" \"a\" absent\nexpect computer-trash \"Lap\" c1\nexpect not-computer-trash \"Lap\" c2\nexpect recovered \"Lap\" c1\nexpect not-recovered \"Lap\" c2\nexpect engine-folder-clean \"Lap\"\n\
              expect listed \"Lap\" \"x.hearthtmp\" NameNotHoldable\nexpect lists-nothing \"Lap\"\nexpect paused \"Lap\" root\nexpect hearth-ids-unique\nexpect hearth-id-reused\nexpect epochs-renewed\nadmin restore-unseen\n\
-             expect never-sent \"Lap\" delete-folder\nexpect sent \"Lap\" upload-abort\nexpect hearth-holds c3\nexpect hearth-kept c3\n\
+             expect never-sent \"Lap\" delete-folder\nexpect never-sent-in-round \"Lap\" read\nexpect sent-in-round \"Lap\" move\nexpect sent \"Lap\" upload-abort\nexpect hearth-holds c3\nexpect hearth-kept c3\n\
              expect device-holds \"Lap\" c3\n",
             quote("Cafe\u{301} \"x\"\\.txt")
         );

@@ -1,0 +1,27 @@
+# R53, swap-seen: a second device holds both folders. It follows the
+# swap by renames: nothing is transferred to it, nothing removed.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+web mkdir "x"
+web mkdir "y"
+web create "x/in-x" c1
+web create "y/in-y" c2
+settle
+"Lap" rename "x" "t"
+run 0
+"Lap" rename "y" "x"
+run 0
+"Lap" rename "t" "y"
+settle
+expect device "Desk" "x/in-y" file c2
+expect device "Desk" "y/in-x" file c1
+expect never-sent-in-round "Desk" read
+expect never-sent-in-round "Desk" delete-folder
+expect never-sent-in-round "Desk" delete-file
+expect not-computer-trash "Desk" c1
+expect not-computer-trash "Desk" c2
+expect lists-nothing "Desk"
+expect lists-nothing "Lap"

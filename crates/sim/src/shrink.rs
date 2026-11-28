@@ -101,6 +101,7 @@ fn names_device(sc: &Scenario, d: &str) -> bool {
             | Expect::Listed(x, ..)
             | Expect::ListsNothing(x)
             | Expect::Sent(x, ..)
+            | Expect::SentInRound(x, ..)
             | Expect::DeviceHolds(x, _),
         ) => x == d,
         _ => false,
