@@ -2,6 +2,73 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Built against the plan
+at Hearth main 79c1a8ac (4.3) and contract (m) at 8cf3ad8e; `CONTRACT`
+not moved (the lead moves it at the merge).
+
+Proof of 7db5784 (the last code commit): fmt; clippy as CI runs it (the
+workspace, `-D warnings`); the whole core suite (362) and the store's
+(16 contract tests and the crash test); 20,000 cases of every random-run
+property (26 passed, release). The store's random batches also passed
+3,000 seeds on 4857143.
+
+Done since 8656fc4, each with its named tests (the entries below):
+finding 41 kept, with the case that needs it (f7e8e99); review notes
+20, 22 to 26, 30 (the problem read), 31, 33 to 40, 42; and from the
+simulator with the lead's rulings: E36 across mounts and E42 (3c07ab4,
+9213fdf), E38 (7000316), E41 (9213fdf), E39 (7db5784).
+
+Notes answered without a change: 21 (with finding 14), 27 to 29 (R52),
+32 (E13 already sends a refused finish again from the start: `faults::
+e13_an_upload_altered_twice_after_an_earlier_failure_is_sent_again`).
+
+Next, in order:
+
+1. E40 (seed e40-two-spellings-of-one-name-in-a-read-only-share-never-
+   converge). Found: under R4 the engine takes the device's decomposed
+   `Ångström` and Hearth's composed one for one name; `Planner::pair`
+   (two files, other contents) has the device's file step aside as a
+   conflict copy, which a read-only share can never take up, so Hearth's
+   entry waits unlisted on the device's (listed `read_only`), and I8
+   fails for it. The ruling says Hearth's spelling wins on the device and
+   the other stays listed and untouched. On a volume that holds both
+   spellings (Linux) that is: Hearth's file comes down at its own bytes,
+   the device's stays listed. On one that holds one (APFS, NTFS) both
+   cannot be there: wanted from the lead, which one the device then holds.
+   A draft test was written and taken out again (not committed).
+2. Finding 15, clippy pedantic for crates/core and crates/store, its own
+   commit: about 600 warnings on 7db5784 (`ci/cargo.sh clippy -p
+   hearth-sync-core -p hearth-sync-store --all-targets --locked -- -W
+   clippy::pedantic`): 100 missing `# Errors`, 71 u64 to i64 casts, 105
+   `must_use`, 51 `assert!` on emptiness, 38 i64 to u64 casts, 24 u64 to
+   usize, 22 `format!` appended, 11 missing `# Panics`, and smaller
+   groups. Not begun.
+3. The final proof, the first sync of a million entries measured again
+   (note 30's first half: `step` reading the journal several times is
+   the suspect named by the review), and the ready-for-review entry.
+
+Public changes so far, for crates/fs, crates/remote, crates/sim and
+crates/cli (in the entries since ebd7f92): `ProblemKind::InUse`,
+`FakeFs::locked`, `fs::Meta::birth_ns`, `LocalRow::birth_ns`,
+`FakeFs::birth_times`, `mkdir_reusing_id`, `file_id_at`; and since
+8656fc4: `store::MetaKey::SessionTag` and `store::session_tag_of_marker`
+(schema 10, a data step); `Remote::ack`; `Store::problem`;
+`PauseReason::Forbidden`, `failure::StopReason::Forbidden`,
+`failure::classify_feed`; `guarantees::i6_no_deletion_from_missing_
+root`'s parameter `root_ours`; `FakeRemote::acks`, `listing_skips`,
+paging by id, its own section 13, moves between storages of the primary
+store (`relocate`); the fake disk's times on truncate and exchange.
+
+For the merge checklist: a later change of the case-folding tables
+(`names::fold_char`, CaseFolding.txt) changes name keys, and needs a
+migration of the stored keys once real databases exist (none does yet;
+docs/decisions.md, 2026-11-28, finding 19).
+
+Decisions left to the owner: none new. For the lead: E40 (above); E39's
+retry by the rescan rather than the slow timer (R46).
+
 ## 2026-11-28, night: E39, a denied download tried again (core-fix)
 
 - E39 (seed e39-a-download-the-disk-denied-is-not-tried-again-when-
