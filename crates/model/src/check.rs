@@ -3714,12 +3714,18 @@ fn touched_device_item<'a>(
     // Hearth's keeps its kind; its content goes on syncing, and it may
     // follow Hearth to another folder under the name it has here (R42,
     // point 4).
+    // So does one that waits under the name its person gave it, because
+    // another item holds that name on Hearth and Hearth keeps it at its
+    // old one (`name_clash` here, the pointer there): only the name stays
+    // behind (seed 3861: two names swapped where one of the two places is
+    // denied).
     let name_only = match reason {
         Reason::Transient | Reason::Unknown => return Vec::new(),
         Reason::OtherName(hearth) => matches!(
             listings.hearth_reason(hearth),
             Some(Reason::DeviceRefused(_) | Reason::NameClash)
         ),
+        Reason::NameClash => listings.device_end_of_pair(path),
         _ => false,
     };
     let alone = listings.covers_alone(path, reason);

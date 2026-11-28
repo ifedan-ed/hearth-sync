@@ -2211,6 +2211,18 @@ impl World {
     /// one Hearth has elsewhere goes back to where Hearth has it, a new
     /// one is not made there; on the device it stays as it is, listed
     /// `name_clash`, and Hearth's copy points at it.
+    /// The content the round agreed on for `id`: its synced row's, when
+    /// the device and Hearth hold that same content after the round.
+    /// `None` when they differ or one of the three lacks the item: then
+    /// nothing was agreed, and the old synced row stands.
+    fn agreed_content(s: &Settled, id: NodeId) -> Option<Kind> {
+        let row = s.base.get(id)?;
+        let both = [s.device.get(id)?, s.server.get(id)?];
+        both.iter()
+            .all(|n| n.kind.same_content(&row.kind))
+            .then(|| row.kind.clone())
+    }
+
     fn newcomers_wait_on_hearth(
         &self,
         dev: &Dev,
@@ -2234,9 +2246,19 @@ impl World {
             });
             let Some(id) = newcomer else { return };
             holders.push(id);
+            // Only the name waits (`name_clash` on the device, the pointer
+            // on Hearth): the content the round agreed on still syncs
+            // through the pair, both ways (the lead's ruling on seed 3861).
+            // So the item goes back to its place on Hearth with that
+            // content, and its synced row keeps its old place with it.
+            let agreed = Self::agreed_content(s, id);
             match self.server.get(id) {
                 Some(there) => {
-                    s.server.nodes.insert(id, there.clone());
+                    let mut back = there.clone();
+                    if let Some(kind) = &agreed {
+                        back.kind = kind.clone();
+                    }
+                    s.server.nodes.insert(id, back);
                 }
                 None => {
                     for gone in s.server.subtree(id) {
@@ -2244,8 +2266,16 @@ impl World {
                     }
                 }
             }
-            match dev.base.get(id) {
-                Some(row) => s.base.nodes.insert(id, row.clone()),
+            let row = match (dev.base.get(id), &agreed, self.server.has(id)) {
+                (Some(old), Some(kind), true) => {
+                    let mut row = old.clone();
+                    row.kind = kind.clone();
+                    Some(row)
+                }
+                (old, _, _) => old.cloned(),
+            };
+            match row {
+                Some(row) => s.base.nodes.insert(id, row),
                 None => s.base.nodes.remove(&id),
             };
             if let Some(d) = s.device.path(id).map(|p| p.join("/")) {

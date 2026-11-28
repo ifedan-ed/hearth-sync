@@ -230,11 +230,16 @@ pointer:
 | Hearth renamed it to a name another item on this device holds (R42) | `other_name:<Hearth path>` | `name_clash` |
 | The device moved a synced item into a folder whose name Hearth refuses (contract-questions M21) | (none: its folder is listed `name_refused`) | `other_name:<device path>` |
 | Hearth still has the item under a swap's transient name (R53) | `other_name:<Hearth path>` | `swap_interrupted` |
+| The device renamed it to a name another item holds on Hearth that cannot move (a swap where one place is denied: seed 3861) | `name_clash` | `other_name:<device path>` |
 
 I8 compares through these pairs: the device item stands for the Hearth
 item, and what is below a folder so paired stands for what is below
 the Hearth folder. A pointer explains no difference by itself. For R10
-and R42 the contents must be equal (only the name stays behind); for
+and R42, and for a `name_clash` at the device's end of a pair (the
+lead's reading of seed 3861: a name obstacle only), the contents must
+be equal (only the name stays behind; the content syncs both ways, a
+download over local content not in the base still a conflict copy by
+I2); for
 the other cases the reason at the other end says what is kept back.
 An item kept under its own name that Hearth also moved to another
 folder follows it there when its name is free there (R42, point 4).

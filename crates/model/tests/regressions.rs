@@ -4398,3 +4398,78 @@ fn seed_49_edits_in_a_departed_folder_retire_what_they_replace() {
          settle",
     );
 }
+
+// The proof on 8273ed0.
+
+/// Seed 3861 (I10 reported wrongly: a listed item "left untouched"). A
+/// checker fault, in `touched_device_item` and `Listings::explains_device`.
+/// The person swapped two names offline while the disk denied one of the
+/// two places; Hearth edited the file that left the denied place. The
+/// device keeps it under the name its person gave, which the other file
+/// still holds on Hearth (`name_clash` on the device's item, the pointer
+/// `other_name` on Hearth's), and takes Hearth's edit: only the name stays
+/// behind, as for R10 and R42. The checker held the content still, and I8
+/// did not compare it through the pair. Fixed: such an item keeps its
+/// kind and name, and its content is compared through the pair.
+#[test]
+fn seed_3861_an_item_waiting_for_its_new_name_takes_hearths_edit() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 3861
+device "Lap" ext4 -18000
+---
+web mkdir "d2"
+web create "d2/n2" c1
+web create "d2/n3" c2
+fault "Lap" deny "d2/n2"
+web edit "d2/n2" c19
+fault "Lap" offline
+"Lap" rename "d2/n2" "d2/n4"
+"Lap" rename "d2/n3" "d2/n2"
+"Lap" rename "d2/n4" "d2/n3"
+settle
+"#,
+    );
+}
+
+/// Seed 3861's companion: the item that waits for its name must still
+/// hold Hearth's content. A content of its own at the last settled point
+/// is reported (I8, through the pair).
+#[test]
+fn seed_3861_companion_a_waiting_item_with_another_content_is_reported() {
+    let sc = Scenario::parse(
+        r#"hearth-sync-scenario 1
+seed 3861
+device "Lap" ext4 -18000
+---
+web mkdir "d2"
+web create "d2/n2" c1
+web create "d2/n3" c2
+fault "Lap" deny "d2/n2"
+web edit "d2/n2" c19
+fault "Lap" offline
+"Lap" rename "d2/n2" "d2/n4"
+"Lap" rename "d2/n3" "d2/n2"
+"Lap" rename "d2/n4" "d2/n3"
+settle
+"#,
+    )
+    .expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        let d = s.devices.get_mut("Lap").expect("device");
+        d.tree = edited(&d.tree, |t| {
+            t.entries.insert(
+                "d2/n3".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c77".into(),
+                    mtime: 0,
+                },
+            );
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I8, "Hearth to hold"),
+        "{}",
+        all_found(&wrong)
+    );
+}
