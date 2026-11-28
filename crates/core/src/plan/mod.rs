@@ -1976,9 +1976,12 @@ impl<'a> Planner<'a> {
         // and the person moved a synced node onto exactly its name here.
         // A file meeting a folder steps aside on Hearth by a rename of its
         // own entry (R11); otherwise the moved node steps aside by its own
-        // decision (`check_remote_target`) and this one waits for it.
+        // decision (`check_remote_target`) and this one waits for it. A
+        // moved node that is itself listed decides nothing; this one is
+        // then the clash below, listed with it.
         if me_remote_only
             && orec.synced.is_some()
+            && !self.problems.contains_key(&o)
             && o_name.as_deref() == Some(place.name.as_str())
             && view::base_place(&orec).as_ref() != Some(place)
         {

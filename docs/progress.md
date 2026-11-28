@@ -2,6 +2,22 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: R51's step and a listed holder (core-fix)
+
+- Found by c5832d4's 20,000-case run (`random_changes_on_a_case_
+  insensitive_volume`, seed 0), caused by R51's planner change of
+  5c64534 (whose own 20,000 cases, drawn at random, missed it): on NTFS
+  the device deletes `a/f.txt` and makes `a/F.txt`, which the scanner
+  takes for the same file edited (one name here), while Hearth moves the
+  file to `b/F.txt` beside `b/f.txt` (a clash here, listed) and makes a
+  new `a/F.txt`. R51's step in `check_local_target` had the new entry
+  wait for the moved node to step aside; a listed node decides nothing,
+  so the entry was neither downloaded nor listed (I10). Now a listed
+  holder is the clash, as before R51. Regression
+  `props::regression_a_new_entry_onto_the_name_of_a_listed_moved_node`
+  (fails on c5832d4). A run of the same property with finding 41's step
+  removed met the same case (seeds 2), so that run is made again.
+
 ## 2026-11-28, evening: finding 19, the case folding (core-fix)
 
 - Review b366666, finding 19: `fold_char` now equals Unicode 18.0.0's

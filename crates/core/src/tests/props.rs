@@ -1000,3 +1000,22 @@ fn regression_a_crash_while_a_folder_waits_under_its_parking_name() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// Regression, from the 20,000-case run on R51's planner change
+/// (2026-11-28): on NTFS the device deletes `a/f.txt` and makes `a/F.txt`
+/// (one name here, so the scanner takes it for the same file, edited),
+/// while Hearth moves `a/f.txt` to `b/F.txt` beside `b/f.txt` (a clash on
+/// this device, listed) and makes a new `a/F.txt`. R51's step had the new
+/// entry wait for the listed node to step aside, which it never does: it
+/// was neither downloaded nor listed (I10). A listed holder is a clash.
+#[test]
+fn regression_a_new_entry_onto_the_name_of_a_listed_moved_node() {
+    let r = random_case(
+        VolumeRules::WINDOWS,
+        0,
+        &[Change::Delete(0, 0), Change::Write(0, 2, 0)],
+        &[Change::Move(0, 0, 1, 2), Change::Write(0, 2, 0)],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
