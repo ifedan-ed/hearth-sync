@@ -452,12 +452,21 @@ impl<S: Store> Engine<S> {
                 }
             };
             if !used.insert(key.clone()) {
-                batch.push(self.problem_write(
-                    Subject::Path(child_path),
-                    ProblemKind::NameClash,
-                    "another item here has the same name on Hearth".into(),
-                    now,
-                )?);
+                // In a folder the device may not add to, the second
+                // spelling of a name Hearth's item holds here could never
+                // go up in any case: it is listed for that (E40).
+                let (kind, why) = if self.yields_to_hearths_spelling(dir, &key, &mounts)? {
+                    (
+                        ProblemKind::ReadOnly,
+                        crate::plan::READ_ONLY_CREATE.to_owned(),
+                    )
+                } else {
+                    (
+                        ProblemKind::NameClash,
+                        "another item here has the same name on Hearth".to_owned(),
+                    )
+                };
+                batch.push(self.problem_write(Subject::Path(child_path), kind, why, now)?);
                 continue;
             }
             if !tied
@@ -1247,6 +1256,29 @@ impl<S: Store> Engine<S> {
         };
         let path = folder.join(&LocalName::from_str_nfc(&remote.name));
         Ok(Some((folder, path)))
+    }
+
+    /// Whether a second item at the name key `key` in the folder `dir` is
+    /// the device's own spelling beside Hearth's (E40): the key is held by
+    /// an item Hearth has, and the folder's mount takes no new items from
+    /// this device.
+    fn yields_to_hearths_spelling(
+        &self,
+        dir: NodeId,
+        key: &crate::names::NameKey,
+        mounts: &[crate::tree::MountRow],
+    ) -> EngineResult<bool> {
+        let Some(holder) = self.store.local_child_by_key(dir, key)? else {
+            return Ok(false);
+        };
+        let Some(rec) = self.store.node(holder)? else {
+            return Ok(false);
+        };
+        Ok(rec.remote.is_some()
+            && mounts
+                .iter()
+                .find(|m| m.id == rec.mount)
+                .is_some_and(|m| !m.perms.allows(crate::ids::Perms::CREATE)))
     }
 
     fn retry_hash(&mut self, n: NodeId, now: i64) -> EngineResult<()> {

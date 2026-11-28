@@ -119,6 +119,16 @@ the cell into its first step and checks that step's preconditions:
   there, and otherwise stays, listed the same; the holder's change or
   departure plans it again (`Planner::staying_holder`);
 - the mount's rights allow the write, else the read-only rows of 3.5;
+  a new file of Hearth's whose name the device's own unsynced item holds
+  in another spelling (one name in NFC, other bytes) in a folder the
+  device may not add to is never met with a conflict copy, which could
+  not go up, nor by touching the person's item (E40,
+  `plan::other_spelling_in_read_only`): on a volume that holds both
+  spellings (`VolumeRules::forms_distinct`, ext4) Hearth's file comes
+  down under its own spelling and the device's item gives up its node as
+  it lands, listed `read_only_create` by its path; elsewhere the device's
+  item keeps its node, listed `read_only_create`, and Hearth's entry is
+  listed `name_clash` until the name is free;
 - no cycle (Hearth's move wins, the local one is undone);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
@@ -426,6 +436,13 @@ simulated crash is "stop calling" and a simulated run replays from a seed.
 
 One engine per sync root, owned by one thread; every call below is made
 from that thread, one at a time.
+
+`Config::volume` (`VolumeRules`) is what the file system crate found the
+root's volume to do with names, probed at set-up and at every start:
+whether it ignores case, refuses Windows' names, how long a name may be,
+and whether two Unicode forms of one name stand side by side as two names
+(`forms_distinct`: ext4, btrfs, xfs; false on APFS and HFS+, and on NTFS
+and FAT, which the engine treats as holding one form: E40).
 
     let mut engine = Engine::new(store, config)?;
     loop {

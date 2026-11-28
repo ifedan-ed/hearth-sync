@@ -2,6 +2,56 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E40, two spellings of one name in a read-only share (core-fix)
+
+The lead's ruling on E40 (seed e40-two-spellings-of-one-name-in-a-read-
+only-share-never-converge). Found on this head: the device's `Ångström`
+(the Ångström sign, U+212B) and Hearth's composed one are one name in
+NFC; Hearth's entry paired with the device's file and waited, unlisted,
+for it to step aside as a conflict copy, which a read-only share can
+never take (the device's file was listed `read_only`, and planned no
+more). I8 failed for Hearth's entry.
+
+Now, in a folder the device may not add to, Hearth's new file meeting
+another spelling of its name held by the device's own unsynced item is
+never met with a conflict copy, and the person's item is never renamed,
+moved or removed (`plan::other_spelling_in_read_only`, at the pairing in
+`check_local_target`):
+
+- A volume that holds both spellings (`VolumeRules::forms_distinct`,
+  ext4): Hearth's file comes down under its own spelling
+  (`plan::comes_down_beside`). The disk's picture holds one item per name
+  key, so when the download is recorded the device's item gives up its
+  node in the same batch (`exec::holder_giving_way`, also the swap's
+  name check) and stays on the disk, listed `read_only_create` by its
+  path; the scanner lists it the same from then on (R4: the synced
+  spelling keeps the node; `scan::yields_to_hearths_spelling`).
+- A volume that holds one (APFS, NTFS as the engine treats it): the
+  device's item keeps its node, listed `read_only_create`; Hearth's entry
+  is listed `name_clash` (its reason names the device's spelling), and
+  is planned again when the device's item changes or goes; then Hearth's
+  file comes down.
+
+The read-only listing of a new item now begins with its code word:
+`read_only_create: not uploaded: the folder is read-only`
+(`plan::READ_ONLY_CREATE`), as `read_only_edit` and `read_only_move` do.
+
+Tests (crates/core/src/tests/e40.rs), both orders of the seed's events,
+each fails with the planner's branch taken out: `e40_on_a_volume_holding_
+both_spellings_hearths_file_comes_down_beside_the_devices` (then the
+person removes their file and both sides are equal) and `e40_on_a_volume_
+holding_one_spelling_the_devices_file_stays_and_hearths_is_listed`
+(macOS and Windows rules; nothing asked of Hearth on later hints; then
+the person removes or renames their file and Hearth's comes down).
+
+Public change, for crates/fs and crates/sim: `VolumeRules::forms_distinct`
+(true for `LINUX`, false for `MACOS` and `WINDOWS`), probed by the file
+system crate; docs/core-design.md, "The engine and its loop". For the
+simulator's adapter: Hearth's entry's listing is `NameClash` on its own
+node (no local picture), with the device's spelling in its words; the
+device's item is `ReadOnly` with the word `read_only_create`, on its node
+(one spelling) or by its path (both spellings).
+
 ## 2026-11-28, late night: E39 on the slow timer, by a look at the disk (core-fix)
 
 The lead's ruling on E39: the full rescan alone is too slow a retry. On

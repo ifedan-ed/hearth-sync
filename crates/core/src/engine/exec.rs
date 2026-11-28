@@ -1369,16 +1369,51 @@ impl<S: Store> Engine<S> {
     /// folder (two names on Hearth that fold to one here: R7). The
     /// planner sees such a clash for names held when it plans; this is
     /// the same check at the moment of the write, so that two pictures
-    /// never take one key whatever the disk itself would allow.
+    /// never take one key whatever the disk itself would allow. The one
+    /// holder that does not count is one that gives way to Hearth's
+    /// spelling (`holder_giving_way`, E40): the disk holds both names.
     fn name_taken_locally(&self, op: &OpRow) -> EngineResult<bool> {
         let (Some(parent), Some(name)) = (op.target_parent, &op.target_name) else {
             return Ok(false);
         };
         let key = key_of_str(name, &self.cfg.volume);
-        Ok(self
-            .store
-            .local_child_by_key(parent, &key)?
-            .is_some_and(|o| o != op.node))
+        let Some(o) = self.store.local_child_by_key(parent, &key)? else {
+            return Ok(false);
+        };
+        Ok(o != op.node && self.holder_giving_way(op)? != Some(o))
+    }
+
+    /// E40: the device's own file that holds another spelling of the name a
+    /// new download gives, in a folder the device may not add to, on a
+    /// volume that holds both spellings (`plan::comes_down_beside`), and
+    /// that no operation acts on. Hearth's file goes beside it on the disk,
+    /// and when it is recorded there the holder gives up its node (the
+    /// disk's picture holds one item per name key) and stays on the disk
+    /// untouched, listed by its path.
+    fn holder_giving_way(&self, op: &OpRow) -> EngineResult<Option<NodeId>> {
+        let (Some(parent), Some(name)) = (op.target_parent, &op.target_name) else {
+            return Ok(None);
+        };
+        if op.kind != OpKind::Download {
+            return Ok(None);
+        }
+        let key = key_of_str(name, &self.cfg.volume);
+        let Some(o) = self.store.local_child_by_key(parent, &key)? else {
+            return Ok(None);
+        };
+        let (Some(holder), Some(hearth)) = (self.rec(o)?, self.rec(op.node)?) else {
+            return Ok(None);
+        };
+        let Some(mount) = self.mount_of(&hearth)? else {
+            return Ok(None);
+        };
+        if o == op.node
+            || !crate::plan::comes_down_beside(&holder, &hearth, name, &mount, &self.cfg.volume)
+            || self.nodes_in_flight(&self.store.ops()?)?.contains(&o)
+        {
+            return Ok(None);
+        }
+        Ok(Some(o))
     }
 
     fn mount_of(&self, rec: &NodeRecord) -> EngineResult<Option<crate::tree::MountRow>> {
@@ -1967,7 +2002,24 @@ impl<S: Store> Engine<S> {
             Err(e) => return fail(Fail::fs(&e)),
         };
         let s = Self::base_from(&l, Self::read_etag(op, rec));
-        Ok(Outcome::Done(vec![Write::PutLocal(l), Write::PutSynced(s)]))
+        let mut done = Vec::new();
+        if let Some(holder) = self.holder_giving_way(op)? {
+            // E40: the device's file under the other spelling gives up its
+            // node to Hearth's, which holds the name key from now on; the
+            // file stays on the disk as it is, listed by its path.
+            if let Some(path) = self.path(holder)? {
+                done.push(self.problem_write(
+                    Subject::Path(path),
+                    ProblemKind::ReadOnly,
+                    crate::plan::READ_ONLY_CREATE.into(),
+                    env.clock.now_ns(),
+                )?);
+            }
+            done.push(Write::DelNode(holder));
+        }
+        done.push(Write::PutLocal(l));
+        done.push(Write::PutSynced(s));
+        Ok(Outcome::Done(done))
     }
 
     /// Steps 5 and 6 of 3.7: what was replaced is examined. The synced
