@@ -311,6 +311,13 @@ pub struct Engine<S: Store> {
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
+    /// The names of the items the ignore rules leave out, per folder, by
+    /// their key under the volume's rules. An ignored item holds its name
+    /// on the disk like any other (R42: "ignored or not"), so the planner
+    /// reads these where it asks whether a name is free. In memory: a
+    /// start reads every folder before anything there is placed, and a
+    /// placement that meets one unknown fails `Exists` and reads again.
+    ignored_names: BTreeMap<NodeId, BTreeMap<crate::names::NameKey, String>>,
     // Planning and operations.
     with_problem: BTreeSet<NodeId>,
     /// Nodes listed as a name clash, by the node that holds the name: when
@@ -400,6 +407,7 @@ impl<S: Store> Engine<S> {
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
             ignored: BTreeMap::new(),
+            ignored_names: BTreeMap::new(),
             with_problem: BTreeSet::new(),
             blocked_on: BTreeMap::new(),
             refused_moves: BTreeSet::new(),
@@ -785,6 +793,7 @@ impl<S: Store> Engine<S> {
         self.hash_tries.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
+        self.ignored_names.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.split_deletes.remove(&n);

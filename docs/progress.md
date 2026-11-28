@@ -2,6 +2,40 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: R42's gap, an ignored item holds its name (core-fix)
+
+- R42: "who holds a name: any item on the disk in that folder ...
+  ignored or not". The planner saw only the items the scanner pictures,
+  so on NTFS a `THUMBS.DB` Hearth gave an item, or a new one Hearth made,
+  beside the device's ignored `Thumbs.db` was downloaded onto it, met
+  `Exists`, and was planned again for ever (the run never settled). Now
+  the scanner keeps the ignored names of each folder in memory
+  (`Engine::ignored_names`, by key under the volume's rules; refilled by
+  every read, and a start reads before it places), the planner reads
+  them (`Planner::ignored_holder`, in `check_local_target`,
+  `staying_holder` and R42's move into another folder), and the clash's
+  blocker is the folder, which the scanner plans again when its ignored
+  names change.
+- Tests (r42_r51.rs): `r42_clash_rename_onto_an_ignored_file` (the item
+  keeps `x.txt`, listed; its edit reaches Hearth's `THUMBS.DB`; when the
+  person removes `Thumbs.db` it takes Hearth's name) and
+  `r42_a_new_file_onto_an_ignored_name_waits`. Both fail on 95ecf3a (the
+  run does not settle).
+
+- R44, put right in the same commit: a folder Hearth deleted that holds
+  only folders kept for ignored files stays for the same reason and is
+  listed `kept_for_ignored` (3.14), not `holds_listed`. Found by the
+  20,000-case run of `random_changes_with_an_ignored_name_and_a_share`
+  on this commit's first form: the person moves `a`, holding an ignored
+  `.tmp`, into `b` while Hearth deletes both. Kept as
+  `props::regression_a_folder_holding_only_a_folder_kept_for_ignored_files`.
+  (Before R44 such a `b` was made again on Hearth, empty.) The words are
+  one constant, `plan::KEPT_FOR_IGNORED`.
+
+For the owners of crates/fs, crates/remote and crates/sim: `Planner::new`
+takes the ignored names after the ignore rules (internal to the core; no
+host calls it).
+
 ## 2026-11-28, night: R44, a folder that holds what cannot sync (core-fix)
 
 - R44 as ruled: a folder Hearth deleted that holds an item sync cannot

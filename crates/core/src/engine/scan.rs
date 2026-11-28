@@ -348,6 +348,9 @@ impl<S: Store> Engine<S> {
         // here and take no part in matching.
         let mut cands: Vec<(crate::fs::DirEntry, crate::names::NameKey, Kind)> = Vec::new();
         let mut ignored_here = 0u64;
+        // The ignored items' names here, by key: they hold their names on
+        // the disk like any item (R42), so the planner must see them.
+        let mut ignored_names_here = std::collections::BTreeMap::new();
         for e in entries {
             let child_path = path.join(&e.name);
             // The engine's own names are left alone, whatever the ignore
@@ -421,6 +424,9 @@ impl<S: Store> Engine<S> {
                 // under a name that a new rule ignores loses its picture
                 // without the file being touched.
                 ignored_here += 1;
+                if let Some(name) = e.name.as_str() {
+                    ignored_names_here.insert(key, name.to_owned());
+                }
                 continue;
             }
             cands.push((e, key, kind));
@@ -565,6 +571,18 @@ impl<S: Store> Engine<S> {
             self.ignored.remove(&dir);
         } else {
             self.ignored.insert(dir, ignored_here);
+        }
+        // A name an ignored item took or let go of may end or start a
+        // clash: the nodes listed for one are woken through the folder,
+        // which the planner names as their holder (R42).
+        let before = self.ignored_names.get(&dir).cloned().unwrap_or_default();
+        if before != ignored_names_here {
+            batch.push(Write::MarkDirty(dir));
+            if ignored_names_here.is_empty() {
+                self.ignored_names.remove(&dir);
+            } else {
+                self.ignored_names.insert(dir, ignored_names_here);
+            }
         }
         for (e, key, kind) in later {
             // New. If a mount's root belongs exactly here and has no local

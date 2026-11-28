@@ -394,3 +394,82 @@ fn r44_holds_an_item_kept_by_r42() {
         made_or_uploaded(&w, from)
     );
 }
+
+/// R42's gap: who holds a name is any item on the disk in that folder,
+/// "ignored or not". On NTFS the device's ignored `Thumbs.db` holds the
+/// name Hearth gives `x.txt` (`THUMBS.DB`, which the case-sensitive rule
+/// does not ignore on Hearth): the item keeps its name here, listed
+/// `name_clash`, its edit arrives in Hearth's `THUMBS.DB`, and the ignored
+/// file is untouched. Once the person removes the ignored file, the item
+/// takes Hearth's name.
+#[test]
+fn r42_clash_rename_onto_an_ignored_file() {
+    let (mut w, mut e) = synced(4204, VolumeRules::WINDOWS, &[(&["x.txt"], b"x")]);
+    w.fs.write(&["Thumbs.db"], b"litter");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.remote.client_move(&["x.txt"], &["THUMBS.DB"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["x.txt"]).as_deref(), Some(&b"x"[..]));
+    assert_eq!(
+        w.fs.read_file(&["Thumbs.db"]).as_deref(),
+        Some(&b"litter"[..])
+    );
+    assert!(w.fs.trash.is_empty());
+    assert!(
+        listed_at(&e, "x.txt").contains(&ProblemKind::NameClash),
+        "{:?}",
+        reasons(&e)
+    );
+    w.fs.write(&["x.txt"], b"x2");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["THUMBS.DB"]).as_deref(),
+        Some(&b"x2"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Thumbs.db"]).as_deref(),
+        Some(&b"litter"[..])
+    );
+    // The person removes the litter: the name is free, the item takes
+    // Hearth's name and nothing is listed.
+    w.fs.remove(&["Thumbs.db"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["THUMBS.DB"]).as_deref(), Some(&b"x2"[..]));
+    assert!(!w.fs.exists(&["x.txt"]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+}
+
+/// R42's gap, the arrival: a new `THUMBS.DB` on Hearth beside the
+/// device's ignored `Thumbs.db` waits on Hearth, listed `name_clash`
+/// (3.8), and the run settles: the download is not tried again and again
+/// against a name the disk holds.
+#[test]
+fn r42_a_new_file_onto_an_ignored_name_waits() {
+    let (mut w, mut e) = synced(4205, VolumeRules::WINDOWS, &[(&["a.txt"], b"a")]);
+    w.fs.write(&["Thumbs.db"], b"litter");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["THUMBS.DB"], b"from the web");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Thumbs.db"]).as_deref(),
+        Some(&b"litter"[..])
+    );
+    assert!(
+        kinds(&e).contains(&ProblemKind::NameClash),
+        "{:?}",
+        reasons(&e)
+    );
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r == "read"),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+}

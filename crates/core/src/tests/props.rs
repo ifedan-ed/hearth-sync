@@ -705,6 +705,22 @@ fn regression_a_new_file_deleted_while_hearth_made_one_of_its_name() {
     .expect("converges and loses nothing");
 }
 
+/// Regression, found by the local run of 20,000 cases (2026-11-28, with
+/// R44): the device moves `a`, holding an ignored `.tmp`, into `b` while
+/// Hearth deletes both. `b/moved` stays for its ignored file (3.14); `b`,
+/// holding only that, stays for the same reason and is listed
+/// `kept_for_ignored`, not `holds_listed`, and is not made again on Hearth.
+#[test]
+fn regression_a_folder_holding_only_a_folder_kept_for_ignored_files() {
+    let r = mixed_case(
+        0,
+        &[Change::Write(0, 2, 0), Change::MoveFolder(0, 1)],
+        &[Change::DeleteFolder(0), Change::DeleteFolder(1)],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
+
 /// Regression, from the build copy's CI (2026-11-24): on a
 /// case-insensitive volume Hearth moves `c/f.txt` to `a/F.txt` (one name
 /// with `a/f.txt` here, so it is listed and stays in `c`) and then deletes

@@ -616,6 +616,7 @@ fn one_file_share_decision(
     let problems = BTreeMap::new();
     let ignore = crate::ignore::IgnoreRules::new(&cfg.ignore).0;
     let next = std::cell::Cell::new(10);
+    let no_ignored = BTreeMap::new();
     let planner = crate::plan::Planner::new(
         &store,
         &cfg,
@@ -624,6 +625,7 @@ fn one_file_share_decision(
         &none,
         &none,
         &ignore,
+        &no_ignored,
         BTreeSet::new(),
         &none,
         250,

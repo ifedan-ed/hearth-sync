@@ -203,6 +203,7 @@ impl<S: Store> Engine<S> {
                 &self.absent_roots,
                 &unconfirmed,
                 &self.ignore,
+                &self.ignored_names,
                 in_flight,
                 &self.split_deletes,
                 name_max,

@@ -3736,7 +3736,7 @@ impl<S: Store> Engine<S> {
                 }
                 return fail(Fail::new(Failure::WaitForChange(
                     crate::tree::ProblemKind::KeptForIgnored,
-                    "kept: ignored files remain in it".into(),
+                    crate::plan::KEPT_FOR_IGNORED.into(),
                 )));
             }
             Err(e) => return fail(Fail::fs(&e)),

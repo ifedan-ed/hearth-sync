@@ -162,6 +162,7 @@ fn planner_pass(
     let listed = BTreeMap::new();
     let (ignore, _) = IgnoreRules::new(&cfg.ignore);
     let next = Cell::new(10_000_000_000);
+    let no_ignored = BTreeMap::new();
     let planner = Planner::new(
         store,
         &cfg,
@@ -170,6 +171,7 @@ fn planner_pass(
         &none,
         unconfirmed,
         &ignore,
+        &no_ignored,
         BTreeSet::new(),
         &none,
         250,

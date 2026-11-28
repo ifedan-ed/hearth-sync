@@ -194,6 +194,10 @@ pub struct Planner<'a> {
     pub unconfirmed: &'a BTreeSet<NodeId>,
     /// The compiled ignore rules.
     pub ignore: &'a IgnoreRules,
+    /// The names the ignored items on the disk hold, per folder, by key
+    /// under the volume's rules (the scanner's): an ignored item holds its
+    /// name like any other (R42).
+    pub ignored_names: &'a BTreeMap<NodeId, BTreeMap<NameKey, String>>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
     in_flight: RefCell<BTreeSet<NodeId>>,
@@ -254,6 +258,10 @@ pub struct Planner<'a> {
     aside_first: BTreeSet<NodeId>,
 }
 
+/// The words of a folder Hearth deleted that stays on the device because
+/// ignored files remain in it, or below it (3.14).
+pub const KEPT_FOR_IGNORED: &str = "kept: ignored files remain in it";
+
 /// The words of a mount that left (R6), on its folder.
 pub const NO_LONGER_SHARED: &str =
     "no_longer_shared: the local folder is kept as it is and not synced";
@@ -278,6 +286,7 @@ impl<'a> Planner<'a> {
         absent_roots: &'a BTreeSet<NodeId>,
         unconfirmed: &'a BTreeSet<NodeId>,
         ignore: &'a IgnoreRules,
+        ignored_names: &'a BTreeMap<NodeId, BTreeMap<NameKey, String>>,
         in_flight: BTreeSet<NodeId>,
         split_deletes: &'a BTreeSet<NodeId>,
         name_bytes_max: usize,
@@ -296,6 +305,7 @@ impl<'a> Planner<'a> {
             absent_roots,
             unconfirmed,
             ignore,
+            ignored_names,
             in_flight: RefCell::new(in_flight),
             split_deletes,
             name_bytes_max,
@@ -886,10 +896,11 @@ impl<'a> Planner<'a> {
                         // otherwise it stays where it is, listed the same.
                         let key = key_of_str(&lp.name, &self.cfg.volume);
                         let taken_there = p.parent != lp.parent
-                            && self
+                            && (self
                                 .store
                                 .local_child_by_key(parent, &key)?
-                                .is_some_and(|o| o != rec.node);
+                                .is_some_and(|o| o != rec.node)
+                                || self.ignored_holder(parent, &key).is_some());
                         if taken_there {
                             return Ok(Some(lp));
                         }
@@ -922,7 +933,12 @@ impl<'a> Planner<'a> {
     ) -> StoreResult<Option<(NodeId, String)>> {
         let key = key_of_str(name, &self.cfg.volume);
         let Some(o) = self.store.local_child_by_key(parent, &key)? else {
-            return Ok(None);
+            // An ignored item stays where it is, whatever happens: it is
+            // not Hearth's at all. Its folder stands for it as the blocker
+            // (the read that finds its name changed plans the folder).
+            return Ok(self
+                .ignored_holder(parent, &key)
+                .map(|n| (parent, n.to_owned())));
         };
         if o == rec.node {
             return Ok(None);
@@ -945,6 +961,16 @@ impl<'a> Planner<'a> {
                 .as_ref()
                 == Some(&o_place);
         Ok(stays.then_some((o, o_place.name)))
+    }
+
+    /// The name of an ignored item that holds `key` in the folder `parent`
+    /// on the disk, if one does (R42: who holds a name is any item on the
+    /// disk, "ignored or not").
+    fn ignored_holder(&self, parent: NodeId, key: &NameKey) -> Option<&str> {
+        self.ignored_names
+            .get(&parent)
+            .and_then(|names| names.get(key))
+            .map(String::as_str)
     }
 
     /// The name note R10 or R42 made for a node in this pass, if any.
@@ -1248,9 +1274,14 @@ impl<'a> Planner<'a> {
         let mut unknown = None;
         let mut leaving = None;
         let mut held = None;
+        // Whether every held item is a folder kept for ignored files: then
+        // this folder too stays for ignored files below it (3.14), and is
+        // listed as such.
+        let mut only_ignored_below = !holds_by_path;
         for c in kids {
             if self.held_by_device(c)? {
                 held = held.or(Some(c));
+                only_ignored_below &= self.problems.get(&c) == Some(&ProblemKind::KeptForIgnored);
                 continue;
             }
             match self.local_child_survives(c)? {
@@ -1275,6 +1306,12 @@ impl<'a> Planner<'a> {
         if held.is_some() || holds_by_path {
             if let Some(h) = held {
                 self.blockers.borrow_mut().insert(rec.node, h);
+            }
+            if only_ignored_below {
+                return Ok(Decision::Problem(
+                    ProblemKind::KeptForIgnored,
+                    KEPT_FOR_IGNORED.into(),
+                ));
             }
             return Ok(Decision::Problem(
                 ProblemKind::HoldsListed,
@@ -1868,6 +1905,16 @@ impl<'a> Planner<'a> {
         }
         let key = key_of_str(&place.name, &self.cfg.volume);
         let Some(o) = self.store.local_child_by_key(parent, &key)? else {
+            // An ignored item holds the name (R42: "ignored or not"): it is
+            // never moved or held to make room, so this one is the clash,
+            // and looks again when the folder's ignored names change.
+            if let Some(name) = self.ignored_holder(parent, &key) {
+                return Ok(self.clash(
+                    rec.node,
+                    parent,
+                    format!("the name is held on this device by {name:?}, which is not synced"),
+                ));
+            }
             // Free on disk; but another entry whose name is this name here
             // may be on its way to it. It goes first.
             return Ok(match self.claim(parent, key, rec.node) {
