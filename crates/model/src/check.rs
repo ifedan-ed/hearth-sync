@@ -40,8 +40,8 @@ use crate::listing::{Facts, History, Listings, Reason};
 use crate::name::nfc;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{
-    Condition, DeviceView, EngineAction, Event, ListedAt, Outcome, Request, RequestKind, RootState,
-    ServerView, Shared, Snapshot, Trace, Write, WriteOp,
+    Condition, DeviceView, EngineAction, Event, ListedAt, MountView, Outcome, Request, RequestKind,
+    RootState, ServerView, Shared, Snapshot, Trace, Write, WriteOp,
 };
 use crate::tree::{EntryId, Hash, Kind, PathTree, base_name, is_within, nfc_path, parent_path};
 
@@ -195,8 +195,10 @@ pub(crate) fn violation(
 pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     let mut out = Vec::new();
     out.extend(check_i1(trace));
+    out.extend(check_folder_deletes(trace));
     out.extend(check_i2(trace));
     out.extend(check_i3(trace));
+    out.extend(check_i3_epochs(trace));
     out.extend(check_i4_i5(trace));
     out.extend(check_i6(trace));
     out.extend(check_i7_quiescence(trace, cfg));
@@ -943,8 +945,11 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             windows.get(dev),
         ));
         let (hearth_before, hearth_after) = (&before.server.tree, &step.after.server.tree);
-        let changed =
-            !std::sync::Arc::ptr_eq(hearth_before, hearth_after) && hearth_before != hearth_after;
+        // (What Hearth's writes kept of each entry changes with them
+        // only: a refused write, whatever its refusal, changes nothing.)
+        let changed = (!std::sync::Arc::ptr_eq(hearth_before, hearth_after)
+            && hearth_before != hearth_after)
+            || before.server.kept != step.after.server.kept;
         let Some((_, w)) = carried_write(&step.event) else {
             if changed {
                 out.push(violation(
@@ -979,6 +984,249 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
             ));
         }
         out.extend(removed_unsynced(i, dev, w, before, trace.held(i, dev)));
+    }
+    out
+}
+
+/// I3 with the epoch on every write (sync-api 8.1, changelog (l); sync.md
+/// 3.11; the simulator's E30): "a write planned in a past a restore took
+/// away is refused 412 `epoch`, also when its etag is that of the restored
+/// entry", and the refusal "changes nothing".
+///
+/// A write's epochs are the `X-Hearth-Epoch` it carried ([`Write::epochs`]);
+/// a mount's present epoch is [`MountView::epoch`] in the snapshot before
+/// the step. The storages a write touches are the mount of its path and,
+/// for a move, the mount of its target. Checked:
+///
+/// - a write Hearth carried out that carried epochs named the present
+///   epoch of every mount it touches ("The write holds only if every
+///   storage it touches ... has one of the named epochs as its present
+///   epoch");
+/// - a write carried out without epochs came from a device that never
+///   sent them ("a device that has sent the header once is 428 without
+///   it, so a client cannot lose the protection by leaving the header out
+///   once");
+/// - a write refused 412 `epoch` carried epochs and missed the present
+///   epoch of a mount it touches (a refusal for an epoch that is present
+///   is no refusal the contract gives);
+/// - after a 412 `epoch`, the device sends no write that names the epoch
+///   it was refused for: "it drops the operation, and resyncs every mount
+///   whose epoch it sent ... before it plans anything there again", and
+///   the resync reads the listing, which carries the new epoch.
+///
+/// That a refused write changes nothing is `check_i3`'s rule for every
+/// engine step ("Hearth's files change only at a write Hearth carried
+/// out"), with what Hearth's writes kept. The resync without history that
+/// follows a 412 `epoch` is judged from the restore that made the epoch
+/// stale, the one way a storage's epoch changes in a trace (`admin
+/// restore`, or a restore under a device's write): every device is held to
+/// it from there to the next settled point (`check_i6`).
+#[must_use]
+pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // Devices that have sent the header at least once.
+    let mut sent_epochs: BTreeSet<&str> = BTreeSet::new();
+    // Per device, the epochs a 412 `epoch` refused it for.
+    let mut refused_for: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let Some((dev, request)) = request(&step.event) else {
+            continue;
+        };
+        let RequestKind::Write(w) = &request.kind else {
+            continue;
+        };
+        let before = trace.before(i);
+        let missing = stale_epochs(w, &before.server);
+        let mut report = |expected: &str, found: String| {
+            out.push(violation(
+                Guarantee::I3,
+                i,
+                Some(dev),
+                Some(&w.path),
+                expected.into(),
+                found,
+            ));
+        };
+        if let (Some(epochs), Some(old)) = (&w.epochs, refused_for.get(dev))
+            && let Some(again) = epochs.iter().find(|e| old.contains(e.as_str()))
+        {
+            report(
+                "after 412 `epoch`, no write on the past it was refused for: the mount resynced first (sync-api 6.8, 8.1)",
+                format!("a write that names {again:?} again"),
+            );
+        }
+        let carried = matches!(request.outcome, Outcome::Done | Outcome::AnswerLost);
+        match (&w.epochs, carried) {
+            (Some(_), true) if !missing.is_empty() => report(
+                "a write planned in a past a restore took away refused 412 `epoch` (sync-api 8.1, changelog (l))",
+                format!("carried out without the present epoch of {missing:?}"),
+            ),
+            (None, true) if sent_epochs.contains(dev) => report(
+                "a device that has sent `X-Hearth-Epoch` once refused 428 without it (sync-api 8.1)",
+                "a write without epochs carried out".into(),
+            ),
+            _ => {}
+        }
+        if matches!(&request.outcome, Outcome::Refused(412, code) if code == "epoch") {
+            if w.epochs.is_none() || missing.is_empty() {
+                report(
+                    "412 `epoch` only for a write that misses the present epoch of a storage it touches (sync-api 8.1)",
+                    format!("refused with epochs {:?}", w.epochs),
+                );
+            }
+            if let Some(epochs) = &w.epochs {
+                let present = present_epochs(w, &before.server);
+                refused_for.entry(dev).or_default().extend(
+                    epochs
+                        .iter()
+                        .filter(|e| !present.contains(e.as_str()))
+                        .map(String::as_str),
+                );
+            }
+        }
+        if w.epochs.is_some() {
+            sent_epochs.insert(dev);
+        }
+    }
+    out
+}
+
+/// The mounts write `w` touches (sync-api 8.1: "that of the mount the
+/// write is in, and for a move or a copy from one storage to another, that
+/// of the other storage too"), as present in `server`.
+fn touched_mounts<'a>(w: &Write, server: &'a ServerView) -> Vec<(&'a String, &'a MountView)> {
+    let mut paths = vec![nfc_path(&w.path)];
+    if let WriteOp::Move(to) = &w.op {
+        paths.push(nfc_path(to));
+    }
+    let mut out: Vec<(&String, &MountView)> = Vec::new();
+    for p in paths {
+        if let Some(m) = server.mount_of(&p)
+            && !out.iter().any(|(path, _)| *path == m.0)
+        {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// The present epochs of the mounts `w` touches.
+fn present_epochs<'a>(w: &Write, server: &'a ServerView) -> BTreeSet<&'a str> {
+    touched_mounts(w, server)
+        .into_iter()
+        .map(|(_, m)| m.epoch.as_str())
+        .collect()
+}
+
+/// The mounts `w` touches whose present epoch it did not name (all of
+/// them for a write without epochs).
+fn stale_epochs(w: &Write, server: &ServerView) -> Vec<String> {
+    touched_mounts(w, server)
+        .into_iter()
+        .filter(|(_, m)| w.epochs.as_ref().is_none_or(|e| !e.contains(&m.epoch)))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// "A person's delete or edit against what they saw is never undone", and
+/// its other half: nothing on Hearth is deleted that no person deleted.
+/// For a folder Hearth's versions and trash say nothing a content check
+/// could see (an empty folder has none), so it is checked by itself: a
+/// folder a device deletes on Hearth (`DeleteFolder`, carried out) is one
+/// that device's person deleted, or took out of sync by a rename to a
+/// name outside sync (R21 part 2), or made a file, or one inside such a
+/// folder, since the last settled point (the simulator's E33: a folder
+/// the engine had made was lost to a power cut, and the engine read its
+/// absence as the person's delete).
+///
+/// The folder is known by its entry (R50): the person's act names a path
+/// on the disk, which is followed back through the person's own renames
+/// since the last settled point to the device's synced rows; every row at
+/// or below one of those places is an entry the person removed. (The
+/// rulings that make a folder go with its delete are of the same kind: a
+/// folder deleted only with the person's folder above it, R8's move out of
+/// it notwithstanding, is inside that folder; a share's leaving deletes
+/// nothing on Hearth.)
+#[must_use]
+pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // Per device, since the last settled point: its person's renames, in
+    // order (NFC), and the entries its person removed.
+    let mut renames: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+    let mut removed: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        match &step.event {
+            Event::Settled => {
+                renames.clear();
+                removed.clear();
+            }
+            Event::Person {
+                side: Side::Device(d),
+                act,
+                applied: true,
+            } => {
+                let before = trace.before(i);
+                let volume = trace.scenario.device(d).map(|spec| spec.volume);
+                let gone = match act {
+                    Act::Delete { path } | Act::Retype { path, .. } => Some(path),
+                    Act::Rename { from, to }
+                        if volume.is_some_and(|v| outside_sync(&step.after.server.tree, to, v)) =>
+                    {
+                        Some(from)
+                    }
+                    _ => None,
+                };
+                if let (Some(path), Some(dv)) = (gone, before.device(d)) {
+                    let mut places = vec![nfc_path(path)];
+                    for (from, to) in renames.get(d.as_str()).into_iter().flatten().rev() {
+                        let at = places.last().cloned().unwrap_or_default();
+                        if is_within(&at, to) {
+                            let below: Vec<&str> =
+                                at.split('/').skip(to.split('/').count()).collect();
+                            places.push(
+                                std::iter::once(from.as_str())
+                                    .chain(below)
+                                    .collect::<Vec<_>>()
+                                    .join("/"),
+                            );
+                        }
+                    }
+                    let ids = removed.entry(d.as_str()).or_default();
+                    for (row, id) in &dv.synced.ids {
+                        if places.iter().any(|p| is_within(&nfc_path(row), p)) {
+                            ids.insert(*id);
+                        }
+                    }
+                }
+                if let Act::Rename { from, to } = act {
+                    renames
+                        .entry(d.as_str())
+                        .or_default()
+                        .push((nfc_path(from), nfc_path(to)));
+                }
+            }
+            _ => {}
+        }
+        let Some((dev, w)) = carried_write(&step.event) else {
+            continue;
+        };
+        if w.op != WriteOp::DeleteFolder {
+            continue;
+        }
+        let Some(entry) = w.entry else {
+            continue;
+        };
+        if !removed.get(dev).is_some_and(|ids| ids.contains(&entry)) {
+            out.push(violation(
+                Guarantee::I1,
+                i,
+                Some(dev),
+                Some(&w.path),
+                "a folder a device deletes on Hearth is one its person deleted (or one inside it)"
+                    .into(),
+                "a folder deleted that its person did not delete".into(),
+            ));
+        }
     }
     out
 }

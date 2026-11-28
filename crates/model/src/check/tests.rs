@@ -34,6 +34,8 @@ struct World {
     paused: Option<&'static str>,
     root: RootState,
     time: i64,
+    /// Every mount's present epoch ("" in a test that does not look).
+    epoch: &'static str,
 }
 
 fn kind(content: &str) -> Kind {
@@ -76,6 +78,7 @@ impl World {
             trash: true,
             versions: true,
             perms: perms::ALL,
+            epoch: self.epoch.into(),
         };
         let mut mounts = BTreeMap::from([(String::new(), all.clone())]);
         if let Some((trash, versions)) = self.team {
@@ -85,6 +88,7 @@ impl World {
                     trash,
                     versions,
                     perms: perms::ALL,
+                    epoch: self.epoch.into(),
                 },
             );
         }
@@ -219,6 +223,7 @@ fn write(
         entry,
         condition,
         before: before.map(str::to_string),
+        epochs: None,
     })
 }
 
@@ -1997,4 +2002,192 @@ fn r8_is_judged_by_what_the_engine_observed() {
     };
     assert_eq!(about_c1(&deleted_alone_then_with_folder(false)), 0);
     assert_eq!(about_c1(&deleted_alone_then_with_folder(true)), 1);
+}
+
+/// A replace of `f` (entry 1, `c1` to `c2`) carrying `epochs`.
+fn replace_on(epochs: Option<&[&str]>) -> RequestKind {
+    RequestKind::Write(Write {
+        op: WriteOp::Replace,
+        path: "f".into(),
+        entry: Some(1),
+        condition: Some(version("c1")),
+        before: Some("c1".into()),
+        epochs: epochs.map(|e| e.iter().map(|x| (*x).to_string()).collect()),
+    })
+}
+
+/// Contract (l), sync-api 8.1: a write carried out names the present
+/// epoch of its storage; one refused 412 `epoch` missed it and changed
+/// nothing; after it the device writes nothing on that past again; a
+/// device that sent the header once is not carried out without it.
+#[test]
+fn l_the_epoch_on_every_write() {
+    let start = World {
+        hearth: vec![("f", "c1", 1)],
+        disk: vec![("f", "c2")],
+        synced: vec![("f", "c1", 1)],
+        epoch: "e1",
+        ..World::default()
+    };
+    let replaced = World {
+        hearth: vec![("f", "c2", 1)],
+        kept: vec![(1, "c1")],
+        synced: vec![("f", "c2", 1)],
+        ..start.clone()
+    };
+    let refused = Outcome::Refused(412, "epoch".into());
+    // Kept: the present epoch, carried out; a stale one, refused.
+    clean(
+        &trace(
+            &start,
+            vec![(sends(replace_on(Some(&["e1"]))), replaced.clone())],
+        ),
+        Guarantee::I3,
+    );
+    clean(
+        &trace(
+            &start,
+            vec![(
+                sends_with(replace_on(Some(&["e0"])), refused.clone()),
+                start.clone(),
+            )],
+        ),
+        Guarantee::I3,
+    );
+    // Broken: a stale epoch carried out (E30).
+    one(
+        &trace(
+            &start,
+            vec![(sends(replace_on(Some(&["e0"]))), replaced.clone())],
+        ),
+        Guarantee::I3,
+        "a write planned in a past a restore took away refused 412",
+    );
+    // Broken: a refusal for an epoch that is present.
+    one(
+        &trace(
+            &start,
+            vec![(
+                sends_with(replace_on(Some(&["e1"])), refused.clone()),
+                start.clone(),
+            )],
+        ),
+        Guarantee::I3,
+        "412 `epoch` only for a write that misses",
+    );
+    // Broken: the refused write changed what Hearth kept.
+    let kept_anyway = World {
+        kept: vec![(1, "c1")],
+        ..start.clone()
+    };
+    one(
+        &trace(
+            &start,
+            vec![(
+                sends_with(replace_on(Some(&["e0"])), refused.clone()),
+                kept_anyway,
+            )],
+        ),
+        Guarantee::I3,
+        "only by a write Hearth carried out",
+    );
+    // Broken: sent again on the past it was refused for.
+    one(
+        &trace(
+            &start,
+            vec![
+                (
+                    sends_with(replace_on(Some(&["e0"])), refused.clone()),
+                    start.clone(),
+                ),
+                (
+                    sends_with(replace_on(Some(&["e0"])), refused),
+                    start.clone(),
+                ),
+            ],
+        ),
+        Guarantee::I3,
+        "no write on the past it was refused for",
+    );
+    // Broken: the header left out after it was sent once, carried out.
+    one(
+        &trace(
+            &start,
+            vec![
+                (
+                    sends_with(
+                        replace_on(Some(&["e0"])),
+                        Outcome::Refused(412, "epoch".into()),
+                    ),
+                    start.clone(),
+                ),
+                (sends(replace_on(None)), replaced),
+            ],
+        ),
+        Guarantee::I3,
+        "refused 428 without it",
+    );
+}
+
+/// The simulator's E33 (the lead's rule for the model): a folder a device
+/// deletes on Hearth is one its person deleted. An empty folder has no
+/// content for the other checks to miss, so it is judged by its entry.
+/// Broken: the folder `e` was lost to a power cut (the root vanished and
+/// came back without it) and the engine deleted it on Hearth. Kept: the
+/// person deleted it.
+#[test]
+fn e33_a_folder_deleted_on_hearth_is_one_its_person_deleted() {
+    let start = World {
+        hearth: vec![("e", "", 5)],
+        disk: vec![("e", "")],
+        synced: vec![("e", "", 5)],
+        ..World::default()
+    };
+    let lost = World {
+        disk: vec![],
+        ..start.clone()
+    };
+    let deleted = World {
+        hearth: vec![],
+        disk: vec![],
+        synced: vec![],
+        ..start.clone()
+    };
+    let delete_e = || {
+        sends(write(
+            WriteOp::DeleteFolder,
+            "e",
+            Some(5),
+            Some(Condition::UnchangedSince),
+            None,
+        ))
+    };
+    one(
+        &trace(
+            &start,
+            vec![
+                (fault(FaultOp::RootVanish), start.clone()),
+                (fault(FaultOp::RootBack), lost),
+                (delete_e(), deleted.clone()),
+            ],
+        ),
+        Guarantee::I1,
+        "one its person deleted",
+    );
+    let person_deletes = Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act: Act::Delete { path: "e".into() },
+        applied: true,
+    };
+    let after_act = World {
+        disk: vec![],
+        ..start.clone()
+    };
+    clean(
+        &trace(
+            &start,
+            vec![(person_deletes, after_act), (delete_e(), deleted)],
+        ),
+        Guarantee::I1,
+    );
 }

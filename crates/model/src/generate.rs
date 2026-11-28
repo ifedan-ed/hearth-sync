@@ -806,7 +806,24 @@ impl Gen {
                 if restored {
                     self.world = self.at_settle.clone();
                 }
-                self.ops.push(Op::Admin(op));
+                // Half the restores fall between a device's plan and its
+                // write: the device's edit is planned on Hearth as it was
+                // and arrives after the restore (contract (l), the
+                // simulator's E30). From the second stream, so that the
+                // first one's scenarios stay as they were.
+                let under_write = if restored && self.second.chance(50) {
+                    self.existing(false)
+                } else {
+                    None
+                };
+                if let Some(path) = under_write {
+                    let d = self.device();
+                    self.fault(&d, FaultOp::RestoreUnderWrite);
+                    let content = self.content();
+                    self.push(Side::Device(d), Act::Edit { path, content });
+                } else {
+                    self.ops.push(Op::Admin(op));
+                }
                 if restored {
                     return After::Confirm;
                 }
