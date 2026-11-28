@@ -23,12 +23,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use hearth_sync_core::MemStore;
-use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
+use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
 use hearth_sync_core::tree::{
     ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, Side, TransferRow,
+    RecoveredRow, Side, SwapMemberRow, TransferRow,
 };
 
 /// The in-memory store with a kill switch.
@@ -97,6 +97,9 @@ impl Store for SimStore {
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>> {
         self.inner.transfer(op)
     }
+    fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>> {
+        self.inner.swap_members(op)
+    }
     fn problems(&self) -> StoreResult<Vec<ProblemRow>> {
         self.inner.problems()
     }
@@ -132,6 +135,9 @@ impl Store for SimStore {
     }
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
         self.inner.mass_counted_nodes(mount, side)
+    }
+    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
+        self.inner.removal_approval(node)
     }
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {
         if self.dead.get() {

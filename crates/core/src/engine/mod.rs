@@ -53,7 +53,7 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::{ConflictRow, OpState, ProblemKind, ProblemRow, Subject};
+use crate::tree::{ConflictRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject};
 
 /// What one step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -324,13 +324,17 @@ pub struct Engine<S: Store> {
     /// Failed adoptions of orphan temps so far, for the backoff.
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
-    /// Nodes listed `no_trash` whose removal the person chose to make for
-    /// good (`remove_without_trash`): the next removal or replace of each
-    /// unlinks what it takes away instead of asking the computer's trash.
-    /// In memory: after a restart the item is listed again and the person
-    /// asked again, which removes nothing meanwhile.
-    remove_for_good: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
+    /// Members of a circle whose last carrying through Hearth was refused
+    /// at their move (R53 point 3): in that circle, one of them steps aside
+    /// first next time. In memory: after a restart the engine's own choice
+    /// (the lowest node) is as good, only possibly one round slower.
+    swap_refused: BTreeSet<NodeId>,
+    /// The first refusal of a `SwapRemote` that is going back, to be
+    /// handled as a single move's once every answered move is undone (R53
+    /// point 4). In memory: after a restart the members are planned again
+    /// instead, which finds the refusal again if its cause stands.
+    swap_refusal: BTreeMap<OpId, exec::SwapRefusal>,
     /// Why an upload now aborting its session was given up, when it is to
     /// be listed after the abort (R26). In memory: after a restart the
     /// node is planned again instead, and listed again if the cause stands.
@@ -403,8 +407,9 @@ impl<S: Store> Engine<S> {
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
-            remove_for_good: BTreeSet::new(),
             runtime: BTreeMap::new(),
+            swap_refused: BTreeSet::new(),
+            swap_refusal: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
             mass_approved: None,
@@ -482,7 +487,7 @@ impl<S: Store> Engine<S> {
             Ok(StepOutcome::Worked)
         } else {
             if self.stage == Stage::Running {
-                self.end_mass_counting_if_settled()?;
+                self.count_ahead_again_if_settled()?;
             }
             Ok(StepOutcome::Idle {
                 wake_at: self.next_wake(env.clock.now_ns())?,
@@ -680,19 +685,32 @@ impl<S: Store> Engine<S> {
     /// removal, or the replace that waited for it, now goes on and unlinks
     /// what it takes away. Only for an item so listed; the engine never
     /// chooses this itself. Between steps.
+    ///
+    /// The decision is stored with the hash of the content listed (the
+    /// file at its name, which the trash refused), so it outlives a
+    /// restart, and applies to that content alone: a file that changed
+    /// since is asked about again.
     pub fn remove_without_trash(&mut self, node: NodeId) -> EngineResult<()> {
         let listed = self
             .store
             .problems()?
             .into_iter()
             .any(|p| p.subject == Subject::Node(node) && p.kind == ProblemKind::NoTrash);
-        if !listed {
+        let content = self
+            .store
+            .node(node)?
+            .and_then(|r| r.local)
+            .and_then(|l| l.hash);
+        let (true, Some(content)) = (listed, content) else {
             return Ok(());
-        }
-        self.remove_for_good.insert(node);
-        let mut b = vec![Write::MarkDirty(node)];
-        self.clear_problem(node, &mut b);
-        self.commit(b)
+        };
+        // The listing stays until the removal is done (E35): until then the
+        // old file is still at its name and, for a replace, Hearth's new
+        // content still waits, and a judge at any moment must find why.
+        self.commit(vec![
+            Write::PutRemovalApproval(node, content),
+            Write::MarkDirty(node),
+        ])
     }
 
     /// Syncs a folder again.
@@ -772,7 +790,7 @@ impl<S: Store> Engine<S> {
         self.split_deletes.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
-        self.remove_for_good.remove(&n);
+        self.swap_refused.remove(&n);
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes
@@ -914,6 +932,23 @@ impl<S: Store> Engine<S> {
         self.ids.node += 1;
         self.ids.changed = true;
         n
+    }
+
+    /// Every node an operation of the journal acts on: each operation's
+    /// node, and every member of a `SwapRemote` (R53 point 3: none is
+    /// planned on its own while the operation is in the journal), but of
+    /// one `Interrupted`, which keeps its first member alone.
+    fn nodes_in_flight(&self, ops: &[OpRow]) -> EngineResult<BTreeSet<NodeId>> {
+        let mut out = BTreeSet::new();
+        for o in ops {
+            out.insert(o.node);
+            if o.kind == OpKind::SwapRemote && o.state != OpState::Interrupted {
+                for m in self.store.swap_members(o.id)? {
+                    out.insert(m.node);
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn alloc_op(&mut self) -> OpId {

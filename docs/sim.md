@@ -278,6 +278,12 @@ Rules of the judging that the review of 2026-11-27 asked for:
   (`World::step`): faults falling into them happen and are counted, a
   crash there is a crash, and they are judged for I1 to I6 as well as
   for quiet; a pause there is I7 (N5).
+- One item under two paths (docs/model-needs.md): a listed item whose
+  device path differs from its Hearth path is compared through the pair,
+  Hearth's subtree below the device's, and the listing excuses the item
+  at its device path; two of Hearth's items compared at one device path
+  are a finding (I8). Not for `SwapInterrupted`, whose device place
+  Hearth holds for another item: it excuses both subtrees.
 - A listing excuses its own item, and below it only what its kind names
   (`judge::excused_below`): the whole subtree for a name the other side
   cannot hold, a share that left (its folder alone is `MountGone`), a
@@ -420,6 +426,9 @@ words, which the model does not know:
     expect listed "<device>" <path> <ProblemKind>
     expect lists-nothing "<device>"
     expect sent|never-sent "<device>" <request name>
+    expect sent-in-round|never-sent-in-round "<device>" <request name>
+                                            counted from the settled point
+                                            before the last one
     expect paused "<device>" <word>         root, instance, mass_change,
                                             signed_out, client_refused,
                                             api_version
@@ -759,6 +768,7 @@ its `Remote` (sign-in, tokens, events), or the real server's inside.
 | R35: `owner` | waiting for the engine's `MountInfo` | - |
 | R36: events | nothing here: the runner wakes a quiet device when Hearth changed, as an open wait would | - |
 | R37: a change of kind, a removal behind Hearth's back | `admin backend-retype` (a `deleted` marker, then a new id, consecutive numbers); `admin backend-delete` (`deleted`, also where there is a trash) | `rulings/r37-removed-behind-hearths-back` (the copy is in the computer's trash, R52), `rulings/r37-kind-changed-behind-hearths-back`; I1 |
+| R53: a circle of names carried through on Hearth by one transient name | nothing here: three ordinary moves by id with their conditions | every step: no base this device records has the name its own swaps give (` (swap <device>, `), unless its history was lost (a lost database, a restored or rebuilt Hearth: point 6); `SwapInterrupted` is true only where Hearth has the item's entry under this device's transient name and the item's place on the device is held on Hearth (once it is free the engine moves it there); at a settled point every such name on Hearth is listed so (R15 as point 7 amends it, judge `R15`); a member of a circle waits with the refusal any member met (point 4: the listing's refusal is looked for at every member's place, the circle followed by entry id). `rulings/r53-swap-two-folders`, `-rotate-three`, `-swap-locked`, `-rotate-three-locked`, `-swap-seen`, and the families `r53-swap-killed-<n>` (the process killed at each request in turn) and `r53-swap-cut-<n>` (the power cut at each disk call). swap-last-refused and swap-renamed-on-web need a fault at the transient name, which a scenario cannot name before the engine picks it, and swap-seen-unholdable a volume that refuses the name, which no simulated volume does: the core's own tests (crates/core/src/tests/r53.rs) have them. The race picks among every member of a swap in flight (the store's `swap_members`), not the operation's first node alone |
 | R52: no copies on a device; the computer's trash where Hearth keeps nothing | the server's record of what its writes kept (`server.kept`) and of what a backend act replaced on a mount with versions (the accepted risk); the disk's trash, its no-trash switch per volume or per place, and Remove | I1 and I2 as AGENTS.md has them since R52, and no file kept in `.hearthsync/` but the marker, the temporary places and `recovered/` (judge R52); the plan's tests as `rulings/r52-replace-synced`, `r52-unseen-edit-then-trash`, `r52-outside-delete-and-replace`, `r52-behind-the-back-edit`, `r52-no-trash`, `r52-no-trash-for-one-place`, `r52-mass-delete-from-web`, with `rulings/r37-removed-behind-hearths-back` (behind-the-back-remove) and `world/trash-emptied-after-a-delete` (trash-outlived); held-migrated is the engine's own test |
 | R38: `replace.ifHash` | nothing here: neither the engine's `MoveRequest` nor this server has `replace` | - |
 | R39: times on an S3 primary store | `mtime` is the writer's on every write, and the no-change write holds (`hearth::tests::the_same_write_again_changes_nothing`) | - |

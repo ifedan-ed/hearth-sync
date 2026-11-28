@@ -79,6 +79,9 @@ use crate::tree::{
 use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod swap;
+pub(super) use swap::SwapRefusal;
+
 /// What one step of an operation came to.
 enum Outcome {
     /// A durable point was reached; these writes record it.
@@ -286,6 +289,24 @@ pub(super) fn flush_rename(env: &mut Env<'_>, from: &LocalPath, to: &LocalPath) 
     Ok(())
 }
 
+/// Makes a folder (one level) and makes it durable in the folder it is in
+/// (E33, the E28 family): a file system commits a new entry with the
+/// folder that holds it, so without the flush a power cut takes away a
+/// folder already recorded as synced, and the next start reads it as
+/// deleted by the person and deletes it on Hearth. `Exists` is returned as
+/// the disk gives it, after the flush: a folder an earlier try made and
+/// did not flush is made durable all the same. The caller records the
+/// folder only after this returns.
+pub(super) fn mkdir_durably(env: &mut Env<'_>, path: &LocalPath) -> FsResult<()> {
+    let made = env.fs.mkdir(path);
+    if matches!(made, Ok(()) | Err(FsError::Exists))
+        && let Some(parent) = path.parent()
+    {
+        env.fs.sync_dir(&parent)?;
+    }
+    made
+}
+
 /// Removes one of the engine's temp files for good and makes the removal
 /// durable (E29): the file goes, then the folder it was in is flushed. A
 /// file system commits a removal with the folder it leaves, so without the
@@ -479,6 +500,7 @@ impl<S: Store> Engine<S> {
             OpKind::DeleteRemoteFolder => self.op_delete_remote_folder(env, &op)?,
             OpKind::ConflictAsideLocal => self.op_aside_local(env, &op)?,
             OpKind::ConflictAsideRemote => self.op_aside_remote(env, &op)?,
+            OpKind::SwapRemote => self.op_swap_remote(env, op.clone())?,
         };
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
@@ -1291,7 +1313,7 @@ impl<S: Store> Engine<S> {
             };
             let echo = orec.local.is_none()
                 && orec.synced.is_none()
-                && !self.store.ops()?.iter().any(|op| op.node == o);
+                && !self.nodes_in_flight(&self.store.ops()?)?.contains(&o);
             let Some(orow) = orec.remote.filter(|_| echo) else {
                 return Ok(false);
             };
@@ -1327,7 +1349,7 @@ impl<S: Store> Engine<S> {
         let date = format_date(env.clock.now_ns().div_euclid(1_000_000_000));
         let dir = layout::recovered_dir().join(&LocalName(date.into_bytes()));
         for d in [layout::recovered_dir(), dir.clone()] {
-            match env.fs.mkdir(&d) {
+            match mkdir_durably(env, &d) {
                 Ok(()) | Err(FsError::Exists) => {}
                 Err(e) => return Err(e),
             }
@@ -1623,7 +1645,7 @@ impl<S: Store> Engine<S> {
             OpState::Swapping | OpState::Swapped => self.download_in_window(env, op, &rec),
             OpState::Trashing => self.download_to_trash(env, op, &rec),
             OpState::Restoring => self.download_unswap(env, op, &rec),
-            OpState::Finishing | OpState::Aborting => fail(Fail::replan()),
+            OpState::Finishing | OpState::Aborting | OpState::Interrupted => fail(Fail::replan()),
         }
     }
 
@@ -1826,7 +1848,7 @@ impl<S: Store> Engine<S> {
                     || (old_hash.is_some()
                         && rec.synced.as_ref().is_some_and(|s| s.hash == old_hash));
                 if is_synced || old_hash == new_hash {
-                    return self.download_take_away(env, op, rec, old_hash == new_hash);
+                    return self.download_take_away(env, op, rec, old_hash, old_hash == new_hash);
                 }
                 let Some(parent) = l.parent else {
                     return fail(Fail::replan());
@@ -1910,7 +1932,6 @@ impl<S: Store> Engine<S> {
         l: &LocalRow,
         target: &LocalPath,
     ) -> FsResult<Batch> {
-        self.remove_for_good.remove(&op.node);
         let new_l = self.fresh_local(
             env,
             op.node,
@@ -1932,13 +1953,16 @@ impl<S: Store> Engine<S> {
     /// the very content that replaced it), is taken away (3.7, R52): the
     /// swap is made durable first; then it is removed where Hearth keeps
     /// what it replaced (a mount with versions; an identical replacement
-    /// loses nothing; the person's Remove of a `no_trash` listing), and
-    /// otherwise moved to the computer's trash (`Trashing`).
+    /// loses nothing; the person's Remove of a `no_trash` listing for this
+    /// very content, `taken`), and otherwise moved to the computer's trash
+    /// (`Trashing`). The person's Remove leaves the store in the batch
+    /// that uses it or finds it was for another content.
     fn download_take_away(
         &mut self,
         env: &mut Env<'_>,
         mut op: OpRow,
         rec: &NodeRecord,
+        taken: Option<Hash>,
         identical: bool,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
@@ -1950,17 +1974,23 @@ impl<S: Store> Engine<S> {
         if let Err(e) = flush_rename(env, &temp, &target) {
             return fail(Fail::fs(&e));
         }
-        if mount.versions || identical || self.remove_for_good.contains(&op.node) {
+        let (approved, approval) = self.removal_approval(op.node, taken)?;
+        if mount.versions || identical || approved {
             if let Err(e) = remove_temp_durably(env, &temp) {
                 return fail(Fail::fs(&e));
             }
             return match self.download_done_writes(env, &op, rec, &l, &target) {
-                Ok(w) => Ok(Outcome::Done(w)),
+                Ok(mut w) => {
+                    w.extend(approval);
+                    Ok(Outcome::Done(w))
+                }
                 Err(e) => fail(Fail::fs(&e)),
             };
         }
         op.state = OpState::Trashing;
-        self.commit(vec![Write::PutOp(op.clone())])?;
+        let mut b = vec![Write::PutOp(op.clone())];
+        b.extend(approval);
+        self.commit(b)?;
         self.download_to_trash(env, op, rec)
     }
 
@@ -2090,7 +2120,8 @@ impl<S: Store> Engine<S> {
         if self.name_taken_locally(op)? {
             return fail(Fail::replan().rescan(op.target_parent));
         }
-        match env.fs.mkdir(&path) {
+        // Durable in its parent before it is recorded (E33).
+        match mkdir_durably(env, &path) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::replan().rescan(op.target_parent)),
             Err(e) => return fail(Fail::fs(&e)),
@@ -2465,8 +2496,7 @@ impl<S: Store> Engine<S> {
             },
             Kind::Folder => None,
         };
-        let busy: std::collections::BTreeSet<NodeId> =
-            self.store.ops()?.iter().map(|o| o.node).collect();
+        let busy = self.nodes_in_flight(&self.store.ops()?)?;
         for c in self.store.remote_children(&parent)? {
             let Some(crec) = self.store.node(c)? else {
                 continue;
@@ -3311,14 +3341,30 @@ impl<S: Store> Engine<S> {
         if let Err(e) = flush_rename(env, path, &temp) {
             return fail(Fail::fs(&e));
         }
-        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {
+        let (approved, approval) = self.removal_approval(op.node, content)?;
+        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, content) {
+            true
+        } else {
+            match self.a_current_file_holds(env, rec, content) {
+                Ok(k) => k,
+                Err(f) => return Ok(Outcome::Fail(f)),
+            }
+        };
+        if kept {
             if let Err(e) = remove_temp_durably(env, &temp) {
                 return fail(Fail::fs(&e));
             }
-            return Ok(Outcome::Done(self.delete_done_writes(op.node, rec, l)));
+            let mut b = self.delete_done_writes(op.node, rec, l);
+            if rec.remote.is_some() {
+                // With the node, `DelNode` takes the approval too.
+                b.extend(approval);
+            }
+            return Ok(Outcome::Done(b));
         }
         op.state = OpState::Trashing;
-        self.commit(vec![Write::PutOp(op.clone())])?;
+        let mut b = vec![Write::PutOp(op.clone())];
+        b.extend(approval);
+        self.commit(b)?;
         self.delete_to_trash(env, op, rec, l, path)
     }
 
@@ -3327,21 +3373,60 @@ impl<S: Store> Engine<S> {
     /// computer's trash (3.7, R52): Hearth's trash took the entry (a
     /// `trashed` marker, R37; never the mount's flag), or a current file
     /// of the entry holds this very content (the person stopped syncing
-    /// the folder, 3.13). Or the person chose Remove for a `no_trash`
-    /// listing. Every other removal (a `deleted` marker, a mount without
-    /// a trash, a listing that lacked the entry) goes to the trash.
-    fn hearth_keeps_what_a_delete_takes(
-        &self,
-        op: &OpRow,
-        rec: &NodeRecord,
-        content: Option<Hash>,
-    ) -> bool {
+    /// the folder, 3.13). Every other removal (a `deleted` marker, a mount
+    /// without a trash, a listing that lacked the entry) goes to the trash,
+    /// unless the person chose Remove for it (`removal_approval`).
+    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, content: Option<Hash>) -> bool {
         let trashed = rec.synced.as_ref().is_some_and(|s| s.trashed.is_some());
         let current = rec
             .remote
             .as_ref()
             .is_some_and(|r| r.hash.is_some() && r.hash == content);
-        trashed || current || self.remove_for_good.contains(&op.node)
+        trashed || current
+    }
+
+    /// Whether one of Hearth's current files in the node's mount holds this
+    /// content, asked of Hearth (the hash check, section 12: current files
+    /// only), for a removal that the pictures alone would send to the
+    /// computer's trash (E34). A file the web renamed into a name the
+    /// device ignores is such a case: its entry left this node for one of
+    /// its own (R21 part 2), and Hearth's current file holds the content,
+    /// so nothing is lost by unlinking it (I1: "among Hearth's current
+    /// files"). A failure 3.10 retries is retried; any other answer counts
+    /// as "not held", which only sends the file to the trash.
+    fn a_current_file_holds(
+        &self,
+        env: &mut Env<'_>,
+        rec: &NodeRecord,
+        content: Option<Hash>,
+    ) -> Result<bool, Box<Fail>> {
+        let Some(h) = content else {
+            return Ok(false);
+        };
+        match env.remote.hashes_have(&rec.mount, &[h]) {
+            Ok(have) => Ok(have.iter().any(|x| x.hash == h)),
+            Err(e) => match classify_remote(&e) {
+                Failure::Retry { .. } | Failure::Stop(_) => Err(Box::new(Fail::remote(&e))),
+                Failure::WaitForChange(..) | Failure::Replan => Ok(false),
+            },
+        }
+    }
+
+    /// Whether the person chose Remove (3.7, R52) for exactly the content a
+    /// removal or a replace of the node is about to take away, and the
+    /// write that removes the person's Remove from the store when there is
+    /// one: it is used now, or it was for a content that has changed since
+    /// (that one is asked about again). Read from the store, so the
+    /// person's decision outlives a restart.
+    fn removal_approval(
+        &self,
+        node: NodeId,
+        taken: Option<Hash>,
+    ) -> EngineResult<(bool, Option<Write>)> {
+        let Some(h) = self.store.removal_approval(node)? else {
+            return Ok((false, None));
+        };
+        Ok((taken == Some(h), Some(Write::DelRemovalApproval(node))))
     }
 
     /// Step 3 of a removal, where Hearth keeps nothing of it: the examined
@@ -3484,7 +3569,6 @@ impl<S: Store> Engine<S> {
     /// file's local picture and base go (the node with them when Hearth
     /// holds nothing of it), and its folder is planned again.
     fn delete_done_writes(&mut self, n: NodeId, rec: &NodeRecord, l: &LocalRow) -> Batch {
-        self.remove_for_good.remove(&n);
         let mut b = vec![Write::DelLocal(n), Write::DelSynced(n)];
         if rec.remote.is_none() {
             b.push(Write::DelNode(n));
@@ -3637,13 +3721,13 @@ impl<S: Store> Engine<S> {
             }
         }
         let removed: std::collections::BTreeSet<NodeId> = order.iter().copied().collect();
-        let busy: std::collections::BTreeSet<NodeId> = self
+        let others: Vec<OpRow> = self
             .store
             .ops()?
-            .iter()
+            .into_iter()
             .filter(|o| o.id != op.id)
-            .map(|o| o.node)
             .collect();
+        let busy = self.nodes_in_flight(&others)?;
         let mut b = Vec::new();
         for n in order.iter().rev() {
             b.push(Write::DelRemote(*n));

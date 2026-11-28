@@ -125,22 +125,44 @@ the engine's own in its folder on disk (R15). On Hearth's side (the
 person swapped names, rotated them, or moved folders into new folders of
 their old names, so a new folder waits for an old one to leave its name
 there and the old one waits, through folders not yet made there, for the
-new one) one member steps aside on Hearth, by an ordinary conditioned
-move by id, to R53's transient name in its own folder
-(`Planner::wait_or_break_remote_cycle`, `names::swap_name`:
-`Photos (swap Daniels-Laptop, 2026-11-27 14.03.22)`). The member is the
-lowest node that holds a name another member wants, is on Hearth where
-the base has it, and whose own move will be sent; the name is checked
-against the folder's names on Hearth, Hearth's rules, this device's
-rules, the ignore rules and the engine's own names, and it is the
-operation's journalled target before the request. The answer is
-recorded as any move's (the base at the transient place), so the next
-pass sends the person's move from there; a stop that loses the answer is
-settled as any move is. What R53 asks beyond this (one journalled
-operation naming every member, the way back after a refusal in the
-middle, a circle through external storage left as it is) is not built
-yet; until it is, a refusal in the middle leaves the member under the
-transient name and the rest is planned again from the three trees.
+new one) the circle is carried through on Hearth as one operation, R53's
+(`Planner::plan_swap`, `OpKind::SwapRemote`, crates/core/src/engine/exec/
+swap.rs). Its members are moves "moved on the device, unchanged on
+Hearth", or folders the person made on the device that the circle runs
+through; all in the primary store (a circle through external or remote
+storage is listed `name_clash` and left, R53 point 1). The first member
+is one that holds a name another wants (one Hearth refused last time if
+there is one, otherwise the lowest node); it steps aside to R53's
+transient name in its own folder (`names::swap_name`: `Photos (swap
+Daniels-Laptop, 2026-11-27 14.03.22)`, checked against the folder's names
+on Hearth, Hearth's rules, this device's rules, the ignore rules and the
+engine's own names); the others go in the reverse of the waits, each to
+the place the one before freed or into the folder the one before made;
+last the first goes to its place. The whole order is checked against
+Hearth's picture before it is planned (`swap_order_fits`).
+
+The operation and every member (`SwapMemberRow`, schema 7) are written in
+the batch that journals it, before the first request; no member is
+planned on its own meanwhile (`Engine::nodes_in_flight`). Each answer is
+kept in its member's row (its place, the condition of its next move);
+only the last answer writes the bases of all members, so the transient
+name is never a synced place. A folder the operation makes is recorded at
+once (it is the person's, at its real place) and kept on the way back. A
+refusal after the first move turns the operation back (`Restoring`): the
+answered moves are undone in reverse order, each with the condition of
+its own last answer, the first member last; then the first refusal is
+handled as a single move's (planned again after a feed round; every
+member listed with a lock's or a quota's code; or, for rights, every
+move undone on the device, R18). A refused undo, or a member found
+somewhere the operation did not put it, drops the operation and plans
+the members again from the three trees; if the first member is still
+under the transient name as the operation left it, the operation keeps
+it alone (`Interrupted`), lists it `swap_interrupted`, and moves it to
+its place on the device as soon as that place is free on Hearth. A lost
+answer, or a restart, marks the member (every member, after a restart)
+to be fetched by id before its next move (`verify`); 3.10's soon
+failures are retried in place. R22's resync drops the operation with the
+mount's others and plans every member again.
 
 A node that cannot go yet is parked with the node it waits for (its
 folder, a name's holder). One that waits, directly or through other
@@ -163,9 +185,9 @@ every completed download.
   recovery drops those operations and the root is scanned again.
 - The mass-change guard (R1). Files planned for removal or a plain
   overwrite are counted per mount and side across passes, in the store
-  (`MassCountRow`), from the last time the engine settled (nothing
-  planned left to do, nothing dirty) or the person approved that mount
-  and side. A pass is cut at `max_ops_in_flight` operations, so a count
+  (`MassCountRow`), from the last time the person approved that mount
+  and side, or from the first start: a settle does not end the count
+  (R1W; R1's "between two confirmations"). A pass is cut at `max_ops_in_flight` operations, so a count
   of one pass would never reach a quarter of a mount four times that
   size; the count of every pass since the counting began does. Each item
   is counted once (E31): the items counted are kept with the count
@@ -173,12 +195,12 @@ every completed download.
   refusal, a restart or a resync is not counted again; a folder's delete
   on Hearth counts the files below it. The denominator is taken when the
   count first passes the absolute threshold: the mount's synced files
-  then and the counted items no longer among them, kept until the
-  counting ends (raised only by an item that became a file since), so
+  then and the counted items no longer among them, kept until the next
+  approval (raised only by an item that became a file since), so
   the count never exceeds the mount's files. An approval covers exactly
   the counts shown; the number of those mounts and sides then starts
-  again from zero, and what was approved is not counted again before the
-  next settle, so between two confirmations no more than the thresholds
+  again from zero with a new denominator at the next crossing, and what
+  was approved is not counted again, so between two confirmations no more than the thresholds
   is removed or replaced. The pause comes before the plan's first
   removal (R1, R52): the first pass of a counting period that is cut at
   the budget with something to count plans every other dirty node too,
@@ -263,12 +285,17 @@ file under that name and tries again, never moving it elsewhere. The
 synced content is then removed where Hearth keeps it (a replace on a
 mount with versions or by an identical content; a removal whose entry
 left by a `trashed` marker, R37, or whose entry's current file holds the
-same content) and otherwise moved to the computer's trash, as the
+same content, or, asked of the hash check, any current file of the mount, E34) and otherwise moved to the computer's trash, as the
 journalled state `Trashing`. A refusal of the trash undoes the step
 (`Restoring`: a removal's file renamed back, written down first; a
 replace swapped back and the downloaded file dropped), and the item is
 listed `no_trash` until it or Hearth's side changes, or the person
-chooses Remove, after which that one removal unlinks. A trash fault that
+chooses Remove, after which that one removal unlinks. The person's
+Remove is a row (`Write::PutRemovalApproval`, schema 6) with the hash of
+the content listed: it outlives a restart, applies to that content alone
+(a file changed since goes to the trash again and is asked about again),
+and leaves the store in the batch that uses it or finds it stale, or with
+its node. The listing stays until that step is done (E35). A trash fault that
 passes (I/O) is retried with the backoff; what waits meanwhile is the
 synced content.
 
@@ -492,7 +519,7 @@ links, never through them).
 | `sync_dir` | The folder's entries on stable storage (nothing to do where the system has no such call). |
 | `rename_noreplace` | Atomic. `Exists` when the target name is taken, under whatever the volume holds as the same name. Works for files and folders, between any two folders under the root (the holding area included). `NotFound` when the source or the target's folder is missing. The engine never asks it to rename an item onto another spelling of its own name; it goes through a temp name for that. |
 | `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
-| `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. A removal is committed with the folder it left: the engine flushes that folder (`sync_dir`) before it forgets the removed folder's node, so `sync_dir` must make it durable. |
+| `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. A new folder is committed with the folder it is in, and a removal with the folder it left: the engine flushes that folder (`sync_dir`) before it records the new folder (E33) or forgets the removed one's node, so `sync_dir` must make both durable. |
 | `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path (the test kit's fake asserts it). The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
 | `move_to_system_trash` | Moves one examined file from the engine's temporary name (`temp`, under `.hearthsync/tmp` or a `.hearthtmp` name; any other path refused) into the computer's own trash, recording `original`, its real path, so the trash shows its real name and folder and Restore puts it back there (freedesktop.org `.trashinfo`; the place macOS and Windows record). Moved, never copied: by a rename on its own volume that replaces nothing in the trash. Durable on return (the trash's record and the file in it flushed, the folder it left flushed). On any error the file is still at `temp`. Never a permanent delete: no trash for the place, or a system that would delete instead of trashing, is `NoTrash` with nothing moved. Returns where the file went (`TrashPlace`, for the person). Any renaming a system needs for the trash to show the real name is the implementation's own. |
 | `free_space` | Bytes this user may still write on the root's volume. |

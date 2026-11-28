@@ -2,6 +2,74 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: the mass-change count runs between confirmations (R1W)
+
+- R1: "between two confirmations, an engine that is not paused never
+  removes or replaces more than that in one mount on one side". The
+  count of a mount and side now runs from the last approval of it, or
+  from the first start; a settle no longer ends it (it did, and deletes
+  reaching the device a few per feed read were mirrored in full). It is
+  of distinct files (E31's table) and durable across restarts. The pause
+  comes before the first removal that would cross the line (above 50
+  and above a quarter of the mount's synced files when the count first
+  passes 50); an approval starts the number again and takes a new
+  denominator at the next crossing.
+- This window has no time limit: over a long time, ordinary churn (files
+  deleted or replaced elsewhere, a few at a time) adds up, and the device
+  will ask now and then. Whether a time window should end the count is a
+  question the lead has put to the owner; until he answers, the engine
+  follows the plan's text. The counted items of a mount and side are kept
+  until then too, so the table grows with what was removed since the
+  last approval.
+
+## 2026-11-28: a current Hearth file with the content counts as kept (E34)
+
+- A removal from the disk that the pictures would send to the computer's
+  trash first asks Hearth's hash check (section 12: current files only,
+  within the mount) whether a current file holds the examined content;
+  if one does, the copy is unlinked (I1: "among Hearth's current
+  files"). This covers a file the web renamed into a name the device
+  ignores (R21 part 2: its entry left the node for one of its own). The
+  cost is one request per such removal, only where the trash would
+  otherwise be used (outside storages, `deleted` markers). The answer is
+  true when it was made, as every picture of Hearth is.
+- Every folder the engine makes is flushed into its parent before it is
+  recorded (E33, `exec::mkdir_durably`), the engine's own folders at a
+  start included.
+
+## 2026-11-28: R53's circle as one journalled operation
+
+- A circle of waits on Hearth's side is one `SwapRemote` operation with a
+  row per member (schema 7), replacing the single step aside of
+  2026-11-27 whose answer was recorded as the base at the transient
+  place (against R53 point 3). Answers are kept in the member rows; only
+  the last answer writes the bases.
+- The circles the planner finds are wider than R53 point 1's (names
+  swapped or rotated): folders moved into new folders of their old names
+  make a circle through folders not yet on Hearth. Those new folders are
+  members too (`SwapStep::Make`): made in their turn, recorded at once
+  (they are the person's, at their real places) and kept on the way
+  back. Where a made folder took the first member's old name, the way
+  back is refused and the member ends `swap_interrupted` until its place
+  on the device is free on Hearth, which the rest of the plan then
+  frees.
+- The whole order of steps is checked against Hearth's picture before
+  the operation is planned (every step's folder there, every name free):
+  a circle that something outside it also blocks is not planned, since
+  its refusal would only be undone again.
+- R53 point 5's fetch by id is made lazily, before a member's next move,
+  for every member after a restart and for the member whose answer was
+  lost: the moves of the others carry their conditions, so a member
+  changed by someone else since is refused when its turn comes.
+- A circle through external or remote storage lists the member being
+  planned `name_clash`; the others wait inside that listing (they are
+  parked on each other), rather than each carrying a listing of its own.
+- What is kept in memory: the member Hearth refused (it steps aside first
+  next time) and the first refusal while going back (after a restart the
+  members are planned again instead). Both cost at most one more round.
+- An interrupted member waits for its place with the operations backoff,
+  checking Hearth's picture only (no request) until the place is free.
+
 ## 2026-11-28: one trash operation, asked at the trash step (R52)
 
 - The lead's ruling: the disk gets one operation for the computer's
@@ -12,20 +80,33 @@ Choices with lasting effect, and why. Newest first.
   the core's; the core's test kit has a fake trash, the Linux one is the
   client author's.
 - There is no separate question "has this place a trash?" before a
-  replace (3.7 says it is found at step 1). With one operation the answer
-  comes at the trash step, as it does on Windows anyway: a replace the
-  trash refuses is swapped back, the downloaded file dropped, and the
-  item listed `no_trash`. The cost is one download of an item the device
-  then does not keep; the listing stops it being fetched again until a
-  change or the person's Remove.
+  replace (3.7 says it is found at step 1). Decided (the lead accepted it
+  as built, 2026-11-28): with one operation the answer comes at the
+  trash step, as it does on Windows anyway: a replace the trash refuses
+  is swapped back, the downloaded file dropped, and the item listed
+  `no_trash`. The cost is one download of an item the device then does
+  not keep; the listing stops it being fetched again until a change or
+  the person's Remove.
 - Which removals go to the trash: a replace on a mount without
   `versions` (an identical replacement loses nothing and is removed); a
   removal from the disk unless its entry left by a `trashed` marker (R37)
   or a current file of the entry holds the same content (the folder was
   unselected). So a `deleted` marker, a mount without a trash and a
   listing that lacked the entry all go to the trash.
-- The person's Remove is kept in memory: after a restart the item is
-  listed again and the person asked again. Nothing is removed meanwhile.
+- The person's Remove is durable (the lead's ruling, 2026-11-28: a
+  person's explicit decision survives a restart): a row of its own
+  (schema 6, `removal_approval`), keyed by the node, with the hash of the
+  content that was listed. A removal or replace of that node unlinks what
+  it takes away only if it is that content; otherwise the approval is
+  dropped and the file goes to the trash as any other, so a file changed
+  since is asked about again. The row goes in the batch that uses it or
+  finds it stale, and with the node. One left unused because Hearth's
+  side changed first (the entry restored) stays bound to that content: a
+  later removal of exactly those bytes from that node is the removal the
+  person already chose.
+- The place the trash put a file (`TrashPlace`) is not kept: accepted by
+  the lead until there is an activity list to show it (a to-do of the
+  merge in docs/progress.md).
 
 ## 2026-11-27: a full disk holds back items, not the engine
 
@@ -309,6 +390,8 @@ Choices with lasting effect, and why. Newest first.
   journalled operation is built this choice is revisited.
 - With it, a two-name swap made on the device is carried through on
   Hearth (three moves) instead of listed (Q8 is answered by R53).
+- Superseded on 2026-11-28 by R53's journalled operation (above): the
+  transient place is no longer recorded as a base.
 
 ## 2026-11-27: the engine follows R20 to R41 and contract (f), (g)
 

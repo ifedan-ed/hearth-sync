@@ -210,6 +210,13 @@ pub struct Witness {
     /// files the mount had meanwhile, and whether the crossing was found
     /// already (`mass_change_window`).
     mass: BTreeMap<(String, &'static str), MassCount>,
+    /// The device's history was lost at some point of the run: its
+    /// database (a crash with the database deleted), or Hearth's (a
+    /// restore, a rebuilt instance), after which the engine resyncs
+    /// without history (I12, R22). From then on a transient name of this
+    /// device's making is an ordinary name to it (R53 point 6): it may be
+    /// recorded as synced, and stay on Hearth unlisted.
+    swap_names_ordinary: bool,
 }
 
 /// One mount and side's count in R1's window (`Witness::mass`).
@@ -259,6 +266,7 @@ impl Witness {
         self.refused_finishes.clear();
         if database_lost {
             self.lost_after_crash |= self.crashed;
+            self.swap_names_ordinary = true;
         } else {
             self.crashed = true;
         }
@@ -278,6 +286,13 @@ impl Witness {
                 },
             );
         }
+    }
+
+    /// Hearth was restored or rebuilt: the device resyncs without history
+    /// (R22), and its operations in flight are dropped, a swap of names
+    /// among them (R53 point 6).
+    pub fn hearth_history_lost(&mut self) {
+        self.swap_names_ordinary = true;
     }
 
     /// A new engine started on an empty database: its first start, from
@@ -323,6 +338,9 @@ impl Witness {
 
 /// What one engine step showed.
 pub struct StepFacts<'a> {
+    /// The device's name, which the engine's marked names carry (its
+    /// conflict copies' and its swaps' transient names: plan 3.5.1, R53).
+    pub device: &'a str,
     /// Every file on the device before the step.
     pub before: &'a [DiskFile],
     /// Which of those in the engine's own places held bytes once a
@@ -397,6 +415,7 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
     i11_synced_files_survive_a_power_cut(f, &on_disk, &mut out);
     if let Some(obs) = f.after_obs {
         i5(obs, f, &mut out);
+        transient_name_never_a_base(w, obs, f.device, &mut out);
         w.disk_ever
             .extend(f.before.iter().chain(f.after).map(|x| x.hash));
         i3_synced_moves_only_to_agreed_content(w, obs, f, &mut out);
@@ -886,6 +905,33 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
     }
 }
 
+/// R53 point 3: "the transient name is never recorded as an item's
+/// synced place". No base this device records has a name of the form its
+/// own swaps give (`swap_mark`). Another device's transient name is an
+/// ordinary name to this one, and so is this device's own once its
+/// history is lost (R53 point 6: it resyncs without history).
+fn transient_name_never_a_base(w: &Witness, obs: &Observation, device: &str, out: &mut Vec<Found>) {
+    if w.swap_names_ordinary {
+        return;
+    }
+    let mark = swap_mark(device);
+    for n in &obs.nodes {
+        if let Some(s) = &n.synced
+            && s.name.contains(&mark)
+        {
+            let path = n.local_path.as_ref().map(LocalPath::display);
+            out.push(found(
+                "R53",
+                path,
+                format!(
+                    "the transient name {:?} of this device's swap is recorded as a synced place",
+                    s.name
+                ),
+            ));
+        }
+    }
+}
+
 /// The lead's rule after E33: a folder a device deletes on Hearth (a
 /// folder's delete Hearth carried out, or whose answer was lost after it
 /// acted) is one that device's person took away since the last settled
@@ -1316,8 +1362,100 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     out.extend(untrue);
     out.extend(i8_trees_equal(f, &tree, &excused));
     out.extend(i9_conflict_copies(&tree, f.person_names));
+    out.extend(transient_names_listed(w, f, &tree));
     w.settled();
     out
+}
+
+/// R15 as R53 point 7 amends it: at a settled point a name on Hearth is
+/// the transient name of a running device only where that device lists
+/// it `swap_interrupted`. Judged for this device's own names (its label
+/// in the mark), by entry id: the listed node's Hearth entry is the one
+/// at that path. A device whose history was lost leaves such a name as an
+/// ordinary one (R53 point 6), and so is not judged for it.
+fn transient_names_listed(
+    w: &Witness,
+    f: &SettledFacts<'_>,
+    tree: &BTreeMap<String, Option<(Hash, i64)>>,
+) -> Vec<Found> {
+    if w.swap_names_ordinary {
+        return Vec::new();
+    }
+    let mark = swap_mark(&f.cfg.device_name);
+    let listed: BTreeSet<u64> = f
+        .obs
+        .problems
+        .iter()
+        .filter(|p| p.kind == ProblemKind::SwapInterrupted)
+        .filter_map(|p| entry_of(p.node.and_then(|n| f.obs.node(n))))
+        .collect();
+    tree.keys()
+        .filter(|path| name_of(path).contains(&mark))
+        .filter(|path| f.hearth.at_path(path).is_none_or(|id| !listed.contains(&id)))
+        .map(|path| {
+            found(
+                "R15",
+                Some(path.clone()),
+                "a transient name of this device's swap is on Hearth at a settled point, and the device does not list it swap_interrupted".into(),
+            )
+        })
+        .collect()
+}
+
+/// The marker of the transient names this device's swaps give (R53
+/// point 2: 3.5.1's form with the word `swap`,
+/// `<stem> (swap <device>, <time>)<.ext>`), written here from the plan,
+/// not taken from the engine. The simulated devices' names are plain
+/// words, which the label of R3 keeps as they are.
+fn swap_mark(device: &str) -> String {
+    format!(" (swap {device}, ")
+}
+
+/// The Hearth places of the other items of a circle of names that `node`
+/// is in (R53 point 1): the item wants, on Hearth, the place it has on
+/// the device; the entry Hearth has there wants the place it has on the
+/// device, and so on. Followed by entry id through the engine's nodes,
+/// for as many steps as there are nodes; empty when the chain does not
+/// come back to the item (then there is no circle, only a wait).
+fn circle_places(node: Option<&NodeView>, f: &SettledFacts<'_>) -> Vec<String> {
+    let Some(start) = node else {
+        return Vec::new();
+    };
+    let mut places = Vec::new();
+    let mut cur = start;
+    for _ in 0..f.obs.nodes.len() {
+        let Some(wanted) = cur.local_path.as_ref().map(LocalPath::display) else {
+            return Vec::new();
+        };
+        let nfc: String = wanted.nfc().collect();
+        let Some(id) = f.hearth.at_path(&nfc) else {
+            return Vec::new();
+        };
+        let Some(next) = f.obs.nodes.iter().find(|n| entry_of(Some(n)) == Some(id)) else {
+            return Vec::new();
+        };
+        if next.node == start.node {
+            return places;
+        }
+        places.push(nfc);
+        cur = next;
+    }
+    Vec::new()
+}
+
+/// Whether a device path is a place an item could move to on Hearth now:
+/// its folder is there and nothing has its name (Hearth compares names
+/// as given, in NFC: sync-api.md 13).
+fn place_free_on_hearth(hearth: &Hearth, local: &str) -> bool {
+    let nfc: String = local.nfc().collect();
+    hearth.at_path(parent_of(&nfc)).is_some() && hearth.at_path(&nfc).is_none()
+}
+
+/// The Hearth entry a node's picture of Hearth names, as the simulated
+/// server numbers its entries.
+fn entry_of(node: Option<&NodeView>) -> Option<u64> {
+    node.and_then(|n| n.remote.as_ref())
+        .and_then(|r| r.id.0.parse::<u64>().ok())
 }
 
 /// A path's comparison form on a volume: NFC, then the volume's key.
@@ -1447,11 +1585,28 @@ fn listings(
             // I10: left where it is on the side that has it, listed: the
             // item, and below it what the kind names.
             (listed_kind, _, _) => {
-                let mine: Vec<String> = [Some(&p.path), l.as_ref(), r.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .map(|x| key(kind, x))
-                    .collect();
+                // One item under two paths (docs/model-needs.md, "One item
+                // under two paths"): the device's item stands for Hearth's,
+                // and what is below Hearth's is compared below the
+                // device's; the listing excuses the item at its device
+                // path. Not for a swap left half way: Hearth has another
+                // item at the device's place (R53 point 6, below).
+                let paired = match (&l, &r) {
+                    (Some(l), Some(r)) if l != r && listed_kind != ProblemKind::SwapInterrupted => {
+                        ex.renamed.push((key(kind, r), key(kind, l)));
+                        true
+                    }
+                    _ => false,
+                };
+                let mine: Vec<String> = if paired {
+                    l.iter().map(|x| key(kind, x)).collect()
+                } else {
+                    [Some(&p.path), l.as_ref(), r.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .map(|x| key(kind, x))
+                        .collect()
+                };
                 let set = match excused_below(listed_kind) {
                     Below::Everything => &mut ex.paths,
                     Below::Nothing => &mut ex.exact,
@@ -1493,7 +1648,12 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::E2eeUnsupported
         // A folder on another volume: nothing below it can be moved
         // across either.
-        | ProblemKind::OtherVolume => Below::Everything,
+        | ProblemKind::OtherVolume
+        // R53 point 6: the item is on Hearth under the transient name and
+        // on the device at its place, which Hearth holds for another item
+        // (else the listing is untrue): neither side's subtree can match
+        // the other's until it is free.
+        | ProblemKind::SwapInterrupted => Below::Everything,
         ProblemKind::ReadOnly | ProblemKind::Quota | ProblemKind::Infected => Below::DeviceOnly,
         ProblemKind::Locked
         | ProblemKind::KeptForIgnored
@@ -1531,10 +1691,15 @@ fn listing_untrue(
         .unwrap_or_else(|| p.path.clone());
     let remote_name = r.as_deref().map_or_else(|| name_of(&p.path), name_of);
     let local_name = l.as_deref().map_or_else(|| name_of(&p.path), name_of);
+    // A member of a circle of names waits with the refusal any member met
+    // (R53 point 4: "every member listed with the refusal's code"), so
+    // the places of the whole circle count.
+    let circle = circle_places(node, f);
     let refusal_seen = |want: &[Refusal]| {
         [Some(&p.path), l.as_ref(), r.as_ref()]
             .into_iter()
             .flatten()
+            .chain(circle.iter())
             .any(|path| f.hearth.refusal_stood(path, want))
     };
     let untrue = |ok: bool, why: &str| (!ok).then(|| why.to_owned());
@@ -1655,6 +1820,26 @@ fn listing_untrue(
                 "the computer has a trash for the item's place",
             )
         }
+        // R53 point 6: Hearth has the item under a transient name of this
+        // device's making, and the place the item has on the device is not
+        // free on Hearth; once it is, the engine moves it there by an
+        // ordinary move, and the listing ends.
+        ProblemKind::SwapInterrupted => {
+            let at = entry_of(node).and_then(|id| f.hearth.path_of(id));
+            let mark = swap_mark(&f.cfg.device_name);
+            if !at.as_deref().is_some_and(|x| name_of(x).contains(&mark)) {
+                Some(format!(
+                    "Hearth has the item at {at:?}, not under a transient name of this device's swap"
+                ))
+            } else if l
+                .as_deref()
+                .is_some_and(|x| place_free_on_hearth(f.hearth, x))
+            {
+                Some("the item's place on the device is free on Hearth".to_owned())
+            } else {
+                None
+            }
+        }
         // The simulated disk is one volume: nothing under its root is on
         // another, so no rename can cross volumes (finding 17).
         ProblemKind::OtherVolume => Some("the simulated root is one volume".to_owned()),
@@ -1765,22 +1950,37 @@ fn i8_trees_equal(
         .into_iter()
         .map(|(p, h)| (key(kind, &p), (p, h)))
         .collect();
+    // The most specific pair wins: an item listed below a listed folder
+    // is compared under its own device path.
     let map_renamed = |k: String| {
-        for (r, l) in &ex.renamed {
-            if k == *r {
-                return l.clone();
-            }
-            if let Some(rest) = k.strip_prefix(&format!("{r}/")) {
-                return format!("{l}/{rest}");
-            }
+        let best = ex
+            .renamed
+            .iter()
+            .filter(|(r, _)| within(&k, r))
+            .max_by_key(|(r, _)| r.len());
+        match best {
+            Some((r, l)) if k == *r => l.clone(),
+            Some((r, l)) => format!("{l}{}", &k[r.len()..]),
+            None => k,
         }
-        k
     };
-    let remote: BTreeMap<String, (String, Option<Hash>)> = hearth
-        .iter()
-        .map(|(p, v)| (map_renamed(key(kind, p)), (p.clone(), v.map(|x| x.0))))
-        .collect();
     let mut out = Vec::new();
+    let mut remote: BTreeMap<String, (String, Option<Hash>)> = BTreeMap::new();
+    for (p, v) in hearth {
+        let k = map_renamed(key(kind, p));
+        if let Some((other, _)) = remote.get(&k) {
+            // Two of Hearth's items would stand for one item of the
+            // device: a pair the listings make that the world does not
+            // have.
+            out.push(found(
+                "I8",
+                Some(p.clone()),
+                format!("compared at the device's {k:?}, where Hearth's {other:?} is compared too"),
+            ));
+            continue;
+        }
+        remote.insert(k, (p.clone(), v.map(|x| x.0)));
+    }
     for (k, (p, h)) in &remote {
         if covered(&ex.paths, k) || ex.exact.contains(k) || ignored(p, h.is_none()) {
             continue;
@@ -2224,6 +2424,7 @@ mod tests {
         step(
             w,
             &StepFacts {
+                device: "Lap",
                 before,
                 before_held: &before_held,
                 before_persons: &persons_at_engine_names(d, before),
@@ -3051,6 +3252,138 @@ mod tests {
         assert!(h.web_write("held.bin", vec![1; 64], true));
         h.quota = Some(10);
         assert_none(&listing_found(&h, "big", ProblemKind::Quota).0);
+    }
+
+    // ----- R53: a swap of names left half way -----
+
+    /// A world after a swap of `x` and `y` that stopped half way: Hearth
+    /// has `x`'s entry under the transient name `name` and, when `held`,
+    /// another entry at `y`, the place the device gives the item.
+    fn half_swapped(name: &str, held: bool) -> (Hearth, u64) {
+        let mut h = with_share(31);
+        assert!(h.web_mkdir("x"));
+        let x = h.at_path("x").expect("made");
+        assert!(h.web_rename("x", name));
+        if held {
+            assert!(h.web_mkdir("y"));
+        }
+        (h, x)
+    }
+
+    /// An observation of the device: the item of entry `id` on the disk
+    /// at `local`, on Hearth at `remote`, listed `SwapInterrupted` when
+    /// `listed`.
+    fn swap_obs(id: u64, local: &str, remote: &str, listed: bool) -> Observation {
+        let mut o = obs(&[(remote, b"")]);
+        let n = &mut o.nodes[0];
+        n.remote.as_mut().expect("a remote picture").id = RemoteId(id.to_string());
+        n.local_path = Some(p(local));
+        n.synced = None;
+        if listed {
+            o.problems.push(ProblemView {
+                node: Some(NodeId(1)),
+                path: local.to_owned(),
+                kind: ProblemKind::SwapInterrupted,
+                reason: String::new(),
+                count: 1,
+            });
+        }
+        o
+    }
+
+    fn settled_found(h: &Hearth, o: &Observation, w: &Witness) -> Vec<Found> {
+        let disk = disk();
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let names = BTreeSet::new();
+        let f = SettledFacts {
+            disk: &disk,
+            obs: o,
+            cfg: &cfg,
+            hearth: h,
+            person_names: &names,
+        };
+        let tree = h.person_tree();
+        let mut out = listings(w, &f, &tree).0;
+        out.extend(transient_names_listed(w, &f, &tree));
+        out
+    }
+
+    const TRANSIENT: &str = "x (swap Lap, 2026-11-27 14.03.22)";
+
+    #[test]
+    fn r53_a_swap_interrupted_listing_is_true_only_under_the_transient_name_with_its_place_held() {
+        let (h, x) = half_swapped(TRANSIENT, true);
+        let w = Witness::default();
+        assert_none(&settled_found(&h, &swap_obs(x, "y", TRANSIENT, true), &w));
+        // The place is free: the engine should have moved the item there.
+        let (free, x) = half_swapped(TRANSIENT, false);
+        let found = settled_found(&free, &swap_obs(x, "y", TRANSIENT, true), &w);
+        assert!(found.iter().any(|f| f.guarantee == "I10"), "{found:?}");
+        // Another device's transient name is not this device's swap.
+        let other = "x (swap Desk, 2026-11-27 14.03.22)";
+        let (h, x) = half_swapped(other, true);
+        let found = settled_found(&h, &swap_obs(x, "y", other, true), &w);
+        assert!(found.iter().any(|f| f.guarantee == "I10"), "{found:?}");
+    }
+
+    #[test]
+    fn r15_a_transient_name_on_hearth_at_a_settled_point_must_be_listed() {
+        let (h, x) = half_swapped(TRANSIENT, true);
+        let mut w = Witness::default();
+        let found = settled_found(&h, &swap_obs(x, "y", TRANSIENT, false), &w);
+        assert!(found.iter().any(|f| f.guarantee == "R15"), "{found:?}");
+        // After a lost database the name is an ordinary one (R53 point 6).
+        w.restarted(true);
+        assert_none(&settled_found(&h, &swap_obs(x, "y", TRANSIENT, false), &w));
+    }
+
+    #[test]
+    fn r53_the_transient_name_is_never_a_synced_place() {
+        let o = obs(&[(TRANSIENT, b"")]);
+        let mut w = Witness::default();
+        let mut out = Vec::new();
+        transient_name_never_a_base(&w, &o, "Lap", &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        // Another device's swap name is an ordinary name here.
+        out.clear();
+        transient_name_never_a_base(&w, &o, "Desk", &mut out);
+        assert_none(&out);
+        // So is this device's own once Hearth was restored (R22).
+        w.hearth_history_lost();
+        transient_name_never_a_base(&w, &o, "Lap", &mut out);
+        assert_none(&out);
+    }
+
+    #[test]
+    fn r53_a_member_of_a_circle_waits_with_the_refusal_another_member_met() {
+        // Three files rotated on the device; Hearth's `c` is locked.
+        let mut h = with_share(31);
+        for (n, c) in [("a", b"1"), ("b", b"2"), ("c", b"3")] {
+            assert!(h.web_write(n, c.to_vec(), true));
+        }
+        h.refuse_path("c", Refusal::Locked);
+        let ids: Vec<u64> = ["a", "b", "c"]
+            .iter()
+            .map(|n| h.at_path(n).expect("made"))
+            .collect();
+        // The device: a's item at b, b's at c, c's at a.
+        let mut o = obs(&[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        for (n, (id, local)) in o.nodes.iter_mut().zip(ids.iter().zip(["b", "c", "a"])) {
+            n.remote.as_mut().expect("a remote picture").id = RemoteId(id.to_string());
+            n.local_path = Some(p(local));
+        }
+        o.problems.push(ProblemView {
+            node: Some(NodeId(1)),
+            path: "b".into(),
+            kind: ProblemKind::Locked,
+            reason: String::new(),
+            count: 1,
+        });
+        assert_none(&settled_found(&h, &o, &Witness::default()));
+        // Without the circle (b's item back at b), a's wait is its own.
+        o.nodes[1].local_path = Some(p("b2"));
+        let found = settled_found(&h, &o, &Witness::default());
+        assert!(found.iter().any(|f| f.guarantee == "I10"), "{found:?}");
     }
 
     #[test]

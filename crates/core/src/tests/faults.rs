@@ -364,17 +364,25 @@ fn a_mass_deletion_larger_than_the_operations_budget_pauses() {
     let asks = approve_until_settled(&mut w, &mut e, n, approved);
     assert!(w.remote.files().is_empty());
     assert_eq!(asks, 0, "what was approved is not asked again");
-    assert!(e.store().mass_counts().expect("ok").is_empty(), "settled");
+    // R1W: a settle does not end the count; the approval started it again.
+    assert!(
+        e.store()
+            .mass_counts()
+            .expect("ok")
+            .iter()
+            .all(|c| c.count == 0),
+        "approved"
+    );
 }
 
 /// Finding 3 with a small operations budget: passes of 20 removals, each
 /// under the absolute threshold of 50, are counted together before the
 /// first is journalled (R1, R52), so the question comes before any
 /// removal; a stop at the question asks the same again and removes
-/// nothing; and after the engine settles, the counting starts again from
-/// zero.
+/// nothing; and after the approval the counting starts again from zero
+/// (R1W: from the confirmation, not from a settle).
 #[test]
-fn the_mass_change_count_spans_passes_and_stops_and_ends_at_settle() {
+fn the_mass_change_count_spans_passes_and_stops_and_starts_again_at_approval() {
     let mut cfg = World::config(VolumeRules::LINUX);
     cfg.max_ops_in_flight = 20;
     let n = 200;
@@ -411,9 +419,15 @@ fn the_mass_change_count_spans_passes_and_stops_and_ends_at_settle() {
     e.approve_mass_change(v.token);
     approve_until_settled(&mut w, &mut e, n, approved);
     assert_eq!(w.remote.files().len(), n - 120);
-    assert!(e.store().mass_counts().expect("ok").is_empty());
-    // Settled: a later removal of 40 (under the absolute threshold) is a
-    // new counting and goes through without a question.
+    assert!(
+        e.store()
+            .mass_counts()
+            .expect("ok")
+            .iter()
+            .all(|c| c.count == 0)
+    );
+    // Approved: a later removal of 40 (under the absolute threshold) is
+    // counted from the approval and goes through without a question.
     for nm in &names[120..160] {
         w.fs.remove(&[nm.as_str()]);
     }
@@ -2355,7 +2369,15 @@ fn e31_one_file_planned_again_and_again_is_counted_once() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(w.remote.files().is_empty());
-    assert!(e.store().mass_counts().expect("ok").is_empty(), "settled");
+    // R1W: the count runs on after a settle, and the one file stays one.
+    assert!(
+        e.store()
+            .mass_counts()
+            .expect("ok")
+            .iter()
+            .all(|c| c.count <= 1),
+        "counted once"
+    );
 }
 
 /// E24 from the simulator (quick seed 93): the device's synced, unchanged
@@ -2928,4 +2950,30 @@ fn e28_an_empty_folder_removed_survives_a_power_cut() {
     settle(&mut w, &mut e);
     assert!(w.remote.id_at(&["d"]).is_none(), "not made again on Hearth");
     assert_converged(&w, &e);
+}
+
+/// E33 (the simulator, on core-fix 07600c4; the E28 family): a folder the
+/// engine makes on disk is flushed into its parent before it is recorded
+/// as synced. A power cut right after an empty folder from the web was
+/// made and recorded used to take it away again; the next start read it
+/// as deleted by the person and deleted it on Hearth. The engine's own
+/// folders made at a start are flushed the same way.
+#[test]
+fn e33_a_folder_the_engine_made_survives_a_power_cut() {
+    let (mut w, mut e) = synced(9115, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+    w.remote.client_mkdir(&["d"]);
+    w.remote.client_mkdir(&["d", "inner"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["d", "inner"]));
+    w.fs.power_cut();
+    assert!(w.fs.exists(&["d", "inner"]), "the folders were durable");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert!(
+        w.remote.id_at(&["d", "inner"]).is_some(),
+        "not deleted on Hearth"
+    );
+    assert_converged(&w, &e);
+    assert!(e.observe().expect("ok").problems.is_empty());
 }

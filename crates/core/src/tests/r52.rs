@@ -242,6 +242,64 @@ fn r52_no_trash_leaves_a_replaced_file_in_place_until_the_persons_remove() {
     assert!(e.observe().expect("ok").problems.is_empty());
 }
 
+/// The person's Remove is durable (the lead's ruling of 2026-11-28: a
+/// person's explicit decision survives a restart). Chosen, and the engine
+/// stopped before it acted: the next start removes the file and does not
+/// list it again. Before, the choice was kept in memory, so the start
+/// listed the item `no_trash` once more and the file stayed.
+#[test]
+fn r52_no_trash_remove_survives_a_restart() {
+    let (mut w, mut e) = outside(5214, &[(&["a.txt"], b"a"), (&["b.txt"], b"b")]);
+    w.fs.no_trash = Some("this volume has no trash".into());
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "a.txt");
+    e.remove_without_trash(n).expect("ok");
+    // The stop, before any step: only the store goes on.
+    let store = e.into_store();
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(w.fs.trash.is_empty());
+    assert!(e.observe().expect("ok").problems.is_empty());
+}
+
+/// The person's Remove is for the content that was listed. The file is
+/// edited after the choice: the edit is sent up again (row B), and when
+/// Hearth then deletes the new content, it is listed `no_trash` again and
+/// stays, rather than being unlinked on the strength of a choice the
+/// person made about other bytes.
+#[test]
+fn r52_no_trash_remove_does_not_cover_a_content_changed_since() {
+    let (mut w, mut e) = outside(5215, &[(&["a.txt"], b"a")]);
+    w.fs.no_trash = Some("this volume has no trash".into());
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "a.txt");
+    e.remove_without_trash(n).expect("ok");
+    w.fs.write(&["a.txt"], b"edited after the choice");
+    e.notify(crate::engine::Event::FolderChanged(
+        crate::names::LocalPath::root(),
+    ));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["a.txt"]).as_deref(),
+        Some(&b"edited after the choice"[..])
+    );
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["a.txt"]).as_deref(),
+        Some(&b"edited after the choice"[..])
+    );
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    assert_nothing_lost(&w, &[b"edited after the choice"]);
+}
+
 /// Remove applies only to an item listed `no_trash`: on any other node
 /// it does nothing.
 #[test]
@@ -502,4 +560,101 @@ fn r52_mass_delete_from_web_pauses_before_the_first_removal() {
 #[test]
 fn r52_mass_delete_larger_than_a_pass_pauses_before_the_first_removal() {
     mass_delete_from_web(10);
+}
+
+/// E34 (the simulator, r21b): the web renames a synced file into a name
+/// the device ignores. Its entry leaves the node for one of its own (R21
+/// part 2), and the device's copy is taken away; Hearth's current file
+/// holds that very content, so the copy is unlinked, not sent to the
+/// computer's trash (3.7: the trash only where Hearth keeps nothing).
+#[test]
+fn e34_a_file_renamed_into_an_ignored_name_is_not_trashed() {
+    let (mut w, mut e) = synced(5216, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.remote.client_move(&["a.txt"], &[".DS_Store"]);
+    e.notify(crate::engine::Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(w.fs.trash.is_empty(), "{:?}", trashed(&w));
+    assert_eq!(
+        w.remote.read_path(&[".DS_Store"]).as_deref(),
+        Some(&b"a"[..])
+    );
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    assert_nothing_lost(&w, &[b"a"]);
+}
+
+/// E35 (the simulator, r52-no-trash): the person's Remove does not take
+/// the listing away by itself. Until the removal, or the replace it lets
+/// go on, is done, the old file is at its name and Hearth's new content
+/// waits, so the item stays listed `no_trash`; the listing goes with the
+/// step that ends the wait. Before, Remove cleared it at once, and between
+/// the press and the download the device neither held Hearth's content nor
+/// said why.
+#[test]
+fn e35_a_no_trash_listing_stays_until_the_removal_is_done() {
+    let (mut w, mut e) = outside(5217, &[(&["b.txt"], b"old")]);
+    w.fs.no_trash = Some("this volume has no trash".into());
+    w.remote.client_write(&["b.txt"], b"new");
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e, "b.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "b.txt");
+    e.remove_without_trash(n).expect("ok");
+    assert_eq!(listed(&e, "b.txt"), vec![ProblemKind::NoTrash]);
+    let mut steps = 0;
+    while w.fs.read_file(&["b.txt"]).as_deref() != Some(&b"new"[..]) {
+        steps += 1;
+        assert!(steps < BOUND, "the replace never went on");
+        assert_eq!(listed(&e, "b.txt"), vec![ProblemKind::NoTrash]);
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(e.observe().expect("ok").problems.is_empty());
+}
+
+/// R1W (the simulator, seed 19): deletes made on the web reach the device
+/// a few per feed read, and the engine settles between them. R1 counts
+/// "between two confirmations", so the count runs on across settles (and
+/// across a restart, from the store): of 60 of 100 files deleted in
+/// batches of 5, the device removes 50 and pauses before the 51st. Before,
+/// each settle ended the count, and all 60 went without a question.
+#[test]
+fn r1w_deletes_in_small_batches_pause_before_the_fifty_first() {
+    let (mut w, mut e) = many(5218, 100, World::config(VolumeRules::LINUX));
+    let mut paused = None;
+    for batch in 0..12 {
+        for i in batch * 5..batch * 5 + 5 {
+            w.remote.client_delete(&[format!("f{i}.txt").as_str()]);
+        }
+        if batch == 4 {
+            // A restart in the middle: the count is in the store.
+            e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+        }
+        e.notify(crate::engine::Event::RemoteHint);
+        match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
+            Settled::Idle { .. } => {}
+            Settled::Paused(crate::engine::PauseReason::MassChange(v)) => {
+                paused = Some((batch, v));
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let Some((batch, v)) = paused else {
+        panic!("R1: no pause; {} files left", w.fs.user_files().len());
+    };
+    assert_eq!(batch, 10, "the batch that crosses fifty");
+    assert_eq!(
+        w.fs.user_files().len(),
+        50,
+        "paused before the 51st removal"
+    );
+    assert_eq!(v.items.len(), 1, "{v:?}");
+    assert_eq!(v.items[0].count, 55, "{v:?}");
+    e.approve_mass_change(v.token);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.user_files().len(), 45);
 }

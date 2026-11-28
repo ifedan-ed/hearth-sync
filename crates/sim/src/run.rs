@@ -59,7 +59,7 @@ use hearth_sync_core::ids::{Hash, NodeId, OpId};
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath};
 use hearth_sync_core::observe::{LocalView, Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
-use hearth_sync_core::tree::{ProblemKind, Side as TreeSide};
+use hearth_sync_core::tree::{OpKind, OpState, ProblemKind, Side as TreeSide};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
 use crate::clock::{SimClock, WorldTime};
@@ -238,6 +238,65 @@ pub fn sim_config(spec: &DeviceSpec) -> Config {
     c
 }
 
+/// The items a race of `kind` may change: those of the operations in
+/// flight that are on the disk outside the engine's own places, by op id
+/// (the observation lists them in id order), each swap's other members
+/// with its first; one per path. Each with its operation, the durable
+/// point it stands at, its path, whether it is a file, and its node.
+fn race_targets(
+    obs: &Observation,
+    disk: &SimDisk,
+    kind: RaceKind,
+    members: &BTreeMap<OpId, Vec<NodeId>>,
+) -> Vec<(OpId, String, LocalPath, bool, NodeId)> {
+    let in_flight = obs.ops.iter().flat_map(|o| {
+        std::iter::once(o.node)
+            .chain(members.get(&o.id).into_iter().flatten().copied())
+            .map(move |node| (o, node))
+    });
+    let mut targets: Vec<(OpId, String, LocalPath, bool, NodeId)> = Vec::new();
+    for (o, node) in in_flight {
+        let Some(p) = obs.node(node).and_then(|n| n.local_path.clone()) else {
+            continue;
+        };
+        // Only names a scenario's text can say (UTF-8, as acts are
+        // written).
+        let text = p.0.iter().all(|n| n.as_str().is_some());
+        if p.0.is_empty() || !text || judge::engine_path(&p) || !disk.exists(&p) {
+            continue;
+        }
+        let file = disk.content(&p).is_some();
+        if kind == RaceKind::Edit && !file {
+            continue;
+        }
+        if targets.iter().all(|t| t.2 != p) {
+            targets.push((o.id, o.state.clone(), p, file, node));
+        }
+    }
+    targets
+}
+
+/// The members of every swap of names in the journal that is still
+/// carried out (not `Interrupted`, which keeps its first member alone),
+/// by operation; the first member is the operation's own node, and is
+/// left out here.
+fn swap_members_in_flight(store: &dyn Store) -> Result<BTreeMap<OpId, Vec<NodeId>>, StoreError> {
+    let mut out = BTreeMap::new();
+    for o in store.ops()? {
+        if o.kind != OpKind::SwapRemote || o.state == OpState::Interrupted {
+            continue;
+        }
+        let nodes: Vec<NodeId> = store
+            .swap_members(o.id)?
+            .into_iter()
+            .map(|m| m.node)
+            .filter(|n| *n != o.node)
+            .collect();
+        out.insert(o.id, nodes);
+    }
+    Ok(out)
+}
+
 /// How many times in a row one request, for one path, with one answer
 /// proves a loop while settling (I7). Far above anything that ends: the
 /// largest file of a scenario is read or sent in a few dozen requests,
@@ -309,6 +368,11 @@ struct Device {
     fired: BTreeMap<&'static str, usize>,
     /// How many requests of each name it has sent in the run so far.
     sent: BTreeMap<&'static str, u64>,
+    /// `sent` as it stood when the last settle ended, and as it stood when
+    /// the one before it ended (where the last round began):
+    /// `expect sent-in-round` counts from the second.
+    sent_at_settle: BTreeMap<&'static str, u64>,
+    sent_at_round_start: BTreeMap<&'static str, u64>,
     /// Its last request (name, path, outcome) and how many times in a
     /// row it has now sent exactly that, with nothing else in between.
     repeated: (String, u64),
@@ -535,6 +599,8 @@ impl<'r> World<'r> {
                     armed: Vec::new(),
                     fired: BTreeMap::new(),
                     sent: BTreeMap::new(),
+                    sent_at_settle: BTreeMap::new(),
+                    sent_at_round_start: BTreeMap::new(),
                     repeated: (String::new(), 0),
                     race: None,
                     then_scan: None,
@@ -1019,29 +1085,30 @@ impl<'r> World<'r> {
         {
             return;
         }
+        // A swap of names acts on every member of its circle (R53 point
+        // 3), so each member is an item in flight; the store names them,
+        // the observation only the first (AGENTS.md: never `op.node`
+        // alone).
+        let members = match dev
+            .engine
+            .as_ref()
+            .map(|e| swap_members_in_flight(e.store()))
+        {
+            Some(Ok(m)) => m,
+            Some(Err(e)) => {
+                let name = dev.spec.name.clone();
+                self.find(
+                    Judge::Run,
+                    Some(&name),
+                    found("run", format!("the journal could not be read: {e}")),
+                );
+                return;
+            }
+            None => return,
+        };
+        let dev = &self.devices[d];
         let Some(obs) = &dev.obs else { return };
-        let disk = &dev.disk;
-        // Operations whose item is on the disk outside the engine's own
-        // places, by op id (the observation lists them in id order).
-        let mut targets: Vec<(OpId, String, LocalPath, bool, NodeId)> = Vec::new();
-        for o in &obs.ops {
-            let Some(p) = obs.node(o.node).and_then(|n| n.local_path.clone()) else {
-                continue;
-            };
-            // Only names a scenario's text can say (UTF-8, as acts are
-            // written).
-            let text = p.0.iter().all(|n| n.as_str().is_some());
-            if p.0.is_empty() || !text || judge::engine_path(&p) || !disk.exists(&p) {
-                continue;
-            }
-            let file = disk.content(&p).is_some();
-            if kind == RaceKind::Edit && !file {
-                continue;
-            }
-            if targets.iter().all(|t| t.2 != p) {
-                targets.push((o.id, o.state.clone(), p, file, o.node));
-            }
-        }
+        let mut targets = race_targets(obs, &dev.disk, kind, &members);
         if targets.is_empty() {
             return;
         }
@@ -1331,6 +1398,7 @@ impl<'r> World<'r> {
         let tick = self.tick;
         let dev = &mut self.devices[d];
         let facts = judge::StepFacts {
+            device: &name,
             before,
             before_held: &seen.before_held,
             before_persons: &seen.before_persons,
@@ -1549,7 +1617,15 @@ impl<'r> World<'r> {
                 });
                 self.act_carried_out(op, pressed);
             }
-            Op::Settle => self.settle(),
+            Op::Settle => {
+                for dev in &mut self.devices {
+                    dev.sent_at_round_start = dev.sent_at_settle.clone();
+                }
+                self.settle();
+                for dev in &mut self.devices {
+                    dev.sent_at_settle = dev.sent.clone();
+                }
+            }
             Op::Run(n) => self.run_steps(u64::from(*n)),
             Op::Expect(e) => {
                 if let Some(detail) = self.unmet(e) {
@@ -1830,21 +1906,25 @@ impl<'r> World<'r> {
                 (now != Some(why.as_str()))
                     .then(|| format!("{d} was expected to be paused ({why}); it is {now:?}"))
             }
-            Expect::Sent(d, name, want) => {
+            Expect::Sent(d, name, want) | Expect::SentInRound(d, name, want) => {
                 let dev = &self.devices[self.device_index(d)];
-                let n = dev
-                    .sent
-                    .iter()
-                    .find(|(k, _)| **k == name.as_str())
-                    .map_or(0, |(_, n)| *n);
+                let count =
+                    |m: &BTreeMap<&'static str, u64>| m.get(name.as_str()).copied().unwrap_or(0);
+                let in_round = matches!(e, Expect::SentInRound(..));
+                let n = if in_round {
+                    count(&dev.sent) - count(&dev.sent_at_round_start)
+                } else {
+                    count(&dev.sent)
+                };
                 ((n > 0) != *want).then(|| {
                     format!(
-                        "{d} was expected {} {name}; it sent {n}",
+                        "{d} was expected {} {name}{}; it sent {n}",
                         if *want {
                             "to have sent"
                         } else {
                             "never to send"
-                        }
+                        },
+                        if in_round { " in the last round" } else { "" }
                     )
                 })
             }
@@ -2196,6 +2276,23 @@ impl<'r> World<'r> {
         }
     }
 
+    /// A restored or rebuilt Hearth: every device resyncs without history,
+    /// and what it had in flight is dropped (R22, R53 point 6).
+    fn history_lost_by(&mut self, a: &Admin) {
+        if matches!(
+            a,
+            Admin::Restore
+                | Admin::RestoreByHand
+                | Admin::RestoreUnseen
+                | Admin::NewInstance
+                | Admin::NewInstanceEmpty
+        ) {
+            for dev in &mut self.devices {
+                dev.witness.hearth_history_lost();
+            }
+        }
+    }
+
     /// The operator's act; whether it changed anything.
     fn admin(&mut self, a: &Admin) -> bool {
         let mut h = self.hearth.borrow_mut();
@@ -2294,6 +2391,9 @@ impl<'r> World<'r> {
             a
         {
             self.saved.insert(Hash::of(&content_bytes(c)));
+        }
+        if applied {
+            self.history_lost_by(a);
         }
         self.wake_all();
         applied

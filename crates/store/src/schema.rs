@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 5;
+pub(crate) const CURRENT: i64 = 7;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -244,8 +244,7 @@ CREATE TABLE mass_count(
 /// Version 4: the items each mass-change count has counted (E31), so that
 /// an item planned again is not counted again ("51 of 1"). A count of
 /// version 3 is kept without its items: what it counted may be counted
-/// once more, which can only make the guard ask sooner, and the counting
-/// ends at the next settle.
+/// once more, which can only make the guard ask sooner.
 const V4: &str = "
 CREATE TABLE mass_counted(
     mount TEXT NOT NULL,
@@ -279,6 +278,43 @@ INSERT INTO recovered(id, original, place, hash, size, at_ns)
 DROP TABLE held;
 UPDATE meta SET key = 'next_recovered' WHERE key = 'next_held';
 DELETE FROM meta WHERE key = 'last_purge';
+";
+
+/// Version 6 (R52, the lead's ruling of 2026-11-28): the person's Remove of
+/// an item listed `no_trash`, with the hash of the content it is for. It
+/// was kept in memory, so after a restart the item was listed again and
+/// the person's explicit decision lost. A database of version 5 has none:
+/// what was approved before the upgrade is asked again.
+const V6: &str = "
+CREATE TABLE removal_approval(
+    node INTEGER PRIMARY KEY REFERENCES node(id),
+    hash BLOB NOT NULL
+) WITHOUT ROWID;
+";
+
+/// Version 7 (R53): the members of a `SwapRemote`, the one operation that
+/// carries a circle of names swapped on the device through on Hearth. A
+/// database of version 6 has no such operation (the step aside was then a
+/// plain move), so the table starts empty.
+const V7: &str = "
+CREATE TABLE swap_member(
+    op INTEGER NOT NULL REFERENCES op(id),
+    ord INTEGER NOT NULL,
+    node INTEGER NOT NULL REFERENCES node(id),
+    step INTEGER NOT NULL,
+    from_parent INTEGER,
+    from_name TEXT,
+    to_parent INTEGER,
+    to_name TEXT NOT NULL,
+    cond_kind INTEGER,
+    cond_text TEXT,
+    cond_hash BLOB,
+    cond_seq INTEGER,
+    at INTEGER NOT NULL,
+    verify INTEGER NOT NULL,
+    PRIMARY KEY(op, ord)
+) WITHOUT ROWID;
+CREATE INDEX swap_member_node ON swap_member(node);
 ";
 
 /// Brings the database to the current schema, one version at a time.
@@ -318,6 +354,18 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 5 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V5} PRAGMA user_version = 5; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 6 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V6} PRAGMA user_version = 6; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 7 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V7} PRAGMA user_version = 7; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

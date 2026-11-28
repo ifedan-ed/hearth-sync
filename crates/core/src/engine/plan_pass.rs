@@ -5,9 +5,10 @@
 //! What this module keeps true:
 //!
 //! - The mass-change count of a mount and side covers every file planned
-//!   for removal or a plain overwrite since the engine last settled or
-//!   the person last approved that mount and side, across passes and
-//!   stops (R1); it is written in the batch that journals what it counts.
+//!   for removal or a plain overwrite, each file once, since the person
+//!   last approved that mount and side or since the first start (R1,
+//!   R1W: a settle does not end it), across passes and stops; it is
+//!   written in the batch that journals what it counts.
 //! - The pause comes before the plan's first removal (R1, R52): a pass cut
 //!   at the operations budget counts the rest of the dirty nodes too,
 //!   once per counting period, before it journals anything.
@@ -40,6 +41,7 @@ pub(super) fn needs_root_check(kind: OpKind) -> bool {
             | OpKind::DeleteRemote
             | OpKind::DeleteRemoteFolder
             | OpKind::MoveRemote
+            | OpKind::SwapRemote
     )
 }
 
@@ -143,7 +145,7 @@ impl<S: Store> Engine<S> {
         let Some(root) = self.root else {
             return Ok(false);
         };
-        let in_flight: BTreeSet<NodeId> = ops.iter().map(|o| o.node).collect();
+        let in_flight = self.nodes_in_flight(&ops)?;
         let echoes = self.possible_own_echoes(&ops)?;
         // The names on disk that operations in flight are about to take.
         let mut claimed = BTreeMap::new();
@@ -210,7 +212,8 @@ impl<S: Store> Engine<S> {
                 &next_node,
                 claimed,
                 planned_local_s,
-            );
+            )
+            .with_aside_first(self.swap_refused.clone());
             let mut after = None;
             'pages: loop {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;
@@ -268,6 +271,9 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Op(op) => {
                             planner.mark_busy(n);
+                            for m in &op.swap {
+                                planner.mark_busy(m.node);
+                            }
                             planned.push((n, op));
                             if planned.len() >= budget {
                                 cut = true;
@@ -290,7 +296,10 @@ impl<S: Store> Engine<S> {
                 && !self.mass_counted_ahead
                 && planned.iter().any(|(_, op)| counts_for_mass(op.kind))
             {
-                let busy: BTreeSet<NodeId> = planned.iter().map(|(n, _)| *n).collect();
+                let busy: BTreeSet<NodeId> = planned
+                    .iter()
+                    .flat_map(|(n, op)| std::iter::once(*n).chain(op.swap.iter().map(|m| m.node)))
+                    .collect();
                 let mut after = None;
                 loop {
                     let page = self.store.dirty(after, DIRTY_PAGE)?;
@@ -375,6 +384,9 @@ impl<S: Store> Engine<S> {
                     {
                         row.count = 0;
                         row.examples.clear();
+                        // The next crossing takes the mount's files then
+                        // (R1: "at the time").
+                        row.total = None;
                     }
                 }
             } else {
@@ -402,10 +414,14 @@ impl<S: Store> Engine<S> {
             if let Some((k, why)) = &op.problem {
                 writes.push(self.problem_write(Subject::Node(n), *k, why.clone(), now)?);
             }
+            // A circle carried through on Hearth is journalled on the member
+            // that steps aside first, with every member (R53 point 3); each
+            // is no longer dirty while it is in the journal.
+            let node = op.swap.first().map_or(n, |m| m.node);
             writes.push(Write::PutOp(OpRow {
                 id,
                 kind: op.kind,
-                node: n,
+                node,
                 state: OpState::Planned,
                 attempt: 0,
                 next_try_ns: None,
@@ -415,6 +431,11 @@ impl<S: Store> Engine<S> {
                 expect_hash: op.expect_hash,
                 created_ns: now,
             }));
+            for mut m in op.swap {
+                m.op = id;
+                writes.push(Write::ClearDirty(m.node));
+                writes.push(Write::PutSwapMember(m));
+            }
             writes.push(Write::ClearDirty(n));
         }
         let changed = !writes.is_empty();
@@ -512,14 +533,14 @@ impl<S: Store> Engine<S> {
     /// mount of one paused the engine as "51 of 1". The items counted are
     /// kept with the count (`Write::PutMassCounted`); an approval starts
     /// the number afresh but keeps them, so what the person approved is
-    /// not asked about again before the next settle. For a folder's delete
+    /// not asked about again. For a folder's delete
     /// on Hearth the items are the files below it.
     ///
     /// The denominator is the mount's files when the count first goes over
     /// the absolute threshold (R1: "when the plan is made"): those in the
     /// synced tree then, and those counted since the counting began that
     /// have left it (removals carried out meanwhile, files on Hearth the
-    /// device did not hold). It is kept until the counting ends, so that
+    /// device did not hold). It is kept until the next approval, so that
     /// removals carried out later do not shrink it, and it grows by any
     /// item counted later that was not yet a file when it was taken. So the
     /// count is never more than the mount's files.
@@ -647,27 +668,22 @@ impl<S: Store> Engine<S> {
         })
     }
 
-    /// The counting of the mass-change guard ends when the engine has
-    /// carried out everything it planned and nothing waits to be planned
-    /// (R1's "between two confirmations" taken from the last time the
-    /// engine settled, as docs/core-design.md says).
-    pub(super) fn end_mass_counting_if_settled(&mut self) -> EngineResult<()> {
-        if !self.store.ops()?.is_empty()
-            || !self.store.dirty(None, 1)?.is_empty()
-            || !self.store.waiting(1)?.is_empty()
+    /// When the engine has carried out everything it planned and nothing
+    /// waits to be planned, the next cut pass may count ahead again (a new
+    /// burst of changes). The mass-change counts themselves do not end
+    /// here (R1W): R1 counts "between two confirmations", so a count runs
+    /// from the last approval of that mount and side, or from the first
+    /// start, whatever settles in between. Before, a settle ended them, and
+    /// deletes that reached the device a few per feed read were mirrored
+    /// in full without a question.
+    pub(super) fn count_ahead_again_if_settled(&mut self) -> EngineResult<()> {
+        if self.store.ops()?.is_empty()
+            && self.store.dirty(None, 1)?.is_empty()
+            && self.store.waiting(1)?.is_empty()
         {
-            return Ok(());
+            self.mass_counted_ahead = false;
         }
-        self.mass_counted_ahead = false;
-        let rows = self.store.mass_counts()?;
-        if rows.is_empty() {
-            return Ok(());
-        }
-        self.commit(
-            rows.into_iter()
-                .map(|r| Write::DelMassCount(r.mount, r.side))
-                .collect(),
-        )
+        Ok(())
     }
 
     /// The guard's denominator (R1), read when a count first goes over
