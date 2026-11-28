@@ -5081,3 +5081,89 @@ fn seed_16134_a_rotation_through_a_denied_place_keeps_one_item_per_name() {
         Some("name_clash")
     );
 }
+
+/// Seed 16281 (I9 reported wrongly; the review of 2026-11-28, finding
+/// 2). A checker fault, stricter than I12. Both devices lost their
+/// databases offline, Phone-1's person having renamed `Café.txt` in case
+/// before; then Lap's person renamed the file `n4`. Without history a
+/// rename is a delete and a create (I12: "files a person deleted on the
+/// device whose deletes had not reached Hearth yet come back"), so Lap
+/// uploads `n4` and takes `Café.txt` back, and Phone-1 uploads its
+/// `cAFÉ.TXT`: three files of `c7`, which the version check let stay only
+/// twice. `LostDisk` counted only files still at their path as at the
+/// loss; a file moved away from there before the engine acted again now
+/// lets Hearth's file at the old name stay beside it
+/// (`outcome::moved_after_loss`).
+const SEED_16281: &str = r#"hearth-sync-scenario 1
+seed 16281
+device "Lap" fat +0
+device "Phone-1" ext4 +0
+---
+web create "Cafe\u{301}.txt" c7
+fault "Lap" offline
+fault "Phone-1" offline
+"Phone-1" rename "Caf\u{e9}.txt" "cAF\u{c9}.TXT"
+fault "Phone-1" db-deleted
+fault "Lap" db-deleted
+"Lap" rename "cAF\u{c9}.TXT" "n4"
+settle
+"#;
+
+#[test]
+fn seed_16281_a_rename_after_a_lost_database_brings_the_old_name_back() {
+    passes_text(SEED_16281);
+    let sc = Scenario::parse(SEED_16281).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        last.server.tree.hash_counts().get("c7").copied(),
+        Some(3),
+        "the shape the ruling is about: three files of c7 on Hearth"
+    );
+}
+
+/// Seed 16281's companion: without the rename after the loss, Hearth
+/// holds `c7` twice; a third file of it is still reported (I9).
+#[test]
+fn seed_16281_companion_without_the_rename_a_third_copy_is_reported() {
+    let text = SEED_16281.replace("\"Lap\" rename \"cAF\\u{c9}.TXT\" \"n4\"\n", "");
+    assert_ne!(text, SEED_16281);
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "n9".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c7".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("n9".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "at most"),
+        "{}",
+        all_found(&wrong)
+    );
+    // With the rename, a fourth file of it is reported: the move lets
+    // one more stay, no more.
+    let sc = Scenario::parse(SEED_16281).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "n9".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c7".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("n9".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "at most 3"),
+        "{}",
+        all_found(&wrong)
+    );
+}

@@ -473,28 +473,79 @@ fn differing(
     hearth: &PathTree,
     volume: Option<crate::name::Volume>,
 ) -> BTreeMap<Hash, usize> {
-    let key = |path: &str| match volume {
+    let on_hearth = files_by_key(hearth, volume);
+    let mut out: BTreeMap<Hash, usize> = BTreeMap::new();
+    for (p, k) in &disk.entries {
+        if let Some(h) = k.hash()
+            && !on_hearth.contains(&(path_key(p, volume), h.clone()))
+        {
+            *out.entry(h.clone()).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+/// A path as the device compares it ([`name_key`] per name), or in NFC
+/// where the device is not known.
+fn path_key(path: &str, volume: Option<crate::name::Volume>) -> String {
+    match volume {
         Some(v) => path
             .split('/')
             .map(|n| name_key(v, n))
             .collect::<Vec<_>>()
             .join("/"),
         None => nfc_path(path),
-    };
-    let on_hearth: BTreeSet<(String, &Hash)> = hearth
-        .entries
+    }
+}
+
+/// The files of `tree`, each as (its path as the device compares it, its
+/// content).
+fn files_by_key(tree: &PathTree, volume: Option<crate::name::Volume>) -> BTreeSet<(String, Hash)> {
+    tree.entries
         .iter()
-        .filter_map(|(p, k)| k.hash().map(|h| (key(p), h)))
-        .collect();
-    let mut out: BTreeMap<Hash, usize> = BTreeMap::new();
-    for (p, k) in &disk.entries {
-        if let Some(h) = k.hash()
-            && !on_hearth.contains(&(key(p), h))
-        {
-            *out.entry(h.clone()).or_insert(0) += 1;
+        .filter_map(|(p, k)| k.hash().map(|h| (path_key(p, volume), h.clone())))
+        .collect()
+}
+
+/// After a lost database, the files the person moved away from where the
+/// disk held them at the loss, before the engine acted again, while
+/// Hearth still holds that content at the old path, by content (I12, the
+/// review of 2026-11-28, finding 2, seed 16281). Without history a rename
+/// is a delete and a create to the engine: "files a person deleted on the
+/// device whose deletes had not reached Hearth yet come back", so Hearth's
+/// file comes down again at the old name and the moved one goes up as a
+/// new file. Counted as the smaller of the files gone from their old
+/// place and the files of that content at a place the disk did not hold
+/// it at the loss: a move needs both; a delete alone or a copy alone is
+/// no move (a delete's return is let stay as Hearth's file at the loss,
+/// a copy is live as the person's act).
+fn moved_after_loss(
+    at_loss: &PathTree,
+    now: &PathTree,
+    hearth: &PathTree,
+    volume: Option<crate::name::Volume>,
+) -> BTreeMap<Hash, usize> {
+    let on_hearth = files_by_key(hearth, volume);
+    let held = files_by_key(at_loss, volume);
+    let here = files_by_key(now, volume);
+    let mut gone: BTreeMap<Hash, usize> = BTreeMap::new();
+    for (p, h) in &held {
+        if !here.contains(&(p.clone(), h.clone())) && on_hearth.contains(&(p.clone(), h.clone())) {
+            *gone.entry(h.clone()).or_insert(0) += 1;
         }
     }
-    out
+    let mut arrived: BTreeMap<Hash, usize> = BTreeMap::new();
+    for (p, h) in &here {
+        if !held.contains(&(p.clone(), h.clone())) {
+            *arrived.entry(h.clone()).or_insert(0) += 1;
+        }
+    }
+    gone.into_iter()
+        .filter_map(|(h, n)| {
+            let m = n.min(arrived.get(&h).copied().unwrap_or(0));
+            (m > 0).then_some((h, m))
+        })
+        .collect()
 }
 
 /// A disk as its database was lost: without history every local file
@@ -509,12 +560,17 @@ struct LostDisk {
     disk: Shared,
     volume: Option<crate::name::Volume>,
     counted: BTreeMap<Hash, usize>,
+    /// Of [`moved_after_loss`], what is already let stay, by content.
+    moved: BTreeMap<Hash, usize>,
 }
 
 impl LostDisk {
     /// Counts what differs now; only files the disk still holds as they
     /// were at the loss (one the person edited since is the edit's, and
-    /// its old content is the person's to replace: seed 17).
+    /// its old content is the person's to replace: seed 17). And a file
+    /// the person moved away since: Hearth's file at the old name may
+    /// come back beside it ([`moved_after_loss`]); let stay, never
+    /// required, since an engine may also find the move by its hash.
     fn update(
         &mut self,
         live: &mut Live,
@@ -522,6 +578,16 @@ impl LostDisk {
         hearth: &PathTree,
         now: Option<&PathTree>,
     ) {
+        if let Some(now) = now {
+            for (h, n) in moved_after_loss(&self.disk, now, hearth, self.volume) {
+                let c = self.moved.entry(h.clone()).or_insert(0);
+                if n > *c {
+                    let allowed = may.get(&h).copied().unwrap_or(0);
+                    excuse(may, &h, allowed + (n - *c));
+                    *c = n;
+                }
+            }
+        }
         let mut still = self.disk.as_ref().clone();
         if let Some(now) = now {
             still
@@ -735,6 +801,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     disk: d.tree.clone(),
                     volume: trace.scenario.device(&dev).map(|spec| spec.volume),
                     counted: BTreeMap::new(),
+                    moved: BTreeMap::new(),
                 };
                 lost.update(&mut live, &mut may, &step.after.server.tree, None);
                 lost_disks.insert(dev.clone(), lost);
@@ -1120,6 +1187,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             disk: d.tree.clone(),
                             volume: trace.scenario.device(device).map(|spec| spec.volume),
                             counted: BTreeMap::new(),
+                            moved: BTreeMap::new(),
                         };
                         lost.update(&mut live, &mut may, &step.after.server.tree, None);
                         lost_disks.insert(device.clone(), lost);
