@@ -264,18 +264,26 @@ impl Witness {
         }
     }
 
-    /// The person confirmed a mass change approving these counts (mount,
-    /// side, files), or a new engine started on an empty database (its
-    /// first start, nothing approved): R1's window starts again (the
-    /// lead's ruling R1W: a settled point does not end it).
+    /// The person confirmed a mass change whose crossings are these
+    /// (mount, side, files): the count of each crossing it answers starts
+    /// again, with the files it approved, and no other count does (the
+    /// lead's ruling R1W: a settled point ends nothing either).
     pub fn mass_confirmed(&mut self, approved: &[(String, &'static str, u64)]) {
-        self.mass.clear();
         for (mount, side, n) in approved {
-            self.mass
-                .entry((mount.clone(), *side))
-                .or_default()
-                .approved += n;
+            self.mass.insert(
+                (mount.clone(), *side),
+                MassCount {
+                    approved: *n,
+                    ..MassCount::default()
+                },
+            );
         }
+    }
+
+    /// A new engine started on an empty database: its first start, from
+    /// which every count of R1 starts.
+    pub fn mass_first_start(&mut self) {
+        self.mass.clear();
     }
 
     /// A person's act on the device took the item at this path away
@@ -2536,7 +2544,13 @@ mod tests {
         let mut d = setup();
         let mut w = Witness::default();
         assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
-        w.mass_confirmed(&[]);
+        // A confirmation of another mount's crossing restarts nothing here.
+        w.mass_confirmed(&[("share:1".to_owned(), "device", 51)]);
+        assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
+        let mut d = setup();
+        let mut w = Witness::default();
+        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
+        w.mass_first_start();
         assert_eq!(remove(&mut w, &mut d, 30, 51), Vec::<&str>::new());
         // A confirmation approves the plan it answered, and no more.
         let mut d = setup();
