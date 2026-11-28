@@ -374,6 +374,11 @@ pub struct DiskFaults {
     /// A file (as key components) that another program rewrites with
     /// these bytes between two reads of it by the engine.
     pub change_during_read: Option<(Vec<Vec<u8>>, Vec<u8>)>,
+    /// `fault edit-after-rename <n> <content>`: right after the engine's
+    /// n-th rename of a file from now, a program that holds the file open
+    /// writes these bytes into it, at its new name (the engine's temporary
+    /// name, between the move and the compare: I2, R52). The count left.
+    pub edit_after_rename: Option<(u32, Vec<u8>)>,
     /// Paths (as key components) below which every call is refused.
     pub denied: BTreeSet<Vec<Vec<u8>>>,
     /// Paths (as key components) another program holds open (Windows).
@@ -942,6 +947,13 @@ impl SimDisk {
     pub fn ctime(&self, path: &LocalPath) -> Option<i64> {
         let ino = self.lookup(path)?;
         self.cur.inodes.get(&ino).map(|n| n.ctime_ns)
+    }
+
+    /// Whether a file (not a folder or a link) is at a path.
+    fn is_file(&self, path: &LocalPath) -> bool {
+        self.lookup(path)
+            .and_then(|i| self.cur.inodes.get(&i))
+            .is_some_and(|n| matches!(n.body, Body::File(_)))
     }
 
     /// Whether a folder is at a path.
@@ -1662,7 +1674,9 @@ impl Fs for SimDisk {
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.enter(Some(from), Access::Change)?;
         self.enter_path_only(to)?;
-        self.do_rename(from, to, By::Engine)
+        self.do_rename(from, to, By::Engine)?;
+        self.edit_after_a_rename(to);
+        Ok(())
     }
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
@@ -1850,6 +1864,26 @@ impl SimDisk {
             && self.person_write(path, &bytes, 0).is_ok()
         {
             self.fired.push("change-during-read");
+        }
+    }
+
+    /// The armed "edit after a rename" fault: counts the engine's renames
+    /// of files and, at the one it was armed for, writes into the file at
+    /// its new name as a program that held it open does (durably).
+    fn edit_after_a_rename(&mut self, to: &LocalPath) {
+        if self.faults.edit_after_rename.is_none() || !self.is_file(to) {
+            return;
+        }
+        if let Some((left, _)) = &mut self.faults.edit_after_rename
+            && *left > 1
+        {
+            *left -= 1;
+            return;
+        }
+        if let Some((_, bytes)) = self.faults.edit_after_rename.take()
+            && self.person_write(to, &bytes, 0).is_ok()
+        {
+            self.fired.push("edit-after-rename");
         }
     }
 

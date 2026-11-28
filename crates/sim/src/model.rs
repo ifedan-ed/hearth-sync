@@ -155,6 +155,9 @@ fn no_words(op: &Op) -> Option<&'static str> {
             | Fault::Served => Some("a device Hearth does not serve"),
             Fault::CorruptUpload(_) => Some("an upload altered in flight"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
+            Fault::EditAfterRename(..) => {
+                Some("a file written through an open handle after a rename")
+            }
             Fault::VolumeChanged => Some("another volume at the root"),
             // The model's root goes between steps only.
             Fault::RootVanishAt(_) => Some("a root that vanishes inside a step"),
