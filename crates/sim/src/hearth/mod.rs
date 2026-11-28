@@ -800,13 +800,12 @@ impl Hearth {
             _ => None,
         };
         self.joins_go_on(aborting);
-        // 8.1 and 8.2: the epochs before anything else of a write, then,
-        // first among its conditions, every storage it touches in one of
-        // them.
+        // 8.1 and 8.2: the epochs before anything else of a write. An
+        // epoch named that is no storage's present one is 412 `epoch`; a
+        // storage touched and not named is left to the write's ordinary
+        // conditions (changelog (m)). This server is one thread, so the
+        // judgment at once is also the one in the critical section.
         let named = self.epochs_at_once(caller, req)?;
-        if let Some(named) = &named {
-            self.epochs_hold(named, &self.touched_storages(req))?;
-        }
         let new_session = match req {
             Request::UploadStart(s) => self.session_start(&s.id).is_none(),
             Request::UploadFinish(id) => {

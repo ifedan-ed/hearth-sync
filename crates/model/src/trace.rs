@@ -195,7 +195,14 @@ pub struct DeviceView {
     /// What the person or the system later empties from it is not taken
     /// out of this record (the computer's trash has its own retention,
     /// sync.md 2).
-    pub trash: BTreeSet<(String, Hash)>,
+    ///
+    /// One entry per time a file entered, in order, and only ever added
+    /// to: the same content trashed twice from the same place is two
+    /// entries. A set could not show the second, and the person may have
+    /// emptied the trash in between (seed 1491: a replace on a mount
+    /// without versions trashed `c2`, a restore brought `c2` back, and a
+    /// second replace trashed it again).
+    pub trash: Vec<(String, Hash)>,
     /// What the device lists as not syncable: the item, by side and path,
     /// to its reason code (docs/model-needs.md has the codes).
     pub listed: BTreeMap<ListedAt, String>,
@@ -212,6 +219,14 @@ pub struct DeviceView {
     /// The engine is paused waiting for the person, and why
     /// (`mass_change`, `root`, `instance`).
     pub paused: Option<String>,
+    /// How long the device's machine has been on, in microseconds from
+    /// any fixed start: its monotonic clock, sleep included, added up over
+    /// its boots, so that time it was off never counts and no wall-clock
+    /// skew or jump changes it. R1's quiet day is measured on it (Maintainer's
+    /// option (b), the lead's ruling). `None` when the runner does not
+    /// report it; the model then measures on Hearth's clock
+    /// ([`Snapshot::time`]), as for a device that never reboots.
+    pub on_time: Option<i64>,
 }
 
 /// Which item a listing is about. An item a device cannot sync is on its

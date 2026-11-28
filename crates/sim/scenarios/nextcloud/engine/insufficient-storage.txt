@@ -13,5 +13,5 @@ settle
 web create "down.txt" c2
 settle
 admin quota 100000000
-admin wait 3700
+wait 3700
 settle

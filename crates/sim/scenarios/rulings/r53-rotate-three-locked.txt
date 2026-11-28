@@ -23,7 +23,7 @@ expect hearth "a.txt" file c1
 expect hearth "b.txt" file c2
 expect hearth "c.txt" file c3
 admin unrefuse "c.txt"
-admin wait 3600
+wait 3600
 settle
 expect hearth "a.txt" file c3
 expect hearth "b.txt" file c1

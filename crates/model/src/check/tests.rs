@@ -36,6 +36,8 @@ struct World {
     time: i64,
     /// Every mount's present epoch ("" in a test that does not look).
     epoch: &'static str,
+    /// The device's elapsed time (`DeviceView::on_time`), if given.
+    on_time: Option<i64>,
 }
 
 fn kind(content: &str) -> Kind {
@@ -115,6 +117,7 @@ impl World {
             root: self.root,
             online: true,
             paused: self.paused.map(str::to_string),
+            on_time: self.on_time,
         };
         Snapshot {
             time: self.time,
@@ -2344,4 +2347,155 @@ fn e33_a_folder_deleted_on_hearth_is_one_its_person_deleted() {
         ),
         Guarantee::I1,
     );
+}
+
+/// The lead's ruling MQ11: Hearth finds a restore made by hand only at a
+/// later request and renews the epochs there; a runner records that as
+/// `admin restore-found`. An epoch may change there and at `admin
+/// restore`; anywhere else (an engine step, a web act) it is a finding.
+#[test]
+fn mq11_an_epoch_changes_only_at_a_restore_or_where_hearth_found_one() {
+    let start = World {
+        hearth: vec![("f", "c1", 1)],
+        disk: vec![("f", "c1")],
+        synced: vec![("f", "c1", 1)],
+        epoch: "e1",
+        ..World::default()
+    };
+    let renewed = World {
+        epoch: "e2",
+        ..start.clone()
+    };
+    let at = |event: Event| trace(&start, vec![(event, renewed.clone())]);
+    clean(&at(Event::Admin(AdminOp::RestoreFound)), Guarantee::I3);
+    clean(&at(Event::Admin(AdminOp::Restore)), Guarantee::I3);
+    one(&at(commit()), Guarantee::I3, "renewed only by a restore");
+    one(
+        &at(web_edit("f", "c1")),
+        Guarantee::I3,
+        "renewed only by a restore",
+    );
+}
+
+/// Fifty-five deletes sent by one run, with Hearth's clock moving on by
+/// `gap` seconds before the 51st; `skew`: a skew fault of the device's
+/// wall clock inside the gap; `on_gap`: the device's own elapsed time
+/// (`on_time`) given in the trace, moving on by that many seconds across
+/// the gap (less than `gap` where the machine was off for the rest).
+fn deletes_across_a_gap(gap: i64, skew: bool, on_gap: Option<i64>) -> Trace {
+    let base = deletes_on_hearth(55, 0, false, None);
+    let mut t = base.clone();
+    t.steps.clear();
+    let mut deletes = 0;
+    let mut shift = 0;
+    let mut on_shift = 0;
+    for step in &base.steps {
+        let mut step = step.clone();
+        if carried_write(&step.event).is_some() {
+            deletes += 1;
+            if deletes == 51 {
+                shift = gap * 1_000_000;
+                on_shift = on_gap.unwrap_or(gap) * 1_000_000;
+                if skew {
+                    let mut at = t.steps.last().map_or(t.start.clone(), |s| s.after.clone());
+                    at.time += shift;
+                    t.steps.push(Step::new(
+                        Event::Fault {
+                            device: DEVICE.into(),
+                            fault: FaultOp::Skew(86_400 * 400),
+                        },
+                        at,
+                    ));
+                }
+            }
+        }
+        step.after.time += shift;
+        if on_gap.is_some()
+            && let Some(d) = step.after.devices.get_mut(DEVICE)
+        {
+            d.on_time = Some(on_shift);
+        }
+        t.steps.push(step);
+    }
+    if on_gap.is_some()
+        && let Some(d) = t.start.devices.get_mut(DEVICE)
+    {
+        d.on_time = Some(0);
+    }
+    t
+}
+
+/// R1, Maintainer's option (b) as the lead ruled it: a count also ends after
+/// at least 86,400 s of the device's elapsed time with no counted change
+/// in that mount and side. Exactly a day ends it; a second less does not.
+#[test]
+fn r1b_a_quiet_day_ends_the_count_and_a_second_less_does_not() {
+    clean(
+        &deletes_across_a_gap(86_400, false, None),
+        Guarantee::MassChange,
+    );
+    one(
+        &deletes_across_a_gap(86_399, false, None),
+        Guarantee::MassChange,
+        "a pause before",
+    );
+}
+
+/// R1 (b): a skew of the device's wall clock inside the gap changes
+/// nothing: it never ends a count, and it does not keep a quiet day from
+/// ending one.
+#[test]
+fn r1b_a_skew_inside_the_gap_changes_nothing() {
+    one(
+        &deletes_across_a_gap(86_399, true, None),
+        Guarantee::MassChange,
+        "a pause before",
+    );
+    one(
+        &deletes_across_a_gap(0, true, None),
+        Guarantee::MassChange,
+        "a pause before",
+    );
+    clean(
+        &deletes_across_a_gap(86_400, true, None),
+        Guarantee::MassChange,
+    );
+}
+
+/// R1 (b): a reboot inside the gap leaves out the time the device was
+/// off. Hearth's clock moves on by 90,000 s, the device was on for 50,000
+/// of them: no quiet day, the 51st delete is a finding; on for 86,400 of
+/// them, the count ended.
+#[test]
+fn r1b_a_reboot_inside_the_gap_leaves_out_the_time_the_device_was_off() {
+    one(
+        &deletes_across_a_gap(90_000, false, Some(50_000)),
+        Guarantee::MassChange,
+        "a pause before",
+    );
+    clean(
+        &deletes_across_a_gap(90_000, false, Some(86_400)),
+        Guarantee::MassChange,
+    );
+}
+
+/// R1, the quiet day (sync.md 3.17): "A pause already asking never runs
+/// out, even across a restart." Fifty deletes, a pause before the 51st,
+/// and the person confirms two days later: the five deletes it lets go
+/// answer a pause that was due, and the quiet while it asked ends no
+/// count.
+#[test]
+fn r1b_a_pause_already_asking_never_runs_out() {
+    let mut t = deletes_on_hearth(55, 0, false, Some(50));
+    let confirm = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Confirm { .. }))
+        .expect("a confirmation");
+    for step in &mut t.steps[confirm..] {
+        step.after.time += 2 * QUIET_DAY_US;
+    }
+    let end = t.steps.last().map_or_default(|s| s.after.clone());
+    t.steps.push(Step::new(Event::Settled, end));
+    clean(&t, Guarantee::MassChange);
 }

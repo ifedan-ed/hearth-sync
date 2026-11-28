@@ -853,6 +853,11 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
     Ok(match w {
         ["settle"] => Op::Settle,
         ["run", n] => Op::Run(num(n)?),
+        // Time passing is the world's act (`Admin::Wait`), written as the
+        // model's format writes it, so one text serves both readers.
+        ["wait", n] => Op::Admin(Admin::Wait(
+            n.parse().map_err(|_| format!("bad seconds {n:?}"))?,
+        )),
         ["expect", rest @ ..] => {
             let item = |w: &[&str]| match w {
                 ["file", c] => Ok(Item::File(content_token(c)?)),
@@ -921,7 +926,6 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ),
             ["maintenance", "on"] => Admin::Maintenance(true),
             ["maintenance", "off"] => Admin::Maintenance(false),
-            ["wait", n] => Admin::Wait(n.parse().map_err(|_| format!("bad seconds {n:?}"))?),
             ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
             ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), content_token(c)?),
             ["hash-all"] => Admin::HashAll,
@@ -1075,7 +1079,7 @@ pub fn op_text(op: &Op) -> String {
             Admin::Maintenance(on) => {
                 format!("admin maintenance {}", if *on { "on" } else { "off" })
             }
-            Admin::Wait(n) => format!("admin wait {n}"),
+            Admin::Wait(n) => format!("wait {n}"),
             Admin::Quota(n) => format!("admin quota {n}"),
             Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
             Admin::HashAll => "admin hash-all".into(),
@@ -1238,7 +1242,7 @@ mod tests {
             "{HEADER}\nseed 9\ndevice \"Lap\" ntfs +3600\nmount \"Team\" trash=no versions=yes perms=1 at-start=yes\n---\n\
              \"Lap\" create {} c1\nweb rename \"a\" \"b\"\nfault \"Lap\" power-cut 3\nadmin quota 100\nrun 4\n\
              web restore \"a\"\nadmin refuse \"Team/x\" forbidden\nadmin new-instance empty\nadmin restore-by-hand\n\
-             admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nadmin wait 604800\n\
+             admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nwait 604800\n\
              fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
              fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\nfault \"Lap\" race remake 2\nfault \"Lap\" race rename 3 then-scan\n\
              admin backend-delete \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\

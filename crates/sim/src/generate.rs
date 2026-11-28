@@ -243,7 +243,7 @@ pub fn ruling_scenarios() -> Vec<(String, Scenario)> {
             parse(text(
                 "crash-db-lost",
                 n,
-                "admin wait 700000\nsettle\nexpect hearth \"f.txt\" file c4\n",
+                "wait 700000\nsettle\nexpect hearth \"f.txt\" file c4\n",
             )),
         ));
     }

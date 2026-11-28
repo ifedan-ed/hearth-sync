@@ -13,5 +13,5 @@ admin refuse "d/locked.txt" locked
 "Lap" delete "d"
 run 80
 admin unrefuse "d/locked.txt"
-admin wait 4000
+wait 4000
 settle

@@ -15,7 +15,7 @@ fault "Lap" offline
 web edit "a.txt" c5
 web delete "b.txt"
 web create "d/new.txt" c6
-admin wait 2700000
+wait 2700000
 admin cursor-expire
 web rename "d" "e"
 settle

@@ -360,6 +360,44 @@ fn r1w_a_count_that_ends_at_a_settled_point() {
     assert_eq!(deleted_before, 50);
 }
 
+/// R1, Maintainer's option (b): fifty of a mount's hundred files deleted on
+/// the web in batches of five, then two days pass, then ten more. The
+/// quiet day ended the count, so no pause is due; a guard that ignores
+/// the quiet day pauses at the eleventh batch, and that pause is
+/// reported as not due.
+#[test]
+fn r1b_a_count_that_ignores_a_quiet_day() {
+    let mut ops = String::new();
+    for i in 0..100 {
+        let _ = writeln!(ops, "web create \"f{i}\" c{i}");
+    }
+    ops.push_str("settle\n");
+    for batch in 0..12 {
+        if batch == 10 {
+            ops.push_str("wait 172800\n");
+        }
+        // Each batch reaches the device at once, as one plan.
+        ops.push_str("fault \"A\" offline\n");
+        for i in 0..5 {
+            let _ = writeln!(ops, "web delete \"f{}\"", batch * 5 + i);
+        }
+        ops.push_str("fault \"A\" online\nconfirm \"A\"\nsettle\n");
+    }
+    let sc = scenario(ONE, "", ops.trim_end());
+    bites(
+        Mutant::MassCountIgnoresQuietDay,
+        Guarantee::MassChange,
+        "a pause only before",
+        &sc,
+    );
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .all(|s| s.after.devices["A"].paused.is_none())
+    );
+}
+
 /// 3.11: a confirmation answers the pause the device shows. Device B is
 /// confirmed before it has anything to ask about; when A's confirmed
 /// delete reaches it, B must pause and be confirmed again.

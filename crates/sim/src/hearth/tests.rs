@@ -1530,7 +1530,8 @@ fn hello_offers_epoch_writes() {
 /// 8.1 and E-epoch of 18.7: every write of 8.1's list on an epoch that is
 /// not the storage's is 412 `epoch` with no entry, and nothing changed
 /// (no number, no version, no trash item, no entry, no session); the same
-/// write on the present epochs is made.
+/// write naming only a present epoch of another storage, or on the present
+/// epochs, is made.
 #[test]
 fn a_write_on_a_past_epoch_is_refused_and_changes_nothing() {
     let probe = epoch_hearth();
@@ -1558,18 +1559,17 @@ fn a_write_on_a_past_epoch_is_refused_and_changes_nothing() {
             req.name()
         );
         assert_eq!(h.state, before, "{}: nothing changed", req.name());
-        // Named epochs that are present epochs, but not the one of the
-        // storage the write touches (home): judged first among its
-        // conditions, 412 `epoch`, nothing changed.
-        let team_only = epoch_of(&h, "Team");
-        let req_now = epoch_writes(&h).swap_remove(n);
-        assert_eq!(
-            refused(from_lap(&mut h, Some(&team_only), &req_now)).0,
-            412,
-            "{}: the touched storage's epoch is not named",
+        // A present epoch named, but not the one of the storage the write
+        // touches (home): no evidence of a restore, so the write's ordinary
+        // conditions decide, and they hold (changelog (m)): made.
+        let mut other = epoch_hearth();
+        let team_only = epoch_of(&other, "Team");
+        let req_now = epoch_writes(&other).swap_remove(n);
+        assert!(
+            from_lap(&mut other, Some(&team_only), &req_now).is_ok(),
+            "{}: a storage not named is judged by the ordinary conditions",
             req.name()
         );
-        assert_eq!(h.state, before, "{}: nothing changed", req.name());
         // The same write, its ids and conditions those of the restored
         // state, on the present epochs: made.
         let present = format!("{}, {}", epoch_of(&h, ""), epoch_of(&h, "Team"));
@@ -1649,25 +1649,127 @@ fn a_malformed_header_or_an_unknown_epoch_is_refused_at_once() {
     assert_eq!(refused(from_lap(&mut h, Some(&both), &gone)).0, 404);
 }
 
-/// 8.1: a move from one storage to another with one storage's epoch is
-/// 412 `epoch`; with both it is made.
+/// 18.7, E-epoch's two storages since changelog (m): a move from one
+/// storage to another naming both present epochs is made; naming a stale
+/// one beside a present one is 412 `epoch`, and nothing changed; naming
+/// only the present epoch of the storage it was planned in is judged by
+/// its ordinary conditions, which hold here, so it is made.
 #[test]
-fn a_move_across_storages_needs_both_epochs() {
-    let mut h = epoch_hearth();
-    let mv = Request::Move {
-        id: id_at(&h, "f.txt"),
+fn a_move_across_storages_is_refused_only_for_a_stale_epoch() {
+    let mv = |h: &Hearth, to: &str| Request::Move {
+        id: id_at(h, "f.txt"),
         req: MoveRequest {
-            parent: id_at(&h, "Team"),
-            name: "f.txt".into(),
-            condition: MoveCondition::File(FileCondition::IfMatch(etag_at(&h, "f.txt"))),
+            parent: id_at(h, "Team"),
+            name: to.into(),
+            condition: MoveCondition::File(FileCondition::IfMatch(etag_at(h, "f.txt"))),
         },
     };
-    let home_only = epoch_of(&h, "");
-    assert_eq!(refused(from_lap(&mut h, Some(&home_only), &mv)).0, 412);
-    assert!(h.content_at("f.txt").is_some());
-    let both = format!("{home_only},{}", epoch_of(&h, "Team"));
-    assert!(from_lap(&mut h, Some(&both), &mv).is_ok());
+    // Both present: made.
+    let mut h = epoch_hearth();
+    let both = format!("{},{}", epoch_of(&h, ""), epoch_of(&h, "Team"));
+    let req = mv(&h, "f.txt");
+    assert!(from_lap(&mut h, Some(&both), &req).is_ok());
     assert_eq!(h.content_at("Team/f.txt").as_deref(), Some(&b"one"[..]));
+    // A stale epoch beside a present one: 412 `epoch`, nothing changed.
+    let mut h = epoch_hearth();
+    let old_home = epoch_of(&h, "");
+    h.take_backup();
+    assert!(h.restore());
+    let stale_and_present = format!("{old_home},{}", epoch_of(&h, "Team"));
+    let req_stale = mv(&h, "f.txt");
+    assert_eq!(
+        refused(from_lap(&mut h, Some(&stale_and_present), &req_stale)),
+        (412, ErrorCode::parse("epoch", 412))
+    );
+    assert!(h.content_at("f.txt").is_some());
+    // The home epoch alone, the share not named: its conditions hold, made.
+    let mut h = epoch_hearth();
+    let home_only = epoch_of(&h, "");
+    let req = mv(&h, "f.txt");
+    assert!(from_lap(&mut h, Some(&home_only), &req).is_ok());
+    assert_eq!(h.content_at("Team/f.txt").as_deref(), Some(&b"one"[..]));
+}
+
+/// C1-unnamed of 18.7 (changelog (m), the simulator's C1, first listed as
+/// E37): the device plans a move of `f.txt` inside home; meanwhile the web
+/// moves it into the share. The device's move, naming home's epoch alone,
+/// is the ordinary 412 `precondition` (`ifMatch`, the web's move gave a
+/// new etag) with the entry where it is now, never 412 `epoch`, and
+/// nothing changed. A copy out of the share into home naming home's epoch
+/// alone is judged by its `ifHash`; the same move naming a stale epoch
+/// beside home's is 412 `epoch`; planned again on the refusal's entry, the
+/// move is made.
+#[test]
+fn a_write_whose_entry_moved_into_a_storage_not_named_is_an_ordinary_412() {
+    let mut h = epoch_hearth();
+    let home_epoch = epoch_of(&h, "");
+    let planned_etag = etag_at(&h, "f.txt");
+    let f = id_at(&h, "f.txt");
+    let d = id_at(&h, "d");
+    assert!(h.web_rename("f.txt", "Team/f6.txt"));
+    let mv = |etag: &Etag| Request::Move {
+        id: f.clone(),
+        req: MoveRequest {
+            parent: d.clone(),
+            name: "a.txt".into(),
+            condition: MoveCondition::File(FileCondition::IfMatch(etag.clone())),
+        },
+    };
+    let Err(RemoteError::Api(e)) = from_lap(&mut h, Some(&home_epoch), &mv(&planned_etag)) else {
+        panic!("the planned move is refused")
+    };
+    assert_eq!((e.status, e.code.clone()), (412, ErrorCode::Precondition));
+    assert_eq!(e.details.failed.as_deref(), Some("ifMatch"));
+    let entry = e
+        .details
+        .entry
+        .clone()
+        .expect("the refusal carries the entry");
+    assert_eq!(entry.id, f);
+    assert!(h.content_at("Team/f6.txt").is_some() && h.at_path("d/a.txt").is_none());
+    // A copy out of the share into home, home's epoch alone: its `ifHash`
+    // decides.
+    let root = id_at(&h, "");
+    let copy = |hash: Hash, name: &str| Request::Copy {
+        id: f.clone(),
+        parent: root.clone(),
+        name: name.into(),
+        if_hash: hash,
+    };
+    assert_eq!(
+        refused(from_lap(
+            &mut h,
+            Some(&home_epoch),
+            &copy(Hash::of(b"other"), "c1.txt")
+        ))
+        .0,
+        412
+    );
+    assert!(from_lap(&mut h, Some(&home_epoch), &copy(Hash::of(b"one"), "c2.txt")).is_ok());
+    // Named stale beside home's present epoch: 412 `epoch`.
+    let mut stale = epoch_hearth();
+    let old = epoch_of(&stale, "");
+    stale.take_backup();
+    assert!(stale.restore());
+    let both = format!("{old},{}", epoch_of(&stale, ""));
+    let mv_stale = Request::Move {
+        id: id_at(&stale, "f.txt"),
+        req: MoveRequest {
+            parent: id_at(&stale, "d"),
+            name: "a.txt".into(),
+            condition: MoveCondition::File(FileCondition::IfMatch(etag_at(&stale, "f.txt"))),
+        },
+    };
+    assert_eq!(
+        refused(from_lap(&mut stale, Some(&both), &mv_stale)),
+        (412, ErrorCode::parse("epoch", 412))
+    );
+    // Planned again on the refusal's entry (now in the share, so its
+    // epoch is named too): made.
+    let again = format!("{home_epoch},{}", epoch_of(&h, "Team"));
+    let etag = entry.etag.clone().expect("an etag");
+    assert!(from_lap(&mut h, Some(&again), &mv(&etag)).is_ok());
+    assert!(h.at_path("d/a.txt").is_some() && h.at_path("Team/f6.txt").is_none());
 }
 
 /// 8.1: a device that has sent the header once is held to it: its write

@@ -244,7 +244,7 @@ step, device, path, what was expected and what was found.
 | I1 | At every engine step, "for that entry" (R52): a content that leaves the device's own places (its real names, its temporary names, `recovered/`) is, after the step, among Hearth's current files, or in what Hearth's own writes put into the versions or trash of the entry the device held it for (its synced rows with that content, by id; whatever retention did since), or new in the computer's trash under the file's own name and place (or a place in the engine's own folder), on a device that has one: after `fault <device> no-trash` what a runner shows entering that trash keeps nothing. A coincidence elsewhere does not count. Passed apart: what the person removed with "Remove" on a `no_trash` listing, and R52's accepted risk, the content a backend edit replaced on a mount with versions, taken away by the download of what it wrote, at the entry's synced row or where Hearth has the entry now (seed 3342) (`outside_changes`, counted, no violation). No engine step removes a content's last copy everywhere, except a write the contract makes final (a delete without trash, a replace without versions). A content only ever under a temporary name (a download being written) was never saved (the review's finding 10). At every settled point: every live version is visible. | `check_i1`, `outside_changes`, `outcome::check_versions` |
 | I2 | At every engine step: a file replaced or removed whose content the synced tree does not record (anywhere: a file the person only renamed is still the synced file) keeps that content at a real name on the device or among Hearth's current files (a conflict copy), or under a journalled temporary name (R24), or in `recovered/` listed `recovered`; never only in the computer's trash. While it waits there the device does not go idle (no `/sync/wait`, R24 (b), R47) and, after a crash, sends no request at all before it is out (R24 (d)). At `Settled` no replaced, unsynced content is in the temporary places. A download being written is not a replaced file (finding 10). | `check_i2` |
 | I3 | By Hearth's ids (R50). Every write Hearth carried out had its operation's condition (sync-api 8.1), and a file condition named the version Hearth held for that entry. Every file content the write removed from Hearth's current files (a replace, a delete, a move's target, every file of a deleted folder) is the content of the device's synced row for that entry by id, as it stood before the step (R27); a folder's delete takes along nothing the device lists as a name it cannot hold or the second of a name clash (R21 part 3). At every engine step, a synced row that takes a content takes one that Hearth's entry of that id has held and the device's item held, judged by the item: at the row's path or where the person's own renames since the last settled point took it, before or after the step, or as the content of the item's latest read in that window (an upload's or a download's hash, by entry or followed path), from that read to the record (R27's second rule as R50 states it; the lead's ruling MR27 and its sequel: a later edit or delete is the person's new change; an older content of the file is no read: mutant `RecordsStaleContent`); and Hearth's files change only at a write Hearth carried out (an upload commits nothing: the review's finding 11). A write's `before` must be what Hearth's tree held for its entry, and a synced row must carry its id, or the runner is reported (note 30). | `check_i3` |
-| I3, contract (l) | The epoch on every write (sync-api 8.1, 6.8): a write Hearth carried out that carried `X-Hearth-Epoch` named the present epoch of every mount it touches (its own, and a move's target); a write carried out without the header came from a device that never sent it (else 428); a write refused 412 `epoch` missed a present epoch (an honest refusal), and changed nothing (Hearth's tree and what its writes kept, as for every refusal); after a 412 `epoch` the device writes nothing on the epoch it was refused for. The resync without history that must follow is judged from the restore that made the epoch stale (`check_i6`). | `check_i3_epochs`, `check_i3` |
+| I3, contract (l) | The epoch on every write (sync-api 8.1, 6.8): a write Hearth carried out that carried `X-Hearth-Epoch` named the present epoch of every mount it touches (its own, and a move's target); a write carried out without the header came from a device that never sent it (else 428); a write refused 412 `epoch` missed a present epoch (an honest refusal), and changed nothing (Hearth's tree and what its writes kept, as for every refusal); after a 412 `epoch` the device writes nothing on the epoch it was refused for. The resync without history that must follow is judged from the restore that made the epoch stale (`check_i6`). A storage's epoch changes only at `admin restore` or at `admin restore-found`, where Hearth found a restore made by hand at a later request (the lead's ruling MQ11); anywhere else it is a finding. | `check_i3_epochs`, `check_i3` |
 | I1, E33 | A folder a device deletes on Hearth is one its person deleted, made a file or renamed to a name outside sync since the last settled point, or one inside such a folder, known by its entry through the person's renames to the synced rows (the simulator's E33: a folder the engine made was lost to a power cut and deleted on Hearth; an empty folder has no content for the version check to miss). | `check_folder_deletes` |
 | I4, I5 | At every step, every file at a real name on any disk and on Hearth holds a content some person saved (or a backend act wrote): on Hearth, otherwise I5; on a device, I5 after an injected corruption, else I4. | `check_i4_i5` |
 | I6 | While a root is missing or replaced, its engine deletes and moves nothing on Hearth. From a restore, and from the confirmation of a replaced root (R5; the review's note 20), to the next settled point the devices concerned are held to a resync without history (R22, R48): a content leaves the real names of its disk by the engine's hand only if Hearth's current files hold it or have held it since; a content its request removes from Hearth's current files is still among them afterwards, or one its own person replaced, deleted or took out of sync after the engine had taken it up since the loss. | `check_i6`, `resync_without_history` |
@@ -255,7 +255,7 @@ step, device, path, what was expected and what was found.
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place. | `check_i11` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13, R48). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs; the property run writes per-seed digests of the scenario, every step and the findings (`MODEL_DIGESTS`) for two processes to be compared. | `check_i13`, tests/properties.rs |
-| 3.11, R1, R1W | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W): a settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is the plan it approved, the device's engine steps up to the next outside event concerning it or the settled point, not counted against the new window. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds restart from nothing, and every other count runs on with the plan's files in it (the lead, answering the model's question). And no pause where none is due: a mass-change pause confirmed with no outside event between must name at least one mount and side so read (not judged where another device's write changed Hearth before the plan's end: seed 7728). | `check_mass_change` |
+| 3.11, R1, R1W, R1 (b) | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W), or since a quiet day: at least 86,400 s of the device's elapsed time (`on_time`, else Hearth's clock) with no counted change there ends the count, and the next change starts from nothing (Maintainer's option (b), "fewer questions"; a wall-clock skew never ends one, a reboot leaves out the time the device was off). A settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is the plan it approved, the device's engine steps up to the next outside event concerning it or the settled point, not counted against the new window. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds restart from nothing, and every other count runs on with the plan's files in it (the lead, answering the model's question). And no pause where none is due: a mass-change pause confirmed with no outside event between must name at least one mount and side so read (not judged where another device's write changed Hearth before the plan's end: seed 7728). | `check_mass_change` |
 
 What a listing explains, and when it is true, is one module
 (`listing`), used by I8, I10 and the version check alike. A reason
@@ -548,6 +548,11 @@ scenario without it as it was; each possibly read-only, possibly
 without trash or versions, possibly arriving later; the review's note
 36: R1's count per mount across two shares, moves between them), a few web
 folders and files, then one to four rounds, each ending in `settle`.
+Now and then (one round in seven or so, from the second stream) time
+passes before a round, `wait 3600` or `wait 172800`: an hour ends no
+mass-change count, two days end every one (R1 (b)); the day itself is
+held to the second by the checker's unit tests, since a round's own
+steps move the clock too.
 Every device confirms before every `settle`: since R1W the count runs
 across settled points, so a few deletes or edits in any round may be
 the ones that cross, beside the patterns that take away more than fifty
@@ -641,10 +646,11 @@ failure stays. The shrunk scenario's text is what the archive keeps.
 
 ## What is left
 
-Not yet ready for an independent review: R1W (the mass-change window
-across settled points), E35 (a `no_trash` listing explains Hearth's
-content too), a clean proof on one head and the companions below are
-still owed (docs/progress.md, the top entry).
+Not yet ready for an independent review: four seeds of the proof on
+8273ed0 (3861, 1491, 927, 1343), the plan's new 3.4 rule 3 (a folder's
+birth time) and a clean proof on one head are still owed
+(docs/progress.md, the top entry). What the model does not cover is
+said here, so that nobody takes the gap for strength.
 
 Of the model's review (docs/reviews/2026-11-27-model.md on the branch
 review-model), every finding that blocked or had to be fixed soon is
@@ -655,13 +661,19 @@ the gap for strength:
   after the rights changed, R18, 7.3): the scenario format has no such
   act, and the stand-in and the version check would have to learn it
   first. (The second mount is generated.)
-- Note 40, in part: of the checker faults archived before this work,
-  those that narrowed I1 or let a content stay on Hearth have
-  companions (seeds 17, 298, 7797, 219: the content that must survive,
-  lost, is reported; seeds 113, 239, 1952, 3437, 7298, 1300, 8451: a
-  second copy beyond the allowance is reported); the listing, I2, I3,
-  I6 and exact-outcome faults among them (seeds 286, 3852, 1439, 1363,
-  8005, 563, 408, 1137, 2621) are still held by `passes` alone.
+- Note 40 is answered: every archived checker fault that narrowed a
+  rule has a companion that shows the narrowed rule still failing a run
+  made wrong in that very way (seeds 17, 298, 7797, 219 and 1363: a lost
+  content; 113, 239, 1952, 3437, 7298, 1300, 8451: a second copy; 286:
+  the exact outcome before a refusal; 3852: I2; 1439, 408, 1137: I10;
+  8005: I6; 563, 2621: I3). The checker faults found since (E33's check,
+  seeds 2136 and the others; seed 12827) are narrowings of rules added in
+  this work, each with its regression; `check_folder_deletes` keeps its
+  unit test of the finding (E33) beside them.
+- The pause's crossings (R1W) are read from the model's own counts until
+  a trace carries them (docs/model-needs.md): a runner whose engine
+  pauses for one mount while another also crosses in the same plan is
+  judged as if the pause named both.
 - Note 23's last point is ended by R50; note 32's limits are listed
   above.
 - The readings M20 (a conflict name that cannot fit), M21 (a move into

@@ -83,7 +83,13 @@ Three things of the rulings need no event of their own:
 - A restore is `admin restore` whether the server notices it (a new
   epoch) or not (`ahead`, or an answer that cannot be true: R22 part 3,
   R29). To a judge it is one event: from that step every device is held
-  to a resync without history.
+  to a resync without history. Where Hearth finds a restore made by hand
+  only at a later request and renews the epochs there (the lead's ruling
+  MQ11), the runner records that request's moment as a step of its own,
+  `Event::Admin(AdminOp::RestoreFound)` (`admin restore-found`), with the
+  new epochs in its snapshot. A storage's epoch may change only at an
+  `admin restore` or an `admin restore-found` step; anywhere else it is a
+  finding (I3, `check_i3_epochs`).
 - An act on the backend behind Hearth's back is the operator's act
   `admin backend-edit`, `backend-delete` or `backend-retype` (R37, R52):
   the scanner reports it as a change like any other, and nothing of
@@ -118,13 +124,14 @@ world per step.
 | `devices[name].tree` | The synced folder as a person sees it, names exactly as on disk (never merged by NFC: two local spellings of one name are two entries, sync.md 3.17 R4), without `.hearthsync/` at the root and without the engine's own `*.hearthtmp` files (those a journal operation names: they are `temporary`). A person's own file at an engine name that no journal operation names stays in the tree (the lead's ruling MQ5): it follows R21 (outside sync, never sent, never listed), and I1 holds for it: it stays on the device or, an orphan in the engine's temporary place, goes to `recovered/`. Ignored names (3.14) are included: the checkers leave them out of every comparison (R16). No ids: a disk knows none of Hearth's. Empty while the root is missing or replaced. |
 | `devices[name].temporary` | Every content under a temporary name that an operation in the journal names: `.hearthsync/tmp/<op id>`, or `.<name>.<op id>.hearthtmp` beside a target (a download being written; a file being replaced or deleted between its swap and its check, 3.7 steps 4 and 5). A replaced file waiting there is still on the device (R17); I2 lets an unsynced file wait only here, and not at `Settled` (R24). A content there that the disk never held at a real name is a download, not a saved file (the review's finding 10). |
 | `devices[name].recovered` | Every content under `.hearthsync/recovered/`: what a crash and a lost database left in the temporary places that Hearth does not have (R17, R24 (e)). Each is listed `recovered` and never removed by the engine (R52: the one place of the engine's own that keeps a content). |
-| `devices[name].trash` | What entered the computer's own trash from this root, as (the original path the trash records, the content): where the engine puts a file when Hearth keeps nothing of what leaves (a replace on a mount without `versions`, a delete on a mount without `trash`, every removal reported `deleted`; 3.7, R52). The original path is the file's real path as on disk, or, for a replaced file trashed from the engine's own folder, a path under an engine name (3.7). What the person or the system empties from the trash is not taken out of this record. |
+| `devices[name].trash` | What entered the computer's own trash from this root, as (the original path the trash records, the content): where the engine puts a file when Hearth keeps nothing of what leaves (a replace on a mount without `versions`, a delete on a mount without `trash`, every removal reported `deleted`; 3.7, R52). The original path is the file's real path as on disk, or, for a replaced file trashed from the engine's own folder, a path under an engine name (3.7). What the person or the system empties from the trash is not taken out of this record. A list in the order things entered, one entry per time: the same content trashed twice from the same place is two entries (seed 1491: a replace on a mount without `versions`, a restore that brings the content back, a second replace). Only ever added to. |
 | `devices[name].listed` | What the device lists as not syncable: the item (`ListedAt::Device(path as on disk)`, `ListedAt::Hearth(Hearth's path)` or `ListedAt::Recovered(hash)`) to its reason code (below). The side is always given: a device may hold another item at the very path of the Hearth item it lists. |
 | `devices[name].synced` | The engine's synced tree (its base), by Hearth path, each row with the id of Hearth's entry it stands for (R50; `NodeView.synced` with the remote id the node holds). |
 | `devices[name].remote_view` | The engine's remote tree: what Hearth last told it, by Hearth path, with ids. |
 | `devices[name].root` | `Present`, `Missing` (gone), `Replaced` (a folder without the marker). |
 | `devices[name].online` | Whether the device has network. |
 | `devices[name].paused` | `None`, or why the engine waits for the person (`mass_change`, `root`, `instance`). |
+| `devices[name].on_time` | How long the device's machine has been on, in microseconds from any fixed start: its monotonic clock, sleep included, added up over its boots (time it was off never counts; no wall-clock skew or jump changes it). R1's quiet day is measured on it (Maintainer's option (b): a count of a mount and side ends after at least 86,400 s of it with no counted removal or overwrite there). `None` until the runner has it: the model then measures on `time`, as for a device that never reboots. A runner that reboots a device gives it in every snapshot. |
 | (wanted) the pause's crossings | For a `mass_change` pause, the crossings it names: each a mount, a side and a count (the lead's ruling R1W: a confirmation answers only the mounts and sides its pause named, restarts those counts, and every other count of the device runs on). Not in a trace yet; the simulator is to supply it from the engine's observation. Until it is there, the model reads the crossings from its own counts: the mounts and sides that the count before the confirmation and the plan it approved together take past both thresholds. |
 
 ## Requests
@@ -223,11 +230,16 @@ pointer:
 | Hearth renamed it to a name another item on this device holds (R42) | `other_name:<Hearth path>` | `name_clash` |
 | The device moved a synced item into a folder whose name Hearth refuses (contract-questions M21) | (none: its folder is listed `name_refused`) | `other_name:<device path>` |
 | Hearth still has the item under a swap's transient name (R53) | `other_name:<Hearth path>` | `swap_interrupted` |
+| The device renamed it to a name another item holds on Hearth that cannot move (a swap where one place is denied: seed 3861) | `name_clash` | `other_name:<device path>` |
 
 I8 compares through these pairs: the device item stands for the Hearth
 item, and what is below a folder so paired stands for what is below
 the Hearth folder. A pointer explains no difference by itself. For R10
-and R42 the contents must be equal (only the name stays behind); for
+and R42, and for a `name_clash` at the device's end of a pair (the
+lead's reading of seed 3861: a name obstacle only), the contents must
+be equal (only the name stays behind; the content syncs both ways, a
+download over local content not in the base still a conflict copy by
+I2); for
 the other cases the reason at the other end says what is kept back.
 An item kept under its own name that Hearth also moved to another
 folder follows it there when its name is free there (R42, point 4).
@@ -250,7 +262,10 @@ is played. Content tokens (`c17`) become whatever bytes the runner
 likes, the same bytes for the same token; their hash is the token's
 hash everywhere in the trace (the model compares hashes for equality
 only). `admin restore` restores Hearth to its state at the previous
-`settle` and changes the epoch. `admin backend-edit`, `backend-delete`
+`settle` and changes the epoch; `admin restore-found` changes every
+storage's epoch and nothing else (MQ11). `wait <seconds>` moves
+Hearth's clock (and every device's `on_time`) on by that much and does
+nothing else: no step of its own (R1's quiet day). `admin backend-edit`, `backend-delete`
 and `backend-retype` act on Hearth's backend behind its back (R37,
 R52). `fault <device> root-replaced` puts another, empty folder at the root's place and leaves the original disk untouched; `fault <device> root-back` then brings the original disk back with everything it held (the lead's ruling MQ7), and a `confirm` instead makes the new, empty root the root. `fault <device> no-trash` takes the computer's trash away for the
 rest of the run (`settle` does not bring it back), and `remove <device>

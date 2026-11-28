@@ -125,11 +125,6 @@ fn no_words(op: &Op) -> Option<&'static str> {
             // The model's `restore` makes new epochs; a restore the guard
             // never finds has no word there.
             Admin::RestoreUnseen => Some("a restore the guard never finds"),
-            // Its epochs change later, where the guard finds it, which the
-            // trace records as its own event (`SimEvent::RestoreFound`,
-            // the lead's ruling on MQ11); the model has no event for that
-            // yet, and an epoch change without one is a finding there.
-            Admin::RestoreByHand => Some("a restore by hand, found later by the guard (MQ11)"),
             Admin::Unrefuse(_) => Some("a refusal lifted"),
             Admin::Quota(_) => Some("a quota"),
             // A file's bytes changed on the backend, its hash unknown
@@ -208,6 +203,9 @@ pub fn model_view(sc: &Scenario) -> ModelView {
                     });
                 }
             }
+            // Time passing is the model's own `wait` (R1's quiet day):
+            // in its scenario, though no step of its trace (`model_op`).
+            Op::Admin(Admin::Wait(_)) => ops.push(op.clone()),
             Op::Admin(a) => ops.extend(model_op(a).map(Op::Admin)),
             other => ops.push(other.clone()),
         }
@@ -555,9 +553,26 @@ impl Recorder for TraceRecorder {
                     None,
                 );
             }
-            // No run with a restore by hand reaches the model (`no_words`)
-            // until it has an event for the guard's finding (MQ11).
-            SimEvent::RestoreFound { .. } => {}
+            // A restore by hand is the model's `admin restore` where it
+            // is made (`model_op`); its epochs change later, where the
+            // guard finds it, and that moment is the model's own step
+            // `admin restore-found` (the lead's ruling on MQ11). Found at
+            // a request, it lands inside that device's engine step: the
+            // device is shown as the step found it (MI3), as for a
+            // restore under a write.
+            SimEvent::RestoreFound { device, after } => {
+                let stand_in = self
+                    .begun
+                    .clone()
+                    .filter(|(on, _)| device.as_ref() == Some(on));
+                self.push_at(
+                    mt::Event::Admin(ms::AdminOp::RestoreFound),
+                    world,
+                    Some(&after),
+                    stand_in,
+                    None,
+                );
+            }
             SimEvent::Settled => self.push(mt::Event::Settled, world),
             SimEvent::Stuck { reason } => self.push(mt::Event::Stuck { reason }, world),
             SimEvent::Note { device, what } => self.push(
@@ -882,6 +897,10 @@ fn device_view(
         },
         online: d.online,
         paused,
+        // Not yet given: the simulated devices have no monotonic clock of
+        // their own, so the model measures R1's quiet day on Hearth's
+        // clock (docs/model-needs.md, `on_time`).
+        on_time: None,
     }
 }
 
@@ -1283,6 +1302,51 @@ mod tests {
             .expect("the step wrote before its request");
         assert!(held.synced.entries.contains_key("b"));
         assert!(rec.held_for("Desk").is_none(), "another device's step");
+    }
+
+    /// A restore by hand is the model's `admin restore` where it is made,
+    /// and the guard's finding of it, later, is the model's own step
+    /// `admin restore-found` with the renewed epochs (the lead's ruling on
+    /// MQ11); the model judges the run and finds nothing.
+    #[test]
+    fn a_restore_by_hand_and_its_finding_are_the_models_two_steps() {
+        let sc = Scenario::parse(&format!(
+            "{}\nseed 3\ndevice \"Lap\" ext4 +0\n---\n\
+             web create \"old.txt\" c1\nsettle\n\"Lap\" create \"since.txt\" c3\nrun 60\n\
+             admin restore-by-hand\n\"Lap\" edit \"since.txt\" c5\nsettle\n",
+            crate::scenario::HEADER
+        ))
+        .expect("parses");
+        let ModelView::Reads(m) = model_view(&sc) else {
+            panic!("the model reads a restore by hand")
+        };
+        let mut rec = TraceRecorder::new(m, Names::of(&sc));
+        let report = run(&sc, &RunConfig::named(), &mut rec);
+        assert!(!report.failed(), "{}", report.summary(5));
+        let trace = rec.finish();
+        let admin = |op: &ms::AdminOp| {
+            trace
+                .steps
+                .iter()
+                .position(|s| matches!(&s.event, mt::Event::Admin(a) if a == op))
+        };
+        let made = admin(&ms::AdminOp::Restore).expect("the restore is a step");
+        let found = admin(&ms::AdminOp::RestoreFound).expect("its finding is a step");
+        assert!(made < found, "found after it was made");
+        let epochs = |i: usize| -> Vec<String> {
+            trace.steps[i]
+                .after
+                .server
+                .mounts
+                .values()
+                .map(|v| v.epoch.clone())
+                .collect()
+        };
+        assert_eq!(epochs(made), epochs(found - 1), "unchanged until found");
+        assert_ne!(epochs(found - 1), epochs(found), "renewed when found");
+        let r = judged_run(&sc, &RunConfig::named());
+        assert_eq!(r.model_judged, Some(true));
+        assert!(!r.failed(), "{}", r.summary(5));
     }
 
     /// An upload that sends its bytes and then writes is judged clean by

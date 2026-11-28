@@ -370,7 +370,7 @@ impl<'a> Listings<'a> {
     }
 
     /// Whether the device item at `listed` is one end of a pair.
-    fn device_end_of_pair(&self, listed: &str) -> bool {
+    pub(crate) fn device_end_of_pair(&self, listed: &str) -> bool {
         self.pairs.iter().any(|(device, _)| *device == listed)
     }
 
@@ -395,6 +395,12 @@ impl<'a> Listings<'a> {
     pub fn explains_device(&self, path: &str) -> bool {
         let own = self.device.iter().any(|(listed, reason)| {
             reason.explains_device_item()
+                // An item that waits under the name its person gave it,
+                // which another item holds on Hearth, while Hearth keeps
+                // it at its old one (`name_clash` at the device's end of a
+                // pair): only the name stays behind, and its content is
+                // compared through the pair (seed 3861).
+                && !(*reason == Reason::NameClash && self.device_end_of_pair(listed))
                 && if reason.folder_alone()
                     || (!reason.blocks_both_sides() && self.device_end_of_pair(listed))
                 {

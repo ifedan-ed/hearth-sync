@@ -641,7 +641,7 @@ fn in_the_trash(
         .map(|p| nfc_path(p))
         .chain(entries.iter().map(|(_, row)| (*row).clone()))
         .collect();
-    a.trash.difference(&b.trash).any(|(trashed, content)| {
+    newly_trashed(a, b).into_iter().any(|(trashed, content)| {
         let at = nfc_path(trashed);
         content == h
             && places.iter().any(|place| {
@@ -649,6 +649,27 @@ fn in_the_trash(
                     && (at == *place || volume.is_some_and(|v| engine_named(trashed, v)))
             })
     })
+}
+
+/// What entered the computer's trash between `b` and `a`: each entry of
+/// `a`'s record as many times as it is there more often than in `b`'s.
+/// Counted, not compared as sets, so a second trashing of the same
+/// content from the same place is seen (seed 1491); counted rather than
+/// read off the end of the list, so a record out of order still shows
+/// only what is new.
+fn newly_trashed<'a>(a: &'a DeviceView, b: &DeviceView) -> Vec<&'a (String, Hash)> {
+    let mut before: BTreeMap<&(String, Hash), usize> = BTreeMap::new();
+    for item in &b.trash {
+        *before.entry(item).or_default() += 1;
+    }
+    let mut new = Vec::new();
+    for item in &a.trash {
+        match before.get_mut(item) {
+            Some(left) if *left > 0 => *left -= 1,
+            _ => new.push(item),
+        }
+    }
+    new
 }
 
 /// Whether `event` is a write Hearth carried out that the contract makes
@@ -1031,12 +1052,14 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
 /// engine step ("Hearth's files change only at a write Hearth carried
 /// out"), with what Hearth's writes kept. The resync without history that
 /// follows a 412 `epoch` is judged from the restore that made the epoch
-/// stale, the one way a storage's epoch changes in a trace (`admin
-/// restore`, or a restore under a device's write): every device is held to
-/// it from there to the next settled point (`check_i6`).
+/// stale (`admin restore`, also a restore under a device's write): every
+/// device is held to it from there to the next settled point
+/// (`check_i6`). And an epoch changes nowhere else than at such a restore
+/// or where Hearth found a restore made by hand (`admin restore-found`,
+/// MQ11): [`epochs_renewed_only_by_a_restore`].
 #[must_use]
 pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
-    let mut out = Vec::new();
+    let mut out = epochs_renewed_only_by_a_restore(trace);
     // Devices that have sent the header at least once.
     let mut sent_epochs: BTreeSet<&str> = BTreeSet::new();
     // Per device, the epochs a 412 `epoch` refused it for.
@@ -1099,6 +1122,49 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
         }
         if w.epochs.is_some() {
             sent_epochs.insert(dev);
+        }
+    }
+    out
+}
+
+/// A storage's epoch changes only where Hearth was restored (`admin
+/// restore`, the one event of a restore to a judge) or where Hearth found
+/// a restore made by hand at a later request and renewed the epochs there
+/// (`admin restore-found`; the lead's ruling MQ11). An epoch changed at
+/// any other step is a finding: a write planned before it would be
+/// refused for no restore, and one planned on a restored past would not.
+/// Each mount is compared with the epoch it last had, also across a time
+/// it was away (a share that leaves and comes back keeps its storage's
+/// epoch); a restore gives every storage a new one, present or not.
+fn epochs_renewed_only_by_a_restore(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut last: BTreeMap<&str, &str> = trace
+        .start
+        .server
+        .mounts
+        .iter()
+        .map(|(m, v)| (m.as_str(), v.epoch.as_str()))
+        .collect();
+    for (i, step) in trace.steps.iter().enumerate() {
+        if matches!(
+            step.event,
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound)
+        ) {
+            last.clear();
+        }
+        for (m, v) in &step.after.server.mounts {
+            if let Some(was) = last.insert(m.as_str(), v.epoch.as_str())
+                && was != v.epoch
+            {
+                out.push(violation(
+                    Guarantee::I3,
+                    i,
+                    engine_device(&step.event),
+                    Some(m),
+                    "a storage's epoch renewed only by a restore or where Hearth found one (sync-api 6.8; MQ11)".into(),
+                    format!("epoch {was:?} became {:?} at {:?}", v.epoch, step.event),
+                ));
+            }
         }
     }
     out
@@ -3669,12 +3735,18 @@ fn touched_device_item<'a>(
     // Hearth's keeps its kind; its content goes on syncing, and it may
     // follow Hearth to another folder under the name it has here (R42,
     // point 4).
+    // So does one that waits under the name its person gave it, because
+    // another item holds that name on Hearth and Hearth keeps it at its
+    // old one (`name_clash` here, the pointer there): only the name stays
+    // behind (seed 3861: two names swapped where one of the two places is
+    // denied).
     let name_only = match reason {
         Reason::Transient | Reason::Unknown => return Vec::new(),
         Reason::OtherName(hearth) => matches!(
             listings.hearth_reason(hearth),
             Some(Reason::DeviceRefused(_) | Reason::NameClash)
         ),
+        Reason::NameClash => listings.device_end_of_pair(path),
         _ => false,
     };
     let alone = listings.covers_alone(path, reason);
@@ -3882,6 +3954,20 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
 /// mount: the unit R1 counts in.
 type Counted = BTreeMap<(&'static str, String), usize>;
 
+/// The quiet that ends a mass-change count (Maintainer's option (b) of R1;
+/// the lead: "at least 86,400 s with no counted removal or overwrite in
+/// that mount and side"), in microseconds of the device's elapsed time.
+pub const QUIET_DAY_US: i64 = 86_400 * 1_000_000;
+
+/// The device's elapsed time at snapshot `s`, and whether it is its own
+/// (`on_time`) or Hearth's clock standing in for it.
+fn elapsed(s: &Snapshot, device: &str) -> (bool, i64) {
+    match s.device(device).and_then(|d| d.on_time) {
+        Some(t) => (true, t),
+        None => (false, s.time),
+    }
+}
+
 /// The mass-change guard (sync.md 3.11 and 3.17, R1): "a plan that would
 /// delete or overwrite more than 50 files and more than a quarter of a
 /// mount ... pauses and asks"; "Counted per mount and per side, against
@@ -3894,8 +3980,16 @@ type Counted = BTreeMap<(&'static str, String), usize>;
 /// The window (the lead's ruling R1W): each device counts per mount and
 /// side from the run's start, and a confirmation restarts only the counts
 /// of the mounts and sides its pause named (the lead, answering the
-/// model's question). Nothing else ends a count: not a settled point, not
-/// an operator's act, not a web act, a person's act or a fault. So deletes
+/// model's question). A quiet day ends a count as well (Maintainer's option
+/// (b), "fewer questions"): at least [`QUIET_DAY_US`] of the device's own
+/// elapsed time with no counted change in that mount and side, and the
+/// next counted change starts from nothing. The elapsed time is the
+/// device's `on_time` where the trace gives it (time the machine was off
+/// never counts), else Hearth's clock; where the two ends of a gap are
+/// read on different clocks the model cannot tell, and keeps counting. A
+/// skew of the device's wall clock touches neither, so it never ends a
+/// count. Nothing else ends a count: not a settled point, not an
+/// operator's act, not a web act, a person's act or a fault. So deletes
 /// that reach a device a few at a time, settled in between, add up, and
 /// the one that takes a count past both thresholds must come after a
 /// pause. A file counts when a content leaves a path and no new path of
@@ -3958,9 +4052,14 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         == Some("mass_change")
                 {
                     g.paused_at = Some(i);
+                    // The plan it asks about was made now: the counts it
+                    // was judged against are those after any quiet day
+                    // up to this moment, and they stay while it asks.
+                    g.quiet_days_end_all(elapsed(&step.after, device));
                 }
                 let start = *g.run_start.get_or_insert(i);
                 let changed = changed_files(before, &step.after, device);
+                g.quiet_days_end(&changed, elapsed(&step.after, device));
                 if let Some(approval) = &mut g.approval {
                     add(&mut approval.counted, changed);
                     continue;
@@ -4055,6 +4154,9 @@ struct Guard {
     paused_at: Option<usize>,
     /// The plan a confirmation approved, while it runs.
     approval: Option<Approval>,
+    /// Per mount and side, the device's elapsed time ([`elapsed`]) at its
+    /// last counted change there.
+    last_change: BTreeMap<(&'static str, String), (bool, i64)>,
 }
 
 /// A confirmation's approved plan, while it runs.
@@ -4071,6 +4173,44 @@ struct Approval {
 }
 
 impl Guard {
+    /// Before the files `changed` at elapsed time `now` are counted: each
+    /// mount and side they change whose last counted change is a quiet
+    /// day or more before `now`, on the same clock, starts again from
+    /// nothing (option (b) of R1). Then `now` is the last change there.
+    ///
+    /// Not while a confirmation's plan runs: a pause already asking never
+    /// runs out (sync.md 3.17, R1, the quiet day), so the counts its plan
+    /// was judged against stay until the plan is done.
+    fn quiet_days_end(&mut self, changed: &[(&'static str, String, usize)], now: (bool, i64)) {
+        for (side, mount, _) in changed {
+            let key = (*side, mount.clone());
+            if let Some((own, then)) = self.last_change.insert(key.clone(), now)
+                && self.approval.is_none()
+                && own == now.0
+                && now.1 - then >= QUIET_DAY_US
+            {
+                self.counted.remove(&key);
+                self.flagged.remove(&key);
+            }
+        }
+    }
+
+    /// At a pause: every mount and side whose last counted change is a
+    /// quiet day or more before `now`, on the same clock, starts again
+    /// from nothing, as the plan the pause asks about counted it.
+    fn quiet_days_end_all(&mut self, now: (bool, i64)) {
+        let quiet: Vec<(&'static str, String)> = self
+            .last_change
+            .iter()
+            .filter(|(_, (own, then))| *own == now.0 && now.1 - then >= QUIET_DAY_US)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in quiet {
+            self.counted.remove(&key);
+            self.flagged.remove(&key);
+        }
+    }
+
     /// An outside event concerning the device: the approved plan ends,
     /// a new run begins, and a pause shown before it answered a plan that
     /// is gone. The counts run on (R1W).
