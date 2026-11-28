@@ -192,10 +192,16 @@ def missed_requirements(name, caught_by):
 
 
 def copy_of_head(work):
-    """A scratch copy of the committed tree only."""
+    """A scratch copy of the committed tree only, every file stamped now.
+
+    `git archive` gives the files the commit's time, older than the build
+    of the copy before it in the shared target directory; cargo then took
+    that build (a mutant's) as up to date, and the baseline ran a mutated
+    engine (the R53 family failed there by transient-base). Stamping every
+    file makes each copy build from its own sources."""
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    subprocess.run(f"git -C {ROOT} archive HEAD | tar -x -C {work}", shell=True, check=True)
+    subprocess.run(f"git -C {ROOT} archive HEAD | tar -x -m -C {work}", shell=True, check=True)
 
 
 def hunt(work, count, *args):
