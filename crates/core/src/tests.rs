@@ -10,6 +10,7 @@ mod cells;
 mod faults;
 mod guards;
 mod props;
+mod r52;
 mod recovery;
 mod rulings;
 mod rulings_r20_r41;
@@ -84,12 +85,14 @@ fn assert_converged(w: &World, e: &Engine<MemStore>) {
     assert!(v.is_empty(), "I5: {v:#?}");
 }
 
-/// I1: every content in `saved` still exists on the device (the holding
-/// area included) or on Hearth (files, versions, trash).
+/// I1: every content in `saved` still exists on the device (its
+/// recovered folder included), on Hearth (files, versions, trash) or in the
+/// computer's trash.
 fn assert_nothing_lost(w: &World, saved: &[&[u8]]) {
     let world = guarantees::WorldHashes {
         device: w.fs.files().into_iter().map(|f| f.hash).collect(),
         hearth: w.remote.all_hashes(),
+        computer_trash: w.fs.trash_hashes(),
     };
     let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
     let v = guarantees::i1_saved_bytes_present(&saved, &world);

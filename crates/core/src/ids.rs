@@ -40,9 +40,10 @@ impl fmt::Display for OpId {
     }
 }
 
-/// The id of one entry of the holding area ("Removed by sync").
+/// The id of one file kept in `.hearthsync/recovered/` (what a crash and a
+/// lost database left in the temporary places: R17, R24 (e), R52).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct HeldId(pub u64);
+pub struct RecoveredId(pub u64);
 
 /// The id of one recorded conflict copy (for I9's count and the client's
 /// list of open conflicts).

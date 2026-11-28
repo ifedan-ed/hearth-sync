@@ -1,7 +1,9 @@
 # found: on sim-fix eec19f3 with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 13, shrunk 15 -> 10 ops), as E29 in docs/sim-findings.md:
 # Lap edits then deletes d2/f3.txt (c1); Desk is replacing its c1 when its root vanishes (a cut of that disk alone; the process and its database live on). The operation had left the journal before its temp file's removal was durable; the cut brings the temp file back, and after the root is back Desk lists c1 recovered, which is true only after a lost database (the model's I10).
-# outcome: I10 unsyncable items listed and untouched[Model] @"c1"
-# detail: expected a listing reason the documents give, true of this item; found Recovered("c1") listed as "recovered"
+# fixed: E29 itself on core-fix 70b1f24 (the temp file's removal is durable before the operation leaves).
+# now (core-fix 07600c4) the same cut shows E33: the mount folder `Team`, made by the engine at its first sync and never flushed into the root, is lost; the device lists it MountRootMissing for good (the model's I8 and I10).
+# outcome: I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
+# detail: expected the device to hold Hearth's Folder (or list why not); found not held, not listed
 # status: open
 hearth-sync-scenario 1
 seed 13

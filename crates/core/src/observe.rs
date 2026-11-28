@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::PauseReason;
 use crate::ids::{
-    Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId, RemoteId,
 };
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{Store, StoreResult};
-use crate::tree::{Condition, HeldReason, MountRow, OpKind, ProblemKind, PurgeBasis, Subject};
+use crate::tree::{Condition, MountRow, OpKind, ProblemKind, Subject};
 use crate::view;
 
 /// Where the engine is.
@@ -191,25 +191,21 @@ pub struct ProblemView {
     pub count: u32,
 }
 
-/// One holding-area entry.
+/// One file kept in `.hearthsync/recovered/` (R17, R24 (e), R52).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldView {
+pub struct RecoveredView {
     /// Its id.
-    pub id: HeldId,
-    /// Where it was.
+    pub id: RecoveredId,
+    /// Where it was found.
     pub original_path: LocalPath,
     /// Where it is.
-    pub held_path: LocalPath,
-    /// Its content.
+    pub path: LocalPath,
+    /// Its content, when it could be read.
     pub hash: Option<Hash>,
     /// Bytes.
     pub size: u64,
-    /// Why.
-    pub reason: HeldReason,
     /// When (ns).
     pub at: i64,
-    /// Why it may be emptied.
-    pub basis: PurgeBasis,
 }
 
 /// Which side of a mount a mass change hits (a row type of the store).
@@ -253,8 +249,8 @@ pub struct Observation {
     pub ops: Vec<OpView>,
     /// Listed problems.
     pub problems: Vec<ProblemView>,
-    /// The holding area.
-    pub held: Vec<HeldView>,
+    /// What the engine keeps in `.hearthsync/recovered/`.
+    pub recovered: Vec<RecoveredView>,
     /// A paused mass change.
     pub mass_change: Option<MassChangeView>,
     /// Mount roots found missing on disk (their mounts are left alone).
@@ -403,18 +399,16 @@ pub fn observe(
             condition: o.condition,
         })
         .collect();
-    let held = store
-        .held()?
+    let recovered = store
+        .recovered()?
         .into_iter()
-        .map(|h| HeldView {
-            id: h.id,
-            original_path: h.original,
-            held_path: h.held,
-            hash: h.hash,
-            size: h.size,
-            reason: h.reason,
-            at: h.at_ns,
-            basis: h.basis,
+        .map(|r| RecoveredView {
+            id: r.id,
+            original_path: r.original,
+            path: r.place,
+            hash: r.hash,
+            size: r.size,
+            at: r.at_ns,
         })
         .collect();
     let mass_change = match &phase {
@@ -427,7 +421,7 @@ pub fn observe(
         nodes,
         ops,
         problems,
-        held,
+        recovered,
         mass_change,
         absent_roots: absent_roots.iter().copied().collect(),
         ignored,

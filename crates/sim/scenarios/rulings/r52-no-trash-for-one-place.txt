@@ -1,0 +1,23 @@
+# R52's switch per place: the computer has no trash for one folder of an
+# outside mount (a drive with its Recycle Bin off mounted there, say). A
+# delete there stays, listed NoTrash; a delete in the mount's other folder
+# goes to the computer's trash as usual.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ntfs +0
+mount "Ext" trash=no versions=no perms=31 at-start=yes
+---
+web mkdir "Ext/cold"
+web mkdir "Ext/warm"
+web create "Ext/cold/a.txt" c1
+web create "Ext/warm/b.txt" c2
+settle
+fault "Lap" no-trash "Ext/cold"
+web delete "Ext/cold/a.txt"
+web delete "Ext/warm/b.txt"
+settle
+expect device "Lap" "Ext/cold/a.txt" file c1
+expect listed "Lap" "Ext/cold/a.txt" NoTrash
+expect device "Lap" "Ext/warm/b.txt" absent
+expect computer-trash "Lap" c2
+expect not-computer-trash "Lap" c1

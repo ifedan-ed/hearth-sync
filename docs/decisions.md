@@ -2,6 +2,31 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: one trash operation, asked at the trash step (R52)
+
+- The lead's ruling: the disk gets one operation for the computer's
+  trash, `Fs::move_to_system_trash(temp, original)`, and the core makes
+  the I2 check before it calls it. The renaming a system needs for its
+  trash to show the real name (3.7: a folder of the operation's, or the
+  real name on macOS and Windows) is that system's implementation, not
+  the core's; the core's test kit has a fake trash, the Linux one is the
+  client author's.
+- There is no separate question "has this place a trash?" before a
+  replace (3.7 says it is found at step 1). With one operation the answer
+  comes at the trash step, as it does on Windows anyway: a replace the
+  trash refuses is swapped back, the downloaded file dropped, and the
+  item listed `no_trash`. The cost is one download of an item the device
+  then does not keep; the listing stops it being fetched again until a
+  change or the person's Remove.
+- Which removals go to the trash: a replace on a mount without
+  `versions` (an identical replacement loses nothing and is removed); a
+  removal from the disk unless its entry left by a `trashed` marker (R37)
+  or a current file of the entry holds the same content (the folder was
+  unselected). So a `deleted` marker, a mount without a trash and a
+  listing that lacked the entry all go to the trash.
+- The person's Remove is kept in memory: after a restart the item is
+  listed again and the person asked again. Nothing is removed meanwhile.
+
 ## 2026-11-27: a full disk holds back items, not the engine
 
 - The lead's F4 (the strict disk-full stage): with a full disk the

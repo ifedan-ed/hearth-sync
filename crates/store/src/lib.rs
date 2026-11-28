@@ -43,8 +43,8 @@ use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
-    ConflictRow, FolderListRow, HeldRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    TransferRow,
+    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    RecoveredRow, Side, TransferRow,
 };
 
 use codec::*;
@@ -235,8 +235,10 @@ impl SqliteStore {
                     params![k, b],
                 )
             }
-            Write::PutHeld(h) => put_held(tx, h),
-            Write::DelHeld(id) => Self::exec(tx, "DELETE FROM held WHERE id = ?1", [id.0 as i64]),
+            Write::PutRecovered(r) => put_recovered(tx, r),
+            Write::DelRecovered(id) => {
+                Self::exec(tx, "DELETE FROM recovered WHERE id = ?1", [id.0 as i64])
+            }
             Write::PutConflict(c) => put_conflict(tx, c),
             Write::MarkDirty(n) => {
                 if Self::need_node(tx, *n).is_err() {
@@ -278,10 +280,22 @@ impl SqliteStore {
                 params![m.0, f.0],
             ),
             Write::PutMassCount(c) => put_mass_count(tx, c),
-            Write::DelMassCount(m, side) => Self::exec(
+            Write::DelMassCount(m, side) => {
+                Self::exec(
+                    tx,
+                    "DELETE FROM mass_counted WHERE mount = ?1 AND side = ?2",
+                    params![m.0, side_code(*side)],
+                )?;
+                Self::exec(
+                    tx,
+                    "DELETE FROM mass_count WHERE mount = ?1 AND side = ?2",
+                    params![m.0, side_code(*side)],
+                )
+            }
+            Write::PutMassCounted(m, side, n) => Self::exec(
                 tx,
-                "DELETE FROM mass_count WHERE mount = ?1 AND side = ?2",
-                params![m.0, side_code(*side)],
+                "INSERT OR IGNORE INTO mass_counted(mount, side, node) VALUES (?1, ?2, ?3)",
+                params![m.0, side_code(*side), n.0 as i64],
             ),
         }
     }
@@ -460,12 +474,14 @@ impl Store for SqliteStore {
         Ok(v)
     }
 
-    fn held(&self) -> StoreResult<Vec<HeldRow>> {
+    fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
         let mut st = self
             .conn
-            .prepare_cached(&format!("SELECT {HELD_COLS} FROM held ORDER BY id"))
+            .prepare_cached(&format!(
+                "SELECT {RECOVERED_COLS} FROM recovered ORDER BY id"
+            ))
             .map_err(sql_err)?;
-        let rows = st.query_map([], read_held).map_err(sql_err)?;
+        let rows = st.query_map([], read_recovered).map_err(sql_err)?;
         let mut v = Vec::new();
         for r in rows {
             v.push(r.map_err(sql_err)??);
@@ -554,6 +570,35 @@ impl Store for SqliteStore {
         let mut v = Vec::new();
         for r in rows {
             v.push(r.map_err(sql_err)??);
+        }
+        Ok(v)
+    }
+
+    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool> {
+        self.conn
+            .prepare_cached(
+                "SELECT 1 FROM mass_counted WHERE mount = ?1 AND side = ?2 AND node = ?3",
+            )
+            .map_err(sql_err)?
+            .query_row(params![mount.0, side_code(side), node.0 as i64], |_| Ok(()))
+            .optional()
+            .map(|r| r.is_some())
+            .map_err(sql_err)
+    }
+
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT node FROM mass_counted WHERE mount = ?1 AND side = ?2 ORDER BY node",
+            )
+            .map_err(sql_err)?;
+        let rows = st
+            .query_map(params![mount.0, side_code(side)], |r| r.get::<_, i64>(0))
+            .map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(NodeId(r.map_err(sql_err)? as u64));
         }
         Ok(v)
     }

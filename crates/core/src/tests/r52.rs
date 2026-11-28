@@ -1,0 +1,505 @@
+//! R52 (docs/sync.md 3.7 "Taking a file away", 3.17 R52; Maintainer,
+//! 2026-11-27: "Let it all be on Hearth. Versioning is enough"): devices
+//! keep no copies of what sync removes or replaces. What the engine takes
+//! away is only ever the synced content, examined under a temporary name
+//! first, for a replace and a delete alike (I2). Where Hearth keeps nothing
+//! of what leaves, it goes to the computer's trash; where the computer has
+//! none, it stays, listed `no_trash`, with the person's Remove. Each test is
+//! named after the plan's test it stands for where there is one.
+
+use super::*;
+use crate::fs::FsError;
+use crate::ids::NodeId;
+use crate::tree::ProblemKind;
+
+/// The engine's own files under the sync root but its marker: the
+/// temporary places and `recovered/` (what must be empty when nothing is
+/// kept).
+fn engine_files(w: &World) -> Vec<String> {
+    w.fs.files()
+        .into_iter()
+        .map(|f| f.path.display())
+        .filter(|p| p.starts_with(".hearthsync/") && p != ".hearthsync/root")
+        .collect()
+}
+
+/// The computer's trash, as (original path, bytes).
+fn trashed(w: &World) -> Vec<(String, Vec<u8>)> {
+    w.fs.trash
+        .iter()
+        .map(|t| (t.original.display(), t.bytes.clone()))
+        .collect()
+}
+
+/// The node of a path on disk.
+fn node_at(e: &Engine<MemStore>, path: &str) -> NodeId {
+    e.observe()
+        .expect("observable")
+        .nodes
+        .iter()
+        .find(|n| n.local_path.as_ref().is_some_and(|p| p.display() == path))
+        .map(|n| n.node)
+        .expect("a node at the path")
+}
+
+/// The kinds listed for a node.
+fn listed(e: &Engine<MemStore>, path: &str) -> Vec<ProblemKind> {
+    let n = node_at(e, path);
+    e.observe()
+        .expect("observable")
+        .problems
+        .iter()
+        .filter(|p| p.node == Some(n))
+        .map(|p| p.kind)
+        .collect()
+}
+
+/// A world whose home mount is an outside storage: no versions, no trash.
+fn outside(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote.home_mut().trash = false;
+    w.remote.home_mut().versions = false;
+    for (p, b) in files {
+        w.remote.client_write(p, b);
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// replace-synced: a synced file edited on the web. The device takes the
+/// new content and keeps nothing of the old: it is a version on Hearth.
+#[test]
+fn r52_replace_synced_keeps_no_copy_on_the_device() {
+    let (mut w, mut e) = synced(5201, VolumeRules::LINUX, &[(&["a.txt"], b"old")]);
+    w.remote.client_write(&["a.txt"], b"new");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"new"[..]));
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    assert!(w.fs.trash.is_empty(), "Hearth keeps the old content");
+    assert!(w.remote.keeps(&crate::ids::Hash::of(b"old")), "a version");
+    assert_nothing_lost(&w, &[b"old", b"new"]);
+}
+
+/// A delete on the web on the home mount: the synced file leaves the
+/// device; its content is in Hearth's trash, and nowhere on the device.
+#[test]
+fn r52_a_delete_on_the_web_keeps_no_copy_on_the_device() {
+    let (mut w, mut e) = synced(5202, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    assert!(w.fs.trash.is_empty(), "Hearth's trash has it");
+    assert_nothing_lost(&w, &[b"a"]);
+}
+
+/// unseen-edit-then-trash: an edit that lands on the file after the
+/// engine looked at it and as it renames it to its temporary name (a
+/// program holding it open) is found by the examination: nothing is
+/// taken away, the file goes back to its name, and row B sends the edit
+/// up again as a new file (I2).
+#[test]
+fn r52_an_edit_that_lands_during_a_delete_goes_back_and_up() {
+    let (mut w, mut e) = synced(5203, VolumeRules::LINUX, &[(&["a.txt"], b"synced")]);
+    w.remote.client_delete(&["a.txt"]);
+    w.fs.edit_after_call = Some(("rename_noreplace", b"edited meanwhile".to_vec()));
+    settle(&mut w, &mut e);
+    assert!(w.fs.edit_after_call.is_none(), "the edit landed");
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["a.txt"]).as_deref(),
+        Some(&b"edited meanwhile"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["a.txt"]).as_deref(),
+        Some(&b"edited meanwhile"[..])
+    );
+    assert!(w.fs.trash.is_empty());
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    assert_nothing_lost(&w, &[b"synced", b"edited meanwhile"]);
+}
+
+/// The same edit landing during a replace's swap: the old file, now
+/// under the temporary name, is not the synced content and becomes a
+/// conflict copy (I2), as before R52.
+#[test]
+fn r52_an_edit_that_lands_during_a_replace_is_kept_as_a_conflict_copy() {
+    let (mut w, mut e) = synced(5204, VolumeRules::LINUX, &[(&["a.txt"], b"synced")]);
+    w.remote.client_write(&["a.txt"], b"from the web");
+    w.fs.edit_after_call = Some(("exchange", b"edited meanwhile".to_vec()));
+    settle(&mut w, &mut e);
+    assert!(w.fs.edit_after_call.is_none(), "the edit landed");
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["a.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(
+        copies.values().next().map(Vec::as_slice),
+        Some(&b"edited meanwhile"[..])
+    );
+    assert!(w.fs.trash.is_empty());
+    assert_nothing_lost(&w, &[b"synced", b"from the web", b"edited meanwhile"]);
+}
+
+/// outside-delete, outside-replace: on a mount without trash and
+/// versions, each old content goes to the computer's trash under its own
+/// name and original place; the new content is at the name.
+#[test]
+fn r52_outside_delete_and_replace_go_to_the_computers_trash() {
+    let (mut w, mut e) = outside(
+        5205,
+        &[(&["d", "f1.txt"], b"one"), (&["d", "f2.txt"], b"two")],
+    );
+    w.remote.client_delete(&["d", "f1.txt"]);
+    w.remote.client_write(&["d", "f2.txt"], b"two, new");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let mut t = trashed(&w);
+    t.sort();
+    assert_eq!(
+        t,
+        vec![
+            ("d/f1.txt".to_string(), b"one".to_vec()),
+            ("d/f2.txt".to_string(), b"two".to_vec()),
+        ]
+    );
+    assert!(!w.fs.exists(&["d", "f1.txt"]));
+    assert_eq!(
+        w.fs.read_file(&["d", "f2.txt"]).as_deref(),
+        Some(&b"two, new"[..])
+    );
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    assert_nothing_lost(&w, &[b"one", b"two", b"two, new"]);
+}
+
+/// behind-the-back-remove: a file removed on Hearth's disk behind its
+/// back (a `deleted` marker) on the home mount, which has a trash: the
+/// device's copy goes to the computer's trash, since Hearth's trash does
+/// not have it (R37).
+#[test]
+fn r52_a_removal_behind_hearths_back_goes_to_the_computers_trash() {
+    let (mut w, mut e) = synced(5206, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.remote.backend_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(trashed(&w), vec![("a.txt".to_string(), b"a".to_vec())]);
+    assert_nothing_lost(&w, &[b"a"]);
+}
+
+/// no-trash: an outside mount on a volume with no trash. A delete
+/// arrives: the file is where it was, listed `no_trash`, and the other
+/// files sync; the person's Remove then removes it and the listing goes.
+#[test]
+fn r52_no_trash_leaves_a_deleted_file_listed_until_the_persons_remove() {
+    let (mut w, mut e) = outside(5207, &[(&["a.txt"], b"a"), (&["b.txt"], b"b")]);
+    w.fs.no_trash = Some("this volume has no trash".into());
+    w.remote.client_delete(&["a.txt"]);
+    w.remote.client_write(&["c.txt"], b"c");
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"a"[..]));
+    assert_eq!(w.fs.read_file(&["c.txt"]).as_deref(), Some(&b"c"[..]));
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    // Nothing more is tried while nothing changes.
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["a.txt"]));
+    assert_eq!(w.remote.busy_requests_since(before), Vec::<String>::new());
+    // The person's Remove.
+    let n = node_at(&e, "a.txt");
+    e.remove_without_trash(n).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(w.fs.trash.is_empty());
+    assert!(e.observe().expect("ok").problems.is_empty());
+}
+
+/// no-trash, a replace: the old content stays at its name, the new one is
+/// not put in place, and it is listed; Remove lets the replace go on.
+#[test]
+fn r52_no_trash_leaves_a_replaced_file_in_place_until_the_persons_remove() {
+    let (mut w, mut e) = outside(5208, &[(&["a.txt"], b"old")]);
+    w.fs.no_trash = Some("this volume has no trash".into());
+    w.remote.client_write(&["a.txt"], b"new");
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"old"[..]));
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    // Nothing was sent up: the device's old content is not an edit.
+    assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"new"[..]));
+    let n = node_at(&e, "a.txt");
+    e.remove_without_trash(n).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"new"[..]));
+    assert!(e.observe().expect("ok").problems.is_empty());
+}
+
+/// Remove applies only to an item listed `no_trash`: on any other node
+/// it does nothing.
+#[test]
+fn r52_remove_without_trash_ignores_an_item_not_so_listed() {
+    let (mut w, mut e) = outside(5209, &[(&["a.txt"], b"a")]);
+    let n = node_at(&e, "a.txt");
+    e.remove_without_trash(n).expect("ok");
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_eq!(trashed(&w), vec![("a.txt".to_string(), b"a".to_vec())]);
+}
+
+/// A fault of the computer's trash that passes (an I/O error) is tried
+/// again; the file waits under its temporary name meanwhile, examined, and
+/// then goes to the trash. Nothing is put back or listed for it.
+#[test]
+fn r52_a_trash_that_fails_once_is_tried_again() {
+    let (mut w, mut e) = outside(5210, &[(&["a.txt"], b"a")]);
+    w.fs.fail_call = Some(("move_to_system_trash", FsError::Io("busy".into())));
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert!(w.fs.fail_call.is_none(), "the fault was met");
+    assert_converged(&w, &e);
+    assert_eq!(trashed(&w), vec![("a.txt".to_string(), b"a".to_vec())]);
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+}
+
+/// The scene of a removal or a replace with the engine stopped after every
+/// call it makes to the disk in turn, with a power cut of the disk at the
+/// stop: whatever the point, the run settles with nothing lost, nothing
+/// left in the engine's places and the device equal to Hearth, the old
+/// contents in the computer's trash once each (or in none, where Hearth
+/// keeps them).
+fn crash_at_every_call(trash: bool, replace: bool) {
+    let files: &[(&[&str], &[u8])] = &[(&["a.txt"], b"old")];
+    let fresh = || {
+        let (mut w, e) = if trash {
+            synced(5211, VolumeRules::LINUX, files)
+        } else {
+            outside(5211, files)
+        };
+        if replace {
+            w.remote.client_write(&["a.txt"], b"new");
+        } else {
+            w.remote.client_delete(&["a.txt"]);
+        }
+        (w, e)
+    };
+    // How many disk calls the change takes without a stop.
+    let (mut w, mut e) = fresh();
+    let from = w.fs.calls.len();
+    settle(&mut w, &mut e);
+    let total = w.fs.calls.len() - from;
+    assert!(total > 10, "the change crosses its durable points: {total}");
+    for k in 0..total {
+        let (mut w, mut e) = fresh();
+        let at = w.fs.calls.len() + k;
+        w.fs.fail_at = Some((at, FsError::Io("the device stopped here".into())));
+        let mut steps = 0;
+        while w.fs.fail_at.is_some() {
+            steps += 1;
+            assert!(steps < BOUND, "the stop at call {k} was never met");
+            if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+            }
+        }
+        // The stop: the engine's memory is gone, and the disk's unflushed
+        // changes with it.
+        let store = e.into_store();
+        w.fs.power_cut();
+        let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert!(
+            engine_files(&w).is_empty(),
+            "stop at call {k}: {:?}",
+            engine_files(&w)
+        );
+        let olds = w.fs.trash.iter().filter(|t| t.bytes == b"old").count();
+        assert_eq!(
+            olds,
+            usize::from(!trash),
+            "stop at call {k}: {:?}",
+            trashed(&w)
+        );
+        assert_nothing_lost(&w, &[b"old"]);
+        assert!(
+            e.observe().expect("ok").problems.is_empty(),
+            "stop at call {k}"
+        );
+    }
+}
+
+#[test]
+fn r52_a_stop_at_any_call_of_a_delete_loses_nothing() {
+    crash_at_every_call(true, false);
+}
+
+#[test]
+fn r52_a_stop_at_any_call_of_a_delete_to_the_computers_trash_loses_nothing() {
+    crash_at_every_call(false, false);
+}
+
+#[test]
+fn r52_a_stop_at_any_call_of_a_replace_to_the_computers_trash_loses_nothing() {
+    crash_at_every_call(false, true);
+}
+
+/// held-migrated (engine): a root with an old `.hearthsync/held/` from a
+/// test build starts; its contents are in `recovered/`, each listed once,
+/// and nothing is removed.
+#[test]
+fn r52_held_migrated() {
+    let (mut w, e) = synced(5212, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.fs.write(&[".hearthsync", "held", "2026-11-20", "3-b.txt"], b"held b");
+    w.fs.write(&[".hearthsync", "held", "2026-11-21", "4-c.txt"], b"held c");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert!(
+        !w.fs.exists(&[".hearthsync", "held"]),
+        "{:?}",
+        engine_files(&w)
+    );
+    let obs = e.observe().expect("ok");
+    let mut kept: Vec<Vec<u8>> = obs
+        .recovered
+        .iter()
+        .map(|r| {
+            assert!(r.path.display().starts_with(".hearthsync/recovered/"));
+            let parts: Vec<String> = r
+                .path
+                .0
+                .iter()
+                .map(crate::names::LocalName::display)
+                .collect();
+            let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+            w.fs.read_file(&refs).expect("there")
+        })
+        .collect();
+    kept.sort();
+    assert_eq!(kept, vec![b"held b".to_vec(), b"held c".to_vec()]);
+    let listed = obs
+        .problems
+        .iter()
+        .filter(|p| p.kind == ProblemKind::Recovered)
+        .count();
+    assert_eq!(listed, 2);
+    // A second start lists them no more than once.
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 2);
+    assert_eq!(
+        obs.problems
+            .iter()
+            .filter(|p| p.kind == ProblemKind::Recovered)
+            .count(),
+        2
+    );
+    assert_nothing_lost(&w, &[b"held b", b"held c"]);
+}
+
+/// A file in `recovered/` the person took away: at the next start its row
+/// and listing go. One with no row after a lost database is recorded and
+/// listed again. The engine never removes one.
+#[test]
+fn r52_recovered_follows_what_the_person_does_with_it() {
+    let (mut w, e) = synced(5213, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.fs.write(&[".hearthsync", "tmp", "op900"], b"orphan one");
+    w.fs.write(&[".hearthsync", "tmp", "op901"], b"orphan two");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 2);
+    let gone = obs.recovered[0].path.clone();
+    let parts: Vec<String> = gone
+        .0
+        .iter()
+        .map(crate::names::LocalName::display)
+        .collect();
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    w.fs.remove(&refs);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 1);
+    assert_eq!(
+        obs.problems
+            .iter()
+            .filter(|p| p.kind == ProblemKind::Recovered)
+            .count(),
+        1
+    );
+    // The database lost: the file still there is recorded and listed again.
+    drop(e);
+    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 1);
+    assert_eq!(
+        obs.problems
+            .iter()
+            .filter(|p| p.kind == ProblemKind::Recovered)
+            .count(),
+        1
+    );
+}
+
+/// A synced world of `n` files `f0.txt`... with these settings.
+fn many(seed: u64, n: usize, cfg: crate::config::Config) -> (World, Engine<MemStore>) {
+    let mut w = World::new(seed, VolumeRules::LINUX);
+    let mut e = Engine::new(MemStore::new(), cfg).expect("valid settings");
+    for i in 0..n {
+        w.remote
+            .client_write(&[format!("f{i}.txt").as_str()], format!("{i}").as_bytes());
+    }
+    settle(&mut w, &mut e);
+    (w, e)
+}
+
+/// The web deletes 60 of a mount's 100 files, and the device pauses
+/// before its first removal, removes nothing until the person confirms,
+/// then all 60.
+fn mass_delete_from_web(max_ops: usize) {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.max_ops_in_flight = max_ops;
+    let (mut w, mut e) = many(5214, 100, cfg);
+    for i in 0..60 {
+        w.remote.client_delete(&[format!("f{i}.txt").as_str()]);
+    }
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    let Settled::Paused(crate::engine::PauseReason::MassChange(v)) = r else {
+        panic!("R1: no pause: {r:?}");
+    };
+    assert_eq!(
+        w.fs.user_files().len(),
+        100,
+        "R1: removed before the question (budget {max_ops})"
+    );
+    assert_eq!(v.items.len(), 1, "{v:?}");
+    assert_eq!(v.items[0].count, 60, "{v:?}");
+    e.approve_mass_change(v.token);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.user_files().len(), 40);
+}
+
+/// mass-delete-from-web, in one planning pass.
+#[test]
+fn r52_mass_delete_from_web_pauses_before_the_first_removal() {
+    mass_delete_from_web(1000);
+}
+
+/// The same with an operations budget smaller than the change: a pass of
+/// ten removals under the thresholds used to be journalled and carried
+/// out, so fifty files left the device before the question. The first
+/// cut pass now counts the rest of the plan before it journals anything.
+#[test]
+fn r52_mass_delete_larger_than_a_pass_pauses_before_the_first_removal() {
+    mass_delete_from_web(10);
+}

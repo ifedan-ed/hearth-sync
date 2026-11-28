@@ -39,8 +39,8 @@ use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
-    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpKind, OpState, ProblemKind,
-    PurgeBasis, RemoteRow, Subject,
+    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
+    RemoteRow, Subject,
 };
 
 /// The mount a refusal names as down, with its `Retry-After`, when it is
@@ -540,9 +540,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Drops what the engine held of a mount from Hearth: the remote
-    /// pictures, the bases (and with them the held ids), the operations in
-    /// flight, and the proofs recorded for held files that rested on the
-    /// mount's storage (sync-api.md 6.8; R22 part 2). The disk's pictures
+    /// pictures, the bases (and with them the held ids) and the operations
+    /// in flight (sync-api.md 6.8; R22 part 2). The disk's pictures
     /// stay, so nothing is deleted: every node is planned again from what
     /// is on disk and what Hearth lists.
     ///
@@ -575,9 +574,7 @@ impl<S: Store> Engine<S> {
             if !nodes.contains(&op.node) {
                 continue;
             }
-            let local_only = matches!(op.kind, OpKind::MoveLocal | OpKind::DeleteLocal)
-                && op.state == OpState::Transferring;
-            if local_only || super::startup::is_in_window(&op) || op.state == OpState::Aborting {
+            if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
                 continue;
             }
             self.runtime.remove(&op.id);
@@ -586,32 +583,16 @@ impl<S: Store> Engine<S> {
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
                 batch.push(Write::PutOp(op));
+            } else if !self.downloaded_temp_cleared(env, &op) {
+                // Not yet swapped in: its temp file holds only bytes Hearth
+                // has, and the operation stays until its removal is
+                // durable (E29).
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                batch.push(Write::PutOp(op));
             } else {
-                if op.kind == OpKind::Download {
-                    // Not yet swapped in: its temp file holds only bytes
-                    // Hearth has.
-                    let _ = env.fs.remove_temp(&crate::fs::layout::temp_for(op.id));
-                }
                 batch.push(Write::DelOp(op.id));
-            }
-        }
-        // A recorded proof that bytes held aside are in that storage's
-        // trash, versions or current files is void from now on.
-        let same_storage: std::collections::BTreeSet<MountId> = self
-            .store
-            .mounts()?
-            .into_iter()
-            .filter(|o| o.storage == m.storage)
-            .map(|o| o.id)
-            .collect();
-        for mut h in self.store.held()? {
-            let rests_on_hearth = matches!(
-                h.basis,
-                PurgeBasis::RemoteTrash | PurgeBasis::RemoteVersions | PurgeBasis::RemoteFile
-            );
-            if rests_on_hearth && (h.mount == m.id || same_storage.contains(&h.mount)) {
-                h.basis = PurgeBasis::Unproven;
-                batch.push(Write::PutHeld(h));
             }
         }
         // A folder listing of the mount is not needed any more: whatever

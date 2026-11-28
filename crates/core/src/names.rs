@@ -605,8 +605,8 @@ pub fn format_local_time(secs: i64) -> String {
     )
 }
 
-/// `yyyy-mm-dd` for a count of seconds since 1970, used for the holding
-/// area's folders.
+/// `yyyy-mm-dd` for a count of seconds since 1970, used for the folders of
+/// `.hearthsync/recovered/`.
 pub fn format_date(secs: i64) -> String {
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")

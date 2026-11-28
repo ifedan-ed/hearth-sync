@@ -151,16 +151,19 @@ fn file_none_both_moves_then_downloads() {
 }
 
 #[test]
-fn file_none_delete_removes_locally_through_the_holding_area() {
+fn file_none_delete_removes_locally_keeping_no_copy() {
     let w = cell(Ch::None, Ch::Delete);
     assert_eq!(plain(&w), files(&[]));
-    let held: Vec<_> =
+    // H (R52): the synced content is in Hearth's trash; the device keeps
+    // nothing of it, in its own folder or in the computer's trash.
+    let kept: Vec<_> =
         w.fs.files()
             .into_iter()
-            .filter(|f| f.path.display().starts_with(".hearthsync/held/"))
+            .filter(|f| f.hash == Hash::of(BASE))
             .collect();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0].hash, Hash::of(BASE));
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(w.fs.trash.is_empty());
+    assert!(w.remote.keeps(&Hash::of(BASE)));
 }
 
 #[test]

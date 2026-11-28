@@ -1,0 +1,23 @@
+# R52, outside-delete and outside-replace: on a mount without a trash and
+# versions (an outside storage), the web deletes one synced file and
+# replaces another. Settled, each old content is in the device's computer
+# trash with its own original place, the new content at the name, and
+# nothing kept in the engine's folder.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Ext" trash=no versions=no perms=31 at-start=yes
+---
+web create "Ext/a.txt" c1
+web create "Ext/b.txt" c2
+settle
+web delete "Ext/a.txt"
+web edit "Ext/b.txt" c3
+settle
+expect device "Lap" "Ext/a.txt" absent
+expect device "Lap" "Ext/b.txt" file c3
+expect computer-trash "Lap" c1
+expect computer-trash "Lap" c2
+expect not-computer-trash "Lap" c3
+expect engine-folder-clean "Lap"
+expect lists-nothing "Lap"

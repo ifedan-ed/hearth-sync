@@ -56,9 +56,10 @@ use std::rc::Rc;
 use hearth_sync_core::engine::{EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::guarantees::{self, DiskFile, Violation};
 use hearth_sync_core::ids::{Hash, NodeId, OpId};
-use hearth_sync_core::names::{LocalName, LocalPath};
+use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath};
 use hearth_sync_core::observe::{LocalView, Observation, Phase};
 use hearth_sync_core::store::{Store, StoreError};
+use hearth_sync_core::tree::ProblemKind;
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
 use crate::clock::{SimClock, WorldTime};
@@ -86,10 +87,10 @@ pub enum Sabotage {
     /// In the first engine step after a device's database was deleted,
     /// this file is removed likewise.
     RemoveAfterLostDatabase(String),
-    /// In the first engine step after this tick, this file is moved into
-    /// the holding area as an engine that never makes the conflict copy
-    /// would move it.
-    HoldAfter(u64, String),
+    /// In the first engine step after this tick, this file is moved from
+    /// its name straight into the computer's trash, unexamined, as an
+    /// engine that never makes the conflict copy would move it.
+    TrashAfter(u64, String),
     /// In the first engine step after this tick, this file is removed as
     /// a faulty engine would remove it: for a person's own file at an
     /// engine name, only the MQ5 judge sees it (an ordinary file's
@@ -400,9 +401,10 @@ pub struct World<'r> {
     /// Every content Hearth held at some moment (R27's "a content both
     /// sides had").
     hearth_ever: BTreeSet<Hash>,
-    /// Contents whose last copy on Hearth a person removed by emptying
-    /// the trash, until someone saves them again (I1's one exception).
-    trash_emptied: BTreeSet<Hash>,
+    /// Contents a backend act replaced behind Hearth's back on a mount
+    /// with versions, until someone saves them again: R52's accepted risk
+    /// (`judge::StepFacts::let_go`).
+    outside_changed: BTreeSet<Hash>,
     /// The steps and requests of the settle in progress, counted by
     /// device and by what they were (a request's name and outcome, or how
     /// a step ended): what a run that does not settle is busy with.
@@ -558,7 +560,7 @@ impl<'r> World<'r> {
             recorder,
             saved: BTreeSet::new(),
             hearth_ever: BTreeSet::new(),
-            trash_emptied: BTreeSet::new(),
+            outside_changed: BTreeSet::new(),
             settle_tally: BTreeMap::new(),
             races_armed: 0,
             person_names: BTreeSet::new(),
@@ -1258,16 +1260,16 @@ impl<'r> World<'r> {
             }
             return;
         }
-        let (path, hold) = match &self.cfg.sabotage {
+        let (path, trash) = match &self.cfg.sabotage {
             Some(Sabotage::RemoveAtDeath(p)) if died => (p.clone(), false),
             Some(Sabotage::RemoveAfterLostDatabase(p)) if lost_database => (p.clone(), false),
-            Some(Sabotage::HoldAfter(t, p)) if self.tick > *t => (p.clone(), true),
+            Some(Sabotage::TrashAfter(t, p)) if self.tick > *t => (p.clone(), true),
             Some(Sabotage::RemoveAfter(t, p)) if self.tick > *t => (p.clone(), false),
             _ => return,
         };
         let disk = &mut self.devices[d].disk;
-        let done = if hold {
-            disk.rogue_hold(&lp(&path))
+        let done = if trash {
+            disk.rogue_trash(&lp(&path))
         } else {
             disk.rogue_remove(&lp(&path))
         };
@@ -1320,7 +1322,12 @@ impl<'r> World<'r> {
         seen: &StepSeen,
     ) {
         let name = self.devices[d].spec.name.clone();
-        let hearth_hashes = self.hearth.borrow().all_hashes();
+        // Hearth's files, versions and trash now, and what its writes ever
+        // kept (I1 since R52).
+        let hearth_hashes: BTreeSet<Hash> = {
+            let h = self.hearth.borrow();
+            h.all_hashes().union(&h.kept_hashes()).copied().collect()
+        };
         let tick = self.tick;
         let dev = &mut self.devices[d];
         let facts = judge::StepFacts {
@@ -1336,7 +1343,7 @@ impl<'r> World<'r> {
             saved: &self.saved,
             hearth: &hearth_hashes,
             hearth_ever: &self.hearth_ever,
-            trash_emptied: &self.trash_emptied,
+            let_go: &self.outside_changed,
             requests: &seen.requests,
             replaced_meanwhile: &seen.replaced,
             tick,
@@ -1345,6 +1352,7 @@ impl<'r> World<'r> {
         let i4 = guarantees::i4_nothing_half_written(after, &self.saved);
         let i6 = dev.obs.as_ref().map_or_else(Vec::new, |obs| {
             guarantees::i6_no_deletion_from_missing_root(
+                before_obs,
                 obs,
                 seen.root_before == RootState::Present,
             )
@@ -1530,19 +1538,12 @@ impl<'r> World<'r> {
                 });
             }
             Op::Remove { device, path } => {
-                // The person's "Remove" on a `no_trash` listing (R52). This
-                // engine lists nothing `no_trash` and has no such call yet
-                // (core-fix adds `Engine::remove_without_trash`), so there
-                // is nothing to press: the press is recorded, and a named
-                // scenario that relies on it is untrue for now.
-                self.log(format!(
-                    "  remove {device:?} {path:?}: the engine offers no Remove"
-                ));
+                let pressed = self.remove(device, path);
                 self.record(SimEvent::Remove {
                     device: device.clone(),
                     path: path.clone(),
                 });
-                self.act_carried_out(op, false);
+                self.act_carried_out(op, pressed);
             }
             Op::Settle => self.settle(),
             Op::Run(n) => self.run_steps(u64::from(*n)),
@@ -1551,6 +1552,66 @@ impl<'r> World<'r> {
                     self.find(Judge::Run, None, found("expect", detail));
                 }
             }
+        }
+    }
+
+    /// The person's "Remove" on a `no_trash` listing (3.7, R52): pressed on
+    /// the item the device lists `NoTrash` at `path` (as on disk, or as
+    /// Hearth's path for the new content of a replace that waits), it
+    /// tells the engine (`Engine::remove_without_trash`), and the world's
+    /// I1 lets the item's content go until the next settled point.
+    /// Whether there was such a listing to press.
+    fn remove(&mut self, device: &str, path: &str) -> bool {
+        let d = self.device_index(device);
+        let dev = &mut self.devices[d];
+        let listed = dev.obs.as_ref().and_then(|o| {
+            o.problems
+                .iter()
+                .filter(|p| p.kind == ProblemKind::NoTrash)
+                .find(|p| {
+                    p.path == path
+                        || p.node.and_then(|n| o.node(n)).is_some_and(|n| {
+                            n.local_path.as_ref().map(LocalPath::display).as_deref() == Some(path)
+                        })
+                })
+                .and_then(|p| p.node)
+        });
+        let Some(node) = listed else {
+            self.log(format!(
+                "  remove {device:?} {path:?}: nothing listed no_trash there"
+            ));
+            return false;
+        };
+        // The content the person lets go: what the item holds on the
+        // disk now (the engine may meanwhile have it under its temporary
+        // name: the content is the same).
+        let content = dev.obs.as_ref().and_then(|o| o.node(node)).and_then(|n| {
+            n.local_path
+                .as_ref()
+                .and_then(|p| dev.disk.content(p))
+                .map(|b| Hash::of(&b))
+                .or_else(|| n.local.as_ref().and_then(|l| l.hash))
+        });
+        if let Some(h) = content {
+            dev.witness.person_chose_remove(h);
+        }
+        let result = dev.engine.as_mut().map(|e| e.remove_without_trash(node));
+        match result {
+            Some(Ok(())) => {
+                dev.quiet = false;
+                self.log(format!("  remove {device:?} {path:?}: pressed"));
+                true
+            }
+            Some(Err(e)) => {
+                let name = self.devices[d].spec.name.clone();
+                self.find(
+                    Judge::Run,
+                    Some(&name),
+                    found("run", format!("remove_without_trash failed: {e}")),
+                );
+                false
+            }
+            None => false,
         }
     }
 
@@ -1647,19 +1708,57 @@ impl<'r> World<'r> {
                     )
                 })
             }
-            Expect::Held(d, c, want) => {
+            Expect::ComputerTrash(d, c, want) => {
+                let dev = &self.devices[self.device_index(d)];
+                let there = dev
+                    .disk
+                    .trash_hashes()
+                    .contains(&Hash::of(&content_bytes(c)));
+                (there != *want).then(|| {
+                    format!(
+                        "{d}'s computer trash was expected {} {c}; it holds {:?}",
+                        if *want { "to hold" } else { "not to hold" },
+                        dev.disk
+                            .trash()
+                            .iter()
+                            .map(|t| (t.original.display(), t.hash))
+                            .collect::<Vec<_>>()
+                    )
+                })
+            }
+            Expect::Recovered(d, c, want) => {
                 let dev = &self.devices[self.device_index(d)];
                 let hash = Hash::of(&content_bytes(c));
                 let there = dev
                     .disk
                     .files()
                     .iter()
-                    .any(|f| judge::in_held(&f.path) && f.hash == hash);
+                    .any(|f| judge::in_recovered(&f.path) && f.hash == hash);
                 (there != *want).then(|| {
                     format!(
-                        "{d}'s holding area was expected {} {c}",
+                        "{d}'s recovered folder was expected {} {c}",
                         if *want { "to hold" } else { "not to hold" }
                     )
+                })
+            }
+            Expect::EngineFolderClean(d) => {
+                let dev = &self.devices[self.device_index(d)];
+                let marker = LocalPath::from_strs(&[ENGINE_DIR, "root"]);
+                let extra: Vec<String> = dev
+                    .disk
+                    .files()
+                    .iter()
+                    .filter(|f| {
+                        f.path
+                            .0
+                            .first()
+                            .is_some_and(|n| n.0 == ENGINE_DIR.as_bytes())
+                            && f.path != marker
+                    })
+                    .map(|f| f.path.display())
+                    .collect();
+                (!extra.is_empty()).then(|| {
+                    format!("{d}'s .hearthsync/ was expected to hold the marker alone; it holds {extra:?}")
                 })
             }
             Expect::Listed(d, path, kind) => {
@@ -1753,6 +1852,11 @@ impl<'r> World<'r> {
                     .any(|v| v.is_some_and(|x| x.0 == hash));
                 (!there).then(|| format!("no current file on Hearth holds {c}"))
             }
+            Expect::HearthKept(c) => {
+                let hash = Hash::of(&content_bytes(c));
+                (!h.kept_hashes().contains(&hash))
+                    .then(|| format!("nothing Hearth's writes kept holds {c}"))
+            }
             Expect::DeviceHolds(d, c) => {
                 let dev = &self.devices[self.device_index(d)];
                 let hash = Hash::of(&content_bytes(c));
@@ -1766,7 +1870,7 @@ impl<'r> World<'r> {
     /// on, and no longer something they threw away for good.
     fn person_saves(&mut self, content: &str) {
         let h = Hash::of(&content_bytes(content));
-        self.trash_emptied.remove(&h);
+        self.outside_changed.remove(&h);
         self.saved.insert(h);
     }
 
@@ -2169,13 +2273,13 @@ impl<'r> World<'r> {
                 true
             }
         };
-        // What the operator or a person removed for good is their doing;
-        // what a person emptied from the trash is remembered as theirs.
-        let gone = h.take_gone_for_good();
+        // What the operator or a person removed for good is their doing.
+        // What a backend act replaced on a mount with versions is R52's
+        // accepted risk.
+        let _ = h.take_gone_for_good();
+        let outside = h.take_outside_changed();
         drop(h);
-        if matches!(a, Admin::EmptyTrash) {
-            self.trash_emptied.extend(gone);
-        }
+        self.outside_changed.extend(outside);
         if let Admin::BackendChange(_, c) | Admin::BackendEdit(_, c) | Admin::BackendRetype(_, c) =
             a
         {
@@ -2309,12 +2413,10 @@ impl<'r> World<'r> {
             Fault::ApiUnsupported => dev.link.faults.refused = Some(Standing::ApiUnsupported),
             Fault::Served => dev.link.faults.refused = None,
             Fault::DbDeleted => self.lose_database(d),
-            // No trash for the root from now on (R52). This engine never
-            // puts anything in the computer's trash (the core's `Fs` has
-            // no such operation yet), so there is nothing to take away;
-            // the simulated disk gets its trash and this switch with that
-            // operation.
-            Fault::NoTrash => {}
+            // No trash for the root's volume, or for a place, from now on
+            // (R52; `settle` does not bring it back).
+            Fault::NoTrash => self.devices[d].disk.no_trash_on_volume(),
+            Fault::NoTrashBelow(path) => self.devices[d].disk.no_trash_below(&lp(path)),
             Fault::Race(kind, n, order) => {
                 let content = race_content(self.races_armed);
                 self.races_armed += 1;
@@ -2779,6 +2881,7 @@ pub fn pause_word(p: &PauseReason) -> &'static str {
         PauseReason::SignedOut(_) => "signed_out",
         PauseReason::ClientRefused(_) => "client_refused",
         PauseReason::ApiVersion => "api_version",
+        PauseReason::TempFolderUnreadable(_) => "temp_folder",
     }
 }
 

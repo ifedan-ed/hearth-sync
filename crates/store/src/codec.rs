@@ -10,14 +10,15 @@
 use rusqlite::{Row, Transaction, params};
 
 use hearth_sync_core::ids::{
-    ConflictId, Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    ConflictId, Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId,
+    RemoteId,
 };
 use hearth_sync_core::names::{LocalName, LocalPath, NameKey};
 use hearth_sync_core::store::{StoreError, StoreResult};
 use hearth_sync_core::tree::{
-    Condition, ConflictRow, Crypt, FolderListRow, HeldReason, HeldRow, ListReason, Listing,
-    LocalRow, MassCountRow, MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow,
-    PurgeBasis, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
+    MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
+    Side, Subject, SyncedRow, TransferRow,
 };
 
 use crate::sql_err;
@@ -589,7 +590,7 @@ pub(crate) fn read_transfer(r: &Row<'_>) -> rusqlite::Result<StoreResult<Transfe
     })())
 }
 
-// ----- problem, held, conflict -----
+// ----- problem, recovered, conflict -----
 
 /// The columns read for a problem.
 pub(crate) const PROBLEM_COLS: &str =
@@ -657,91 +658,42 @@ pub(crate) fn read_problem(r: &Row<'_>) -> rusqlite::Result<StoreResult<ProblemR
     })())
 }
 
-/// The columns read for a holding-area entry.
-pub(crate) const HELD_COLS: &str = "id, original, held, hash, size, reason, basis, mount, at_ns";
+/// The columns read for a recovered file's record.
+pub(crate) const RECOVERED_COLS: &str = "id, original, place, hash, size, at_ns";
 
-fn held_reason_code(r: HeldReason) -> i64 {
-    match r {
-        HeldReason::RemoteDelete => 0,
-        HeldReason::Replaced => 1,
-        HeldReason::Unselected => 2,
-        HeldReason::Retired => 3,
-    }
-}
-
-fn held_reason_of(c: i64) -> StoreResult<HeldReason> {
-    Ok(match c {
-        0 => HeldReason::RemoteDelete,
-        1 => HeldReason::Replaced,
-        2 => HeldReason::Unselected,
-        3 => HeldReason::Retired,
-        _ => return Err(corrupt("held reason")),
-    })
-}
-
-fn basis_code(b: PurgeBasis) -> i64 {
-    match b {
-        PurgeBasis::RemoteTrash => 0,
-        PurgeBasis::RemoteVersions => 1,
-        PurgeBasis::RemoteFile => 2,
-        PurgeBasis::IdenticalReplacement => 3,
-        PurgeBasis::Unproven => 4,
-    }
-}
-
-fn basis_of(c: i64) -> StoreResult<PurgeBasis> {
-    Ok(match c {
-        0 => PurgeBasis::RemoteTrash,
-        1 => PurgeBasis::RemoteVersions,
-        2 => PurgeBasis::RemoteFile,
-        3 => PurgeBasis::IdenticalReplacement,
-        4 => PurgeBasis::Unproven,
-        _ => return Err(corrupt("purge basis")),
-    })
-}
-
-/// Writes a holding-area entry.
-pub(crate) fn put_held(tx: &Transaction<'_>, h: &HeldRow) -> StoreResult<()> {
+/// Writes a recovered file's record.
+pub(crate) fn put_recovered(tx: &Transaction<'_>, r: &RecoveredRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO held({HELD_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+        "INSERT OR REPLACE INTO recovered({RECOVERED_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
     ))
     .map_err(sql_err)?
     .execute(params![
-        h.id.0 as i64,
-        h.original.encode(),
-        h.held.encode(),
-        hash_bytes(&h.hash),
-        h.size as i64,
-        held_reason_code(h.reason),
-        basis_code(h.basis),
-        h.mount.0,
-        h.at_ns,
+        r.id.0 as i64,
+        r.original.encode(),
+        r.place.encode(),
+        hash_bytes(&r.hash),
+        r.size as i64,
+        r.at_ns,
     ])
     .map_err(sql_err)
     .map(|_| ())
 }
 
-/// Reads a holding-area entry.
-pub(crate) fn read_held(r: &Row<'_>) -> rusqlite::Result<StoreResult<HeldRow>> {
+/// Reads a recovered file's record.
+pub(crate) fn read_recovered(r: &Row<'_>) -> rusqlite::Result<StoreResult<RecoveredRow>> {
     let id: i64 = r.get(0)?;
     let original: Vec<u8> = r.get(1)?;
-    let held: Vec<u8> = r.get(2)?;
+    let place: Vec<u8> = r.get(2)?;
     let hash = hash_of(r.get(3)?);
     let size: i64 = r.get(4)?;
-    let reason = held_reason_of(r.get(5)?);
-    let basis = basis_of(r.get(6)?);
-    let mount: String = r.get(7)?;
-    let at: i64 = r.get(8)?;
+    let at: i64 = r.get(5)?;
     Ok((|| {
-        Ok(HeldRow {
-            id: HeldId(id as u64),
+        Ok(RecoveredRow {
+            id: RecoveredId(id as u64),
             original: LocalPath::decode(&original),
-            held: LocalPath::decode(&held),
+            place: LocalPath::decode(&place),
             hash: hash?,
             size: size as u64,
-            reason: reason?,
-            basis: basis?,
-            mount: MountId(mount),
             at_ns: at,
         })
     })())

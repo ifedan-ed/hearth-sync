@@ -1,8 +1,8 @@
 # found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 147, shrunk 95 -> 14 ops), as E29 in docs/sim-findings.md:
 # Lap's root vanishes (a cut of that disk alone; the database lives on) while operations had left the journal before their temp files' removal was durable; after the root is back Lap lists two of them recovered (the model's I10).
-# outcome: I10 unsyncable items listed and untouched[Model] @"c2"
-# detail: expected a listing reason the documents give, true of this item; found Recovered("c2") listed as "recovered"
-# status: open
+# fixed: passes every judge on core-fix 70b1f24 (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 1
 seed 147
 device "Lap" hfsplus +19800

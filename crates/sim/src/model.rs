@@ -151,6 +151,8 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Fault::CorruptUpload(_) => Some("an upload altered in flight"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
             Fault::VolumeChanged => Some("another volume at the root"),
+            // The model's `no-trash` is the whole volume's.
+            Fault::NoTrashBelow(_) => Some("a place without a trash"),
             _ => None,
         },
         _ => None,
@@ -800,19 +802,13 @@ fn device_view(
         Some(obs) => from_observation(obs, d.disk, &files, names, memory),
         None => Default::default(),
     };
-    // What is in `.hearthsync/recovered/`, and what this engine still
-    // keeps in its holding area and lists `recovered` (its place for such
-    // a content before R52 moved it to `recovered/`; the engine's change
-    // is under way on core-fix, and then only the first part stays).
-    let mut recovered: std::collections::BTreeSet<mt_tree::Hash> = files
+    // What is in `.hearthsync/recovered/` (R52: the one place of the
+    // engine's own that keeps a content).
+    let recovered: std::collections::BTreeSet<mt_tree::Hash> = files
         .iter()
         .filter(|f| in_recovered(&f.path) && holds_saved_content(d.disk, f))
         .map(|f| names.name(&f.hash))
         .collect();
-    recovered.extend(listed.keys().filter_map(|at| match at {
-        mt::ListedAt::Recovered(h) => Some(h.clone()),
-        _ => None,
-    }));
     mt::DeviceView {
         tree: shared(
             before.map(|b| &b.tree),
@@ -834,11 +830,15 @@ fn device_view(
             .map(|f| names.name(&f.hash))
             .collect(),
         recovered,
-        // The computer's trash (R52): this engine has no way to put a
-        // file there yet (the core's `Fs` gains the operation on
-        // core-fix), so nothing has entered it. The simulated disk gets
-        // its trash with that operation.
-        trash: std::collections::BTreeSet::new(),
+        // The computer's trash (R52): what entered it from this root, by
+        // the original path it records and the content, read from the
+        // simulated disk (never emptied, as the trace asks).
+        trash: d
+            .disk
+            .trash()
+            .iter()
+            .map(|t| (t.original.display(), names.name(&t.hash)))
+            .collect(),
         listed,
         synced: shared(before.map(|b| &b.synced), synced),
         remote_view: shared(before.map(|b| &b.remote_view), remote_view),
@@ -1019,17 +1019,16 @@ fn list_one(
     let local = node.and_then(|n| n.local_path.as_ref().map(LocalPath::display));
     let remote = node.and_then(|n| n.remote_path.as_ref().map(|rp| rp.join("/")));
     // A content found in the temporary places with nothing naming it,
-    // put where the engine keeps such a content: listed by what it holds
-    // (R24 (e)).
+    // put in `recovered/`: listed by what it holds (R24 (e)).
     if p.kind == ProblemKind::Recovered {
-        let held = local.as_deref().unwrap_or(p.path.as_str());
-        if let Some(f) = files.iter().find(|f| f.path.display() == held) {
+        let at = local.as_deref().unwrap_or(p.path.as_str());
+        if let Some(f) = files.iter().find(|f| f.path.display() == at) {
             listed.insert(
                 mt::ListedAt::Recovered(names.name(&f.hash)),
                 "recovered".into(),
             );
         } else {
-            listed.insert(mt::ListedAt::Device(held.to_owned()), "recovered".into());
+            listed.insert(mt::ListedAt::Device(at.to_owned()), "recovered".into());
         }
         return;
     }
@@ -1164,6 +1163,7 @@ fn listing_code(
         ProblemKind::MountGone => "no_longer_shared".into(),
         ProblemKind::KeptForIgnored => "kept_for_ignored".into(),
         ProblemKind::Recovered => "recovered".into(),
+        ProblemKind::NoTrash => "no_trash".into(),
         ProblemKind::HashMismatch => "transient:hash_mismatch".into(),
         ProblemKind::StillChanging => "transient:still_changing".into(),
         // Kinds the model has no code for: reported as they are, unknown
@@ -1298,11 +1298,15 @@ mod tests {
         assert!(waits_after, "the quiet steps' wait is after Settled");
     }
 
-    /// A crash is recorded as `Died`, a step of its device's engine.
+    /// A crash is recorded as `Died`, a step of its device's engine. The
+    /// fault is armed before the act, so the engine's next disk call (its
+    /// look at the new file) meets it however many steps the seed puts
+    /// between the ops; armed after it, an engine that finished the
+    /// upload first made no disk call again and the crash never came.
     #[test]
     fn a_death_is_a_step_of_its_device() {
         let trace =
-            recorded("settle\n\"Lap\" create \"a\" c1\nfault \"Lap\" crash 1\nrun 10\nsettle\n");
+            recorded("settle\nfault \"Lap\" crash 1\n\"Lap\" create \"a\" c1\nrun 10\nsettle\n");
         let died = trace.steps.iter().filter(|s| {
             matches!(&s.event, mt::Event::Engine { device, action: mt::EngineAction::Died } if device == "Lap")
         });

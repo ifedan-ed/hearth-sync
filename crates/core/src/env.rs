@@ -10,7 +10,7 @@ use crate::fs::Fs;
 use crate::remote::Remote;
 
 /// The clock. Read only for the uses docs/sync.md 3.15 allows: backoff
-/// timers, the holding area's days, the name of a conflict copy, the
+/// timers, the dates of recovered files, the name of a conflict copy, the
 /// mtime written for a file Hearth dated zero. No decision about what to
 /// sync reads it.
 pub trait Clock {

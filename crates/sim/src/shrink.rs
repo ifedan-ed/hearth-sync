@@ -94,7 +94,10 @@ fn names_device(sc: &Scenario, d: &str) -> bool {
         | Op::Remove { device: x, .. }
         | Op::Expect(
             Expect::Device(x, ..)
-            | Expect::Held(x, ..)
+            | Expect::ComputerTrash(x, ..)
+            | Expect::Recovered(x, ..)
+            | Expect::EngineFolderClean(x)
+            | Expect::Paused(x, _)
             | Expect::Listed(x, ..)
             | Expect::ListsNothing(x)
             | Expect::Sent(x, ..)

@@ -339,6 +339,10 @@ pub enum Fault {
     /// of the run (`settle` does not bring it back; R52). The model's
     /// word.
     NoTrash,
+    /// sim: the computer has no trash for anything at or below this path
+    /// from now on, for the rest of the run (R52's switch per place: a
+    /// folder on a drive whose Recycle Bin is off, say).
+    NoTrashBelow(String),
     /// sim: the process is killed at the n-th disk call and the state
     /// database is lost before it starts again (the double fault of the
     /// plan's 3.17, R24 (e)).
@@ -523,9 +527,15 @@ pub enum Expect {
     Trash(String, bool),
     /// A device's synced folder at a path.
     Device(String, String, Item),
-    /// A device's holding area (`.hearthsync/held/`) holds (true) or does
-    /// not hold this content.
-    Held(String, String, bool),
+    /// What a device's computer trash took from its root holds (true) or
+    /// does not hold this content (R52).
+    ComputerTrash(String, String, bool),
+    /// A device's `.hearthsync/recovered/` holds (true) or does not hold
+    /// this content.
+    Recovered(String, String, bool),
+    /// A device's `.hearthsync/` holds nothing but the root marker (R52:
+    /// no copies, nothing recovered, no temporary file left).
+    EngineFolderClean(String),
     /// A device lists this path with this kind of problem (the engine's
     /// `ProblemKind`, as its name is written).
     Listed(String, String, String),
@@ -551,6 +561,10 @@ pub enum Expect {
     /// Some current file on Hearth holds this content, under any name
     /// (a conflict copy's name carries a time, so it cannot be written).
     HearthHolds(String),
+    /// What Hearth's own writes put into an entry's versions or trash
+    /// holds this content, whatever its retention did since (R52: where
+    /// a device's removal may count on Hearth).
+    HearthKept(String),
     /// Some file at a real name on a device holds this content.
     DeviceHolds(String, String),
 }
@@ -833,8 +847,11 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["hearth", p, what @ ..] => Expect::Hearth(s(p), item(what)?),
                 ["trash", c] => Expect::Trash(s(c), true),
                 ["no-trash", c] => Expect::Trash(s(c), false),
-                ["held", d, c] => Expect::Held(device(d)?, s(c), true),
-                ["not-held", d, c] => Expect::Held(device(d)?, s(c), false),
+                ["computer-trash", d, c] => Expect::ComputerTrash(device(d)?, s(c), true),
+                ["not-computer-trash", d, c] => Expect::ComputerTrash(device(d)?, s(c), false),
+                ["recovered", d, c] => Expect::Recovered(device(d)?, s(c), true),
+                ["not-recovered", d, c] => Expect::Recovered(device(d)?, s(c), false),
+                ["engine-folder-clean", d] => Expect::EngineFolderClean(device(d)?),
                 ["listed", d, p, kind] => Expect::Listed(device(d)?, s(p), s(kind)),
                 ["lists-nothing", d] => Expect::ListsNothing(device(d)?),
                 ["hearth-ids-unique"] => Expect::HearthIdsUnique(true),
@@ -844,6 +861,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["never-sent", d, name] => Expect::Sent(device(d)?, s(name), false),
                 ["sent", d, name] => Expect::Sent(device(d)?, s(name), true),
                 ["hearth-holds", c] => Expect::HearthHolds(s(c)),
+                ["hearth-kept", c] => Expect::HearthKept(s(c)),
                 ["device-holds", d, c] => Expect::DeviceHolds(device(d)?, s(c)),
                 ["device", d, p, what @ ..] => Expect::Device(device(d)?, s(p), item(what)?),
                 _ => return Err(format!("unknown expectation {rest:?}")),
@@ -931,6 +949,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 }
                 ["volume-changed"] => Fault::VolumeChanged,
                 ["no-trash"] => Fault::NoTrash,
+                ["no-trash", p] => Fault::NoTrashBelow((*p).to_owned()),
                 ["crash-db-lost", n] => Fault::CrashDbLost(num(n)?),
                 ["race", k, n] => Fault::Race(RaceKind::parse(k)?, num(n)?, RaceOrder::Late),
                 ["race", k, n, "then-scan"] => {
@@ -1084,6 +1103,7 @@ pub fn op_text(op: &Op) -> String {
                 }
                 Fault::VolumeChanged => format!("fault {d} volume-changed"),
                 Fault::NoTrash => format!("fault {d} no-trash"),
+                Fault::NoTrashBelow(p) => format!("fault {d} no-trash {}", quote(p)),
                 Fault::CrashDbLost(n) => format!("fault {d} crash-db-lost {n}"),
                 Fault::Race(k, n, RaceOrder::Late) => format!("fault {d} race {} {n}", k.word()),
                 Fault::Race(k, n, RaceOrder::ThenScan) => {
@@ -1108,8 +1128,17 @@ pub fn op_text(op: &Op) -> String {
                 Expect::Device(d, p, i) => {
                     format!("expect device {} {} {}", quote(d), quote(p), item(i))
                 }
-                Expect::Held(d, c, true) => format!("expect held {} {c}", quote(d)),
-                Expect::Held(d, c, false) => format!("expect not-held {} {c}", quote(d)),
+                Expect::ComputerTrash(d, c, true) => {
+                    format!("expect computer-trash {} {c}", quote(d))
+                }
+                Expect::ComputerTrash(d, c, false) => {
+                    format!("expect not-computer-trash {} {c}", quote(d))
+                }
+                Expect::Recovered(d, c, true) => format!("expect recovered {} {c}", quote(d)),
+                Expect::Recovered(d, c, false) => {
+                    format!("expect not-recovered {} {c}", quote(d))
+                }
+                Expect::EngineFolderClean(d) => format!("expect engine-folder-clean {}", quote(d)),
                 Expect::Listed(d, p, k) => format!("expect listed {} {} {k}", quote(d), quote(p)),
                 Expect::ListsNothing(d) => format!("expect lists-nothing {}", quote(d)),
                 Expect::HearthIdsUnique(true) => "expect hearth-ids-unique".into(),
@@ -1119,6 +1148,7 @@ pub fn op_text(op: &Op) -> String {
                 Expect::Sent(d, n, false) => format!("expect never-sent {} {n}", quote(d)),
                 Expect::Sent(d, n, true) => format!("expect sent {} {n}", quote(d)),
                 Expect::HearthHolds(c) => format!("expect hearth-holds {c}"),
+                Expect::HearthKept(c) => format!("expect hearth-kept {c}"),
                 Expect::DeviceHolds(d, c) => format!("expect device-holds {} {c}", quote(d)),
             }
         }
@@ -1169,12 +1199,12 @@ mod tests {
              fault \"Lap\" network-change\nfault \"Lap\" signed-out\nfault \"Lap\" served\nfault \"Lap\" draining 2\n\
              fault \"Lap\" corrupt-upload 1\nfault \"Lap\" change-during-read \"a b\" c7\nfault \"Lap\" volume-changed\nfault \"Lap\" crash-db-lost 3\nfault \"Lap\" race remake 2\nfault \"Lap\" race rename 3 then-scan\n\
              admin backend-delete \"a\"\nadmin backend-retype \"a b\" c9\nadmin storage-down \"Crew\"\nadmin storage-up \"\"\n\
-             admin share-top-rename \"Crew\" \"Their name\"\nadmin backend-edit \"a\" c8\nfault \"Lap\" no-trash\n\
+             admin share-top-rename \"Crew\" \"Their name\"\nadmin backend-edit \"a\" c8\nfault \"Lap\" no-trash\nfault \"Lap\" no-trash \"Team/old\"\n\
              remove \"Lap\" \"a b\"\nsettle\n\
              expect hearth \"a b\" file c7\nexpect hearth \"d\" folder\nexpect hearth \"x\" absent\nexpect trash c1\n\
-             expect no-trash c2\nexpect device \"Lap\" \"a\" absent\nexpect held \"Lap\" c1\nexpect not-held \"Lap\" c2\n\
+             expect no-trash c2\nexpect device \"Lap\" \"a\" absent\nexpect computer-trash \"Lap\" c1\nexpect not-computer-trash \"Lap\" c2\nexpect recovered \"Lap\" c1\nexpect not-recovered \"Lap\" c2\nexpect engine-folder-clean \"Lap\"\n\
              expect listed \"Lap\" \"x.hearthtmp\" NameNotHoldable\nexpect lists-nothing \"Lap\"\nexpect paused \"Lap\" root\nexpect hearth-ids-unique\nexpect hearth-id-reused\nexpect epochs-renewed\nadmin restore-unseen\n\
-             expect never-sent \"Lap\" delete-folder\nexpect sent \"Lap\" upload-abort\nexpect hearth-holds c3\n\
+             expect never-sent \"Lap\" delete-folder\nexpect sent \"Lap\" upload-abort\nexpect hearth-holds c3\nexpect hearth-kept c3\n\
              expect device-holds \"Lap\" c3\n",
             quote("Cafe\u{301} \"x\"\\.txt")
         );
@@ -1205,7 +1235,8 @@ mod tests {
             "admin maintenance perhaps",
             "fault \"Lap\" sleep",
             "expect hearth \"a\" file",
-            "expect held \"Desk\" c1",
+            "expect computer-trash \"Desk\" c1",
+            "expect held \"Lap\" c1",
             "expect nothing",
         ] {
             assert!(

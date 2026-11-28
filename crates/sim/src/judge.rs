@@ -71,12 +71,6 @@ fn found(guarantee: &'static str, path: Option<String>, detail: String) -> Found
 
 // ----- the engine's own places ---------------------------------------------
 
-/// Whether a path is inside the holding area.
-#[must_use]
-pub fn in_held(p: &LocalPath) -> bool {
-    p.0.len() >= 2 && p.0[0].0 == ENGINE_DIR.as_bytes() && p.0[1].0 == b"held"
-}
-
 /// Whether a path is inside the engine's folder of recovered contents
 /// (`.hearthsync/recovered/`, R52): what a crash and a lost database left
 /// in the temporary places, kept and listed.
@@ -109,15 +103,16 @@ pub fn engine_path(p: &LocalPath) -> bool {
 
 /// Whether a file on a disk holds bytes that were a person's file on that
 /// device: it is at a real name, or it is in one of the engine's places
-/// and has been at a real name before (a replaced or removed file, held).
+/// and has been at a real name before (a replaced or removed file waiting
+/// for its check, or one recovered after a crash).
 ///
 /// A file the engine made itself in its temp places and that never was at
 /// a real name (a download in progress, whole or not) is no saved content
 /// of this device: the plan's section 2 defines "saved" as the content of
 /// a file inside a synced folder observed at rest. This is the one rule
-/// both the world's I1 and the model's holding area use, so a download
-/// just begun (an empty temp file) is never taken for a held copy of the
-/// empty file.
+/// both the world's I1 and the model's temporary places use, so a
+/// download just begun (an empty temp file) is never taken for a kept
+/// copy of the empty file.
 #[must_use]
 pub fn holds_saved_content(disk: &SimDisk, f: &DiskFile) -> bool {
     !engine_path(&f.path) || disk.was_at_real_name(f.file_id.id)
@@ -161,7 +156,8 @@ pub struct Witness {
     /// The database was deleted after a crash since the last settled
     /// point, so a crash may have left an operation in its swap window
     /// with nothing naming it any more (R24 (e)): until the next settled
-    /// point a content found only in `held/` may be the double fault's.
+    /// point a content found only in `recovered/` may be the double
+    /// fault's.
     lost_after_crash: bool,
     /// The process died since the last settled point.
     crashed: bool,
@@ -197,6 +193,10 @@ pub struct Witness {
     /// it (the bytes an upload read, changed by the person before its
     /// finish: `races/upload-edit-12`).
     disk_ever: BTreeSet<Hash>,
+    /// Contents of items listed `no_trash` that the person pressed
+    /// "Remove" on since the last settled point: from then to the next
+    /// settled point the engine may remove them for good (3.7, R52).
+    removed_by_choice: BTreeSet<Hash>,
 }
 
 impl Witness {
@@ -236,6 +236,12 @@ impl Witness {
         }
     }
 
+    /// The person pressed "Remove" on a `no_trash` listing whose item
+    /// holds this content (3.7, R52).
+    pub fn person_chose_remove(&mut self, h: Hash) {
+        self.removed_by_choice.insert(h);
+    }
+
     /// The device's disk was cut off without a flush (its root vanished or
     /// was replaced: a power cut for that disk).
     pub fn disk_cut(&mut self) {
@@ -249,6 +255,7 @@ impl Witness {
         self.blocked_files.clear();
         self.altered = false;
         self.crashed = false;
+        self.removed_by_choice.clear();
         // The windows of before the settled point were judged there
         // (`settled`); the double fault's allowance ends with them.
         self.lost_after_crash = false;
@@ -281,13 +288,18 @@ pub struct StepFacts<'a> {
     pub root_before: RootState,
     /// Every content a person made or Hearth ever held.
     pub saved: &'a BTreeSet<Hash>,
-    /// Every content Hearth holds now: files, versions, trash.
+    /// Every content Hearth holds now (files, versions, trash), and every
+    /// content its own writes ever put into an entry's versions or trash,
+    /// whatever its retention did since (`Hearth::kept_hashes`; I1).
     pub hearth: &'a BTreeSet<Hash>,
     /// Every content Hearth held at any moment of the run so far.
     pub hearth_ever: &'a BTreeSet<Hash>,
-    /// Contents whose last copy on Hearth a person removed themselves, by
-    /// emptying the trash, and that nobody saved again since.
-    pub trash_emptied: &'a BTreeSet<Hash>,
+    /// R52's accepted risk: contents changed behind Hearth's back on a
+    /// mount with versions, which were never a version. I1 lets them
+    /// leave the device with no copy anywhere (AGENTS.md, I1). Looser
+    /// than the model, which allows it only to the download of the
+    /// content that act wrote (`outside_change`).
+    pub let_go: &'a BTreeSet<Hash>,
     /// The requests the step made, in order.
     pub requests: &'a [Logged],
     /// Contents another program replaced on the device during the step (a
@@ -314,6 +326,7 @@ pub fn step(w: &mut Witness, f: &StepFacts<'_>) -> Vec<Found> {
         .collect();
     swap_window_waits_for_nothing(w, f, &mut out);
     i1_and_i2(w, f, &on_disk, &at_real_name, &mut out);
+    no_copy_in_the_engine_folder(f, &mut out);
     persons_engine_names_untouched(f, &on_disk, &mut out);
     swap_window_named(w, f, &at_real_name, &mut out);
     i3(w, f, &on_disk, &mut out);
@@ -459,6 +472,7 @@ fn i1_and_i2(
             _ => None,
         })
         .collect();
+    let trashed = f.disk.trash_hashes();
     let mut seen = BTreeSet::new();
     for x in f.before {
         // Only saved bytes count: a torn leftover of a power cut, a
@@ -474,19 +488,25 @@ fn i1_and_i2(
             continue;
         }
         let path = Some(x.path.display());
-        // I1: gone from the device and from Hearth. One exception, the
-        // plan's own (section 2, "honest limits"; R20): a holding-area
-        // entry whose proof was Hearth's trash, after a person emptied
-        // that trash themselves. No other: an entry whose bytes left
-        // Hearth by a device's write, or behind Hearth's back, is the
-        // only copy and is never emptied (R12, R37).
-        let persons_own_loss = in_held(&x.path) && f.trash_emptied.contains(&x.hash);
-        if !on_disk.contains(&x.hash) && !f.hearth.contains(&x.hash) && !persons_own_loss {
+        // I1 as AGENTS.md has it since R52: a content leaves the device
+        // only where it stays somewhere it may be: on the device under
+        // any name (its temporary places and `recovered/` included),
+        // among Hearth's files, versions or trash or in what Hearth's
+        // writes kept, or in the computer's trash. Devices keep no copies
+        // of their own, so there is no other place, and no exception but
+        // the plan's two (`StepFacts::let_go`).
+        let in_computer_trash = trashed.contains(&x.hash);
+        if !on_disk.contains(&x.hash)
+            && !f.hearth.contains(&x.hash)
+            && !in_computer_trash
+            && !f.let_go.contains(&x.hash)
+            && !w.removed_by_choice.contains(&x.hash)
+        {
             out.push(found(
                 "I1",
                 path.clone(),
                 format!(
-                    "saved content {} is on the device and on Hearth no more",
+                    "saved content {} is on the device, on Hearth and in the computer's trash no more",
                     x.hash
                 ),
             ));
@@ -510,22 +530,40 @@ fn i1_and_i2(
             // (`swap_window_named`).
             w.window.entry(x.hash).or_insert(f.tick);
         } else if on_disk.contains(&x.hash) {
-            // Only in `held/`: an unsynced file is never moved there (R24
+            // Only in the engine's folder outside its temporary places: an
+            // unsynced file goes nowhere but back to a real name (R24
             // (a)), except after a crash in the window with the database
-            // lost before recovery (R24 (e)), when it is listed
-            // `recovered` and judged at the settled point.
-            if w.lost_after_crash {
+            // lost before recovery (R24 (e)), when it goes to
+            // `recovered/`, is listed `recovered` and is judged at the
+            // settled point.
+            let recovered = f
+                .after
+                .iter()
+                .any(|y| y.hash == x.hash && in_recovered(&y.path));
+            if w.lost_after_crash && recovered {
                 w.window.entry(x.hash).or_insert(f.tick);
             } else {
                 out.push(found(
                     "I2",
                     path,
                     format!(
-                        "content {} was not recorded as synced and was moved to the holding area",
+                        "content {} was not recorded as synced and was moved into the engine's folder",
                         x.hash
                     ),
                 ));
             }
+        } else if in_computer_trash {
+            // I2: never left only in the computer's trash (the platform's
+            // exception of 3.7 is macOS's and Windows', not the disk
+            // simulated here).
+            out.push(found(
+                "I2",
+                path,
+                format!(
+                    "content {} was not recorded as synced and is only in the computer's trash",
+                    x.hash
+                ),
+            ));
         } else {
             out.push(found(
                 "I2",
@@ -533,6 +571,34 @@ fn i1_and_i2(
                 format!(
                     "content {} was not recorded as synced and is gone from the disk",
                     x.hash
+                ),
+            ));
+        }
+    }
+}
+
+/// R52: devices keep no copies of their own. After every engine step the
+/// engine's folder `.hearthsync/` holds its marker, its temporary places
+/// (`tmp/`) and `recovered/`, and no file anywhere else: an engine that
+/// keeps what it takes away (the retired holding area, `held/`, or any
+/// other place of its own) is found at the step that puts it there.
+fn no_copy_in_the_engine_folder(f: &StepFacts<'_>, out: &mut Vec<Found>) {
+    if f.disk.root_state() != RootState::Present {
+        return;
+    }
+    let marker = LocalPath::from_strs(&[ENGINE_DIR, "root"]);
+    for y in f.after {
+        if engine_dir_path(&y.path)
+            && y.path != marker
+            && !in_tmp(&y.path)
+            && !in_recovered(&y.path)
+        {
+            out.push(found(
+                "R52",
+                Some(y.path.display()),
+                format!(
+                    "the engine keeps content {} in its own folder: devices keep no copies (R52)",
+                    y.hash
                 ),
             ));
         }
@@ -579,6 +645,8 @@ fn persons_engine_names_untouched(
         }
         let (guarantee, what) = if on_disk.contains(hash) {
             ("I10", "was changed or moved by the engine")
+        } else if f.disk.trash_hashes().contains(hash) {
+            ("I10", "was moved to the computer's trash by the engine")
         } else {
             ("I1", "was removed by the engine")
         };
@@ -588,6 +656,11 @@ fn persons_engine_names_untouched(
             format!("a person's own file at an engine name (content {hash}) {what} (R21, MQ5)"),
         ));
     }
+}
+
+/// A path given as text (`a/b`), as a `LocalPath`.
+fn local_path(text: &str) -> LocalPath {
+    LocalPath::from_strs(&text.split('/').collect::<Vec<_>>())
 }
 
 /// Whether a path is inside the engine's folder `.hearthsync/`.
@@ -646,6 +719,7 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
         // the person removed or replaced it there (R12; contract 17, I1).
         for gone in &l.left_for_good {
             if !on_disk.contains(gone)
+                && !f.disk.trash_hashes().contains(gone)
                 && !f.hearth.contains(gone)
                 && !w.person_removed.contains(gone)
             {
@@ -1016,16 +1090,16 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     // was not recorded as synced and was taken from every real name is at
     // a real name again (its conflict copy's), or on Hearth (the copy was
     // uploaded and a person removed it since), or a person removed it
-    // here. The double fault's leftover may stay in `held/` if it is
+    // here. The double fault's leftover may stay in `recovered/` if it is
     // listed `recovered`.
     let real: BTreeSet<Hash> = files
         .iter()
         .filter(|x| !engine_path(&x.path))
         .map(|x| x.hash)
         .collect();
-    let held: BTreeSet<Hash> = files
+    let kept_recovered: BTreeSet<Hash> = files
         .iter()
-        .filter(|x| in_held(&x.path))
+        .filter(|x| in_recovered(&x.path))
         .map(|x| x.hash)
         .collect();
     let recovered = f
@@ -1034,7 +1108,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .iter()
         .any(|p| p.kind == ProblemKind::Recovered);
     for (h, tick) in std::mem::take(&mut w.window) {
-        let double_fault = w.lost_after_crash && held.contains(&h) && recovered;
+        let double_fault = w.lost_after_crash && kept_recovered.contains(&h) && recovered;
         if !real.contains(&h)
             && !hearth_hashes.contains(&h)
             && !w.person_removed.contains(&h)
@@ -1228,7 +1302,10 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::MountRootMissing
         | ProblemKind::MountGone
         | ProblemKind::NotSelected
-        | ProblemKind::E2eeUnsupported => Below::Everything,
+        | ProblemKind::E2eeUnsupported
+        // A folder on another volume: nothing below it can be moved
+        // across either.
+        | ProblemKind::OtherVolume => Below::Everything,
         ProblemKind::ReadOnly | ProblemKind::Quota | ProblemKind::Infected => Below::DeviceOnly,
         ProblemKind::Locked
         | ProblemKind::KeptForIgnored
@@ -1238,7 +1315,8 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::HashMismatch
         | ProblemKind::StillChanging
         | ProblemKind::Stuck
-        | ProblemKind::NoSpace => Below::Nothing,
+        | ProblemKind::NoSpace
+        | ProblemKind::NoTrash => Below::Nothing,
     }
 }
 
@@ -1376,6 +1454,22 @@ fn listing_untrue(
                 "the disk has room for the item",
             )
         }
+        // R52: sync would take the item away where Hearth keeps nothing of
+        // it, and the computer has no trash for its place. The world can
+        // say the second half: the disk's switch covers the item's path on
+        // the device (both its names: a Hearth item's new content waits at
+        // the device item's place).
+        ProblemKind::NoTrash => {
+            let mut paths: Vec<&str> = vec![p.path.as_str()];
+            paths.extend(l.as_deref());
+            untrue(
+                paths.iter().any(|x| !f.disk.has_trash_for(&local_path(x))),
+                "the computer has a trash for the item's place",
+            )
+        }
+        // The simulated disk is one volume: nothing under its root is on
+        // another, so no rename can cross volumes (finding 17).
+        ProblemKind::OtherVolume => Some("the simulated root is one volume".to_owned()),
         ProblemKind::Infected => untrue(
             refusal_seen(&[Refusal::Infected]),
             "the scanner refused nothing there",
@@ -1820,7 +1914,7 @@ mod tests {
             nodes,
             ops: Vec::new(),
             problems: Vec::new(),
-            held: Vec::new(),
+            recovered: Vec::new(),
             mass_change: None,
             absent_roots: Vec::new(),
             ignored: 0,
@@ -1897,7 +1991,7 @@ mod tests {
         )
     }
 
-    /// `judged_from`, with the contents whose trash copy a person emptied.
+    /// `judged_from`, with the contents the plan lets go (`let_go`).
     #[allow(clippy::too_many_arguments)] // one test helper; each a fact of the step
     fn judged_all(
         w: &mut Witness,
@@ -1909,7 +2003,7 @@ mod tests {
         hearth: &[&[u8]],
         extra_held: Option<&BTreeSet<u128>>,
         power_cut: bool,
-        trash_emptied: &BTreeSet<Hash>,
+        let_go: &BTreeSet<Hash>,
     ) -> Vec<Found> {
         let after = d.files();
         let saved: BTreeSet<Hash> = before
@@ -1940,7 +2034,7 @@ mod tests {
                 saved: &saved,
                 hearth: &hearth,
                 hearth_ever: &hearth_ever,
-                trash_emptied,
+                let_go,
                 requests,
                 replaced_meanwhile: &BTreeSet::new(),
                 tick: 7,
@@ -1999,55 +2093,120 @@ mod tests {
         );
     }
 
-    /// R12 and R20: a holding-area entry whose bytes are nowhere else is
-    /// never emptied. (The first judge of this could not see it: it asked
-    /// the disk about the removed file after the step that removed it.)
+    /// I1 since R52: a file the engine takes away from its temporary name
+    /// is kept if the computer's trash has it, and lost if nothing has it,
+    /// unless the plan lets it go: the person's Remove on a `no_trash`
+    /// listing, a content changed behind Hearth's back (`let_go`). (The
+    /// first judge of this could not see it: it asked the disk about the
+    /// removed file after the step that removed it.)
     #[test]
-    fn an_emptied_holding_area_entry_must_exist_elsewhere() {
-        let mut d = disk();
-        d.mkdir(&p(".hearthsync")).unwrap();
-        d.mkdir(&p(".hearthsync/held")).unwrap();
-        d.person_write(&p("a"), b"mine", 0).unwrap();
-        d.rename_noreplace(&p("a"), &p(".hearthsync/held/1-op1"))
-            .unwrap();
-        let before = d.files();
-        let held = held_saved_content(&d, &before);
-        assert_eq!(held.len(), 1);
-        d.remove_held(&p(".hearthsync/held/1-op1")).unwrap();
+    fn a_removed_file_must_be_on_hearth_or_in_the_computers_trash() {
+        let setup = || {
+            let mut d = disk();
+            d.mkdir(&p(".hearthsync")).unwrap();
+            d.mkdir(&p(".hearthsync/tmp")).unwrap();
+            d.person_write(&p("a"), b"mine", 0).unwrap();
+            d.rename_noreplace(&p("a"), &p(".hearthsync/tmp/op1"))
+                .unwrap();
+            let before = d.files();
+            let held = held_saved_content(&d, &before);
+            assert_eq!(held.len(), 1);
+            (d, before, held)
+        };
+        let base = obs(&[("a", b"mine")]);
+        let judge = |d: &SimDisk, before: &[DiskFile], held, hearth: &[&[u8]], go| {
+            kinds(&judged_all(
+                &mut Witness::default(),
+                d,
+                before,
+                &base,
+                &[],
+                RootState::Present,
+                hearth,
+                Some(held),
+                false,
+                go,
+            ))
+        };
+        let none = BTreeSet::new();
+        // Unlinked with nothing anywhere: I1.
+        let (mut d, before, held) = setup();
+        d.remove_temp(&p(".hearthsync/tmp/op1")).unwrap();
+        assert_eq!(judge(&d, &before, &held, &[], &none), ["I1"]);
+        // Hearth has the bytes (a current file, a version, its trash, or
+        // what its writes kept).
+        assert_none(&judge(&d, &before, &held, &[b"mine"], &none));
+        // The plan lets it go: R52's accepted risk, or the person's
+        // Remove on its `no_trash` listing until the settled point.
+        let go: BTreeSet<Hash> = [Hash::of(b"mine")].into();
+        assert_none(&judge(&d, &before, &held, &[], &go));
         let mut w = Witness::default();
-        let gone = |w: &mut Witness, hearth: &[&[u8]]| {
-            kinds(&judged_from(
+        w.person_chose_remove(Hash::of(b"mine"));
+        let chosen = |w: &mut Witness| {
+            judged_from(
                 w,
+                &d,
+                &before,
+                &base,
+                &[],
+                RootState::Present,
+                &[],
+                Some(&held),
+                false,
+            )
+        };
+        assert_none(&chosen(&mut w));
+        w.settled();
+        assert_eq!(kinds(&chosen(&mut w)), ["I1"]);
+        // In the computer's trash, with its real path.
+        let (mut d, before, held) = setup();
+        d.move_to_system_trash(&p(".hearthsync/tmp/op1"), &p("a"))
+            .unwrap();
+        assert_none(&judge(&d, &before, &held, &[], &none));
+    }
+
+    /// I2 since R52: unsynced content is never left only in the computer's
+    /// trash, and R52's own: no file kept anywhere in the engine's folder
+    /// but its temporary places and `recovered/`.
+    #[test]
+    fn unsynced_content_never_goes_to_the_trash_and_no_copy_is_kept() {
+        let mut d = disk();
+        d.person_write(&p("a"), b"unsynced", 0).unwrap();
+        let before = d.files();
+        assert!(d.rogue_trash(&p("a")));
+        let mut w = Witness::default();
+        assert_eq!(
+            kinds(&judged(
+                &mut w,
                 &d,
                 &before,
                 &obs(&[]),
                 &[],
                 RootState::Present,
-                hearth,
-                Some(&held),
-                false,
-            ))
-        };
-        assert_eq!(gone(&mut w, &[]), ["I1"]);
-        // Hearth has the bytes (its trash, a version, a current file).
-        assert_none(&gone(&mut w, &[b"mine"]));
-        // The person emptied Hearth's trash themselves: theirs to lose
-        // (the plan's honest limits). Only for an entry of the holding
-        // area: the same content at a real name is not excused.
-        let emptied: BTreeSet<Hash> = [Hash::of(b"mine")].into();
-        let excused = judged_all(
-            &mut w,
+                &[]
+            )),
+            ["I2"]
+        );
+        // A synced file kept by the engine in a place of its own (the
+        // retired holding area).
+        let mut d = disk();
+        d.mkdir(&p(".hearthsync")).unwrap();
+        d.mkdir(&p(".hearthsync/held")).unwrap();
+        d.person_write(&p("b"), b"synced", 0).unwrap();
+        let before = d.files();
+        d.rename_noreplace(&p("b"), &p(".hearthsync/held/b"))
+            .unwrap();
+        let found = judged(
+            &mut Witness::default(),
             &d,
             &before,
-            &obs(&[]),
+            &obs(&[("b", b"synced")]),
             &[],
             RootState::Present,
-            &[],
-            Some(&held),
-            false,
-            &emptied,
+            &[b"synced"],
         );
-        assert!(excused.is_empty(), "{excused:?}");
+        assert_eq!(kinds(&found), ["R52"]);
+        assert_eq!(found[0].path.as_deref(), Some(".hearthsync/held/b"));
     }
 
     /// I11 at a power cut: what was recorded as synced is still on the
@@ -2079,14 +2238,16 @@ mod tests {
     }
 
     /// R24: the replaced, unsynced file may wait under a temporary name,
-    /// never in `held/`, and not past a settled point.
+    /// never elsewhere in the engine's folder, and not past a settled
+    /// point; after a crash and a lost database it may be in
+    /// `recovered/` (R24 (e)).
     #[test]
     fn the_swap_window_is_allowed_in_the_temporary_places_only() {
         let setup = || {
             let mut d = disk();
             d.mkdir(&p(".hearthsync")).unwrap();
             d.mkdir(&p(".hearthsync/tmp")).unwrap();
-            d.mkdir(&p(".hearthsync/held")).unwrap();
+            d.mkdir(&p(".hearthsync/recovered")).unwrap();
             d.person_write(&p("a"), b"unsynced edit", 0).unwrap();
             d
         };
@@ -2107,7 +2268,7 @@ mod tests {
         assert_eq!(w.window.len(), 1, "remembered for the settled point");
         let mut d = setup();
         let before = d.files();
-        d.rename_noreplace(&p("a"), &p(".hearthsync/held/x"))
+        d.rename_noreplace(&p("a"), &p(".hearthsync/recovered/x"))
             .unwrap();
         let mut w = Witness::default();
         assert_eq!(
@@ -2122,7 +2283,8 @@ mod tests {
             )),
             ["I2"]
         );
-        // R24 (e): after a crash and a lost database it may be in held/.
+        // R24 (e): after a crash and a lost database it may be in
+        // recovered/.
         let mut w = Witness::default();
         w.restarted(false);
         w.restarted(true);

@@ -11,7 +11,8 @@
 //! map them to columns one to one.
 
 use crate::ids::{
-    ConflictId, Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    ConflictId, Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId,
+    RemoteId,
 };
 use crate::names::{LocalName, LocalPath, NameKey};
 
@@ -266,8 +267,9 @@ pub struct SyncedRow {
     pub exec: bool,
     /// Set when Hearth's entry left by a marker whose reason was
     /// `trashed`: the id it had. The base's content is then in Hearth's
-    /// trash, and this is the one fact from which a held file's basis may
-    /// be "Hearth's trash has it" (R37: never the mount's `trash` flag).
+    /// trash, and this is the one fact from which "Hearth's trash has it"
+    /// is known, so that the device's copy is removed rather than moved to
+    /// the computer's trash (R37, R52: never the mount's `trash` flag).
     /// Cleared when that id comes back (a restore from the trash is an
     /// upsert of the same id, sync-api.md 6.10), which also gives the
     /// entry back to this node; gone with the base.
@@ -292,7 +294,9 @@ pub enum OpKind {
     MoveLocal,
     /// Move or rename on Hearth, to where the disk has the item.
     MoveRemote,
-    /// Take a file off the disk, into the holding area.
+    /// Take a file off the disk: renamed to the operation's temporary
+    /// name, examined, then removed or moved to the computer's trash, or
+    /// put back (3.7).
     DeleteLocal,
     /// Take an empty folder off the disk.
     RemoveLocalFolder,
@@ -345,9 +349,11 @@ pub enum OpState {
     Transferring,
     /// A download's temp file is whole and verified and flushed.
     Verified,
-    /// A download is about to swap or rename into place.
+    /// A download is about to swap or rename into place; a removal from
+    /// the disk is about to rename the file to its temporary name.
     Swapping,
-    /// The swap happened; the old file is under the temp name.
+    /// The swap happened, or a removal's rename: the old file is under the
+    /// temporary name, to be examined (3.7 step 5, R24).
     Swapped,
     /// An upload's finish was sent and answered 202 (Hearth is joining).
     Finishing,
@@ -356,11 +362,23 @@ pub enum OpState {
     /// late or repeated finish can land after the node is planned again
     /// (sync-api.md 10.5 and 10.6, R26).
     Aborting,
+    /// The file under the temporary name was examined and is the synced
+    /// content, and Hearth keeps nothing of it: it is being moved into the
+    /// computer's trash (`Fs::move_to_system_trash`; 3.7, R52). After a
+    /// crash, the file still at the temporary name is moved again; one no
+    /// longer there went to the trash.
+    Trashing,
+    /// The computer's trash refused the examined file: the step is being
+    /// undone, so nothing is removed (3.7, R52). A removal renames the file
+    /// back to its name (`TransferRow::aside` says where, written before
+    /// the rename); a replace swaps the two files back and drops the
+    /// downloaded one. The file ids say after a crash how far it got.
+    Restoring,
 }
 
 impl OpState {
     /// Every state, for storage.
-    pub const ALL: [OpState; 7] = [
+    pub const ALL: [OpState; 9] = [
         OpState::Planned,
         OpState::Transferring,
         OpState::Verified,
@@ -368,6 +386,9 @@ impl OpState {
         OpState::Swapped,
         OpState::Finishing,
         OpState::Aborting,
+        // New states go last: the position is the stored code.
+        OpState::Trashing,
+        OpState::Restoring,
     ];
 
     /// A stable small number for storage.
@@ -447,8 +468,9 @@ pub struct TransferRow {
     /// The temp file's file id once written, to see whether a swap
     /// happened before a crash.
     pub new_file_id: Option<FileId>,
-    /// Where the old file is being put (the holding area or a conflict
-    /// name), written before the rename so recovery can find it.
+    /// Where the old file is being put (a conflict copy's name, or for a
+    /// removal put back, its own name), written before the rename so
+    /// recovery can find it.
     pub aside: Option<LocalPath>,
 }
 
@@ -492,8 +514,9 @@ pub enum ProblemKind {
     /// Hearth refused for another reason (its code is in the text).
     Refused,
     /// A file found in the engine's temp folder after a restart that no
-    /// operation of the journal names: moved to the holding area, never
-    /// unlinked (R14, R17), listed once.
+    /// operation of the journal names, or in an older engine's holding
+    /// area: moved to `.hearthsync/recovered/`, never unlinked (R14, R17,
+    /// R52), listed once.
     Recovered,
     /// Waiting for space: the device's disk has too little room for this
     /// item (a download that does not fit beside the reserve, or a disk
@@ -502,11 +525,23 @@ pub enum ProblemKind {
     /// or goes, and when the engine measures enough free space for it
     /// (`Config::space_check_s`).
     NoSpace,
+    /// The computer has no trash for this place, and Hearth keeps nothing
+    /// of what would leave (3.7, R52): the item stays where it is, and for
+    /// a replace the new content is not put in place. Ends when the item
+    /// or Hearth's side changes, or when the person chooses Remove
+    /// (`Engine::remove_without_trash`); the engine never removes it by
+    /// itself.
+    NoTrash,
+    /// The item is on another volume than the engine's temporary folder
+    /// (a volume mounted inside the sync root): taking it away or putting
+    /// a file in its place would need a copy across volumes, which the
+    /// engine never makes (3.7). Left where it is (I10).
+    OtherVolume,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 20] = [
+    pub const ALL: [ProblemKind; 22] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -528,6 +563,8 @@ impl ProblemKind {
         ProblemKind::Recovered,
         // New kinds go last: the position is the stored code.
         ProblemKind::NoSpace,
+        ProblemKind::NoTrash,
+        ProblemKind::OtherVolume,
     ];
 
     /// A stable small number for storage.
@@ -586,55 +623,25 @@ pub struct ProblemRow {
     pub count: u32,
 }
 
-/// Why something is in the holding area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum HeldReason {
-    /// Deleted on Hearth, so taken off the disk.
-    RemoteDelete,
-    /// Replaced by a newer version from Hearth.
-    Replaced,
-    /// The person chose not to sync its folder any more.
-    Unselected,
-    /// Taken off the disk for another reason the engine records.
-    Retired,
-}
-
-/// Why a held entry may be emptied after its days (docs/sync.md 3.7: only
-/// entries whose bytes Hearth still has, or that were replaced by equal
-/// content).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PurgeBasis {
-    /// Deleted on a mount with a trash: the bytes went to Hearth's trash.
-    RemoteTrash,
-    /// Replaced on a mount with versions: the bytes are a version.
-    RemoteVersions,
-    /// The same bytes are a current file on Hearth (unselected folders).
-    RemoteFile,
-    /// Replaced by identical content.
-    IdenticalReplacement,
-    /// No proof: kept until a hash check against Hearth finds the bytes.
-    Unproven,
-}
-
-/// One entry of the holding area (`held` table).
+/// One file the engine keeps in `.hearthsync/recovered/` (`recovered`
+/// table): what a crash and a lost database left in the temporary places
+/// that no operation names, which may be the person's newest work (R17,
+/// R24 (e)), and what an older engine's holding area held (R52). Listed
+/// `recovered`, never removed by the engine; the row and its listing go
+/// when the person has taken the file away.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldRow {
+pub struct RecoveredRow {
     /// Its id.
-    pub id: HeldId,
-    /// Where it was (display form for the client's restore list).
+    pub id: RecoveredId,
+    /// Where it was found (a temporary place, or the original path an
+    /// older engine's holding area recorded), for the person.
     pub original: LocalPath,
-    /// Where it is now, under `.hearthsync/held/<date>/`.
-    pub held: LocalPath,
-    /// Its content.
+    /// Where it is now, under `.hearthsync/recovered/<date>/`.
+    pub place: LocalPath,
+    /// Its content, when it could be read.
     pub hash: Option<Hash>,
     /// Bytes.
     pub size: u64,
-    /// Why it was taken.
-    pub reason: HeldReason,
-    /// Why it may be emptied.
-    pub basis: PurgeBasis,
-    /// The mount it came from (for the hash check before emptying).
-    pub mount: MountId,
     /// When (ns).
     pub at_ns: i64,
 }

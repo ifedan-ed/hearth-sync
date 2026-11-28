@@ -2,6 +2,630 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28: core-fix's R52 merged; the computer's trash in the simulated disk (sim-fix)
+
+Continues sim-fix from 1a99ce0. Merged: core-fix through 07600c4 (R52,
+E10, E24 to E29, E31, MQ9, findings 10 and 17). The model is still
+model-fix 3945bdd here. Built against the contract at Hearth 3f54cc69
+(af63b034 with changelog (l)); `CONTRACT` is not moved (review N20:
+that commit is the contract text the simulated server follows).
+
+Adapted to core-fix's public changes: `SimStore` passes `recovered`,
+`mass_counted` and `mass_counted_nodes` through; `judge_step` gives the
+engine's I6 the observation before the step; `PauseReason::
+TempFolderUnreadable` and `ProblemKind::NoTrash` and `OtherVolume` are
+handled (a `NoTrash` listing is true where the disk's switch covers the
+item; `OtherVolume` is never true, the simulated root being one volume).
+
+R52 in the simulated disk, each with its tests:
+
+- The computer's trash, per device, outside the root:
+  `move_to_system_trash` renames the examined file from its temporary
+  name into it, records its real path, and is durable on return; a death
+  inside the call leaves it at its temporary name or in the trash; a
+  call on any other path, or naming an engine path as the original, is
+  a breach (`disk::tests::a_file_moved_to_the_trash_is_there_for_good`,
+  `a_death_in_the_trash_call_leaves_the_file_in_one_place`,
+  `engine_may_remove_only_its_own_files`).
+- The no-trash switch, for the volume (`fault "<d>" no-trash`) or below a
+  place (`fault "<d>" no-trash "<path>"`, the simulator's own word)
+  (`no_trash_refuses_and_moves_nothing`). `remove "<d>" <path>` presses
+  `Engine::remove_without_trash` on the item listed `NoTrash` there.
+- An unflushed folder removal is undone by a power cut, as a rename is
+  (`a_folder_removal_is_durable_once_its_parent_is_flushed`; the disk
+  already logged it so).
+- No holding area: `remove_held`, `rogue_hold`, `in_held` and `expect
+  held` are gone; `expect computer-trash`, `recovered`,
+  `engine-folder-clean` and `hearth-kept` are the new words.
+- The trace's `trash` is read from the disk; `recovered` from
+  `.hearthsync/recovered/` alone.
+- The world's I1: a content leaves a device only into Hearth's files,
+  versions, trash or what its writes ever kept (`Hearth::kept_hashes`),
+  `recovered/`, the device's other names, or the computer's trash; the
+  accepted risk (a backend act on a mount with versions,
+  `Hearth::take_outside_changed`) and a person's Remove until the
+  settled point are the two allowances. The world's I2: never only in
+  the computer's trash, never elsewhere in `.hearthsync/` but after the
+  double fault in `recovered/`. Judge R52: no file in `.hearthsync/` but
+  the marker, `tmp/` and `recovered/`
+  (`judge::tests::a_removed_file_must_be_on_hearth_or_in_the_computers_trash`,
+  `unsynced_content_never_goes_to_the_trash_and_no_copy_is_kept`;
+  tests/judges.rs `an_unsynced_file_put_in_the_computers_trash_is_found`).
+- The plan's R52 tests as named scenarios (`rulings/r52-*`, and the
+  holding area's two `world/` scenarios rewritten and renamed).
+
+Also: `model::tests::a_death_is_a_step_of_its_device` armed its crash
+after the act, which this engine finished before its next disk call;
+armed before it now.
+
+Figures (named, quick, determinism): named 19 of 396 failing, all
+listed (was 22 of 388: R52 16 gone); quick 13 of 200 (was 44: R52 27,
+E10 5, E29 2, E24, E25, E27, E28 gone); determinism 30 seeds, none
+differed. New: E33, E34, E35 (docs/sim-findings.md, first section).
+The quick set's seven `U-` lines are classed with model-fix merged, next.
+
+## 2026-11-28, morning: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. R52 is done in three
+commits (41fc7f4, 120638c, and this one), each with its named tests;
+20,000 cases of the random-run properties passed on 120638c (the
+executor, store and start changes); the whole core and store suites and
+clippy pass on this commit.
+
+The queue, in the lead's order (2026-11-28):
+
+1. R53's journalled operation for transient names, before the merge.
+   Nothing of it is begun. What is there today: `Planner::
+   wait_or_break_remote_cycle` plans one `MoveRemote` of one member to
+   the transient name (`names::swap_name`), and its answer is recorded as
+   the base at the transient place (9357c9f), which R53 point 3 forbids.
+   The way I would build it, for whoever takes it:
+   - a new `OpKind::SwapRemote` (stored code 13) on the first member's
+     node, and a table of its members (schema 6: `swap_member(op, ord,
+     node, from_parent, from_name, to_parent, to_name, cond, step)`), one
+     `Write` for the set, read by `Store::swap_members(op)`; written in the
+     batch that journals the operation, before the first request;
+   - the planner finds the circle as now, checks point 1 (every member
+     "moved on the device, unchanged on Hearth", every move by id inside
+     the primary store, the rights; a member on external or remote
+     storage: none sent, every member listed, choice (1)), and plans the
+     operation instead of the single move; members are `in_flight` while
+     it is journalled;
+   - the executor sends the moves in order (first to the transient name,
+     each other to the place the one before left, the first to its
+     place), each conditioned on the member's last answer (`ifSeq` or the
+     etag), records each answer in the member row and never as a base;
+     only the last answer writes the bases of all members, in one batch;
+   - a refusal after the first move: the answered moves undone in reverse
+     order with the conditions of their own answers; a refused undo drops
+     the operation, every member planned again (cell C), no refusal's etag
+     used to go on (R27); then the first refusal is handled as a single
+     move's; 3.10's retry-soon failures retried in place;
+   - recovery: kept across a restart; its step fetches each member by id
+     (`entry`) and finishes or goes back as above before anything else is
+     planned for them; R22's resync drops it like any operation;
+   - `swap_interrupted` (a new `ProblemKind`) while Hearth holds a member
+     under a transient name of this device's making that the way back
+     could not take away;
+   - the plan's tests: swap-two-folders, swap-killed (a stop after every
+     request), swap-locked, rotate-three, rotate-three-locked,
+     swap-last-refused, swap-renamed-on-web, and the open
+     `props::regression_folders_moved_into_new_folders_of_their_old_names`.
+2. E30 (unblocked by the lead: contract changelog (l) at Hearth af63b034,
+   hello feature `epoch-writes`, header `X-Hearth-Epoch`, 412 `epoch`,
+   428 once sent then left out): after R53, before R42 to R51. Send the
+   mount's applied epoch on every conditioned write when the feature is
+   offered; a 412 `epoch` is 6.8's resync; never drop the header once
+   sent; without the feature, as today. Core tests first, each a restore
+   landing between the plan and the write (seeds e30-*, quick 166, 149).
+3. R42 to R51.
+4. Findings 18, 19, 41 and the notes; then 15 in a commit of its own.
+
+Seen while doing R52, not changed:
+
+- 3.7 says whether a place has a trash is found before a replace starts
+  (step 1); with the one trash operation the lead ruled, the answer
+  comes at the trash step and a refused replace is swapped back, costing
+  one download (docs/decisions.md, 2026-11-28).
+- The person's Remove (`remove_without_trash`) is kept in memory; after
+  a restart the item is listed again and must be removed again.
+- The trash place `move_to_system_trash` returns is not kept: the
+  client's activity list would want it for a replaced file trashed from
+  an engine folder on macOS and Windows (3.7); no activity list exists in
+  the core yet.
+- The R1 count-ahead plans every dirty node once more per counting
+  period when a cut pass has removals or overwrites in it; not measured
+  against 7.9's first-sync budget (a first sync has none to count, so it
+  does not pay it).
+
+## 2026-11-28, night: R52 (3), findings 10 and 17, an empty folder's flush, R1 before the first removal (core-fix)
+
+- Finding 10 as ruled: a temporary folder that cannot be read at a start
+  pauses the engine, `PauseReason::TempFolderUnreadable(why)`; nothing
+  syncs until `resume()` reads it again and takes in what it holds (a
+  missing folder is made again; a missing root pauses as the root). A
+  download that finds a file under its own temporary name before it made
+  one never truncates it: the orphans are taken in again first.
+  Regression `faults::f10_an_unreadable_temp_folder_pauses_with_the_reason`
+  (on 120638c the engine retried quietly and never paused);
+  `an_unreadable_temp_folder_after_a_lost_database_never_costs_an_edit`
+  now resumes through the pause.
+- Finding 17 as ruled: a rename or exchange across volumes is
+  `FsError::CrossVolume`, and the item is left where it is, listed
+  `OtherVolume`, blocking nothing (no second temp place). Regression
+  `faults::f17_a_target_on_another_volume_is_listed_and_left_untouched`
+  (the test kit's `FakeFs::other_volume`; before, an I/O error retried for
+  ever, never listed).
+- Ruling 3: after `remove_empty_dir` the parent is flushed before the
+  node is forgotten; the test kit's power cut undoes an unflushed folder
+  removal. Regression `faults::e28_an_empty_folder_removed_survives_a_
+  power_cut` (without the flush the cut brings `d` back and it is made
+  again on Hearth).
+- R1 before the first removal (R52): the first pass of a counting period
+  that is cut at the operations budget with removals or overwrites in it
+  plans the rest of the dirty nodes for the count alone, before it
+  journals anything (`plan_pass`, `mass_counted_ahead`; after a pause the
+  next pass counts the same plan again so the token matches). Regressions
+  `r52::r52_mass_delete_from_web_pauses_before_the_first_removal` and
+  `r52_mass_delete_larger_than_a_pass_pauses_before_the_first_removal`
+  (budget 10: on 120638c fifty files left the device before the
+  question).
+- Section 12 answer 8's four points, each with its tests: no old copies
+  (`r52_replace_synced_keeps_no_copy_on_the_device`, `r52_a_delete_on_
+  the_web_keeps_no_copy_on_the_device`); unsynced work never lost
+  (`r52_an_edit_that_lands_during_a_delete_goes_back_and_up`, `..._during
+  _a_replace_is_kept_as_a_conflict_copy`); outside storages to the
+  computer's trash, or listed with Remove where it has none
+  (`r52_outside_delete_and_replace_go_to_the_computers_trash`, the two
+  `r52_no_trash_...` tests); the mass-change pause as the one stop (the
+  two R1 tests above).
+
+For the owners of crates/fs and crates/sim: `PauseReason::
+TempFolderUnreadable(String)`; `Fs::sync_dir` must make a folder's
+removal durable; `FsError::CrossVolume` for EXDEV.
+
+## 2026-11-28, night: R52 (2), the holding area retired; `.hearthsync/recovered/` (core-fix)
+
+- Devices keep no copies of their own: the holding area is gone with
+  everything that served it: `HeldRow`, `HeldReason`, `PurgeBasis`,
+  `HeldId`, `Store::held`, `Write::PutHeld`/`DelHeld`, `Fs::remove_held`,
+  `purge_held` and its hourly hash checks (R45 moot; finding 13 gone with
+  it), the voiding of recorded proofs at a resync (R22's last part, R48's
+  last point), `Config::held_days`, `MetaKey::NextHeld` and `LastPurge`.
+  Findings 4 (the `RemoteFile` basis) and 12 (version 1's flag-based
+  bases) are moot: no basis is recorded any more.
+- `.hearthsync/recovered/` is the one place of the engine's that keeps a
+  content: the orphans a crash and a lost database leave in the
+  temporary places (R17, R24 (e); MQ9's file with bytes goes there),
+  recorded in a `recovered` table (`RecoveredRow`, `Store::recovered`,
+  `Write::PutRecovered`/`DelRecovered`, `observe::RecoveredView`,
+  `Observation::recovered`), listed `recovered`, never removed by the
+  engine. At each start (`take_stock_of_recovered`): an old
+  `.hearthsync/held/` is moved into it with the original places its rows
+  recorded, each listed once, the emptied folders removed; a row whose
+  file the person took away goes with its listing; a file with no row
+  (a lost database) is recorded and listed.
+- Schema 5: `recovered` made from `held`'s rows (original place kept),
+  `held` dropped, the id counter's key renamed, the trimming time
+  dropped. The migration test opens a version 1 database with a `held`
+  row and its meta keys (finding 12's request); the version 3 test builds
+  a true version 3 database.
+- AGENTS.md's I1 is now the model author's wording with one sentence
+  added from the plan (a file waiting under the temporary names for its
+  check is still on the device, R17); I2 as in the previous commit.
+- Tests: `r52::r52_held_migrated` (held-migrated) and
+  `r52_recovered_follows_what_the_person_does_with_it`; the older R17 and
+  R24 double-fault tests now find the file in `recovered/`; finding 9's
+  test (`a_removal_planned_before_the_entry_came_back_is_planned_again`,
+  T10c's scene) asks that the old content is in the computer's trash.
+
+For the owners of crates/fs, crates/remote and crates/sim: `Fs::
+remove_held` is gone; `layout::held_root` is now `layout::old_held_dir`
+(read once at a start) beside `layout::recovered_dir`; the observation's
+`held: Vec<HeldView>` is `recovered: Vec<RecoveredView>`; `ids::HeldId`
+is `ids::RecoveredId`; `Config::held_days` is gone.
+
+## 2026-11-28, night: R52 (1), what sync takes away is examined, and trashed where Hearth keeps nothing (core-fix)
+
+Built against the plan at Hearth 4f31298d (R52, 3.7) and the lead's
+rulings on the trash operation; `CONTRACT` not moved.
+
+- A removal from the disk takes the path of a replace without the new
+  file: renamed to `.hearthsync/tmp/<op id>` (`Swapping` written first),
+  examined there in the same step (`Swapped`, now in R24's window for
+  `DeleteLocal` too), and only the synced content is taken away. An edit
+  that landed after the look, or a Hearth side no longer the one planned
+  on (finding 9's scene, read again after the rename), puts the file back
+  at its name (or beside it as a conflict copy when the name was taken)
+  and plans the node again. Nothing goes to the holding area any more
+  from a delete or a replace; it now keeps only what a crash left (next
+  commit retires it for `recovered/`).
+- Removed where Hearth keeps it (a replace on a mount with versions or by
+  an identical content; a delete whose entry left by a `trashed` marker,
+  or whose entry's current file holds the content), otherwise moved to
+  the computer's trash: `Fs::move_to_system_trash`, journalled as
+  `OpState::Trashing`. A refusal (`FsError::NoTrash`, or one a retry would
+  meet) undoes the step (`OpState::Restoring`: the delete's file renamed
+  back, a replace swapped back and its download dropped) and lists the
+  item `ProblemKind::NoTrash`; `Engine::remove_without_trash(node)` is the
+  person's Remove. A trash fault that passes is retried with backoff.
+- Finding 7 with it: a single fault in the window keeps the unexamined
+  file under its journalled temporary name and tries again; nothing goes
+  to the holding area on a single fault (`clear_window_temp`).
+- Tests: crates/core/src/tests/r52.rs (13: replace-synced, a web delete,
+  an edit landing during a delete and during a replace, outside-delete
+  and outside-replace, behind-the-back-remove, no-trash for a delete and
+  a replace with Remove, Remove on an unlisted item, a trash fault once,
+  and a stop with a power cut at every disk call of a delete, a delete to
+  the trash and a replace to the trash). The R37 and R21 tests now ask
+  for the computer's trash where they asked for a held copy; the tests of
+  the holding area's emptying (R12's low space, its days, R22's voided
+  proofs) are withdrawn with it (R45 moot, R12 withdrawn by R52). The
+  new tests use the new interface and so do not build on a53457b; what
+  they assert is what a53457b does not do (it kept a copy in `held/`, it
+  moved a delete's late edit into `held/` away from its name, it had no
+  trash).
+
+For the owners of crates/fs, crates/remote and crates/sim (public types):
+`Fs::move_to_system_trash(temp, original) -> FsResult<TrashPlace>` (its
+doc comment is the contract; docs/core-design.md has the row),
+`fs::TrashPlace`, `FsError::NoTrash(String)` and `FsError::CrossVolume`,
+`OpState::Trashing` and `OpState::Restoring` (stored codes 7 and 8),
+`ProblemKind::NoTrash` and `ProblemKind::OtherVolume` (codes 20, 21),
+`guarantees::WorldHashes::computer_trash`, `Engine::remove_without_trash`.
+The simulator's disk needs the trash with a no-trash switch (R52's
+"simulator" paragraph).
+
+## 2026-11-28, later: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it (E10). Done since d2a74a2:
+E29 with MQ9 (the commit before), E10 (this one), each with its named
+tests, failing on the old engine (the E29 tests with the temp folder's
+flush taken out; the E10 tests and MQ9's on the old planner and start).
+All eight seeds (e29-*, mq9-*, e10-* of sim-fix) replay `ok` in a
+scratch worktree of sim-fix 1a99ce0 with this branch's core and store
+(removed afterwards); it needs the same two changes in the sim as
+before (run.rs passes `before_obs` to `i6_no_deletion_from_missing_root`;
+`SimStore` delegates `mass_counted` and `mass_counted_nodes`). 20,000
+cases of the random-run properties pass with the whole core and store
+suites; clippy clean.
+
+The queue, in the lead's order (nothing of it begun):
+
+1. R52 at 4f31298d, as in 14d1f06's brief (below) and the lead's brief of
+   2026-11-28: no device-side copies (the holding area retired, old
+   `held/` folders moved to `recovered/` and listed once); a delete
+   renamed to the operation's temporary name and examined like a replace
+   (I2); the computer's own trash only where Hearth keeps nothing (a
+   replace on a mount without versions, a delete on a mount without
+   trash, every `deleted` marker), as ONE operation on the core's `Fs`
+   trait with an exact doc comment, used by planner and executor, faked
+   in the test kit (no Linux implementation here: crates/fs is the
+   client author's); `no_trash` with the Remove control; `recovered/`
+   after a crash and a lost database; R1's guard before the first
+   removal; section 12 answer 8's four points; findings 4, 7, 9's basis
+   with T10c, 12, 13, 17 and 10 (an unreadable temp folder pauses the
+   engine with a listed reason); AGENTS.md's I1 and I2 from the model
+   author's wording (scratch-core-fix/r52-i1-i2-from-lead.txt) and the
+   module headers in the same commit. MQ9's kept orphan then goes to
+   `recovered/`.
+2. R53's journalled operation for transient names (replacing 9357c9f's
+   single-step base recording), with the way back after a refusal in the
+   middle and the external-storage exception. Before the merge.
+3. R42 to R51 (R42's pairing by the volume's rules is now built on both
+   sides, E10).
+4. Findings 18, 19, 41 and the notes; then 15 in a commit of its own.
+
+E30 stays parked for contract changelog (l).
+
+Seen while doing E29, not changed: the test kit's disk does not model a
+power cut undoing `remove_empty_dir`, and the engine does not flush the
+parent after removing an empty folder (`op_remove_local_folder`). A cut
+could bring the empty folder back after its node was forgotten, to be
+found as a new folder and made again on Hearth (the E28 family). To be
+ruled with R52, which reworks removals.
+
+## 2026-11-28: E10, five seeds, three causes (core-fix)
+
+Seeds of sim-fix 658f62e (crates/sim/seeds/e10-*.txt), each reproduced
+in the core's test kit first.
+
+- Seeds 185, 70 and 15: a folder the person turns into a file while
+  Hearth holds a child the device has not seen. The new file waited for
+  the old folder to leave Hearth's name, because a folder gone from the
+  disk was taken to leave by its delete whatever it held; but its child
+  on Hearth survives (3.5, F), so the folder is made again on the device
+  and waited, there, for the file to leave the device's name: both ended
+  `Stuck`. Now a node gone from the disk leaves Hearth's name only when
+  its delete will be sent: the mount allows deletes, and for a folder
+  nothing below it on Hearth survives (`remote_children_survive`, also
+  used by `remote_child_survives`). Otherwise Hearth keeps the name and
+  the person's file steps aside as an ordinary conflict copy
+  (`ConflictAsideLocal`), uploaded as a new file; Hearth's folder and its
+  child come down. Seed 15's case pair inside the folder lists one of the
+  pair as a name clash, as before, and nothing else.
+- Seed 171: after a restore (resync without the base, R22) the web
+  renamed `d3` to `D3` on an NTFS device. The device's local-only `d3`
+  found no entry of exactly its name on Hearth and was made there as a
+  second folder; Hearth's `D3` was then a name clash on the device, and
+  the file in it `Stuck`. R42's last point was built only on the disk's
+  side (`check_local_target` pairs by the volume's key): `check_remote_
+  target` now pairs a local-only item with a Hearth-only entry of the
+  same name under the volume's rules when no entry has exactly its name,
+  as the other side does, so the order of planning does not matter.
+- Seed 8: a folder whose 255-character name Hearth refuses (`too_long`)
+  is listed `NameRefused`, rightly; the folder inside it waited for its
+  parent to be made on Hearth and was listed `Stuck`. The lost database
+  and the share's missing delete right are not part of the cause. A node
+  that waits, directly or through other waiting nodes, for a listed item
+  is inside that listing (docs/model-needs.md, `inside_listed`) and is
+  not listed `Stuck` (`plan_pass::inside_listed`); it stays parked and is
+  woken when the listed item changes. The core's I8 and I10 judges
+  (`guarantees::i8_converged`) skip a node below a listed folder on
+  either side for the same reason; the replay found them reporting it.
+- One older test's expectation changed with the ruling, not loosened:
+  `e20_a_folder_made_a_file_inside_a_folder_the_web_deleted_stops_
+  nothing` expected the person's new file `n1/n2` at that name in every
+  timing. Where the engine plans before the web's delete of `n1` arrives,
+  Hearth's `n2` is still kept for a file this device ignores (R21 part 3),
+  so by the same rule Hearth keeps the name and the new file becomes a
+  conflict copy beside it, and stays so once `n1` is made again for it.
+  If that copy reached Hearth before the web's delete of `n1`, the delete
+  takes it to Hearth's trash with the folder, as any synced file in it.
+  The test now asks: the content never lost (on the device, on Hearth or
+  in its trash) and never twice, at `n1/n2` when the delete is read
+  first, nothing `Stuck`.
+- Regressions in faults.rs: `e10_a_folder_made_a_file_over_a_child_on_
+  hearth_keeps_both` (the child read before the change is planned, and
+  the folder's delete sent first and refused for the unseen child),
+  `e10_a_folder_made_a_file_holding_a_case_pair_stops_nothing` (APFS),
+  `e10_a_case_only_folder_rename_after_a_restore_brings_its_file`
+  (NTFS), `e10_a_long_folder_name_after_a_lost_database_is_uploaded`
+  (NTFS; nothing `Stuck`). Each fails on d2a74a2 (listings `Stuck`, or
+  `D3` a name clash).
+
+## 2026-11-28: E29 and MQ9, no temp file outlives its operation unflushed (core-fix)
+
+- E29's cause (quick seeds 13 and 147): a download given up before its
+  swap (planned again, waiting for a change, its mount resynced, dropped
+  at a start) unlinked its temp file and left the journal in the same
+  step, with the removal not yet durable. A file system commits a removal
+  with the folder it leaves; a cut of the disk alone (the process and its
+  database live on) brought the temp file back with no operation naming
+  it, and the next start listed it `recovered`, which is true only after
+  a lost database. Now an operation leaves the journal only after the
+  removal is durable: `exec::remove_temp_durably` removes the file and
+  flushes the temp folder, at every site (`fail_op`'s waiting and
+  replanning branches, `drop_held_of_mount`, `start_recover`,
+  `clear_window_temp`). When the removal or the flush fails, the download
+  stays as `Aborting`, which for a download means "only its temp file to
+  clear" (`step_clear_temp`, tried again after the backoff; kept across a
+  restart); its listing follows the clearing, as an upload's follows
+  R26's abort (`leave_after_giving_up`, shared by both). `Fs::
+  remove_temp` and docs/core-design.md say so.
+- The test kit's disk has the unlink side of `power_cut`: an engine's
+  removal of a file (`remove_temp`, `remove_held`) stays undoable until
+  its folder is flushed.
+- MQ9 (quick seed 23): after a lost database an empty temp file no
+  operation names holds no saved bytes; it is removed, durably, and not
+  listed. One with bytes is kept and listed `recovered` as before (in the
+  holding area until R52 gives it `.hearthsync/recovered/`).
+- Regressions in faults.rs: `e29_a_cut_of_the_disk_after_a_temp_files_
+  removal_leaves_no_orphan` (a download made stale mid-transfer, a cut
+  of the disk after it left the journal, a restart: no orphan, nothing
+  listed; with the flush taken out it fails, the cut undoing the
+  removal), `e29_a_download_whose_temp_removal_is_not_durable_stays_
+  until_it_is` (the flush refused once: the download waits as
+  `Aborting` and leaves after the next try), `mq9_after_a_lost_database_
+  an_empty_temp_is_removed_and_a_full_one_listed` (the database lost
+  with a download begun: with no range written nothing is listed and the
+  temp folder is empty; with one range the file is kept and listed).
+
+For the owners of crates/fs and crates/sim: `Fs::sync_dir` must make a
+removal durable as well as a rename (the engine relies on it after every
+`remove_temp`). A download may now sit in the journal as `Aborting`.
+
+## 2026-11-28: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it (E27). Done since 14d1f06,
+each with its named tests, the seed replayed `ok` in a scratch worktree
+of sim-fix 1c57f27 with this branch's core and store, and 20,000 cases of
+the random-run properties: E25 (e9b3b01), E31 (b422df0), E24 with E28
+(44859f5), E27 (this commit). E32 needs nothing in the engine: replayed,
+the copy of c9 comes from Lap, which holds c9 on disk when the resync
+compares (contract 6.8); the lead ruled it a model finding.
+
+Replays: a scratch worktree of sim-fix 1c57f27 (detached) with crates/
+core and crates/store copied from this branch was used, and removed with
+its build volume. It needs two changes in the sim that are the sim
+author's to make: run.rs's `judge_step` passes `before_obs` to
+`i6_no_deletion_from_missing_root` (E25), and `SimStore` delegates
+`mass_counted` and `mass_counted_nodes` to its `MemStore` (E31).
+
+The queue, in the lead's order:
+
+1. E29 (quick 13 and 147: an operation left the journal before its temp
+   file's removal was durable; a cut of the disk alone brings the temp
+   back and it is listed `recovered`). Rule: an operation leaves the
+   journal only after everything it did on disk is durable, the removal
+   of its temp file included (`remove_temp` then `sync_dir` of the temp
+   folder before the `DelOp` commit; the sites are `fail_op`'s
+   `WaitForChange` and `Retry` branches, `drop_held_of_mount`,
+   `start_recover`, `clear_window_temp`). The test kit's disk needs the
+   unlink side of `power_cut` (a removal undone until its folder is
+   flushed). Named test: a cut of the disk alone between the removal and
+   the commit leaves no orphan.
+2. MQ9 (quick 23): after a lost database an empty orphan of the temp
+   place is removed and not listed; a non-empty one goes to
+   `.hearthsync/recovered/` (with R52) and is listed.
+3. E10, five seeds on sim-fix 658f62e (crates/sim/seeds/e10-*.txt), each
+   with a named test. Three share a cause: a folder the person turns into
+   a file while Hearth holds a child the device has not seen. Ruling
+   (folder table, 3.5): the change on Hearth below it wins for what is
+   under it; Hearth's folder and child stay and come down; the person's
+   new file becomes an ordinary conflict copy beside the folder; nothing
+   ends `Stuck`, nothing is read again and again (the 412 seed reads
+   n2.pdf eight times). The other two need their causes found: a case-
+   only rename of d3 to D3 after a restore on NTFS, and long folder names
+   after a lost database on NTFS in a share without the right to delete.
+4. R52 at 4f31298d, as in the brief below (14d1f06's entry). For I1 and
+   I2 in AGENTS.md, the lead sent the model author's wording as the
+   starting point, kept on disk at ../hearth-sync-wt/
+   scratch-core-fix/r52-i1-i2-from-lead.txt; change it only where the
+   plan requires, and tell the lead what changed.
+5. R53's journalled operation for transient names (before the merge),
+   R42 to R51, findings 18, 19, 41 and the notes, then 15 in a commit of
+   its own.
+
+E30 stays parked: the lead is writing contract changelog (l), every
+conditioned write carrying the mount's epoch behind a hello feature;
+the engine sends it when offered and takes its refusal as 6.8's resync,
+and behaves as today without it. Wait for the SHA.
+
+## 2026-11-28: E27, a file moved out of a share before it leaves is uploaded where it sits (core-fix)
+
+- E27's cause (quick seed 187): offline, the person edited `Team/f6.txt`
+  and moved it into their own files as `d1/f9.txt`; the share then left.
+  The share's leaving dropped what was held of it from Hearth, the
+  node's base among it, so the node was only on the device. But it was
+  still a node of the share, and the planner shuts out every node of a
+  mount that left (R6) before the rule that gives an item only on the
+  device the mount of the folder it is in. The file was never uploaded
+  and not listed.
+- Now a node of a mount that left, only on the device and not under
+  that mount's folder on disk, takes the mount of the folder it sits in
+  (unless that one has left too) before the shut-out; a folder's local
+  children are planned again with it, and follow it the same way. The
+  file is the person's content in the mount it now sits in, and is
+  uploaded there as new (4.3: a move across mounts is a copy and a
+  delete). What is inside the share's own folder stays shut out (R6);
+  the first form of this fix moved that too, and `rulings_r20_r41::e6_a_
+  share_that_leaves_and_returns_is_synced_again` caught it.
+- Regression: `faults::e27_a_file_moved_out_of_a_share_before_it_
+  leaves_is_uploaded_where_it_sits` (the edit's replace planned while
+  offline, then the move, the share leaving, back online). Fails on
+  44859f5 (`d1/f9.txt` not on Hearth, only the share's folder listed).
+- The seed replays `ok`; 20,000 cases of the random-run properties pass;
+  the core tests pass; clippy clean.
+
+## 2026-11-27, late night: E24 and E28, every rename durable before it is recorded (core-fix)
+
+- E24's cause (quick seed 93) is E28's (quick seed 165). The
+  simulator's root-vanish comes with a power cut of that disk. The engine
+  took a synced file away by a rename into the holding area and flushed
+  only the folder it left. A file system commits a rename with the
+  folder it enters (ext4's directory journal; the simulator's disk:
+  `commits_with` of a rename is its arrival folder). So the cut put the
+  file back at its name after the store had forgotten the node. The next
+  scan found a new file there and sent it up: in E24 as a conflict copy
+  beside the folder Hearth had made of its name, in E28 as a new file
+  that the other person had deleted.
+- Now every rename is flushed in the folder it entered and the folder it
+  left (`exec::flush_rename`) before it is recorded done: a download's
+  swap or rename into place, the old content's move aside, a local move
+  and its two steps, a delete into the holding area, a conflict copy set
+  aside, and an orphan taken into the holding area. A failed flush fails
+  the step, and its next try flushes again. The one exception is
+  `hold_recovered`, where both outcomes keep the file. `Fs::
+  rename_noreplace` says the same.
+- The copy's date (3.15): a conflict copy made on Hearth was named after
+  Hearth's mtime, so an entry Hearth dated zero or 1970 gave
+  "1970-01-01". Such a time is now replaced by the clock's now
+  (`hearth_mtime_ns`, also for a downloaded file's mtime, which before
+  took only an exact zero as no time).
+- The test kit's disk models the one part of power loss this depends on:
+  an engine's rename stays undoable until its arrival folder is flushed,
+  and `FakeFs::power_cut` undoes it.
+- Regressions in faults.rs: `e24_a_synced_file_hearth_retyped_is_never_
+  sent_up_after_a_power_cut` (with only the folder left flushed it fails
+  with "sent up as a copy: d2/f7 (conflict Laptop, 2026-11-25
+  14.03.22).txt"), `e24_a_copy_of_an_entry_hearth_dated_1970_is_named_
+  by_the_clock`, and `e28_removals_and_moves_survive_a_power_cut_after_
+  they_are_recorded` (a folder of three deleted on Hearth, and a move
+  that follows Hearth's; with only the folder left flushed it fails,
+  the folder's files sent up again).
+- The E24 and E28 seeds replay `ok` (scratch worktree of sim-fix 1c57f27
+  with this change). 20,000 cases of the four random-run properties
+  pass; 244 core tests; clippy clean. E28 is done with this; E29 and MQ9
+  are next in item 5.
+- E32 (quick seed 43), replayed: Lap downloaded c9 (Desk's replace,
+  whose answer was lost) before the restore, and holds it when the
+  resync compares, so its conflict copy is what contract 6.8 asks for.
+  Desk's copy holds its c10. The lead ruled it a model finding; nothing
+  is changed in the engine for it.
+
+For the owner of crates/fs: an `Fs` implementation must make `sync_dir`
+a real flush where the system has one; the engine now relies on it after
+every rename, in both folders.
+
+## 2026-11-27, late night: E31, the mass-change guard counts each item once (core-fix)
+
+- E31's seeds (quick 101 and 85, "51 of 1") pass on 14d1f06 already.
+  Replayed on sim-fix 66beee5 (core 2c4572a) they fail, and with dd7f380
+  merged onto it they still fail: 0faaa95 (E23, no refused request sent
+  again unchanged) ended them, by ending the loop that planned the same
+  read again and again. The guard's own fault stayed: an item planned
+  again (an operation dropped at a restart, a refusal, a resync) was
+  counted once per pass that planned it (its doc said so: "can only make
+  the guard ask sooner").
+- Now each item is counted once from the last settle or approval: the
+  items counted are kept with the count (`Write::PutMassCounted`, the
+  store's new table `mass_counted`, schema 4; `Store::mass_counted`,
+  `Store::mass_counted_nodes`), and `DelMassCount` removes them with the
+  count. A folder's delete on Hearth counts the files below it, each
+  once. An approval sets the number to zero and keeps the items, so what
+  was approved is not asked about again before the next settle. The
+  denominator, taken when the count first passes the absolute
+  threshold, is the mount's synced files then plus the counted items no
+  longer among them (`mass_denominator`), raised later only by an item
+  that became a file since: the count never exceeds the mount's files.
+  docs/core-design.md says so.
+- Regression: `faults::e31_one_file_planned_again_and_again_is_counted_
+  once` (the person's delete of a mount's one file, the engine stopped
+  before it is sent sixty times: the count stays 1 and the delete goes
+  through with no question). With the check of counted items taken out
+  it fails at the second start ("count: 2, examples: a.txt, a.txt").
+  Store: `a_version_3_database_migrates_with_its_mass_count_kept` and the
+  conformance suite (counted items, once each, removed with their count,
+  in the random batches against the reference).
+- Both seeds replay `ok` with this change (scratch worktree of sim-fix
+  1c57f27, removed afterwards). 20,000 cases of the four random-run
+  properties pass; 241 core tests; clippy clean.
+
+For the owners of crates/sim and crates/store's users: the `Store` trait
+gains `mass_counted` and `mass_counted_nodes` (the sim's `SimStore`
+delegates them to its `MemStore`), and `Write` gains `PutMassCounted`.
+The SQLite store is schema 4; a schema 3 database keeps its counts
+without items.
+
+## 2026-11-27, late night: E25, I6 judged over a step as ruled (core-fix)
+
+- E25 (quick seed 27): the person made the synced folder `d3` a file;
+  the folder's delete waited in the journal when the root vanished, and
+  the engine's next step, finding nothing due, was idle and not paused.
+  The core's checker took any removal in the journal of an engine not
+  paused for a deletion in flight. The engine did nothing wrong; the
+  checker said more than the ruling. `guarantees::i6_no_deletion_from_
+  missing_root(before, after, root_present)` now judges one step from
+  the observations either side of it: no removal journalled while the
+  root is missing (nothing planned from a scan that met it); none
+  stepped (same state and count of tries, and none gone from the journal
+  while its mount's epoch and cursor stayed); a removal journalled before
+  the root went may wait, paused or not. Its doc comment says so.
+- Regressions: `faults::e25_a_delete_journalled_before_the_root_
+  vanished_may_wait` (the folder's delete refused 503, then the root
+  goes; the next step is idle with the delete waiting, the state the old
+  checker judged a violation; the retry's step pauses, nothing sent; the
+  root back, the retype reaches Hearth) and `faults::e25_the_checker_
+  finds_a_removal_planned_or_done_while_the_root_is_missing`.
+- The seed replays `ok` (a scratch worktree of sim-fix 1c57f27 with
+  this change, removed afterwards).
+
+For the owner of crates/sim: `i6_no_deletion_from_missing_root` takes
+the observation before the step as a new first argument; run.rs's
+`judge_step` passes `before_obs` (the scratch replay did exactly that).
+docs/observation.md's table says so.
+
 ## 2026-11-27, late night: MQ5 in the simulator, the U- seeds classed, three faults of its own (sim-fix)
 
 Continues sim-fix from 2a6c3ae. Merged: model-fix 3945bdd (MQ5, MQ6,

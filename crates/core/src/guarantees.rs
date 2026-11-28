@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{Etag, FileId, Hash, Kind, NodeId, RemoteId};
 use crate::names::{LocalPath, TEMP_SUFFIX, to_nfc};
-use crate::observe::{Observation, Phase};
+use crate::observe::{NodeView, Observation};
 use crate::store::{Store, StoreResult, check_consistency};
 use crate::tree::{Condition, ConflictRow, OpKind};
 
@@ -47,19 +47,28 @@ pub struct DiskFile {
 /// Every content hash present in the places I1 names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldHashes {
-    /// On the device: any file under the sync root, the holding area
-    /// included.
+    /// On the device: any file under the sync root, the engine's
+    /// temporary places and `.hearthsync/recovered/` included.
     pub device: BTreeSet<Hash>,
     /// On Hearth: current files, versions and trash.
     pub hearth: BTreeSet<Hash>,
+    /// In the computer's own trash, where the engine puts what leaves the
+    /// device when Hearth keeps nothing of it (3.7, R52).
+    pub computer_trash: BTreeSet<Hash>,
 }
 
 /// I1: every saved content still exists somewhere it may be (the device,
-/// Hearth's files, versions or trash, the holding area).
+/// Hearth's files, versions or trash, the computer's trash). A moment's
+/// check: which of Hearth's versions or trash a removal may count on is
+/// the model's, which keeps the history (R52).
 pub fn i1_saved_bytes_present(saved: &BTreeSet<Hash>, world: &WorldHashes) -> Vec<Violation> {
     saved
         .iter()
-        .filter(|h| !world.device.contains(h) && !world.hearth.contains(h))
+        .filter(|h| {
+            !world.device.contains(h)
+                && !world.hearth.contains(h)
+                && !world.computer_trash.contains(h)
+        })
         .map(|h| v("I1", format!("saved content {h} exists nowhere")))
         .collect()
 }
@@ -166,27 +175,101 @@ pub fn i5_hashes_verified(obs: &Observation, disk: &[DiskFile]) -> Vec<Violation
     out
 }
 
-/// I6: while the sync root is missing, nothing is being deleted because of
-/// it: the engine is paused, or no deletion on Hearth is in flight.
-pub fn i6_no_deletion_from_missing_root(obs: &Observation, root_present: bool) -> Vec<Violation> {
-    if root_present || matches!(obs.phase, Phase::Paused(_)) {
+/// Whether an operation removes an item, on either side: the kinds I6
+/// watches.
+fn is_removal(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::DeleteRemote
+            | OpKind::DeleteRemoteFolder
+            | OpKind::DeleteLocal
+            | OpKind::RemoveLocalFolder
+    )
+}
+
+/// I6 over one step of the engine, judged from its journal: a missing,
+/// empty or unmounted sync root is never read as "the person deleted
+/// everything". `before` and `after` are the engine's observations either
+/// side of the step; `root_present` is whether the root was there during
+/// it (a root that vanished before the step counts as missing).
+///
+/// The ruling (E25), point by point:
+///
+/// - Nothing is planned from a scan that met the missing root: no removal
+///   enters the journal during the step.
+/// - Nothing is sent while the root is missing: a removal already in the
+///   journal is not stepped. One that stays has the same state and count
+///   of tries; one that left the journal while its mount's epoch and
+///   cursor stayed as they were was stepped. (The only other ways out, a
+///   resync and the mount leaving, move the cursor or drop the mount, and
+///   are not judged here.)
+/// - A removal journalled before the root went, from the person's real
+///   delete, may wait in the journal. The engine pauses when its next step
+///   touches the disk or the removal (the root is checked at the moment of
+///   the request), and once the root is back the removal goes ahead or is
+///   planned again. Its waiting is no violation, paused or not: an engine
+///   whose step read only Hearth's feed has not met the missing root yet.
+///
+/// The requests themselves are the world's to judge (the simulator logs
+/// every one); this is the engine's own second opinion, from its journal.
+pub fn i6_no_deletion_from_missing_root(
+    before: &Observation,
+    after: &Observation,
+    root_present: bool,
+) -> Vec<Violation> {
+    if root_present {
         return Vec::new();
     }
-    obs.ops
-        .iter()
-        .filter(|o| matches!(o.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder))
-        .map(|o| {
-            v(
+    let was: BTreeMap<_, _> = before.ops.iter().map(|o| (o.id, o)).collect();
+    let now: BTreeSet<_> = after.ops.iter().map(|o| o.id).collect();
+    let mut out = Vec::new();
+    for o in after.ops.iter().filter(|o| is_removal(o.kind)) {
+        match was.get(&o.id) {
+            None => out.push(v(
                 "I6",
-                format!("{:?} in flight while the root is missing", o.kind),
-            )
-        })
-        .collect()
+                format!(
+                    "{:?} of {} planned while the root is missing",
+                    o.kind, o.node
+                ),
+            )),
+            Some(b) if b.state != o.state || b.attempt != o.attempt => out.push(v(
+                "I6",
+                format!(
+                    "{:?} of {} stepped while the root is missing ({} to {}, try {} to {})",
+                    o.kind, o.node, b.state, o.state, b.attempt, o.attempt
+                ),
+            )),
+            Some(_) => {}
+        }
+    }
+    for b in before.ops.iter().filter(|o| is_removal(o.kind)) {
+        if now.contains(&b.id) {
+            continue;
+        }
+        let Some(mount) = before.node(b.node).map(|n| &n.mount) else {
+            continue;
+        };
+        let feed = |obs: &Observation| {
+            obs.mounts
+                .iter()
+                .find(|m| &m.id == mount)
+                .map(|m| (m.epoch.clone(), m.cursor.clone()))
+        };
+        let at_start = feed(before);
+        if at_start.is_some() && at_start == feed(after) {
+            out.push(v(
+                "I6",
+                format!("{:?} of {} done while the root is missing", b.kind, b.node),
+            ));
+        }
+    }
+    out
 }
 
 /// I8: when idle, every node not listed as a problem and in a synced mount
 /// has its three pictures equal: content hashes, kinds and NFC names and
-/// places; or none of them.
+/// places; or none of them. A node inside a listed folder is covered by
+/// that listing.
 pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
     let selected: BTreeSet<_> = obs
         .mounts
@@ -195,9 +278,14 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
         .map(|m| m.id.clone())
         .collect();
     let problems: BTreeSet<NodeId> = obs.problems.iter().filter_map(|p| p.node).collect();
+    let inside = inside_listed(obs, &problems);
     let mut out = Vec::new();
     for n in &obs.nodes {
-        if !selected.contains(&n.mount) || problems.contains(&n.node) || n.excluded {
+        if !selected.contains(&n.mount)
+            || problems.contains(&n.node)
+            || inside.contains(&n.node)
+            || n.excluded
+        {
             continue;
         }
         match (&n.local, &n.remote, &n.synced) {
@@ -267,6 +355,53 @@ pub fn i9_conflict_copies(obs: &Observation, copies: &[ConflictRow]) -> Vec<Viol
         }
     }
     out
+}
+
+/// The nodes inside a listed folder: below it on the device or on Hearth.
+/// Such a node cannot converge while its folder cannot (Hearth refuses the
+/// folder's name, the device cannot hold it), and the folder's listing
+/// covers it: a runner need not list it again (docs/model-needs.md,
+/// `inside_listed`; E10).
+fn inside_listed(obs: &Observation, listed: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let by_remote: BTreeMap<&RemoteId, NodeId> = obs
+        .nodes
+        .iter()
+        .filter_map(|n| n.remote.as_ref().map(|r| (&r.id, n.node)))
+        .collect();
+    let nodes: BTreeMap<NodeId, &NodeView> = obs.nodes.iter().map(|n| (n.node, n)).collect();
+    let mut inside = BTreeSet::new();
+    for n in &obs.nodes {
+        // Up the device's folders, then up Hearth's: each walk ends at a
+        // top, and a guard bounds it should the pictures ever hold a
+        // circle.
+        let mut up = n.local.as_ref().and_then(|l| l.parent);
+        for _ in 0..nodes.len() {
+            let Some(p) = up else { break };
+            if listed.contains(&p) {
+                inside.insert(n.node);
+                break;
+            }
+            up = nodes
+                .get(&p)
+                .and_then(|v| v.local.as_ref())
+                .and_then(|l| l.parent);
+        }
+        let mut up = n.remote.as_ref().and_then(|r| r.parent.as_ref());
+        for _ in 0..nodes.len() {
+            let Some(p) = up.and_then(|id| by_remote.get(id)).copied() else {
+                break;
+            };
+            if listed.contains(&p) {
+                inside.insert(n.node);
+                break;
+            }
+            up = nodes
+                .get(&p)
+                .and_then(|v| v.remote.as_ref())
+                .and_then(|r| r.parent.as_ref());
+        }
+    }
+    inside
 }
 
 /// I10: when idle, every node that is not converged is listed with a

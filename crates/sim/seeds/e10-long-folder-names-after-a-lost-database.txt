@@ -1,8 +1,8 @@
 # found: on sim-fix 2d0aab5 with core-fix 14d1f06 and model-fix 3945bdd (quick set, seed 8, shrunk 28 -> 5 ops), as E10 in docs/sim-findings.md:
 # Lap (NTFS) loses its database; the web makes Team/n1.md (the share gives no right to delete); Lap's person makes Team/<a name of 255 characters>/n3; that folder is listed Stuck (I10).
-# outcome: I10[World]+I10 unsyncable items listed and untouched[Model] @"Team/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/n3"
-# detail: listed Stuck, which is not so: nothing in this world gives that reason
-# status: open
+# fixed: passes every judge on core-fix a53457b (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 1
 seed 8
 device "Lap" ntfs +0

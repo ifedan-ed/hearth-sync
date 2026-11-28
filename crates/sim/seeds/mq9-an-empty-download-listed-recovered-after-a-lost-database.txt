@@ -1,8 +1,8 @@
 # found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 23, shrunk 181 -> 8 ops), as MQ9 in docs/sim-findings.md:
 # Desk's disk fills while it downloads; Lap's database is deleted with a download begun (its temp file empty); Lap lists the empty content recovered, bytes that were never anyone's file (the model's I10: recovered only for saved content).
-# outcome: I10 unsyncable items listed and untouched[Model] @"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-# detail: expected a listing reason the documents give, true of this item; found Recovered("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") listed as "recovered"
-# status: open
+# fixed: passes every judge on core-fix 70b1f24 (merged into sim-fix with core-fix 07600c4).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 1
 seed 23
 device "Lap" fat +0

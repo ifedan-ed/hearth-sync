@@ -10,15 +10,16 @@
 //! from the seed printed.
 
 use crate::ids::{
-    ConflictId, Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    ConflictId, Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId,
+    RemoteId,
 };
 use crate::memstore::MemStore;
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use crate::tree::{
-    Condition, ConflictRow, Crypt, FolderListRow, HeldReason, HeldRow, ListReason, Listing,
-    LocalRow, MassCountRow, MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow,
-    PurgeBasis, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
+    MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
+    Side, Subject, SyncedRow, TransferRow,
 };
 
 /// A complete, deterministic text of everything a store holds, for
@@ -48,7 +49,7 @@ pub fn dump(store: &dyn Store) -> String {
     for p in store.problems().unwrap_or_default() {
         out.push_str(&format!("{p:?}\n"));
     }
-    for h in store.held().unwrap_or_default() {
+    for h in store.recovered().unwrap_or_default() {
         out.push_str(&format!("{h:?}\n"));
     }
     for c in store.conflicts().unwrap_or_default() {
@@ -69,6 +70,14 @@ pub fn dump(store: &dyn Store) -> String {
     out.push_str(&format!("unselected {:?}\n", store.unselected()));
     out.push_str(&format!("folder lists {:?}\n", store.folder_lists()));
     out.push_str(&format!("mass counts {:?}\n", store.mass_counts()));
+    for m in ["home", "share"] {
+        for side in [Side::Local, Side::Remote] {
+            out.push_str(&format!(
+                "mass counted {m} {side:?} {:?}\n",
+                store.mass_counted_nodes(&MountId(m.into()), side)
+            ));
+        }
+    }
     out.push_str(&format!("departed {:?}\n", store.remote_departed()));
     out.push_str(&format!("trashed {:?}\n", store.synced_trashed()));
     out
@@ -260,15 +269,12 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         last_ns: 1,
         count: 1,
     }));
-    b.push(Write::PutHeld(HeldRow {
-        id: HeldId(1),
-        original: LocalPath::from_strs(&["Docs", "x"]),
-        held: LocalPath::from_strs(&[".hearthsync", "held", "2026-11-24", "1-x"]),
+    b.push(Write::PutRecovered(RecoveredRow {
+        id: RecoveredId(1),
+        original: LocalPath::from_strs(&[".hearthsync", "tmp", "op3"]),
+        place: LocalPath::from_strs(&[".hearthsync", "recovered", "2026-11-24", "1-op3"]),
         hash: Some(Hash::of(b"x")),
         size: 1,
-        reason: HeldReason::Replaced,
-        basis: PurgeBasis::RemoteVersions,
-        mount: MountId("home".into()),
         at_ns: 77,
     }));
     b.push(Write::PutConflict(ConflictRow {
@@ -302,6 +308,27 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         examples: vec![String::new(), "a/b\u{e9}.txt".into(), "x\ny".into()],
         ..mass_count("home", Side::Local, u64::MAX >> 1, Some(40))
     }));
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Local,
+        NodeId(4),
+    ));
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Local,
+        NodeId(2),
+    ));
+    // Counting an item twice records it once.
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Local,
+        NodeId(4),
+    ));
+    b.push(Write::PutMassCounted(
+        MountId("home".into()),
+        Side::Remote,
+        NodeId(3),
+    ));
     s.apply(b.clone()).expect("batch applies");
 
     let rec = s.node(NodeId(3)).unwrap().unwrap();
@@ -316,7 +343,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     assert_eq!(s.ops().unwrap(), vec![op(10, 3), op(11, 4)]);
     assert_eq!(s.transfer(OpId(10)).unwrap().unwrap().total, u64::MAX >> 1);
     assert_eq!(s.problems().unwrap().len(), 2);
-    assert_eq!(s.held().unwrap().len(), 1);
+    assert_eq!(s.recovered().unwrap().len(), 1);
     assert_eq!(s.conflicts().unwrap().len(), 1);
     assert_eq!(s.dirty(None, 10).unwrap(), vec![NodeId(2), NodeId(4)]);
     assert_eq!(s.dirty(None, 1).unwrap(), vec![NodeId(2)]);
@@ -350,6 +377,25 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         ]
     );
     assert_eq!(counts[1], mass_count("home", Side::Remote, 7, None));
+    let home = MountId("home".into());
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Local).unwrap(),
+        vec![NodeId(2), NodeId(4)]
+    );
+    assert!(s.mass_counted(&home, Side::Local, NodeId(4)).unwrap());
+    assert!(!s.mass_counted(&home, Side::Remote, NodeId(4)).unwrap());
+    assert!(
+        !s.mass_counted(&MountId("share".into()), Side::Local, NodeId(4))
+            .unwrap()
+    );
+    // Ending a count removes its items, and only its own.
+    s.apply(vec![Write::DelMassCount(home.clone(), Side::Local)])
+        .expect("applies");
+    assert!(s.mass_counted_nodes(&home, Side::Local).unwrap().is_empty());
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Remote).unwrap(),
+        vec![NodeId(3)]
+    );
     assert_eq!(
         s.node_by_remote(&RemoteId("r4".into())).unwrap(),
         Some(NodeId(4))
@@ -380,6 +426,9 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     // The same batch on the reference store gives the same dump.
     let mut reference = MemStore::new();
     reference.apply(b).unwrap();
+    reference
+        .apply(vec![Write::DelMassCount(home, Side::Local)])
+        .unwrap();
     assert_eq!(dump(&s), dump(&reference));
 }
 
@@ -582,6 +631,11 @@ fn random_write(rng: &mut Rng) -> Write {
                 [Side::Local, Side::Remote][rng.below(2) as usize],
             ),
         },
+        16 if rng.below(2) == 0 => Write::PutMassCounted(
+            MountId(["home", "share"][rng.below(2) as usize].into()),
+            [Side::Local, Side::Remote][rng.below(2) as usize],
+            NodeId(n),
+        ),
         _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
     }
 }
