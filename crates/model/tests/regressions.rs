@@ -4747,3 +4747,30 @@ fn seed_1343_a_delete_is_not_cancelled_by_a_copy_that_arrives_later() {
         "Desk never paused"
     );
 }
+
+// The proof on 116c17e.
+
+/// Seed 7195 (I1 reported wrongly: a deleted folder's entry moved). A
+/// checker fault, in `check_folder_deletes` (E36's half): the person
+/// deleted `d1`, a restore brought it back, and the resync put it on the
+/// disk again under its entry; the person's rename of it is a move. A
+/// folder its person deleted that is on the disk again at its synced
+/// row's place is that entry's folder once more. (That a move of a folder
+/// still deleted is reported is the unit test
+/// `e36_a_reused_file_id_with_a_new_birth_time_is_a_delete_plus_create`.)
+#[test]
+fn seed_7195_a_deleted_folder_brought_back_by_a_restore_may_move() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 7195
+device "Lap" ext4 +0
+---
+web mkdir "d1"
+settle
+"Lap" delete "d1"
+admin restore
+"Lap" rename "d1" "D1"
+settle
+"#,
+    );
+}

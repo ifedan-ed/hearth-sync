@@ -1234,6 +1234,7 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
     let mut removed: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
     let mut deleted_folders: BTreeMap<&str, BTreeSet<EntryId>> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
+        forget_folders_back_on_disk(trace, i, &mut deleted_folders);
         match &step.event {
             Event::Settled => {
                 renames.clear();
@@ -1334,6 +1335,31 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// For [`check_folder_deletes`]: a folder its person deleted that is on
+/// the disk again, before step `i`, at the place of its synced row is that
+/// entry's folder once more, and leaves `deleted_folders`. The engine made
+/// it again (a restore's resync, an edit on Hearth that wins over the
+/// delete, 3.5 E), or the person made one at that very place (3.4 rule 2:
+/// same folder, same name). A move of it is then a move (seed 7195).
+fn forget_folders_back_on_disk(
+    trace: &Trace,
+    i: usize,
+    deleted_folders: &mut BTreeMap<&str, BTreeSet<EntryId>>,
+) {
+    for (d, ids) in deleted_folders.iter_mut() {
+        let volume = trace.scenario.device(d).map(|spec| spec.volume);
+        if let Some(dv) = trace.before(i).device(d) {
+            ids.retain(|id| {
+                !dv.synced.path_of(*id).is_some_and(|row| {
+                    dv.tree
+                        .get(&meant_on_disk(&dv.tree, volume, row))
+                        .is_some_and(Kind::is_folder)
+                })
+            });
+        }
+    }
 }
 
 /// Where the renames `renames`, in order, took what was at `path`: the
