@@ -3077,6 +3077,11 @@ impl<S: Store> Engine<S> {
             if let Err(e) = flush_rename(env, &from, &to) {
                 return fail(Fail::fs(&e));
             }
+            // A folder leaving a moving name was not read while it waited
+            // there (`scan_folder`): it is read through now.
+            if l.kind == Kind::Folder && l.name.as_str().is_some_and(crate::names::is_moving_name) {
+                me.scan_queue.insert(op.node, true);
+            }
             Ok(Outcome::Done(b))
         };
         if op.state == OpState::Transferring {
@@ -3099,6 +3104,21 @@ impl<S: Store> Engine<S> {
             {
                 return finish(self, env);
             }
+        }
+        // The rename was made and a crash cut it off from its record: the
+        // read after the start found the item at the target (its moving
+        // name tied it to this operation), so the record is all that is
+        // left to do. Whatever Hearth did since is the next plan's, from
+        // the place the item is really at.
+        if from == to
+            && env
+                .fs
+                .stat(&to)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.file_id == l.file_id)
+        {
+            return finish(self, env);
         }
         // A move that follows Hearth, not yet begun: Hearth must still
         // hold the entry in the folder the move takes it to (F3).

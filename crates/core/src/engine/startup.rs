@@ -499,6 +499,36 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// What the scanner found under one of the engine's moving names that
+    /// no node or operation names (`Engine::stray_moving`): an item of the
+    /// person's that a crash and a lost database left between two places
+    /// (a parking name of R15, a two-step rename's middle name). It is
+    /// never left hidden under the engine's name, where nothing would sync
+    /// it or show it: each file in it goes to `.hearthsync/recovered/`,
+    /// listed `recovered` (R14 with R17), and the emptied folders under
+    /// the engine's name are removed. One that cannot be moved stays and
+    /// is found again by the next read of its folder.
+    pub(super) fn recover_stray_moving(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+        let why = "found under sync's own name for an item on its way after a restart; kept here";
+        for place in std::mem::take(&mut self.stray_moving) {
+            match env.fs.stat(&place) {
+                Ok(Some(m)) if m.kind == crate::fs::EntryKind::File => {
+                    self.hold_recovered(env, &place, place.clone(), None, why)?;
+                }
+                Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder => {
+                    if let Ok(files) = files_below(env, &place) {
+                        for (path, _) in files {
+                            self.hold_recovered(env, &path, path.clone(), None, why)?;
+                        }
+                    }
+                    remove_empty_folders(env, &place);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// The adoption of orphan temps failed: it is tried again after the
     /// backoff of its attempt, and stays pending meanwhile.
     fn orphan_retry(&mut self, env: &mut Env<'_>, now: i64) {

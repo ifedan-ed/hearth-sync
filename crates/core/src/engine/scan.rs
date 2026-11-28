@@ -54,6 +54,14 @@
 //! known file id elsewhere whose old place is empty, with equal size and
 //! mtime for a file or a known child still inside for a folder, is a move
 //! (rule 3); anything else is new, and a node not found is deleted (4).
+//!
+//! The engine's moving names (`names::is_moving_name`: R15's parking name,
+//! a two-step rename's middle name) hold a person's item on its way. A
+//! read never leaves such an entry to the ignore list while a node's
+//! local picture or a journalled move on the disk names it: it is matched
+//! like any entry. A folder under one is not read inside until it arrives.
+//! One that nothing names is queued for `.hearthsync/recovered/`
+//! (`Engine::stray_moving`).
 
 use std::collections::BTreeSet;
 
@@ -189,6 +197,21 @@ impl<S: Store> Engine<S> {
         let Some(dir_rec) = self.store.node(dir)? else {
             return Ok(());
         };
+        // A folder under one of the engine's moving names is on its way
+        // between two places (R15's parking name): what is in it keeps its
+        // pictures and is read when the folder arrives (`op_move_local`
+        // queues that read). Read here, every item in it would sit below
+        // a name the ignore rules match (`*.hearthtmp`), go missing and be
+        // taken for deleted.
+        if dir != root
+            && dir_rec
+                .local
+                .as_ref()
+                .and_then(|l| l.name.as_str())
+                .is_some_and(crate::names::is_moving_name)
+        {
+            return Ok(());
+        }
         let now = env.clock.now_ns();
         let mut batch = Vec::new();
         let path = if dir == root {
@@ -310,7 +333,12 @@ impl<S: Store> Engine<S> {
         let existing = self.store.local_children(dir)?;
         let mut by_key = std::collections::BTreeMap::new();
         let mut synced_names = BTreeSet::new();
-        let mut parked_here = BTreeSet::new();
+        // The engine's own names here that hold an item of the person's
+        // on its way between two places: a node's parking name (R15) or
+        // a two-step rename's middle name. Such an item is followed like
+        // any other, never left to the ignore list (or a crash would leave
+        // it hidden there while its node is taken for deleted).
+        let mut tied_here = BTreeSet::new();
         for c in &existing {
             if let Some(rec) = self.store.node(*c)?
                 && let Some(l) = rec.local
@@ -320,7 +348,7 @@ impl<S: Store> Engine<S> {
                     .as_str()
                     .is_some_and(|n| is_engine_name(n, false, &self.cfg.volume))
                 {
-                    parked_here.insert(l.name.clone());
+                    tied_here.insert(l.name.clone());
                 }
                 if rec.synced.is_some() {
                     synced_names.insert(l.name.clone());
@@ -351,16 +379,33 @@ impl<S: Store> Engine<S> {
         // The ignored items' names here, by key: they hold their names on
         // the disk like any item (R42), so the planner must see them.
         let mut ignored_names_here = std::collections::BTreeMap::new();
+        // ... and the names an operation in the journal is moving an item
+        // to: a crash between the disk's rename and its record leaves the
+        // item there with its node still at its old place, and the kept
+        // operation finishes the record (`op_move_local`).
+        if entries
+            .iter()
+            .any(|e| e.name.as_str().is_some_and(crate::names::is_moving_name))
+        {
+            self.moving_names_in_journal(dir, &path, &mut tied_here)?;
+        }
         for e in entries {
             let child_path = path.join(&e.name);
+            let tied = tied_here.contains(&e.name);
             // The engine's own names are left alone, whatever the ignore
             // list says (R14, R21 part 1): counted among the ignored, never
-            // listed. The exception is a parking name a node of this
-            // folder holds (a circle of moves being undone).
+            // listed. The exception is a name tied to an item on its way
+            // (above), which is read as the item's place. A moving name
+            // tied to nothing is a person's item that a crash and a lost
+            // database left between two places: it goes to
+            // `.hearthsync/recovered/` (`recover_stray_moving`).
             if let Some(s) = e.name.as_str()
                 && is_engine_name(s, dir == root, &self.cfg.volume)
-                && !parked_here.contains(&e.name)
+                && !tied
             {
+                if crate::names::is_moving_name(s) {
+                    self.stray_moving.insert(child_path);
+                }
                 // The engine's own folder at the root is its place, not an
                 // item of the person's: only stray `*.hearthtmp` names
                 // are counted.
@@ -412,7 +457,8 @@ impl<S: Store> Engine<S> {
                 )?);
                 continue;
             }
-            if let Some(parts) = view::path_strs(&child_path)
+            if !tied
+                && let Some(parts) = view::path_strs(&child_path)
                 && self.ignore.is_ignored(&parts, kind == Kind::Folder)
             {
                 // Ignored: never uploaded, never deleted, not a problem
@@ -644,6 +690,36 @@ impl<S: Store> Engine<S> {
             }
         }
         self.commit(batch)?;
+        Ok(())
+    }
+
+    /// The names in folder `dir` (at `path`) that an operation in the
+    /// journal is moving an item of the person's to: a move on the disk's
+    /// target (a parking name among them) and a two-step rename's middle
+    /// name. Read only when the folder holds a moving name, so the common
+    /// read pays nothing for it.
+    fn moving_names_in_journal(
+        &self,
+        dir: NodeId,
+        path: &LocalPath,
+        names: &mut BTreeSet<crate::names::LocalName>,
+    ) -> EngineResult<()> {
+        for op in self.store.ops()? {
+            if op.kind != crate::tree::OpKind::MoveLocal {
+                continue;
+            }
+            if op.target_parent == Some(dir)
+                && let Some(n) = &op.target_name
+            {
+                names.insert(crate::names::LocalName(n.clone().into_bytes()));
+            }
+            if let Some(aside) = self.store.transfer(op.id)?.and_then(|t| t.aside)
+                && aside.parent().as_ref() == Some(path)
+                && let Some(n) = aside.file_name()
+            {
+                names.insert(n.clone());
+            }
+        }
         Ok(())
     }
 

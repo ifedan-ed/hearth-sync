@@ -129,7 +129,23 @@ second never acts on a plan made before the first.
 Circles of waits. Nodes can wait for each other in a circle, which no
 operation in flight will open. On the disk's side (Hearth swapped names,
 or moved folders into each other) one member steps to a parking name of
-the engine's own in its folder on disk (R15). On Hearth's side (the
+the engine's own in its folder on disk (R15), `.<node>.moving.hearthtmp`
+(`names::parking_name`). An item under a parking name, or under a
+two-step rename's middle name (`.op<id>.hearthtmp`), is a person's item
+on its way between two places, never the engine's data, and a read never
+leaves it to the ignore list (`*.hearthtmp`): the name is the item's
+place for the scanner while its node's local picture holds it, or while
+a move on the disk in the journal targets it (a crash between the rename
+and its record: the start's read finds the item there by rule 3, and the
+kept operation records it, `op_move_local`). A folder under such a name
+is not read inside while it waits (every item in it would sit below an
+ignored name and be taken for deleted); it is read through when it
+arrives. One that no node or operation names (a crash and a lost
+database) is the person's item with nothing left to name it: each file
+in it goes to `.hearthsync/recovered/`, listed `recovered`
+(`recover_stray_moving`, R14 with R17), and the emptied folders under
+the engine's name are removed. A crash never leaves a person's file
+hidden under the engine's name. On Hearth's side (the
 person swapped names, rotated them, or moved folders into new folders of
 their old names, so a new folder waits for an old one to leave its name
 there and the old one waits, through folders not yet made there, for the
@@ -351,7 +367,9 @@ refused moves, the folders deleted child by child, mount roots absent
 on disk, the folders whose read the disk refused and the files the
 system refused the engine reading (both read again on the slow timer),
 the last request of each node that Hearth refused for the state it
-assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space.
+assumed (not sent again before the entry is read, E23), when free space is measured next for what waits for space,
+the items found under a moving name that nothing names (taken to
+`recovered/`).
 None outlives its node: the batch that removes a node from the
 store is followed, once committed, by `Engine::forget_node`, which
 drops it from every one of them. Otherwise a later batch would write for

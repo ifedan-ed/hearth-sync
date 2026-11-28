@@ -2,6 +2,47 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: a crash never leaves a person's file under a parking name (core-fix)
+
+Built against the plan at Hearth main c609e721 (3.10's in-use wording;
+3.4 at 517c4d97, R1's quiet day at 6ed0732a); `CONTRACT` not moved.
+
+- The open random-run failure of R46's entry (seed 0, crash 13) predates
+  R46: the same case fails on 82cae94. Cause: a folder stepped to its
+  parking name (`.3.moving.hearthtmp`, a circle of folder waits) and the
+  crash's full scan read its folder. The scanner let a parking name its
+  node held past the engine-name check, but then the ignore list
+  (`*.hearthtmp`) took it: the folder went missing, was confirmed gone,
+  its delete went to Hearth, and its file stayed hidden under the
+  engine's name. Any read of that folder while the item waited (a
+  watcher's hint for the engine's own rename) did the same; so did a
+  read inside the parked folder, below an ignored name.
+- Fixed at the root, in the scanner: a moving name (`names::is_moving_
+  name`: a parking name, or a two-step rename's middle name) is the
+  item's place while its node's local picture holds it or a move on the
+  disk in the journal targets it, and is matched like any entry, never
+  ignored. A crash between the rename and its record now ends with the
+  start's read finding the item there by rule 3 and the kept `MoveLocal`
+  recording it (`op_move_local`, `from == to`). A folder under a moving
+  name is not read inside while it waits; it is read through when it
+  arrives. A moving name nothing names (a crash and a lost database) is
+  the person's item: its files go to `.hearthsync/recovered/`, listed
+  `recovered`, and the emptied folders are removed
+  (`Engine::recover_stray_moving`, R14 with R17).
+- Tests, each failing on ebd7f92: `props::regression_a_crash_while_a_
+  folder_waits_under_its_parking_name` (the shrunk case),
+  `recovery::a_crash_between_parking_and_its_record_completes_the_move`
+  (the store's write fails right after the rename),
+  `recovery::a_crash_while_an_item_is_parked_completes_the_move`,
+  `recovery::an_item_under_a_moving_name_after_a_lost_database_goes_to_
+  recovered`; and `names::tests::moving_names_are_exactly_the_engines_own`.
+
+No public change for crates/fs, crates/remote, crates/sim or crates/cli.
+For the simulator's and the model's authors: a device may hold an item
+under `.<node>.moving.hearthtmp` or `.op<id>.hearthtmp` only between two
+steps; at a settled point none is left, and after a lost database what
+was under one is in `recovered/`.
+
 ## 2026-11-28, night: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Built against the plan at

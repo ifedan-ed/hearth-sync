@@ -2097,7 +2097,7 @@ impl<'a> Planner<'a> {
                             // One of the engine's own names (R15: it
                             // invents none other on the device), tied to
                             // this node, which the scanner follows.
-                            name: format!(".{}.moving{}", me.0, crate::names::TEMP_SUFFIX),
+                            name: crate::names::parking_name(me),
                         };
                         return Ok(Target::Instead(Decision::Op(
                             PlannedOp::new(OpKind::MoveLocal).to(&park),

@@ -331,6 +331,12 @@ pub struct Engine<S: Store> {
     blocked_on: BTreeMap<NodeId, BTreeSet<NodeId>>,
     refused_moves: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
+    /// Items found under one of the engine's moving names that no node or
+    /// operation names (`names::is_moving_name`): a person's item a crash
+    /// and a lost database left between two places. Each goes to
+    /// `.hearthsync/recovered/` (`recover_stray_moving`). In memory: a
+    /// start reads every folder and finds them again.
+    stray_moving: BTreeSet<LocalPath>,
     /// When a failed adoption of orphan temps is tried again.
     orphan_retry_ns: Option<i64>,
     /// Failed adoptions of orphan temps so far, for the backoff.
@@ -418,6 +424,7 @@ impl<S: Store> Engine<S> {
             blocked_on: BTreeMap::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
+            stray_moving: BTreeSet::new(),
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
@@ -542,6 +549,10 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if self.root.is_some() && self.scan_work(env)? {
+            return Ok(true);
+        }
+        if self.root.is_some() && !self.stray_moving.is_empty() {
+            self.recover_stray_moving(env)?;
             return Ok(true);
         }
         if self.ready_to_plan()? && self.plan_pass(env)? {
