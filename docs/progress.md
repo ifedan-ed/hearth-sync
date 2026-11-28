@@ -2,6 +2,89 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it (E27). Done since 14d1f06,
+each with its named tests, the seed replayed `ok` in a scratch worktree
+of sim-fix 1c57f27 with this branch's core and store, and 20,000 cases of
+the random-run properties: E25 (e9b3b01), E31 (b422df0), E24 with E28
+(44859f5), E27 (this commit). E32 needs nothing in the engine: replayed,
+the copy of c9 comes from Lap, which holds c9 on disk when the resync
+compares (contract 6.8); the lead ruled it a model finding.
+
+Replays: a scratch worktree of sim-fix 1c57f27 (detached) with crates/
+core and crates/store copied from this branch was used, and removed with
+its build volume. It needs two changes in the sim that are the sim
+author's to make: run.rs's `judge_step` passes `before_obs` to
+`i6_no_deletion_from_missing_root` (E25), and `SimStore` delegates
+`mass_counted` and `mass_counted_nodes` to its `MemStore` (E31).
+
+The queue, in the lead's order:
+
+1. E29 (quick 13 and 147: an operation left the journal before its temp
+   file's removal was durable; a cut of the disk alone brings the temp
+   back and it is listed `recovered`). Rule: an operation leaves the
+   journal only after everything it did on disk is durable, the removal
+   of its temp file included (`remove_temp` then `sync_dir` of the temp
+   folder before the `DelOp` commit; the sites are `fail_op`'s
+   `WaitForChange` and `Retry` branches, `drop_held_of_mount`,
+   `start_recover`, `clear_window_temp`). The test kit's disk needs the
+   unlink side of `power_cut` (a removal undone until its folder is
+   flushed). Named test: a cut of the disk alone between the removal and
+   the commit leaves no orphan.
+2. MQ9 (quick 23): after a lost database an empty orphan of the temp
+   place is removed and not listed; a non-empty one goes to
+   `.hearthsync/recovered/` (with R52) and is listed.
+3. E10, five seeds on sim-fix 658f62e (crates/sim/seeds/e10-*.txt), each
+   with a named test. Three share a cause: a folder the person turns into
+   a file while Hearth holds a child the device has not seen. Ruling
+   (folder table, 3.5): the change on Hearth below it wins for what is
+   under it; Hearth's folder and child stay and come down; the person's
+   new file becomes an ordinary conflict copy beside the folder; nothing
+   ends `Stuck`, nothing is read again and again (the 412 seed reads
+   n2.pdf eight times). The other two need their causes found: a case-
+   only rename of d3 to D3 after a restore on NTFS, and long folder names
+   after a lost database on NTFS in a share without the right to delete.
+4. R52 at 4f31298d, as in the brief below (14d1f06's entry). For I1 and
+   I2 in AGENTS.md, the lead sent the model author's wording as the
+   starting point, kept on disk at ../hearth-sync-wt/
+   scratch-core-fix/r52-i1-i2-from-lead.txt; change it only where the
+   plan requires, and tell the lead what changed.
+5. R53's journalled operation for transient names (before the merge),
+   R42 to R51, findings 18, 19, 41 and the notes, then 15 in a commit of
+   its own.
+
+E30 stays parked: the lead is writing contract changelog (l), every
+conditioned write carrying the mount's epoch behind a hello feature;
+the engine sends it when offered and takes its refusal as 6.8's resync,
+and behaves as today without it. Wait for the SHA.
+
+## 2026-11-28: E27, a file moved out of a share before it leaves is uploaded where it sits (core-fix)
+
+- E27's cause (quick seed 187): offline, the person edited `Team/f6.txt`
+  and moved it into their own files as `d1/f9.txt`; the share then left.
+  The share's leaving dropped what was held of it from Hearth, the
+  node's base among it, so the node was only on the device. But it was
+  still a node of the share, and the planner shuts out every node of a
+  mount that left (R6) before the rule that gives an item only on the
+  device the mount of the folder it is in. The file was never uploaded
+  and not listed.
+- Now a node of a mount that left, only on the device and not under
+  that mount's folder on disk, takes the mount of the folder it sits in
+  (unless that one has left too) before the shut-out; a folder's local
+  children are planned again with it, and follow it the same way. The
+  file is the person's content in the mount it now sits in, and is
+  uploaded there as new (4.3: a move across mounts is a copy and a
+  delete). What is inside the share's own folder stays shut out (R6);
+  the first form of this fix moved that too, and `rulings_r20_r41::e6_a_
+  share_that_leaves_and_returns_is_synced_again` caught it.
+- Regression: `faults::e27_a_file_moved_out_of_a_share_before_it_
+  leaves_is_uploaded_where_it_sits` (the edit's replace planned while
+  offline, then the move, the share leaving, back online). Fails on
+  44859f5 (`d1/f9.txt` not on Hearth, only the share's folder listed).
+- The seed replays `ok`; 20,000 cases of the random-run properties pass;
+  the core tests pass; clippy clean.
+
 ## 2026-11-27, late night: E24 and E28, every rename durable before it is recorded (core-fix)
 
 - E24's cause (quick seed 93) is E28's (quick seed 165). The

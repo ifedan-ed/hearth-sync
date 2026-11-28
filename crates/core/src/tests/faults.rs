@@ -2403,3 +2403,63 @@ fn e28_removals_and_moves_survive_a_power_cut_after_they_are_recorded() {
     );
     assert_eq!(undone, 0, "a rename recorded done was not durable");
 }
+
+/// E27 from the simulator (quick seed 187): offline, the person edits
+/// `Team/f6.txt` in a share and moves it into their own files as
+/// `d1/f9.txt`; then the share leaves. Back online, the edit's replace on
+/// the share's entry is answered 404, and the file stayed on the device
+/// only, never uploaded and not listed. A file the person moved out of a
+/// share is the person's content in the mount it now sits in: it is
+/// uploaded there as new (4.3: a move across mounts is a copy and a
+/// delete).
+#[test]
+fn e27_a_file_moved_out_of_a_share_before_it_leaves_is_uploaded_where_it_sits() {
+    use crate::tree::OpKind;
+    let (mut w, mut e) = setup(9271, VolumeRules::LINUX);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["d1", "keep.txt"], b"k");
+    w.remote.client_write(&["Team", "f6.txt"], b"c5");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    // Offline: every request is lost on the way.
+    w.remote.faults.extend(std::iter::repeat_n(
+        crate::testkit::Fault::LostBefore,
+        100_000,
+    ));
+    w.fs.write(&["Team", "f6.txt"], b"c10");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "Team",
+    ])));
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("ok")
+        .iter()
+        .any(|o| o.kind == OpKind::Upload)
+    {
+        step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "the edit's replace is planned");
+    }
+    w.fs.rename(&["Team", "f6.txt"], &["d1", "f9.txt"]);
+    for f in [&["Team"][..], &["d1"][..]] {
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(f)));
+    }
+    for _ in 0..50 {
+        step_or_wake(&mut w, &mut e);
+    }
+    w.remote.mount_mut("share:1").listed = false;
+    w.remote.faults.clear();
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["d1", "f9.txt"]).as_deref(),
+        Some(&b"c10"[..]),
+        "{:#?}",
+        e.observe().expect("ok").problems
+    );
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"c10", b"k"]);
+}

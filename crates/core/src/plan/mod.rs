@@ -390,6 +390,33 @@ impl<'a> Planner<'a> {
         let local_only = rec.local.is_some() && rec.remote.is_none() && rec.synced.is_none();
         let remote_only = rec.remote.is_some() && rec.local.is_none() && rec.synced.is_none();
         if mount.has_left() {
+            // E27: a file the person moved out of the share's folder into
+            // another mount's, before the share left, is the person's
+            // content in the mount it now sits in, and is uploaded there as
+            // new (4.3: a move across mounts is a copy and a delete). The
+            // share's leaving dropped its base, so it is only on the
+            // device; outside the share's folder on disk it is not the
+            // share's to shut out. Its local children, if it is a folder,
+            // are planned again with it and follow it the same way.
+            if local_only
+                && n != mount.root_node
+                && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+                && let Some(prec) = self.store.node(p)?
+                && prec.mount != rec.mount
+                && self.mounts.get(&prec.mount).is_some_and(|m| !m.has_left())
+                && view::local_ancestor_in(
+                    self.store,
+                    p,
+                    &std::iter::once(mount.root_node).collect(),
+                )?
+                .is_none()
+            {
+                let mut w = vec![Write::PutNode(n, prec.mount), Write::MarkDirty(n)];
+                for c in self.store.local_children(n)? {
+                    w.push(Write::MarkDirty(c));
+                }
+                return Ok(Decision::Record(w));
+            }
             // R6: the folder of a mount that left is listed once, at its
             // top; what is in it is shut out of sync and not listed item
             // by item.
