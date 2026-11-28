@@ -2,6 +2,24 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E44, a left share listed before its folder is read (core-fix)
+
+From the simulator (quick 73, 85; sim-fix target/arch-u/i10-seed73.txt):
+after a lost database a share left after the engine had read the mounts
+and before it had read the share's folder. `mount_left` listed the root
+`no_longer_shared` at once; with no local picture yet and Hearth's
+dropped, the observation showed it at the sync root's path "" for a step.
+Now the leave lists the root only when it has a local picture; otherwise
+the planner's listing of a left mount's root comes when the read brings
+the folder in (R6). Test `rulings_r20_r41::e44_a_share_that_leaves_
+before_its_folder_is_read_is_listed_at_its_folder` (no listing at "" at
+any step, then `Team`; fails with the old listing). Left as is: a mount
+whose id another mount takes (`rehome`) in that same window is listed
+`NotSelected` once read, not `no_longer_shared` (the planner keeps that
+word only for a root already listed); a listing's word, no data.
+
+No public change.
+
 ## 2026-11-28, late night: E38 in the device's order; E41's seed ruled (core-fix)
 
 Both from the lead, replayed on sim-fix 3bf969e (its core is 9bb3836's).

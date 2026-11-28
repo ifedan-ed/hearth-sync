@@ -2489,3 +2489,51 @@ fn r47_window_busy() {
     assert_eq!(w.fs.read_file(&["big.bin"]).as_deref(), Some(&big[..]));
     assert_nothing_lost(&w, &[b"base", b"local edit", b"edited on Hearth"]);
 }
+
+/// E44 from the simulator (quick 73, 85): after a lost database, a share
+/// leaves after the engine has read the mounts but before it has read the
+/// share's folder. The listing `no_longer_shared` is never shown at a path
+/// the folder does not have (it was, for a step, at the sync root's ""):
+/// it appears at `Team` once the folder is read, and only then.
+#[test]
+fn e44_a_share_that_leaves_before_its_folder_is_read_is_listed_at_its_folder() {
+    let (mut w, mut e) = with_share(4401, VolumeRules::LINUX);
+    w.remote.client_write(&["Team", "f"], b"shared");
+    settle(&mut w, &mut e);
+    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    // Step until the share is known as a mount, before its folder is read.
+    for _ in 0..BOUND {
+        if !obs(&e).mounts.iter().any(|m| m.id.0 == "share:1") {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        } else {
+            break;
+        }
+    }
+    w.remote.mount_mut("share:1").listed = false;
+    e.notify(Event::RemoteHint);
+    let mut listed_at = Vec::new();
+    for _ in 0..BOUND {
+        let out = e.step(&mut w.env()).expect("no store failure");
+        for p in obs(&e).problems {
+            assert_ne!(p.path, "", "listed at no place: {p:?}");
+            listed_at.push(p.path);
+        }
+        if let crate::engine::StepOutcome::Idle { .. } = out {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+            if matches!(
+                e.step(&mut w.env()).expect("ok"),
+                crate::engine::StepOutcome::Idle { .. }
+            ) {
+                break;
+            }
+        }
+    }
+    settle(&mut w, &mut e);
+    assert_eq!(kinds(&e), vec![ProblemKind::MountGone]);
+    assert_eq!(obs(&e).problems[0].path, "Team");
+    assert!(listed_at.iter().all(|p| p == "Team"), "{listed_at:?}");
+    assert_eq!(
+        w.fs.read_file(&["Team", "f"]).as_deref(),
+        Some(&b"shared"[..])
+    );
+}
