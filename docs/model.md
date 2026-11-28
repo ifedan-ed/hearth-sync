@@ -646,11 +646,20 @@ failure stays. The shrunk scenario's text is what the archive keeps.
 
 ## What is left
 
-Not yet ready for an independent review: four seeds of the proof on
-8273ed0 (3861, 1491, 927, 1343), the plan's new 3.4 rule 3 (a folder's
-birth time) and a clean proof on one head are still owed
-(docs/progress.md, the top entry). What the model does not cover is
-said here, so that nobody takes the gap for strength.
+Ready for an independent review (docs/progress.md, the top entry): the
+four seeds of the proof on 8273ed0 are fixed at the root, the plan's
+3.4 rule 3 (a folder's birth time) and contract (m) are in, and the
+proof on one head (ca3f9b8: seeds 0 to 15999 clean, 40 of 40 cells in
+every span, the digests of seeds 0 to 499 the same in two processes) is
+recorded there. What the model does not cover is said here, so that
+nobody takes the gap for strength.
+
+- A volume without folder birth times: 3.4 rule 3 then keeps a moved
+  folder only while a known child is still inside it. Every volume the
+  model knows gives one (3.4), so the model judges a folder by its
+  person's acts alone; a runner on a system without birth times must
+  not be judged by this model until such a volume is added (it needs the
+  known-child test in `check_folder_deletes` and the stand-in).
 
 Of the model's review (docs/reviews/2026-11-27-model.md on the branch
 review-model), every finding that blocked or had to be fixed soon is

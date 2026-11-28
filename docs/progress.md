@@ -2,6 +2,62 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28 (night): the seeds of the proofs on 8273ed0 and 116c17e, plan 3.4 rule 3 (E36), contract (m), the clean proof on ca3f9b8 (sync-model, branch model-fix, not merged, ready for an independent review)
+
+Continued from 798b2b0. Built against Hearth main 8cf3ad8e: the plan's
+3.4 rule 3 for E36 (517c4d97), R1's quiet day as at 6ed0732a, and the
+contract with changelog (m) (697a3939). `CONTRACT` is not moved here.
+The plan's 3.10 change of c609e721 (a file in use) is not taken in.
+
+| Item | Commit | Test |
+| --- | --- | --- |
+| Seed 3861 (I10): two names swapped offline where the disk denies one place. The lead's ruling: `name_clash` at the device's end of a pair blocks only the name, the content syncs both ways through the pair, I2 holds for the download. Checker: `touched_device_item`, `Listings::explains_device`. Stand-in: the newcomer that waits on Hearth keeps the content the round agreed on, on Hearth and in its synced row (`agreed_content`), not the old row. docs/model-needs.md's table of one item under two paths gains the shape | 95c9326 | `seed_3861_an_item_waiting_for_its_new_name_takes_hearths_edit`; companion `seed_3861_companion_a_waiting_item_with_another_content_is_reported` |
+| Seed 1491 (I1): a replace on a mount without versions trashed `c2`, a restore brought it back, a second replace trashed it again. The trace's `DeviceView::trash` was a set, so the second could not show as new (and the person may have emptied the trash between). Now a list, one entry per trashing, only added to; what entered at a step is counted (`newly_trashed`) | 7e1afd2 | `seed_1491_the_same_content_trashed_twice_from_one_place`; companion `seed_1491_companion_a_second_replace_without_trashing_is_reported` |
+| Seed 927 (I10): Hearth made a file a folder on a mount that keeps nothing, on a device without a trash; the file stays listed `no_trash` (3.7) and its person moved it deep into another folder; Hearth's folder then took the freed name and its synced row (3.5: a retype is a delete plus a create, row D). `no_trash_on_device` read the row at the earlier place at the settled point. `History` now keeps, at each person's move, the synced rows the moved item stood for then (`rows_when_moved`) | 698abd8, 657fd65 | `seed_927_a_moved_no_trash_item_keeps_the_row_it_had_when_moved`; companion `seed_927_companion_a_no_trash_listing_on_other_content_is_reported` |
+| Seed 1343 (3.11): the stand-in compared a round's start with its end, so a delete (`n1`, copied to `n3` by another device, then deleted) was cancelled by `n3` arriving a step later, and Desk passed 50 without a pause. The stand-in now counts as the checker does (R1W): the device's two visible steps of a round apart (`moved_shape`, then the contents put in place), Hearth's writes each alone (only an entry's own move keeps its content) | f82fe78 | `seed_1343_a_delete_is_not_cancelled_by_a_copy_that_arrives_later` (Desk pauses on the 51st) |
+| Plan 3.4 rule 3 (E36): a folder keeps its identity by its file id and an unchanged birth time wherever its children went; a reused file id has a new birth time. `check_folder_deletes` already reported `A`'s delete when `A/B` becomes `B/A`; it now also reports a device that moves the entry of a folder its person deleted (or made a file) to a new place. Every volume the model knows gives a birth time; docs/model-needs.md says the runner's disk must show one (a rename keeps it, a new folder gets a new one, also under a reused file id), and docs/model.md that a volume without one is not in the model | 751500b | unit `e36_a_b_into_b_a_keeps_a_where_birth_times_exist`, `e36_a_reused_file_id_with_a_new_birth_time_is_a_delete_plus_create`; rulings `e36_a_b_into_b_a_moves_a_on_hearth_by_its_id` |
+| Contract (m) (Hearth main 697a3939, the simulator's E37, C1-unnamed): 412 `epoch` only when an epoch the write named is not its storage's present one; a storage touched but not named is judged by the ordinary conditions. `check_i3_epochs` calls a named epoch stale when it is no storage's present epoch (a storage whose mount is away keeps its last epoch until a restore renews every one) | 116c17e | unit `m_412_epoch_only_for_a_stale_epoch_the_write_named` (both ways); `l_the_epoch_on_every_write` reads the new rule |
+| The proof on 116c17e (spans 0, 2000, 4000, 14000 clean; digests the same): seed 7195 (I1, E36's check): a folder its person deleted that a restore brought back and the resync put on the disk again is that entry's folder once more, and may move (`forget_folders_back_on_disk`) | bd4f889 | `seed_7195_a_deleted_folder_brought_back_by_a_restore_may_move`; the unit test of E36 stays the companion |
+| Seeds 10724, 11696 (I10): by the 3861 ruling the content of an item waiting for its name syncs both ways; the held-listing rule of `check_i10` still reported a content write to the Hearth end (`other_name`) of such a pair. A `Replace` there is right; a rename is still reported (`Listings::device_reason`) | 4804094 | `seed_10724_an_edit_of_an_item_waiting_for_its_name_goes_up`, `seed_11696_an_edit_of_a_retyped_item_waiting_for_its_name_goes_up`; companion `seed_10724_companion_a_rename_of_the_waiting_hearth_item_is_reported` |
+| Seed 9843 (I10, older than this branch): `device_item_clashes` took Hearth's `n3` for a new file's own entry by the synced row there, which is the other end of a pair (a synced file moved into a denied place). A Hearth path a pair ties to another device item is not this item's own | 702b05c | `seed_9843_a_new_file_at_the_name_a_waiting_file_keeps_on_hearth_clashes` |
+| Seed 8044 (I8, I10, older than this branch): Hearth moved a file into a folder an NTFS device keeps under its old name (R10), at a place the disk denies; the stand-in kept it back unlisted (Hearth's path compared with the denied place as text), and a Hearth item's `denied` was judged by its own spelling. The stand-in lists Hearth's item `denied` and the device's `other_name`; the rule reads the place through the pair of the folder above (`Listings::to_device`) | 8e400ef | `seed_8044_a_file_moved_into_a_denied_place_through_a_pair_is_listed`; companion `seed_8044_companion_the_kept_back_file_unlisted_is_reported` |
+| Seed 13984 (I10, older than this branch), the lead's ruling on the question sent: a file listed `no_trash` still holds its name on the device, so a second spelling of it (NFC and NFD on FAT) keeps waiting, `name_clash`, until the Remove; "blocks nothing else" frees no name it occupies; one device item per Hearth path. The stand-in sent the second spelling up; what stays for want of a trash now holds the Hearth name it stands for (`newcomers_wait_on_hearth`) | ca3f9b8 | `seed_13984_a_no_trash_file_keeps_its_name_from_another_spelling`; companion `seed_13984_companion_the_second_spelling_on_hearth_is_reported` |
+
+For the owners of `crates/sim`: `DeviceView::trash` is now a
+`Vec<(String, Hash)>`, one entry per file that entered the computer's
+trash, in order, never taken out (docs/model-needs.md); and a simulated
+disk should give folders birth times as above.
+
+Ruling questions: one, seed 13984, sent and answered by the lead (the
+second spelling waits). 3861 had the lead's ruling before; 927 is
+answered by the plan's table (row D and the retype); 1491 and 1343 were
+faults of the trace's shape and of the stand-in.
+
+The clean proof, on ca3f9b8 (every span built from that one committed
+head, in a worktree of its own, two build volumes; `.scratch/runs9/spans.sh`
+pointed at it): seeds 0 to 15999, 16,000 scenarios, 5,366,100 steps
+checked, 70,571 settled points (32,188 against the exact outcome), no
+failing seed; every span of 2,000 reaches the 40 cells of the decision
+table (40 of 40). Determinism (I13): seeds 0 to 499 in two processes,
+the digests of all 500 the same. One seed over 20 s (4483: 4,862 steps,
+16 s to run). The worktree and the two volumes are removed.
+
+On the way: the proof on 751500b was stopped after its first two spans
+(clean) when contract (m) changed the head; the proof on 116c17e ran in
+full (spans 0, 2000, 4000, 14000 clean, digests the same) and found
+seeds 7195, 8044, 9843, 10724, 11696 and 13984, fixed above at the root.
+Of those, 8044, 9843 and 13984 fail on 798b2b0 too (older faults the
+longer run reached), and 10724 and 11696 failed there differently (I7).
+
+Fixed tests on ca3f9b8: lib 91, decision_table 88, mutants 50,
+regressions 192, rulings 29, and the default property run; clippy
+pedantic and rustfmt clean.
+
+Ready for an independent review: the brief's four seeds, plan 3.4 rule
+3 and contract (m) are in, and the proof is clean on one head. The
+review reads the whole diff from 8f66e0e (the last entry's base) or from
+main, against the contract at (m) and the plan's section 2.
+
 ## 2026-11-28 (evening): R1W, R1 (b), E35, MQ11, the folder cells, note 40 (sync-model, branch model-fix, not merged, not yet ready for review)
 
 Continued from 8f66e0e. Built against Hearth main 1427fa43 (the plan:
