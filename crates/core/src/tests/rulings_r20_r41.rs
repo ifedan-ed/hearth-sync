@@ -1519,6 +1519,48 @@ fn r31_a_503_naming_a_mount_holds_back_that_mount_only() {
 
 // ----- R32, R36: sign-in codes and events -----
 
+/// Contract 14.1 with R34 (review note 25): a 403 `forbidden` to a request
+/// of the whole root (a guest's credentials on any address of the API) is
+/// no backoff loop that nobody sees: the root stops with Hearth's message
+/// and sends nothing more, at the start's hello and on a feed page alike;
+/// once the device is connected again, `resume()` goes on.
+#[test]
+fn r34_a_forbidden_feed_request_stops_and_shows_the_message() {
+    for at_start in [true, false] {
+        let (mut w, mut e) = if at_start {
+            setup(282, VolumeRules::LINUX)
+        } else {
+            synced(282, VolumeRules::LINUX, &[(&["a.txt"], b"a")])
+        };
+        w.remote.client_write(&["b.txt"], b"new on Hearth");
+        let disk = w.fs.user_files();
+        w.remote
+            .faults
+            .push_back(Fault::Refuse(403, "forbidden".into()));
+        e.notify(Event::RemoteHint);
+        let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+        assert_eq!(
+            r,
+            Settled::Paused(PauseReason::Forbidden("forbidden".into())),
+            "at start {at_start}"
+        );
+        assert_eq!(w.fs.user_files(), disk, "nothing changes on disk");
+        let before = w.remote.log.len();
+        assert!(matches!(
+            e.wait_remote(&mut w.env(), 0).expect("ok"),
+            WaitOutcome::Paused(PauseReason::Forbidden(_))
+        ));
+        assert_eq!(w.remote.log.len(), before, "nothing more is sent");
+        e.resume();
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["b.txt"]).as_deref(),
+            Some(&b"new on Hearth"[..])
+        );
+    }
+}
+
 /// R32: `unauthorized` and `device_revoked` are handled alike: the root
 /// stops, nothing on disk changes, only the words differ.
 #[test]

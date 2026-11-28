@@ -36,7 +36,7 @@
 use super::overlay::Overlay;
 use super::{Engine, EngineResult, PauseReason, WaitOutcome};
 use crate::env::Env;
-use crate::failure::{Failure, StopReason, backoff_ms, classify_remote};
+use crate::failure::{Failure, StopReason, backoff_ms, classify_feed};
 use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
@@ -189,7 +189,7 @@ impl<S: Store> Engine<S> {
             self.hold_mount(env, &mount, after_s, true);
             return Ok(false);
         }
-        match classify_remote(e) {
+        match classify_feed(e) {
             Failure::Stop(r) => {
                 self.stop(r);
                 Ok(true)
@@ -251,6 +251,7 @@ impl<S: Store> Engine<S> {
         match r {
             StopReason::SignedOut(m) => PauseReason::SignedOut(m),
             StopReason::ClientRefused(m) => PauseReason::ClientRefused(m),
+            StopReason::Forbidden(m) => PauseReason::Forbidden(m),
             StopReason::ApiVersion => PauseReason::ApiVersion,
             StopReason::InstanceChanged(now) => PauseReason::InstanceChanged {
                 was: self
@@ -1488,7 +1489,7 @@ impl<S: Store> Engine<S> {
             }
             // The wait is one request for every mount: whatever refused
             // it, the next one waits for the backoff.
-            Err(e) => Ok(match classify_remote(&e) {
+            Err(e) => Ok(match classify_feed(&e) {
                 Failure::Stop(r) => {
                     self.stop(r.clone());
                     WaitOutcome::Paused(self.pause_for(r))
@@ -1553,7 +1554,7 @@ impl<S: Store> Engine<S> {
                 },
             );
         }
-        match answer.map_err(|e| classify_remote(&e)) {
+        match answer.map_err(|e| classify_feed(&e)) {
             Err(Failure::Stop(r)) => {
                 self.stop(r.clone());
                 Some(self.pause_for(r))

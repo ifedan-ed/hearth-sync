@@ -532,7 +532,9 @@ facts: the engine looks for itself.
 - `Paused(reason)`: nothing changes anywhere until the host calls the
   matching method: `resume()` after the cause is gone (`RootUnavailable`:
   the disk is back; `SignedOut`, also for a removed device,
-  R32: connected again; `ClientRefused`; `ApiVersion`;
+  R32: connected again; `ClientRefused`; `Forbidden`, a 403 to a
+  request of the whole root, such as a guest's credentials: connected
+  with an account of the person's own; `ApiVersion`;
   `TempFolderUnreadable(why)`: `.hearthsync/tmp` could not be read at a
   start, and what an earlier life left in it may be the person's replaced
   file, so nothing syncs until it is read, finding 10),
@@ -713,7 +715,7 @@ rulings_r20_r41.rs, named after the ruling.
 | R29 finding a restore, R30 one answer one instant | The server's. The engine's own net is R22 parts 3 and 4. |
 | R31 a mount gone, a mount down | A mounts answer without the home mount changes nothing and is asked again after a backoff. A 503 naming a mount holds that mount's operations and reads back together, shown as `MountView::held_back`; the others go on; the mount is not read as gone. |
 | R32 `device_revoked` | One handling for both 401 codes: `Paused(SignedOut(message))`. |
-| R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` is listed as a refusal by the engine like any request it got wrong; the host that signs in sees it first. |
+| R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` to an item's own request is listed as a refusal like any request the engine got wrong; to a request of the whole root (hello, the mounts, the feed, the wait, the ack) it stops the root, `Paused(Forbidden(message))`, as 14.1 says (`failure::classify_feed`). The host that signs in sees it first. |
 | R35 `owner` | `MountInfo::owner` is kept on the mount row and compared for equality only: after a 507, uploads to mounts with that owner are listed as waiting without being sent, until the slow timer tries one or an upload for that owner succeeds. `owner_name` is only shown (`MountView::owner_name`). |
 | R36 events | `Event::RemoteHint` carries nothing. |
 | R37 a change of kind; the trash basis | "Hearth's trash has it" is known only from a `trashed` marker that took the entry (the base keeps that id until the entry is back): then the device's copy is removed; any other removal goes to the computer's trash (R52). A changed `type` is R22 part 3. |

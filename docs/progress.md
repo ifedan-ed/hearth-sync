@@ -2,6 +2,24 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 25, a 403 to the whole root stops it (core-fix)
+
+- Review b366666, note 25: a 403 `forbidden` to a feed request (a
+  guest's credentials, 14.1, 3.5) was backed off and asked again for
+  ever, shown to nobody. A request of the whole root (hello, mounts, a
+  feed page or listing, the wait, the ack) refused so now stops the root
+  with Hearth's message (`failure::classify_feed`, `StopReason::
+  Forbidden`, `PauseReason::Forbidden`); `resume()` goes on. An item's
+  own request refused so is listed with it, as before (R34). Tests
+  `rulings_r20_r41::r34_a_forbidden_feed_request_stops_and_shows_the_
+  message` (at the start's hello and on a feed page), `failure::tests::
+  the_four_classes`.
+
+For the owners of crates/cli and crates/sim (public changes):
+`PauseReason::Forbidden(String)` is a new pause: show the message, ask
+the person to connect the device with an account of their own, then
+`resume()`. `failure::StopReason::Forbidden`, `failure::classify_feed`.
+
 ## 2026-11-28, night: note 24, a creation's echo is that entry (core-fix)
 
 - Review b366666, note 24: a session's finish answered with an id held

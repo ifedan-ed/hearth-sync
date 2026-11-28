@@ -89,6 +89,12 @@ pub enum PauseReason {
     SignedOut(String),
     /// Hearth refused this client version (`client_refused`).
     ClientRefused(String),
+    /// Hearth answered 403 `forbidden` to a request of the whole root
+    /// (hello, the mounts, the feed, the wait): these credentials do not
+    /// open the sync API, as a guest's do not (sync-api.md 14.1, 3.5).
+    /// Hearth's message is kept, to be shown. `resume()` once the person
+    /// has connected the device with an account of their own.
+    Forbidden(String),
     /// Hearth speaks no contract version this engine speaks.
     ApiVersion,
     /// The engine's temporary folder (`.hearthsync/tmp`) cannot be read
@@ -622,6 +628,7 @@ impl<S: Store> Engine<S> {
                 PauseReason::RootUnavailable
                     | PauseReason::SignedOut(_)
                     | PauseReason::ClientRefused(_)
+                    | PauseReason::Forbidden(_)
                     | PauseReason::ApiVersion
                     | PauseReason::TempFolderUnreadable(_)
             )
