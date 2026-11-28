@@ -5433,3 +5433,97 @@ fn review2_finding_4_a_remove_on_an_unlisted_item_excuses_no_unlink() {
         );
     }
 }
+
+/// The review of 2026-11-28, finding 5 (a checker fault, wider than R8):
+/// R8 lets survive "an item that one side moved out of a folder which
+/// the other side deleted ..., at the place it was moved to"; the
+/// version check let a file deleted with its folder stay on Hearth
+/// whenever any file of its content was outside the folder. Here Lap
+/// deletes `d1` with `d1/n2` (`c2`), Desk makes `x` so that the window
+/// is not exact, and the run is changed to put `d1/n2` back on Hearth.
+/// With no other `c2` that is reported (I7: a deleted content is back);
+/// with an unrelated `n5` holding `c2` from the start it must be
+/// reported too (I9: a second file of it), since nothing was moved out.
+fn folder_delete_undone(copy_outside: bool) -> Vec<Violation> {
+    let header = "device \"Lap\" apfs +0\ndevice \"Desk\" apfs +0";
+    let ops = format!(
+        "web mkdir \"d1\"\nweb create \"d1/n2\" c2\n{}settle\n\"Lap\" delete \"d1\"\n\"Desk\" create \"x\" c7\nsettle",
+        if copy_outside {
+            "web create \"n5\" c2\n"
+        } else {
+            ""
+        }
+    );
+    let sc = scenario(header, &ops);
+    assert!(violations(&sc).is_empty());
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries
+                .insert("d1".into(), hearth_sync_model::tree::Kind::Folder);
+            t.ids.insert("d1".into(), 1000);
+            t.entries.insert(
+                "d1/n2".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c2".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("d1/n2".into(), 1001);
+        });
+    });
+    check_trace(&wrong, &CheckConfig::plan_defaults())
+}
+
+#[test]
+fn review2_finding_5_r8_needs_a_move_out_of_the_folder() {
+    for copy in [false, true] {
+        let found = folder_delete_undone(copy);
+        assert!(
+            found.iter().any(|v| {
+                (v.guarantee == Guarantee::I7 && v.expected.contains("content c2 gone"))
+                    || (v.guarantee == Guarantee::I9 && v.expected.contains("content c2"))
+            }),
+            "unrelated copy outside: {copy}\n{}",
+            found
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
+
+/// R8 itself, the other way round: Lap deletes `d1` while the web moves
+/// `d1/n2` out of it to `n2`. The moved file survives at its new place
+/// on Hearth, and nothing is reported; a second file of its content put
+/// back inside `d1` on Hearth is still reported (one survivor per move).
+#[test]
+fn review2_finding_5_r8_lets_the_moved_item_stay_once() {
+    let header = "device \"Lap\" apfs +0";
+    let ops = "web mkdir \"d1\"\nweb create \"d1/n2\" c2\nsettle\nfault \"Lap\" offline\n\"Lap\" delete \"d1\"\nweb rename \"d1/n2\" \"n2\"\nfault \"Lap\" online\nsettle";
+    let sc = scenario(header, ops);
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    assert_eq!(last.server.tree.hash_at("n2").map(String::as_str), Some("c2"));
+    assert!(violations(&sc).is_empty());
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries
+                .insert("d1".into(), hearth_sync_model::tree::Kind::Folder);
+            t.ids.insert("d1".into(), 1000);
+            t.entries.insert(
+                "d1/n2".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c2".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("d1/n2".into(), 1001);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "at most 1"),
+        "{}",
+        all_found(&wrong)
+    );
+}

@@ -737,8 +737,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // point.
     let mut made: BTreeMap<String, Made> = BTreeMap::new();
     // Files deleted only with their folder since the last settled point:
-    // (content, the folder's path on Hearth).
-    let mut with_folder: Vec<(Hash, String)> = Vec::new();
+    // (content, the folder's path on Hearth, whose person deleted it).
+    let mut with_folder: Vec<(Hash, String, Side)> = Vec::new();
+    // Every file a person's rename or move took somewhere else since the
+    // last settled point: (whose person, content, from, to; paths in
+    // NFC), each once per move, for R8.
+    let mut moved: Vec<(Side, Hash, String, String)> = Vec::new();
     // Per device, the files its person deleted by themselves since the
     // last settled point that its engine has not yet observed gone from a
     // folder still there: (content, path as the device spells it). Their
@@ -868,7 +872,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     ));
                 }
                 match file.with_folder {
-                    Some(folder) => with_folder.push((h.clone(), nfc_path(&folder))),
+                    Some(folder) => with_folder.push((h.clone(), nfc_path(&folder), side.clone())),
                     None => {
                         if let (Side::Device(d), Act::Delete { .. }) = (&side, &act) {
                             unseen_alone
@@ -894,7 +898,24 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let folder = nfc_path(path);
                 for (h, p) in files {
                     if is_within(&nfc_path(p), &folder) && nfc_path(p) != folder {
-                        with_folder.push((h.clone(), folder.clone()));
+                        with_folder.push((h.clone(), folder.clone(), side.clone()));
+                    }
+                }
+            }
+            // The files this rename takes along, each from and to where.
+            if let Act::Rename { from, to } = &act {
+                let tree = match &side {
+                    Side::Web => Some(&*before.server.tree),
+                    Side::Device(d) => before.device(d).map(|dv| &*dv.tree),
+                };
+                let (from, to) = (nfc_path(from), nfc_path(to));
+                for (p, k) in tree.map(|t| t.entries.iter()).into_iter().flatten() {
+                    let p = nfc_path(p);
+                    if let Some(h) = k.hash()
+                        && is_within(&p, &from)
+                    {
+                        let dest = format!("{to}{}", &p[from.len()..]);
+                        moved.push((side.clone(), h.clone(), p, dest));
                     }
                 }
             }
@@ -1354,19 +1375,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // R8 (3.17): "an item that one side moved out of a folder which
         // the other side deleted survives, at the place it was moved to,
         // when it was deleted only because its folder was". So a file
-        // deleted with its folder may stay on Hearth when, between the
-        // delete and the settled point, any side holds its content
-        // outside that folder (seed 3437). A file deleted by itself gets
-        // no such allowance (cell D).
-        for (h, folder) in &with_folder {
-            let outside = |tree: &PathTree| {
-                tree.entries
-                    .iter()
-                    .any(|(p, k)| k.hash() == Some(h) && !is_within(&nfc_path(p), folder))
-            };
-            if outside(&step.after.server.tree)
-                || step.after.devices.values().any(|d| outside(&d.tree))
-            {
+        // deleted with its folder may stay on Hearth once for each move a
+        // person of another side made since the last settled point that
+        // took that content from inside the folder to outside it (seed
+        // 3437), before the delete or after it: the moved item is the
+        // survivor. "Deleted only because its folder was" is judged by
+        // what the deleting device's engine observed (the lead's ruling
+        // on seed 14383: `unseen_alone`). A file deleted by itself gets
+        // no such allowance (cell D), nor one whose content merely exists
+        // elsewhere (the review of 2026-11-28, finding 5: any copy outside
+        // the folder let the folder's delete be undone).
+        for (mover, h, from, to) in &moved {
+            let survives = with_folder.iter().any(|(gone, folder, deleter)| {
+                gone == h && deleter != mover && is_within(from, folder) && !is_within(to, folder)
+            });
+            if survives {
                 held_back.push(h.clone());
             }
         }
@@ -1383,6 +1406,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             unsent.retain(|_, changes| !changes.files.is_empty());
             made.clear();
             with_folder.clear();
+            moved.clear();
             unseen_alone.clear();
         }
     }
