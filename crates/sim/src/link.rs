@@ -75,7 +75,7 @@ use hearth_sync_core::remote::{
 };
 use hearth_sync_core::tree::Condition;
 
-use crate::hearth::{Answer, Hearth, JoinDone, Picture, Request};
+use crate::hearth::{Answer, Caller, Hearth, JoinDone, Picture, Request};
 use crate::rng::SimRng;
 
 /// A fault at a numbered request.
@@ -318,6 +318,8 @@ impl Logged {
 /// The network between one device and Hearth.
 pub struct Link {
     hearth: Rc<RefCell<Hearth>>,
+    /// The device's name: who Hearth holds to the epoch header (8.1).
+    device: String,
     /// The faults armed now.
     pub faults: NetFaults,
     requests: u64,
@@ -378,6 +380,7 @@ impl Link {
     pub fn new(hearth: Rc<RefCell<Hearth>>, seed: u64, device: &str, dead: Rc<Cell<bool>>) -> Link {
         Link {
             hearth,
+            device: device.to_owned(),
             faults: NetFaults::default(),
             requests: 0,
             downloads: 0,
@@ -971,7 +974,7 @@ impl Link {
         };
         for old in due {
             // The network delivers it; nobody reads the second answer.
-            let _ = self.hearth.borrow_mut().request(&old);
+            let _ = self.hearth.borrow_mut().request_from(&self.caller(), &old);
         }
         if duplicate {
             self.fired.push(NetFault::Duplicate.word());
@@ -1035,9 +1038,23 @@ impl Link {
         {
             self.faults.corrupt_upload_at.remove(&at);
             self.fired.push("corrupt-upload");
-            return self.hearth.borrow_mut().request(&altered);
+            return self
+                .hearth
+                .borrow_mut()
+                .request_from(&self.caller(), &altered);
         }
-        self.hearth.borrow_mut().request(req)
+        self.hearth.borrow_mut().request_from(&self.caller(), req)
+    }
+
+    /// Who Hearth is told sends this device's requests. The engine's
+    /// `Remote` carries no epoch yet (core-fix's E30 adds it), so no
+    /// request of the engine carries `X-Hearth-Epoch`: it writes as a
+    /// client built before `epoch-writes` does (8.1).
+    fn caller(&self) -> Caller<'_> {
+        Caller {
+            device: &self.device,
+            epoch: None,
+        }
     }
 }
 

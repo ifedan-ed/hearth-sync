@@ -1,6 +1,6 @@
 //! Table tests of the simulated server, one group per section of the
-//! contract (docs/sync-api.md with its changelog entries 2026-11-25 (f)
-//! and 2026-11-26 (g)), written from
+//! contract (docs/sync-api.md with its changelog entries 2026-11-25 (f),
+//! 2026-11-26 (g) and 2026-11-27 (l)), written from
 //! the document's own rules and examples. Until the shared request
 //! scripts exist (sync-api.md 17, 20.6; gate G3) these and a reader's eye
 //! are what keeps this server to the contract (finding 14 of the review).
@@ -13,7 +13,7 @@ use hearth_sync_core::remote::{
     RemoteError, UploadStart, UploadState, UploadTarget,
 };
 
-use super::{Answer, GUARD_PERIOD_US, Hearth, Refusal, Request, Service, rid};
+use super::{Answer, Caller, GUARD_PERIOD_US, Hearth, Refusal, Request, Service, rid};
 use crate::clock::WorldTime;
 use crate::testing::assert_none;
 
@@ -1425,4 +1425,380 @@ fn what_hearths_writes_kept_is_recorded_per_entry() {
         "the backup's day had kept nothing of x"
     );
     assert_eq!(kept(&h, f), BTreeSet::from([Hash::of(b"one")]));
+}
+
+// ----- 8.1, 8.2, 10.5, 14.2; changelog (l): the epoch on every write --------
+
+/// The present epoch of the storage the entry at `path` is on.
+fn epoch_of(h: &Hearth, path: &str) -> String {
+    let id = h.at_path(path).expect("an entry");
+    h.state.storages[&h.state.entries[&id].storage]
+        .epoch
+        .clone()
+}
+
+/// A request of device `Lap` with this `X-Hearth-Epoch` header, if any.
+fn from_lap(h: &mut Hearth, epoch: Option<&str>, req: &Request) -> Result<Answer, RemoteError> {
+    h.request_from(
+        &Caller {
+            device: "Lap",
+            epoch,
+        },
+        req,
+    )
+}
+
+/// One write of each kind 8.1 lists, on `f.txt`, `d` and `Team` of
+/// `epoch_hearth`, each as a device would send it from its plan.
+fn epoch_writes(h: &Hearth) -> Vec<Request> {
+    let f = id_at(h, "f.txt");
+    let root = id_at(h, "");
+    let team = id_at(h, "Team");
+    let etag = etag_at(h, "f.txt");
+    let body = b"mine".to_vec();
+    vec![
+        Request::CreateFile {
+            parent: root.clone(),
+            name: "new.txt".into(),
+            body: body.clone(),
+            hash: Hash::of(&body),
+            mtime_us: 1,
+            exec: false,
+        },
+        Request::Replace {
+            id: f.clone(),
+            condition: FileCondition::IfMatch(etag.clone()),
+            body: body.clone(),
+            hash: Hash::of(&body),
+            mtime_us: 1,
+        },
+        Request::MakeFolder {
+            parent: root.clone(),
+            name: "made".into(),
+        },
+        Request::Move {
+            id: f.clone(),
+            req: MoveRequest {
+                parent: root.clone(),
+                name: "moved.txt".into(),
+                condition: MoveCondition::File(FileCondition::IfMatch(etag.clone())),
+            },
+        },
+        Request::Copy {
+            id: f.clone(),
+            parent: team,
+            name: "copied.txt".into(),
+            if_hash: Hash::of(b"one"),
+        },
+        Request::DeleteFile {
+            id: f,
+            condition: FileCondition::IfMatch(etag),
+        },
+        Request::DeleteFolder {
+            id: id_at(h, "d"),
+            cursor: cursor(h, &home()),
+        },
+        Request::UploadStart(start(
+            "session-e001",
+            UploadTarget::Create {
+                parent: root,
+                name: "big.txt".into(),
+            },
+            &[7u8; 1500],
+        )),
+    ]
+}
+
+/// A Hearth for the epoch tests: `f.txt` (content `one`) and an empty
+/// folder `d` at home, the share `Team`.
+fn epoch_hearth() -> Hearth {
+    let mut h = hearth();
+    assert!(h.web_write("f.txt", b"one".to_vec(), true));
+    assert!(h.web_mkdir("d"));
+    h
+}
+
+#[test]
+fn hello_offers_epoch_writes() {
+    let mut h = hearth();
+    let Ok(Answer::Hello(hello)) = h.request(&Request::Hello) else {
+        panic!()
+    };
+    assert!(hello.has("epoch-writes"), "{:?}", hello.features);
+}
+
+/// 8.1 and E-epoch of 18.7: every write of 8.1's list on an epoch that is
+/// not the storage's is 412 `epoch` with no entry, and nothing changed
+/// (no number, no version, no trash item, no entry, no session); the same
+/// write on the present epochs is made.
+#[test]
+fn a_write_on_a_past_epoch_is_refused_and_changes_nothing() {
+    let probe = epoch_hearth();
+    for n in 0..epoch_writes(&probe).len() {
+        let mut h = epoch_hearth();
+        let old_home = epoch_of(&h, "");
+        let old_team = epoch_of(&h, "Team");
+        let req = epoch_writes(&h).swap_remove(n);
+        h.take_backup();
+        assert!(h.restore(), "new epochs, the backup's entries");
+        let before = h.state.clone();
+        let header = format!("{old_home}, {old_team}");
+        let Err(RemoteError::Api(e)) = from_lap(&mut h, Some(&header), &req) else {
+            panic!("{}: made on a past epoch", req.name())
+        };
+        assert_eq!(
+            (e.status, e.code),
+            (412, ErrorCode::parse("epoch", 412)),
+            "{}",
+            req.name()
+        );
+        assert!(
+            e.details.entry.is_none(),
+            "{}: a refusal carries no entry",
+            req.name()
+        );
+        assert_eq!(h.state, before, "{}: nothing changed", req.name());
+        // Named epochs that are present epochs, but not the one of the
+        // storage the write touches (home): judged first among its
+        // conditions, 412 `epoch`, nothing changed.
+        let team_only = epoch_of(&h, "Team");
+        let req_now = epoch_writes(&h).swap_remove(n);
+        assert_eq!(
+            refused(from_lap(&mut h, Some(&team_only), &req_now)).0,
+            412,
+            "{}: the touched storage's epoch is not named",
+            req.name()
+        );
+        assert_eq!(h.state, before, "{}: nothing changed", req.name());
+        // The same write, its ids and conditions those of the restored
+        // state, on the present epochs: made.
+        let present = format!("{}, {}", epoch_of(&h, ""), epoch_of(&h, "Team"));
+        let req = epoch_writes(&h).swap_remove(n);
+        assert!(
+            from_lap(&mut h, Some(&present), &req).is_ok(),
+            "{}: made on the present epochs",
+            req.name()
+        );
+    }
+}
+
+/// E-epoch: a replace planned on the device's base, Hearth restored from a
+/// backup that holds that very version, the replace sent with the old
+/// epoch and the base's etag (the simulator's E30): 412 `epoch`, the
+/// content as restored. Without the header the condition holds and the
+/// restored content is overwritten, which is what (l) closes.
+#[test]
+fn a_restore_between_the_plan_and_the_write_refuses_the_write() {
+    let mut h = epoch_hearth();
+    h.take_backup();
+    // The device plans on what it read: the file's etag and its epoch.
+    let base = etag_at(&h, "f.txt");
+    let planned_on = epoch_of(&h, "");
+    let f = id_at(&h, "f.txt");
+    // Meanwhile the web replaces it, and Hearth is restored from the
+    // backup, which holds the version the device planned on.
+    assert!(h.web_write("f.txt", b"two".to_vec(), false));
+    assert!(h.restore());
+    assert_eq!(etag_at(&h, "f.txt"), base, "the backup's version is back");
+    let replace = Request::Replace {
+        id: f,
+        condition: FileCondition::IfMatch(base),
+        body: b"mine".to_vec(),
+        hash: Hash::of(b"mine"),
+        mtime_us: 1,
+    };
+    assert_eq!(
+        refused(from_lap(&mut h, Some(&planned_on), &replace)).0,
+        412
+    );
+    assert_eq!(h.content_at("f.txt").as_deref(), Some(&b"one"[..]));
+    // A client that never sends the header writes as before.
+    assert!(h.request(&replace).is_ok());
+    assert_eq!(h.content_at("f.txt").as_deref(), Some(&b"mine"[..]));
+}
+
+/// 8.1: the header's form, and an epoch no storage has, are judged at
+/// once, before anything else of the request (an unknown id's 404
+/// included).
+#[test]
+fn a_malformed_header_or_an_unknown_epoch_is_refused_at_once() {
+    let mut h = epoch_hearth();
+    let ok = epoch_of(&h, "");
+    let gone = Request::DeleteFile {
+        id: rid(999_999),
+        condition: FileCondition::IfHash(Hash::of(b"x")),
+    };
+    for bad in [
+        "",
+        "e_1,",
+        "e 1",
+        "e_1;e_2",
+        &"e".repeat(65),
+        &[ok.as_str(); 9].join(","),
+    ] {
+        assert_eq!(
+            refused(from_lap(&mut h, Some(bad), &gone)),
+            (400, ErrorCode::BadRequest),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(refused(from_lap(&mut h, Some("e_nowhere"), &gone)).0, 412);
+    // Well formed, spaces around the commas allowed, every epoch a
+    // storage's: the unknown id is then the write's own 404.
+    let both = format!(" {ok} ,{} ", epoch_of(&h, "Team"));
+    assert_eq!(refused(from_lap(&mut h, Some(&both), &gone)).0, 404);
+}
+
+/// 8.1: a move from one storage to another with one storage's epoch is
+/// 412 `epoch`; with both it is made.
+#[test]
+fn a_move_across_storages_needs_both_epochs() {
+    let mut h = epoch_hearth();
+    let mv = Request::Move {
+        id: id_at(&h, "f.txt"),
+        req: MoveRequest {
+            parent: id_at(&h, "Team"),
+            name: "f.txt".into(),
+            condition: MoveCondition::File(FileCondition::IfMatch(etag_at(&h, "f.txt"))),
+        },
+    };
+    let home_only = epoch_of(&h, "");
+    assert_eq!(refused(from_lap(&mut h, Some(&home_only), &mv)).0, 412);
+    assert!(h.content_at("f.txt").is_some());
+    let both = format!("{home_only},{}", epoch_of(&h, "Team"));
+    assert!(from_lap(&mut h, Some(&both), &mv).is_ok());
+    assert_eq!(h.content_at("Team/f.txt").as_deref(), Some(&b"one"[..]));
+}
+
+/// 8.1: a device that has sent the header once is held to it: its write
+/// without the header is 428 `precondition_required` (the condition named
+/// in the message, as the engine's `Details` has no field for it). A
+/// device that never sent it, and every other door, write as before.
+#[test]
+fn a_device_that_sent_the_header_once_must_always_send_it() {
+    let mut h = epoch_hearth();
+    let root = id_at(&h, "");
+    let mkdir = |name: &str| Request::MakeFolder {
+        parent: root.clone(),
+        name: name.into(),
+    };
+    let present = epoch_of(&h, "");
+    assert!(
+        from_lap(&mut h, None, &mkdir("before")).is_ok(),
+        "never sent: as before"
+    );
+    assert!(from_lap(&mut h, Some(&present), &mkdir("with")).is_ok());
+    let Err(RemoteError::Api(e)) = from_lap(&mut h, None, &mkdir("without")) else {
+        panic!("held to the header")
+    };
+    assert_eq!(
+        (e.status, e.code.clone(), e.message.as_str()),
+        (428, ErrorCode::PreconditionRequired, "condition: epoch")
+    );
+    assert!(h.at_path("without").is_none());
+    // Reads take no epoch; another device and the web are not held.
+    assert!(from_lap(&mut h, None, &Request::Hello).is_ok());
+    let desk = Caller {
+        device: "Desk",
+        epoch: None,
+    };
+    assert!(h.request_from(&desk, &mkdir("desk")).is_ok());
+    assert!(h.web_mkdir("web"));
+    // Held to it across a restore, too.
+    h.take_backup();
+    assert!(h.restore());
+    assert_eq!(refused(from_lap(&mut h, None, &mkdir("after"))).0, 428);
+}
+
+/// 10.1 and 10.5: a session keeps the epochs of its start and judges them
+/// at the finish with the finish's own. Started before new epochs and
+/// finished after with the new epoch in the header: 412 `epoch`, the
+/// session open (it can be aborted), no file.
+#[test]
+fn a_session_started_before_new_epochs_is_refused_at_its_finish() {
+    let mut h = epoch_hearth();
+    let root = id_at(&h, "");
+    let bytes = vec![5u8; 1500];
+    let s = start(
+        "session-e002",
+        UploadTarget::Create {
+            parent: root,
+            name: "big.txt".into(),
+        },
+        &bytes,
+    );
+    let old = epoch_of(&h, "");
+    from_lap(&mut h, Some(&old), &Request::UploadStart(s.clone())).unwrap();
+    send_chunks(&mut h, "session-e002", &bytes);
+    // New epochs (the guard, or a restore whose backup holds the session).
+    h.take_backup();
+    assert!(h.restore());
+    // A start repeated with the same body, now on the new epoch, answers
+    // the session as it is, with the epochs of its first start (10.1).
+    let new = epoch_of(&h, "");
+    assert!(matches!(
+        from_lap(&mut h, Some(&new), &Request::UploadStart(s)),
+        Ok(Answer::Session(u)) if u.state == UploadState::Open
+    ));
+    let finish = Request::UploadFinish("session-e002".into());
+    for _ in 0..3 {
+        assert_eq!(refused(from_lap(&mut h, Some(&new), &finish)).0, 412);
+        assert!(h.at_path("big.txt").is_none());
+    }
+    assert!(matches!(
+        h.upload_status("session-e002").map(|u| u.state),
+        Ok(UploadState::Open)
+    ));
+    assert!(
+        from_lap(
+            &mut h,
+            Some(&new),
+            &Request::UploadAbort("session-e002".into())
+        )
+        .is_ok()
+    );
+}
+
+/// 10.5 and 6.8: a join answered 202 judges the epochs again when it
+/// commits, so new epochs made while the body is joined refuse it; the
+/// client's next finish is 412 `epoch` and the session is open.
+#[test]
+fn a_join_across_new_epochs_is_refused_at_its_commit() {
+    let mut seen_202 = false;
+    for seed in 0..40 {
+        let mut h = Hearth::new(WorldTime::new(), seed, &[]);
+        let root = id_at(&h, "");
+        let epoch = epoch_of(&h, "");
+        let bytes = vec![3u8; 2000];
+        let s = start(
+            "session-e003",
+            UploadTarget::Create {
+                parent: root,
+                name: "big".into(),
+            },
+            &bytes,
+        );
+        from_lap(&mut h, Some(&epoch), &Request::UploadStart(s)).unwrap();
+        send_chunks(&mut h, "session-e003", &bytes);
+        let finish = Request::UploadFinish("session-e003".into());
+        let Ok(Answer::Finish(first)) = from_lap(&mut h, Some(&epoch), &finish) else {
+            panic!()
+        };
+        if !matches!(first, FinishAnswer::Finishing(_)) {
+            continue;
+        }
+        seen_202 = true;
+        // A backup that holds the session as joining, restored with new
+        // epochs before the join commits.
+        h.take_backup();
+        assert!(h.restore());
+        for _ in 0..3 {
+            let _ = h.request(&Request::Hello);
+        }
+        assert!(h.at_path("big").is_none(), "the join made nothing");
+        assert_eq!(h.take_joins(), Vec::new());
+        let new = epoch_of(&h, "");
+        assert_eq!(refused(from_lap(&mut h, Some(&new), &finish)).0, 412);
+    }
+    assert!(seen_202, "some seed answers 202");
 }

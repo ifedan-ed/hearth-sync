@@ -130,7 +130,8 @@ one confirmation than once per mount and side is found (`pause[World]`).
 ### Hearth (`hearth/`)
 
 Built from docs/sync-api.md alone (version 1, the text with its changelog
-entries 2026-11-25 (f) and 2026-11-26 (g); the table "The rulings R20 to
+entries 2026-11-25 (f), 2026-11-26 (g) and 2026-11-27 (l), at Hearth
+3f54cc69; the table "The rulings R20 to
 R41" below says item by item what is built), section by section: discovery, mounts and their tag, the
 feed with numbers per storage, markers decided when the change is made
 (one per departing entry; a move inside a mount leaves a marker that is
@@ -225,7 +226,8 @@ is the core's `fail_writes_after`.
   half body can reach the engine is `crates/remote`'s to say.
 - The `details` of section 14 that the engine's `Details` has no field
   for (`need`, `needed`, `free`, `expected`, `actual`, `limit`, `size`,
-  `virus`, a 410's `epoch`), and 10.1's "keep the execute bit" on a
+  `virus`, a 410's `epoch`, a 428's `condition`: the epoch's 428 says
+  `condition: epoch` in its message), and 10.1's "keep the execute bit" on a
   session's replace (`UploadStart::exec` is a plain value).
 - Quota counts the home storage only and counts its trash.
 - Selective sync (the engine's `unselect`): no scenario word yet.
@@ -764,4 +766,5 @@ its `Remote` (sign-in, tokens, events), or the real server's inside.
 | R41: between the backend and the rows | a refused write changes nothing; there is no half-made state in one thread | - |
 | (f), 6.3 and 6.6: the rest | covered by R22, R23, R25, R30 above | - |
 | (g), 10.5: a finish that died | a join cut by a restart is answered as joining (202, status `finishing`) for 30 seconds of world time, then the session is open with its chunks; the target and conditions are checked before the join (`hearth::tests::a_dead_join_is_finishing_for_thirty_seconds_then_open`, `a_finish_bound_to_be_refused_is_refused_at_once`) | `nextcloud/transfers/server-restart-during-finish` |
+| (l), 8.1, 8.2, 10.1, 10.5: the epoch on every write | hello offers `epoch-writes`; `X-Hearth-Epoch` on 9.1 to 9.7 and a session's start and finish, read as 8.1 says (400 for a bad form, 412 `epoch` at once for an epoch no storage has); judged first among the conditions, every storage the write touches in one of the named epochs, else 412 `epoch` with no entry and nothing changed; a session keeps its start's epochs and judges them with the finish's at the finish and at a 202 join's commit; a device that sent the header once is 428 without it (`hearth/epochs.rs`; `hearth::tests::a_write_on_a_past_epoch_is_refused_and_changes_nothing`, `a_restore_between_the_plan_and_the_write_refuses_the_write`, `a_malformed_header_or_an_unknown_epoch_is_refused_at_once`, `a_move_across_storages_needs_both_epochs`, `a_device_that_sent_the_header_once_must_always_send_it`, `a_session_started_before_new_epochs_is_refused_at_its_finish`, `a_join_across_new_epochs_is_refused_at_its_commit`) | the engine's `Remote` carries no epoch yet (core-fix's E30 adds it), so every engine request is a client's built before the feature; E30's seeds wait for it |
 | (g), 10.6: an abort meets a finish | still joining: nothing is made; making the file visible: the abort waits for it, or is answered 503 `unavailable` and the file appears with the server's next act (`hearth::tests::an_abort_meeting_a_join_waits_for_its_commit_or_answers_503`) | - |
