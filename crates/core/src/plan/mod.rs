@@ -1982,6 +1982,26 @@ impl<'a> Planner<'a> {
             w.extend(self.merge(&orec, rec)?);
             return Ok(Target::Instead(Decision::Record(w)));
         }
+        // E38 (the lead's ruling, E10's family): Hearth turned a folder the
+        // device holds into a file (a delete and a new entry), and the
+        // folder stays here because something below it stays (3.5, F: it
+        // is made again on Hearth). The folder keeps the name, with what
+        // it holds; this file, new on Hearth, steps aside there under a
+        // conflict copy's name by a rename of its own entry (R11) and
+        // syncs as an ordinary file. The folder waits for that rename
+        // (`check_remote_target`). Without it each waited for the other,
+        // listed `Stuck`.
+        if me_remote_only
+            && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::File)
+            && orec.remote.is_none()
+            && orec.synced.is_some()
+            && orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
+            && !self.problems.contains_key(&o)
+            && o_name.as_deref() == Some(place.name.as_str())
+            && self.local_child_survives(o)? == Some(true)
+        {
+            return Ok(Target::Instead(self.aside_on_hearth(rec)?));
+        }
         // R51, the other half: this entry of Hearth's is not in the base,
         // and the person moved a synced node onto exactly its name here.
         // A file meeting a folder steps aside on Hearth by a rename of its

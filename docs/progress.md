@@ -2,6 +2,33 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: E38, a file and a folder at one name after a retype (core-fix)
+
+From the simulator (seeds e38-a-folder-retyped-on-the-device-whose-
+child-hearth-kept-is-stuck, e38-a-folder-retyped-on-the-web-with-a-new-
+child-on-the-device-is-stuck), with the lead's ruling (E10's family):
+the folder and the children kept stay a folder; the other item becomes
+an ordinary conflict copy; nothing ends `Stuck`.
+
+- The web turning a folder the device holds into a file (a delete and a
+  new entry) while the device made something in it: the folder stays for
+  what it holds (3.5, F) and waited for Hearth's file to leave the name,
+  which waited for the folder; both ended `Stuck` and `name_clash`, never
+  converged. Now Hearth's file steps aside on Hearth under a conflict
+  copy's name by a rename of its own entry (R11, `aside_on_hearth`), as
+  R51 already had it for a folder the person moved there
+  (`check_local_target`). Test `faults::e38_a_folder_retyped_on_the_web_
+  with_a_new_child_on_the_device` (fails before: the device keeps
+  `d1/p2`, Hearth the file `d1`).
+- The device's retype under a child Hearth kept: test `faults::e38_a_
+  folder_retyped_on_the_device_whose_child_hearth_kept` passes on the
+  core as it was (E10's fix covers this order of events); the simulator's
+  seed may reach it in another order. Not replayed here: the sim-fix
+  worktree runs its own copy of the core. To be replayed there once this
+  branch is merged into it.
+
+No public change.
+
 ## 2026-11-28, night: E36 across mounts, a move by id (core-fix)
 
 From the simulator (seeds e36-a-folder-moved-into-a-share-is-made-anew,

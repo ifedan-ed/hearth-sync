@@ -3251,3 +3251,72 @@ fn note_36_the_fake_disk_moves_times_as_a_disk_does() {
         "nothing removed"
     );
 }
+
+/// E38 from the simulator (seed e38-a-folder-retyped-on-the-device-whose-
+/// child-hearth-kept-is-stuck), in E10's family and by the lead's ruling:
+/// the web edits `n1.jpg/n2.jpg` while the device deletes the folder
+/// `n1.jpg` and makes a file of that name. Hearth's folder and the child it
+/// kept stay a folder, on both sides; the device's file becomes an
+/// ordinary conflict copy beside it and syncs as a file. Nothing is
+/// listed `Stuck`.
+#[test]
+fn e38_a_folder_retyped_on_the_device_whose_child_hearth_kept() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = synced(3801, rules, &[(&["n1.jpg", "n2.jpg"], b"old")]);
+        w.remote
+            .client_write(&["n1.jpg", "n2.jpg"], b"edited on the web");
+        w.fs.remove(&["n1.jpg"]);
+        w.fs.write(&["n1.jpg"], b"a file now");
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_eq!(
+            w.remote.read_path(&["n1.jpg", "n2.jpg"]).as_deref(),
+            Some(&b"edited on the web"[..]),
+            "{rules:?}"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{rules:?}: {copies:?}");
+        assert_eq!(
+            copies.values().next().map(Vec::as_slice),
+            Some(&b"a file now"[..])
+        );
+    }
+}
+
+/// E38's other seed (e38-a-folder-retyped-on-the-web-with-a-new-child-on-
+/// the-device-is-stuck): the web makes `d1`, the device makes `d1/p2` in
+/// it, and the web turns `d1` into a file. The folder, holding what the
+/// device made in it, stays a folder on both sides; Hearth's file becomes
+/// an ordinary conflict copy beside it. Nothing is listed `Stuck`.
+#[test]
+fn e38_a_folder_retyped_on_the_web_with_a_new_child_on_the_device() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = setup(3802, rules);
+        w.remote.client_mkdir(&["d1"]);
+        settle(&mut w, &mut e);
+        w.fs.write(&["d1", "p2"], b"made on the device");
+        w.remote.client_delete(&["d1"]);
+        w.remote.client_write(&["d1"], b"a file on the web");
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.remote.read_path(&["d1", "p2"]).as_deref(),
+            Some(&b"made on the device"[..]),
+            "{rules:?}"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{rules:?}: {copies:?}");
+        assert_eq!(
+            copies.values().next().map(Vec::as_slice),
+            Some(&b"a file on the web"[..])
+        );
+    }
+}
