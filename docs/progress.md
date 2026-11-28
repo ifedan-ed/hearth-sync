@@ -2,6 +2,60 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: R1's quiet day, Maintainer's option (b) (core-fix)
+
+- Maintainer chose (b), "fewer questions": the mass-change count of a mount
+  and side runs between confirmations, and also ends after a day with no
+  counted removal or overwrite there (docs/decisions.md has the rule and
+  its reasons). Built as the lead set it out: quiet time on the machine's
+  elapsed time since boot alone; at least `Config::mass_change_quiet_s`
+  (86,400 s, refused below) ends a count, and the next counted change
+  starts from zero; each count keeps a `QuietStamp` (boot id, elapsed
+  time, quiet seen, wall time for display), started afresh at every
+  counted change and read and stored on every slow timer
+  (`Engine::read_quiet_periods`); across a reboot only the new boot's
+  time is added; a question that stands is stored with no reading and so
+  never runs out, also across a restart. Schema 8 adds the four columns;
+  a count of schema 7 has no reading and does not run out until its next
+  counted change.
+- Tests (crates/core/src/tests/r1_quiet.rs):
+  `r1_sixty_deletes_within_an_hour_pause_before_the_fifty_first`,
+  `r1_sixty_deletes_with_a_quiet_day_between_ask_nothing` (30, a day, 30:
+  over 25 hours, no question), `r1_a_gap_shorter_than_a_day_ends_nothing`
+  (23 hours), `r1_a_wall_clock_that_jumps_a_year_does_not_end_the_count`,
+  `r1_a_process_restart_within_the_gap` (12 + 11 hours pauses, 12 + 12
+  does not), `r1_a_reboot_within_the_gap_counts_no_time_off` (10 hours, 20
+  off, 10: pauses; 10, 20 off, 16: does not), `r1_a_standing_question_
+  does_not_run_out` (two days unanswered across a restart: asked again,
+  nothing removed). Store: `a_version_7_database_migrates_with_its_
+  counts_unread`; the conformance suite writes a reading.
+- The plan's decision text is the Hearth repository's docs/sync.md R1 at
+  main 6ed0732a (carried there by the coordinator, quoting "fewer
+  questions"); built against that text. `CONTRACT` is not moved here.
+
+For the owners of crates/cli, crates/fs, crates/remote and crates/sim
+(public changes):
+
+- `Clock` gains `monotonic_ns() -> u64` (elapsed time since boot that
+  never goes back and counts time asleep: `CLOCK_BOOTTIME` on Linux,
+  `mach_continuous_time` on macOS, the interrupt time with suspend on
+  Windows) and `boot_id() -> String` (Linux's
+  `/proc/sys/kernel/random/boot_id`; empty when the host cannot tell,
+  which never lets quiet time grow). The host (crates/cli) implements
+  both; the simulator's clock needs both, and a reboot.
+- `Config::mass_change_quiet_s` (recommended 86,400) and
+  `ConfigError::TooShort(name, floor)`; `config::MASS_CHANGE_QUIET_MIN_S`.
+- `tree::MassCountRow::quiet: Option<QuietStamp>`, `tree::QuietStamp`
+  (`fresh`, `read_again`). The state database is schema 8.
+- The test kit's clock: `FakeClock::jump_wall` (the wall clock alone) and
+  `FakeClock::reboot(off_ns)`; `advance` and `set` move elapsed time too
+  (`set` only forward).
+- For the model's and the simulator's authors, the rule to match: a
+  count ends after at least 86,400 s of elapsed machine time with no
+  counted change in that mount and side, never by a wall-clock jump; time
+  the machine was off does not count; a count the guard has asked about
+  does not end while the question stands.
+
 ## 2026-11-28, night: R42's gap, an ignored item holds its name (core-fix)
 
 - R42: "who holds a name: any item on the disk in that folder ...

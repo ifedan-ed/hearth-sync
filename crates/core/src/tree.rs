@@ -860,6 +860,69 @@ pub struct MassCountRow {
     pub total: Option<u64>,
     /// The first few paths counted, for the person.
     pub examples: Vec<String>,
+    /// How long the count has been quiet, as of its last reading: `None`
+    /// while a question of the guard stands for it, or for a row of an
+    /// older schema; such a count never ends by quiet time until its next
+    /// counted change reads it again.
+    pub quiet: Option<QuietStamp>,
+}
+
+/// How long a mass-change count has gone without a counted change (R1's
+/// quiet period), read on the machine's elapsed time, never on the wall
+/// clock: a clock that is skewed or jumps never ends a count early.
+///
+/// Invariant: `quiet_ns` is quiet time the engine has seen up to the
+/// reading, in this boot and earlier ones; time the machine was off is
+/// never in it. Within the boot `boot_id`, the quiet time at a later
+/// reading is `quiet_ns` plus the elapsed time since `monotonic_ns`; in a
+/// later boot it is `quiet_ns` plus that boot's elapsed time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuietStamp {
+    /// The boot of the reading (`Clock::boot_id`).
+    pub boot_id: String,
+    /// The machine's elapsed time at the reading (`Clock::monotonic_ns`).
+    pub monotonic_ns: u64,
+    /// The quiet time seen up to the reading.
+    pub quiet_ns: u64,
+    /// The wall clock at the reading, for display only: nothing is decided
+    /// by it.
+    pub wall_ns: i64,
+}
+
+impl QuietStamp {
+    /// A reading at a counted change: quiet from now.
+    pub fn fresh(clock: &dyn crate::env::Clock) -> QuietStamp {
+        QuietStamp {
+            boot_id: clock.boot_id(),
+            monotonic_ns: clock.monotonic_ns(),
+            quiet_ns: 0,
+            wall_ns: clock.now_ns(),
+        }
+    }
+
+    /// The same count read again now: the quiet time grows by the elapsed
+    /// time since the reading in the same boot, or by the elapsed time of
+    /// this boot when the machine booted since. When the host cannot name
+    /// its boot, or elapsed time reads less than at the reading (which a
+    /// boot clock never does), nothing is added: in doubt, the count goes
+    /// on.
+    pub fn read_again(&self, clock: &dyn crate::env::Clock) -> QuietStamp {
+        let boot = clock.boot_id();
+        let now = clock.monotonic_ns();
+        let added = if boot.is_empty() || self.boot_id.is_empty() {
+            0
+        } else if boot == self.boot_id {
+            now.saturating_sub(self.monotonic_ns)
+        } else {
+            now
+        };
+        QuietStamp {
+            boot_id: boot,
+            monotonic_ns: now,
+            quiet_ns: self.quiet_ns.saturating_add(added),
+            wall_ns: clock.now_ns(),
+        }
+    }
 }
 
 /// Everything the store holds about one node.

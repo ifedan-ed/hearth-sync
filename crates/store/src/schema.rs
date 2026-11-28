@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 7;
+pub(crate) const CURRENT: i64 = 8;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -317,6 +317,18 @@ CREATE TABLE swap_member(
 CREATE INDEX swap_member_node ON swap_member(node);
 ";
 
+/// Version 8 (R1, Maintainer 2026-11-28): each mass-change count's quiet
+/// reading (`QuietStamp`): the boot and the machine's elapsed time at the
+/// reading, the quiet time seen up to it, and the wall clock for display.
+/// A count of version 7 has none, and so never ends by quiet time until
+/// its next counted change reads it (in doubt, the count goes on).
+const V8: &str = "
+ALTER TABLE mass_count ADD COLUMN quiet_boot TEXT;
+ALTER TABLE mass_count ADD COLUMN quiet_mono INTEGER;
+ALTER TABLE mass_count ADD COLUMN quiet_ns INTEGER;
+ALTER TABLE mass_count ADD COLUMN quiet_wall INTEGER;
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -366,6 +378,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 7 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V7} PRAGMA user_version = 7; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 8 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V8} PRAGMA user_version = 8; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

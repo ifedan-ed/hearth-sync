@@ -215,7 +215,13 @@ every completed download.
   for the count alone, before it journals anything; a mass change larger
   than one pass is asked about before any of it runs. The cost is one
   more planning of the dirty nodes per counting period, and only when
-  removals or overwrites are among them.
+  removals or overwrites are among them. A count also ends after
+  `mass_change_quiet_s` (at least a day) with no counted change in that
+  mount and side (R1, Maintainer 2026-11-28: "fewer questions"), measured on
+  the machine's elapsed time (`Clock::monotonic_ns`, `QuietStamp`), never
+  on the wall clock; across a reboot only the time the machine ran
+  counts; a count the guard asks about keeps no reading and does not run
+  out while the question stands.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies

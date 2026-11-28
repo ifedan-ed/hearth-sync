@@ -11,6 +11,7 @@ mod e30;
 mod faults;
 mod guards;
 mod props;
+mod r1_quiet;
 mod r42_r51;
 mod r52;
 mod r53;

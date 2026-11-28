@@ -2,6 +2,36 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: the mass-change count ends after a quiet day (R1, Maintainer)
+
+Maintainer chose R1's option (b), in his words "fewer questions": the count
+of a mount and side runs between confirmations, and also ends after a day
+with no counted removal or overwrite there. A sudden mass delete (minutes,
+or hours) is still one count and still asked about.
+
+- Quiet time is the machine's elapsed time since boot (`Clock::
+  monotonic_ns`, `CLOCK_BOOTTIME` on Linux: never goes back, counts time
+  asleep), never a difference of wall times. A skewed or jumping wall
+  clock changes nothing; the wall time beside each reading is for display.
+- At least `mass_change_quiet_s` (a setting, refused under 86,400 s) of
+  quiet since the last counted change ends that count; the next counted
+  change starts from zero. Less ends nothing.
+- Each count keeps its reading (`QuietStamp`, schema 8): the boot
+  (`Clock::boot_id`), the elapsed time then, the quiet time seen up to it.
+  Every counted change starts it afresh; the slow timer reads and stores
+  it each period. In the same boot, a process restart goes on from the
+  stored reading. After a reboot elapsed time starts again, so the new
+  boot's time is added to the stored quiet time: the time the machine was
+  off never counts, and what ran between the last reading and the
+  shutdown is lost (at most one timer period): late, never early. A
+  laptop rebooted daily still reaches a day.
+- In doubt, the count goes on: a host that cannot name its boot adds no
+  time; a count with no reading (an older schema's row) never runs out;
+  and a count the guard asks about is stored with no reading, so a
+  question that stands, also across a restart, never runs out while it
+  waits for the person. A lost database loses the counts, which is safe:
+  nothing is removed without a base, and the engine resyncs first (I12).
+
 ## 2026-11-28: every write carries the device's epochs (E30, contract (l))
 
 - The epochs are an explicit last argument of every write of the
