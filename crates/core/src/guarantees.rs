@@ -47,19 +47,28 @@ pub struct DiskFile {
 /// Every content hash present in the places I1 names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorldHashes {
-    /// On the device: any file under the sync root, the holding area
-    /// included.
+    /// On the device: any file under the sync root, the engine's
+    /// temporary places and `.hearthsync/recovered/` included.
     pub device: BTreeSet<Hash>,
     /// On Hearth: current files, versions and trash.
     pub hearth: BTreeSet<Hash>,
+    /// In the computer's own trash, where the engine puts what leaves the
+    /// device when Hearth keeps nothing of it (3.7, R52).
+    pub computer_trash: BTreeSet<Hash>,
 }
 
 /// I1: every saved content still exists somewhere it may be (the device,
-/// Hearth's files, versions or trash, the holding area).
+/// Hearth's files, versions or trash, the computer's trash). A moment's
+/// check: which of Hearth's versions or trash a removal may count on is
+/// the model's, which keeps the history (R52).
 pub fn i1_saved_bytes_present(saved: &BTreeSet<Hash>, world: &WorldHashes) -> Vec<Violation> {
     saved
         .iter()
-        .filter(|h| !world.device.contains(h) && !world.hearth.contains(h))
+        .filter(|h| {
+            !world.device.contains(h)
+                && !world.hearth.contains(h)
+                && !world.computer_trash.contains(h)
+        })
         .map(|h| v("I1", format!("saved content {h} exists nowhere")))
         .collect()
 }

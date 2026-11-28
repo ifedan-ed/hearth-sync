@@ -292,7 +292,9 @@ pub enum OpKind {
     MoveLocal,
     /// Move or rename on Hearth, to where the disk has the item.
     MoveRemote,
-    /// Take a file off the disk, into the holding area.
+    /// Take a file off the disk: renamed to the operation's temporary
+    /// name, examined, then removed or moved to the computer's trash, or
+    /// put back (3.7).
     DeleteLocal,
     /// Take an empty folder off the disk.
     RemoveLocalFolder,
@@ -345,9 +347,11 @@ pub enum OpState {
     Transferring,
     /// A download's temp file is whole and verified and flushed.
     Verified,
-    /// A download is about to swap or rename into place.
+    /// A download is about to swap or rename into place; a removal from
+    /// the disk is about to rename the file to its temporary name.
     Swapping,
-    /// The swap happened; the old file is under the temp name.
+    /// The swap happened, or a removal's rename: the old file is under the
+    /// temporary name, to be examined (3.7 step 5, R24).
     Swapped,
     /// An upload's finish was sent and answered 202 (Hearth is joining).
     Finishing,
@@ -356,11 +360,23 @@ pub enum OpState {
     /// late or repeated finish can land after the node is planned again
     /// (sync-api.md 10.5 and 10.6, R26).
     Aborting,
+    /// The file under the temporary name was examined and is the synced
+    /// content, and Hearth keeps nothing of it: it is being moved into the
+    /// computer's trash (`Fs::move_to_system_trash`; 3.7, R52). After a
+    /// crash, the file still at the temporary name is moved again; one no
+    /// longer there went to the trash.
+    Trashing,
+    /// The computer's trash refused the examined file: the step is being
+    /// undone, so nothing is removed (3.7, R52). A removal renames the file
+    /// back to its name (`TransferRow::aside` says where, written before
+    /// the rename); a replace swaps the two files back and drops the
+    /// downloaded one. The file ids say after a crash how far it got.
+    Restoring,
 }
 
 impl OpState {
     /// Every state, for storage.
-    pub const ALL: [OpState; 7] = [
+    pub const ALL: [OpState; 9] = [
         OpState::Planned,
         OpState::Transferring,
         OpState::Verified,
@@ -368,6 +384,9 @@ impl OpState {
         OpState::Swapped,
         OpState::Finishing,
         OpState::Aborting,
+        // New states go last: the position is the stored code.
+        OpState::Trashing,
+        OpState::Restoring,
     ];
 
     /// A stable small number for storage.
@@ -447,8 +466,9 @@ pub struct TransferRow {
     /// The temp file's file id once written, to see whether a swap
     /// happened before a crash.
     pub new_file_id: Option<FileId>,
-    /// Where the old file is being put (the holding area or a conflict
-    /// name), written before the rename so recovery can find it.
+    /// Where the old file is being put (a conflict copy's name, or for a
+    /// removal put back, its own name), written before the rename so
+    /// recovery can find it.
     pub aside: Option<LocalPath>,
 }
 
@@ -502,11 +522,23 @@ pub enum ProblemKind {
     /// or goes, and when the engine measures enough free space for it
     /// (`Config::space_check_s`).
     NoSpace,
+    /// The computer has no trash for this place, and Hearth keeps nothing
+    /// of what would leave (3.7, R52): the item stays where it is, and for
+    /// a replace the new content is not put in place. Ends when the item
+    /// or Hearth's side changes, or when the person chooses Remove
+    /// (`Engine::remove_without_trash`); the engine never removes it by
+    /// itself.
+    NoTrash,
+    /// The item is on another volume than the engine's temporary folder
+    /// (a volume mounted inside the sync root): taking it away or putting
+    /// a file in its place would need a copy across volumes, which the
+    /// engine never makes (3.7). Left where it is (I10).
+    OtherVolume,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 20] = [
+    pub const ALL: [ProblemKind; 22] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -528,6 +560,8 @@ impl ProblemKind {
         ProblemKind::Recovered,
         // New kinds go last: the position is the stored code.
         ProblemKind::NoSpace,
+        ProblemKind::NoTrash,
+        ProblemKind::OtherVolume,
     ];
 
     /// A stable small number for storage.

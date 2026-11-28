@@ -317,6 +317,12 @@ pub struct Engine<S: Store> {
     /// Failed adoptions of orphan temps so far, for the backoff.
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
+    /// Nodes listed `no_trash` whose removal the person chose to make for
+    /// good (`remove_without_trash`): the next removal or replace of each
+    /// unlinks what it takes away instead of asking the computer's trash.
+    /// In memory: after a restart the item is listed again and the person
+    /// asked again, which removes nothing meanwhile.
+    remove_for_good: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
     /// Why an upload now aborting its session was given up, when it is to
     /// be listed after the abort (R26). In memory: after a restart the
@@ -386,6 +392,7 @@ impl<S: Store> Engine<S> {
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
+            remove_for_good: BTreeSet::new(),
             runtime: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
@@ -657,6 +664,26 @@ impl<S: Store> Engine<S> {
         self.commit(b)
     }
 
+    /// The person's "Remove" on an item listed `no_trash` (3.7, R52): the
+    /// computer has no trash for it, so sync left it where it was. Its
+    /// removal, or the replace that waited for it, now goes on and unlinks
+    /// what it takes away. Only for an item so listed; the engine never
+    /// chooses this itself. Between steps.
+    pub fn remove_without_trash(&mut self, node: NodeId) -> EngineResult<()> {
+        let listed = self
+            .store
+            .problems()?
+            .into_iter()
+            .any(|p| p.subject == Subject::Node(node) && p.kind == ProblemKind::NoTrash);
+        if !listed {
+            return Ok(());
+        }
+        self.remove_for_good.insert(node);
+        let mut b = vec![Write::MarkDirty(node)];
+        self.clear_problem(node, &mut b);
+        self.commit(b)
+    }
+
     /// Syncs a folder again.
     pub fn reselect(&mut self, folder: NodeId) -> EngineResult<()> {
         let mut b = vec![Write::Reselect(folder), Write::MarkDirty(folder)];
@@ -734,6 +761,7 @@ impl<S: Store> Engine<S> {
         self.split_deletes.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
+        self.remove_for_good.remove(&n);
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes

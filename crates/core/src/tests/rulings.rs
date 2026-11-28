@@ -246,17 +246,3 @@ fn r5_a_confirmed_replaced_root_deletes_nothing() {
     assert_eq!(w.remote.files().len(), 3, "{:?}", w.remote.files().keys());
     assert!(conflict_copies(&w).is_empty());
 }
-
-/// R12: short of space, a proven holding-area entry is emptied before its
-/// days; an unproven one never.
-#[test]
-fn r12_low_space_empties_only_proven_entries() {
-    let (mut w, mut e) = synced(112, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    w.remote.client_delete(&["a.txt"]);
-    run(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 1);
-    w.fs.capacity = 1;
-    w.clock.advance(120 * 1_000_000_000);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 0);
-}

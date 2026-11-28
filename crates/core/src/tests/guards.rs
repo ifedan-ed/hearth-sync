@@ -147,29 +147,6 @@ fn cursor_retention_expiry_resyncs_by_listing() {
 }
 
 #[test]
-fn the_holding_area_is_emptied_after_its_days_only_with_proof() {
-    let (mut w, mut e) = synced(76, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    w.remote.client_delete(&["a.txt"]);
-    e.notify(Event::RemoteHint);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 1);
-    // Six days later: still held.
-    w.clock.advance(6 * 86_400 * 1_000_000_000);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 1);
-    // Eight days: emptied (the delete went to Hearth's trash).
-    w.clock.advance(2 * 86_400 * 1_000_000_000);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 0);
-    assert!(
-        !w.fs
-            .files()
-            .iter()
-            .any(|f| f.path.display().starts_with(".hearthsync/held/") && f.hash == Hash::of(b"a"))
-    );
-}
-
-#[test]
 fn a_locked_file_is_listed_and_blocks_nothing_else() {
     let (mut w, mut e) = synced(
         77,

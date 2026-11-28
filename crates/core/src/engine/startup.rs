@@ -156,7 +156,9 @@ impl<S: Store> Engine<S> {
                 (OpKind::Download, OpState::Transferring)
                 | (OpKind::Download, OpState::Verified)
                 | (OpKind::Download, OpState::Swapping)
-                | (OpKind::Download, OpState::Swapped) => true,
+                | (OpKind::Download, OpState::Swapped)
+                | (OpKind::Download, OpState::Trashing)
+                | (OpKind::Download, OpState::Restoring) => true,
                 // An upload session is asked for its status and resumed.
                 (OpKind::Upload | OpKind::UploadNew, OpState::Transferring)
                 | (OpKind::Upload | OpKind::UploadNew, OpState::Finishing) => true,
@@ -178,8 +180,9 @@ impl<S: Store> Engine<S> {
                 // whose temp file's removal is not yet durable clears it
                 // first (E29).
                 (OpKind::Upload | OpKind::UploadNew | OpKind::Download, OpState::Aborting) => true,
-                // A rename into the holding area or a two-step rename may
-                // be half done: their steps look before acting.
+                // A removal's rename to its temporary name, its trash step
+                // or its put back, or a two-step rename, may be half done:
+                // their steps look before acting.
                 (OpKind::DeleteLocal | OpKind::MoveLocal, _) => true,
                 _ => false,
             };
@@ -403,9 +406,28 @@ impl<S: Store> Engine<S> {
     }
 }
 
-/// Whether an operation is a download between its swap and its check: from
-/// `Swapping` the replaced file may be under the operation's temporary
-/// name (3.7, steps 4 and 5).
+/// Whether an operation is between its swap and its check: a download, or
+/// a removal from the disk, from `Swapping` on, until what is under its
+/// temporary name has been examined (3.7, steps 4 and 5; R24). A file so
+/// held may be the person's unsynced edit. Not `Trashing` or `Restoring`:
+/// what waits then was examined and is the synced content.
 pub(super) fn is_in_window(op: &crate::tree::OpRow) -> bool {
-    op.kind == OpKind::Download && matches!(op.state, OpState::Swapping | OpState::Swapped)
+    matches!(op.kind, OpKind::Download | OpKind::DeleteLocal)
+        && matches!(op.state, OpState::Swapping | OpState::Swapped)
+}
+
+/// Whether an operation has begun a change on the disk that only its own
+/// steps can finish: dropping it would leave a file between two places
+/// (a download from its swap on, a removal from its rename on, a two-step
+/// rename half done). A resync keeps such an operation (R22 part 2).
+pub(super) fn begun_on_disk(op: &crate::tree::OpRow) -> bool {
+    match op.kind {
+        OpKind::Download => matches!(
+            op.state,
+            OpState::Swapping | OpState::Swapped | OpState::Trashing | OpState::Restoring
+        ),
+        OpKind::DeleteLocal => op.state != OpState::Planned,
+        OpKind::MoveLocal => op.state == OpState::Transferring,
+        _ => false,
+    }
 }

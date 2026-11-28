@@ -2,6 +2,57 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: R52 (1), what sync takes away is examined, and trashed where Hearth keeps nothing (core-fix)
+
+Built against the plan at Hearth 4f31298d (R52, 3.7) and the lead's
+rulings on the trash operation; `CONTRACT` not moved.
+
+- A removal from the disk takes the path of a replace without the new
+  file: renamed to `.hearthsync/tmp/<op id>` (`Swapping` written first),
+  examined there in the same step (`Swapped`, now in R24's window for
+  `DeleteLocal` too), and only the synced content is taken away. An edit
+  that landed after the look, or a Hearth side no longer the one planned
+  on (finding 9's scene, read again after the rename), puts the file back
+  at its name (or beside it as a conflict copy when the name was taken)
+  and plans the node again. Nothing goes to the holding area any more
+  from a delete or a replace; it now keeps only what a crash left (next
+  commit retires it for `recovered/`).
+- Removed where Hearth keeps it (a replace on a mount with versions or by
+  an identical content; a delete whose entry left by a `trashed` marker,
+  or whose entry's current file holds the content), otherwise moved to
+  the computer's trash: `Fs::move_to_system_trash`, journalled as
+  `OpState::Trashing`. A refusal (`FsError::NoTrash`, or one a retry would
+  meet) undoes the step (`OpState::Restoring`: the delete's file renamed
+  back, a replace swapped back and its download dropped) and lists the
+  item `ProblemKind::NoTrash`; `Engine::remove_without_trash(node)` is the
+  person's Remove. A trash fault that passes is retried with backoff.
+- Finding 7 with it: a single fault in the window keeps the unexamined
+  file under its journalled temporary name and tries again; nothing goes
+  to the holding area on a single fault (`clear_window_temp`).
+- Tests: crates/core/src/tests/r52.rs (13: replace-synced, a web delete,
+  an edit landing during a delete and during a replace, outside-delete
+  and outside-replace, behind-the-back-remove, no-trash for a delete and
+  a replace with Remove, Remove on an unlisted item, a trash fault once,
+  and a stop with a power cut at every disk call of a delete, a delete to
+  the trash and a replace to the trash). The R37 and R21 tests now ask
+  for the computer's trash where they asked for a held copy; the tests of
+  the holding area's emptying (R12's low space, its days, R22's voided
+  proofs) are withdrawn with it (R45 moot, R12 withdrawn by R52). The
+  new tests use the new interface and so do not build on a53457b; what
+  they assert is what a53457b does not do (it kept a copy in `held/`, it
+  moved a delete's late edit into `held/` away from its name, it had no
+  trash).
+
+For the owners of crates/fs, crates/remote and crates/sim (public types):
+`Fs::move_to_system_trash(temp, original) -> FsResult<TrashPlace>` (its
+doc comment is the contract; docs/core-design.md has the row),
+`fs::TrashPlace`, `FsError::NoTrash(String)` and `FsError::CrossVolume`,
+`OpState::Trashing` and `OpState::Restoring` (stored codes 7 and 8),
+`ProblemKind::NoTrash` and `ProblemKind::OtherVolume` (codes 20, 21),
+`guarantees::WorldHashes::computer_trash`, `Engine::remove_without_trash`.
+The simulator's disk needs the trash with a no-trash switch (R52's
+"simulator" paragraph).
+
 ## 2026-11-28, later: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it (E10). Done since d2a74a2:

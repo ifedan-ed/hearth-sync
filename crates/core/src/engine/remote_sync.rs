@@ -39,7 +39,7 @@ use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
-    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpKind, OpState, ProblemKind,
+    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
     PurgeBasis, RemoteRow, Subject,
 };
 
@@ -575,9 +575,7 @@ impl<S: Store> Engine<S> {
             if !nodes.contains(&op.node) {
                 continue;
             }
-            let local_only = matches!(op.kind, OpKind::MoveLocal | OpKind::DeleteLocal)
-                && op.state == OpState::Transferring;
-            if local_only || super::startup::is_in_window(&op) || op.state == OpState::Aborting {
+            if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
                 continue;
             }
             self.runtime.remove(&op.id);

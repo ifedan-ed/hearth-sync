@@ -9,11 +9,14 @@
 //!
 //! - Paths are `LocalPath`s under the sync root, never strings: no code
 //!   here joins or splits separators.
-//! - There is no "delete a file" call for synced content. A file leaves a
-//!   synced place only by being renamed into the holding area (I1);
-//!   `remove_temp` exists for the engine's own temp files (bytes that also
-//!   exist on Hearth), and `remove_held` for holding-area entries whose
-//!   bytes are proven to exist elsewhere, and nothing else.
+//! - There is no "delete a file" call for a synced place. A file leaves
+//!   its real name only by a rename to one of the engine's temporary
+//!   names, where the engine examines it (I2); from there it is removed
+//!   with `remove_temp` when Hearth keeps its content, or moved into the
+//!   computer's own trash with `move_to_system_trash` where Hearth keeps
+//!   nothing of what leaves (docs/sync.md 3.7, R52). Both calls refuse a
+//!   path outside the temporary places, so no code of the engine can
+//!   remove a file at a real name.
 //! - Replacing a file is `exchange`: the old file ends up under the temp
 //!   name, so the engine examines what it replaced after the fact with no
 //!   gap (docs/sync.md 3.7, I2). Creating is `rename_noreplace`, which
@@ -88,6 +91,17 @@ pub enum FsError {
     RootUnavailable,
     /// The volume cannot hold this name.
     NameNotHoldable,
+    /// The computer has no trash for this place, with the system's words:
+    /// a volume where neither trash folder can be made, the system's trash
+    /// refusing the item (a drive with the Recycle Bin off, a file over its
+    /// size), a phone's app storage. Answered by `move_to_system_trash`
+    /// only, and with nothing moved (3.7: the item stays, listed
+    /// `no_trash`).
+    NoTrash(String),
+    /// A rename whose two names are on different volumes (a volume mounted
+    /// inside the sync root): the system would have to copy, which the
+    /// engine never asks for (3.7). Nothing was moved.
+    CrossVolume,
     /// Any other failure, with the system's words.
     Io(String),
 }
@@ -102,6 +116,14 @@ impl std::error::Error for FsError {}
 
 /// Shorthand for disk results.
 pub type FsResult<T> = Result<T, FsError>;
+
+/// Where the computer's trash put a file (`Fs::move_to_system_trash`), in
+/// the system's own words (the path of the item in the trash's `files/`
+/// folder, the item's URL in the Trash, the Recycle Bin's path). It is for
+/// the person (the client's activity list names the file and where it
+/// went); the engine never reads it to decide anything.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashPlace(pub String);
 
 /// The disk under the sync root.
 pub trait Fs {
@@ -143,9 +165,13 @@ pub trait Fs {
     /// after `sync_dir` of the folder it entered and of the folder it left
     /// (`engine::exec::flush_rename`, E28); an implementation must not
     /// make either flush a no-op where the system has one.
+    ///
+    /// `CrossVolume` when the two names are on different volumes (EXDEV):
+    /// never a copy.
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()>;
     /// Swaps two existing items atomically (RENAME_EXCHANGE, RENAME_SWAP,
-    /// ReplaceFileW with a backup name).
+    /// ReplaceFileW with a backup name). `CrossVolume` when the two are on
+    /// different volumes: never a copy.
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()>;
     /// Makes a folder; fails with `Exists` if something is there.
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()>;
@@ -164,6 +190,45 @@ pub trait Fs {
     /// bytes are proven to exist elsewhere (3.7). Never called on a path
     /// outside `.hearthsync/held`.
     fn remove_held(&mut self, path: &LocalPath) -> FsResult<()>;
+    /// Moves one file the engine has examined into the computer's own
+    /// trash (docs/sync.md 3.7, R52): used only where Hearth keeps nothing
+    /// of what leaves (a replace on a mount without versions, a delete on
+    /// a mount without a trash, a removal Hearth reported as `deleted`).
+    ///
+    /// `temp` is the engine's temporary name the file waits under, checked
+    /// to hold the synced content (`.hearthsync/tmp/<op id>`, or a
+    /// `.hearthtmp` name beside its target); an implementation refuses any
+    /// other path. `original` is the file's real path under the sync root,
+    /// where it was before the engine took it: the trash records it (the
+    /// freedesktop.org `.trashinfo`, the place macOS and Windows show), so
+    /// the person sees the file's real name and folder there and Restore
+    /// puts it back where it was. The renaming a system needs for that (a
+    /// file renamed to its own name in a folder of the engine's, or back to
+    /// its real name, before it is trashed: 3.7) is the implementation's
+    /// own, never the engine's.
+    ///
+    /// What it promises:
+    ///
+    /// - The file is moved, never copied: it enters a trash on its own
+    ///   volume by a rename that replaces nothing already in the trash. A
+    ///   trash on another volume is never used.
+    /// - It is durable on return: the trash's record and the file in it are
+    ///   on stable storage, and the file is no longer at `temp` (the folder
+    ///   it left is flushed).
+    /// - On any error the file is still at `temp`, whole and unchanged
+    ///   (a crash inside the call may leave it at `temp`, in the trash, or,
+    ///   for an implementation that trashes from the real name, at
+    ///   `original`; the engine looks before it acts again).
+    /// - It never deletes for good: where the system would remove the item
+    ///   instead of trashing it, or the volume has no trash, the answer is
+    ///   `NoTrash` with the system's words and nothing moves.
+    ///
+    /// Returns where the file went.
+    fn move_to_system_trash(
+        &mut self,
+        temp: &LocalPath,
+        original: &LocalPath,
+    ) -> FsResult<TrashPlace>;
     /// Free bytes on the sync root's volume.
     fn free_space(&mut self) -> FsResult<u64>;
 }

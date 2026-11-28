@@ -5,12 +5,15 @@
 //! rename is durable only once the folder it entered is flushed, its
 //! removal of a file only once the folder it left is flushed, and
 //! `power_cut` undoes the ones that are not (as the simulator's disk and
-//! ext4's directory journal do). The simulator's disk (hearth-sync-sim) is the
+//! ext4's directory journal do). It also has a computer's trash (what the
+//! engine moved there, with the name and place it came from) with a switch
+//! for a volume that has none, and folders that stand for another volume
+//! mounted inside the root. The simulator's disk (hearth-sync-sim) is the
 //! full one, with every kind of power loss and per-OS behaviour.
 
 use std::collections::BTreeMap;
 
-use crate::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta};
+use crate::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta, TrashPlace};
 use crate::guarantees::DiskFile;
 use crate::ids::{FileId, Hash};
 use crate::names::{LocalName, LocalPath, NameKey, VolumeRules, name_key};
@@ -54,6 +57,20 @@ impl Unflushed {
     }
 }
 
+/// One file the engine moved into the computer's trash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashedFile {
+    /// Its real place under the sync root, as the trash records it (what
+    /// the person sees there, and where Restore puts it).
+    pub original: LocalPath,
+    /// The engine's temporary name it was moved from.
+    pub from: LocalPath,
+    /// Its bytes.
+    pub bytes: Vec<u8>,
+    /// Its identity, unchanged by the move.
+    pub file_id: FileId,
+}
+
 #[derive(Clone, Debug)]
 struct Inode {
     content: Content,
@@ -94,6 +111,22 @@ pub struct FakeFs {
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
     unflushed: Vec<Unflushed>,
+    /// The computer's trash: what `move_to_system_trash` moved there,
+    /// oldest first. Outside the sync root, so the scanner never sees it.
+    pub trash: Vec<TrashedFile>,
+    /// When set, the volume has no trash: `move_to_system_trash` answers
+    /// `NoTrash` with these words and moves nothing.
+    pub no_trash: Option<String>,
+    /// Folders that stand for another volume mounted inside the root: a
+    /// rename or an exchange between a name at or below one of them and a
+    /// name outside it answers `CrossVolume`, as EXDEV does.
+    pub other_volume: Vec<LocalPath>,
+    /// Changes a file's bytes in place as a program that held it open
+    /// would, right after the engine's call of this name succeeded (for a
+    /// rename or an exchange: the item now at its target), once. The times
+    /// move, as with any write. For tests of an edit that lands between
+    /// the engine's look at a file and its rename to a temporary name (I2).
+    pub edit_after_call: Option<(&'static str, Vec<u8>)>,
 }
 
 impl FakeFs {
@@ -124,7 +157,68 @@ impl FakeFs {
             fail_call: None,
             denied: Vec::new(),
             unflushed: Vec::new(),
+            trash: Vec::new(),
+            no_trash: None,
+            other_volume: Vec::new(),
+            edit_after_call: None,
         }
+    }
+
+    /// Applies `edit_after_call` when `call` just succeeded and moved the
+    /// item now at `at`.
+    fn edit_after(&mut self, call: &'static str, at: &LocalPath) {
+        if self
+            .edit_after_call
+            .as_ref()
+            .is_none_or(|(c, _)| *c != call)
+        {
+            return;
+        }
+        let Some((_, bytes)) = self.edit_after_call.take() else {
+            return;
+        };
+        if let Ok(Some(i)) = self.resolve(at) {
+            let t = self.now();
+            let n = self.inodes.get_mut(&i).expect("resolved");
+            n.content = Content::File(bytes);
+            n.mtime_ns = t;
+            n.ctime_ns = t;
+        }
+    }
+
+    /// The hashes of what is in the computer's trash (one of I1's places).
+    pub fn trash_hashes(&self) -> std::collections::BTreeSet<Hash> {
+        self.trash.iter().map(|t| Hash::of(&t.bytes)).collect()
+    }
+
+    /// Which volume a path is on, as `other_volume` says: the index of the
+    /// folder it is at or below, or none for the root's own volume.
+    fn volume_of(&self, path: &LocalPath) -> Option<usize> {
+        self.other_volume
+            .iter()
+            .position(|v| path.0.starts_with(&v.0))
+    }
+
+    /// `CrossVolume` when two names are on different volumes.
+    fn check_same_volume(&self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
+        if self.volume_of(a) == self.volume_of(b) {
+            Ok(())
+        } else {
+            Err(FsError::CrossVolume)
+        }
+    }
+
+    /// Whether a path is one of the engine's temporary places, the only
+    /// paths `remove_temp` and `move_to_system_trash` accept:
+    /// `.hearthsync/tmp/...` or a `.hearthtmp` name.
+    fn is_engine_temp(path: &LocalPath) -> bool {
+        let in_tmp = path.0.len() > 2
+            && path.0[0].0 == crate::names::ENGINE_DIR.as_bytes()
+            && path.0[1].0 == b"tmp";
+        in_tmp
+            || path
+                .file_name()
+                .is_some_and(|n| n.0.ends_with(crate::names::TEMP_SUFFIX.as_bytes()))
     }
 
     /// A power cut: every rename of the engine whose arrival folder was
@@ -618,6 +712,7 @@ impl Fs for FakeFs {
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.check_fault("rename_noreplace")?;
+        self.check_same_volume(from, to)?;
         let (fp, fname) = self.parent_of(from)?;
         let (real, i) = self.lookup(fp, &fname).ok_or(FsError::NotFound)?;
         let (tp, tname) = self.parent_of(to)?;
@@ -652,11 +747,13 @@ impl Fs for FakeFs {
         }
         self.touch_dir(fp);
         self.touch_dir(tp);
+        self.edit_after("rename_noreplace", to);
         Ok(())
     }
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
         self.check_fault("exchange")?;
+        self.check_same_volume(a, b)?;
         let (ap, an) = self.parent_of(a)?;
         let (bp, bn) = self.parent_of(b)?;
         let (ar, ai) = self.lookup(ap, &an).ok_or(FsError::NotFound)?;
@@ -669,6 +766,7 @@ impl Fs for FakeFs {
                 n.ctime_ns = t;
             }
         }
+        self.edit_after("exchange", a);
         Ok(())
     }
 
@@ -693,15 +791,45 @@ impl Fs for FakeFs {
 
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("remove_temp")?;
-        let engine_temp = path.0.first().is_some_and(|n| n.0 == b".hearthsync")
-            || path
-                .file_name()
-                .is_some_and(|n| n.0.ends_with(b".hearthtmp"));
         assert!(
-            engine_temp,
-            "remove_temp on a path not the engine's: {path:?}"
+            Self::is_engine_temp(path),
+            "remove_temp on a path not the engine's temporary places: {path:?}"
         );
         self.unlink(path)
+    }
+
+    fn move_to_system_trash(
+        &mut self,
+        temp: &LocalPath,
+        original: &LocalPath,
+    ) -> FsResult<TrashPlace> {
+        self.check_fault("move_to_system_trash")?;
+        assert!(
+            Self::is_engine_temp(temp),
+            "move_to_system_trash on a path not the engine's temporary places: {temp:?}"
+        );
+        if let Some(why) = &self.no_trash {
+            return Err(FsError::NoTrash(why.clone()));
+        }
+        let (p, name) = self.parent_of(temp)?;
+        let (real, item) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
+        let Content::File(bytes) = &self.inodes[&item].content else {
+            return Err(FsError::Io("not a file".into()));
+        };
+        let bytes = bytes.clone();
+        let file_id = self.meta_of(item).file_id;
+        // Durable on return: the folder it left is flushed, which also
+        // commits the engine's earlier renames into that folder.
+        self.dir_mut(p).remove(&real);
+        self.touch_dir(p);
+        self.unflushed.retain(|u| u.committed_by() != p);
+        self.trash.push(TrashedFile {
+            original: original.clone(),
+            from: temp.clone(),
+            bytes,
+            file_id,
+        });
+        Ok(TrashPlace(format!("trash/files/{}", self.trash.len())))
     }
 
     fn remove_held(&mut self, path: &LocalPath) -> FsResult<()> {

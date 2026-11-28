@@ -155,6 +155,18 @@ pub fn classify_fs(e: &FsError) -> Failure {
             "waiting for space: the disk is too full for this item".into(),
         ),
         FsError::RootUnavailable => Failure::Stop(StopReason::RootUnavailable),
+        // 3.7, R52: the item stays where it is, listed, until the person's
+        // Remove or a change of it.
+        FsError::NoTrash(why) => Failure::WaitForChange(
+            ProblemKind::NoTrash,
+            format!("the computer has no trash for this place: {why}"),
+        ),
+        // Finding 17: a volume mounted inside the sync root. The item is
+        // left where it is, listed (I10); nothing is copied across.
+        FsError::CrossVolume => Failure::WaitForChange(
+            ProblemKind::OtherVolume,
+            "on another volume than the sync root's engine folder; not synced".into(),
+        ),
     }
 }
 

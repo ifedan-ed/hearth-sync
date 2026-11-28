@@ -244,6 +244,28 @@ From a download's swap to the check of what it replaced (R24), the step
 runs whatever Hearth's picture became meanwhile: a change there sends a
 download back to the planner only before its swap.
 
+Taking a file away (3.7, R52). A removal from the disk takes the path of
+a replace without the new file: `Planned` (the look: the local picture,
+the base and Hearth's side as planned), `Swapping` (written before the
+rename to `.hearthsync/tmp/<op id>`), `Swapped` (examined there in the
+same step: anything but the synced content, or a Hearth side no longer
+the one planned on, goes back to its name, or beside it as a conflict
+copy when the name was taken, and the node is planned again). Both the
+download and the removal are in R24's window while something
+unexamined is under the temporary name; a single fault there keeps the
+file under that name and tries again, never moving it elsewhere. The
+synced content is then removed where Hearth keeps it (a replace on a
+mount with versions or by an identical content; a removal whose entry
+left by a `trashed` marker, R37, or whose entry's current file holds the
+same content) and otherwise moved to the computer's trash, as the
+journalled state `Trashing`. A refusal of the trash undoes the step
+(`Restoring`: a removal's file renamed back, written down first; a
+replace swapped back and the downloaded file dropped), and the item is
+listed `no_trash` until it or Hearth's side changes, or the person
+chooses Remove, after which that one removal unlinks. A trash fault that
+passes (I/O) is retried with the backoff; what waits meanwhile is the
+synced content.
+
 A pass that ends in a change of the store alone (a `Record`: a split, a
 merge, an agreement) commits the decisions it made before that record
 first and the record after them, so a node the record changes stays
@@ -462,8 +484,9 @@ links, never through them).
 | `rename_noreplace` | Atomic. `Exists` when the target name is taken, under whatever the volume holds as the same name. Works for files and folders, between any two folders under the root (the holding area included). `NotFound` when the source or the target's folder is missing. The engine never asks it to rename an item onto another spelling of its own name; it goes through a temp name for that. |
 | `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
 | `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. |
-| `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path. The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
+| `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path (the test kit's fake asserts it). The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
 | `remove_held` | Unlinks one file under `.hearthsync/held`. An implementation refuses any other path. |
+| `move_to_system_trash` | Moves one examined file from the engine's temporary name (`temp`, under `.hearthsync/tmp` or a `.hearthtmp` name; any other path refused) into the computer's own trash, recording `original`, its real path, so the trash shows its real name and folder and Restore puts it back there (freedesktop.org `.trashinfo`; the place macOS and Windows record). Moved, never copied: by a rename on its own volume that replaces nothing in the trash. Durable on return (the trash's record and the file in it flushed, the folder it left flushed). On any error the file is still at `temp`. Never a permanent delete: no trash for the place, or a system that would delete instead of trashing, is `NoTrash` with nothing moved. Returns where the file went (`TrashPlace`, for the person). Any renaming a system needs for the trash to show the real name is the implementation's own. |
 | `free_space` | Bytes this user may still write on the root's volume. |
 
 `Meta`: `file_id` is the volume's own identity of the item (volume and
@@ -481,6 +504,8 @@ Errors by class, which is what the engine acts on:
 | `InUse`, `Io(text)` | a sharing violation; anything else, with the system's words | tries again with backoff |
 | `NoSpace` | disk or quota full | the item waits for space, listed `NoSpace`; the engine goes on |
 | `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
+| `NoTrash(text)` | `move_to_system_trash` only: the computer has no trash for this place | undoes the step (the file back at its name; a replace swapped back) and lists the item `no_trash`, until a change or the person's Remove (`Engine::remove_without_trash`) |
+| `CrossVolume` | a rename or exchange between two volumes (EXDEV) | lists the item `OtherVolume` and leaves it where it is (I10) |
 
 What the test kit's fake disk does silently and a real one must do
 itself: flush for real (the fake's `sync_*` only check the path);
