@@ -191,7 +191,9 @@ pub struct History {
     /// (`fault <device> no-trash`; it lasts to the end of the run).
     no_trash: BTreeSet<String>,
     /// (device, from, to) of every rename or move a person carried out on
-    /// a device, in the run's order, paths in NFC: the way back from an
+    /// a device, and of every move an engine made of a synced item there
+    /// ([`History::note_engine_moves`]), in the run's order, paths in
+    /// NFC: the way back from an
     /// item's present place on the disk to the places it had before, for
     /// a rule that needs the synced row of that very item (R52's
     /// `no_trash`, seed 7525). A disk knows no ids, so this is the one
@@ -271,13 +273,78 @@ impl History {
                     rows,
                 });
             }
+            Event::Engine { device, .. } => self.note_engine_moves(device, before, after),
             _ => {}
+        }
+    }
+
+    /// The moves an engine step made of the device's synced items, read
+    /// from the synced tree, whose rows carry Hearth's ids (R50): a row
+    /// whose entry is at another path after the step, while the disk has
+    /// the item there, is the item moved by the engine (following
+    /// Hearth's rename, 3.5 row C). Kept with the person's renames, so
+    /// that the way back from an item's place reaches its rows across a
+    /// move of a folder above it too (seed 16900: the person renamed a
+    /// file Hearth had made a folder behind its back and then its folder;
+    /// the engine followed Hearth's rename of that folder, and the file,
+    /// listed `no_trash`, was no longer found by its row). Only the top of
+    /// what moved is noted: what is below it moves with it.
+    fn note_engine_moves(&mut self, device: &str, before: &Snapshot, after: &Snapshot) {
+        let (Some(b), Some(a)) = (before.devices.get(device), after.devices.get(device)) else {
+            return;
+        };
+        if b.synced == a.synced {
+            return;
+        }
+        let now: std::collections::BTreeMap<EntryId, &String> =
+            a.synced.ids.iter().map(|(p, id)| (*id, p)).collect();
+        let mut moves: Vec<(String, String, String)> = Vec::new();
+        for (r1, id) in &b.synced.ids {
+            let Some(r2) = now.get(id) else { continue };
+            if *r2 == r1 {
+                continue;
+            }
+            // Moved along with the folder above it: that folder's move
+            // carries it.
+            let (p1, p2) = (parent_path(r1), parent_path(r2));
+            if p1 != p2
+                && b
+                    .synced
+                    .id_at(p1)
+                    .is_some_and(|pid| now.get(&pid).is_some_and(|q| q.as_str() == p2))
+            {
+                continue;
+            }
+            // Where the item stood on the disk before: the place whose
+            // way back reaches the row.
+            let Some(from) = b
+                .tree
+                .entries
+                .keys()
+                .map(|p| nfc_path(p))
+                .find(|p| self.earlier_places(device, p).iter().any(|q| q == r1))
+            else {
+                continue;
+            };
+            let to = (*r2).clone();
+            if from != to && a.tree.entries.keys().any(|p| nfc_path(p) == to) {
+                moves.push((from, to, r1.clone()));
+            }
+        }
+        for (from, to, row) in moves {
+            let rows = rows_at_or_below(&b.synced, &row);
+            self.renames.push(Rename {
+                device: device.to_string(),
+                from,
+                to,
+                rows,
+            });
         }
     }
 
     /// The places the device item now at `path` had on `device`'s disk:
     /// `path` itself (in NFC) first, then each earlier place, walking the
-    /// person's renames back from the latest. Every place returned is one
+    /// person's renames and the engine's moves back from the latest. Every place returned is one
     /// this very item had at some moment of the run (an engine's own move
     /// between two renames may put the item's row at any of them, so a
     /// rule looks at all), never a place of another item.

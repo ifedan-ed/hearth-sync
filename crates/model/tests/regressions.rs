@@ -5167,3 +5167,213 @@ fn seed_16281_companion_without_the_rename_a_third_copy_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// Seed 16714 (I10 reported rightly; the review of 2026-11-28, finding
+/// 3; seed 16900 of that span failed the same way and its unshrunk run
+/// passes now too). A stand-in fault. The web edited 51 files of `d11`
+/// (Lap paused for the mass change), Lap lost its trash, and the web
+/// renamed `d11` to `x.hearthtmp`, a name outside sync: for Lap the folder
+/// and its files are deleted (R21 part 2). Hearth's versions kept the old
+/// content of each entry, so Lap may unlink them (R52: `no_trash` only
+/// where "Hearth keeps nothing of what leaves"). The stand-in asked what
+/// Hearth kept by the id the merge gives the device's item under an
+/// ignored name, not by the entry it stands for, found nothing, and
+/// listed `d11/n5` `no_trash`. It asks by the entry now (`Dev::entry_of`).
+const SEED_16714: &str = r#"
+hearth-sync-scenario 1
+seed 16714
+device "Lap" ext4 -18000
+---
+web mkdir "d11"
+web create "d11/n2" c10
+web create "d11/n3" c11
+web create "d11/n4" c12
+web create "d11/n5" c13
+web create "d11/n6" c22
+web create "d11/n7" c23
+web create "d11/n8" c24
+web create "d11/n9" c25
+web create "d11/n10" c26
+web create "d11/n11" c27
+web create "d11/n12" c28
+web create "d11/n13" c29
+web create "d11/n14" c30
+web create "d11/n15" c31
+web create "d11/n16" c32
+web create "d11/n17" c33
+web create "d11/n18" c34
+web create "d11/n19" c35
+web create "d11/n20" c36
+web create "d11/n21" c37
+web create "d11/n22" c38
+web create "d11/n23" c39
+web create "d11/n24" c40
+web create "d11/n25" c41
+web create "d11/n26" c42
+web create "d11/n27" c43
+web create "d11/n28" c44
+web create "d11/n29" c45
+web create "d11/n30" c46
+web create "d11/n31" c47
+web create "d11/n32" c48
+web create "d11/n33" c49
+web create "d11/n34" c50
+web create "d11/n35" c51
+web create "d11/n36" c52
+web create "d11/n37" c53
+web create "d11/n38" c54
+web create "d11/n39" c55
+web create "d11/n40" c56
+web create "d11/n41" c57
+web create "d11/n42" c58
+web create "d11/n43" c59
+web create "d11/n44" c60
+web create "d11/n45" c61
+web create "d11/n46" c62
+web create "d11/n47" c63
+web create "d11/n48" c64
+web create "d11/n49" c65
+web create "d11/n50" c66
+web create "d11/n51" c67
+web edit "d11/n2" c70
+web edit "d11/n3" c71
+web edit "d11/n4" c72
+web edit "d11/n5" c73
+web edit "d11/n6" c82
+web edit "d11/n7" c83
+web edit "d11/n8" c84
+web edit "d11/n9" c85
+web edit "d11/n10" c86
+web edit "d11/n11" c87
+web edit "d11/n12" c88
+web edit "d11/n13" c89
+web edit "d11/n14" c90
+web edit "d11/n15" c91
+web edit "d11/n16" c92
+web edit "d11/n17" c93
+web edit "d11/n18" c94
+web edit "d11/n19" c95
+web edit "d11/n20" c96
+web edit "d11/n21" c97
+web edit "d11/n22" c98
+web edit "d11/n23" c99
+web edit "d11/n24" c100
+web edit "d11/n25" c101
+web edit "d11/n26" c102
+web edit "d11/n27" c103
+web edit "d11/n28" c104
+web edit "d11/n29" c105
+web edit "d11/n30" c106
+web edit "d11/n31" c107
+web edit "d11/n32" c108
+web edit "d11/n33" c109
+web edit "d11/n34" c110
+web edit "d11/n35" c111
+web edit "d11/n36" c112
+web edit "d11/n37" c113
+web edit "d11/n38" c114
+web edit "d11/n39" c115
+web edit "d11/n40" c116
+web edit "d11/n41" c117
+web edit "d11/n42" c118
+web edit "d11/n43" c119
+web edit "d11/n44" c120
+web edit "d11/n45" c121
+web edit "d11/n46" c122
+web edit "d11/n47" c123
+web edit "d11/n48" c124
+web edit "d11/n49" c125
+web edit "d11/n50" c126
+web edit "d11/n51" c127
+web edit "d11/n5" c129
+fault "Lap" no-trash
+web rename "d11" "x.hearthtmp"
+confirm "Lap"
+settle
+"#;
+
+#[test]
+fn seed_16714_what_hearths_versions_kept_is_not_listed_no_trash() {
+    passes_text(SEED_16714.trim_start());
+    let sc = Scenario::parse(SEED_16714.trim_start()).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    let lap = last.device("Lap").expect("Lap");
+    assert!(
+        !lap.listed.values().any(|code| code == "no_trash"),
+        "{:?}",
+        lap.listed
+    );
+}
+
+/// Seed 16900 (I10 reported wrongly; found beside the review's finding
+/// 3). A checker fault. Hearth made `d1/f5.txt` a folder behind its back
+/// (R37: Hearth keeps nothing of the file); offline, Lap's person renamed
+/// the file to `d1/\u{200f}rtl`, lost the trash, and renamed `d1` to `d8`,
+/// while the web renamed `d1` to `d9`. Lap follows Hearth's rename (row
+/// C) and keeps the file, listed `no_trash` (3.7, R52). `History` knew
+/// only the person's renames, so from `d9/\u{200f}rtl` no way led back to
+/// the file's row: the engine's own move of `d8` was missing. It takes
+/// note of the engine's moves of synced items now, read from the synced
+/// tree's ids (`History::note_engine_moves`).
+const SEED_16900: &str = r#"hearth-sync-scenario 1
+seed 16900
+device "Lap" ext4 +46800
+---
+web mkdir "d1"
+web create "d1/f4.txt" c2
+web create "d1/f5.txt" c3
+settle
+fault "Lap" offline
+admin backend-retype "d1/f5.txt" c6
+"Lap" rename "d1/f5.txt" "d1/\u{200f}rtl"
+fault "Lap" no-trash
+"Lap" rename "d1" "d8"
+web rename "d1" "d9"
+fault "Lap" online
+confirm "Lap"
+settle
+"#;
+
+#[test]
+fn seed_16900_a_no_trash_file_is_followed_through_the_engines_move_of_its_folder() {
+    passes_text(SEED_16900);
+    let sc = Scenario::parse(SEED_16900).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    let lap = last.device("Lap").expect("Lap");
+    assert_eq!(
+        lap.listed
+            .get(&hearth_sync_model::trace::ListedAt::Device(
+                "d9/\u{200f}rtl".into()
+            ))
+            .map(String::as_str),
+        Some("no_trash")
+    );
+}
+
+/// Seed 16900's companion: the same run, but Hearth's writes kept the
+/// file's content for its entry; the `no_trash` listing is then untrue,
+/// followed through the engine's move as well.
+#[test]
+fn seed_16900_companion_a_no_trash_listing_hearth_kept_is_reported() {
+    let sc = Scenario::parse(SEED_16900).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let entry = t.start.devices["Lap"]
+        .synced
+        .id_at("d1/f5.txt")
+        .or_else(|| {
+            t.steps
+                .iter()
+                .find_map(|s| s.after.devices["Lap"].synced.id_at("d1/f5.txt"))
+        })
+        .expect("the file's entry");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.kept.entry(entry).or_default().insert("c3".into());
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}

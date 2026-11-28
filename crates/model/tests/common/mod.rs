@@ -1431,6 +1431,11 @@ impl World {
                     d.aliases.insert(*new, *old);
                 }
             }
+            // (The round's own copy too: what Hearth kept of an item is
+            // asked by the entry it stands for, seed 16714.)
+            for (old, new) in &s.renumbered_base {
+                dev.aliases.insert(*new, *old);
+            }
         }
         Self::adopt_identities(name, &mut self.devs, &mut dev, &s);
         self.mutate(&dev, &mut s);
@@ -3137,8 +3142,13 @@ impl World {
             let Some(path) = dev.tree.path(*id).map(|p| p.join("/")) else {
                 continue;
             };
+            // Asked of the entry the item stands for, also where Hearth
+            // moved it under a name outside sync and the merge gave the
+            // device's item an id of its own (seed 16714: the web renamed
+            // the folder to an ignored name, and Hearth's versions kept
+            // the old content of that entry; listed `no_trash`, untrue).
             if after.contains(h)
-                || !self.hearth_keeps_nothing(*id, h, replace)
+                || !self.hearth_keeps_nothing(dev.entry_of(*id), h, replace)
                 || dev.remove_allowed.contains(&nfc(&path))
             {
                 continue;
@@ -3253,7 +3263,7 @@ impl World {
                     has_trash
                         && !stays.contains(h)
                         && this.mutant != Mutant::UnlinksWhereHearthKeepsNothing
-                        && this.hearth_keeps_nothing(*id, h, replace)
+                        && this.hearth_keeps_nothing(dev.entry_of(*id), h, replace)
                 })
                 .filter_map(|(id, h)| at.path(*id).map(|p| (p.join("/"), h.clone())))
                 .collect::<Vec<_>>()
@@ -3496,15 +3506,23 @@ impl Dev {
     fn synced_with_ids(&self) -> PathTree {
         let mut t = self.base.to_paths_with_ids();
         for id in t.ids.values_mut() {
-            // Each alias points to an older id; a chain ends.
-            for _ in 0..=self.aliases.len() {
-                match self.aliases.get(id) {
-                    Some(old) => *id = *old,
-                    None => break,
-                }
-            }
+            *id = self.entry_of(*id);
         }
         t
+    }
+
+    /// The Hearth entry node `id` stands for: itself, or through the
+    /// merge's renumbering the entry its synced row still names (R50,
+    /// R21 part 2).
+    fn entry_of(&self, mut id: NodeId) -> NodeId {
+        // Each alias points to an older id; a chain ends.
+        for _ in 0..=self.aliases.len() {
+            match self.aliases.get(&id) {
+                Some(old) => id = *old,
+                None => break,
+            }
+        }
+        id
     }
 }
 
