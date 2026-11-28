@@ -6,6 +6,61 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-28: the first sync again, and the engine's own step (core-fix)
+
+How: crates/store/tests/budgets.rs in release, in the capped container
+(4 CPUs), on the shared build server (20 cores). The load average is
+given with each run; it moved between 13 and 32 while these ran.
+
+The planner at a million entries (`store_and_planner_at_a_million_
+entries`, on 32ebcf1; load 31.7 before, 27.1 after):
+
+| | Figure |
+| --- | --- |
+| build of the synced tree | 54.0 s |
+| database size (file and WAL) (budget 300 MB) | 474 MB |
+| planner, 1,000,000 nodes, 100 changed (budget 50 ms) | 5.5 ms |
+| the same with 100 items missing, not yet confirmed | 12.3 ms |
+| confirmation's index check, 100 missing items | 5.6 ms |
+| planner, first sync of 1,000,000 nodes (budget 60 s) | 52.3 s: met |
+| memory idle after the build (budget 150 MB) | 14 MB |
+| memory peak over the run (budget 400 MB) | 16 MB |
+
+The first-sync figure is one planning pass over a million nodes, the
+budget's measure; it never calls `step`, so how often a step reads the
+journal (the review's note 30) cannot explain the earlier 63 to 66 s:
+that was the load. The step was measured on its own instead, with a new
+benchmark (`engine_first_sync`): Hearth holds 5,000 files in folders of
+100, the disk nothing, and the engine runs to idle on the SQLite store
+(25,117 steps every time: the run is deterministic).
+
+| | before (32ebcf1) | after |
+| --- | --- | --- |
+| on disk, per step (load 24.9 / 17.3) | 6,264 us | 5,595 us |
+| database in memory, per step (load 18.4 / 16.1) | 3,682 us | 2,961 us |
+| in memory, at most 50 operations in flight (load 15.0) | 1,029 us | |
+
+What it shows:
+
+- A step's cost grows with the journal's size: with 50 operations in
+  flight it is a third of what it is with the setting's 1,000. The review
+  was right that the journal is read whole several times a step: at the
+  top of every step twice for R24's window, then again to choose the
+  next operation (`op_work`), and when idle for the next timer. The two
+  reads for the window are now one (`Engine::window`): 11 % less per
+  step on disk, 20 % in memory.
+- The durable commit of each step costs about 2.6 ms here (the on-disk
+  figure less the in-memory one): `synchronous=FULL`, one fsync per
+  step, as I11 asks.
+- The test kit's disk and Hearth add their own cost (the fake disk sums
+  its files to answer free space), so these are for comparing the engine
+  with itself, not a budget's figure. At about 28 ms a file, a first
+  sync of a million files would take hours: the choice of the next
+  operation by an index instead of a whole read of the journal, and
+  fewer durable commits per file, are the next speed work (both change a
+  public trait or a durability point, so they are decisions for the
+  owner and the lead; docs/progress.md lists them).
+
 ## 2026-11-27: missing, not yet confirmed
 
 How: crates/store/tests/budgets.rs (release, a million entries, the

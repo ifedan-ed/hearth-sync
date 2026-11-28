@@ -2,6 +2,88 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: core-fix is ready for review (core-fix)
+
+Head: the commit that adds this entry. Built against the plan at Hearth
+main 79c1a8ac (read at bf045a74, which holds it) and the contract (m) at
+8cf3ad8e; `CONTRACT` not moved (the lead moves it at the merge).
+
+The proof, on this tree (target/final-proof.log in the worktree, not
+committed): `cargo fmt --all --check` clean; clippy as
+.forgejo/workflows/ci.yml runs it (`--workspace --all-targets --locked
+-- -D warnings`) clean; the pedantic group on core and store, no warning;
+every core test (374) and the store's (16 contract tests, the crash test);
+the random-run properties at PROPTEST_CASES=20000, all 26. The first sync
+of a million entries again: 52.3 s against 60 s (docs/performance.md,
+2026-11-28, with the load), and the engine's own step measured for the
+first time (the same entry).
+
+Done on this branch since 9bb3836, each with its named tests (the entries
+below): E39 on the slow timer (aa3802a), E40 (e94e4cd), E38 in the
+device's order and E41's seed ruled (4f36c8d), E44 (a476473), E43
+(3406ca9), E45 (e61a537), E46 (95c2e73), finding 15 (0170dfe), E47
+(32ebcf1), the step's journal reads (this commit). Replayed on sim-fix by
+the simulator's author with 95c2e73 merged: E38, E40, E43, E44, E45 pass
+every judge; E46 every judge but the model's (MR-E46, the model's own).
+
+Public changes crates/fs, crates/remote, crates/sim and crates/cli must
+follow (all of the branch, from ebd7f92 on):
+
+- `Fs::may_write_in(dir) -> FsResult<bool>` (E39, E47): the folder's
+  permission read, never a probe write (`access(2)` `W_OK | X_OK`;
+  Windows: the rights to add a file and delete a child).
+- `VolumeRules::forms_distinct` (E40): true for ext4, btrfs, xfs; false
+  for APFS, HFS+, NTFS, FAT; the file system crate probes it.
+- The read-only listing of a new item begins `read_only_create:`
+  (`plan::READ_ONLY_CREATE`); on a volume holding both spellings the
+  device's other spelling is listed by its path (E40).
+- More public functions are `#[must_use]`; `# Errors` and `# Panics` are
+  written on the traits (finding 15). The conformance suite's
+  `Rng::index`.
+- The test kit: `FakeFs::read_only`, `FakeFs::may_write_in`.
+- From before this session (the entry "where core-fix stands"):
+  `ProblemKind::InUse`, `FakeFs::locked`, `fs::Meta::birth_ns`,
+  `LocalRow::birth_ns`, `FakeFs::birth_times`, `mkdir_reusing_id`,
+  `file_id_at`, `store::MetaKey::SessionTag` and `store::session_tag_of_
+  marker` (schema 10), `Remote::ack`, `Store::problem`,
+  `PauseReason::Forbidden`, `failure::StopReason::Forbidden`,
+  `failure::classify_feed`, the parameter `root_ours` of `guarantees::
+  i6_no_deletion_from_missing_root`, `FakeRemote::acks`, `listing_skips`,
+  paging by id, its section 13, `relocate`; the fake disk's times on
+  truncate and exchange.
+
+Decisions left to the owner (with the lead):
+
+1. The engine's step at scale (docs/performance.md, 2026-11-28): a step
+   reads the whole journal to choose the next operation, and commits
+   durably once; at the setting's 1,000 operations in flight that is
+   about 5.6 ms a step on this server, hours for a first sync of a
+   million files. Two changes would bring it down, neither made here:
+   the next operation chosen by an indexed query of the store (a new
+   `Store` method, every store and the conformance suite with it), and
+   fewer durable commits per file (a transfer's chunks recorded less
+   often, which moves I11's resume points: a durability decision).
+2. E44's narrow case: a mount whose id another mount takes in the window
+   after a lost database and before its folder is read is listed
+   `NotSelected` once read, not `no_longer_shared`.
+
+For the merge:
+
+- The independent review of the whole diff against the contract (8cf3ad8e)
+  and the 13 guarantees, by a second helper (AGENTS.md), and its findings
+  answered.
+- crates/fs implements `Fs::may_write_in` and probes `forms_distinct`;
+  sim-fix already answers `may_write_in` from its faults (its author).
+- The simulator's seeds replayed after the merge (E38 to E47); E46's
+  model fault and E41's model I10 (a listing kept past its reason) are
+  the model author's.
+- Clippy's pedantic group moves into `[workspace.lints.clippy]` with the
+  model's merge (the lead), with fs, remote and ffi's few warnings.
+- A later change of the case-folding tables changes the stored name keys
+  and needs a migration once real databases exist (finding 19).
+- README, AGENTS.md, the Hearth roadmap and docs/todo.md updated at the
+  merge (the lead's, per AGENTS.md).
+
 ## 2026-11-28, late night: E47, a removal the disk refused (core-fix)
 
 From the simulator (seed e47-a-removal-the-disk-denied-is-not-tried-

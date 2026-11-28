@@ -380,26 +380,39 @@ impl<S: Store> Engine<S> {
     /// disk refused a step), the engine is idle until then.
     pub(super) fn start_window(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let now = env.clock.now_ns();
-        if let Some(op) = self.window_op(now)? {
-            self.run_op(env, op)?;
-            return Ok(true);
-        }
-        if self.store.ops()?.iter().any(is_in_window) {
-            return Ok(false);
+        match self.window(now)? {
+            Window::Due(op) => {
+                self.run_op(env, op)?;
+                return Ok(true);
+            }
+            Window::Waiting => return Ok(false),
+            Window::Clear => {}
         }
         self.stage = Stage::Hello;
         Ok(true)
     }
 
-    /// The first runnable download caught between its swap and its check
-    /// (R24): the replaced file may be under the operation's temporary
-    /// name. The engine steps such an operation before anything else.
-    pub(super) fn window_op(&self, now: i64) -> EngineResult<Option<crate::tree::OpRow>> {
-        Ok(self
-            .store
-            .ops()?
-            .into_iter()
-            .find(|o| is_in_window(o) && o.next_try_ns.is_none_or(|t| t <= now)))
+    /// What the journal holds between a swap and its check (R24): the
+    /// replaced file may be under the operation's temporary name, and the
+    /// engine steps such an operation before anything else, or, while one
+    /// waits for its retry, does nothing else. One read of the journal
+    /// answers both (it is read whole, so a step reads it as few times as
+    /// it can: docs/performance.md, 2026-11-28).
+    pub(super) fn window(&self, now: i64) -> EngineResult<Window> {
+        let mut waiting = false;
+        for o in self.store.ops()? {
+            if is_in_window(&o) {
+                if o.next_try_ns.is_none_or(|t| t <= now) {
+                    return Ok(Window::Due(o));
+                }
+                waiting = true;
+            }
+        }
+        Ok(if waiting {
+            Window::Waiting
+        } else {
+            Window::Clear
+        })
     }
 
     /// Moves a file the engine will not examine further into
@@ -587,6 +600,16 @@ impl<S: Store> Engine<S> {
         let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
         self.orphan_retry_ns = Some(now.saturating_add(ms.saturating_mul(1_000_000)));
     }
+}
+
+/// What the journal holds in R24's window (`Engine::window`).
+pub(super) enum Window {
+    /// Nothing between a swap and its check.
+    Clear,
+    /// An operation there, due now: it is stepped first.
+    Due(crate::tree::OpRow),
+    /// An operation there waits for its retry: nothing else runs.
+    Waiting,
 }
 
 /// Whether an operation is between its swap and its check: a download, or

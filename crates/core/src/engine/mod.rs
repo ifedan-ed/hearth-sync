@@ -550,12 +550,13 @@ impl<S: Store> Engine<S> {
         // any other work, a request included. One whose step the disk
         // refused waits for its retry, and so does everything else: no
         // request, scan or other operation comes before its check.
-        if let Some(op) = self.window_op(now)? {
-            self.run_op(env, op)?;
-            return Ok(true);
-        }
-        if self.store.ops()?.iter().any(startup::is_in_window) {
-            return Ok(false);
+        match self.window(now)? {
+            startup::Window::Due(op) => {
+                self.run_op(env, op)?;
+                return Ok(true);
+            }
+            startup::Window::Waiting => return Ok(false),
+            startup::Window::Clear => {}
         }
         self.fire_timers(now, env)?;
         if self.next_space_check_ns.is_some_and(|t| t <= now) {
