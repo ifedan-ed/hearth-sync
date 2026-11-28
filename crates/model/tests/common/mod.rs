@@ -96,8 +96,9 @@ pub(crate) enum Mutant {
     /// 3.17, R1 (b): never ends a count after a quiet day, so it pauses
     /// for deletes a day apart that are not a mass change.
     MassCountIgnoresQuietDay,
-    /// 3.11: takes a confirmation given where no pause waits as an
-    /// answer to the next pause, and so deletes many files unasked.
+    /// 3.11: takes a confirmation given where no pause waits as a
+    /// standing answer, kept also when another device's write brings new
+    /// input, and so deletes many files unasked.
     TakesConfirmationAhead,
     /// 3.11: pauses before any round that deletes or overwrites a file,
     /// however few: a pause not due.
@@ -672,10 +673,18 @@ impl World {
                 if let Some(d) = self.devs.get_mut(device)
                     && answers
                 {
-                    d.mass.approval = Some(MassApproval {
-                        base: d.base.clone(),
-                        counted: BTreeMap::new(),
-                    });
+                    // Only the answer to a mass-change pause approves a
+                    // plan of deletes and overwrites; confirming a replaced
+                    // root approves none (the review of 2026-11-28, finding
+                    // 8). (The mutant confirms ahead, where nothing waits.)
+                    let mass = d.paused.as_deref() == Some("mass_change")
+                        || (d.paused.is_none() && self.mutant == Mutant::TakesConfirmationAhead);
+                    if mass {
+                        d.mass.approval = Some(MassApproval {
+                            base: d.base.clone(),
+                            counted: BTreeMap::new(),
+                        });
+                    }
                     if d.root == RootState::Replaced {
                         // "Go on" with a replaced root: a new, empty root;
                         // nothing is deleted anywhere (the model's reading,
@@ -1600,7 +1609,17 @@ impl World {
         let server_before = self.server.clone();
         // A write refused for its epoch ends the round: its operation is
         // dropped, and the next round resyncs (sync-api 6.8, 8.1).
-        let Some(uploads) = self.push_to_server(name, &s) else {
+        let pushed = self.push_to_server(name, &s);
+        // A write of this device that changed Hearth is new input for
+        // every other device: a plan approved there ends, and what follows
+        // is counted afresh (R1, the review of 2026-11-28, finding 7).
+        if self.server != server_before && self.mutant != Mutant::TakesConfirmationAhead {
+            let others: Vec<String> = self.devs.keys().filter(|d| *d != name).cloned().collect();
+            for other in others {
+                self.end_confirmations(Some(&other));
+            }
+        }
+        let Some(uploads) = pushed else {
             self.count_round(name, &dev.tree, &server_before);
             return true;
         };

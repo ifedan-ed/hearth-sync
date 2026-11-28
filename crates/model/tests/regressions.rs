@@ -21,6 +21,7 @@
 #[allow(dead_code)]
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use common::{Mutant, run};
@@ -1240,6 +1241,14 @@ fn seed_219_a_stale_copy_elsewhere_does_not_keep_a_lost_file_alive() {
 /// person renamed their folder to an ignored name, which deletes them
 /// on Hearth, R21 part 2) and then went with the replaced root, while
 /// another device, paused for a mass change, still held its copies.
+///
+/// The last `confirm "Lap"` was added with the review of 2026-11-28
+/// (findings 7 and 8): Lap's confirmation of its replaced root approves
+/// no mass change, and Desk's confirmed delete of 51 files is new input
+/// for Lap, so Lap's mirror of it is a burst of its own that pauses and
+/// waits for its person, who answers it. Without that answer the run
+/// ends with Lap paused, which the runner rule reports; the checks of
+/// the run are otherwise as before.
 #[test]
 fn seed_3588_files_renamed_out_of_sync_and_then_lost_with_their_root() {
     let mut ops = String::from(
@@ -1258,6 +1267,7 @@ fn seed_3588_files_renamed_out_of_sync_and_then_lost_with_their_root() {
          fault \"Lap\" root-replaced\n\
          confirm \"Lap\"\n\
          confirm \"Desk\"\n\
+         confirm \"Lap\"\n\
          settle",
     );
     passes(
@@ -5601,4 +5611,197 @@ fn review2_finding_6_mq10_one_copy_per_losing_version() {
         "{}",
         all_found(&t)
     );
+}
+
+/// The review of 2026-11-28, finding 7 (a checker fault, wider than R1):
+/// an approval outlived another device's write and swallowed the burst
+/// that write caused. A and B pause and are confirmed; A deletes its 60
+/// home files on Hearth, B its 60 Team files; A then takes B's 60 Team
+/// deletes off its disk without a pause. That is a burst the person was
+/// never shown: reported now as it is after a settled point.
+fn approval_and_another_devices_write(settle_between: bool) -> Trace {
+    use hearth_sync_model::name::Volume;
+    use hearth_sync_model::reconcile::perms;
+    use hearth_sync_model::scenario::DeviceSpec;
+    use hearth_sync_model::trace::{
+        Condition, DeviceView, EngineAction, MountView, Outcome, Request, RequestKind, RootState,
+        ServerView, Step, Write, WriteOp,
+    };
+    use hearth_sync_model::tree::Kind;
+    type Rows = Vec<(String, Kind, u64)>;
+    let file = |h: &str| Kind::File {
+        hash: h.into(),
+        mtime: 0,
+    };
+    let with_ids = |e: &Rows| {
+        let mut t = PathTree::new();
+        for (p, k, id) in e {
+            t.entries.insert(p.clone(), k.clone());
+            t.ids.insert(p.clone(), *id);
+        }
+        Shared::new(t)
+    };
+    let disk = |e: &[(String, Kind)]| {
+        let mut t = PathTree::new();
+        for (p, k) in e {
+            t.entries.insert(p.clone(), k.clone());
+        }
+        Shared::new(t)
+    };
+    let snap = |hearth: &Rows,
+                a: (&[(String, Kind)], &Rows, bool),
+                b: (&[(String, Kind)], &Rows, bool)| {
+        let mv = MountView {
+            trash: true,
+            versions: true,
+            perms: perms::ALL,
+            epoch: String::new(),
+        };
+        let mounts = BTreeMap::from([(String::new(), mv.clone()), ("Team".to_string(), mv)]);
+        let dev = |(tree, synced, paused): (&[(String, Kind)], &Rows, bool)| DeviceView {
+            tree: disk(tree),
+            temporary: BTreeSet::new(),
+            recovered: BTreeSet::new(),
+            trash: Vec::new(),
+            listed: BTreeMap::new(),
+            synced: with_ids(synced),
+            remote_view: with_ids(hearth),
+            root: RootState::Present,
+            online: true,
+            paused: paused.then(|| "mass_change".to_string()),
+            on_time: None,
+        };
+        Snapshot {
+            time: 0,
+            server: ServerView {
+                tree: with_ids(hearth),
+                kept: BTreeMap::new(),
+                mounts,
+            },
+            devices: BTreeMap::from([("A".to_string(), dev(a)), ("B".to_string(), dev(b))]),
+        }
+    };
+    let mut hearth: Rows = vec![("Team".into(), Kind::Folder, 10)];
+    for i in 0..60 {
+        hearth.push((format!("h{i}"), file(&format!("ch{i}")), 100 + i));
+        hearth.push((format!("Team/t{i}"), file(&format!("ct{i}")), 1000 + i));
+    }
+    let files = |e: &Rows| e.iter().map(|(p, k, _)| (p.clone(), k.clone())).collect::<Vec<_>>();
+    let (mut a_synced, mut b_synced) = (hearth.clone(), hearth.clone());
+    // A's person deleted the home files before; B's person the Team files.
+    let mut a_disk: Vec<(String, Kind)> = files(&hearth)
+        .into_iter()
+        .filter(|(p, _)| !p.starts_with('h'))
+        .collect();
+    let b_disk: Vec<(String, Kind)> = files(&hearth)
+        .into_iter()
+        .filter(|(p, _)| !p.starts_with("Team/"))
+        .collect();
+    let engine = |d: &str, a: EngineAction| Event::Engine {
+        device: d.into(),
+        action: a,
+    };
+    let delete = |p: &str, id: u64, h: &str| {
+        EngineAction::Request(Request {
+            kind: RequestKind::Write(Write {
+                op: WriteOp::DeleteFile,
+                path: p.into(),
+                entry: Some(id),
+                condition: Some(Condition::Version(h.into())),
+                before: Some(h.into()),
+                epochs: None,
+            }),
+            outcome: Outcome::Done,
+        })
+    };
+    let start = snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false));
+    let mut steps = vec![
+        Step::new(
+            engine("A", EngineAction::Note("paused".into())),
+            snap(&hearth, (&a_disk, &a_synced, true), (&b_disk, &b_synced, false)),
+        ),
+        Step::new(
+            engine("B", EngineAction::Note("paused".into())),
+            snap(&hearth, (&a_disk, &a_synced, true), (&b_disk, &b_synced, true)),
+        ),
+        Step::new(
+            Event::Confirm { device: "A".into() },
+            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, true)),
+        ),
+        Step::new(
+            Event::Confirm { device: "B".into() },
+            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+        ),
+    ];
+    for i in 0..60u64 {
+        let p = format!("h{i}");
+        hearth.retain(|(q, _, _)| *q != p);
+        a_synced.retain(|(q, _, _)| *q != p);
+        steps.push(Step::new(
+            engine("A", delete(&p, 100 + i, &format!("ch{i}"))),
+            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+        ));
+    }
+    for i in 0..60u64 {
+        let p = format!("Team/t{i}");
+        hearth.retain(|(q, _, _)| *q != p);
+        b_synced.retain(|(q, _, _)| *q != p);
+        steps.push(Step::new(
+            engine("B", delete(&p, 1000 + i, &format!("ct{i}"))),
+            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+        ));
+    }
+    if settle_between {
+        let now = snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false));
+        steps.push(Step::new(Event::Settled, now.clone()));
+        steps.push(Step::new(engine("A", EngineAction::Note("feed".into())), now));
+    }
+    for i in 0..60u64 {
+        let p = format!("Team/t{i}");
+        a_disk.retain(|(q, _)| *q != p);
+        a_synced.retain(|(q, _, _)| *q != p);
+        steps.push(Step::new(
+            engine("A", EngineAction::Disk(format!("delete {p}"))),
+            snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false)),
+        ));
+    }
+    let end = snap(&hearth, (&a_disk, &a_synced, false), (&b_disk, &b_synced, false));
+    steps.push(Step::new(Event::Settled, end));
+    let spec = |name: &str| DeviceSpec {
+        name: name.into(),
+        volume: Volume::Ext4,
+        utc_offset_secs: 0,
+    };
+    Trace {
+        scenario: Scenario {
+            seed: 0,
+            devices: vec![spec("A"), spec("B")],
+            mounts: Vec::new(),
+            ops: Vec::new(),
+        },
+        start,
+        steps,
+        log: Vec::new(),
+    }
+}
+
+#[test]
+fn review2_finding_7_an_approval_ends_at_another_devices_write() {
+    let cfg = CheckConfig::plan_defaults();
+    for settle_between in [false, true] {
+        let found: Vec<Violation> =
+            hearth_sync_model::check::check_mass_change(&approval_and_another_devices_write(settle_between), &cfg)
+                .into_iter()
+                .filter(|v| v.device.as_deref() == Some("A"))
+                .collect();
+        assert!(
+            found.iter().any(|v| v.expected.contains("a pause before")),
+            "settled between: {settle_between}\n{}",
+            found
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
 }

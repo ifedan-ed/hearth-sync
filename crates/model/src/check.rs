@@ -4118,14 +4118,22 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
         match &step.event {
             Event::Engine { device, .. } => {
                 let before = trace.before(i);
-                // Another device's write changes what a paused device was
-                // asked about (seed 7728: a device that lost its database
-                // sent its files up again, and the confirmed delete had
-                // less left to do): its pause is not judged.
+                // Another device's write changes Hearth: for every other
+                // device that is new input, an outside event concerning
+                // it. What a paused device was asked about has changed
+                // (seed 7728: a device that lost its database sent its
+                // files up again, and the confirmed delete had less left
+                // to do), so its pause is not judged; and an approval
+                // answers the plan it was shown, so it ends here, and
+                // what the device does next is counted afresh (the review
+                // of 2026-11-28, finding 7: an approval of home's deletes
+                // let through, unasked, sixty Team deletes another device
+                // made meanwhile).
                 if *before.server.tree != *step.after.server.tree {
                     for (name, g) in &mut guards {
                         if name != device {
                             g.overtaken();
+                            g.outside_event(trace, name, cfg, &mut out);
                         }
                     }
                 }
@@ -4175,8 +4183,17 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     continue;
                 }
                 let g = guards.entry(device.clone()).or_default();
+                // Only the mass-change pause's confirmation approves a
+                // plan of deletes and overwrites (3.11, R1). Confirming a
+                // root or instance pause (R5, 3.11) approved no mass
+                // change: it is an outside event concerning the device,
+                // and ends no count (the review of 2026-11-28, finding 8).
+                if paused != Some("mass_change") {
+                    g.outside_event(trace, device, cfg, &mut out);
+                    continue;
+                }
                 g.end_approval(trace, device, cfg, &mut out);
-                let owed = paused == Some("mass_change") && g.paused_at.take().is_some();
+                let owed = g.paused_at.take().is_some();
                 g.approval = Some(Approval {
                     at: i,
                     owed,

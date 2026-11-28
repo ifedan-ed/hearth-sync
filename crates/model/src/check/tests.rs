@@ -2747,3 +2747,19 @@ fn m_412_epoch_only_for_a_stale_epoch_the_write_named() {
         "a write planned in a past a restore took away",
     );
 }
+
+/// The review of 2026-11-28, finding 8: only the answer to a mass-change
+/// pause approves a plan of deletes and overwrites. The same sixty
+/// deletes after a confirmed root pause (R5) are unasked.
+#[test]
+fn r1_a_confirmed_root_pause_approves_no_mass_change() {
+    let mut t = deletes_on_hearth(60, 0, false, Some(0));
+    for step in &mut t.steps {
+        if let Some(d) = step.after.devices.get_mut(DEVICE)
+            && d.paused.as_deref() == Some("mass_change")
+        {
+            d.paused = Some("root".into());
+        }
+    }
+    one(&t, Guarantee::MassChange, "a pause before");
+}
