@@ -641,7 +641,7 @@ fn in_the_trash(
         .map(|p| nfc_path(p))
         .chain(entries.iter().map(|(_, row)| (*row).clone()))
         .collect();
-    a.trash.difference(&b.trash).any(|(trashed, content)| {
+    newly_trashed(a, b).into_iter().any(|(trashed, content)| {
         let at = nfc_path(trashed);
         content == h
             && places.iter().any(|place| {
@@ -649,6 +649,27 @@ fn in_the_trash(
                     && (at == *place || volume.is_some_and(|v| engine_named(trashed, v)))
             })
     })
+}
+
+/// What entered the computer's trash between `b` and `a`: each entry of
+/// `a`'s record as many times as it is there more often than in `b`'s.
+/// Counted, not compared as sets, so a second trashing of the same
+/// content from the same place is seen (seed 1491); counted rather than
+/// read off the end of the list, so a record out of order still shows
+/// only what is new.
+fn newly_trashed<'a>(a: &'a DeviceView, b: &DeviceView) -> Vec<&'a (String, Hash)> {
+    let mut before: BTreeMap<&(String, Hash), usize> = BTreeMap::new();
+    for item in &b.trash {
+        *before.entry(item).or_default() += 1;
+    }
+    let mut new = Vec::new();
+    for item in &a.trash {
+        match before.get_mut(item) {
+            Some(left) if *left > 0 => *left -= 1,
+            _ => new.push(item),
+        }
+    }
+    new
 }
 
 /// Whether `event` is a write Hearth carried out that the contract makes

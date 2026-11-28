@@ -195,8 +195,9 @@ struct Dev {
     /// Contents in `.hearthsync/recovered/`. The unbroken stand-in never
     /// crashes inside a swap, so it leaves nothing here.
     recovered: BTreeSet<Hash>,
-    /// What it put in the computer's trash: (path on the disk, content).
-    trash: BTreeSet<(String, Hash)>,
+    /// What it put in the computer's trash: (path on the disk, content),
+    /// once per time, in order (the trace's record, seed 1491).
+    trash: Vec<(String, Hash)>,
     /// The computer has no trash for this root's volume (R52).
     no_trash: bool,
     /// Paths (NFC) whose `no_trash` listing the person answered with
@@ -379,7 +380,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
                 base: w.server.clone(),
                 temporary: BTreeSet::new(),
                 recovered: BTreeSet::new(),
-                trash: BTreeSet::new(),
+                trash: Vec::new(),
                 no_trash: false,
                 remove_allowed: BTreeSet::new(),
                 replaced_disk: None,

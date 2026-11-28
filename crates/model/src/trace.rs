@@ -195,7 +195,14 @@ pub struct DeviceView {
     /// What the person or the system later empties from it is not taken
     /// out of this record (the computer's trash has its own retention,
     /// sync.md 2).
-    pub trash: BTreeSet<(String, Hash)>,
+    ///
+    /// One entry per time a file entered, in order, and only ever added
+    /// to: the same content trashed twice from the same place is two
+    /// entries. A set could not show the second, and the person may have
+    /// emptied the trash in between (seed 1491: a replace on a mount
+    /// without versions trashed `c2`, a restore brought `c2` back, and a
+    /// second replace trashed it again).
+    pub trash: Vec<(String, Hash)>,
     /// What the device lists as not syncable: the item, by side and path,
     /// to its reason code (docs/model-needs.md has the codes).
     pub listed: BTreeMap<ListedAt, String>,

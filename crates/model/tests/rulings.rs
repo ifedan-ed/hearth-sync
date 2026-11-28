@@ -127,7 +127,7 @@ fn r21_b_renamed_to_an_ignored_name_on_hearth() {
         "{REPORT}web rename \"report.txt\" \"report.tmp\"\nsettle"
     ));
     let s = end(&t);
-    assert!(s.devices[DEVICE].trash.is_empty());
+    assert_eq!(s.devices[DEVICE].trash, Vec::<(String, String)>::new());
     assert!(s.devices[DEVICE].tree.entries.is_empty());
     assert_eq!(hearth(s, "report.tmp"), Some("c1".into()));
     assert!(s.devices[DEVICE].listed.is_empty());
@@ -553,7 +553,7 @@ fn r52_unseen_edit_then_trash() {
     );
     let s = end(&t);
     assert!(s.devices[DEVICE].tree.entries.is_empty());
-    assert!(s.devices[DEVICE].trash.is_empty());
+    assert_eq!(s.devices[DEVICE].trash, Vec::<(String, String)>::new());
     let t = play(
         "web create \"f\" c1\nsettle\nfault \"A\" offline\n\"A\" edit \"f\" c3\n\
          web edit \"f\" c2\nweb delete \"f\"\nfault \"A\" online\nsettle",

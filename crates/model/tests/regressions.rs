@@ -4473,3 +4473,57 @@ settle
         all_found(&wrong)
     );
 }
+
+/// Seed 1491's scenario, shrunk: a replace on a mount without versions
+/// trashes `c2`, a restore brings `c2` back, and a web edit replaces it
+/// again.
+const SEED_1491: &str = r#"hearth-sync-scenario 1
+seed 1491
+device "Phone-1" ntfs -18000
+mount "Team" trash=yes versions=no perms=5 at-start=yes
+---
+web create "n1" c1
+web create "Team/n3" c2
+settle
+web edit "Team/n3" c5
+fault "Phone-1" restore-under-write
+"Phone-1" edit "n1" c6
+web edit "Team/n3" c8
+settle
+"#;
+
+/// Seed 1491 (I1 reported wrongly: `c2` taken off the device in no place
+/// of that entry). A fault of the observation's shape: the computer's
+/// trash was a set of (place, content), so the second trashing of `c2`
+/// from `Team/n3`, after a restore had brought it back, could not show as
+/// new, and the checker rightly asks for a new one (the person may have
+/// emptied the trash between). Fixed: `DeviceView::trash` is a list, one
+/// entry per trashing, and what is new at a step is counted.
+#[test]
+fn seed_1491_the_same_content_trashed_twice_from_one_place() {
+    passes_text(SEED_1491);
+}
+
+/// Seed 1491's companion: a run whose second trashing of `c2` is not
+/// made (every record after it keeps `c2` once) is reported by I1 at the
+/// replace that took it off the device.
+#[test]
+fn seed_1491_companion_a_second_replace_without_trashing_is_reported() {
+    let sc = Scenario::parse(SEED_1491).expect("the scenario");
+    let mut t = run(&sc, Mutant::None);
+    for step in &mut t.steps {
+        for d in step.after.devices.values_mut() {
+            let mut seen = std::collections::BTreeSet::new();
+            d.trash.retain(|item| seen.insert(item.clone()));
+        }
+    }
+    assert!(
+        reported(
+            &t,
+            hearth_sync_model::check::Guarantee::I1,
+            "content c2 taken off the device"
+        ),
+        "{}",
+        all_found(&t)
+    );
+}
