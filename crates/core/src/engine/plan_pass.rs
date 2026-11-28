@@ -145,6 +145,10 @@ impl<S: Store> Engine<S> {
     }
 
     /// One planning pass. True when it changed anything (or paused).
+    // One pass with the guards around it (3.11), in the order they must run.
+    #[allow(clippy::too_many_lines)]
+    // `planner` and `planned_at` are the pass's own words.
+    #[allow(clippy::similar_names)]
     pub(super) fn plan_pass(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let ops = self.store.ops()?;
         let budget = self.cfg.max_ops_in_flight.saturating_sub(ops.len());
@@ -571,6 +575,9 @@ impl<S: Store> Engine<S> {
     /// a count that has run out is left out here, and what this pass
     /// counts there starts from zero. Every counted change reads the
     /// quiet period afresh.
+    // The mass-change guard (R1) in one place: the counts, the thresholds and
+    // the pause.
+    #[allow(clippy::too_many_lines)]
     fn mass_change<'p>(
         &self,
         planned: impl IntoIterator<Item = &'p (NodeId, PlannedOp)>,

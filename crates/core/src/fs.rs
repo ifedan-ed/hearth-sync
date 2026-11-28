@@ -135,48 +135,118 @@ pub struct TrashPlace(pub String);
 /// The disk under the sync root.
 pub trait Fs {
     /// The id of the volume the sync root is on.
+    ///
+    /// # Errors
+    ///
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume; `Io` with the system's words otherwise.
     fn volume(&mut self) -> FsResult<u64>;
     /// The content of `.hearthsync/root`, the root marker (3.11): none if
     /// the root is there but the marker is not; `RootUnavailable` if the
     /// root itself is missing.
+    ///
+    /// # Errors
+    ///
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume; `PermissionDenied`, `Io` when the marker cannot be read.
     fn read_marker(&mut self) -> FsResult<Option<String>>;
     /// Writes the root marker durably (set-up only).
+    ///
+    /// # Errors
+    ///
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume; `PermissionDenied`, `NoSpace`, `Io` when it cannot be written;
+    /// the marker is then not there.
     fn write_marker(&mut self, marker: &str) -> FsResult<()>;
     /// Every entry of a folder, with metadata, in no promised order.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` when the folder is gone, `NotAFolder`, `PermissionDenied`;
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume; `Io` otherwise.
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>>;
     /// The metadata at a path, or none if nothing is there. Symbolic links
     /// are reported as links, never followed.
+    ///
+    /// # Errors
+    ///
+    /// `PermissionDenied`; `RootUnavailable` when the sync root is gone or no
+    /// longer on its volume; `Io`. Nothing at the path is `Ok(None)`, not an
+    /// error.
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>>;
     /// Whether the system's access rules let this process make, rename
     /// and remove entries in the folder `dir`, read from its permissions
     /// alone, never by writing a probe: `access(2)` with `W_OK | X_OK` on
     /// Unix (which honours ACLs and a volume mounted read-only), the
     /// folder's effective rights to add a file and to delete a child on
-    /// Windows. `NotFound` when the folder is gone, `NotAFolder`,
-    /// `PermissionDenied` when the system will not let the engine look at
-    /// it.
+    /// Windows.
     ///
     /// The engine asks it only for a download the disk refused for its
     /// access rules (E39): on the slow timer it looks at the folder this
     /// way before it fetches the file again, so a folder still closed costs
     /// no request (R46). A wrong `true` costs one download refused again; a
     /// wrong `false` leaves the item listed until its folder is read.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `NotAFolder`, `PermissionDenied` as `stat`;
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume.
     fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool>;
     /// Up to `len` bytes from `offset` (fewer only at the end of the file).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `PermissionDenied`, `InUse` when the file is locked
+    /// against reading; `RootUnavailable` when the sync root is gone or no
+    /// longer on its volume; `Io`.
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>>;
     /// Creates an empty file; fails with `Exists` if something is there.
+    ///
+    /// # Errors
+    ///
+    /// `Exists` when something is at the path, `NotFound` when its folder is
+    /// gone, `PermissionDenied`, `NoSpace`, `NameNotHoldable`;
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume; `Io`.
     fn create(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Writes bytes at an offset of an existing file.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `PermissionDenied`, `NoSpace`; `RootUnavailable` when the
+    /// sync root is gone or no longer on its volume; `Io`.
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()>;
     /// Cuts or extends a file to a length.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `PermissionDenied`, `NoSpace`; `RootUnavailable` when the
+    /// sync root is gone or no longer on its volume; `Io`.
     fn truncate(&mut self, path: &LocalPath, len: u64) -> FsResult<()>;
     /// Sets the modification time and the execute bit.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `PermissionDenied`; `RootUnavailable` when the sync root
+    /// is gone or no longer on its volume; `Io`.
     fn set_meta(&mut self, path: &LocalPath, mtime_ns: i64, exec: bool) -> FsResult<()>;
     /// Flushes a file's content and metadata to stable storage (fsync,
-    /// F_FULLFSYNC, FlushFileBuffers).
+    /// `F_FULLFSYNC`, `FlushFileBuffers`).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`; `RootUnavailable` when the sync root is gone or no longer
+    /// on its volume; `Io` when the flush fails, reported, never swallowed.
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Flushes a folder's entries (fsync of the directory where the OS has
     /// it; nothing to do on Windows).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`; `RootUnavailable` when the sync root is gone or no longer
+    /// on its volume; `Io` when the flush fails.
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Renames, failing with `Exists` if the target is taken (in any case
     /// or normalisation the volume treats as the same name).
@@ -190,14 +260,38 @@ pub trait Fs {
     ///
     /// `CrossVolume` when the two names are on different volumes (EXDEV):
     /// never a copy.
+    ///
+    /// # Errors
+    ///
+    /// `Exists` when the target is taken, `NotFound` when the source or the
+    /// target's folder is missing, `PermissionDenied`, `InUse`,
+    /// `NameNotHoldable`, `CrossVolume`; `RootUnavailable` when the sync root
+    /// is gone or no longer on its volume; `Io`. Nothing moved on any error.
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()>;
-    /// Swaps two existing items atomically (RENAME_EXCHANGE, RENAME_SWAP,
-    /// ReplaceFileW with a backup name). `CrossVolume` when the two are on
+    /// Swaps two existing items atomically (`RENAME_EXCHANGE`, `RENAME_SWAP`,
+    /// `ReplaceFileW` with a backup name). `CrossVolume` when the two are on
     /// different volumes: never a copy.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `PermissionDenied`, `InUse`, `CrossVolume`;
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume; `Io`. Nothing moved on any error.
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()>;
     /// Makes a folder; fails with `Exists` if something is there.
+    ///
+    /// # Errors
+    ///
+    /// `Exists`, `NotFound` when its folder is gone, `PermissionDenied`,
+    /// `NoSpace`, `NameNotHoldable`; `RootUnavailable` when the sync root is
+    /// gone or no longer on its volume; `Io`.
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Removes an empty folder; fails with `NotEmpty` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// `NotEmpty`, `NotFound`, `PermissionDenied`, `InUse`; `RootUnavailable`
+    /// when the sync root is gone or no longer on its volume; `Io`.
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Removes one of the engine's own temp files. Never called on a path
     /// outside `.hearthsync/tmp` or a `.hearthtmp` name.
@@ -207,6 +301,11 @@ pub trait Fs {
     /// bring the file back. The engine lets an operation leave the journal
     /// only after `sync_dir` of that folder (`engine::exec::
     /// remove_temp_durably`, E29).
+    ///
+    /// # Errors
+    ///
+    /// `NotFound`, `PermissionDenied`, `InUse`; `RootUnavailable` when the
+    /// sync root is gone or no longer on its volume; `Io`.
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Moves one file the engine has examined into the computer's own
     /// trash (docs/sync.md 3.7, R52): used only where Hearth keeps nothing
@@ -242,12 +341,24 @@ pub trait Fs {
     ///   `NoTrash` with the system's words and nothing moves.
     ///
     /// Returns where the file went.
+    ///
+    /// # Errors
+    ///
+    /// `NoTrash` with the system's words where the computer has no trash for
+    /// the place; `NotFound`, `PermissionDenied`, `InUse`; `RootUnavailable`
+    /// when the sync root is gone or no longer on its volume; `Io`. The file
+    /// is then still at `temp`.
     fn move_to_system_trash(
         &mut self,
         temp: &LocalPath,
         original: &LocalPath,
     ) -> FsResult<TrashPlace>;
     /// Free bytes on the sync root's volume.
+    ///
+    /// # Errors
+    ///
+    /// `RootUnavailable` when the sync root is gone or no longer on its
+    /// volume; `Io`.
     fn free_space(&mut self) -> FsResult<u64>;
 }
 
@@ -257,11 +368,13 @@ pub mod layout {
     use crate::names::{ENGINE_DIR, LocalName, LocalPath};
 
     /// `.hearthsync`.
+    #[must_use]
     pub fn engine_dir() -> LocalPath {
         LocalPath::from_strs(&[ENGINE_DIR])
     }
 
     /// `.hearthsync/tmp`.
+    #[must_use]
     pub fn tmp_dir() -> LocalPath {
         LocalPath::from_strs(&[ENGINE_DIR, "tmp"])
     }
@@ -269,6 +382,7 @@ pub mod layout {
     /// `.hearthsync/recovered`: what a crash and a lost database left in
     /// the temporary places, kept and listed, never removed by the engine
     /// (R17, R24 (e), R52).
+    #[must_use]
     pub fn recovered_dir() -> LocalPath {
         LocalPath::from_strs(&[ENGINE_DIR, "recovered"])
     }
@@ -276,18 +390,21 @@ pub mod layout {
     /// `.hearthsync/held`: an older engine's holding area. Read once at a
     /// start, to move what it holds into `recovered_dir` (R52); never
     /// written.
+    #[must_use]
     pub fn old_held_dir() -> LocalPath {
         LocalPath::from_strs(&[ENGINE_DIR, "held"])
     }
 
     /// `.hearthsync/tmp/<op id>`: a download's temp file, named by its
     /// operation so recovery finds it.
+    #[must_use]
     pub fn temp_for(op: OpId) -> LocalPath {
         tmp_dir().join(&LocalName(format!("{op}").into_bytes()))
     }
 
     /// A temp name beside a target, used for a case-only rename's middle
     /// step: `.<op id>.hearthtmp` in the same folder.
+    #[must_use]
     pub fn beside(folder: &LocalPath, op: OpId) -> LocalPath {
         folder.join(&LocalName(
             format!(".{op}{}", crate::names::TEMP_SUFFIX).into_bytes(),

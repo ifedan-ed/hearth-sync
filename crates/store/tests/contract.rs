@@ -3,6 +3,10 @@
 //! failures at every write point, a file that survives reopening, the
 //! migrations, and a whole engine run on SQLite.
 
+// Clippy's pedantic group is on for this crate (AGENTS.md; review finding
+// 15). It moves into the workspace's lint table once every crate is clean.
+#![warn(clippy::pedantic)]
+
 use hearth_sync_core::engine::Engine;
 use hearth_sync_core::ids::{MountId, NodeId};
 use hearth_sync_core::names::VolumeRules;
@@ -139,9 +143,18 @@ fn a_version_1_database_migrates_to_the_current_version() {
         .expect("the base is kept");
     assert_eq!(base.name, "a.txt");
     assert_eq!(base.trashed, None);
-    assert!(s.synced_trashed().expect("ok").is_empty());
-    assert!(s.folder_lists().expect("ok").is_empty());
-    assert!(s.mass_counts().expect("ok").is_empty());
+    assert_eq!(
+        s.synced_trashed().expect("ok"),
+        [] as [hearth_sync_core::ids::NodeId; 0]
+    );
+    assert_eq!(
+        s.folder_lists().expect("ok"),
+        [] as [hearth_sync_core::tree::FolderListRow; 0]
+    );
+    assert_eq!(
+        s.mass_counts().expect("ok"),
+        [] as [hearth_sync_core::tree::MassCountRow; 0]
+    );
     // Version 5 (R52): the holding area's row is a recovered file's, at
     // the place it had and with its original path; no basis, no reason
     // survives (findings 4, 12: a basis from version 1's mount flag is
@@ -203,10 +216,9 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
     let counts = s.mass_counts().expect("ok");
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].count, 12);
-    assert!(
-        s.mass_counted_nodes(&home, Side::Local)
-            .expect("ok")
-            .is_empty()
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
+        [] as [hearth_sync_core::ids::NodeId; 0]
     );
     s.apply(vec![Write::PutMassCounted(
         home.clone(),
@@ -287,7 +299,10 @@ fn a_version_6_database_migrates_with_no_swap_members() {
     let mut s = SqliteStore::open(&path).expect("migrates");
     assert_eq!(s.schema_version().expect("ok"), 10);
     assert_eq!(s.ops().expect("ok"), vec![op]);
-    assert!(s.swap_members(OpId(3)).expect("ok").is_empty());
+    assert_eq!(
+        s.swap_members(OpId(3)).expect("ok"),
+        [] as [hearth_sync_core::tree::SwapMemberRow; 0]
+    );
     let m = SwapMemberRow {
         op: OpId(3),
         ord: 0,
@@ -323,7 +338,10 @@ fn a_whole_engine_run_on_sqlite_converges() {
     let r = run_to_idle(&mut e, &mut w, 10_000).expect("ok");
     assert!(matches!(r, Settled::Idle { .. }), "{r:?}");
     assert_eq!(w.fs.user_files(), w.remote.files());
-    assert!(check_consistency(e.store()).expect("ok").is_empty());
+    assert_eq!(
+        check_consistency(e.store()).expect("ok"),
+        [] as [std::string::String; 0]
+    );
 }
 
 /// A database of schema version 7 keeps its mass-change counts with no

@@ -2,6 +2,44 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: finding 15, clippy's pedantic group on core and store (core-fix)
+
+The review's finding 15: AGENTS.md said pedantic was on and it was not.
+It is now on in crates/core, crates/store and the store's test crates,
+by a crate attribute, as the lead agreed (the workspace's lint table
+takes it when every crate is clean: AGENTS.md, docs/decisions.md). From
+about 600 warnings to none, with CI's clippy (`-D warnings`) clean:
+
+- `# Errors` on every public function returning a result: the `Store`
+  trait (reads and `apply` apart), the `Fs` trait method by method, the
+  `Remote` trait with its contract section, the engine's calls, the
+  views; `# Panics` on the conformance suite and the test kit's helpers.
+- `#[must_use]` on the pure readers clippy names (105 places, most by its
+  fixer).
+- Every integer cast in the store is a checked conversion (`codec::int`,
+  `codec::uint`, `codec::small`): a value out of range is a refused write
+  or a corrupt row, never a wrap. Volume ids are stored bit for bit
+  (`codec::volume_col`): the conformance suite's `u64::MAX` volume showed
+  that a checked conversion would refuse a real device number. In the
+  core, the casts left are item-level allows where the value provably
+  fits (a remainder below a `usize`, a position in a short table, a day
+  of the month), each with its reason.
+- Item-level allows with their reasons for the long functions that keep
+  one state machine, one table or one set of rulings in order, the
+  structs whose flags are independent facts, the decision table's and the
+  case-folding table's rows, and the planner's short names. No crate-wide
+  allow.
+- Smaller cleanups the lints asked for, none changing behaviour:
+  `clone_from`, `let ... else`, by-reference parameters (the in-memory
+  store moves its rows in, cloning only index keys), helpers that never
+  failed returning plain values, `assert_empty` in the tests (it shows
+  what a list holds when it is not empty), `write!` into strings.
+
+All 373 core tests, the store's, and the random-run properties at 2,000
+cases pass. Public change, for crates/sim and crates/fs: more public
+functions are `#[must_use]` (a dropped result now warns); the conformance
+suite's `Rng::index`. No behaviour changes.
+
 ## 2026-11-28, late night: E46, a folder renamed on Hearth out of an ignored name (core-fix)
 
 From the simulator (quick 172; sim-fix target/u/e46.txt): Hearth's folder

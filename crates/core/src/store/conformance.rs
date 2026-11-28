@@ -9,6 +9,8 @@
 //! promise. Random cases use a small seeded generator so a failure replays
 //! from the seed printed.
 
+use std::fmt::Write as _;
+
 use crate::ids::{
     ConflictId, Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId,
     RemoteId,
@@ -23,69 +25,70 @@ use crate::tree::{
 };
 
 /// A complete, deterministic text of everything a store holds, for
-/// comparing two stores or a store before and after a failed batch.
+/// comparing two stores or a store before and after a failed batch. (A
+/// write into a `String` cannot fail: its results are dropped.)
 pub fn dump(store: &dyn Store) -> String {
     let mut out = String::new();
     for k in MetaKey::ALL {
         if let Ok(Some(v)) = store.meta(k) {
-            out.push_str(&format!("meta {} = {v}\n", k.as_str()));
+            let _ = writeln!(out, "meta {} = {v}", k.as_str());
         }
     }
     for m in store.mounts().unwrap_or_default() {
-        out.push_str(&format!("{m:?}\n"));
+        let _ = writeln!(out, "{m:?}");
     }
     for n in store.all_nodes().unwrap_or_default() {
-        out.push_str(&format!("{:?}\n", store.node(n).ok().flatten()));
+        let _ = writeln!(out, "{:?}", store.node(n).ok().flatten());
         if let Ok(Some(h)) = store.removal_approval(n) {
-            out.push_str(&format!("  removal approved for {h:?}\n"));
+            let _ = writeln!(out, "  removal approved for {h:?}");
         }
-        out.push_str(&format!(
-            "  local kids {:?} synced kids {:?}\n",
+        let _ = writeln!(
+            out,
+            "  local kids {:?} synced kids {:?}",
             store.local_children(n).unwrap_or_default(),
             store.synced_children(n).unwrap_or_default()
-        ));
+        );
     }
     for o in store.ops().unwrap_or_default() {
-        out.push_str(&format!("{o:?}\n"));
-        out.push_str(&format!("  {:?}\n", store.transfer(o.id).ok().flatten()));
+        let _ = writeln!(out, "{o:?}");
+        let _ = writeln!(out, "  {:?}", store.transfer(o.id).ok().flatten());
         for m in store.swap_members(o.id).unwrap_or_default() {
-            out.push_str(&format!("  {m:?}\n"));
+            let _ = writeln!(out, "  {m:?}");
         }
     }
     for p in store.problems().unwrap_or_default() {
-        out.push_str(&format!("{p:?}\n"));
+        let _ = writeln!(out, "{p:?}");
     }
     for h in store.recovered().unwrap_or_default() {
-        out.push_str(&format!("{h:?}\n"));
+        let _ = writeln!(out, "{h:?}");
     }
     for c in store.conflicts().unwrap_or_default() {
-        out.push_str(&format!("{c:?}\n"));
+        let _ = writeln!(out, "{c:?}");
     }
-    out.push_str(&format!("dirty {:?}\n", store.dirty(None, usize::MAX)));
-    out.push_str(&format!("waiting {:?}\n", store.waiting(usize::MAX)));
+    let _ = writeln!(out, "dirty {:?}", store.dirty(None, usize::MAX));
+    let _ = writeln!(out, "waiting {:?}", store.waiting(usize::MAX));
     for w in store.waiting(usize::MAX).unwrap_or_default() {
-        out.push_str(&format!(
-            "  {w} waits; waiters on it {:?}\n",
-            store.waiters_on(w)
-        ));
+        let _ = writeln!(out, "  {w} waits; waiters on it {:?}", store.waiters_on(w));
     }
-    out.push_str(&format!(
-        "waiters on any {:?}\n",
+    let _ = writeln!(
+        out,
+        "waiters on any {:?}",
         store.waiters_on(crate::store::WAIT_ANY)
-    ));
-    out.push_str(&format!("unselected {:?}\n", store.unselected()));
-    out.push_str(&format!("folder lists {:?}\n", store.folder_lists()));
-    out.push_str(&format!("mass counts {:?}\n", store.mass_counts()));
+    );
+    let _ = writeln!(out, "unselected {:?}", store.unselected());
+    let _ = writeln!(out, "folder lists {:?}", store.folder_lists());
+    let _ = writeln!(out, "mass counts {:?}", store.mass_counts());
     for m in ["home", "share"] {
         for side in [Side::Local, Side::Remote] {
-            out.push_str(&format!(
-                "mass counted {m} {side:?} {:?}\n",
+            let _ = writeln!(
+                out,
+                "mass counted {m} {side:?} {:?}",
                 store.mass_counted_nodes(&MountId(m.into()), side)
-            ));
+            );
         }
     }
-    out.push_str(&format!("departed {:?}\n", store.remote_departed()));
-    out.push_str(&format!("trashed {:?}\n", store.synced_trashed()));
+    let _ = writeln!(out, "departed {:?}", store.remote_departed());
+    let _ = writeln!(out, "trashed {:?}", store.synced_trashed());
     out
 }
 
@@ -152,7 +155,7 @@ fn local(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> LocalRow {
         mtime_ns: i64::MIN + 1,
         ctime_ns: i64::MAX,
         exec: false,
-        hash: (kind == Kind::File).then(|| Hash::of(&[n as u8])),
+        hash: (kind == Kind::File).then(|| Hash::of(&n.to_le_bytes()[..1])),
         birth_ns: n.is_multiple_of(2).then_some(i64::MIN + 7),
     }
 }
@@ -164,7 +167,7 @@ fn synced(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> SyncedRow {
         name: name.into(),
         kind,
         size: n,
-        hash: (kind == Kind::File).then(|| Hash::of(&[n as u8])),
+        hash: (kind == Kind::File).then(|| Hash::of(&n.to_le_bytes()[..1])),
         remote_etag: Some(Etag(format!("e{n}"))),
         local_file_id: FileId { volume: 2, id: 3 },
         local_mtime_ns: 9,
@@ -177,9 +180,9 @@ fn synced(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> SyncedRow {
 fn op(id: u64, node: u64) -> OpRow {
     OpRow {
         id: OpId(id),
-        kind: OpKind::ALL[(id as usize) % OpKind::ALL.len()],
+        kind: nth(&OpKind::ALL, id),
         node: NodeId(node),
-        state: OpState::ALL[(id as usize) % OpState::ALL.len()],
+        state: nth(&OpState::ALL, id),
         attempt: 2,
         next_try_ns: Some(-1),
         condition: Some(match id % 5 {
@@ -216,7 +219,10 @@ fn swap_member(op: u64, ord: u32, node: u64) -> SwapMemberRow {
             1 => Some(Condition::IfMatch(Etag("e\u{e9}".into()))),
             _ => None,
         },
-        at: [SwapAt::From, SwapAt::Aside, SwapAt::To, SwapAt::Elsewhere][ord as usize % 4],
+        at: nth(
+            &[SwapAt::From, SwapAt::Aside, SwapAt::To, SwapAt::Elsewhere],
+            u64::from(ord),
+        ),
         verify: ord == 1,
     }
 }
@@ -264,6 +270,13 @@ fn base_batch() -> Vec<Write> {
 }
 
 /// Every kind of row goes in and comes out unchanged.
+///
+/// # Panics
+///
+/// When the store breaks a promise of the contract, with a description of it
+/// (and the seed, for random cases).
+// Every row type of the store, round-tripped in one test.
+#[allow(clippy::too_many_lines)]
 pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     let mut s = make();
     let mut b = base_batch();
@@ -458,7 +471,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     // Ending a count removes its items, and only its own.
     s.apply(vec![Write::DelMassCount(home.clone(), Side::Local)])
         .expect("applies");
-    assert!(s.mass_counted_nodes(&home, Side::Local).unwrap().is_empty());
+    assert_empty(&s.mass_counted_nodes(&home, Side::Local).unwrap());
     assert_eq!(
         s.mass_counted_nodes(&home, Side::Remote).unwrap(),
         vec![NodeId(3)]
@@ -488,7 +501,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     );
     assert_eq!(s.synced_children(NodeId(2)).unwrap(), vec![NodeId(3)]);
     assert_eq!(s.count_nodes(&MountId("home".into())).unwrap(), 4);
-    assert!(check_consistency(&s).unwrap().is_empty());
+    assert_empty(&check_consistency(&s).unwrap());
 
     // The same batch on the reference store gives the same dump.
     let mut reference = MemStore::new();
@@ -500,6 +513,11 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
 }
 
 /// A batch that breaks a constraint changes nothing.
+///
+/// # Panics
+///
+/// When the store breaks a promise of the contract, with a description of it
+/// (and the seed, for random cases).
 pub fn constraints_refuse_whole_batches<S: Store>(make: &dyn Fn() -> S) {
     let mut s = make();
     s.apply(base_batch()).unwrap();
@@ -576,6 +594,11 @@ pub fn constraints_refuse_whole_batches<S: Store>(make: &dyn Fn() -> S) {
 }
 
 /// Removing a node removes everything about it.
+///
+/// # Panics
+///
+/// When the store breaks a promise of the contract, with a description of it
+/// (and the seed, for random cases).
 pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
     let mut s = make();
     s.apply(base_batch()).unwrap();
@@ -596,16 +619,21 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
     assert_eq!(s.removal_approval(NodeId(4)).unwrap(), None);
     assert!(s.node(NodeId(4)).unwrap().is_none());
     assert!(s.node_by_remote(&RemoteId("r4".into())).unwrap().is_none());
-    assert!(s.dirty(None, 10).unwrap().is_empty());
-    assert!(s.problems().unwrap().is_empty());
+    assert_empty(&s.dirty(None, 10).unwrap());
+    assert_empty(&s.problems().unwrap());
     assert_eq!(s.problem(&Subject::Node(NodeId(4))).unwrap(), None);
     assert_eq!(s.local_children(NodeId(2)).unwrap(), vec![NodeId(3)]);
-    assert!(check_consistency(&s).unwrap().is_empty());
+    assert_empty(&check_consistency(&s).unwrap());
 }
 
 /// A failure injected at any write of a batch leaves the store exactly as
 /// before the batch, and the same batch then applies in full (the crash
 /// safety the engine relies on: docs/sync.md 3.2, I11).
+///
+/// # Panics
+///
+/// When the store breaks a promise of the contract, with a description of it
+/// (and the seed, for random cases).
 pub fn injected_failures_at_every_write_point<S: Store>(make: &dyn Fn() -> S) {
     let mut full = base_batch();
     full.push(Write::PutOp(op(1, 3)));
@@ -634,7 +662,7 @@ pub fn injected_failures_at_every_write_point<S: Store>(make: &dyn Fn() -> S) {
             "failure at write {k}"
         );
         assert_eq!(dump(&s), before, "state after a failure at write {k}");
-        assert!(check_consistency(&s).unwrap().is_empty());
+        assert_empty(&check_consistency(&s).unwrap());
         s.fail_writes_after(None);
         s.apply(second.clone()).unwrap();
         assert_eq!(dump(&s), dump(&expected), "after the retry of failure {k}");
@@ -659,25 +687,54 @@ impl Rng {
     pub fn below(&mut self, n: u64) -> u64 {
         self.next_u64() % n.max(1)
     }
+
+    /// An index below `n`, the length of a short list (n > 0).
+    ///
+    /// # Panics
+    ///
+    /// Never on the lengths of this suite: a `usize` length fits a `u64`,
+    /// and a number below it fits a `usize`.
+    pub fn index(&mut self, n: usize) -> usize {
+        let len = u64::try_from(n).expect("a length fits a u64");
+        usize::try_from(self.below(len)).expect("below a usize length")
+    }
+}
+
+/// Asserts that a list or map is empty, and shows what it holds when it
+/// is not.
+#[track_caller]
+fn assert_empty<C: std::fmt::Debug + ?Sized>(c: &C)
+where
+    for<'a> &'a C: IntoIterator,
+{
+    assert!(
+        c.into_iter().next().is_none(),
+        "expected nothing, found {c:#?}"
+    );
+}
+
+/// The item of a fixed list that a number picks, round the list.
+fn nth<T: Copy>(all: &[T], i: u64) -> T {
+    let len = u64::try_from(all.len()).expect("a length fits a u64");
+    all[usize::try_from(i % len).expect("below a usize length")]
 }
 
 /// A random write over a small universe of nodes, so constraints are hit
 /// often.
+// One arm per kind of write in the random universe.
+#[allow(clippy::too_many_lines)]
 fn random_write(rng: &mut Rng) -> Write {
     let n = 1 + rng.below(8);
     let p = 1 + rng.below(8);
     let names = ["a", "b", "A", "c\u{e9}"];
-    let name = names[rng.below(4) as usize];
+    let name = names[rng.index(4)];
     let kind = if rng.below(3) == 0 {
         Kind::Folder
     } else {
         Kind::File
     };
     match rng.below(19) {
-        0 | 1 => Write::PutNode(
-            NodeId(n),
-            MountId(["home", "share"][rng.below(2) as usize].into()),
-        ),
+        0 | 1 => Write::PutNode(NodeId(n), MountId(["home", "share"][rng.index(2)].into())),
         2 => Write::DelNode(NodeId(n)),
         3 => Write::PutRemote(remote(n, Some(p), name, kind)),
         4 => Write::DelRemote(NodeId(n)),
@@ -696,35 +753,37 @@ fn random_write(rng: &mut Rng) -> Write {
         14 => Write::ClearDirty(NodeId(n)),
         15 => match rng.below(4) {
             0 => Write::PutFolderList(folder_list(
-                ["home", "share"][rng.below(2) as usize],
-                ["f1", "f2"][rng.below(2) as usize],
-                [None, Some("p")][rng.below(2) as usize],
+                ["home", "share"][rng.index(2)],
+                ["f1", "f2"][rng.index(2)],
+                [None, Some("p")][rng.index(2)],
             )),
             1 => Write::DelFolderList(
-                MountId(["home", "share"][rng.below(2) as usize].into()),
-                RemoteId(["f1", "f2"][rng.below(2) as usize].into()),
+                MountId(["home", "share"][rng.index(2)].into()),
+                RemoteId(["f1", "f2"][rng.index(2)].into()),
             ),
             2 => Write::PutMassCount(MassCountRow {
                 examples: vec![name.into()],
                 ..mass_count(
                     "home",
-                    [Side::Local, Side::Remote][rng.below(2) as usize],
+                    [Side::Local, Side::Remote][rng.index(2)],
                     rng.below(100),
-                    [None, Some(rng.below(100))][rng.below(2) as usize],
+                    [None, Some(rng.below(100))][rng.index(2)],
                 )
             }),
             _ => Write::DelMassCount(
                 MountId("home".into()),
-                [Side::Local, Side::Remote][rng.below(2) as usize],
+                [Side::Local, Side::Remote][rng.index(2)],
             ),
         },
         16 => match rng.below(4) {
             0 | 1 => Write::PutMassCounted(
-                MountId(["home", "share"][rng.below(2) as usize].into()),
-                [Side::Local, Side::Remote][rng.below(2) as usize],
+                MountId(["home", "share"][rng.index(2)].into()),
+                [Side::Local, Side::Remote][rng.index(2)],
                 NodeId(n),
             ),
-            2 if rng.below(2) == 0 => Write::PutRemovalApproval(NodeId(n), Hash([p as u8; 32])),
+            2 if rng.below(2) == 0 => {
+                Write::PutRemovalApproval(NodeId(n), Hash([p.to_le_bytes()[0]; 32]))
+            }
             2 => Write::DelRemovalApproval(NodeId(n)),
             _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
         },
@@ -743,7 +802,7 @@ fn random_write(rng: &mut Rng) -> Write {
                 0 => Write::PutTransfer(TransferRow {
                     op: OpId(rng.below(4)),
                     temp: Some(LocalPath::from_strs(&[".hearthsync", "tmp", name])),
-                    upload_id: [None, Some("u_r".to_owned())][rng.below(2) as usize].clone(),
+                    upload_id: [None, Some("u_r".to_owned())][rng.index(2)].clone(),
                     total: rng.below(1 << 20),
                     chunk_size: 4,
                     done: rng.below(1 << 20),
@@ -753,7 +812,7 @@ fn random_write(rng: &mut Rng) -> Write {
                 }),
                 1 | 2 => Write::PutProblem(ProblemRow {
                     subject,
-                    kind: [ProblemKind::Locked, ProblemKind::NameClash][rng.below(2) as usize],
+                    kind: [ProblemKind::Locked, ProblemKind::NameClash][rng.index(2)],
                     reason: name.into(),
                     first_ns: 1,
                     last_ns: i64::try_from(rng.below(100)).unwrap_or(0),
@@ -786,8 +845,8 @@ fn random_write(rng: &mut Rng) -> Write {
             }
         }
         18 => match rng.below(5) {
-            0 => Write::PutMount(mount(["home", "share"][rng.below(2) as usize], n)),
-            1 => Write::DelMount(MountId(["home", "share"][rng.below(2) as usize].into())),
+            0 => Write::PutMount(mount(["home", "share"][rng.index(2)], n)),
+            1 => Write::DelMount(MountId(["home", "share"][rng.index(2)].into())),
             2 => Write::Unselect(NodeId(n)),
             3 => Write::Reselect(NodeId(n)),
             _ => Write::PutSwapMember(swap_member(
@@ -803,6 +862,11 @@ fn random_write(rng: &mut Rng) -> Write {
 /// Random batches, some with injected failures, applied to the store under
 /// test and to the reference: the two must agree after every batch, on
 /// success, on refusal and on failure alike.
+///
+/// # Panics
+///
+/// When the store breaks a promise of the contract, with a description of it
+/// (and the seed, for random cases).
 pub fn agrees_with_the_reference_on_random_batches<S: Store>(
     make: &dyn Fn() -> S,
     seeds: std::ops::Range<u64>,
@@ -812,9 +876,9 @@ pub fn agrees_with_the_reference_on_random_batches<S: Store>(
         let mut s = make();
         let mut reference = MemStore::new();
         for step in 0..40 {
-            let len = 1 + rng.below(6) as usize;
+            let len = 1 + rng.index(6);
             let batch: Vec<Write> = (0..len).map(|_| random_write(&mut rng)).collect();
-            let fail = (rng.below(4) == 0).then(|| rng.below(len as u64) as usize);
+            let fail = (rng.below(4) == 0).then(|| rng.index(len));
             s.fail_writes_after(fail);
             reference.fail_writes_after(fail);
             let a = s.apply(batch.clone());

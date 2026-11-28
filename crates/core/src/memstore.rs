@@ -83,6 +83,7 @@ fn constraint<T>(msg: String) -> StoreResult<T> {
 
 impl MemStore {
     /// An empty store (a first start, or a deleted database).
+    #[must_use]
     pub fn new() -> MemStore {
         MemStore::default()
     }
@@ -105,7 +106,9 @@ impl MemStore {
                 return constraint(format!("remote id {} already on {other}", r.id));
             }
         }
-        let old = std::mem::replace(&mut self.record(n)?.remote, new.clone());
+        // What the indexes need of the new row, taken before the row moves in.
+        let index = new.as_ref().map(|r| (r.id.clone(), r.parent.clone()));
+        let old = std::mem::replace(&mut self.record(n)?.remote, new);
         if let Some(o) = &old {
             self.by_remote.remove(&o.id);
             if let Some(p) = &o.parent
@@ -117,10 +120,10 @@ impl MemStore {
                 }
             }
         }
-        if let Some(r) = &new {
-            self.by_remote.insert(r.id.clone(), n);
-            if let Some(p) = &r.parent {
-                self.remote_kids.entry(p.clone()).or_default().insert(n);
+        if let Some((id, parent)) = index {
+            self.by_remote.insert(id, n);
+            if let Some(p) = parent {
+                self.remote_kids.entry(p).or_default().insert(n);
             }
         }
         Ok(old)
@@ -141,7 +144,9 @@ impl MemStore {
                 ));
             }
         }
-        let old = std::mem::replace(&mut self.record(n)?.local, new.clone());
+        // What the indexes need of the new row, taken before the row moves in.
+        let index = new.as_ref().map(|l| (l.file_id, l.parent, l.key.clone()));
+        let old = std::mem::replace(&mut self.record(n)?.local, new);
         if let Some(o) = &old {
             if let Some(set) = self.by_file.get_mut(&o.file_id) {
                 set.remove(&n);
@@ -158,13 +163,10 @@ impl MemStore {
                 }
             }
         }
-        if let Some(l) = &new {
-            self.by_file.entry(l.file_id).or_default().insert(n);
-            if let Some(p) = l.parent {
-                self.local_kids
-                    .entry(p)
-                    .or_default()
-                    .insert(l.key.clone(), n);
+        if let Some((file_id, parent, key)) = index {
+            self.by_file.entry(file_id).or_default().insert(n);
+            if let Some(p) = parent {
+                self.local_kids.entry(p).or_default().insert(key, n);
             }
         }
         Ok(old)
@@ -176,7 +178,10 @@ impl MemStore {
         {
             return constraint(format!("base row of {} put on {n}", s.node));
         }
-        let old = std::mem::replace(&mut self.record(n)?.synced, new.clone());
+        // What the indexes need of the new row, taken before the row moves in.
+        let parent = new.as_ref().and_then(|s| s.parent);
+        let trashed = new.as_ref().is_some_and(|s| s.trashed.is_some());
+        let old = std::mem::replace(&mut self.record(n)?.synced, new);
         if let Some(p) = old.as_ref().and_then(|o| o.parent)
             && let Some(set) = self.synced_kids.get_mut(&p)
         {
@@ -185,10 +190,10 @@ impl MemStore {
                 self.synced_kids.remove(&p);
             }
         }
-        if let Some(p) = new.as_ref().and_then(|s| s.parent) {
+        if let Some(p) = parent {
             self.synced_kids.entry(p).or_default().insert(n);
         }
-        if new.as_ref().is_some_and(|s| s.trashed.is_some()) {
+        if trashed {
             self.synced_trashed.insert(n);
         } else {
             self.synced_trashed.remove(&n);
@@ -264,6 +269,9 @@ impl MemStore {
     }
 
     /// Applies one write, pushing what it replaced onto `undo`.
+    // One arm per kind of write, read top to bottom against the SQLite store's
+    // own.
+    #[allow(clippy::too_many_lines)]
     fn apply_one(&mut self, w: Write, undo: &mut Vec<Undo>) -> StoreResult<()> {
         match w {
             Write::PutMeta(k, v) => undo.push(Undo::Meta(k, self.meta.insert(k, v))),
@@ -589,16 +597,14 @@ impl Store for MemStore {
         Ok(self
             .by_file
             .get(&fid)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn local_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         let mut v: Vec<NodeId> = self
             .local_kids
             .get(&parent)
-            .map(|m| m.values().copied().collect())
-            .unwrap_or_default();
+            .map_or_default(|m| m.values().copied().collect());
         v.sort();
         Ok(v)
     }
@@ -615,32 +621,25 @@ impl Store for MemStore {
         Ok(self
             .remote_kids
             .get(parent)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         Ok(self
             .synced_kids
             .get(&parent)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn mount_nodes(&self, mount: &MountId) -> StoreResult<Vec<NodeId>> {
         Ok(self
             .mount_nodes
             .get(mount)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn count_nodes(&self, mount: &MountId) -> StoreResult<u64> {
-        Ok(self
-            .mount_nodes
-            .get(mount)
-            .map(|s| s.len() as u64)
-            .unwrap_or(0))
+        Ok(self.mount_nodes.get(mount).map_or(0, |s| s.len() as u64))
     }
 
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
@@ -688,8 +687,7 @@ impl Store for MemStore {
         Ok(self
             .waiters
             .get(&target)
-            .map(|s| s.iter().copied().collect())
-            .unwrap_or_default())
+            .map_or_default(|s| s.iter().copied().collect()))
     }
 
     fn waiting(&self, limit: usize) -> StoreResult<Vec<NodeId>> {
@@ -771,6 +769,7 @@ impl Store for MemStore {
 
 /// Whether a node's local picture is a folder (a small helper the checks
 /// and the engine share).
+#[must_use]
 pub fn is_local_folder(rec: &NodeRecord) -> bool {
     rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
 }

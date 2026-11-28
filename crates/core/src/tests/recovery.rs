@@ -121,7 +121,7 @@ fn a_store_write_failing_at_any_point_recovers_and_converges() {
             4,
             "failure at write {fail_at} (failed: {failed})"
         );
-        assert!(conflict_copies(&w).is_empty());
+        assert_empty(&conflict_copies(&w));
     }
 }
 

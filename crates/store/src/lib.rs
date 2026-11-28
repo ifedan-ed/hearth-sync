@@ -23,6 +23,9 @@
 //! The database is a cache of facts, never the only copy of anything a
 //! person saved: deleting it must lose no data (I12).
 #![forbid(unsafe_code)]
+// Clippy's pedantic group is on for this crate (AGENTS.md; review finding
+// 15). It moves into the workspace's lint table once every crate is clean.
+#![warn(clippy::pedantic)]
 
 mod codec;
 mod schema;
@@ -31,6 +34,7 @@ mod schema;
 /// the migration tests only (each later version must be reached from a
 /// copy of every earlier one, docs/sync.md 3.2); nothing else may use it.
 #[doc(hidden)]
+#[must_use]
 pub fn schema_v1_for_tests() -> &'static str {
     schema::v1()
 }
@@ -47,7 +51,15 @@ use hearth_sync_core::tree::{
     RecoveredRow, Side, Subject, SwapMemberRow, TransferRow,
 };
 
-use codec::*;
+use codec::{
+    CONFLICT_COLS, FOLDER_LIST_COLS, LOCAL_COLS, MASS_COUNT_COLS, MOUNT_COLS, OP_COLS,
+    PROBLEM_COLS, RECOVERED_COLS, REMOTE_COLS, SWAP_COLS, SYNCED_COLS, TRANSFER_COLS, hash_of, int,
+    node_subject, put_conflict, put_folder_list, put_local, put_mass_count, put_mount, put_op,
+    put_problem, put_recovered, put_remote, put_swap_member, put_synced, put_transfer,
+    read_conflict, read_folder_list, read_local, read_mass_count, read_mount, read_op,
+    read_problem, read_recovered, read_remote, read_swap_member, read_synced, read_transfer,
+    side_code, subject_cols, uint, volume_col,
+};
 
 /// The state database in a SQLite file.
 pub struct SqliteStore {
@@ -57,6 +69,8 @@ pub struct SqliteStore {
 
 /// A database error in the store's terms: a refused constraint is the
 /// engine's bug; anything else is the disk's.
+// By value: it is the callback of every `map_err(sql_err)`.
+#[allow(clippy::needless_pass_by_value)]
 pub(crate) fn sql_err(e: rusqlite::Error) -> StoreError {
     match &e {
         rusqlite::Error::SqliteFailure(f, _)
@@ -77,12 +91,23 @@ impl SqliteStore {
     /// 3.2 and the migrations up to the current schema. The path must be
     /// outside the synced folder and on a local file system (WAL needs
     /// shared memory); the host checks both.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the file cannot be opened or its settings applied (a
+    /// missing folder, no space, a read-only volume); `Corrupt` when it
+    /// holds a schema newer than this engine's, or one a migration cannot
+    /// read.
     pub fn open(path: &Path) -> StoreResult<SqliteStore> {
         let conn = Connection::open(path).map_err(sql_err)?;
         Self::init(conn)
     }
 
     /// A database in memory (tests and benchmarks).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when SQLite cannot make it (no memory).
     pub fn open_in_memory() -> StoreResult<SqliteStore> {
         let conn = Connection::open_in_memory().map_err(sql_err)?;
         Self::init(conn)
@@ -98,6 +123,10 @@ impl SqliteStore {
     }
 
     /// The schema version of the open database.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read.
     pub fn schema_version(&self) -> StoreResult<i64> {
         self.conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -109,7 +138,7 @@ impl SqliteStore {
         let rows = st.query_map(p, |r| r.get::<_, i64>(0)).map_err(sql_err)?;
         let mut out = Vec::new();
         for r in rows {
-            out.push(NodeId(r.map_err(sql_err)? as u64));
+            out.push(NodeId(uint(r.map_err(sql_err)?, "node id")?));
         }
         Ok(out)
     }
@@ -122,7 +151,7 @@ impl SqliteStore {
     }
 
     fn need_node(tx: &Transaction<'_>, n: NodeId) -> StoreResult<()> {
-        if Self::exists(tx, "SELECT 1 FROM node WHERE id = ?1", [n.0 as i64])? {
+        if Self::exists(tx, "SELECT 1 FROM node WHERE id = ?1", [int(n.0, "id")?])? {
             Ok(())
         } else {
             constraint(format!("{n} does not exist"))
@@ -139,6 +168,9 @@ impl SqliteStore {
 
     /// Applies one write inside the batch's transaction, with the same
     /// constraints as the in-memory store.
+    // One arm per kind of write: the one place that says what each does in
+    // SQL, read top to bottom; split, the arms would hide among helpers.
+    #[allow(clippy::too_many_lines)]
     fn apply_one(tx: &Transaction<'_>, w: &Write) -> StoreResult<()> {
         match w {
             Write::PutMeta(k, v) => Self::exec(
@@ -154,10 +186,10 @@ impl SqliteStore {
                 tx,
                 "INSERT INTO node(id, mount) VALUES (?1, ?2)
                  ON CONFLICT(id) DO UPDATE SET mount = excluded.mount",
-                params![n.0 as i64, m.0],
+                params![int(n.0, "id")?, m.0],
             ),
             Write::DelNode(n) => {
-                let id = n.0 as i64;
+                let id = int(n.0, "id")?;
                 if Self::exists(tx, "SELECT 1 FROM op WHERE node = ?1", [id])?
                     || Self::exists(tx, "SELECT 1 FROM swap_member WHERE node = ?1", [id])?
                 {
@@ -192,18 +224,22 @@ impl SqliteStore {
             }
             Write::DelRemote(n) => {
                 Self::need_node(tx, *n)?;
-                Self::exec(tx, "DELETE FROM remote WHERE node = ?1", [n.0 as i64])
+                Self::exec(tx, "DELETE FROM remote WHERE node = ?1", [int(n.0, "id")?])
             }
             Write::PutLocal(l) => {
                 Self::need_node(tx, l.node)?;
                 put_local(tx, l)
             }
             Write::DelLocal(n) => {
-                if Self::exists(tx, "SELECT 1 FROM local WHERE parent = ?1", [n.0 as i64])? {
+                if Self::exists(
+                    tx,
+                    "SELECT 1 FROM local WHERE parent = ?1",
+                    [int(n.0, "id")?],
+                )? {
                     return constraint(format!("local row of {n} removed while it has children"));
                 }
                 Self::need_node(tx, *n)?;
-                Self::exec(tx, "DELETE FROM local WHERE node = ?1", [n.0 as i64])
+                Self::exec(tx, "DELETE FROM local WHERE node = ?1", [int(n.0, "id")?])
             }
             Write::PutSynced(s) => {
                 Self::need_node(tx, s.node)?;
@@ -211,7 +247,7 @@ impl SqliteStore {
             }
             Write::DelSynced(n) => {
                 Self::need_node(tx, *n)?;
-                Self::exec(tx, "DELETE FROM synced WHERE node = ?1", [n.0 as i64])
+                Self::exec(tx, "DELETE FROM synced WHERE node = ?1", [int(n.0, "id")?])
             }
             Write::PutOp(o) => {
                 if Self::need_node(tx, o.node).is_err() {
@@ -220,12 +256,16 @@ impl SqliteStore {
                 put_op(tx, o)
             }
             Write::DelOp(id) => {
-                Self::exec(tx, "DELETE FROM swap_member WHERE op = ?1", [id.0 as i64])?;
-                Self::exec(tx, "DELETE FROM transfer WHERE op = ?1", [id.0 as i64])?;
-                Self::exec(tx, "DELETE FROM op WHERE id = ?1", [id.0 as i64])
+                Self::exec(
+                    tx,
+                    "DELETE FROM swap_member WHERE op = ?1",
+                    [int(id.0, "id")?],
+                )?;
+                Self::exec(tx, "DELETE FROM transfer WHERE op = ?1", [int(id.0, "id")?])?;
+                Self::exec(tx, "DELETE FROM op WHERE id = ?1", [int(id.0, "id")?])
             }
             Write::PutTransfer(t) => {
-                if !Self::exists(tx, "SELECT 1 FROM op WHERE id = ?1", [t.op.0 as i64])? {
+                if !Self::exists(tx, "SELECT 1 FROM op WHERE id = ?1", [int(t.op.0, "id")?])? {
                     return constraint(format!("transfer of missing {}", t.op));
                 }
                 put_transfer(tx, t)
@@ -240,9 +280,11 @@ impl SqliteStore {
                 )
             }
             Write::PutRecovered(r) => put_recovered(tx, r),
-            Write::DelRecovered(id) => {
-                Self::exec(tx, "DELETE FROM recovered WHERE id = ?1", [id.0 as i64])
-            }
+            Write::DelRecovered(id) => Self::exec(
+                tx,
+                "DELETE FROM recovered WHERE id = ?1",
+                [int(id.0, "id")?],
+            ),
             Write::PutConflict(c) => put_conflict(tx, c),
             Write::MarkDirty(n) => {
                 if Self::need_node(tx, *n).is_err() {
@@ -252,7 +294,7 @@ impl SqliteStore {
                     tx,
                     "INSERT INTO dirty(node, waits_on) VALUES (?1, NULL)
                      ON CONFLICT(node) DO UPDATE SET waits_on = NULL",
-                    [n.0 as i64],
+                    [int(n.0, "id")?],
                 )
             }
             Write::Wait(n, t) => {
@@ -263,20 +305,22 @@ impl SqliteStore {
                     tx,
                     "INSERT INTO dirty(node, waits_on) VALUES (?1, ?2)
                      ON CONFLICT(node) DO UPDATE SET waits_on = excluded.waits_on",
-                    params![n.0 as i64, t.0 as i64],
+                    params![int(n.0, "id")?, int(t.0, "id")?],
                 )
             }
             Write::ClearDirty(n) => {
-                Self::exec(tx, "DELETE FROM dirty WHERE node = ?1", [n.0 as i64])
+                Self::exec(tx, "DELETE FROM dirty WHERE node = ?1", [int(n.0, "id")?])
             }
             Write::Unselect(n) => Self::exec(
                 tx,
                 "INSERT OR IGNORE INTO unselected(node) VALUES (?1)",
-                [n.0 as i64],
+                [int(n.0, "id")?],
             ),
-            Write::Reselect(n) => {
-                Self::exec(tx, "DELETE FROM unselected WHERE node = ?1", [n.0 as i64])
-            }
+            Write::Reselect(n) => Self::exec(
+                tx,
+                "DELETE FROM unselected WHERE node = ?1",
+                [int(n.0, "id")?],
+            ),
             Write::PutFolderList(f) => put_folder_list(tx, f),
             Write::DelFolderList(m, f) => Self::exec(
                 tx,
@@ -299,10 +343,10 @@ impl SqliteStore {
             Write::PutMassCounted(m, side, n) => Self::exec(
                 tx,
                 "INSERT OR IGNORE INTO mass_counted(mount, side, node) VALUES (?1, ?2, ?3)",
-                params![m.0, side_code(*side), n.0 as i64],
+                params![m.0, side_code(*side), int(n.0, "id")?],
             ),
             Write::PutSwapMember(m) => {
-                if !Self::exists(tx, "SELECT 1 FROM op WHERE id = ?1", [m.op.0 as i64])? {
+                if !Self::exists(tx, "SELECT 1 FROM op WHERE id = ?1", [int(m.op.0, "id")?])? {
                     return constraint(format!("swap member of missing {}", m.op));
                 }
                 if Self::need_node(tx, m.node).is_err() {
@@ -317,13 +361,13 @@ impl SqliteStore {
                 Self::exec(
                     tx,
                     "INSERT OR REPLACE INTO removal_approval(node, hash) VALUES (?1, ?2)",
-                    params![n.0 as i64, h.0.to_vec()],
+                    params![int(n.0, "id")?, h.0.to_vec()],
                 )
             }
             Write::DelRemovalApproval(n) => Self::exec(
                 tx,
                 "DELETE FROM removal_approval WHERE node = ?1",
-                [n.0 as i64],
+                [int(n.0, "id")?],
             ),
         }
     }
@@ -353,7 +397,7 @@ impl Store for SqliteStore {
     }
 
     fn node(&self, node: NodeId) -> StoreResult<Option<NodeRecord>> {
-        let id = node.0 as i64;
+        let id = int(node.0, "id")?;
         let mount: Option<String> = self
             .conn
             .prepare_cached("SELECT mount FROM node WHERE id = ?1")
@@ -407,14 +451,14 @@ impl Store for SqliteStore {
     fn nodes_by_file_id(&self, fid: FileId) -> StoreResult<Vec<NodeId>> {
         self.ids(
             "SELECT node FROM local WHERE volume = ?1 AND file_id = ?2 ORDER BY node",
-            params![fid.volume as i64, fid.id.to_be_bytes().to_vec()],
+            params![volume_col(fid.volume), fid.id.to_be_bytes().to_vec()],
         )
     }
 
     fn local_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         self.ids(
             "SELECT node FROM local WHERE parent = ?1 ORDER BY node",
-            [parent.0 as i64],
+            [int(parent.0, "id")?],
         )
     }
 
@@ -422,7 +466,7 @@ impl Store for SqliteStore {
         Ok(self
             .ids(
                 "SELECT node FROM local WHERE parent = ?1 AND name_key = ?2",
-                params![parent.0 as i64, key.0],
+                params![int(parent.0, "id")?, key.0],
             )?
             .into_iter()
             .next())
@@ -438,7 +482,7 @@ impl Store for SqliteStore {
     fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         self.ids(
             "SELECT node FROM synced WHERE parent = ?1 ORDER BY node",
-            [parent.0 as i64],
+            [int(parent.0, "id")?],
         )
     }
 
@@ -454,8 +498,8 @@ impl Store for SqliteStore {
             .prepare_cached("SELECT count(*) FROM node WHERE mount = ?1")
             .map_err(sql_err)?
             .query_row([&mount.0], |r| r.get::<_, i64>(0))
-            .map(|c| c as u64)
             .map_err(sql_err)
+            .and_then(|c| uint(c, "count"))
     }
 
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>> {
@@ -481,7 +525,7 @@ impl Store for SqliteStore {
                 "SELECT {TRANSFER_COLS} FROM transfer WHERE op = ?1"
             ))
             .map_err(sql_err)?
-            .query_row([op.0 as i64], read_transfer)
+            .query_row([int(op.0, "id")?], read_transfer)
             .optional()
             .map_err(sql_err)?
             .transpose()
@@ -544,7 +588,10 @@ impl Store for SqliteStore {
     }
 
     fn dirty(&self, after: Option<NodeId>, limit: usize) -> StoreResult<Vec<NodeId>> {
-        let after = after.map_or(-1, |a| a.0 as i64);
+        let after = match after {
+            None => -1,
+            Some(a) => int(a.0, "id")?,
+        };
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.ids(
             "SELECT node FROM dirty WHERE node > ?1 AND waits_on IS NULL ORDER BY node LIMIT ?2",
@@ -555,7 +602,7 @@ impl Store for SqliteStore {
     fn waiters_on(&self, target: NodeId) -> StoreResult<Vec<NodeId>> {
         self.ids(
             "SELECT node FROM dirty WHERE waits_on = ?1 ORDER BY node",
-            [target.0 as i64],
+            [int(target.0, "id")?],
         )
     }
 
@@ -621,7 +668,10 @@ impl Store for SqliteStore {
                 "SELECT 1 FROM mass_counted WHERE mount = ?1 AND side = ?2 AND node = ?3",
             )
             .map_err(sql_err)?
-            .query_row(params![mount.0, side_code(side), node.0 as i64], |_| Ok(()))
+            .query_row(
+                params![mount.0, side_code(side), int(node.0, "id")?],
+                |_| Ok(()),
+            )
             .optional()
             .map(|r| r.is_some())
             .map_err(sql_err)
@@ -639,7 +689,7 @@ impl Store for SqliteStore {
             .map_err(sql_err)?;
         let mut v = Vec::new();
         for r in rows {
-            v.push(NodeId(r.map_err(sql_err)? as u64));
+            v.push(NodeId(uint(r.map_err(sql_err)?, "node id")?));
         }
         Ok(v)
     }
@@ -652,7 +702,7 @@ impl Store for SqliteStore {
             ))
             .map_err(sql_err)?;
         let rows = st
-            .query_map([op.0 as i64], read_swap_member)
+            .query_map([int(op.0, "id")?], read_swap_member)
             .map_err(sql_err)?;
         let mut v = Vec::new();
         for r in rows {
@@ -666,7 +716,7 @@ impl Store for SqliteStore {
             .conn
             .prepare_cached("SELECT hash FROM removal_approval WHERE node = ?1")
             .map_err(sql_err)?
-            .query_row([node.0 as i64], |r| r.get(0))
+            .query_row([int(node.0, "id")?], |r| r.get(0))
             .optional()
             .map_err(sql_err)?;
         hash_of(b)

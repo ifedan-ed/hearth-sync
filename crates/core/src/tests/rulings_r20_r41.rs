@@ -148,7 +148,7 @@ fn r21_a_folder_is_not_deleted_on_hearth_over_what_the_device_does_not_sync() {
     assert_eq!(remote_names(&w), vec!["d/Thumbs.db".to_owned()]);
     assert!(w.remote.keeps(&Hash::of(b"a")));
     assert!(w.fs.exists(&["d"]), "the folder is back on the device");
-    assert!(local_names(&w).is_empty());
+    assert_empty(&local_names(&w));
     let o = obs(&e);
     assert_eq!(o.problems.len(), 1, "{:#?}", o.problems);
     assert_eq!(o.problems[0].kind, ProblemKind::KeptForIgnored);
@@ -287,7 +287,7 @@ fn r21_a_rule_added_drops_the_node_and_touches_neither_side() {
             .iter()
             .all(|n| n.synced.is_none() || n.local.is_some())
     );
-    assert!(o.problems.is_empty());
+    assert_empty(&o.problems);
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     let before = w.remote.log.len();
     settle(&mut w, &mut e);
@@ -406,7 +406,7 @@ fn r22_the_base_and_the_ids_are_dropped_before_the_listing() {
                 "nothing held from Hearth is kept: {:#?}",
                 o.nodes
             );
-            assert!(o.ops.is_empty());
+            assert_empty(&o.ops);
         }
     }
     assert!(seen, "the mount was listed from the start");
@@ -439,7 +439,7 @@ fn r22_a_changed_epoch_voids_the_recorded_proofs() {
     run(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(local_names(&w), vec!["b.txt".to_owned()]);
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
 }
 
 /// R22 part 3 (impossible-answer, and the simulator's E9): Hearth answers
@@ -1262,7 +1262,7 @@ fn r26_a_refused_finish_aborts_the_session_before_planning_again() {
         .position(|r| r == "upload_finish")
         .expect("a finish");
     assert_eq!(log[refused + 1], "upload_abort", "{:?}", &log[refused..]);
-    assert!(w.remote.open_uploads().is_empty());
+    assert_empty(&w.remote.open_uploads());
     assert_eq!(
         count(&w, 0, "upload_start"),
         2,
@@ -1316,7 +1316,7 @@ fn r26_an_abort_answered_503_is_asked_again_also_after_a_crash() {
         ["upload_abort"; 3],
         "nothing of the upload before the abort is answered: {after:?}"
     );
-    assert!(w.remote.open_uploads().is_empty());
+    assert_empty(&w.remote.open_uploads());
     assert_converged(&w, &e);
 }
 
@@ -1363,7 +1363,7 @@ fn r26_a_file_changed_under_a_joining_upload_aborts_the_session() {
         w.remote.read_path(&["big.bin"]).as_deref(),
         Some(&b"changed while Hearth was joining"[..])
     );
-    assert!(w.remote.open_uploads().is_empty());
+    assert_empty(&w.remote.open_uploads());
     assert_converged(&w, &e);
 }
 
@@ -1685,7 +1685,7 @@ fn r37_the_trash_basis_comes_from_a_trashed_marker_only() {
     w.remote.client_delete(&["in-trash.txt"]);
     w.remote.backend_delete(&["gone.txt"]);
     run(&mut w, &mut e);
-    assert!(local_names(&w).is_empty());
+    assert_empty(&local_names(&w));
     let trashed: Vec<(String, Vec<u8>)> =
         w.fs.trash
             .iter()
@@ -1717,7 +1717,7 @@ fn r37_a_restored_entry_is_held_again_and_no_longer_in_the_trash() {
         vec!["a.txt".to_owned()],
         "not taken off the disk"
     );
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert_converged(&w, &e);
     // Trashed, restored, then removed behind Hearth's back: the marker
     // that ends it says `deleted`, so the copy goes to the computer's trash.
@@ -1888,7 +1888,7 @@ fn e7_two_names_on_hearth_that_fold_to_one_here_list_a_clash() {
         settle(&mut w, &mut e);
         assert_eq!(local_names(&w).len(), 1, "{a}/{b}");
         assert_eq!(kinds(&e), vec![ProblemKind::NameClash], "{a}/{b}");
-        assert!(check_consistency(e.store()).expect("ok").is_empty());
+        assert_empty(&check_consistency(e.store()).expect("ok"));
     }
 }
 
@@ -2150,7 +2150,7 @@ fn r27_an_edit_refused_for_a_rename_goes_up_under_the_new_etag() {
         w.remote.read_path(&["b.txt"]).as_deref(),
         Some(&b"edited here"[..])
     );
-    assert!(conflict_copies(&w).is_empty());
+    assert_empty(&conflict_copies(&w));
     assert_converged(&w, &e);
 }
 
@@ -2503,11 +2503,10 @@ fn e44_a_share_that_leaves_before_its_folder_is_read_is_listed_at_its_folder() {
     let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
     // Step until the share is known as a mount, before its folder is read.
     for _ in 0..BOUND {
-        if !obs(&e).mounts.iter().any(|m| m.id.0 == "share:1") {
-            let _ = e.step(&mut w.env()).expect("no store failure");
-        } else {
+        if obs(&e).mounts.iter().any(|m| m.id.0 == "share:1") {
             break;
         }
+        let _ = e.step(&mut w.env()).expect("no store failure");
     }
     w.remote.mount_mut("share:1").listed = false;
     e.notify(Event::RemoteHint);

@@ -94,6 +94,7 @@ impl MetaKey {
     ];
 
     /// The key's name in the table.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             MetaKey::InstanceId => "instance_id",
@@ -261,75 +262,232 @@ pub type StoreResult<T> = Result<T, StoreError>;
 /// map's order (I13).
 pub trait Store {
     /// A meta value.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn meta(&self, key: MetaKey) -> StoreResult<Option<String>>;
     /// Every mount, by id.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn mounts(&self) -> StoreResult<Vec<MountRow>>;
     /// Everything about one node.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn node(&self, node: NodeId) -> StoreResult<Option<NodeRecord>>;
     /// The node holding a remote id.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn node_by_remote(&self, id: &RemoteId) -> StoreResult<Option<NodeId>>;
     /// The nodes whose local picture has this file id (hard links share
     /// one; usually zero or one).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn nodes_by_file_id(&self, fid: FileId) -> StoreResult<Vec<NodeId>>;
     /// The nodes whose local picture is in this folder.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn local_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>>;
     /// The node whose local picture is in this folder under this key.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn local_child_by_key(&self, parent: NodeId, key: &NameKey) -> StoreResult<Option<NodeId>>;
     /// The nodes whose remote picture names this folder as parent.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn remote_children(&self, parent: &RemoteId) -> StoreResult<Vec<NodeId>>;
     /// The nodes whose base names this folder as parent.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>>;
     /// Every node of a mount (rare: end of a listing, resync).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn mount_nodes(&self, mount: &MountId) -> StoreResult<Vec<NodeId>>;
     /// How many nodes a mount has (the mass-change guard's denominator).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn count_nodes(&self, mount: &MountId) -> StoreResult<u64>;
     /// Every node (observation and checks only).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn all_nodes(&self) -> StoreResult<Vec<NodeId>>;
     /// Every operation in flight.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn ops(&self) -> StoreResult<Vec<OpRow>>;
     /// A transfer's state.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>>;
     /// The members of a `SwapRemote`, in the order of their steps.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>>;
     /// Every problem.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn problems(&self) -> StoreResult<Vec<ProblemRow>>;
     /// The problem of one subject, by its key (review note 30: listing an
     /// item reads one row, not every one).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn problem(&self, subject: &Subject) -> StoreResult<Option<ProblemRow>>;
     /// Every recovered file's record.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn recovered(&self) -> StoreResult<Vec<RecoveredRow>>;
     /// Every recorded conflict copy.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn conflicts(&self) -> StoreResult<Vec<ConflictRow>>;
     /// Up to `limit` dirty nodes above `after`, lowest ids first (not the
     /// waiting ones).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn dirty(&self, after: Option<NodeId>, limit: usize) -> StoreResult<Vec<NodeId>>;
     /// The nodes waiting for `target` (or for `WAIT_ANY`).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn waiters_on(&self, target: NodeId) -> StoreResult<Vec<NodeId>>;
     /// Up to `limit` waiting nodes, lowest ids first.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn waiting(&self, limit: usize) -> StoreResult<Vec<NodeId>>;
     /// Nodes whose remote picture is marked departed (contract 6.6 rule 5).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn remote_departed(&self) -> StoreResult<Vec<NodeId>>;
     /// Nodes whose base is marked as trashed on Hearth (`SyncedRow::trashed`):
     /// few at any time, between a `trashed` marker and the local removal
     /// that follows it.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn synced_trashed(&self) -> StoreResult<Vec<NodeId>>;
     /// Folders the person chose not to sync.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn unselected(&self) -> StoreResult<Vec<NodeId>>;
     /// Every folder listing not yet read to its end, by mount and folder.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>>;
     /// Every mass-change count, by mount and side.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
     /// Whether a node is already counted in the mass-change count of a
     /// mount and side (`Write::PutMassCounted`).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool>;
     /// Every node counted in the mass-change count of a mount and side,
     /// lowest first. Read only when the count first goes over the absolute
     /// threshold (the guard's denominator).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
     /// The content the person chose Remove for, of a node listed
     /// `no_trash` (`Write::PutRemovalApproval`).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
     fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>>;
     /// Applies a batch: every write or none.
+    ///
+    /// # Errors
+    ///
+    /// `Constraint` when a write breaks a promise of the schema (always the
+    /// engine's bug); `Io` when the database cannot be written; `Injected`
+    /// where a test asked for a failure (`fail_writes_after`). In each case
+    /// nothing of the batch is applied.
     fn apply(&mut self, batch: Batch) -> StoreResult<()>;
     /// Makes the next `apply` calls fail at their `n`-th write (counting
     /// from zero, across calls) with `StoreError::Injected`, leaving the
@@ -343,6 +501,10 @@ pub trait Store {
 /// base parent exists, no operation on a missing node, every transfer has
 /// its operation, every mount's root node exists. Returns what is wrong;
 /// empty means consistent. Runs after every simulated crash (I11).
+///
+/// # Errors
+///
+/// The store's own, from its reads (`Io`, `Corrupt`).
 pub fn check_consistency(store: &dyn Store) -> StoreResult<Vec<String>> {
     let mut bad = Vec::new();
     let nodes = store.all_nodes()?;

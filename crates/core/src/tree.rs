@@ -36,6 +36,7 @@ pub enum MountKind {
 
 impl MountKind {
     /// The contract's word for it.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             MountKind::Home => "home",
@@ -49,6 +50,7 @@ impl MountKind {
 
     /// From the contract's word; none for a word this version does not
     /// know (the engine then leaves the mount alone and lists it).
+    #[must_use]
     pub fn parse(s: &str) -> Option<MountKind> {
         Some(match s {
             "home" => MountKind::Home,
@@ -99,6 +101,8 @@ pub struct Listing {
 }
 
 /// One mount the person has (sync-api.md 4), as the engine keeps it.
+// A mount's flags as the contract gives them (4), and the engine's own.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountRow {
     /// Hearth's id of the mount.
@@ -147,6 +151,7 @@ impl MountRow {
     /// stays on disk, shut out of sync, and the row is kept so that the
     /// same mount coming back is recognised. (A mount Hearth said to ask
     /// about, not chosen yet, still has its first listing pending.)
+    #[must_use]
     pub fn has_left(&self) -> bool {
         !self.selected && self.cursor.is_none() && self.listing.is_none()
     }
@@ -237,6 +242,7 @@ pub struct LocalRow {
 impl LocalRow {
     /// Whether the metadata the scanner compares (docs/sync.md 3.3) equals
     /// another observation's.
+    #[must_use]
     pub fn same_metadata(&self, m: &crate::fs::Meta) -> bool {
         self.file_id == m.file_id
             && self.size == m.size
@@ -342,11 +348,15 @@ impl OpKind {
     ];
 
     /// A stable small number for storage.
+    #[must_use]
+    // A position in `ALL`, which has far fewer than 256 entries.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn code(self) -> u8 {
         OpKind::ALL.iter().position(|k| *k == self).unwrap_or(0) as u8
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<OpKind> {
         OpKind::ALL.get(c as usize).copied()
     }
@@ -415,11 +425,15 @@ impl OpState {
     ];
 
     /// A stable small number for storage.
+    #[must_use]
+    // A position in `ALL`, which has far fewer than 256 entries.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn code(self) -> u8 {
         OpState::ALL.iter().position(|k| *k == self).unwrap_or(0) as u8
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<OpState> {
         OpState::ALL.get(c as usize).copied()
     }
@@ -485,6 +499,7 @@ pub enum SwapStep {
 
 impl SwapStep {
     /// A stable small number for storage.
+    #[must_use]
     pub fn code(self) -> u8 {
         match self {
             SwapStep::Move => 0,
@@ -493,6 +508,7 @@ impl SwapStep {
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<SwapStep> {
         match c {
             0 => Some(SwapStep::Move),
@@ -520,6 +536,7 @@ pub enum SwapAt {
 
 impl SwapAt {
     /// A stable small number for storage.
+    #[must_use]
     pub fn code(self) -> u8 {
         match self {
             SwapAt::From => 0,
@@ -530,6 +547,7 @@ impl SwapAt {
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<SwapAt> {
         match c {
             0 => Some(SwapAt::From),
@@ -734,6 +752,9 @@ impl ProblemKind {
     ];
 
     /// A stable small number for storage.
+    #[must_use]
+    // A position in `ALL`, which has far fewer than 256 entries.
+    #[allow(clippy::cast_possible_truncation)]
     pub fn code(self) -> u8 {
         ProblemKind::ALL
             .iter()
@@ -742,6 +763,7 @@ impl ProblemKind {
     }
 
     /// The inverse of `code`.
+    #[must_use]
     pub fn from_code(c: u8) -> Option<ProblemKind> {
         ProblemKind::ALL.get(c as usize).copied()
     }
@@ -756,6 +778,7 @@ impl ProblemKind {
     /// item is planned again when it, or what it waits for, changes; an
     /// upload refused as `infected` is never sent again unchanged, and a
     /// name Hearth refuses never again (sync-api.md 14.2).
+    #[must_use]
     pub fn retried_by_slow_timer(self) -> bool {
         matches!(
             self,
@@ -930,6 +953,7 @@ impl QuietStamp {
     /// its boot, or elapsed time reads less than at the reading (which a
     /// boot clock never does), nothing is added: in doubt, the count goes
     /// on.
+    #[must_use]
     pub fn read_again(&self, clock: &dyn crate::env::Clock) -> QuietStamp {
         let boot = clock.boot_id();
         let now = clock.monotonic_ns();

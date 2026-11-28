@@ -2,6 +2,25 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: clippy's pedantic group, crate by crate (finding 15)
+
+- On by `#![warn(clippy::pedantic)]` in crates/core, crates/store and the
+  store's test crates, with warnings as errors in CI like every lint. The
+  workspace's lint table cannot add a group to some members only, and the
+  model crate on this branch is not clean (its own branch is): the group
+  moves into `[workspace.lints.clippy]` when every crate is, at the
+  model's merge (the lead's ruling).
+- Exceptions are item-level `#[allow]`s with the reason beside each; none
+  for a crate. The long functions that keep one journalled state machine,
+  one table or one set of rulings in order are such exceptions, each
+  saying so.
+- Integers into SQLite: counters, sizes and sequence numbers are
+  converted checked (`codec::int`, `codec::uint`): out of range is a
+  refused write or a corrupt row, never a wrap. A volume id is the
+  system's opaque 64-bit number and may use every bit (the conformance
+  suite stores `u64::MAX`): it is stored bit for bit
+  (`codec::volume_col`), compared for equality only.
+
 ## 2026-11-28: the volume says whether it holds two spellings of a name (E40)
 
 - `VolumeRules::forms_distinct` is one explicit fact of the volume, set

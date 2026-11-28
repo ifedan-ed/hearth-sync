@@ -52,7 +52,7 @@ impl<S: Store> Engine<S> {
                 // side included: the start's stages run in order (root,
                 // journal, the replaced file's window, hello), and the
                 // scan comes after them (review note 23).
-                if !self.remote_unreachable(env, &e)? {
+                if !self.remote_unreachable(env, &e) {
                     return Ok(true);
                 }
                 return Ok(false);
@@ -180,19 +180,13 @@ impl<S: Store> Engine<S> {
     /// Checks (and on a first start, writes) the root marker and volume.
     /// False when the root is not available: the engine is then paused.
     pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let found = match env.fs.read_marker() {
-            Ok(m) => m,
-            Err(_) => {
-                self.pause = Some(PauseReason::RootUnavailable);
-                return Ok(false);
-            }
+        let Ok(found) = env.fs.read_marker() else {
+            self.pause = Some(PauseReason::RootUnavailable);
+            return Ok(false);
         };
-        let volume = match env.fs.volume() {
-            Ok(v) => v.to_string(),
-            Err(_) => {
-                self.pause = Some(PauseReason::RootUnavailable);
-                return Ok(false);
-            }
+        let Ok(volume) = env.fs.volume().map(|v| v.to_string()) else {
+            self.pause = Some(PauseReason::RootUnavailable);
+            return Ok(false);
         };
         let stored = self.store.meta(MetaKey::RootMarker)?;
         let stored_volume = self.store.meta(MetaKey::Volume)?;
@@ -249,6 +243,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Recovery of every operation in the journal, then a full scan.
+    // Each case keeps the reason written beside it.
+    #[allow(clippy::match_same_arms)]
     pub(super) fn start_recover(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let mut batch = Vec::new();
         for op in self.store.ops()? {
@@ -256,15 +252,20 @@ impl<S: Store> Engine<S> {
                 // A download's bytes so far are kept (I11: no completed
                 // transfer redone); a swap half done is finished by its
                 // own step, which looks at the file ids first.
-                (OpKind::Download, OpState::Transferring)
-                | (OpKind::Download, OpState::Verified)
-                | (OpKind::Download, OpState::Swapping)
-                | (OpKind::Download, OpState::Swapped)
-                | (OpKind::Download, OpState::Trashing)
-                | (OpKind::Download, OpState::Restoring) => true,
+                (
+                    OpKind::Download,
+                    OpState::Transferring
+                    | OpState::Verified
+                    | OpState::Swapping
+                    | OpState::Swapped
+                    | OpState::Trashing
+                    | OpState::Restoring,
+                ) => true,
                 // An upload session is asked for its status and resumed.
-                (OpKind::Upload | OpKind::UploadNew, OpState::Transferring)
-                | (OpKind::Upload | OpKind::UploadNew, OpState::Finishing) => true,
+                (
+                    OpKind::Upload | OpKind::UploadNew,
+                    OpState::Transferring | OpState::Finishing,
+                ) => true,
                 // An upload in one request may have reached Hearth before
                 // the stop. It is kept, marked as possibly sent: if the
                 // file is as it was, the request is simply made again
@@ -336,7 +337,7 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 batch.push(Write::PutOp(op));
-            } else if !self.downloaded_temp_cleared(env, &op) {
+            } else if !Self::downloaded_temp_cleared(env, &op) {
                 // A temp file of a download that had not started, whose
                 // removal could not be made durable: the operation stays
                 // until it is (E29).

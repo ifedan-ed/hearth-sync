@@ -20,7 +20,9 @@ fn a_missing_root_is_never_everything_deleted() {
     let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
     assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
     let obs = e.observe().expect("ok");
-    assert!(guarantees::i6_no_deletion_from_missing_root(&at_start, &obs, false).is_empty());
+    assert_empty(&guarantees::i6_no_deletion_from_missing_root(
+        &at_start, &obs, false,
+    ));
     assert!(
         !w.remote
             .busy_requests_since(before)
@@ -81,7 +83,7 @@ fn a_mass_deletion_pauses_and_goes_on_only_when_approved() {
     e.approve_mass_change(v.token);
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(w.remote.files().is_empty());
+    assert_empty(&w.remote.files());
     assert_nothing_lost(&w, &[b"f000.txt", b"f079.txt"]);
 }
 
@@ -186,7 +188,7 @@ fn lost_answers_never_duplicate_a_file() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(w.remote.files().len(), 2);
-    assert!(conflict_copies(&w).is_empty());
+    assert_empty(&conflict_copies(&w));
 }
 
 #[test]
@@ -212,7 +214,7 @@ fn unselecting_a_folder_takes_it_off_the_disk_keeping_no_copy() {
         "nothing deleted on Hearth"
     );
     // R52: a current file on Hearth holds it, so the device keeps nothing.
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert!(!w.fs.files().iter().any(|f| f.hash == Hash::of(b"x")));
     assert_nothing_lost(&w, &[b"x"]);
     e.reselect(big).expect("ok");

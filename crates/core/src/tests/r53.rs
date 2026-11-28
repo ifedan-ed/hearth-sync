@@ -228,6 +228,9 @@ fn three_files(seed: u64) -> (World, Engine<MemStore>) {
 
 /// rotate-three: three files rotated: four moves, each file's entry
 /// keeps its id and its content, no transfer.
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 #[test]
 fn r53_rotate_three() {
     let (mut w, mut e) = three_files(5304);

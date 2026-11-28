@@ -8,6 +8,10 @@
 //! and record the figures in docs/performance.md. `BUDGET_NODES` changes
 //! the size (default 1,000,000).
 
+// Clippy's pedantic group is on for this crate (AGENTS.md; review finding
+// 15). It moves into the workspace's lint table once every crate is clean.
+#![warn(clippy::pedantic)]
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
@@ -211,11 +215,10 @@ fn store_and_planner_at_a_million_entries() {
     // A synced tree: the steady state of a big root.
     let mut store = SqliteStore::open(&path).expect("opens");
     let build_s = build(&mut store, total, true);
-    let size_mb = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) as f64 / 1e6
-        + std::fs::metadata(dir.join("state.db-wal"))
-            .map(|m| m.len())
-            .unwrap_or(0) as f64
-            / 1e6;
+    // A printed figure in MB: f64's 52 bits hold sizes far past any disk.
+    #[allow(clippy::cast_precision_loss)]
+    let size_mb = std::fs::metadata(&path).map_or(0, |m| m.len()) as f64 / 1e6
+        + std::fs::metadata(dir.join("state.db-wal")).map_or(0, |m| m.len()) as f64 / 1e6;
     println!("nodes: {total}");
     println!("build of the synced tree: {build_s:.1} s");
     println!("database size (file and WAL): {size_mb:.0} MB (budget 300 MB)");

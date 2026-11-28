@@ -197,6 +197,9 @@ impl<S: Store> Engine<S> {
     }
 
     /// Reads one folder and brings the local picture in line with it.
+    // One folder's read: 3.4's matching rules in their order, each settled
+    // before the next.
+    #[allow(clippy::too_many_lines)]
     fn scan_folder(&mut self, env: &mut Env<'_>, dir: NodeId, recursive: bool) -> EngineResult<()> {
         let root = self.root.unwrap_or(dir);
         let Some(dir_rec) = self.store.node(dir)? else {

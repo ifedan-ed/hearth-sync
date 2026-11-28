@@ -30,17 +30,20 @@ pub struct LocalName(pub Vec<u8>);
 
 impl LocalName {
     /// A local name from text (the engine writes names in NFC).
+    #[must_use]
     pub fn from_str_nfc(s: &str) -> LocalName {
         LocalName(to_nfc(s).into_bytes())
     }
 
     /// The name as text when it is valid UTF-8.
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         std::str::from_utf8(&self.0).ok()
     }
 
     /// A readable form for logs and the problem list: invalid bytes shown
     /// as the replacement character.
+    #[must_use]
     pub fn display(&self) -> String {
         String::from_utf8_lossy(&self.0).into_owned()
     }
@@ -60,11 +63,13 @@ pub struct LocalPath(pub Vec<LocalName>);
 
 impl LocalPath {
     /// The sync root itself.
+    #[must_use]
     pub fn root() -> LocalPath {
         LocalPath(Vec::new())
     }
 
     /// This path with one more component.
+    #[must_use]
     pub fn join(&self, name: &LocalName) -> LocalPath {
         let mut v = self.0.clone();
         v.push(name.clone());
@@ -72,6 +77,7 @@ impl LocalPath {
     }
 
     /// The folder holding this path, or none for the root.
+    #[must_use]
     pub fn parent(&self) -> Option<LocalPath> {
         if self.0.is_empty() {
             None
@@ -81,11 +87,13 @@ impl LocalPath {
     }
 
     /// The last component, or none for the root.
+    #[must_use]
     pub fn file_name(&self) -> Option<&LocalName> {
         self.0.last()
     }
 
     /// A path from text components (tests, the engine's own folders).
+    #[must_use]
     pub fn from_strs(parts: &[&str]) -> LocalPath {
         LocalPath(
             parts
@@ -107,6 +115,7 @@ impl LocalPath {
 
     /// The bytes of this path for storage: components joined by NUL, the
     /// one byte no name on any supported system can contain.
+    #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for (i, n) in self.0.iter().enumerate() {
@@ -119,6 +128,7 @@ impl LocalPath {
     }
 
     /// The inverse of `encode`.
+    #[must_use]
     pub fn decode(bytes: &[u8]) -> LocalPath {
         if bytes.is_empty() {
             return LocalPath::root();
@@ -200,6 +210,7 @@ impl VolumeRules {
 }
 
 /// The NFC form of a name.
+#[must_use]
 pub fn to_nfc(s: &str) -> String {
     if is_nfc(s) {
         s.to_owned()
@@ -215,12 +226,14 @@ pub fn to_nfc(s: &str) -> String {
 /// `é` can be two files, they are one name on Hearth, so they are one name
 /// to the engine; the second is listed as a clash instead of being synced
 /// over the first.
+#[must_use]
 pub fn name_key(name: &LocalName, rules: &VolumeRules) -> Option<NameKey> {
     let s = name.as_str()?;
     Some(key_of_str(s, rules))
 }
 
 /// The comparison key of a name given as text (a remote name).
+#[must_use]
 pub fn key_of_str(s: &str, rules: &VolumeRules) -> NameKey {
     let nfc = to_nfc(s);
     if rules.case_insensitive {
@@ -248,6 +261,8 @@ fn simple_fold(s: &str) -> String {
 }
 
 /// One character's simple case fold.
+// One line per letter, as CaseFolding.txt lists them: several fold to one.
+#[allow(clippy::match_same_arms)]
 fn fold_char(c: char) -> char {
     match c {
         // Folding targets that differ from lowercase (CaseFolding.txt,
@@ -377,6 +392,7 @@ pub enum HoldRefusal {
 /// Whether this device can hold `name` (a remote name, NFC) on its volume.
 /// `at_root` is true for names directly in the sync root, where
 /// `.hearthsync` is the engine's own folder.
+#[must_use]
 pub fn hold_refusal(name: &str, rules: &VolumeRules, at_root: bool) -> Option<HoldRefusal> {
     if is_engine_name(name, at_root, rules) {
         return Some(HoldRefusal::EngineName);
@@ -434,6 +450,7 @@ fn is_windows_device_name(name: &str) -> bool {
 /// sync root (its state and holding folder) and any name ending
 /// `.hearthtmp` in any folder, compared as the volume compares names.
 /// Never synced in either direction (sync-api.md 13).
+#[must_use]
 pub fn is_engine_name(name: &str, at_root: bool, rules: &VolumeRules) -> bool {
     EngineNames::new(rules).matches(name, at_root)
 }
@@ -450,6 +467,7 @@ pub struct EngineNames {
 
 impl EngineNames {
     /// The two names' keys under a volume's rules.
+    #[must_use]
     pub fn new(rules: &VolumeRules) -> EngineNames {
         EngineNames {
             rules: *rules,
@@ -459,6 +477,7 @@ impl EngineNames {
     }
 
     /// Whether a name is one of the engine's own (`is_engine_name`).
+    #[must_use]
     pub fn matches(&self, name: &str, at_root: bool) -> bool {
         // Nearly every name is ASCII, and an ASCII name's key is the name
         // itself, lower-cased where the volume folds case: compared in
@@ -490,6 +509,7 @@ pub const TEMP_SUFFIX: &str = ".hearthtmp";
 /// (R15, `Planner::wait_or_break_cycle`): `.<node>.moving.hearthtmp` in
 /// its own folder. One of the engine's own names, so it is never synced;
 /// tied to its node, which the scanner follows there.
+#[must_use]
 pub fn parking_name(node: crate::ids::NodeId) -> String {
     format!(".{}.moving{TEMP_SUFFIX}", node.0)
 }
@@ -502,6 +522,7 @@ pub fn parking_name(node: crate::ids::NodeId) -> String {
 /// names (a crash and a lost database) is taken to
 /// `.hearthsync/recovered/`, never left hidden under the engine's name.
 /// Compared exactly: the engine writes these names itself.
+#[must_use]
 pub fn is_moving_name(name: &str) -> bool {
     let Some(inner) = name
         .strip_prefix('.')
@@ -519,6 +540,7 @@ pub fn is_moving_name(name: &str) -> bool {
 /// the device's name in NFC; `< > : " / \ | ? *` and control characters
 /// removed; cut to 30 characters (scalar values); leading spaces and
 /// trailing dots and spaces removed; `device` if nothing is left.
+#[must_use]
 pub fn device_label(device: &str) -> String {
     let cleaned: String = to_nfc(device)
         .chars()
@@ -549,6 +571,7 @@ pub fn device_label(device: &str) -> String {
 /// Returns none only if even an empty stem would not fit, which cannot
 /// happen with the contract's limit of 250 bytes and a 30-character device
 /// name, but is answered as a value rather than a panic.
+#[must_use]
 pub fn conflict_name(
     original: &str,
     device: &str,
@@ -575,6 +598,7 @@ pub fn conflict_name(
 /// is the stem. The arguments are `conflict_name`'s; the caller checks
 /// the result against Hearth's rules, the root's ignore rules and the
 /// names taken in the folder, and asks again with the next `number`.
+#[must_use]
 pub fn swap_name(
     original: &str,
     is_file: bool,
@@ -641,6 +665,7 @@ fn marked_name(
 
 /// Whether a name looks like one `conflict_name` makes. Used to tell the
 /// client's conflict list which files are copies; never to decide sync.
+#[must_use]
 pub fn looks_like_conflict_copy(name: &str) -> bool {
     name.contains(" (conflict ")
 }
@@ -656,6 +681,7 @@ fn split_extension(name: &str) -> (&str, &str) {
 
 /// `yyyy-MM-dd HH.mm.ss` for a count of seconds since 1970 (already in
 /// local time). Dots, never colons: a colon is refused by Windows.
+#[must_use]
 pub fn format_local_time(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -670,6 +696,7 @@ pub fn format_local_time(secs: i64) -> String {
 
 /// `yyyy-mm-dd` for a count of seconds since 1970, used for the folders of
 /// `.hearthsync/recovered/`.
+#[must_use]
 pub fn format_date(secs: i64) -> String {
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
@@ -678,6 +705,8 @@ pub fn format_date(secs: i64) -> String {
 /// Days since 1970-01-01 to a proleptic Gregorian date (the well-known
 /// algorithm of Howard Hinnant's "chrono-compatible low-level date
 /// algorithms", public domain).
+// `d` is 1 to 31 and `m` 1 to 12 by the algorithm: the casts lose nothing.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
