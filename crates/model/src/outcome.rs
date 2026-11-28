@@ -985,25 +985,34 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let folder = nfc_path(path);
                 // A file a person had moved out of the share on a device,
                 // not yet sent, is theirs and goes up from where it is
-                // (seed 7525): its content stays live. Known as a file
-                // outside the share that the device's synced tree does not
-                // record there (a copy still where Hearth had it before the
-                // web moved it in is no such file: seed 15003).
-                let moved_out = |h: &Hash| {
+                // (seed 7525): its content stays live. Known by the entry:
+                // the device's synced row of that very entry is inside the
+                // share (the device held it there), and its disk holds the
+                // content outside the share at a path its synced tree does
+                // not record so. A file the device never held inside the
+                // share is no such file, wherever its person moved it: the
+                // web moved it in, and the share took it along (seed 15003,
+                // a copy left where Hearth had it before, and again with
+                // the device's own rename of it meanwhile).
+                let moved_out = |id: Option<crate::tree::EntryId>, h: &Hash| {
                     before.devices.values().any(|d| {
-                        d.tree.entries.iter().any(|(q, k)| {
-                            let q = nfc_path(q);
-                            k.hash() == Some(h)
-                                && !is_within(&q, &folder)
-                                && d.synced.hash_at(&q) != Some(h)
-                        })
+                        let held_inside = id
+                            .and_then(|id| d.synced.path_of(id))
+                            .is_some_and(|row| is_within(&nfc_path(row), &folder));
+                        held_inside
+                            && d.tree.entries.iter().any(|(q, k)| {
+                                let q = nfc_path(q);
+                                k.hash() == Some(h)
+                                    && !is_within(&q, &folder)
+                                    && d.synced.hash_at(&q) != Some(h)
+                            })
                     })
                 };
                 for (p, k) in &before.server.tree.entries {
                     if is_within(p, &folder)
                         && let Some(h) = k.hash()
                         && live.contains_key(h)
-                        && !moved_out(h)
+                        && !moved_out(before.server.tree.id_at(p), h)
                     {
                         *kept.entry(h.clone()).or_insert(0) += 1;
                         retire(&mut live, h);

@@ -2657,6 +2657,150 @@ settle"#,
     );
 }
 
+/// Seed 15003 again (I1 reported), shrunk on 6df8de2. The same checker
+/// fault as above, one step further: the device's person renamed the file
+/// while the web moved it into the share, and the rename made it look
+/// moved out of the share. The device never held it inside the share;
+/// Hearth's place wins (row C), the share took it along, and the device
+/// puts its copy in the computer's trash. Seed 7525's rule is now judged
+/// by the entry: the device's synced row of that entry must be inside the
+/// share (outcome.rs, `check_versions`, the share's leaving).
+#[test]
+fn seed_15003_a_file_the_web_moved_into_a_leaving_share_while_the_device_renamed_it() {
+    passes(
+        r#"device "Lap" apfs +3600
+mount "Team" trash=no versions=yes perms=31 at-start=yes"#,
+        r#"web mkdir "d2"
+web create "n2" c2
+fault "Lap" offline
+web rename "n2" "Team/n4"
+"Lap" rename "n2" "d2/n5"
+admin share-leave "Team"
+settle"#,
+    );
+}
+
+/// Seed 14958 (I10 reported), shrunk on 6df8de2. A checker fault, in
+/// `listing`: a new file of the device spelled in NFD, in a read-only
+/// share, beside the device's synced NFC file of that name. It is new
+/// where the person may not create (3.5 Permissions), and it is the
+/// second of two device names one in NFC (R4): both `read_only_create`
+/// and `name_clash` are true of it. The truth of `read_only_create` asked
+/// for Hearth to hold nothing at its NFC path, and Hearth holds the
+/// other spelling's file there. A Hearth item the device holds under
+/// another of its names is not this item's.
+#[test]
+fn seed_14958_a_new_nfd_file_beside_hearths_nfc_one_in_a_read_only_share() {
+    passes(
+        r#"device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=31 at-start=no
+mount "Club" trash=yes versions=yes perms=1 at-start=yes"#,
+        r#"web create "Club/Cafe\u{301}.txt" c11
+"Desk" create "Club/Cafe\u{301}.txt" c13
+settle"#,
+    );
+}
+
+/// Seed 15703 (I10 reported), shrunk on 6df8de2. A merge fault, in
+/// `reconcile` stage 3: two files of a read-only share swapped on the
+/// device, one of them then edited, while the web made the edited one a
+/// folder. The edit beats the delete (B) and stays on the device alone
+/// (R9, `read_only_edit`); the merge then tried to undo its move (R18),
+/// found the old name taken, and listed it `read_only_move`, which is
+/// not true of an item Hearth no longer has. An item that stays on the
+/// device alone is not moved back. Table test
+/// `r9_a_renamed_and_edited_file_hearth_deleted_stays_where_the_person_put_it`.
+#[test]
+fn seed_15703_a_swapped_and_edited_file_of_a_read_only_share_hearth_retyped() {
+    passes(
+        r#"device "Lap" fat +46800
+mount "Club" trash=yes versions=yes perms=1 at-start=yes"#,
+        r#"web create "Club/n2" c3
+web create "Club/n3" c5
+fault "Lap" offline
+"Lap" rename "Club/n2" "Club/n4"
+"Lap" rename "Club/n3" "Club/n2"
+"Lap" rename "Club/n4" "Club/n3"
+"Lap" edit "Club/n3" c16
+web retype "Club/n2" c19
+settle"#,
+    );
+}
+
+/// Seed 15506 (3.11 reported), shrunk on 6df8de2. A merge fault, in
+/// `reconcile` stage 8: after a restore that took back a case-only
+/// rename (`D8` to `d8`), a device on a volume that holds the two as one
+/// resynced without history. Its disk's `D8` became one with the `D8`
+/// another device had sent up again, but stage 8 did not know that node
+/// as the disk's, gave the name to Hearth's `d8`, and the device took 51
+/// files away to download the same files again: a mass delete nobody
+/// was asked about. The disk's item holds its name (`on_disk_as`). Table
+/// test `r7_a_disk_item_made_one_with_hearths_keeps_its_name_against_another_spelling`.
+#[test]
+fn seed_15506_a_folder_made_one_after_a_restore_keeps_its_name_on_the_disk() {
+    passes(
+        r#"device "Lap" apfs +3600
+device "Desk" ntfs -18000
+device "Phone-1" ext4 -18000"#,
+        r#"web mkdir "d8"
+web create "d8/n2" c19
+web create "d8/n3" c20
+web create "d8/n4" c21
+web create "d8/n5" c22
+web create "d8/n6" c23
+web create "d8/n7" c24
+web create "d8/n8" c25
+web create "d8/n9" c26
+web create "d8/n10" c27
+web create "d8/n11" c28
+web create "d8/n12" c29
+web create "d8/n13" c30
+web create "d8/n14" c31
+web create "d8/n15" c32
+web create "d8/n16" c33
+web create "d8/n17" c34
+web create "d8/n18" c35
+web create "d8/n19" c36
+web create "d8/n20" c37
+web create "d8/n21" c38
+web create "d8/n22" c39
+web create "d8/n23" c40
+web create "d8/n24" c41
+web create "d8/n25" c42
+web create "d8/n26" c43
+web create "d8/n27" c44
+web create "d8/n28" c45
+web create "d8/n29" c46
+web create "d8/n30" c47
+web create "d8/n31" c48
+web create "d8/n32" c49
+web create "d8/n33" c50
+web create "d8/n34" c51
+web create "d8/n35" c52
+web create "d8/n36" c53
+web create "d8/n37" c54
+web create "d8/n38" c55
+web create "d8/n39" c56
+web create "d8/n40" c57
+web create "d8/n41" c58
+web create "d8/n42" c59
+web create "d8/n43" c60
+web create "d8/n44" c61
+web create "d8/n45" c62
+web create "d8/n46" c63
+web create "d8/n47" c64
+web create "d8/n48" c65
+web create "d8/n49" c66
+web create "d8/n50" c67
+web create "d8/n51" c68
+web create "d8/n52" c69
+settle
+"Phone-1" rename "d8" "D8"
+admin restore
+settle"#,
+    );
+}
+
 /// Seed 12827 (I8 reported, then I7). A stand-in fault and a checker fault: a file the person moves out of a departed share's folder is theirs again (R6, "until ... the person acts in it"); the stand-in kept it shut out, and the checker had retired its content with the share.
 #[test]
 fn seed_12827_a_file_moved_out_of_a_departed_share_goes_up() {

@@ -638,9 +638,6 @@ review-model), every finding that blocked or had to be fixed soon is
 answered; of its notes these remain, each said here so that nobody takes
 the gap for strength:
 
-- Seeds 15003, 15506, 14958 and 15703 of the run on 6df8de2 fail and
-  are not yet run to their cause (docs/progress.md has their shrunk
-  forms).
 - Note 36, in part: a mount's rights never change during a run (a 403
   after the rights changed, R18, 7.3): the scenario format has no such
   act, and the stand-in and the version check would have to learn it

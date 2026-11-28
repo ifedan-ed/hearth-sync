@@ -531,9 +531,20 @@ fn device_listing_is_true(
     // (Or Hearth's item there is one the device holds at another path, the
     // pointer says so: seed 377, a move R18 could not undo whose old name
     // the device's new file took.)
+    // (Or the device holds Hearth's item there as another of its own
+    // items, under another spelling that is one name in NFC: R4, two
+    // device items of one name; the second may also be new where the
+    // person may not create, and either reason is true of it: seed 14958.)
+    let held_elsewhere = facts
+        .server
+        .tree
+        .id_at(&hearth_path)
+        .and_then(|id| facts.device.synced.path_of(id))
+        .is_some_and(|row| row != path && facts.device.tree.get(row).is_some());
     let not_hearths = facts.server.tree.get(&hearth_path).is_none()
         || matches!(all.hearth_reason(&hearth_path), Some(Reason::NameClash))
-        || matches!(all.hearth_reason(&hearth_path), Some(Reason::OtherName(d)) if d != path);
+        || matches!(all.hearth_reason(&hearth_path), Some(Reason::OtherName(d)) if d != path)
+        || held_elsewhere;
     match reason {
         Reason::NameRefused(code) => hearth_refuses_local(name).is_some_and(|r| r.code() == code),
         Reason::NameClash => device_item_clashes(path, all, facts),
