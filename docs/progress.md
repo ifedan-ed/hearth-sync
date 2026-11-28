@@ -2,6 +2,24 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E43, a copy refused for a taken name (core-fix)
+
+From the simulator (quick 131; sim-fix target/u/e43-1.txt), the lead's
+reading: a new file whose content Hearth holds elsewhere goes up as a
+server copy (9.6); another device had made a file of that name, and the
+copy was refused 409 `exists`. Any refused copy fell back to a create
+with the bytes, which met the same 409 in the same step. A 409 `exists`
+is about the place ("8.5, else plan", details.entry says what holds it),
+not the source. Now only a refusal about the source (404, 409
+`hash_unknown`, 412, `is_folder`, `cross_storage`, `crypt_boundary`:
+`exec::copy_refused_for_its_source`) is followed by the upload; any other
+is the upload's own refusal (`upload_refused`): an entry of the same
+content is adopted, another is planned as a creation conflict. Test
+`faults::e43_a_copy_refused_for_a_taken_name_is_never_sent_again_as_a_
+create` (same and other content; fails with the old fallback).
+
+No public change.
+
 ## 2026-11-28, late night: E44, a left share listed before its folder is read (core-fix)
 
 From the simulator (quick 73, 85; sim-fix target/arch-u/i10-seed73.txt):

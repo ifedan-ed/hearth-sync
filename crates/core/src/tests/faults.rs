@@ -3491,3 +3491,38 @@ fn e38_a_child_missing_when_its_folder_is_retyped_on_the_device_comes_down() {
         assert_nothing_lost(&w, &[b"c4", b"c5"]);
     }
 }
+
+/// E43 from the simulator (quick 131): a new file whose content Hearth
+/// holds elsewhere goes up as a server copy (9.6), and meanwhile another
+/// device made a file of that name. The copy is refused 409 `exists`, and
+/// that is the name taken, not the source: an upload would be refused the
+/// same way. It is answered as an upload's 409 (8.5) from the entry it
+/// carries, and never sent again as a create. With the same content the
+/// entry is adopted; with another, the two are planned as a creation
+/// conflict and the device's file becomes a conflict copy.
+#[test]
+fn e43_a_copy_refused_for_a_taken_name_is_never_sent_again_as_a_create() {
+    let big = |b: u8| vec![b; 1 << 20];
+    for same in [true, false] {
+        let (mut w, mut e) = synced(4301, VolumeRules::LINUX, &[(&["a.bin"], &big(1))]);
+        w.fs.write(&["x.bin"], &big(1));
+        let theirs = if same { big(1) } else { big(2) };
+        w.remote.client_write(&["x.bin"], &theirs);
+        let x = w.remote.id_at(&["x.bin"]).expect("there");
+        let from = w.remote.log.len();
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        settle(&mut w, &mut e);
+        let asked: Vec<_> = w.remote.log[from..].to_vec();
+        assert!(asked.iter().any(|r| r == "copy"), "{same}: {asked:?}");
+        assert!(
+            !asked.iter().any(|r| r == "create_file"),
+            "{same}: a refused copy is not sent again as a create: {asked:?}"
+        );
+        assert_eq!(w.remote.id_at(&["x.bin"]), Some(x), "{same}: untouched");
+        assert_eq!(w.remote.read_path(&["x.bin"]), Some(theirs.clone()));
+        assert_converged(&w, &e);
+        assert_eq!(conflict_copies(&w).len(), usize::from(!same), "{same}");
+        assert_nothing_lost(&w, &[&big(1), &theirs]);
+    }
+}
+

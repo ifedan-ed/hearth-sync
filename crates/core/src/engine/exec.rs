@@ -207,6 +207,27 @@ impl Fail {
 /// request would meet again until Hearth's state is read anew (E23). Not
 /// the codes of a transfer's own life (a session gone, a range, a cursor),
 /// whose repeat is a new session or read and not the same request.
+/// Whether a server copy (9.6) was refused for its source, so that the
+/// file is uploaded instead: the source gone (404) or no longer holding
+/// the bytes (409 `hash_unknown`, 412 on its condition), a folder, on
+/// other storage, or across an encryption boundary. The hash check that
+/// chose it is a hint (12), and none of these says anything of the place
+/// the file is to take. Every other answer does, or stops the plan, and
+/// is taken as the upload's own (E43).
+fn copy_refused_for_its_source(e: &RemoteError) -> bool {
+    matches!(
+        e.code(),
+        Some(
+            ErrorCode::NotFound
+                | ErrorCode::HashUnknown
+                | ErrorCode::Precondition
+                | ErrorCode::IsFolder
+                | ErrorCode::CrossStorage
+                | ErrorCode::Crypt
+        )
+    )
+}
+
 fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
     matches!(
         code,
@@ -2823,18 +2844,17 @@ impl<S: Store> Engine<S> {
                 else {
                     return fail(Fail::replan());
                 };
-                // A copy that was refused falls back to the upload: the
-                // hash check is a hint, true when it was made (12), and its
-                // refusal says nothing about this file's place.
+                // A copy refused for its source falls back to the upload:
+                // the hash check is a hint, true when it was made (12).
+                // Any other refusal (the name taken, the folder, the
+                // rights, a stop, 412 `epoch`) is about this file's place
+                // or the plan, and an upload would meet it too: it is
+                // answered as the upload's own (E43: a 409 `exists` is
+                // settled from the entry it carries, 8.5, never sent again
+                // as a create).
                 match self.try_copy(env, rec, &parent, &name, l, &epochs)? {
                     Some(Ok(entry)) => Ok(entry),
-                    // A stop, or 412 `epoch`: the plan's past is gone, and
-                    // an upload would be refused the same way.
-                    Some(Err(e))
-                        if matches!(classify_remote(&e), Failure::Stop(_) | Failure::Resync) =>
-                    {
-                        Err(e)
-                    }
+                    Some(Err(e)) if !copy_refused_for_its_source(&e) => Err(e),
                     Some(Err(_)) | None => env
                         .remote
                         .create_file(&parent, &name, &body, expect, mtime_us, l.exec, &epochs),

@@ -132,6 +132,11 @@ the cell into its first step and checks that step's preconditions:
 - no cycle (Hearth's move wins, the local one is undone);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
+A server copy (9.6) refused for its source (gone, no longer holding the
+bytes, a folder, other storage, an encryption boundary) is followed by
+the upload; any other refusal is the upload's own, so a 409 `exists` is
+settled from its entry (8.5) and never sent again as a create (E43).
+
 When the step completes, the base records what both sides now agree on
 (a place, a content, or both), the node is dirty again, and the next pass
 finds it in a simpler cell. "Move, then download" is two passes; the
