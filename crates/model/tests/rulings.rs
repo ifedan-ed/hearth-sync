@@ -837,3 +837,30 @@ fn r53_rotate_three() {
         .count();
     assert_eq!(moves, 4);
 }
+
+/// The lead's ruling MQ11 on the simulator's scenario
+/// `rulings/r29-restore-without-new-epochs` (branch sim-fix): a restore
+/// made by hand under the running server, which Hearth finds at a later
+/// request and renews the epochs there. Every checker passes, and nothing
+/// is lost: the edits made since are on Hearth and on the device.
+#[test]
+fn mq11_a_restore_found_later_renews_the_epochs_there() {
+    let t = play(
+        "web create \"old.txt\" c1\nsettle\n\"A\" create \"since.txt\" c3\n\
+         \"A\" edit \"old.txt\" c4\nadmin restore\nadmin restore-found\n\
+         web mkdir \"made-later\"\n\"A\" edit \"since.txt\" c5\nsettle",
+    );
+    let s = end(&t);
+    assert_eq!(disk(s, "since.txt"), Some("c5".into()));
+    assert_eq!(hearth(s, "since.txt"), Some("c5".into()));
+    assert!(
+        s.server
+            .tree
+            .entries
+            .values()
+            .any(|k| k.hash().is_some_and(|h| h == "c4"))
+    );
+    let epochs: Vec<&String> = s.server.mounts.values().map(|m| &m.epoch).collect();
+    let before: Vec<&String> = t.start.server.mounts.values().map(|m| &m.epoch).collect();
+    assert_ne!(epochs, before);
+}

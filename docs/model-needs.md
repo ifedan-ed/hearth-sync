@@ -83,7 +83,13 @@ Three things of the rulings need no event of their own:
 - A restore is `admin restore` whether the server notices it (a new
   epoch) or not (`ahead`, or an answer that cannot be true: R22 part 3,
   R29). To a judge it is one event: from that step every device is held
-  to a resync without history.
+  to a resync without history. Where Hearth finds a restore made by hand
+  only at a later request and renews the epochs there (the lead's ruling
+  MQ11), the runner records that request's moment as a step of its own,
+  `Event::Admin(AdminOp::RestoreFound)` (`admin restore-found`), with the
+  new epochs in its snapshot. A storage's epoch may change only at an
+  `admin restore` or an `admin restore-found` step; anywhere else it is a
+  finding (I3, `check_i3_epochs`).
 - An act on the backend behind Hearth's back is the operator's act
   `admin backend-edit`, `backend-delete` or `backend-retype` (R37, R52):
   the scanner reports it as a change like any other, and nothing of
@@ -250,7 +256,8 @@ is played. Content tokens (`c17`) become whatever bytes the runner
 likes, the same bytes for the same token; their hash is the token's
 hash everywhere in the trace (the model compares hashes for equality
 only). `admin restore` restores Hearth to its state at the previous
-`settle` and changes the epoch. `admin backend-edit`, `backend-delete`
+`settle` and changes the epoch; `admin restore-found` changes every
+storage's epoch and nothing else (MQ11). `admin backend-edit`, `backend-delete`
 and `backend-retype` act on Hearth's backend behind its back (R37,
 R52). `fault <device> root-replaced` puts another, empty folder at the root's place and leaves the original disk untouched; `fault <device> root-back` then brings the original disk back with everything it held (the lead's ruling MQ7), and a `confirm` instead makes the new, empty root the root. `fault <device> no-trash` takes the computer's trash away for the
 rest of the run (`settle` does not bring it back), and `remove <device>

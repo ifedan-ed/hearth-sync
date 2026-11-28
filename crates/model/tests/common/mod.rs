@@ -865,6 +865,9 @@ impl World {
                 }
             }
             AdminOp::Restore => self.restore_hearth(),
+            // Hearth renews every storage's epoch where it found a restore
+            // (MQ11); a write planned on the old ones is refused 412.
+            AdminOp::RestoreFound => self.restores += 1,
             // Emptying Hearth's trash is retention: what Hearth's writes
             // put there stays in the record (R52: "whatever its retention
             // did afterwards").

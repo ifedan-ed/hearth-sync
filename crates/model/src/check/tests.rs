@@ -2345,3 +2345,31 @@ fn e33_a_folder_deleted_on_hearth_is_one_its_person_deleted() {
         Guarantee::I1,
     );
 }
+
+/// The lead's ruling MQ11: Hearth finds a restore made by hand only at a
+/// later request and renews the epochs there; a runner records that as
+/// `admin restore-found`. An epoch may change there and at `admin
+/// restore`; anywhere else (an engine step, a web act) it is a finding.
+#[test]
+fn mq11_an_epoch_changes_only_at_a_restore_or_where_hearth_found_one() {
+    let start = World {
+        hearth: vec![("f", "c1", 1)],
+        disk: vec![("f", "c1")],
+        synced: vec![("f", "c1", 1)],
+        epoch: "e1",
+        ..World::default()
+    };
+    let renewed = World {
+        epoch: "e2",
+        ..start.clone()
+    };
+    let at = |event: Event| trace(&start, vec![(event, renewed.clone())]);
+    clean(&at(Event::Admin(AdminOp::RestoreFound)), Guarantee::I3);
+    clean(&at(Event::Admin(AdminOp::Restore)), Guarantee::I3);
+    one(&at(commit()), Guarantee::I3, "renewed only by a restore");
+    one(
+        &at(web_edit("f", "c1")),
+        Guarantee::I3,
+        "renewed only by a restore",
+    );
+}

@@ -1031,12 +1031,14 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
 /// engine step ("Hearth's files change only at a write Hearth carried
 /// out"), with what Hearth's writes kept. The resync without history that
 /// follows a 412 `epoch` is judged from the restore that made the epoch
-/// stale, the one way a storage's epoch changes in a trace (`admin
-/// restore`, or a restore under a device's write): every device is held to
-/// it from there to the next settled point (`check_i6`).
+/// stale (`admin restore`, also a restore under a device's write): every
+/// device is held to it from there to the next settled point
+/// (`check_i6`). And an epoch changes nowhere else than at such a restore
+/// or where Hearth found a restore made by hand (`admin restore-found`,
+/// MQ11): [`epochs_renewed_only_by_a_restore`].
 #[must_use]
 pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
-    let mut out = Vec::new();
+    let mut out = epochs_renewed_only_by_a_restore(trace);
     // Devices that have sent the header at least once.
     let mut sent_epochs: BTreeSet<&str> = BTreeSet::new();
     // Per device, the epochs a 412 `epoch` refused it for.
@@ -1099,6 +1101,49 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
         }
         if w.epochs.is_some() {
             sent_epochs.insert(dev);
+        }
+    }
+    out
+}
+
+/// A storage's epoch changes only where Hearth was restored (`admin
+/// restore`, the one event of a restore to a judge) or where Hearth found
+/// a restore made by hand at a later request and renewed the epochs there
+/// (`admin restore-found`; the lead's ruling MQ11). An epoch changed at
+/// any other step is a finding: a write planned before it would be
+/// refused for no restore, and one planned on a restored past would not.
+/// Each mount is compared with the epoch it last had, also across a time
+/// it was away (a share that leaves and comes back keeps its storage's
+/// epoch); a restore gives every storage a new one, present or not.
+fn epochs_renewed_only_by_a_restore(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut last: BTreeMap<&str, &str> = trace
+        .start
+        .server
+        .mounts
+        .iter()
+        .map(|(m, v)| (m.as_str(), v.epoch.as_str()))
+        .collect();
+    for (i, step) in trace.steps.iter().enumerate() {
+        if matches!(
+            step.event,
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound)
+        ) {
+            last.clear();
+        }
+        for (m, v) in &step.after.server.mounts {
+            if let Some(was) = last.insert(m.as_str(), v.epoch.as_str())
+                && was != v.epoch
+            {
+                out.push(violation(
+                    Guarantee::I3,
+                    i,
+                    engine_device(&step.event),
+                    Some(m),
+                    "a storage's epoch renewed only by a restore or where Hearth found one (sync-api 6.8; MQ11)".into(),
+                    format!("epoch {was:?} became {:?} at {:?}", v.epoch, step.event),
+                ));
+            }
         }
     }
     out
