@@ -6384,3 +6384,82 @@ settle
 "#,
     );
 }
+
+/// The simulator's E46 (its quick seed 172), the lead's ruling MR-E46
+/// (I7 reported wrongly; a checker fault, in `outcome::Window::from`).
+/// Hearth renames the folder `Thumbs.db`, an ignored name, to `Shown`,
+/// with `Report.pdf` in it. By R21 an item renamed out of an ignored name
+/// is from then on an ordinary item: for the merge a creation on Hearth,
+/// so both come down. The exact outcome's synced tree held Hearth's
+/// ignored entries, so the rename read as a move on Hearth against a
+/// delete on the device, and the model expected nothing at `Shown`. The
+/// synced tree of a window is now Hearth's without its ignored names.
+const SIM_E46: &str = r#"hearth-sync-scenario 1
+seed 172
+device "Work" ext4 +19800
+---
+web mkdir "Thumbs.db"
+web create "Thumbs.db/Report.pdf" c1
+settle
+web rename "Thumbs.db" "Shown"
+settle
+"#;
+
+#[test]
+fn sim_e46_a_folder_renamed_out_of_an_ignored_name_comes_down() {
+    passes_text(SIM_E46);
+    let t = run(
+        &Scenario::parse(SIM_E46).expect("the scenario"),
+        Mutant::None,
+    );
+    let last = &t.steps.last().expect("a step").after;
+    let work = last.device("Work").expect("Work");
+    assert!(work.tree.get("Shown").is_some_and(Kind::is_folder));
+    assert_eq!(
+        work.tree.get("Shown/Report.pdf").and_then(Kind::hash),
+        Some(&"c1".to_string())
+    );
+}
+
+/// Its companion: an engine that leaves `Shown` on Hearth alone and
+/// settles without bringing it down is reported against the exact
+/// outcome, for the folder and for the file in it.
+#[test]
+fn sim_e46_companion_a_renamed_out_folder_left_on_hearth_is_reported() {
+    use hearth_sync_model::trace::Step;
+    let mut t = run(
+        &Scenario::parse(SIM_E46).expect("the scenario"),
+        Mutant::None,
+    );
+    let renamed = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Person { act, .. }
+                if matches!(act, hearth_sync_model::scenario::Act::Rename { .. }))
+        })
+        .expect("the web's rename");
+    // Keep the rename and the engine's look at Hearth after it, then
+    // settle there: nothing comes down.
+    t.steps.truncate(renamed + 2);
+    let still = t.steps.last().expect("a step").after.clone();
+    assert!(
+        still
+            .device("Work")
+            .expect("Work")
+            .tree
+            .get("Shown")
+            .is_none()
+    );
+    t.steps.push(Step::new(Event::Settled, still));
+    let found = check_trace(&t, &CheckConfig::plan_defaults());
+    for path in ["Shown", "Shown/Report.pdf"] {
+        assert!(
+            found.iter().any(|v| v.guarantee == Guarantee::I7
+                && v.path.as_deref() == Some(path)
+                && v.expected.contains("the model's settled outcome")),
+            "{path}\n{}",
+            all_found(&t)
+        );
+    }
+}

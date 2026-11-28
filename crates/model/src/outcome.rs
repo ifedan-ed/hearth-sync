@@ -1465,8 +1465,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
 struct Window {
     /// Whether the exact outcome is fixed for this window so far.
     clean: bool,
+    /// The synced tree at the window's start: Hearth's tree there without
+    /// its ignored names (see [`Window::from`]).
     base: IdTree,
+    /// Hearth's tree, ignored names included, followed act by act.
     remote: IdTree,
+    /// Each device's tree, followed act by act.
     local: BTreeMap<String, IdTree>,
     next_id: NodeId,
     /// Devices whose person acted in this window.
@@ -1498,19 +1502,28 @@ impl Window {
     /// decides outcomes (3.14: a folder holding only ignored files stays;
     /// seeds 9809, 9168). What Hearth holds outside sync is in Hearth's
     /// tree alone.
+    ///
+    /// The window's synced tree (`base`) is Hearth's tree without its
+    /// ignored names, as every device's synced tree is at a clean settled
+    /// point: what is under an ignored name was never synced (3.17, R21
+    /// part 2). Hearth's tree of the window (`remote`) keeps them. So an
+    /// entry Hearth renames out of an ignored name is, for the merge, a
+    /// creation on Hearth and comes down (MR-E46: `Thumbs.db` renamed to
+    /// `Shown`); with the entry in the synced tree too, it read as a move
+    /// on Hearth against a delete on the device, and nothing came down.
     fn from(snapshot: &Snapshot) -> Window {
-        let base = snapshot.server.tree.to_ids(1);
-        let mut next_id = base.next_id();
+        let hearth = snapshot.server.tree.to_ids(1);
+        let mut next_id = hearth.next_id();
         let mut clean = true;
         let mut local = BTreeMap::new();
-        // Hearth's paths in NFC, to their ids in `base`.
-        let hearth_ids: BTreeMap<String, NodeId> = base
+        // Hearth's paths in NFC, to their ids in `hearth`.
+        let hearth_ids: BTreeMap<String, NodeId> = hearth
             .nodes
             .keys()
-            .filter_map(|id| base.path(*id).map(|p| (p.join("/"), *id)))
+            .filter_map(|id| hearth.path(*id).map(|p| (p.join("/"), *id)))
             .collect();
         let synced_only = {
-            let mut t = base.clone();
+            let mut t = hearth.clone();
             for (path, id) in &hearth_ids {
                 if crate::check::ignored_path(&snapshot.server.tree, path) {
                     t.nodes.remove(id);
@@ -1556,8 +1569,8 @@ impl Window {
         }
         Window {
             clean,
-            remote: base.clone(),
-            base,
+            remote: hearth,
+            base: synced_only,
             local,
             next_id,
             changed: BTreeSet::new(),

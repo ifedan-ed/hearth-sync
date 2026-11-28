@@ -658,6 +658,22 @@ row applies at the exact name. Make I10 end a listing when its reason
 ends, and add a test both ways." (`touched_listed_items`; regressions
 `sim_seed_43_*`.)
 
+### The simulator's E46, MR-E46 (2026-11-28; its quick seed 172)
+
+The case: Hearth renames a folder from an ignored name (`Thumbs.db`) to
+an ordinary one (`Shown`), with `Report.pdf` inside it. The engine
+brings `Shown` and `Shown/Report.pdf` down; the model's I7 expected
+nothing there.
+
+The ruling: "The engine is right. By R21, an item renamed out of an
+ignored name is from then on an ordinary item, so it and its contents
+sync. The model's predicted outcome must bring both down." The fault was
+the exact outcome's synced tree, which held Hearth's entries under
+ignored names, so the rename read as a move on Hearth against a delete
+on the device. A window's synced tree is now Hearth's without its
+ignored names, as every device's is at a clean settled point
+(`outcome::Window::from`; regressions `sim_e46_*` both ways).
+
 ### Two more (2026-11-28)
 
 "A mount is external storage only by its contract `kind` (`external`
