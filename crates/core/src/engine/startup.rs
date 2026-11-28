@@ -430,8 +430,28 @@ impl<S: Store> Engine<S> {
             .collect();
         let entries = match env.fs.list_dir(&layout::tmp_dir()) {
             Ok(e) => e,
-            Err(_) => {
-                self.orphan_retry(env, now);
+            // Gone (someone removed it): nothing of an earlier life is in
+            // it. It is made again for the temp files to come.
+            Err(FsError::NotFound) => {
+                if let Err(e) = env.fs.mkdir(&layout::tmp_dir())
+                    && e != FsError::Exists
+                {
+                    self.orphan_retry(env, now);
+                    return Ok(());
+                }
+                Vec::new()
+            }
+            Err(FsError::RootUnavailable) => {
+                self.pause = Some(PauseReason::RootUnavailable);
+                return Ok(());
+            }
+            // Finding 10: a folder that cannot be read may hold the
+            // person's replaced file; the engine pauses with the reason,
+            // and the next `resume()` reads it again.
+            Err(e) => {
+                self.pause = Some(PauseReason::TempFolderUnreadable(format!(
+                    "the engine's temporary folder cannot be read: {e}"
+                )));
                 return Ok(());
             }
         };

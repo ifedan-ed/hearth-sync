@@ -2,6 +2,126 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, morning: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. R52 is done in three
+commits (41fc7f4, 120638c, and this one), each with its named tests;
+20,000 cases of the random-run properties passed on 120638c (the
+executor, store and start changes); the whole core and store suites and
+clippy pass on this commit.
+
+The queue, in the lead's order (2026-11-28):
+
+1. R53's journalled operation for transient names, before the merge.
+   Nothing of it is begun. What is there today: `Planner::
+   wait_or_break_remote_cycle` plans one `MoveRemote` of one member to
+   the transient name (`names::swap_name`), and its answer is recorded as
+   the base at the transient place (9357c9f), which R53 point 3 forbids.
+   The way I would build it, for whoever takes it:
+   - a new `OpKind::SwapRemote` (stored code 13) on the first member's
+     node, and a table of its members (schema 6: `swap_member(op, ord,
+     node, from_parent, from_name, to_parent, to_name, cond, step)`), one
+     `Write` for the set, read by `Store::swap_members(op)`; written in the
+     batch that journals the operation, before the first request;
+   - the planner finds the circle as now, checks point 1 (every member
+     "moved on the device, unchanged on Hearth", every move by id inside
+     the primary store, the rights; a member on external or remote
+     storage: none sent, every member listed, choice (1)), and plans the
+     operation instead of the single move; members are `in_flight` while
+     it is journalled;
+   - the executor sends the moves in order (first to the transient name,
+     each other to the place the one before left, the first to its
+     place), each conditioned on the member's last answer (`ifSeq` or the
+     etag), records each answer in the member row and never as a base;
+     only the last answer writes the bases of all members, in one batch;
+   - a refusal after the first move: the answered moves undone in reverse
+     order with the conditions of their own answers; a refused undo drops
+     the operation, every member planned again (cell C), no refusal's etag
+     used to go on (R27); then the first refusal is handled as a single
+     move's; 3.10's retry-soon failures retried in place;
+   - recovery: kept across a restart; its step fetches each member by id
+     (`entry`) and finishes or goes back as above before anything else is
+     planned for them; R22's resync drops it like any operation;
+   - `swap_interrupted` (a new `ProblemKind`) while Hearth holds a member
+     under a transient name of this device's making that the way back
+     could not take away;
+   - the plan's tests: swap-two-folders, swap-killed (a stop after every
+     request), swap-locked, rotate-three, rotate-three-locked,
+     swap-last-refused, swap-renamed-on-web, and the open
+     `props::regression_folders_moved_into_new_folders_of_their_old_names`.
+2. E30 (unblocked by the lead: contract changelog (l) at Hearth af63b034,
+   hello feature `epoch-writes`, header `X-Hearth-Epoch`, 412 `epoch`,
+   428 once sent then left out): after R53, before R42 to R51. Send the
+   mount's applied epoch on every conditioned write when the feature is
+   offered; a 412 `epoch` is 6.8's resync; never drop the header once
+   sent; without the feature, as today. Core tests first, each a restore
+   landing between the plan and the write (seeds e30-*, quick 166, 149).
+3. R42 to R51.
+4. Findings 18, 19, 41 and the notes; then 15 in a commit of its own.
+
+Seen while doing R52, not changed:
+
+- 3.7 says whether a place has a trash is found before a replace starts
+  (step 1); with the one trash operation the lead ruled, the answer
+  comes at the trash step and a refused replace is swapped back, costing
+  one download (docs/decisions.md, 2026-11-28).
+- The person's Remove (`remove_without_trash`) is kept in memory; after
+  a restart the item is listed again and must be removed again.
+- The trash place `move_to_system_trash` returns is not kept: the
+  client's activity list would want it for a replaced file trashed from
+  an engine folder on macOS and Windows (3.7); no activity list exists in
+  the core yet.
+- The R1 count-ahead plans every dirty node once more per counting
+  period when a cut pass has removals or overwrites in it; not measured
+  against 7.9's first-sync budget (a first sync has none to count, so it
+  does not pay it).
+
+## 2026-11-28, night: R52 (3), findings 10 and 17, an empty folder's flush, R1 before the first removal (core-fix)
+
+- Finding 10 as ruled: a temporary folder that cannot be read at a start
+  pauses the engine, `PauseReason::TempFolderUnreadable(why)`; nothing
+  syncs until `resume()` reads it again and takes in what it holds (a
+  missing folder is made again; a missing root pauses as the root). A
+  download that finds a file under its own temporary name before it made
+  one never truncates it: the orphans are taken in again first.
+  Regression `faults::f10_an_unreadable_temp_folder_pauses_with_the_reason`
+  (on 120638c the engine retried quietly and never paused);
+  `an_unreadable_temp_folder_after_a_lost_database_never_costs_an_edit`
+  now resumes through the pause.
+- Finding 17 as ruled: a rename or exchange across volumes is
+  `FsError::CrossVolume`, and the item is left where it is, listed
+  `OtherVolume`, blocking nothing (no second temp place). Regression
+  `faults::f17_a_target_on_another_volume_is_listed_and_left_untouched`
+  (the test kit's `FakeFs::other_volume`; before, an I/O error retried for
+  ever, never listed).
+- Ruling 3: after `remove_empty_dir` the parent is flushed before the
+  node is forgotten; the test kit's power cut undoes an unflushed folder
+  removal. Regression `faults::e28_an_empty_folder_removed_survives_a_
+  power_cut` (without the flush the cut brings `d` back and it is made
+  again on Hearth).
+- R1 before the first removal (R52): the first pass of a counting period
+  that is cut at the operations budget with removals or overwrites in it
+  plans the rest of the dirty nodes for the count alone, before it
+  journals anything (`plan_pass`, `mass_counted_ahead`; after a pause the
+  next pass counts the same plan again so the token matches). Regressions
+  `r52::r52_mass_delete_from_web_pauses_before_the_first_removal` and
+  `r52_mass_delete_larger_than_a_pass_pauses_before_the_first_removal`
+  (budget 10: on 120638c fifty files left the device before the
+  question).
+- Section 12 answer 8's four points, each with its tests: no old copies
+  (`r52_replace_synced_keeps_no_copy_on_the_device`, `r52_a_delete_on_
+  the_web_keeps_no_copy_on_the_device`); unsynced work never lost
+  (`r52_an_edit_that_lands_during_a_delete_goes_back_and_up`, `..._during
+  _a_replace_is_kept_as_a_conflict_copy`); outside storages to the
+  computer's trash, or listed with Remove where it has none
+  (`r52_outside_delete_and_replace_go_to_the_computers_trash`, the two
+  `r52_no_trash_...` tests); the mass-change pause as the one stop (the
+  two R1 tests above).
+
+For the owners of crates/fs and crates/sim: `PauseReason::
+TempFolderUnreadable(String)`; `Fs::sync_dir` must make a folder's
+removal durable; `FsError::CrossVolume` for EXDEV.
+
 ## 2026-11-28, night: R52 (2), the holding area retired; `.hearthsync/recovered/` (core-fix)
 
 - Devices keep no copies of their own: the holding area is gone with

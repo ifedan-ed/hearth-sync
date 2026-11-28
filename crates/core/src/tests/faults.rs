@@ -349,24 +349,30 @@ fn a_mass_deletion_larger_than_the_operations_budget_pauses() {
             w.remote.files().len()
         );
     };
-    assert!(
-        w.remote.files().len() >= n - n / 4,
+    // R1 (R52): the pause comes before the plan's first removal, with the
+    // whole plan counted, though it spans five passes of the budget.
+    assert_eq!(
+        w.remote.files().len(),
+        n,
         "R1: {} removed before the question",
         n - w.remote.files().len()
     );
     assert!(v.items.iter().all(|i| i.total == n as u64), "{v:?}");
     let approved = v.items.iter().map(|i| i.count as usize).sum();
+    assert_eq!(approved, n, "{v:?}");
     e.approve_mass_change(v.token);
     let asks = approve_until_settled(&mut w, &mut e, n, approved);
     assert!(w.remote.files().is_empty());
-    assert!(asks >= 1, "the rest asked again past a quarter");
+    assert_eq!(asks, 0, "what was approved is not asked again");
     assert!(e.store().mass_counts().expect("ok").is_empty(), "settled");
 }
 
 /// Finding 3 with a small operations budget: passes of 20 removals, each
-/// under the absolute threshold of 50, still add up to a pause; a stop in
-/// the middle does not reset the count; and after the engine settles, the
-/// counting starts again from zero.
+/// under the absolute threshold of 50, are counted together before the
+/// first is journalled (R1, R52), so the question comes before any
+/// removal; a stop at the question asks the same again and removes
+/// nothing; and after the engine settles, the counting starts again from
+/// zero.
 #[test]
 fn the_mass_change_count_spans_passes_and_stops_and_ends_at_settle() {
     let mut cfg = World::config(VolumeRules::LINUX);
@@ -377,13 +383,20 @@ fn the_mass_change_count_spans_passes_and_stops_and_ends_at_settle() {
         w.fs.remove(&[nm.as_str()]);
     }
     e.notify(Event::WatcherOverflow);
-    // Step until the first count is written, then stop and start again.
-    let mut steps = 0;
-    while e.store().mass_counts().expect("ok").is_empty() {
-        let _ = step_or_wake(&mut w, &mut e);
-        steps += 1;
-        assert!(steps < 10_000, "something was counted");
-    }
+    let r = run_to_idle(&mut e, &mut w, 200_000).expect("ok");
+    let Settled::Paused(crate::engine::PauseReason::MassChange(first)) = r else {
+        panic!(
+            "R1: no pause; Hearth has {} of {n} files",
+            w.remote.files().len()
+        );
+    };
+    assert_eq!(
+        w.remote.files().len(),
+        n,
+        "nothing removed before the question"
+    );
+    // A stop at the question: the new engine asks the same, still before
+    // any removal.
     let mut e = Engine::new(e.into_store(), cfg).expect("ok");
     let r = run_to_idle(&mut e, &mut w, 200_000).expect("ok");
     let Settled::Paused(crate::engine::PauseReason::MassChange(v)) = r else {
@@ -392,11 +405,8 @@ fn the_mass_change_count_spans_passes_and_stops_and_ends_at_settle() {
             w.remote.files().len()
         );
     };
-    assert!(
-        w.remote.files().len() >= n - 50,
-        "{}",
-        w.remote.files().len()
-    );
+    assert_eq!(w.remote.files().len(), n);
+    assert_eq!(v.items, first.items);
     let approved = v.items.iter().map(|i| i.count as usize).sum();
     e.approve_mass_change(v.token);
     approve_until_settled(&mut w, &mut e, n, approved);
@@ -719,7 +729,15 @@ fn an_unreadable_temp_folder_after_a_lost_database_never_costs_an_edit() {
             w.fs.fail_at = Some((k, crate::fs::FsError::Io("unreadable once".into())));
         }
         let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
-        settle(&mut w, &mut e);
+        // An unreadable temp folder pauses (finding 10 as ruled); the
+        // person's resume reads it again.
+        loop {
+            match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
+                Settled::Idle { .. } => break,
+                Settled::Paused(crate::engine::PauseReason::TempFolderUnreadable(_)) => e.resume(),
+                other => panic!("did not settle: {other:?}"),
+            }
+        }
         let first_list = start
             + w.fs.calls[start..]
                 .iter()
@@ -739,6 +757,54 @@ fn an_unreadable_temp_folder_after_a_lost_database_never_costs_an_edit() {
     for i in 0..6 {
         assert!(w.fs.exists(&[format!("n{i}.txt").as_str()]));
     }
+}
+
+/// Finding 10, as the lead ruled it: a temporary folder that cannot be
+/// read at a start pauses the engine with the reason, and nothing is
+/// downloaded or removed meanwhile; once it can be read, `resume()` takes
+/// in what an earlier life left there (the person's edit, after a crash
+/// in the swap's window and a lost database) into `recovered/`.
+#[test]
+fn f10_an_unreadable_temp_folder_pauses_with_the_reason() {
+    let seed = 9112;
+    let swap_at = {
+        let (mut w0, mut e0) = edited_on_both_sides(seed);
+        step_to_verified(&mut w0, &mut e0);
+        let _ = e0.step(&mut w0.env()).expect("ok");
+        w0.fs
+            .calls
+            .iter()
+            .position(|c| *c == "exchange")
+            .expect("a swap")
+    };
+    let (mut w, mut e) = edited_on_both_sides(seed);
+    w.fs.fail_at = Some((swap_at + 1, crate::fs::FsError::Io("cut".into())));
+    step_to_verified(&mut w, &mut e);
+    let _ = e.step(&mut w.env()).expect("ok");
+    drop(e);
+    w.remote.client_write(&["n.txt"], b"new");
+    w.fs.denied = vec![crate::fs::layout::tmp_dir()];
+    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
+        Settled::Paused(crate::engine::PauseReason::TempFolderUnreadable(why)) => {
+            assert!(why.contains("temporary folder"), "{why}");
+        }
+        other => panic!("finding 10: no pause, {other:?}"),
+    }
+    assert!(!w.fs.exists(&["n.txt"]), "nothing downloaded while paused");
+    w.fs.denied.clear();
+    e.resume();
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["n.txt"]));
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 1, "{:?}", obs.recovered);
+    assert!(
+        w.fs.files()
+            .iter()
+            .any(|f| f.hash == Hash::of(b"local edit")
+                && f.path.display().starts_with(".hearthsync/recovered/")),
+        "the edit is kept"
+    );
 }
 
 /// Finding 9: a local removal planned from a `trashed` marker ran after
@@ -2789,4 +2855,77 @@ fn e10_a_folder_made_a_file_holding_a_case_pair_stops_nothing() {
         .count();
     assert_eq!(copies, 1, "{:?}", w.remote.files().keys());
     assert_nothing_lost(&w, &[b"c2", b"c10", b"c11", b"c12"]);
+}
+
+/// Finding 17, as the lead ruled it: a target on another volume than the
+/// engine's temporary folder (a volume mounted inside the sync root). A
+/// replace or a delete from Hearth would need a rename across volumes,
+/// which the system refuses (EXDEV) and the engine never turns into a
+/// copy: the item is left where it is, untouched, listed `OtherVolume`
+/// (I10), and everything else syncs. Before, the refusal was an I/O error
+/// tried again for ever and never listed.
+#[test]
+fn f17_a_target_on_another_volume_is_listed_and_left_untouched() {
+    let (mut w, mut e) = synced(
+        9113,
+        VolumeRules::LINUX,
+        &[
+            (&["vol", "a.txt"], b"a"),
+            (&["vol", "b.txt"], b"b"),
+            (&["c.txt"], b"c"),
+        ],
+    );
+    w.fs.other_volume = vec![crate::names::LocalPath::from_strs(&["vol"])];
+    w.remote.client_write(&["vol", "a.txt"], b"a, new");
+    w.remote.client_delete(&["vol", "b.txt"]);
+    w.remote.client_write(&["c.txt"], b"c, new");
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["vol", "a.txt"]).as_deref(),
+        Some(&b"a"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["vol", "b.txt"]).as_deref(),
+        Some(&b"b"[..])
+    );
+    assert_eq!(w.fs.read_file(&["c.txt"]).as_deref(), Some(&b"c, new"[..]));
+    let obs = e.observe().expect("ok");
+    let listed: Vec<String> = obs
+        .problems
+        .iter()
+        .filter(|p| p.kind == crate::tree::ProblemKind::OtherVolume)
+        .map(|p| p.path.clone())
+        .collect();
+    assert_eq!(listed.len(), 2, "{:?}", obs.problems);
+    assert!(w.fs.trash.is_empty());
+    let engine_left: Vec<_> =
+        w.fs.files()
+            .into_iter()
+            .filter(|f| f.path.display().starts_with(".hearthsync/tmp"))
+            .collect();
+    assert!(engine_left.is_empty(), "{engine_left:?}");
+    assert_nothing_lost(&w, &[b"a", b"b"]);
+}
+
+/// The lead's ruling 3 (the E28 family): an empty folder the engine
+/// removes is flushed out of its parent before its node is forgotten. A
+/// power cut of the disk right after the folder's delete from Hearth was
+/// applied used to bring the empty folder back with no node, found then as
+/// the person's new folder and made again on Hearth.
+#[test]
+fn e28_an_empty_folder_removed_survives_a_power_cut() {
+    let (mut w, mut e) = synced(
+        9114,
+        VolumeRules::LINUX,
+        &[(&["d", "a.txt"], b"a"), (&["k.txt"], b"k")],
+    );
+    w.remote.client_delete(&["d"]);
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["d"]));
+    w.fs.power_cut();
+    assert!(!w.fs.exists(&["d"]), "the removal was durable");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert!(w.remote.id_at(&["d"]).is_none(), "not made again on Hearth");
+    assert_converged(&w, &e);
 }

@@ -449,3 +449,57 @@ fn r52_recovered_follows_what_the_person_does_with_it() {
         1
     );
 }
+
+/// A synced world of `n` files `f0.txt`... with these settings.
+fn many(seed: u64, n: usize, cfg: crate::config::Config) -> (World, Engine<MemStore>) {
+    let mut w = World::new(seed, VolumeRules::LINUX);
+    let mut e = Engine::new(MemStore::new(), cfg).expect("valid settings");
+    for i in 0..n {
+        w.remote
+            .client_write(&[format!("f{i}.txt").as_str()], format!("{i}").as_bytes());
+    }
+    settle(&mut w, &mut e);
+    (w, e)
+}
+
+/// The web deletes 60 of a mount's 100 files, and the device pauses
+/// before its first removal, removes nothing until the person confirms,
+/// then all 60.
+fn mass_delete_from_web(max_ops: usize) {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.max_ops_in_flight = max_ops;
+    let (mut w, mut e) = many(5214, 100, cfg);
+    for i in 0..60 {
+        w.remote.client_delete(&[format!("f{i}.txt").as_str()]);
+    }
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    let Settled::Paused(crate::engine::PauseReason::MassChange(v)) = r else {
+        panic!("R1: no pause: {r:?}");
+    };
+    assert_eq!(
+        w.fs.user_files().len(),
+        100,
+        "R1: removed before the question (budget {max_ops})"
+    );
+    assert_eq!(v.items.len(), 1, "{v:?}");
+    assert_eq!(v.items[0].count, 60, "{v:?}");
+    e.approve_mass_change(v.token);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.user_files().len(), 40);
+}
+
+/// mass-delete-from-web, in one planning pass.
+#[test]
+fn r52_mass_delete_from_web_pauses_before_the_first_removal() {
+    mass_delete_from_web(1000);
+}
+
+/// The same with an operations budget smaller than the change: a pass of
+/// ten removals under the thresholds used to be journalled and carried
+/// out, so fifty files left the device before the question. The first
+/// cut pass now counts the rest of the plan before it journals anything.
+#[test]
+fn r52_mass_delete_larger_than_a_pass_pauses_before_the_first_removal() {
+    mass_delete_from_web(10);
+}

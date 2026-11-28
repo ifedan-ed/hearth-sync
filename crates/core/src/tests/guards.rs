@@ -190,7 +190,7 @@ fn lost_answers_never_duplicate_a_file() {
 }
 
 #[test]
-fn unselecting_a_folder_takes_it_off_the_disk_through_the_holding_area() {
+fn unselecting_a_folder_takes_it_off_the_disk_keeping_no_copy() {
     let (mut w, mut e) = synced(
         79,
         VolumeRules::LINUX,
@@ -211,6 +211,9 @@ fn unselecting_a_folder_takes_it_off_the_disk_through_the_holding_area() {
         w.remote.read_path(&["big", "x"]).is_some(),
         "nothing deleted on Hearth"
     );
+    // R52: a current file on Hearth holds it, so the device keeps nothing.
+    assert!(w.fs.trash.is_empty());
+    assert!(!w.fs.files().iter().any(|f| f.hash == Hash::of(b"x")));
     assert_nothing_lost(&w, &[b"x"]);
     e.reselect(big).expect("ok");
     settle(&mut w, &mut e);

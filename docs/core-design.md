@@ -179,7 +179,13 @@ every completed download.
   the counts shown; the number of those mounts and sides then starts
   again from zero, and what was approved is not counted again before the
   next settle, so between two confirmations no more than the thresholds
-  is removed or replaced.
+  is removed or replaced. The pause comes before the plan's first
+  removal (R1, R52): the first pass of a counting period that is cut at
+  the budget with something to count plans every other dirty node too,
+  for the count alone, before it journals anything; a mass change larger
+  than one pass is asked about before any of it runs. The cost is one
+  more planning of the dirty nodes per counting period, and only when
+  removals or overwrites are among them.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies
@@ -422,7 +428,10 @@ facts: the engine looks for itself.
 - `Paused(reason)`: nothing changes anywhere until the host calls the
   matching method: `resume()` after the cause is gone (`RootUnavailable`:
   the disk is back; `SignedOut`, also for a removed device,
-  R32: connected again; `ClientRefused`; `ApiVersion`),
+  R32: connected again; `ClientRefused`; `ApiVersion`;
+  `TempFolderUnreadable(why)`: `.hearthsync/tmp` could not be read at a
+  start, and what an earlier life left in it may be the person's replaced
+  file, so nothing syncs until it is read, finding 10),
   `approve_mass_change(token)`, `confirm_new_instance()`,
   `confirm_replaced_root(env)`. A paused engine answers `Paused` to
   every `step` and sends nothing.
@@ -483,7 +492,7 @@ links, never through them).
 | `sync_dir` | The folder's entries on stable storage (nothing to do where the system has no such call). |
 | `rename_noreplace` | Atomic. `Exists` when the target name is taken, under whatever the volume holds as the same name. Works for files and folders, between any two folders under the root (the holding area included). `NotFound` when the source or the target's folder is missing. The engine never asks it to rename an item onto another spelling of its own name; it goes through a temp name for that. |
 | `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
-| `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. |
+| `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. A removal is committed with the folder it left: the engine flushes that folder (`sync_dir`) before it forgets the removed folder's node, so `sync_dir` must make it durable. |
 | `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path (the test kit's fake asserts it). The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
 | `move_to_system_trash` | Moves one examined file from the engine's temporary name (`temp`, under `.hearthsync/tmp` or a `.hearthtmp` name; any other path refused) into the computer's own trash, recording `original`, its real path, so the trash shows its real name and folder and Restore puts it back there (freedesktop.org `.trashinfo`; the place macOS and Windows record). Moved, never copied: by a rename on its own volume that replaces nothing in the trash. Durable on return (the trash's record and the file in it flushed, the folder it left flushed). On any error the file is still at `temp`. Never a permanent delete: no trash for the place, or a system that would delete instead of trashing, is `NoTrash` with nothing moved. Returns where the file went (`TrashPlace`, for the person). Any renaming a system needs for the trash to show the real name is the implementation's own. |
 | `free_space` | Bytes this user may still write on the root's volume. |

@@ -8,6 +8,9 @@
 //!   for removal or a plain overwrite since the engine last settled or
 //!   the person last approved that mount and side, across passes and
 //!   stops (R1); it is written in the batch that journals what it counts.
+//! - The pause comes before the plan's first removal (R1, R52): a pass cut
+//!   at the operations budget counts the rest of the dirty nodes too,
+//!   once per counting period, before it journals anything.
 //! - No operation that removes or replaces anything on either side, or
 //!   moves anything on Hearth, is journalled unless the root marker and
 //!   the volume were found to be the ones set up in the same pass (I6).
@@ -37,6 +40,20 @@ pub(super) fn needs_root_check(kind: OpKind) -> bool {
             | OpKind::DeleteRemote
             | OpKind::DeleteRemoteFolder
             | OpKind::MoveRemote
+    )
+}
+
+/// Whether an operation's kind may count for the mass-change guard: a
+/// removal on either side, or a replace of a content (R1; whether a
+/// download counts, a plain overwrite or not, `mass_change` decides).
+fn counts_for_mass(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::DeleteLocal
+            | OpKind::Download
+            | OpKind::DeleteRemote
+            | OpKind::Upload
+            | OpKind::DeleteRemoteFolder
     )
 }
 
@@ -166,6 +183,10 @@ impl<S: Store> Engine<S> {
         let planned_local_s =
             planned_at.div_euclid(1_000_000_000) + i64::from(env.clock.utc_offset_s(planned_at));
         let mut planned: Vec<(NodeId, PlannedOp)> = Vec::new();
+        // The removals and overwrites past the operations budget, planned
+        // for the mass-change count only (never journalled by this pass).
+        let mut ahead: Vec<(NodeId, PlannedOp)> = Vec::new();
+        let mut cut = false;
         let mut writes = Vec::new();
         let mut record: Option<Vec<Write>> = None;
         let mut problems: Vec<(NodeId, ProblemKind, String)> = Vec::new();
@@ -249,11 +270,48 @@ impl<S: Store> Engine<S> {
                             planner.mark_busy(n);
                             planned.push((n, op));
                             if planned.len() >= budget {
+                                cut = true;
                                 break 'pages;
                             }
                         }
                     }
                 }
+            }
+            // R1 (R52: "the pause comes before the plan's first removal"):
+            // a pass cut at the budget would journal its removals before
+            // the rest of the plan is counted, and a mass change larger
+            // than one pass would start before the question. So the first
+            // cut pass with something to count since the counting began
+            // plans every other dirty node too, for the count alone. Once
+            // per counting period: what it counted is recorded and not
+            // counted again, and the nodes it planned stay dirty for the
+            // passes that journal them.
+            if cut
+                && !self.mass_counted_ahead
+                && planned.iter().any(|(_, op)| counts_for_mass(op.kind))
+            {
+                let busy: BTreeSet<NodeId> = planned.iter().map(|(n, _)| *n).collect();
+                let mut after = None;
+                loop {
+                    let page = self.store.dirty(after, DIRTY_PAGE)?;
+                    let Some(last) = page.last().copied() else {
+                        break;
+                    };
+                    after = Some(last);
+                    for n in page {
+                        if busy.contains(&n) || echoes.contains_key(&n) {
+                            continue;
+                        }
+                        let decision = planner.plan(n)?;
+                        let _ = planner.take_note(n);
+                        if let Decision::Op(op) = decision
+                            && counts_for_mass(op.kind)
+                        {
+                            ahead.push((n, op));
+                        }
+                    }
+                }
+                self.mass_counted_ahead = true;
             }
             for (n, holder) in planner.take_blockers() {
                 self.blocked_on.entry(holder).or_default().insert(n);
@@ -301,7 +359,7 @@ impl<S: Store> Engine<S> {
         if planned.iter().any(|(_, op)| needs_root_check(op.kind)) && !self.root_is_ours(env)? {
             return Ok(true);
         }
-        let mut counted = self.mass_change(&planned, &mounts)?;
+        let mut counted = self.mass_change(planned.iter().chain(ahead.iter()), &mounts)?;
         if let Some(view) = &counted.view {
             if self.mass_approved == Some(view.token) {
                 // The person approved exactly what is shown: it is not
@@ -320,6 +378,11 @@ impl<S: Store> Engine<S> {
                     }
                 }
             } else {
+                // Nothing of this pass is written, its count ahead
+                // included: the pass after the person's answer counts the
+                // same plan again, so the token it shows is the one
+                // approved.
+                self.mass_counted_ahead = false;
                 self.pause = Some(PauseReason::MassChange(view.clone()));
                 return Ok(true);
             }
@@ -460,9 +523,9 @@ impl<S: Store> Engine<S> {
     /// removals carried out later do not shrink it, and it grows by any
     /// item counted later that was not yet a file when it was taken. So the
     /// count is never more than the mount's files.
-    fn mass_change(
+    fn mass_change<'p>(
         &self,
-        planned: &[(NodeId, PlannedOp)],
+        planned: impl IntoIterator<Item = &'p (NodeId, PlannedOp)>,
         mounts: &BTreeMap<MountId, crate::tree::MountRow>,
     ) -> EngineResult<MassCounted> {
         let mut counts: BTreeMap<(MountId, Side), MassCountRow> = self
@@ -589,12 +652,15 @@ impl<S: Store> Engine<S> {
     /// (R1's "between two confirmations" taken from the last time the
     /// engine settled, as docs/core-design.md says).
     pub(super) fn end_mass_counting_if_settled(&mut self) -> EngineResult<()> {
-        let rows = self.store.mass_counts()?;
-        if rows.is_empty()
-            || !self.store.ops()?.is_empty()
+        if !self.store.ops()?.is_empty()
             || !self.store.dirty(None, 1)?.is_empty()
             || !self.store.waiting(1)?.is_empty()
         {
+            return Ok(());
+        }
+        self.mass_counted_ahead = false;
+        let rows = self.store.mass_counts()?;
+        if rows.is_empty() {
             return Ok(());
         }
         self.commit(

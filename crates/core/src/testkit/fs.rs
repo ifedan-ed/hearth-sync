@@ -38,8 +38,9 @@ enum Unflushed {
         to_dir: u128,
         to_name: Vec<u8>,
     },
-    /// A file's removal (`remove_temp`), committed with the
-    /// folder it left: the cut puts the file back at its name (E29).
+    /// A file's removal (`remove_temp`) or an empty folder's
+    /// (`remove_empty_dir`), committed with the folder it left: the cut puts
+    /// it back at its name (E29, and the E28 family for folders).
     Unlink {
         item: u128,
         dir: u128,
@@ -786,6 +787,11 @@ impl Fs for FakeFs {
         }
         self.dir_mut(p).remove(&real);
         self.touch_dir(p);
+        self.unflushed.push(Unflushed::Unlink {
+            item: i,
+            dir: p,
+            name: real,
+        });
         Ok(())
     }
 

@@ -1531,9 +1531,15 @@ impl<S: Store> Engine<S> {
                 match env.fs.create(&temp) {
                     Ok(()) => {}
                     Err(FsError::Exists) => {
-                        if let Err(e) = env.fs.truncate(&temp, 0) {
-                            return fail(Fail::fs(&e));
-                        }
+                        // Finding 10: a file already under this operation's
+                        // temporary name is not this download's (it made
+                        // none yet): an earlier life's, met because the
+                        // numbers started again after a lost database. It
+                        // may be the person's replaced, unexamined file, so
+                        // it is never truncated: the orphans are taken in
+                        // again (`adopt_orphan_temps`) before this begins.
+                        self.orphan_temps_pending = true;
+                        return Ok(Outcome::Continue(vec![Write::PutOp(op)]));
                     }
                     Err(e) => return fail(Fail::fs(&e)),
                 }
@@ -3500,7 +3506,19 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         }
         match env.fs.remove_empty_dir(&path) {
-            Ok(()) | Err(FsError::NotFound) => {}
+            Ok(()) | Err(FsError::NotFound) => {
+                // The removal is durable before the node is forgotten (the
+                // E28 family): a file system commits it with the folder it
+                // left, and a power cut before that flush would bring the
+                // empty folder back with no node, to be found as a new
+                // folder and made again on Hearth. A failed flush fails the
+                // step; its next try finds the folder gone and flushes again.
+                if let Some(parent) = path.parent()
+                    && let Err(e) = env.fs.sync_dir(&parent)
+                {
+                    return fail(Fail::fs(&e));
+                }
+            }
             Err(FsError::NotEmpty) => {
                 // Something the engine does not sync is inside (ignored
                 // files): the folder stays, holding just them (3.14).

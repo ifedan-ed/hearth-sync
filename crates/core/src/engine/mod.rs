@@ -91,6 +91,13 @@ pub enum PauseReason {
     ClientRefused(String),
     /// Hearth speaks no contract version this engine speaks.
     ApiVersion,
+    /// The engine's temporary folder (`.hearthsync/tmp`) cannot be read
+    /// at a start, with the system's words (finding 10). What an earlier
+    /// life left there may be the person's replaced, unexamined file, and
+    /// a new download or removal would meet it under its own temporary
+    /// name; so nothing is synced until the folder can be read and what it
+    /// holds is taken in. `resume()` after the cause is fixed.
+    TempFolderUnreadable(String),
 }
 
 /// What `Engine::wait_remote` came to: what the host does next.
@@ -333,6 +340,10 @@ pub struct Engine<S: Store> {
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
     mass_approved: Option<u64>,
+    /// The dirty nodes past an operations budget were counted for the
+    /// mass-change guard in this counting period (`plan_pass`). In memory:
+    /// a start counts ahead once more, which counts nothing twice.
+    mass_counted_ahead: bool,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
@@ -397,6 +408,7 @@ impl<S: Store> Engine<S> {
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
             mass_approved: None,
+            mass_counted_ahead: false,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_space_check_ns: None,
@@ -570,6 +582,7 @@ impl<S: Store> Engine<S> {
                     | PauseReason::SignedOut(_)
                     | PauseReason::ClientRefused(_)
                     | PauseReason::ApiVersion
+                    | PauseReason::TempFolderUnreadable(_)
             )
         ) {
             self.pause = None;
