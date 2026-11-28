@@ -318,6 +318,48 @@ fn mass_change_without_pause() {
     );
 }
 
+/// The lead's ruling R1W: 60 of a mount's 100 files deleted on the web
+/// in batches of five, settled after each; the person confirms before
+/// every settle (where nothing waits that does nothing). The count runs
+/// across the settled points, so the device pauses before the 51st;
+/// a guard that starts its count again at each settled point never
+/// pauses, and that is reported.
+#[test]
+fn r1w_a_count_that_ends_at_a_settled_point() {
+    let mut ops = String::new();
+    for i in 0..100 {
+        let _ = writeln!(ops, "web create \"f{i}\" c{i}");
+    }
+    ops.push_str("settle\n");
+    for batch in 0..12 {
+        for i in 0..5 {
+            let _ = writeln!(ops, "web delete \"f{}\"", batch * 5 + i);
+        }
+        ops.push_str("confirm \"A\"\nsettle\n");
+    }
+    let sc = scenario(ONE, "", ops.trim_end());
+    bites(
+        Mutant::MassCountEndsAtSettle,
+        Guarantee::MassChange,
+        "a pause before",
+        &sc,
+    );
+    // The unbroken guard paused once, at the eleventh batch.
+    let t = run(&sc, Mutant::None);
+    let pauses: Vec<usize> = t
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| {
+            s.after.devices["A"].paused.is_some() && t.before(*i).devices["A"].paused.is_none()
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(pauses.len(), 1, "{pauses:?}");
+    let deleted_before = 100 - t.before(pauses[0]).devices["A"].tree.entries.len();
+    assert_eq!(deleted_before, 50);
+}
+
 /// 3.11: a confirmation answers the pause the device shows. Device B is
 /// confirmed before it has anything to ask about; when A's confirmed
 /// delete reaches it, B must pause and be confirmed again.

@@ -90,6 +90,9 @@ pub(crate) enum Mutant {
     NondeterministicLog,
     /// 3.11: deletes many files without pausing.
     NoMassGuard,
+    /// 3.17, R1W: restarts the guard's counts at every settled point, so
+    /// deletes that arrive a few at a time never pause.
+    MassCountEndsAtSettle,
     /// 3.11: takes a confirmation given where no pause waits as an
     /// answer to the next pause, and so deletes many files unasked.
     TakesConfirmationAhead,
@@ -225,7 +228,8 @@ struct Dev {
     local_only: BTreeSet<NodeId>,
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
-    mass_confirmed: bool,
+    /// The mass-change guard's counts and approval (3.11, R1, R1W).
+    mass: MassGuard,
     // Pending one-shot faults.
     fail_next_request: bool,
     lose_next_answer: bool,
@@ -389,7 +393,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
                 remote_view: w.server.to_paths_with_ids(),
                 local_only: BTreeSet::new(),
                 denied: BTreeSet::new(),
-                mass_confirmed: false,
+                mass: MassGuard::default(),
                 fail_next_request: false,
                 lose_next_answer: false,
                 crash_next_round: false,
@@ -636,10 +640,21 @@ impl World {
                 // A confirmation answers the pause the device shows, and
                 // only that: given where nothing waits, it lets nothing
                 // through later (a person answers the question asked).
+                let answers = self.devs.get(device).is_some_and(|d| {
+                    d.paused.is_some() || self.mutant == Mutant::TakesConfirmationAhead
+                });
+                if answers {
+                    // A plan approved before ends here (a new pause was
+                    // shown, so it was done).
+                    self.end_confirmations(Some(device));
+                }
                 if let Some(d) = self.devs.get_mut(device)
-                    && (d.paused.is_some() || self.mutant == Mutant::TakesConfirmationAhead)
+                    && answers
                 {
-                    d.mass_confirmed = true;
+                    d.mass.approval = Some(MassApproval {
+                        base: d.base.clone(),
+                        counted: BTreeMap::new(),
+                    });
                     if d.root == RootState::Replaced {
                         // "Go on" with a replaced root: a new, empty root;
                         // nothing is deleted anywhere (the model's reading,
@@ -774,10 +789,36 @@ impl World {
     /// A confirmation answers the burst it was asked about (3.17, R1:
     /// "between two confirmations"): an outside event that concerns a
     /// device ends it. `device`: the device concerned, or every device.
+    ///
+    /// The approved plan's end: the mounts and sides that the counts from
+    /// before the confirmation and the plan together take past both
+    /// thresholds were the ones the pause named, and start again from
+    /// nothing; every other count runs on with the plan's files in it
+    /// (the lead's ruling R1W, as the checker reads it).
     fn end_confirmations(&mut self, device: Option<&str>) {
-        for (name, d) in &mut self.devs {
-            if device.is_none_or(|one| one == name) {
-                d.mass_confirmed = false;
+        let names: Vec<String> = self
+            .devs
+            .keys()
+            .filter(|name| device.is_none_or(|one| one == name.as_str()))
+            .cloned()
+            .collect();
+        for name in names {
+            let Some(approval) = self
+                .devs
+                .get_mut(&name)
+                .and_then(|d| d.mass.approval.take())
+            else {
+                continue;
+            };
+            let mut total = self.devs[&name].mass.counted.clone();
+            for (key, n) in approval.counted {
+                *total.entry(key).or_insert(0) += n;
+            }
+            for key in self.past_thresholds(&approval.base, &total) {
+                total.remove(&key);
+            }
+            if let Some(d) = self.devs.get_mut(&name) {
+                d.mass.counted = total;
             }
         }
     }
@@ -1202,8 +1243,13 @@ impl World {
             }
             self.request(name, RequestKind::Wait, Outcome::Done);
         }
+        // The settled point ends every approved plan (the engines are at
+        // rest), and no count (R1W).
+        self.end_confirmations(None);
         for d in self.devs.values_mut() {
-            d.mass_confirmed = false;
+            if self.mutant == Mutant::MassCountEndsAtSettle {
+                d.mass.counted.clear();
+            }
             d.after_crash = false;
             d.after_db_loss = false;
             d.remove_allowed.clear();
@@ -1455,7 +1501,8 @@ impl World {
             self.commit(name, s.base, listed);
             return false;
         }
-        if self.mass_change(&dev, &s) {
+        let planned = self.mass_counts(&dev.tree, &s.device, &self.server, &s.server);
+        if self.mass_change(&dev, &planned) {
             if let Some(d) = self.devs.get_mut(name) {
                 d.paused = Some("mass_change".into());
             }
@@ -1497,12 +1544,17 @@ impl World {
         if let Some(d) = self.devs.get_mut(name) {
             d.listed = listed;
         }
+        // What the round really changes is counted for the guard, also
+        // when a refused write cuts it short (R1W: counts run on).
+        let server_before = self.server.clone();
         // A write refused for its epoch ends the round: its operation is
         // dropped, and the next round resyncs (sync-api 6.8, 8.1).
         let Some(uploads) = self.push_to_server(name, &s) else {
+            self.count_round(name, &dev.tree, &server_before);
             return true;
         };
         self.pull_to_device(name, &dev, &s);
+        self.count_round(name, &dev.tree, &server_before);
         if let Some(d) = self.devs.get_mut(name) {
             d.remote_view = self.server.to_paths_with_ids();
             let mut listed = d.listed.clone();
@@ -2375,15 +2427,19 @@ impl World {
         }
     }
 
-    /// The guard of 3.11 and 3.17 R1: files deleted or overwritten, per
-    /// side and per mount (the one each path is in), against the files of
-    /// that mount in the synced tree. A content that a new path of that
-    /// side takes in (a move, a conflict copy) does not count; sixty files
-    /// of one content deleted count sixty (as the checker counts them).
-    fn mass_change(&self, dev: &Dev, s: &Settled) -> bool {
-        if self.mutant == Mutant::NoMassGuard || dev.mass_confirmed {
-            return false;
-        }
+    /// The files deleted or overwritten from `tree_before` to `tree_after`
+    /// (the device) and from `server_before` to `server_after` (Hearth),
+    /// per side (`true`: Hearth) and per mount (the one each path is in).
+    /// A content that a new path of that side takes in (a move, a conflict
+    /// copy) does not count; sixty files of one content deleted count
+    /// sixty (as the checker counts them).
+    fn mass_counts(
+        &self,
+        tree_before: &IdTree,
+        tree_after: &IdTree,
+        server_before: &IdTree,
+        server_after: &IdTree,
+    ) -> BTreeMap<(bool, String), usize> {
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
         let mut changed: BTreeMap<(bool, String), usize> = BTreeMap::new();
         let mut count = |before: PathTree, after: PathTree, on_hearth: bool| {
@@ -2412,25 +2468,81 @@ impl World {
                 for (m, n) in by_mount {
                     let kept = n.min(spare);
                     spare -= kept;
-                    *changed.entry((on_hearth, m)).or_insert(0) += n - kept;
+                    if n > kept {
+                        *changed.entry((on_hearth, m)).or_insert(0) += n - kept;
+                    }
                 }
             }
         };
-        count(self.server.to_paths(), s.server.to_paths(), true);
-        count(dev.tree.to_paths(), s.device.to_paths(), false);
-        if self.mutant == Mutant::PausesWithoutCause {
-            return changed.values().any(|n| *n > 0);
+        count(server_before.to_paths(), server_after.to_paths(), true);
+        count(tree_before.to_paths(), tree_after.to_paths(), false);
+        changed
+    }
+
+    /// The sides and mounts whose count in `counted` passes both of the
+    /// guard's thresholds (3.11: above 50 and above a quarter of the
+    /// mount's files in the synced tree `base`).
+    fn past_thresholds(
+        &self,
+        base: &IdTree,
+        counted: &BTreeMap<(bool, String), usize>,
+    ) -> Vec<(bool, String)> {
+        let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
+        let synced = base.to_paths();
+        counted
+            .iter()
+            .filter(|((_, m), n)| {
+                let total = synced
+                    .entries
+                    .iter()
+                    .filter(|(p, k)| !k.is_folder() && mount(p) == *m)
+                    .count()
+                    .max(1);
+                **n > 50 && **n * 4 > total
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// The guard of 3.11 and 3.17 R1, with the window of R1W: the round
+    /// pauses when its plan, added to what was counted since the last
+    /// confirmation that named that mount and side, passes both
+    /// thresholds against the synced tree the plan is made on. A plan a
+    /// confirmation approved goes.
+    fn mass_change(&self, dev: &Dev, planned: &BTreeMap<(bool, String), usize>) -> bool {
+        if self.mutant == Mutant::NoMassGuard || dev.mass.approval.is_some() {
+            return false;
         }
-        let synced = dev.base.to_paths();
-        changed.iter().any(|((_, m), n)| {
-            let total = synced
-                .entries
-                .iter()
-                .filter(|(p, k)| !k.is_folder() && mount(p) == *m)
-                .count()
-                .max(1);
-            *n > 50 && n * 4 > total
-        })
+        if self.mutant == Mutant::PausesWithoutCause {
+            return planned.values().any(|n| *n > 0);
+        }
+        let mut total = dev.mass.counted.clone();
+        for (key, n) in planned {
+            *total.entry(key.clone()).or_insert(0) += n;
+        }
+        // Only a count the plan adds to can be what this plan crosses.
+        self.past_thresholds(&dev.base, &total)
+            .iter()
+            .any(|key| planned.get(key).is_some_and(|n| *n > 0))
+    }
+
+    /// Adds what the round of `name` changed (from the device's tree
+    /// `tree_before` and Hearth's `server_before`) to its guard's counts,
+    /// or to the approved plan's while one runs.
+    fn count_round(&mut self, name: &str, tree_before: &IdTree, server_before: &IdTree) {
+        let Some(dev) = self.devs.get(name) else {
+            return;
+        };
+        let changed = self.mass_counts(tree_before, &dev.tree, server_before, &self.server);
+        if let Some(d) = self.devs.get_mut(name) {
+            let counted = match &mut d.mass.approval {
+                Some(approval) => &mut approval.counted,
+                None => &mut d.mass.counted,
+            };
+            for (key, n) in changed {
+                *counted.entry(key).or_insert(0) += n;
+            }
+        }
     }
 
     fn condition(&self, c: Condition) -> Option<Condition> {
@@ -2912,10 +3024,9 @@ impl World {
             // the item at the path it names (seeds 11245, 12923, 14321:
             // listed at its old path, the item was gone from there).
             // (After its folders are back: the loop below.)
+            // One listing per item (the lead's ruling E35): the device's
+            // explains a replace's new content on Hearth as well.
             kept_items.push((*id, path));
-            if replace && let Some(h) = s.server.path(*id) {
-                listed.insert(ListedAt::Hearth(h.join("/")), "no_trash".into());
-            }
             kept.push(*id);
             // Its folders stay on the disk with it.
             let mut at = now.parent;
@@ -2998,10 +3109,14 @@ impl World {
             .values()
             .filter_map(|n| n.kind.hash().cloned())
             .collect();
+        // Without a trash (`fault no-trash`) nothing goes there: what
+        // leaves then is what the person's Remove lets go for good (3.7).
+        let has_trash = !dev.no_trash;
         let trash_of = |this: &World, at: &IdTree, gone: &[(NodeId, Hash)], replace: bool| {
             gone.iter()
                 .filter(|(id, h)| {
-                    !stays.contains(h)
+                    has_trash
+                        && !stays.contains(h)
                         && this.mutant != Mutant::UnlinksWhereHearthKeepsNothing
                         && this.hearth_keeps_nothing(*id, h, replace)
                 })
@@ -3415,6 +3530,27 @@ fn drop_orphan_rows(base: &mut IdTree) {
             base.nodes.remove(&id);
         }
     }
+}
+
+/// What the stand-in's mass-change guard holds for a device (3.11, R1,
+/// R1W).
+#[derive(Debug, Clone, Default)]
+struct MassGuard {
+    /// Files deleted or overwritten per side (`true`: Hearth) and mount
+    /// since the last confirmation that named that mount and side, or
+    /// since the run's start.
+    counted: BTreeMap<(bool, String), usize>,
+    /// The plan a confirmation approved, while it runs.
+    approval: Option<MassApproval>,
+}
+
+/// A plan a confirmation approved, while it runs (3.11, R1W): the
+/// synced tree when it was confirmed (the denominator of the pause it
+/// answered) and what it deleted or overwrote so far.
+#[derive(Debug, Clone)]
+struct MassApproval {
+    base: IdTree,
+    counted: BTreeMap<(bool, String), usize>,
 }
 
 /// The original disk of a replaced root, as it was (see
