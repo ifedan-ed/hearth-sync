@@ -153,6 +153,12 @@ pub trait Fs {
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Removes one of the engine's own temp files. Never called on a path
     /// outside `.hearthsync/tmp` or a `.hearthtmp` name.
+    ///
+    /// Not durable by itself: a file system commits a removal with the
+    /// folder it leaves, so until that folder is flushed a power cut may
+    /// bring the file back. The engine lets an operation leave the journal
+    /// only after `sync_dir` of that folder (`engine::exec::
+    /// remove_temp_durably`, E29).
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Empties one entry of the holding area after its days, once its
     /// bytes are proven to exist elsewhere (3.7). Never called on a path

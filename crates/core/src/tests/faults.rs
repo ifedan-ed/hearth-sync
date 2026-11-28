@@ -2463,3 +2463,148 @@ fn e27_a_file_moved_out_of_a_share_before_it_leaves_is_uploaded_where_it_sits() 
     assert_converged(&w, &e);
     assert_nothing_lost(&w, &[b"c10", b"k"]);
 }
+
+/// The engine's own temp folder as the fake disk holds it now.
+fn temp_folder(w: &mut World) -> Vec<String> {
+    use crate::fs::Fs;
+    Fs::list_dir(&mut w.fs, &crate::fs::layout::tmp_dir())
+        .map(|es| {
+            es.into_iter()
+                .map(|e| String::from_utf8_lossy(&e.name.0).into_owned())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// E29 (quick seeds 13 and 147): a download given up before its swap
+/// (here: Hearth's entry changed during the transfer, so it is planned
+/// again) left the journal once its temp file was unlinked, before the
+/// removal was durable. A cut of the disk alone (the process and its
+/// database live on) brought the temp file back with no operation naming
+/// it, and the next start listed it `recovered`, which is true only after
+/// a lost database. Now the temp folder is flushed after the removal and
+/// before the operation leaves the journal (`exec::remove_temp_durably`),
+/// so the cut finds nothing to undo.
+#[test]
+fn e29_a_cut_of_the_disk_after_a_temp_files_removal_leaves_no_orphan() {
+    use crate::tree::{OpKind, OpState, ProblemKind};
+    let (mut w, mut e) = synced(9291, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+    w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+    e.notify(Event::RemoteHint);
+    step_until_op(
+        &mut w,
+        &mut e,
+        OpKind::Download,
+        "f.txt",
+        Some(OpState::Transferring),
+    );
+    assert_eq!(temp_folder(&mut w).len(), 1, "the download's temp file");
+    w.remote.client_write(&["d", "f.txt"], &[8u8; 300_000]);
+    e.notify(Event::RemoteHint);
+    let first = e.store().ops().expect("ok")[0].id;
+    let mut steps = 0;
+    while e.store().ops().expect("ok").iter().any(|o| o.id == first) {
+        step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "the stale download is given up");
+    }
+    let undone = w.fs.power_cut();
+    assert_eq!(undone, 0, "a removal the journal let go was not durable");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(temp_folder(&mut w).is_empty(), "{:?}", temp_folder(&mut w));
+    let problems = e.observe().expect("ok").problems;
+    assert!(
+        !problems.iter().any(|p| p.kind == ProblemKind::Recovered),
+        "{problems:?}"
+    );
+    assert_eq!(w.fs.read_file(&["d", "f.txt"]), Some(vec![8u8; 300_000]));
+}
+
+/// E29's other half: when the temp file's removal cannot be made durable
+/// (the flush of the temp folder fails), the download stays in the
+/// journal, clearing its temp file, and leaves only once that succeeds;
+/// meanwhile nothing else of it runs.
+#[test]
+fn e29_a_download_whose_temp_removal_is_not_durable_stays_until_it_is() {
+    use crate::tree::{OpKind, OpState};
+    let (mut w, mut e) = synced(9292, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+    w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+    e.notify(Event::RemoteHint);
+    step_until_op(
+        &mut w,
+        &mut e,
+        OpKind::Download,
+        "f.txt",
+        Some(OpState::Transferring),
+    );
+    w.remote.client_write(&["d", "f.txt"], &[8u8; 300_000]);
+    e.notify(Event::RemoteHint);
+    w.fs.fail_call = Some(("sync_dir", crate::fs::FsError::Io("flush refused".into())));
+    let first = e.store().ops().expect("ok")[0].id;
+    let mut clearing = false;
+    for _ in 0..BOUND {
+        let ops = e.store().ops().expect("ok");
+        let Some(op) = ops.iter().find(|o| o.id == first) else {
+            break;
+        };
+        clearing |= op.state == OpState::Aborting;
+        step_or_wake(&mut w, &mut e);
+    }
+    assert!(clearing, "the download waited, clearing its temp file");
+    assert_eq!(w.fs.power_cut(), 0, "nothing left undurable");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(temp_folder(&mut w).is_empty(), "{:?}", temp_folder(&mut w));
+}
+
+/// MQ9 (quick seed 23): the database is lost while a download has begun.
+/// At the next start the temp folder holds a file no operation names. An
+/// empty one (the download had made its temp file and written nothing)
+/// holds no saved bytes: it is removed and not listed. One with bytes in
+/// it may be someone's content and is kept and listed `recovered`, never
+/// removed.
+#[test]
+fn mq9_after_a_lost_database_an_empty_temp_is_removed_and_a_full_one_listed() {
+    use crate::tree::{OpKind, OpState, ProblemKind};
+    for ranges in [0u64, 1] {
+        let (mut w, mut e) = synced(9301, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+        w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+        e.notify(Event::RemoteHint);
+        step_until_op(
+            &mut w,
+            &mut e,
+            OpKind::Download,
+            "f.txt",
+            Some(OpState::Transferring),
+        );
+        let op = e.store().ops().expect("ok")[0].id;
+        let done = |e: &Engine<MemStore>| e.store().transfer(op).expect("ok").map_or(0, |t| t.done);
+        while (done(&e) > 0) != (ranges > 0) {
+            let _ = e.step(&mut w.env()).expect("ok");
+        }
+        assert_eq!(temp_folder(&mut w).len(), 1, "{ranges}: the temp file");
+        drop(e);
+        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert!(
+            temp_folder(&mut w).is_empty(),
+            "{ranges}: {:?}",
+            temp_folder(&mut w)
+        );
+        let recovered = e
+            .observe()
+            .expect("ok")
+            .problems
+            .iter()
+            .filter(|p| p.kind == ProblemKind::Recovered)
+            .count();
+        assert_eq!(
+            recovered,
+            usize::from(ranges > 0),
+            "{ranges}: listed recovered"
+        );
+    }
+}

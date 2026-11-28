@@ -586,12 +586,15 @@ impl<S: Store> Engine<S> {
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
                 batch.push(Write::PutOp(op));
+            } else if !self.downloaded_temp_cleared(env, &op) {
+                // Not yet swapped in: its temp file holds only bytes Hearth
+                // has, and the operation stays until its removal is
+                // durable (E29).
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                batch.push(Write::PutOp(op));
             } else {
-                if op.kind == OpKind::Download {
-                    // Not yet swapped in: its temp file holds only bytes
-                    // Hearth has.
-                    let _ = env.fs.remove_temp(&crate::fs::layout::temp_for(op.id));
-                }
                 batch.push(Write::DelOp(op.id));
             }
         }

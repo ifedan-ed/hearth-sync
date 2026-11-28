@@ -1,10 +1,11 @@
 //! A small disk in memory, enough for the core's own tests: folders,
 //! files with inodes, times that move on every change, case-insensitive
 //! volumes, atomic exchange, one injectable failure, and the one part of
-//! power loss the engine's renames depend on: an engine's rename is
-//! durable only once the folder it entered is flushed, and `power_cut`
-//! undoes the ones that are not (as the simulator's disk and ext4's
-//! directory journal do). The simulator's disk (hearth-sync-sim) is the
+//! power loss the engine's renames and removals depend on: an engine's
+//! rename is durable only once the folder it entered is flushed, its
+//! removal of a file only once the folder it left is flushed, and
+//! `power_cut` undoes the ones that are not (as the simulator's disk and
+//! ext4's directory journal do). The simulator's disk (hearth-sync-sim) is the
 //! full one, with every kind of power loss and per-OS behaviour.
 
 use std::collections::BTreeMap;
@@ -21,15 +22,36 @@ enum Content {
     Link(String),
 }
 
-/// An engine's rename not yet durable: its arrival folder was not
-/// flushed since. A power cut puts the item back.
+/// A change of the engine's to a folder not yet durable, because the
+/// folder that commits it was not flushed since. A power cut undoes it.
 #[derive(Clone, Debug)]
-struct Unflushed {
-    item: u128,
-    from_dir: u128,
-    from_name: Vec<u8>,
-    to_dir: u128,
-    to_name: Vec<u8>,
+enum Unflushed {
+    /// A rename, committed with the folder it entered (`to_dir`): the cut
+    /// puts the item back at the name it left.
+    Rename {
+        item: u128,
+        from_dir: u128,
+        from_name: Vec<u8>,
+        to_dir: u128,
+        to_name: Vec<u8>,
+    },
+    /// A file's removal (`remove_temp`, `remove_held`), committed with the
+    /// folder it left: the cut puts the file back at its name (E29).
+    Unlink {
+        item: u128,
+        dir: u128,
+        name: Vec<u8>,
+    },
+}
+
+impl Unflushed {
+    /// The folder whose flush makes this change durable.
+    fn committed_by(&self) -> u128 {
+        match self {
+            Unflushed::Rename { to_dir, .. } => *to_dir,
+            Unflushed::Unlink { dir, .. } => *dir,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -69,8 +91,8 @@ pub struct FakeFs {
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
     pub denied: Vec<LocalPath>,
-    /// The engine's renames whose arrival folder is not flushed yet,
-    /// oldest first.
+    /// The engine's renames and removals whose committing folder is not
+    /// flushed yet, oldest first.
     unflushed: Vec<Unflushed>,
 }
 
@@ -106,26 +128,53 @@ impl FakeFs {
     }
 
     /// A power cut: every rename of the engine whose arrival folder was
-    /// not flushed since is undone, newest first (the item goes back to
+    /// not flushed since is undone, and every removal of a file whose
+    /// folder was not flushed since, newest first (the item goes back to
     /// the name it left, if that name is free). Returns how many.
     pub fn power_cut(&mut self) -> usize {
         let mut undone = 0;
         for u in std::mem::take(&mut self.unflushed).into_iter().rev() {
-            let here = match self.inodes.get(&u.to_dir).map(|n| &n.content) {
-                Some(Content::Dir(m)) => m.get(&u.to_name) == Some(&u.item),
-                _ => false,
-            };
-            let free = match self.inodes.get(&u.from_dir).map(|n| &n.content) {
-                Some(Content::Dir(m)) => !m.contains_key(&u.from_name),
-                _ => false,
-            };
-            if here && free {
-                self.dir_mut(u.to_dir).remove(&u.to_name);
-                self.dir_mut(u.from_dir).insert(u.from_name, u.item);
-                undone += 1;
+            match u {
+                Unflushed::Rename {
+                    item,
+                    from_dir,
+                    from_name,
+                    to_dir,
+                    to_name,
+                } => {
+                    let here = self.dir_holds(to_dir, &to_name) == Some(item);
+                    if here && self.name_free(from_dir, &from_name) {
+                        self.dir_mut(to_dir).remove(&to_name);
+                        self.dir_mut(from_dir).insert(from_name, item);
+                        undone += 1;
+                    }
+                }
+                Unflushed::Unlink { item, dir, name } => {
+                    if self.inodes.contains_key(&item) && self.name_free(dir, &name) {
+                        self.dir_mut(dir).insert(name, item);
+                        undone += 1;
+                    }
+                }
             }
         }
         undone
+    }
+
+    /// The item a folder holds under this exact name, if the folder is
+    /// there.
+    fn dir_holds(&self, dir: u128, name: &[u8]) -> Option<u128> {
+        match self.inodes.get(&dir).map(|n| &n.content) {
+            Some(Content::Dir(m)) => m.get(name).copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether a folder is there and holds nothing under this exact name.
+    fn name_free(&self, dir: u128, name: &[u8]) -> bool {
+        match self.inodes.get(&dir).map(|n| &n.content) {
+            Some(Content::Dir(m)) => !m.contains_key(name),
+            _ => false,
+        }
     }
 
     fn now(&mut self) -> i64 {
@@ -253,6 +302,21 @@ impl FakeFs {
             Content::Dir(m) => m,
             _ => unreachable!("checked to be a folder"),
         }
+    }
+
+    /// An engine's removal of the item at `path`, durable only once its
+    /// folder is flushed (`power_cut` brings it back before that). The
+    /// item's inode is kept, so a cut can put it back whole.
+    fn unlink(&mut self, path: &LocalPath) -> FsResult<()> {
+        let (p, name) = self.parent_of(path)?;
+        let (real, item) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
+        self.dir_mut(p).remove(&real);
+        self.unflushed.push(Unflushed::Unlink {
+            item,
+            dir: p,
+            name: real,
+        });
+        Ok(())
     }
 
     fn touch_dir(&mut self, d: u128) {
@@ -548,7 +612,7 @@ impl Fs for FakeFs {
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("sync_dir")?;
         let d = self.resolve(path)?.ok_or(FsError::NotFound)?;
-        self.unflushed.retain(|u| u.to_dir != d);
+        self.unflushed.retain(|u| u.committed_by() != d);
         Ok(())
     }
 
@@ -575,7 +639,7 @@ impl Fs for FakeFs {
         }
         self.dir_mut(fp).remove(&real);
         self.dir_mut(tp).insert(tname.clone(), i);
-        self.unflushed.push(Unflushed {
+        self.unflushed.push(Unflushed::Rename {
             item: i,
             from_dir: fp,
             from_name: real,
@@ -637,10 +701,7 @@ impl Fs for FakeFs {
             engine_temp,
             "remove_temp on a path not the engine's: {path:?}"
         );
-        let (p, name) = self.parent_of(path)?;
-        let (real, _) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
-        self.dir_mut(p).remove(&real);
-        Ok(())
+        self.unlink(path)
     }
 
     fn remove_held(&mut self, path: &LocalPath) -> FsResult<()> {
@@ -649,10 +710,7 @@ impl Fs for FakeFs {
             path.0.len() > 2 && path.0[0].0 == b".hearthsync" && path.0[1].0 == b"held",
             "remove_held outside the holding area: {path:?}"
         );
-        let (p, name) = self.parent_of(path)?;
-        let (real, _) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
-        self.dir_mut(p).remove(&real);
-        Ok(())
+        self.unlink(path)
     }
 
     fn free_space(&mut self) -> FsResult<u64> {

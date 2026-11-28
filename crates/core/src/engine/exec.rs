@@ -269,6 +269,30 @@ pub(super) fn flush_rename(env: &mut Env<'_>, from: &LocalPath, to: &LocalPath) 
     Ok(())
 }
 
+/// Removes one of the engine's temp files for good and makes the removal
+/// durable (E29): the file goes, then the folder it was in is flushed. A
+/// file system commits a removal with the folder it leaves, so without the
+/// flush a power cut brings the file back after the operation that named
+/// it has left the journal; the next start then finds a temp file no
+/// operation names and lists it `recovered`, which is true only after a
+/// lost database. A file already gone counts as removed (an earlier try
+/// removed it and stopped before the flush), and so does a temp folder
+/// that is gone. The caller lets the operation leave the journal only
+/// after this returns `Ok`.
+pub(super) fn remove_temp_durably(env: &mut Env<'_>, temp: &LocalPath) -> FsResult<()> {
+    match env.fs.remove_temp(temp) {
+        Ok(()) | Err(FsError::NotFound) => {}
+        Err(e) => return Err(e),
+    }
+    if let Some(d) = temp.parent() {
+        match env.fs.sync_dir(&d) {
+            Ok(()) | Err(FsError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// The end of 1970 in microseconds: a time from Hearth at or before it is
 /// "zero or 1970" (3.15).
 const END_OF_1970_US: i64 = 365 * 86_400 * 1_000_000;
@@ -399,6 +423,9 @@ impl<S: Store> Engine<S> {
     /// journal and the pictures.
     pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         if op.state == OpState::Aborting {
+            if op.kind == OpKind::Download {
+                return self.step_clear_temp(env, op);
+            }
             return self.step_abort(env, op);
         }
         // I6 at the moment of the request: the root may have been emptied
@@ -601,12 +628,6 @@ impl<S: Store> Engine<S> {
                         Some(now.saturating_add(super::secs(self.cfg.space_check_s)));
                 }
                 self.runtime.remove(&op.id);
-                // A temp file is removed only while it holds downloaded
-                // bytes; from the swap on it holds the replaced file, which
-                // is never unlinked before it is examined (R17).
-                if op.kind == OpKind::Download && op.state < OpState::Swapping {
-                    let _ = env.fs.remove_temp(&layout::temp_for(op.id));
-                }
                 if has_session(&op) {
                     // R26: the session is aborted before the operation is
                     // given up; the listing follows the abort.
@@ -615,14 +636,22 @@ impl<S: Store> Engine<S> {
                     op.next_try_ns = None;
                     return self.commit(vec![Write::PutOp(op)]);
                 }
+                if !self.downloaded_temp_cleared(env, &op) {
+                    // E29: the operation stays until its temp file's
+                    // removal is durable; the listing follows it.
+                    self.after_abort.insert(op.id, (kind, why));
+                    let op = self.clearing_temp(env, op, now);
+                    return self.commit(vec![Write::PutOp(op)]);
+                }
                 let w = self.problem_write(Subject::Node(op.node), kind, why, now)?;
                 self.commit(vec![Write::DelOp(op.id), w, Write::ClearDirty(op.node)])?;
             }
             Failure::Replan => {
                 self.runtime.remove(&op.id);
-                if op.kind == OpKind::Download && op.state < OpState::Swapping {
-                    let _ = env.fs.remove_temp(&layout::temp_for(op.id));
-                }
+                // E29: a download's temp file is removed durably before
+                // the operation leaves the journal; until then it stays,
+                // clearing its temp file (`step_clear_temp`).
+                let keeps_temp = !has_session(&op) && !self.downloaded_temp_cleared(env, &op);
                 if f.not_found {
                     // Rule 8: a 404 removes nothing. The feed is read first
                     // and must explain it.
@@ -684,6 +713,9 @@ impl<S: Store> Engine<S> {
                     op2.state = OpState::Aborting;
                     op2.next_try_ns = None;
                     b.push(Write::PutOp(op2));
+                } else if keeps_temp {
+                    let op2 = self.clearing_temp(env, op.clone(), now);
+                    b.push(Write::PutOp(op2));
                 } else {
                     b.push(Write::DelOp(op.id));
                     b.push(Write::MarkDirty(op.node));
@@ -704,8 +736,9 @@ impl<S: Store> Engine<S> {
                 }
                 if list_instead {
                     let why = "Hearth refused this request again, and nothing it said explains why";
-                    if has_session(&op) {
-                        // Listed once R26's abort is answered.
+                    if has_session(&op) || keeps_temp {
+                        // Listed once R26's abort is answered, or the temp
+                        // file's removal is durable (E29).
                         self.after_abort
                             .insert(op.id, (ProblemKind::Refused, why.into()));
                     } else {
@@ -870,6 +903,65 @@ impl<S: Store> Engine<S> {
                 Failure::Replan | Failure::WaitForChange(..) => {}
             }
         }
+        self.leave_after_giving_up(env, &op)
+    }
+
+    /// Whether a download given up now has nothing left of its own under
+    /// its temporary name, durably (E29). A temp file is removed only
+    /// while it holds downloaded bytes; from the swap on it holds the
+    /// replaced file, which is never unlinked before it is examined (R17),
+    /// and such an operation does not come here. Any other kind has no
+    /// temp file.
+    pub(super) fn downloaded_temp_cleared(&mut self, env: &mut Env<'_>, op: &OpRow) -> bool {
+        if op.kind != OpKind::Download || op.state >= OpState::Swapping {
+            return true;
+        }
+        remove_temp_durably(env, &layout::temp_for(op.id)).is_ok()
+    }
+
+    /// A download given up whose temp file's removal could not be made
+    /// durable: it stays in the journal as `Aborting`, which for a
+    /// download means "only its temp file to clear", tried again after
+    /// the backoff (`step_clear_temp`). Nothing else of it runs again.
+    fn clearing_temp(&mut self, env: &mut Env<'_>, mut op: OpRow, now: i64) -> OpRow {
+        op.state = OpState::Aborting;
+        op.attempt = op.attempt.saturating_add(1);
+        let ms = backoff_ms(
+            op.attempt,
+            self.cfg.backoff_base_ms,
+            self.cfg.backoff_cap_ms,
+            env.random.next_u64(),
+            None,
+        );
+        let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
+        op.next_try_ns = Some(now.saturating_add(ms * 1_000_000));
+        op
+    }
+
+    /// One try at clearing the temp file of a download given up before its
+    /// swap (E29): removed and its folder flushed, then the operation
+    /// leaves the journal as an aborted upload does. A missing root pauses
+    /// (I6); any other refusal of the disk is tried again after the
+    /// backoff, the operation kept.
+    fn step_clear_temp(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
+        if let Err(e) = remove_temp_durably(env, &layout::temp_for(op.id)) {
+            if let Failure::Stop(r) = classify_fs(&e) {
+                self.stop(r);
+                return Ok(());
+            }
+            let now = env.clock.now_ns();
+            let op = self.clearing_temp(env, op, now);
+            return self.commit(vec![Write::PutOp(op)]);
+        }
+        self.leave_after_giving_up(env, &op)
+    }
+
+    /// The end of an operation given up (an upload whose session Hearth
+    /// has aborted, a download whose temp file is gone): it leaves the
+    /// journal, and its node is listed with the reason it was given up
+    /// for, or planned again when that reason is not known (after a
+    /// restart, or a refusal that plans again).
+    fn leave_after_giving_up(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<()> {
         self.runtime.remove(&op.id);
         let mut b = vec![Write::DelOp(op.id)];
         match self.after_abort.remove(&op.id) {
@@ -929,7 +1021,7 @@ impl<S: Store> Engine<S> {
         };
         let downloaded = self.store.transfer(op.id)?.and_then(|t| t.new_file_id);
         if downloaded == Some(meta.file_id) {
-            return Ok(env.fs.remove_temp(&temp).is_ok());
+            return Ok(remove_temp_durably(env, &temp).is_ok());
         }
         let Some(rec) = self.rec(op.node)? else {
             return Ok(false);

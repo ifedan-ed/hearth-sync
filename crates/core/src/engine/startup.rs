@@ -174,8 +174,10 @@ impl<S: Store> Engine<S> {
                 // sent, their steps settle what Hearth holds first (8.5).
                 (OpKind::MkdirRemote | OpKind::MoveRemote, OpState::Planned) => true,
                 // An upload being given up: its session is aborted before
-                // its node is planned again (R26).
-                (OpKind::Upload | OpKind::UploadNew, OpState::Aborting) => true,
+                // its node is planned again (R26). A download given up
+                // whose temp file's removal is not yet durable clears it
+                // first (E29).
+                (OpKind::Upload | OpKind::UploadNew | OpKind::Download, OpState::Aborting) => true,
                 // A rename into the holding area or a two-step rename may
                 // be half done: their steps look before acting.
                 (OpKind::DeleteLocal | OpKind::MoveLocal, _) => true,
@@ -193,11 +195,15 @@ impl<S: Store> Engine<S> {
                     op.attempt = op.attempt.max(1);
                 }
                 batch.push(Write::PutOp(op));
+            } else if !self.downloaded_temp_cleared(env, &op) {
+                // A temp file of a download that had not started, whose
+                // removal could not be made durable: the operation stays
+                // until it is (E29).
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                batch.push(Write::PutOp(op));
             } else {
-                if op.kind == OpKind::Download {
-                    // A temp file of a download that had not started.
-                    let _ = env.fs.remove_temp(&layout::temp_for(op.id));
-                }
                 batch.push(Write::DelOp(op.id));
                 batch.push(Write::MarkDirty(op.node));
             }
@@ -313,7 +319,8 @@ impl<S: Store> Engine<S> {
     /// tied to no operation: it may be a replaced file waiting for its
     /// check, so it is never unlinked (R14, R17). It goes to the holding
     /// area, emptied only when Hearth is shown to have its bytes, and is
-    /// listed once. Run once after start, when the home mount is known.
+    /// listed once. An empty one holds no saved bytes and is removed,
+    /// unlisted (MQ9). Run once after start, when the home mount is known.
     ///
     /// It stays pending until the temp folder was read and every orphan in
     /// it was moved: until then no download starts (`op_work`), because
@@ -353,6 +360,14 @@ impl<S: Store> Engine<S> {
         for e in entries {
             let p = layout::tmp_dir().join(&e.name);
             if tied.contains(&p) || e.meta.kind != crate::fs::EntryKind::File {
+                continue;
+            }
+            if e.meta.size == 0 {
+                // MQ9: an empty orphan holds no saved bytes (the temp file
+                // of a download begun and stopped before its first range,
+                // most often). It is removed, durably, and not listed:
+                // `recovered` is for content someone saved.
+                all_moved &= super::exec::remove_temp_durably(env, &p).is_ok();
                 continue;
             }
             all_moved &= self.hold_recovered(

@@ -2,6 +2,47 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28: E29 and MQ9, no temp file outlives its operation unflushed (core-fix)
+
+- E29's cause (quick seeds 13 and 147): a download given up before its
+  swap (planned again, waiting for a change, its mount resynced, dropped
+  at a start) unlinked its temp file and left the journal in the same
+  step, with the removal not yet durable. A file system commits a removal
+  with the folder it leaves; a cut of the disk alone (the process and its
+  database live on) brought the temp file back with no operation naming
+  it, and the next start listed it `recovered`, which is true only after
+  a lost database. Now an operation leaves the journal only after the
+  removal is durable: `exec::remove_temp_durably` removes the file and
+  flushes the temp folder, at every site (`fail_op`'s waiting and
+  replanning branches, `drop_held_of_mount`, `start_recover`,
+  `clear_window_temp`). When the removal or the flush fails, the download
+  stays as `Aborting`, which for a download means "only its temp file to
+  clear" (`step_clear_temp`, tried again after the backoff; kept across a
+  restart); its listing follows the clearing, as an upload's follows
+  R26's abort (`leave_after_giving_up`, shared by both). `Fs::
+  remove_temp` and docs/core-design.md say so.
+- The test kit's disk has the unlink side of `power_cut`: an engine's
+  removal of a file (`remove_temp`, `remove_held`) stays undoable until
+  its folder is flushed.
+- MQ9 (quick seed 23): after a lost database an empty temp file no
+  operation names holds no saved bytes; it is removed, durably, and not
+  listed. One with bytes is kept and listed `recovered` as before (in the
+  holding area until R52 gives it `.hearthsync/recovered/`).
+- Regressions in faults.rs: `e29_a_cut_of_the_disk_after_a_temp_files_
+  removal_leaves_no_orphan` (a download made stale mid-transfer, a cut
+  of the disk after it left the journal, a restart: no orphan, nothing
+  listed; with the flush taken out it fails, the cut undoing the
+  removal), `e29_a_download_whose_temp_removal_is_not_durable_stays_
+  until_it_is` (the flush refused once: the download waits as
+  `Aborting` and leaves after the next try), `mq9_after_a_lost_database_
+  an_empty_temp_is_removed_and_a_full_one_listed` (the database lost
+  with a download begun: with no range written nothing is listed and the
+  temp folder is empty; with one range the file is kept and listed).
+
+For the owners of crates/fs and crates/sim: `Fs::sync_dir` must make a
+removal durable as well as a rename (the engine relies on it after every
+`remove_temp`). A download may now sit in the journal as `Aborting`.
+
 ## 2026-11-28: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it (E27). Done since 14d1f06,

@@ -219,6 +219,18 @@ the disk) is the item listed `HashMismatch`; the count starts again when
 the content changes on either side, and the slow timer tries a listed
 item again. The count is in memory: a restart costs a few more tries.
 
+An operation leaves the journal only once everything it did on disk is
+durable, the removal of its temp file included (E29): a download given
+up before its swap removes its temp file and flushes the temp folder
+first (`exec::remove_temp_durably`). When that fails, the operation stays
+as `Aborting`, which for a download means "only its temp file to clear",
+and is tried again after the backoff (`step_clear_temp`); its listing, if
+it was given up for one, follows the clearing, as an upload's follows
+R26's abort. Otherwise a cut of the disk alone brings the temp file back
+with no operation naming it, and the next start lists it `recovered`.
+At a start, a temp file no operation names that is empty holds no saved
+bytes and is removed, unlisted (MQ9); one with bytes is kept and listed.
+
 From a download's swap to the check of what it replaced (R24), the step
 runs whatever Hearth's picture became meanwhile: a change there sends a
 download back to the planner only before its swap.
@@ -441,7 +453,7 @@ links, never through them).
 | `rename_noreplace` | Atomic. `Exists` when the target name is taken, under whatever the volume holds as the same name. Works for files and folders, between any two folders under the root (the holding area included). `NotFound` when the source or the target's folder is missing. The engine never asks it to rename an item onto another spelling of its own name; it goes through a temp name for that. |
 | `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
 | `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. |
-| `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path. |
+| `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path. The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
 | `remove_held` | Unlinks one file under `.hearthsync/held`. An implementation refuses any other path. |
 | `free_space` | Bytes this user may still write on the root's volume. |
 
