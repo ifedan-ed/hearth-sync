@@ -195,6 +195,10 @@ impl<S: Store> Engine<S> {
         let stored_volume = self.store.meta(MetaKey::Volume)?;
         match (stored, found) {
             (Some(s), Some(f)) if s == f && stored_volume.as_deref() == Some(volume.as_str()) => {
+                let tag = self.session_tag_write(env)?;
+                if !tag.is_empty() {
+                    self.commit(tag)?;
+                }
                 Ok(true)
             }
             (Some(_), _) => {
@@ -202,10 +206,10 @@ impl<S: Store> Engine<S> {
                 Ok(false)
             }
             (None, Some(f)) => {
-                self.commit(vec![
-                    Write::PutMeta(MetaKey::RootMarker, f),
-                    Write::PutMeta(MetaKey::Volume, volume),
-                ])?;
+                let mut tag = self.session_tag_write(env)?;
+                tag.push(Write::PutMeta(MetaKey::RootMarker, f));
+                tag.push(Write::PutMeta(MetaKey::Volume, volume));
+                self.commit(tag)?;
                 Ok(true)
             }
             (None, None) => {
@@ -218,13 +222,27 @@ impl<S: Store> Engine<S> {
                     self.pause = Some(PauseReason::RootUnavailable);
                     return Ok(false);
                 }
-                self.commit(vec![
-                    Write::PutMeta(MetaKey::RootMarker, marker),
-                    Write::PutMeta(MetaKey::Volume, volume),
-                ])?;
+                let mut tag = self.session_tag_write(env)?;
+                tag.push(Write::PutMeta(MetaKey::RootMarker, marker));
+                tag.push(Write::PutMeta(MetaKey::Volume, volume));
+                self.commit(tag)?;
                 Ok(true)
             }
         }
+    }
+
+    /// The write that gives a store its upload session tag
+    /// (`MetaKey::SessionTag`), drawn at random, when it has none yet:
+    /// at its first start, in the batch that records the root, or at the
+    /// first start after a replaced root was confirmed for a store that
+    /// never had one. Empty when the store has its tag, which is never
+    /// changed.
+    fn session_tag_write(&self, env: &mut Env<'_>) -> EngineResult<Vec<Write>> {
+        if self.store.meta(MetaKey::SessionTag)?.is_some() {
+            return Ok(Vec::new());
+        }
+        let tag = format!("{:016x}", env.random.next_u64());
+        Ok(vec![Write::PutMeta(MetaKey::SessionTag, tag)])
     }
 
     /// Recovery of every operation in the journal, then a full scan.

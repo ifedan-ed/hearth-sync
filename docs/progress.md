@@ -2,6 +2,26 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 22, a replaced root aborts open sessions (core-fix)
+
+- Review b366666, note 22: `Engine::confirm_replaced_root` dropped every
+  operation, also an upload whose session was started, without its abort
+  (R26). Such an upload now stays, as `Aborting`, and the start's
+  recovery keeps it; the rest of the old root's journal goes as before
+  (as with a lost database). Found with it: the session id was read from
+  the root marker, which the same batch replaces, so the abort named a
+  session that did not exist. The id now carries the store's own tag
+  (`MetaKey::SessionTag`, docs/decisions.md). Test `rulings_r20_r41::
+  r26_a_confirmed_replaced_root_aborts_an_open_upload_session` (an abort
+  first, once, and no session left open); store
+  `a_version_9_database_migrates_with_its_session_tag`.
+
+For the owners of crates/fs, crates/remote, crates/sim and crates/cli
+(public changes): `store::MetaKey` gains `SessionTag` (`MetaKey::ALL`
+has 15 keys); `store::session_tag_of_marker`; the state database is
+schema 10 (a data step, no table changes). A wrapper of `Store` such as
+`SimStore` delegates `meta` as before; nothing else to follow.
+
 ## 2026-11-28, night: finding 41, the containment step is needed (core-fix)
 
 - Review b366666, finding 41, as the lead ruled (a hand-written case

@@ -1190,6 +1190,44 @@ fn r26_a_file_changed_under_a_joining_upload_aborts_the_session() {
     assert_converged(&w, &e);
 }
 
+/// R26 with R5 (review note 22): "go on" for a replaced root forgets the
+/// old root's journal, but not an upload whose session was started. It is
+/// aborted on Hearth, under the session's own id though the root has a new
+/// marker, before anything of the new root is sent, so the old root's
+/// bytes can never be finished into the entry later. (The id was once read
+/// from the marker: the abort then named a session that did not exist.)
+#[test]
+fn r26_a_confirmed_replaced_root_aborts_an_open_upload_session() {
+    let (mut w, mut e) = sessions(264);
+    w.fs.write(&["big.bin"], b"a file sent in chunks");
+    for _ in 0..BOUND {
+        if w.remote.log.iter().any(|r| r == "upload_chunk") {
+            break;
+        }
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    assert_eq!(w.remote.open_uploads().len(), 1, "a session is open");
+    // The process stops; another folder stands at the root's place.
+    w.fs = crate::testkit::FakeFs::new(VolumeRules::LINUX);
+    w.fs.write(&["big.bin"], b"the other folder's file");
+    let cfg = e.config().clone();
+    let mut e = Engine::new(e.into_store(), cfg).expect("ok");
+    let r = crate::testkit::run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
+    let before = w.remote.log.len();
+    e.confirm_replaced_root(&mut w.env()).expect("ok");
+    settle(&mut w, &mut e);
+    let after: Vec<&str> = w.remote.log[before..]
+        .iter()
+        .map(String::as_str)
+        .filter(|r| r.starts_with("upload_") || *r == "create_file")
+        .collect();
+    assert_eq!(after.first(), Some(&"upload_abort"), "{after:?}");
+    assert_eq!(count(&w, before, "upload_abort"), 1, "{after:?}");
+    assert!(w.remote.open_uploads().is_empty(), "{after:?}");
+    assert_converged(&w, &e);
+}
+
 // ----- R31: a mount that is gone, and one that is down -----
 
 /// R31: a mounts answer without the home mount is not acted on at all: it

@@ -3037,18 +3037,19 @@ impl<S: Store> Engine<S> {
         Ok(Outcome::Done(b))
     }
 
-    /// The session id: derived from the operation and the device, so a
-    /// retry after a crash finds its own session (10.1).
+    /// The session id: the store's session tag and the operation's id, so
+    /// a retry after a crash, or the abort after a replaced root (R26),
+    /// finds its own session (10.1). Within 10.1's 8 to 64 characters of
+    /// `[A-Za-z0-9_-]`: `u`, 16 hex digits, `-`, a decimal `u64`.
     fn session_id(&self, op: &OpRow) -> EngineResult<String> {
-        let marker = self
-            .store
-            .meta(crate::store::MetaKey::RootMarker)?
-            .unwrap_or_default();
-        let tag: String = marker
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(16)
-            .collect();
+        // Written by the first start (`start_root`) before any operation
+        // runs, and never removed: a store without it is not ours.
+        let Some(tag) = self.store.meta(crate::store::MetaKey::SessionTag)? else {
+            return Err(crate::store::StoreError::Corrupt(
+                "no upload session tag in the state database".into(),
+            )
+            .into());
+        };
         Ok(format!("u{tag}-{}", op.id.0))
     }
 

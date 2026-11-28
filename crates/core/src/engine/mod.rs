@@ -655,7 +655,10 @@ impl<S: Store> Engine<S> {
     /// what the database held of the old root's disk is forgotten, and the
     /// folder is synced as after a lost database (I12): equal contents
     /// adopted, different ones conflict copies, nothing deleted on either
-    /// side because of it.
+    /// side because of it. The journal goes with the old root's disk, but
+    /// for an upload whose session was started: it stays, as `Aborting`,
+    /// until Hearth has answered its abort (R26), so no finish of the old
+    /// root's bytes can land later.
     pub fn confirm_replaced_root(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         if self.pause != Some(PauseReason::RootUnavailable) {
             return Ok(());
@@ -671,7 +674,15 @@ impl<S: Store> Engine<S> {
         };
         let mut b = Vec::new();
         for op in self.store.ops()? {
-            b.push(Write::DelOp(op.id));
+            let uploading = matches!(op.kind, OpKind::Upload | OpKind::UploadNew);
+            if exec::has_session(&op) || (uploading && op.state == OpState::Aborting) {
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                b.push(Write::PutOp(op));
+            } else {
+                b.push(Write::DelOp(op.id));
+            }
         }
         // The disk's pictures, deepest first; the bases of everything.
         if let Some(root) = self.root {

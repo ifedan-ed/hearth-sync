@@ -82,7 +82,7 @@ kept with the server. `CONTRACT` names the version this code implements.
   that is down holds back its own mount only.
 - `crates/store`: the state database on SQLite (WAL, full fsync), with
   the same contract as the in-memory store the simulator uses, and
-  forward-only migrations (schema version 9).
+  forward-only migrations (schema version 10).
 - `crates/model`: the reference model and one checker per guarantee,
   with a seeded scenario generator, a plain-text scenario format and a
   shrinker (see Checking it). It depends on no other crate here.
