@@ -487,7 +487,7 @@ impl<S: Store> Engine<S> {
             Ok(StepOutcome::Worked)
         } else {
             if self.stage == Stage::Running {
-                self.end_mass_counting_if_settled()?;
+                self.count_ahead_again_if_settled()?;
             }
             Ok(StepOutcome::Idle {
                 wake_at: self.next_wake(env.clock.now_ns())?,
@@ -704,12 +704,13 @@ impl<S: Store> Engine<S> {
         let (true, Some(content)) = (listed, content) else {
             return Ok(());
         };
-        let mut b = vec![
+        // The listing stays until the removal is done (E35): until then the
+        // old file is still at its name and, for a replace, Hearth's new
+        // content still waits, and a judge at any moment must find why.
+        self.commit(vec![
             Write::PutRemovalApproval(node, content),
             Write::MarkDirty(node),
-        ];
-        self.clear_problem(node, &mut b);
-        self.commit(b)
+        ])
     }
 
     /// Syncs a folder again.

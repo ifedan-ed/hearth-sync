@@ -93,7 +93,7 @@ impl<S: Store> Engine<S> {
             layout::tmp_dir(),
             layout::recovered_dir(),
         ] {
-            match env.fs.mkdir(&dir) {
+            match super::exec::mkdir_durably(env, &dir) {
                 Ok(()) | Err(FsError::Exists) => {}
                 Err(_) => {
                     self.pause = Some(PauseReason::RootUnavailable);
@@ -446,7 +446,7 @@ impl<S: Store> Engine<S> {
             // Gone (someone removed it): nothing of an earlier life is in
             // it. It is made again for the temp files to come.
             Err(FsError::NotFound) => {
-                if let Err(e) = env.fs.mkdir(&layout::tmp_dir())
+                if let Err(e) = super::exec::mkdir_durably(env, &layout::tmp_dir())
                     && e != FsError::Exists
                 {
                     self.orphan_retry(env, now);

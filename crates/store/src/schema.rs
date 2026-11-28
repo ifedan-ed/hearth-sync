@@ -244,8 +244,7 @@ CREATE TABLE mass_count(
 /// Version 4: the items each mass-change count has counted (E31), so that
 /// an item planned again is not counted again ("51 of 1"). A count of
 /// version 3 is kept without its items: what it counted may be counted
-/// once more, which can only make the guard ask sooner, and the counting
-/// ends at the next settle.
+/// once more, which can only make the guard ask sooner.
 const V4: &str = "
 CREATE TABLE mass_counted(
     mount TEXT NOT NULL,

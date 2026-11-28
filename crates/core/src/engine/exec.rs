@@ -289,6 +289,24 @@ pub(super) fn flush_rename(env: &mut Env<'_>, from: &LocalPath, to: &LocalPath) 
     Ok(())
 }
 
+/// Makes a folder (one level) and makes it durable in the folder it is in
+/// (E33, the E28 family): a file system commits a new entry with the
+/// folder that holds it, so without the flush a power cut takes away a
+/// folder already recorded as synced, and the next start reads it as
+/// deleted by the person and deletes it on Hearth. `Exists` is returned as
+/// the disk gives it, after the flush: a folder an earlier try made and
+/// did not flush is made durable all the same. The caller records the
+/// folder only after this returns.
+pub(super) fn mkdir_durably(env: &mut Env<'_>, path: &LocalPath) -> FsResult<()> {
+    let made = env.fs.mkdir(path);
+    if matches!(made, Ok(()) | Err(FsError::Exists))
+        && let Some(parent) = path.parent()
+    {
+        env.fs.sync_dir(&parent)?;
+    }
+    made
+}
+
 /// Removes one of the engine's temp files for good and makes the removal
 /// durable (E29): the file goes, then the folder it was in is flushed. A
 /// file system commits a removal with the folder it leaves, so without the
@@ -1331,7 +1349,7 @@ impl<S: Store> Engine<S> {
         let date = format_date(env.clock.now_ns().div_euclid(1_000_000_000));
         let dir = layout::recovered_dir().join(&LocalName(date.into_bytes()));
         for d in [layout::recovered_dir(), dir.clone()] {
-            match env.fs.mkdir(&d) {
+            match mkdir_durably(env, &d) {
                 Ok(()) | Err(FsError::Exists) => {}
                 Err(e) => return Err(e),
             }
@@ -2102,7 +2120,8 @@ impl<S: Store> Engine<S> {
         if self.name_taken_locally(op)? {
             return fail(Fail::replan().rescan(op.target_parent));
         }
-        match env.fs.mkdir(&path) {
+        // Durable in its parent before it is recorded (E33).
+        match mkdir_durably(env, &path) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::replan().rescan(op.target_parent)),
             Err(e) => return fail(Fail::fs(&e)),
@@ -3323,7 +3342,15 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
-        if approved || Self::hearth_keeps_what_a_delete_takes(rec, content) {
+        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, content) {
+            true
+        } else {
+            match self.a_current_file_holds(env, rec, content) {
+                Ok(k) => k,
+                Err(f) => return Ok(Outcome::Fail(f)),
+            }
+        };
+        if kept {
             if let Err(e) = remove_temp_durably(env, &temp) {
                 return fail(Fail::fs(&e));
             }
@@ -3356,6 +3383,33 @@ impl<S: Store> Engine<S> {
             .as_ref()
             .is_some_and(|r| r.hash.is_some() && r.hash == content);
         trashed || current
+    }
+
+    /// Whether one of Hearth's current files in the node's mount holds this
+    /// content, asked of Hearth (the hash check, section 12: current files
+    /// only), for a removal that the pictures alone would send to the
+    /// computer's trash (E34). A file the web renamed into a name the
+    /// device ignores is such a case: its entry left this node for one of
+    /// its own (R21 part 2), and Hearth's current file holds the content,
+    /// so nothing is lost by unlinking it (I1: "among Hearth's current
+    /// files"). A failure 3.10 retries is retried; any other answer counts
+    /// as "not held", which only sends the file to the trash.
+    fn a_current_file_holds(
+        &self,
+        env: &mut Env<'_>,
+        rec: &NodeRecord,
+        content: Option<Hash>,
+    ) -> Result<bool, Box<Fail>> {
+        let Some(h) = content else {
+            return Ok(false);
+        };
+        match env.remote.hashes_have(&rec.mount, &[h]) {
+            Ok(have) => Ok(have.iter().any(|x| x.hash == h)),
+            Err(e) => match classify_remote(&e) {
+                Failure::Retry { .. } | Failure::Stop(_) => Err(Box::new(Fail::remote(&e))),
+                Failure::WaitForChange(..) | Failure::Replan => Ok(false),
+            },
+        }
     }
 
     /// Whether the person chose Remove (3.7, R52) for exactly the content a

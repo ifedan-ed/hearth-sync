@@ -2,6 +2,41 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: the mass-change count runs between confirmations (R1W)
+
+- R1: "between two confirmations, an engine that is not paused never
+  removes or replaces more than that in one mount on one side". The
+  count of a mount and side now runs from the last approval of it, or
+  from the first start; a settle no longer ends it (it did, and deletes
+  reaching the device a few per feed read were mirrored in full). It is
+  of distinct files (E31's table) and durable across restarts. The pause
+  comes before the first removal that would cross the line (above 50
+  and above a quarter of the mount's synced files when the count first
+  passes 50); an approval starts the number again and takes a new
+  denominator at the next crossing.
+- This window has no time limit: over a long time, ordinary churn (files
+  deleted or replaced elsewhere, a few at a time) adds up, and the device
+  will ask now and then. Whether a time window should end the count is a
+  question the lead has put to the owner; until he answers, the engine
+  follows the plan's text. The counted items of a mount and side are kept
+  until then too, so the table grows with what was removed since the
+  last approval.
+
+## 2026-11-28: a current Hearth file with the content counts as kept (E34)
+
+- A removal from the disk that the pictures would send to the computer's
+  trash first asks Hearth's hash check (section 12: current files only,
+  within the mount) whether a current file holds the examined content;
+  if one does, the copy is unlinked (I1: "among Hearth's current
+  files"). This covers a file the web renamed into a name the device
+  ignores (R21 part 2: its entry left the node for one of its own). The
+  cost is one request per such removal, only where the trash would
+  otherwise be used (outside storages, `deleted` markers). The answer is
+  true when it was made, as every picture of Hearth is.
+- Every folder the engine makes is flushed into its parent before it is
+  recorded (E33, `exec::mkdir_durably`), the engine's own folders at a
+  start included.
+
 ## 2026-11-28: R53's circle as one journalled operation
 
 - A circle of waits on Hearth's side is one `SwapRemote` operation with a

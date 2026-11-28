@@ -2,6 +2,56 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, day: E33, E34, E35 from the simulator (core-fix)
+
+The lead's three faults (sim-fix ff62070 with core-fix 07600c4), taken
+right after R53 (b16d86b; 20,000 cases of the random-run properties
+pass on it, with the whole core and store suites and clippy).
+
+- E33, a loss on Hearth: a folder the engine made was never flushed into
+  its parent, so a power cut after it was recorded took it away and the
+  next start deleted it on Hearth (and listed a mount's folder
+  `MountRootMissing` for good). Every folder the engine makes now goes
+  through `exec::mkdir_durably` (mkdir, then the parent flushed, before
+  the node is recorded): `op_mkdir_local` (which also makes mount
+  folders), the engine's own folders at a start, the temp folder made
+  again, `recovered/`'s folders. The other disk-changing calls were
+  checked for the same order: a download's temp file is flushed before
+  its rename and the rename flushed before the base (as before); moves,
+  removals and put-backs flush through `flush_rename` and
+  `remove_temp_durably`. The test kit's disk now undoes an unflushed
+  `mkdir` at a power cut (`Unflushed::Made`). Regression
+  `faults::e33_a_folder_the_engine_made_survives_a_power_cut`.
+- E34: a file the web renamed into an ignored name went to the computer's
+  trash though Hearth's current file holds the content. A removal that
+  would go to the trash first asks the hash check whether a current file
+  of the mount holds the content (`a_current_file_holds`), and unlinks
+  if one does. Regression `r52::e34_a_file_renamed_into_an_ignored_name_
+  is_not_trashed`.
+- E35: the person's Remove cleared the `no_trash` listing at once, so
+  between the press and the step that removes or replaces, Hearth's new
+  content was neither held nor listed. The listing now stays until that
+  step is done. Regression `r52::e35_a_no_trash_listing_stays_until_the_
+  removal_is_done`.
+
+- R1W (the simulator, seed 19; taken with E33): deletes reaching the
+  device a few per feed read were mirrored in full, because each settle
+  ended the mass-change count. The count now runs between confirmations
+  (from the last approval of that mount and side, or the first start),
+  of distinct files and durable; a settle only lets the next cut pass
+  count ahead again (`count_ahead_again_if_settled`); an approval takes a
+  new denominator at the next crossing. Regression `r52::r1w_deletes_in_
+  small_batches_pause_before_the_fifty_first` (60 of 100 in batches of 5
+  with a feed read, a settle and a restart between: pauses before the
+  51st). docs/decisions.md says the window has no time limit, a question
+  the lead put to the owner.
+- `rulings_r20_r41::r21_a_rename_on_hearth_to_an_ignored_name_takes_the_
+  file_off_the_device` now asks for no copy in the computer's trash (E34).
+
+For the owners of crates/fs and crates/sim: `Fs::sync_dir` on a folder
+must make a new entry in it durable (a folder made), as it already must
+for renames and removals. Nothing public changed shape.
+
 ## 2026-11-28, day: R53's circle as one journalled operation (core-fix)
 
 Built against the plan at Hearth main (3.17 R53); `CONTRACT` not moved.

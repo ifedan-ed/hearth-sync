@@ -84,9 +84,8 @@ fn r21_a_local_rename_to_an_ignored_name_is_a_delete_for_hearth() {
 }
 
 /// R21 (b): renamed on Hearth to a name this device ignores, the file is
-/// for this device deleted on Hearth: it leaves through the holding area,
-/// with no proof recorded (nothing was trashed), and the entry under the
-/// ignored name is never downloaded.
+/// for this device deleted on Hearth: it leaves the device, and the entry
+/// under the ignored name is never downloaded.
 #[test]
 fn r21_a_rename_on_hearth_to_an_ignored_name_takes_the_file_off_the_device() {
     let (mut w, mut e) = synced(211, VolumeRules::LINUX, &[(&["report.txt"], b"report")]);
@@ -97,11 +96,11 @@ fn r21_a_rename_on_hearth_to_an_ignored_name_takes_the_file_off_the_device() {
     assert_eq!(remote_names(&w), vec!["report.tmp".to_owned()]);
     assert_eq!(count(&w, before, "read"), 0, "never downloaded");
     // R52: no copy in the engine's folder. The entry left this device's
-    // picture under a name it ignores, with no `trashed` marker, so the
-    // copy goes to the computer's trash (its content is on Hearth too,
-    // under the ignored name: R21 part 2).
+    // picture under a name it ignores, and Hearth's current file there
+    // holds the content (R21 part 2), so the copy is unlinked, not sent to
+    // the computer's trash (E34).
     assert!(!kept_by_the_engine(&w, b"report"));
-    assert_eq!(w.fs.trash.len(), 1, "{:?}", w.fs.trash);
+    assert!(w.fs.trash.is_empty(), "{:?}", w.fs.trash);
     assert_eq!(kinds(&e), vec![]);
 }
 
