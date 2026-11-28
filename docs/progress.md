@@ -193,6 +193,197 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+
+## 2026-11-28, late night: E46, a folder renamed on Hearth out of an ignored name (core-fix)
+
+From the simulator (quick 172; sim-fix target/u/e46.txt): Hearth's folder
+`Thumbs.db` (an ignored name) with `Report.pdf` in it, then renamed on
+Hearth to `Shown`. The folder came down; what it held did not, unlisted
+(the engine's own I8). Its children had been planned `Clean` while their
+folder's name was ignored (R21 leaves them out of the planner's input),
+and the rename of the folder alone tells nothing of them. Now a folder
+made on the disk from Hearth (`MkdirLocal`) plans again everything Hearth
+holds in it; what waited for the folder was woken anyway, and nested
+folders carry it down. Test `rulings_r20_r41::e46_a_folder_renamed_on_
+hearth_out_of_an_ignored_name_comes_down_with_its_contents` (a file and a
+nested one; fails before).
+
+No public change.
+
+## 2026-11-28, late night: E45, a file renamed inside a deleted folder (core-fix)
+
+From the simulator (quick 15, 165; sim-fix target/u/s15-plain.txt), the
+lead's ruling (an engine fault): the device deleted the folder `d2` while
+the web renamed `d2/f5.txt` to `d2/other.txt`; the engine downloaded
+`other.txt` again and made `d2` anew, undoing the person's delete. R8's
+check (`Planner::moved_out_of_deleted`) took any change of place for a
+move out of the deleted folder. By 3.5 row F only what the other side
+edited or created there survives (rows B and E), and R8 only an item
+moved out of the folder. Now a move counts only when the item's folder on
+the other side changed and is not inside the deleted folder
+(`Planner::below_on`): a rename within it, or a move into a folder below
+it, goes with the folder, its content in Hearth's trash. Both sides
+alike. Tests `faults::e45_a_file_renamed_inside_a_folder_the_device_
+deleted_goes_with_it` (ext4 and NTFS rules, both orders of reading) and
+`faults::e45_a_file_moved_within_a_folder_hearth_deleted_goes_with_it`
+(renamed, and moved into a subfolder); both fail on the old reading; R8's
+`rulings::r8_moved_out_of_a_deleted_folder_survives` passes. Quick 103
+(a folder renamed into an ignored name, R21's delete, against a rename
+inside it) is the same fault, by the simulator author.
+
+No public change.
+
+## 2026-11-28, late night: E43, a copy refused for a taken name (core-fix)
+
+From the simulator (quick 131; sim-fix target/u/e43-1.txt), the lead's
+reading: a new file whose content Hearth holds elsewhere goes up as a
+server copy (9.6); another device had made a file of that name, and the
+copy was refused 409 `exists`. Any refused copy fell back to a create
+with the bytes, which met the same 409 in the same step. A 409 `exists`
+is about the place ("8.5, else plan", details.entry says what holds it),
+not the source. Now only a refusal about the source (404, 409
+`hash_unknown`, 412, `is_folder`, `cross_storage`, `crypt_boundary`:
+`exec::copy_refused_for_its_source`) is followed by the upload; any other
+is the upload's own refusal (`upload_refused`): an entry of the same
+content is adopted, another is planned as a creation conflict. Test
+`faults::e43_a_copy_refused_for_a_taken_name_is_never_sent_again_as_a_
+create` (same and other content; fails with the old fallback).
+
+No public change.
+
+## 2026-11-28, late night: E44, a left share listed before its folder is read (core-fix)
+
+From the simulator (quick 73, 85; sim-fix target/arch-u/i10-seed73.txt):
+after a lost database a share left after the engine had read the mounts
+and before it had read the share's folder. `mount_left` listed the root
+`no_longer_shared` at once; with no local picture yet and Hearth's
+dropped, the observation showed it at the sync root's path "" for a step.
+Now the leave lists the root only when it has a local picture; otherwise
+the planner's listing of a left mount's root comes when the read brings
+the folder in (R6). Test `rulings_r20_r41::e44_a_share_that_leaves_
+before_its_folder_is_read_is_listed_at_its_folder` (no listing at "" at
+any step, then `Team`; fails with the old listing). Left as is: a mount
+whose id another mount takes (`rehome`) in that same window is listed
+`NotSelected` once read, not `no_longer_shared` (the planner keeps that
+word only for a root already listed); a listing's word, no data.
+
+No public change.
+
+## 2026-11-28, late night: E38 in the device's order; E41's seed ruled (core-fix)
+
+Both from the lead, replayed on sim-fix 3bf969e (its core is 9bb3836's).
+
+- E38, the device's order (seed e38-a-folder-retyped-on-the-device-
+  whose-child-hearth-kept-is-stuck): the read of `n1.jpg` found
+  `n2.jpg` missing, not yet confirmed; then the device turned the folder
+  into a file, while the web edited `n2.jpg`. The child waited, while
+  missing, on itself (`Planner::unconfirmed_on_the_way` reaches the node
+  itself). Its local picture went with the retyped folder, so its
+  confirmation removed nothing, and `remove_local_subtree` marks a node
+  dirty only when it removes a picture: nothing woke it, and it was
+  listed `Stuck`. Now every way out of `missing` (found, moved, confirmed
+  gone) marks the node dirty (`scan::leave_missing`), and the module's
+  invariant says so. Test `faults::e38_a_child_missing_when_its_folder_
+  is_retyped_on_the_device_comes_down` (ext4 and NTFS rules; fails
+  without the mark): Hearth's folder and the child it kept stay, the
+  edit comes down, the device's file is an ordinary conflict copy,
+  nothing listed. Not replayed on the simulator: sim-fix runs its own
+  copy of the core, to be replayed there after the merge.
+- E41's seed (e41-a-name-clash-of-the-device-renames-hearths-item): by the
+  lead's ruling (a) the engine was right. A `name_clash` lasts only while
+  its reason holds: once the person deleted their Kelvin-sign file and
+  made a folder `kk`, the clash under the volume's rules had ended, and a
+  folder here against Hearth's file at one exact name with no base is
+  3.5's creation conflict (the file steps aside on Hearth, R11). The
+  model's I10 keeping the listing past its reason goes to the model's
+  author. Test `r42_r51::e41_a_clash_under_the_volumes_rules_ends_when_
+  the_devices_item_goes`: no code change.
+
+No public change.
+
+Queued from the simulator author (abfb3ff22d263fd21) and the lead, next
+after these: E43 (a copy refused 409 `exists` is planned again from the
+entry it carries, never a create in its place), E44 (nothing listed at a
+path before its folder is read: the root's "" for a mount gone after a
+lost database), E45 (ruled an engine fault: a file renamed or moved
+within a folder the other side deleted is deleted with it, its content
+in Hearth's trash; R8's moved-out case kept).
+
+## 2026-11-28, late night: E40, two spellings of one name in a read-only share (core-fix)
+
+The lead's ruling on E40 (seed e40-two-spellings-of-one-name-in-a-read-
+only-share-never-converge). Found on this head: the device's `Ångström`
+(the Ångström sign, U+212B) and Hearth's composed one are one name in
+NFC; Hearth's entry paired with the device's file and waited, unlisted,
+for it to step aside as a conflict copy, which a read-only share can
+never take (the device's file was listed `read_only`, and planned no
+more). I8 failed for Hearth's entry.
+
+Now, in a folder the device may not add to, Hearth's new file meeting
+another spelling of its name held by the device's own unsynced item is
+never met with a conflict copy, and the person's item is never renamed,
+moved or removed (`plan::other_spelling_in_read_only`, at the pairing in
+`check_local_target`):
+
+- A volume that holds both spellings (`VolumeRules::forms_distinct`,
+  ext4): Hearth's file comes down under its own spelling
+  (`plan::comes_down_beside`). The disk's picture holds one item per name
+  key, so when the download is recorded the device's item gives up its
+  node in the same batch (`exec::holder_giving_way`, also the swap's
+  name check) and stays on the disk, listed `read_only_create` by its
+  path; the scanner lists it the same from then on (R4: the synced
+  spelling keeps the node; `scan::yields_to_hearths_spelling`).
+- A volume that holds one (APFS, NTFS as the engine treats it): the
+  device's item keeps its node, listed `read_only_create`; Hearth's entry
+  is listed `name_clash` (its reason names the device's spelling), and
+  is planned again when the device's item changes or goes; then Hearth's
+  file comes down.
+
+The read-only listing of a new item now begins with its code word:
+`read_only_create: not uploaded: the folder is read-only`
+(`plan::READ_ONLY_CREATE`), as `read_only_edit` and `read_only_move` do.
+
+Tests (crates/core/src/tests/e40.rs), both orders of the seed's events,
+each fails with the planner's branch taken out: `e40_on_a_volume_holding_
+both_spellings_hearths_file_comes_down_beside_the_devices` (then the
+person removes their file and both sides are equal) and `e40_on_a_volume_
+holding_one_spelling_the_devices_file_stays_and_hearths_is_listed`
+(macOS and Windows rules; nothing asked of Hearth on later hints; then
+the person removes or renames their file and Hearth's comes down).
+
+Public change, for crates/fs and crates/sim: `VolumeRules::forms_distinct`
+(true for `LINUX`, false for `MACOS` and `WINDOWS`), probed by the file
+system crate; docs/core-design.md, "The engine and its loop". For the
+simulator's adapter: Hearth's entry's listing is `NameClash` on its own
+node (no local picture), with the device's spelling in its words; the
+device's item is `ReadOnly` with the word `read_only_create`, on its node
+(one spelling) or by its path (both spellings).
+
+## 2026-11-28, late night: E39 on the slow timer, by a look at the disk (core-fix)
+
+The lead's ruling on E39: the full rescan alone is too slow a retry. On
+the slow timer the engine now looks again, on the disk alone, at the
+place of each download listed `denied` (Hearth has a file the device
+does not hold as synced): the folder is listed, the place in it looked
+at, and the folder's permission read. Only when all three allow it is
+the download planned again (`Engine::wake_denied_downloads`, scan.rs).
+A folder still closed costs no request (R46). Refused reads and refused
+listings keep their own retry (`read_unread_again`).
+
+- Test `faults::e39_a_denied_download_goes_ahead_on_the_slow_timer_
+  once_its_folder_opens`: a folder without write permission; a slow
+  period with it closed sends nothing; opened with no watcher event, the
+  next period brings the file down, fetched once more. Test `faults::
+  e39_a_denied_place_is_looked_at_again_on_the_slow_timer`: the seed's
+  shape (the place itself refused). Both fail with the wake taken out.
+
+Public change, for crates/fs and crates/sim: `Fs::may_write_in(dir) ->
+FsResult<bool>` (access(2) `W_OK | X_OK`; Windows: the effective rights
+to add a file and delete a child; never a probe write), in docs/core-
+design.md's table. The test kit's `FakeFs::read_only` (folders whose
+entries cannot be changed). The simulator's disk must answer
+`may_write_in` from its `deny` faults.
+
 ## 2026-11-28, late night: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Built against the plan

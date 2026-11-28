@@ -119,8 +119,30 @@ the cell into its first step and checks that step's preconditions:
   there, and otherwise stays, listed the same; the holder's change or
   departure plans it again (`Planner::staying_holder`);
 - the mount's rights allow the write, else the read-only rows of 3.5;
+  a new file of Hearth's whose name the device's own unsynced item holds
+  in another spelling (one name in NFC, other bytes) in a folder the
+  device may not add to is never met with a conflict copy, which could
+  not go up, nor by touching the person's item (E40,
+  `plan::other_spelling_in_read_only`): on a volume that holds both
+  spellings (`VolumeRules::forms_distinct`, ext4) Hearth's file comes
+  down under its own spelling and the device's item gives up its node as
+  it lands, listed `read_only_create` by its path; elsewhere the device's
+  item keeps its node, listed `read_only_create`, and Hearth's entry is
+  listed `name_clash` until the name is free;
 - no cycle (Hearth's move wins, the local one is undone);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
+
+A folder deleted on one side (3.5, row F) takes with it everything in it
+that the other side did not edit or create (rows B and E): a file the
+other side only renamed, or moved within the folder (into a folder below
+it too), goes with it, its content in Hearth's trash. Only an item the
+other side moved out of the folder survives (R8,
+`Planner::moved_out_of_deleted`; E45).
+
+A server copy (9.6) refused for its source (gone, no longer holding the
+bytes, a folder, other storage, an encryption boundary) is followed by
+the upload; any other refusal is the upload's own, so a 409 `exists` is
+settled from its entry (8.5) and never sent again as a create (E43).
 
 When the step completes, the base records what both sides now agree on
 (a place, a content, or both), the node is dirty again, and the next pass
@@ -427,6 +449,13 @@ simulated crash is "stop calling" and a simulated run replays from a seed.
 One engine per sync root, owned by one thread; every call below is made
 from that thread, one at a time.
 
+`Config::volume` (`VolumeRules`) is what the file system crate found the
+root's volume to do with names, probed at set-up and at every start:
+whether it ignores case, refuses Windows' names, how long a name may be,
+and whether two Unicode forms of one name stand side by side as two names
+(`forms_distinct`: ext4, btrfs, xfs; false on APFS and HFS+, and on NTFS
+and FAT, which the engine treats as holding one form: E40).
+
     let mut engine = Engine::new(store, config)?;
     loop {
         // between two steps: hand over what happened outside
@@ -594,6 +623,7 @@ links, never through them).
 | `read_marker`, `write_marker` | Read and write `.hearthsync/root`. None when the root is there and the marker is not. The write is durable before it returns (file and folder flushed) and makes `.hearthsync` if needed. |
 | `list_dir` | Every entry but `.` and `..`, with metadata as `lstat` gives it, names as the disk holds them (also names that are not UTF-8). `NotFound` when the folder is gone, `NotAFolder`, `PermissionDenied`. |
 | `stat` | `Ok(None)` when nothing is at the path (also when a component above it is missing or is a file); links reported as links. |
+| `may_write_in` | Whether the system's access rules let this process make, rename and remove entries in a folder, read from its permissions alone and never by writing a probe: `access(2)` with `W_OK \| X_OK` on Unix (ACLs and a read-only mount included), the folder's effective rights to add a file and delete a child on Windows. `NotFound`, `NotAFolder`, `PermissionDenied` as `stat`. Asked only on the slow timer, for a download the disk refused (E39). |
 | `read` | Up to `len` bytes at `offset`; fewer only at the end of the file. `InUse` when the file is locked against reading. |
 | `create` | A new empty file, never replacing: `Exists` otherwise. Used for the engine's temp files only. |
 | `write_at`, `truncate` | On an existing regular file. |
@@ -620,7 +650,7 @@ Errors by class, which is what the engine acts on:
 | `FsError` | From | The engine |
 | --- | --- | --- |
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
-| `PermissionDenied` | access refused, a read-only volume | lists the item |
+| `PermissionDenied` | access refused, a read-only volume | lists the item; a download refused so is planned again when a read of its folder succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that (E39, R46) |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
 | `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
 | `Io(text)` | anything else, with the system's words | tries again with backoff |
@@ -640,7 +670,10 @@ temporary places. The fake's file ids are reused only when a test asks
 inode numbers after a delete, which the engine's move detection allows
 for: a file also compares size and time; a folder its birth time, or,
 where either reading has none, a known child still inside (3.4 rule 3,
-E36). The fake reports birth times unless `FakeFs::birth_times` is off.
+E36). The fake reports birth times unless `FakeFs::birth_times` is off. Its
+folders without write permission (`FakeFs::read_only`) refuse a change of
+their entries and answer `may_write_in` false; a real disk reads that
+from the folder's mode and ACL.
 
 ### `Remote`: Hearth's sync API
 

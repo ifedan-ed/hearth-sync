@@ -2,6 +2,31 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: the volume says whether it holds two spellings of a name (E40)
+
+- `VolumeRules::forms_distinct` is one explicit fact of the volume, set
+  by the file system crate's probe, not inferred from case sensitivity:
+  ext4, btrfs and xfs keep names as bytes and hold a composed and a
+  decomposed `Å` side by side; APFS and HFS+ compare normalised. NTFS
+  and FAT keep code points, but the engine treats them as holding one
+  form, as R7's estimate of their comparison does (the lead's ruling on
+  E40). The name keys stay NFC on every volume: the fact is read only
+  where Hearth's file meets the device's other spelling in a folder the
+  device may not add to.
+- The disk's picture keeps one item per name key (the store's unique
+  index). So where both spellings stand on the disk, Hearth's synced one
+  holds the node and the device's is listed by its path, as R4 has it
+  for two spellings on the device.
+
+## 2026-11-28: a refused download is looked at on the disk before it is tried again (E39)
+
+- On the slow timer the engine reads a refused download's folder
+  (listing, the place, `Fs::may_write_in`) and plans it again only when
+  that allows it: a permission given back with no watcher event is found
+  within one slow period, and a folder still closed costs no request
+  (R46). The permission is read, never probed by a write, so the look
+  changes nothing on the disk.
+
 ## 2026-11-28: upload session ids carry a tag of the store's own (note 22)
 
 - A session id (contract 10.1: chosen by the client, unique per account)

@@ -147,6 +147,21 @@ pub trait Fs {
     /// The metadata at a path, or none if nothing is there. Symbolic links
     /// are reported as links, never followed.
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>>;
+    /// Whether the system's access rules let this process make, rename
+    /// and remove entries in the folder `dir`, read from its permissions
+    /// alone, never by writing a probe: `access(2)` with `W_OK | X_OK` on
+    /// Unix (which honours ACLs and a volume mounted read-only), the
+    /// folder's effective rights to add a file and to delete a child on
+    /// Windows. `NotFound` when the folder is gone, `NotAFolder`,
+    /// `PermissionDenied` when the system will not let the engine look at
+    /// it.
+    ///
+    /// The engine asks it only for a download the disk refused for its
+    /// access rules (E39): on the slow timer it looks at the folder this
+    /// way before it fetches the file again, so a folder still closed costs
+    /// no request (R46). A wrong `true` costs one download refused again; a
+    /// wrong `false` leaves the item listed until its folder is read.
+    fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool>;
     /// Up to `len` bytes from `offset` (fewer only at the end of the file).
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>>;
     /// Creates an empty file; fails with `Exists` if something is there.

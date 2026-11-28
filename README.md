@@ -94,7 +94,10 @@ kept with the server. `CONTRACT` names the version this code implements.
 - `crates/sim`: the whole engine run against a simulated disk (each
   operating system's name rules, file ids, what a power cut keeps and
   loses, the computer's own trash and a switch for a volume or a folder
-  without one), a simulated Hearth built from the sync API's text, a network
+  without one, folders that may be read and not written), a simulated
+  Hearth built from the sync API's text (shares in its primary store, and
+  external and remote storage outside it, whose far side Hearth sees only
+  when it scans), a network
   that drops, stalls, loses and repeats requests, and clocks that move
   only when told; several devices and a web user changing things at any
   moment; crashes, power cuts and database failures at numbered points;

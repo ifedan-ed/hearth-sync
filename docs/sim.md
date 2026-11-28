@@ -112,8 +112,9 @@ one confirmation than once per mount and side is found (`pause[World]`).
 - Faults at numbered calls, each happening once: the process dies; the
   power is cut; the disk is full from a write on; a read returning other
   bytes than were written; a file changing between two reads of it.
-  Standing: permission denied below a path; a file in use by another
-  program; the root missing, replaced by an empty folder without the
+  Standing: permission denied below a path; a place that may be read and
+  not written (`Fs::may_write_in` answers from it and from the denials);
+  a file in use by another program; the root missing, replaced by an empty folder without the
   marker (both a power cut for the disk that was there), or answered by
   another volume with the same files.
 - The disk's own contract: the engine may take a file away only from its
@@ -436,6 +437,9 @@ words, which the model does not know:
     fault "<device>" throttle|server-error|unavailable|duplicate <n>
     fault "<device>" bitrot <n>             the n-th local read
     fault "<device>" in-use <path>
+    fault "<device>" read-only <path>       nothing at or below it may be changed,
+                                            everything read (`Fs::may_write_in`
+                                            answers false there); settle lifts it
     fault "<device>" reboot <seconds>       a clean shutdown, off that long, a new boot
     fault "<device>" reuse-number           the next item made takes the number
                                             of the item removed last

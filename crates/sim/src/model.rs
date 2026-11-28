@@ -90,13 +90,16 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         Fault::InUse(p) => vec![Fault::Deny(p.clone())],
         // A race is told to the model as the person's acts it makes, when
         // it makes them (`SimEvent::Person`); the watcher's lateness is
-        // the engine's affair.
-        Fault::WatcherOverflow | Fault::WatcherMiss | Fault::Race(..) => Vec::new(),
-        // A clean reboot loses nothing and shows only as time that passed
-        // without the machine's time on (`on_time` in every snapshot); a
-        // reused number is the disk's own doing, which the model expects
-        // of a disk (docs/model-needs.md, a folder's birth time).
-        Fault::Reboot(_) | Fault::ReuseNumber => Vec::new(),
+        // the engine's affair. A clean reboot loses nothing and shows only
+        // as time that passed without the machine's time on (`on_time` in
+        // every snapshot); a reused number is the disk's own doing, which
+        // the model expects of a disk (docs/model-needs.md, a folder's
+        // birth time).
+        Fault::WatcherOverflow
+        | Fault::WatcherMiss
+        | Fault::Race(..)
+        | Fault::Reboot(_)
+        | Fault::ReuseNumber => Vec::new(),
         other => vec![other.clone()],
     }
 }
@@ -158,6 +161,7 @@ fn no_words(op: &Op) -> Option<&'static str> {
             // carries it out again: the model would see Hearth change with
             // no request of its trace for it (review N18).
             Fault::Duplicate(_) => Some("a request delivered twice"),
+            Fault::ReadOnly(_) => Some("a place that may be read and not written"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
             Fault::EditAfterRename(..) => {
                 Some("a file written through an open handle after a rename")

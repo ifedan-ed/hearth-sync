@@ -381,6 +381,11 @@ pub struct DiskFaults {
     pub edit_after_rename: Option<(u32, Vec<u8>)>,
     /// Paths (as key components) below which every call is refused.
     pub denied: BTreeSet<Vec<Vec<u8>>>,
+    /// Paths (as key components) at and below which nothing may be
+    /// changed (no name made, renamed or removed, no bytes written) and
+    /// everything may be read: a folder without write permission, a
+    /// volume mounted read-only (the core's `FakeFs::read_only`).
+    pub read_only: BTreeSet<Vec<Vec<u8>>>,
     /// Paths (as key components) another program holds open (Windows).
     pub in_use: BTreeSet<Vec<Vec<u8>>>,
 }
@@ -661,6 +666,12 @@ impl SimDisk {
     /// is refused from now on.
     pub fn deny(&mut self, keys: Vec<Vec<u8>>) {
         self.faults.denied.insert(keys);
+    }
+
+    /// Nothing at or below this path (as key components) may be changed
+    /// from now on; it may be read.
+    pub fn make_read_only(&mut self, keys: Vec<Vec<u8>>) {
+        self.faults.read_only.insert(keys);
     }
 
     /// A file (as key components) another program holds open from now on.
@@ -1439,6 +1450,9 @@ impl SimDisk {
             if self.faults.denied.iter().any(|d| keys.starts_with(d)) {
                 return Err(FsError::PermissionDenied);
             }
+            if writes && self.faults.read_only.iter().any(|d| keys.starts_with(d)) {
+                return Err(FsError::PermissionDenied);
+            }
             if writes && self.faults.in_use.iter().any(|d| keys == *d) {
                 return Err(FsError::InUse);
             }
@@ -1578,6 +1592,21 @@ impl Fs for SimDisk {
                 })
             })
             .collect())
+    }
+
+    /// From the faults alone, as `access(2)` answers from permissions: a
+    /// denied folder (or one below a denied place) cannot be looked at, a
+    /// read-only one may not be written in.
+    fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool> {
+        self.enter(Some(dir), Access::Read)?;
+        let Some(ino) = self.lookup(dir) else {
+            return Err(FsError::NotFound);
+        };
+        if !matches!(self.cur.inodes.get(&ino).map(|n| &n.body), Some(Body::Dir(_))) {
+            return Err(FsError::NotAFolder);
+        }
+        let keys: Vec<Vec<u8>> = dir.0.iter().map(|c| self.kind.key(&c.0)).collect();
+        Ok(!self.faults.read_only.iter().any(|d| keys.starts_with(d)))
     }
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {

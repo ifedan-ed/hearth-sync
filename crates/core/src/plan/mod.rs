@@ -58,6 +58,7 @@ use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::ignore::IgnoreRules;
 use crate::names::{
     HoldRefusal, LocalPath, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal,
+    to_nfc,
 };
 use crate::store::{Store, StoreResult, Write};
 use crate::tree::{
@@ -66,6 +67,12 @@ use crate::tree::{
 };
 use crate::view::{self, Place};
 use table::{FileChange, FileStep, FolderCell, FolderChange, file_cell, file_step, folder_cell};
+
+/// The words of a new item on the device in a folder it may not add to:
+/// kept here, never uploaded (3.5's permission rows). The leading word is
+/// the listing's code, as docs/observation.md has it for the read-only
+/// listings.
+pub(crate) const READ_ONLY_CREATE: &str = "read_only_create: not uploaded: the folder is read-only";
 
 /// One operation the planner asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +173,58 @@ fn same_item_by_volume_rules(local: &NodeRecord, remote: &NodeRecord) -> bool {
         return false;
     };
     l.kind == r.kind && (l.kind == Kind::Folder || l.hash.is_none() || l.hash == r.hash)
+}
+
+/// E40 (the lead's ruling): `holder`, the device's own item, never synced,
+/// holds on the disk another spelling of the name `name` Hearth gives
+/// `hearth`'s entry (one name in NFC, other bytes: a decomposed form, the
+/// Ångström sign), in a folder of `mount` the device may not add to. Two
+/// items, unless the volume's rules make them one
+/// (`same_item_by_volume_rules`: then they are paired as one).
+///
+/// The holder can never go up there, not even as a conflict copy, and it
+/// is the person's content: it is never renamed, moved or removed for
+/// this. So no conflict copy is planned; either Hearth's file comes down
+/// beside it (`comes_down_beside`) or Hearth's entry is listed
+/// `name_clash` until the holder's name is free.
+pub(crate) fn other_spelling_in_read_only(
+    holder: &NodeRecord,
+    hearth: &NodeRecord,
+    name: &str,
+    mount: &MountRow,
+) -> bool {
+    let Some(l) = &holder.local else {
+        return false;
+    };
+    holder.remote.is_none()
+        && holder.synced.is_none()
+        && hearth.local.is_none()
+        && hearth.synced.is_none()
+        && !mount.perms.allows(Perms::CREATE)
+        && l.name.0 != name.as_bytes()
+        && l.name.as_str().is_some_and(|n| to_nfc(n) == name)
+        && !same_item_by_volume_rules(holder, hearth)
+}
+
+/// E40 on a volume that holds both spellings side by side
+/// (`VolumeRules::forms_distinct`, ext4): Hearth's file comes down under
+/// its own spelling beside the device's file. The disk's picture holds
+/// one item per name key, so the holder gives up its node at the moment
+/// Hearth's file is recorded in place (`exec`'s new download) and stays
+/// on the disk untouched, listed `read_only_create` by its path, as the
+/// scanner then lists it (R4: the synced spelling keeps the node). Files
+/// only: a folder holds what a node's removal cannot leave behind.
+pub(crate) fn comes_down_beside(
+    holder: &NodeRecord,
+    hearth: &NodeRecord,
+    name: &str,
+    mount: &MountRow,
+    rules: &crate::names::VolumeRules,
+) -> bool {
+    rules.forms_distinct
+        && holder.local.as_ref().is_some_and(|l| l.kind == Kind::File)
+        && hearth.remote.as_ref().is_some_and(|r| r.kind == Kind::File)
+        && other_spelling_in_read_only(holder, hearth, name, mount)
 }
 
 /// Why a node cannot take its place yet, on disk (for a step that follows
@@ -1216,6 +1275,12 @@ impl<'a> Planner<'a> {
     /// have had, in the base, a folder that is itself gone on that side.
     /// A node deleted by itself (its folder still there) is not covered:
     /// cell D stands.
+    ///
+    /// "Moved out" is a move into another folder that is not inside the
+    /// deleted one (E45, the lead's ruling): a rename within the folder,
+    /// or a move into a folder below it, keeps the item in what was
+    /// deleted, and it goes with it (3.5 row F keeps only what the other
+    /// side edited or created there, rows B and E).
     fn moved_out_of_deleted(&self, rec: &NodeRecord, gone: Side) -> StoreResult<bool> {
         let mut cur = rec.clone();
         for _ in 0..10_000 {
@@ -1227,12 +1292,25 @@ impl<'a> Planner<'a> {
                 return Ok(false);
             }
             let base = view::base_place(&cur);
-            let moved = match gone {
-                Side::Remote => cur.local.is_some() && self.local_place(&cur) != base,
-                Side::Local => cur.remote.is_some() && self.remote_place(&cur)? != base,
-            };
-            let Some(p) = base.and_then(|b| b.parent) else {
+            let Some(p) = base.as_ref().and_then(|b| b.parent) else {
                 return Ok(false);
+            };
+            // The folder the other side holds it in now, if it has it.
+            let there = match gone {
+                Side::Remote => cur.local.is_some().then(|| self.local_place(&cur)),
+                Side::Local => match cur.remote {
+                    Some(_) => Some(self.remote_place(&cur)?),
+                    None => None,
+                },
+            };
+            let moved = match there {
+                Some(Some(place)) => {
+                    place.parent != Some(p) && !self.below_on(place.parent, p, gone)?
+                }
+                // On the other side at a place this device cannot follow:
+                // moved, as before (the planner's other rules decide it).
+                Some(None) => true,
+                None => false,
             };
             let Some(prec) = self.store.node(p)? else {
                 return Ok(moved);
@@ -1248,6 +1326,32 @@ impl<'a> Planner<'a> {
                 return Ok(false);
             }
             cur = prec;
+        }
+        Ok(false)
+    }
+
+    /// Whether the folder `start` is `folder` or below it in the tree of
+    /// the side other than `gone` (where the item still is): for R8, a
+    /// move that stays inside a deleted folder is no move out of it.
+    fn below_on(&self, start: Option<NodeId>, folder: NodeId, gone: Side) -> StoreResult<bool> {
+        let mut cur = start;
+        for _ in 0..10_000 {
+            let Some(n) = cur else {
+                return Ok(false);
+            };
+            if n == folder {
+                return Ok(true);
+            }
+            let Some(r) = self.store.node(n)? else {
+                return Ok(false);
+            };
+            cur = match gone {
+                Side::Remote => r.local.and_then(|l| l.parent),
+                Side::Local => match r.remote.and_then(|x| x.parent) {
+                    Some(id) => self.store.node_by_remote(&id)?,
+                    None => None,
+                },
+            };
         }
         Ok(false)
     }
@@ -1806,7 +1910,7 @@ impl<'a> Planner<'a> {
                     "read_only_edit: edited here and deleted on Hearth, in a read-only folder"
                         .into()
                 } else {
-                    "not uploaded: the folder is read-only".into()
+                    READ_ONLY_CREATE.into()
                 },
             ));
         }
@@ -1831,7 +1935,7 @@ impl<'a> Planner<'a> {
         if !mount.perms.allows(Perms::CREATE) {
             return Ok(Decision::Problem(
                 ProblemKind::ReadOnly,
-                "not uploaded: the folder is read-only".into(),
+                READ_ONLY_CREATE.into(),
             ));
         }
         match self.check_remote_target(rec, &place)? {
@@ -1985,6 +2089,28 @@ impl<'a> Planner<'a> {
                     format!(
                         "name clash on this device with {:?}",
                         o_name.unwrap_or_default()
+                    ),
+                ));
+            }
+            // Another spelling of Hearth's name in a folder the device may
+            // not add to (E40): no conflict copy, which could never go up,
+            // and the person's file is never touched.
+            if let Some(m) = self.mounts.get(&rec.mount)
+                && other_spelling_in_read_only(&orec, rec, &place.name, m)
+            {
+                if comes_down_beside(&orec, rec, &place.name, m, &self.cfg.volume) {
+                    return Ok(Target::Free);
+                }
+                return Ok(self.clash(
+                    rec.node,
+                    o,
+                    format!(
+                        "name_clash: the device holds this name as {:?}, its own file, \
+                         in a read-only folder",
+                        orec.local
+                            .as_ref()
+                            .map(|l| l.name.display())
+                            .unwrap_or_default()
                     ),
                 ));
             }
