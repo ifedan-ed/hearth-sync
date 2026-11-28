@@ -93,6 +93,9 @@ pub(crate) enum Mutant {
     /// 3.17, R1W: restarts the guard's counts at every settled point, so
     /// deletes that arrive a few at a time never pause.
     MassCountEndsAtSettle,
+    /// 3.17, R1 (b): never ends a count after a quiet day, so it pauses
+    /// for deletes a day apart that are not a mass change.
+    MassCountIgnoresQuietDay,
     /// 3.11: takes a confirmation given where no pause waits as an
     /// answer to the next pause, and so deletes many files unasked.
     TakesConfirmationAhead,
@@ -525,6 +528,8 @@ impl World {
                         root: d.root,
                         online: d.online,
                         paused: d.paused.clone(),
+                        // Never rebooted: Hearth's clock stands in.
+                        on_time: None,
                     },
                 )
             })
@@ -672,6 +677,11 @@ impl World {
                 self.sync_all();
             }
             Op::Settle => self.settle(),
+            // Hearth's clock moves on; nothing else happens, and it is no
+            // step of its own (docs/model-needs.md).
+            Op::Wait { secs } => {
+                self.time += i64::from(*secs) * 1_000_000;
+            }
         }
     }
 
@@ -2521,12 +2531,26 @@ impl World {
         }
         let mut total = dev.mass.counted.clone();
         for (key, n) in planned {
+            if self.quiet_day_since(dev, key) {
+                total.remove(key);
+            }
             *total.entry(key.clone()).or_insert(0) += n;
         }
         // Only a count the plan adds to can be what this plan crosses.
         self.past_thresholds(&dev.base, &total)
             .iter()
             .any(|key| planned.get(key).is_some_and(|n| *n > 0))
+    }
+
+    /// Whether a quiet day has passed on the device since its last counted
+    /// change at side and mount `key` (R1, option (b): at least 86,400 s).
+    fn quiet_day_since(&self, dev: &Dev, key: &(bool, String)) -> bool {
+        self.mutant != Mutant::MassCountIgnoresQuietDay
+            && dev
+                .mass
+                .last_change
+                .get(key)
+                .is_some_and(|then| self.time - then >= 86_400 * 1_000_000)
     }
 
     /// Adds what the round of `name` changed (from the device's tree
@@ -2537,7 +2561,30 @@ impl World {
             return;
         };
         let changed = self.mass_counts(tree_before, &dev.tree, server_before, &self.server);
+        // A quiet day since the last counted change of a side and mount
+        // ends its count before this round's is added (R1, option (b)).
+        let quiet: Vec<(bool, String)> = changed
+            .iter()
+            .filter(|(key, n)| **n > 0 && self.quiet_day_since(dev, key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        if quiet
+            .iter()
+            .any(|key| dev.mass.counted.get(key).is_some_and(|n| *n > 0))
+        {
+            self.cells
+                .insert("rule:R1 a quiet day ends the count".into());
+        }
+        let now = self.time;
         if let Some(d) = self.devs.get_mut(name) {
+            for key in &quiet {
+                d.mass.counted.remove(key);
+            }
+            for (key, n) in &changed {
+                if *n > 0 {
+                    d.mass.last_change.insert(key.clone(), now);
+                }
+            }
             let counted = match &mut d.mass.approval {
                 Some(approval) => &mut approval.counted,
                 None => &mut d.mass.counted,
@@ -3545,6 +3592,10 @@ struct MassGuard {
     counted: BTreeMap<(bool, String), usize>,
     /// The plan a confirmation approved, while it runs.
     approval: Option<MassApproval>,
+    /// Per side and mount, Hearth's clock at the last counted change there
+    /// (the stand-in's device never reboots, so its elapsed time is
+    /// Hearth's): a quiet day since ends the count (R1, option (b)).
+    last_change: BTreeMap<(bool, String), i64>,
 }
 
 /// A plan a confirmation approved, while it runs (3.11, R1W): the

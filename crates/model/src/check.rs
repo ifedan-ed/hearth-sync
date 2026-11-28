@@ -3927,6 +3927,20 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
 /// mount: the unit R1 counts in.
 type Counted = BTreeMap<(&'static str, String), usize>;
 
+/// The quiet that ends a mass-change count (Maintainer's option (b) of R1;
+/// the lead: "at least 86,400 s with no counted removal or overwrite in
+/// that mount and side"), in microseconds of the device's elapsed time.
+pub const QUIET_DAY_US: i64 = 86_400 * 1_000_000;
+
+/// The device's elapsed time at snapshot `s`, and whether it is its own
+/// (`on_time`) or Hearth's clock standing in for it.
+fn elapsed(s: &Snapshot, device: &str) -> (bool, i64) {
+    match s.device(device).and_then(|d| d.on_time) {
+        Some(t) => (true, t),
+        None => (false, s.time),
+    }
+}
+
 /// The mass-change guard (sync.md 3.11 and 3.17, R1): "a plan that would
 /// delete or overwrite more than 50 files and more than a quarter of a
 /// mount ... pauses and asks"; "Counted per mount and per side, against
@@ -3939,8 +3953,16 @@ type Counted = BTreeMap<(&'static str, String), usize>;
 /// The window (the lead's ruling R1W): each device counts per mount and
 /// side from the run's start, and a confirmation restarts only the counts
 /// of the mounts and sides its pause named (the lead, answering the
-/// model's question). Nothing else ends a count: not a settled point, not
-/// an operator's act, not a web act, a person's act or a fault. So deletes
+/// model's question). A quiet day ends a count as well (Maintainer's option
+/// (b), "fewer questions"): at least [`QUIET_DAY_US`] of the device's own
+/// elapsed time with no counted change in that mount and side, and the
+/// next counted change starts from nothing. The elapsed time is the
+/// device's `on_time` where the trace gives it (time the machine was off
+/// never counts), else Hearth's clock; where the two ends of a gap are
+/// read on different clocks the model cannot tell, and keeps counting. A
+/// skew of the device's wall clock touches neither, so it never ends a
+/// count. Nothing else ends a count: not a settled point, not an
+/// operator's act, not a web act, a person's act or a fault. So deletes
 /// that reach a device a few at a time, settled in between, add up, and
 /// the one that takes a count past both thresholds must come after a
 /// pause. A file counts when a content leaves a path and no new path of
@@ -4006,6 +4028,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 }
                 let start = *g.run_start.get_or_insert(i);
                 let changed = changed_files(before, &step.after, device);
+                g.quiet_days_end(&changed, elapsed(&step.after, device));
                 if let Some(approval) = &mut g.approval {
                     add(&mut approval.counted, changed);
                     continue;
@@ -4100,6 +4123,9 @@ struct Guard {
     paused_at: Option<usize>,
     /// The plan a confirmation approved, while it runs.
     approval: Option<Approval>,
+    /// Per mount and side, the device's elapsed time ([`elapsed`]) at its
+    /// last counted change there.
+    last_change: BTreeMap<(&'static str, String), (bool, i64)>,
 }
 
 /// A confirmation's approved plan, while it runs.
@@ -4116,6 +4142,23 @@ struct Approval {
 }
 
 impl Guard {
+    /// Before the files `changed` at elapsed time `now` are counted: each
+    /// mount and side they change whose last counted change is a quiet
+    /// day or more before `now`, on the same clock, starts again from
+    /// nothing (option (b) of R1). Then `now` is the last change there.
+    fn quiet_days_end(&mut self, changed: &[(&'static str, String, usize)], now: (bool, i64)) {
+        for (side, mount, _) in changed {
+            let key = (*side, mount.clone());
+            if let Some((own, then)) = self.last_change.insert(key.clone(), now)
+                && own == now.0
+                && now.1 - then >= QUIET_DAY_US
+            {
+                self.counted.remove(&key);
+                self.flagged.remove(&key);
+            }
+        }
+    }
+
     /// An outside event concerning the device: the approved plan ends,
     /// a new run begins, and a pause shown before it answered a plan that
     /// is gone. The counts run on (R1W).

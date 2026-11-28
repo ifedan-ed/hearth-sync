@@ -274,6 +274,13 @@ pub enum Op {
     /// Faults stop, every device comes online, everything is left to
     /// settle; then the convergence checks run (sync.md 7.3).
     Settle,
+    /// Hearth's clock moves on by `secs` seconds and nothing else happens
+    /// (no step of its own): the mass-change count of a mount and side
+    /// ends after a quiet day (3.17, R1, Maintainer's option (b)).
+    Wait {
+        /// How many seconds pass.
+        secs: u32,
+    },
 }
 
 /// A whole scenario.
@@ -475,6 +482,7 @@ pub fn op_text(op: &Op) -> String {
         Op::Confirm { device } => format!("confirm {}", quote(device)),
         Op::Remove { device, path } => format!("remove {} {}", quote(device), quote(path)),
         Op::Settle => "settle".into(),
+        Op::Wait { secs } => format!("wait {secs}"),
     }
 }
 
@@ -538,6 +546,7 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
     let first = bare.first().copied().flatten();
     Ok(match (first, w.as_slice()) {
         (Some("settle"), ["settle"]) => Op::Settle,
+        (Some("wait"), ["wait", n]) => Op::Wait { secs: num(n)? },
         (Some("confirm"), ["confirm", d]) if quoted(1) => Op::Confirm { device: device(d)? },
         (Some("remove"), ["remove", d, p]) if quoted(1) && quoted(2) => Op::Remove {
             device: device(d)?,

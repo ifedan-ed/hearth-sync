@@ -212,6 +212,14 @@ pub struct DeviceView {
     /// The engine is paused waiting for the person, and why
     /// (`mass_change`, `root`, `instance`).
     pub paused: Option<String>,
+    /// How long the device's machine has been on, in microseconds from
+    /// any fixed start: its monotonic clock, sleep included, added up over
+    /// its boots, so that time it was off never counts and no wall-clock
+    /// skew or jump changes it. R1's quiet day is measured on it (Maintainer's
+    /// option (b), the lead's ruling). `None` when the runner does not
+    /// report it; the model then measures on Hearth's clock
+    /// ([`Snapshot::time`]), as for a device that never reboots.
+    pub on_time: Option<i64>,
 }
 
 /// Which item a listing is about. An item a device cannot sync is on its

@@ -131,6 +131,7 @@ world per step.
 | `devices[name].root` | `Present`, `Missing` (gone), `Replaced` (a folder without the marker). |
 | `devices[name].online` | Whether the device has network. |
 | `devices[name].paused` | `None`, or why the engine waits for the person (`mass_change`, `root`, `instance`). |
+| `devices[name].on_time` | How long the device's machine has been on, in microseconds from any fixed start: its monotonic clock, sleep included, added up over its boots (time it was off never counts; no wall-clock skew or jump changes it). R1's quiet day is measured on it (Maintainer's option (b): a count of a mount and side ends after at least 86,400 s of it with no counted removal or overwrite there). `None` until the runner has it: the model then measures on `time`, as for a device that never reboots. A runner that reboots a device gives it in every snapshot. |
 | (wanted) the pause's crossings | For a `mass_change` pause, the crossings it names: each a mount, a side and a count (the lead's ruling R1W: a confirmation answers only the mounts and sides its pause named, restarts those counts, and every other count of the device runs on). Not in a trace yet; the simulator is to supply it from the engine's observation. Until it is there, the model reads the crossings from its own counts: the mounts and sides that the count before the confirmation and the plan it approved together take past both thresholds. |
 
 ## Requests
@@ -257,7 +258,9 @@ likes, the same bytes for the same token; their hash is the token's
 hash everywhere in the trace (the model compares hashes for equality
 only). `admin restore` restores Hearth to its state at the previous
 `settle` and changes the epoch; `admin restore-found` changes every
-storage's epoch and nothing else (MQ11). `admin backend-edit`, `backend-delete`
+storage's epoch and nothing else (MQ11). `wait <seconds>` moves
+Hearth's clock (and every device's `on_time`) on by that much and does
+nothing else: no step of its own (R1's quiet day). `admin backend-edit`, `backend-delete`
 and `backend-retype` act on Hearth's backend behind its back (R37,
 R52). `fault <device> root-replaced` puts another, empty folder at the root's place and leaves the original disk untouched; `fault <device> root-back` then brings the original disk back with everything it held (the lead's ruling MQ7), and a `confirm` instead makes the new, empty root the root. `fault <device> no-trash` takes the computer's trash away for the
 rest of the run (`settle` does not bring it back), and `remove <device>

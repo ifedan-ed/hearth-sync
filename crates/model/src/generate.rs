@@ -409,6 +409,17 @@ impl Gen {
     }
 
     fn round(&mut self) {
+        // Now and then time passes between rounds (from the second stream,
+        // so the first one's choices stay as they were): an hour, which
+        // ends no mass-change count, or two days, which end every count
+        // (R1, option (b): a quiet day). Far from the day itself, which
+        // the checker's unit tests hold to the second: a round's own steps
+        // move the clock too.
+        if self.second.chance(15)
+            && let Some(secs) = self.second.pick(&[3_600u32, 172_800])
+        {
+            self.ops.push(Op::Wait { secs: *secs });
+        }
         let mut offline = Vec::new();
         if self.rng.chance(45) {
             for d in self.devices.clone() {
@@ -1058,6 +1069,7 @@ pub fn op_kind(op: &Op) -> String {
         Op::Confirm { .. } => "confirm".into(),
         Op::Remove { .. } => "remove".into(),
         Op::Settle => "settle".into(),
+        Op::Wait { .. } => "wait".into(),
     }
 }
 
