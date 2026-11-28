@@ -222,6 +222,12 @@ pub enum FaultOp {
     /// a phone's app storage; sync.md 3.7). It lasts to the end of the
     /// run: a `settle` does not bring a trash back.
     NoTrash,
+    /// Hearth is restored from its backup (as `admin restore`) after the
+    /// device's next round is planned and before its first write of that
+    /// round arrives: the write was planned in a past the restore took
+    /// away (sync-api 8.1, changelog (l); the simulator's E30). A round
+    /// with no write leaves it waiting; a `settle` ends it unused.
+    RestoreUnderWrite,
 }
 
 /// One step of a scenario.
@@ -456,6 +462,7 @@ pub fn op_text(op: &Op) -> String {
                 FaultOp::RootReplaced => format!("fault {d} root-replaced"),
                 FaultOp::DbDeleted => format!("fault {d} db-deleted"),
                 FaultOp::NoTrash => format!("fault {d} no-trash"),
+                FaultOp::RestoreUnderWrite => format!("fault {d} restore-under-write"),
             }
         }
         Op::Confirm { device } => format!("confirm {}", quote(device)),
@@ -576,6 +583,7 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
                 ["root-replaced"] => FaultOp::RootReplaced,
                 ["db-deleted"] => FaultOp::DbDeleted,
                 ["no-trash"] => FaultOp::NoTrash,
+                ["restore-under-write"] => FaultOp::RestoreUnderWrite,
                 _ => return Err(format!("unknown fault {rest:?}")),
             },
         },
@@ -768,6 +776,10 @@ mod tests {
                     Op::Fault {
                         device: name.into(),
                         fault: FaultOp::NoTrash,
+                    },
+                    Op::Fault {
+                        device: name.into(),
+                        fault: FaultOp::RestoreUnderWrite,
                     },
                     Op::Remove {
                         device: name.into(),

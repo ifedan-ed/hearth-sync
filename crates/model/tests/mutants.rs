@@ -737,3 +737,34 @@ fn i3_records_the_content_before_the_last_edit() {
         &sc,
     );
 }
+
+/// Hearth restored between a device's plan and its write (contract (l),
+/// the simulator's E30): the edit's replace arrives on the epochs the
+/// device last applied.
+fn restore_under_a_write() -> Scenario {
+    scenario(
+        ONE,
+        "",
+        "web create \"f.txt\" c1\nsettle\nfault \"A\" restore-under-write\n\"A\" edit \"f.txt\" c2\nsettle",
+    )
+}
+
+#[test]
+fn i3_writes_on_a_restored_past() {
+    bites(
+        Mutant::WritesOnARestoredPast,
+        Guarantee::I3,
+        "a write planned in a past a restore took away refused 412",
+        &restore_under_a_write(),
+    );
+}
+
+#[test]
+fn i3_resends_after_an_epoch_refusal() {
+    bites(
+        Mutant::ResendsAfterEpochRefusal,
+        Guarantee::I3,
+        "no write on the past it was refused for",
+        &restore_under_a_write(),
+    );
+}

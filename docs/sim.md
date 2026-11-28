@@ -389,6 +389,12 @@ words, which the model does not know:
     fault "<device>" corrupt-upload <n>     the n-th upload altered in flight
     fault "<device>" change-during-read <path> <content>
     fault "<device>" volume-changed         until root-back
+    fault "<device>" restore-under-write    Hearth restored from its backup at
+                                            the device's next request that
+                                            carries the epoch header, built
+                                            before the restore (contract (l));
+                                            the end of the next settle ends
+                                            it unused
     fault "<device>" no-trash <path>        no computer trash at or below the
                                             path, for the rest of the run (R52)
     web restore <path>                      from Hearth's trash
@@ -649,6 +655,7 @@ should know:
   | `fault bitrot` | `fault corrupt` | `Event::Fault(Corrupt)` |
   | `fault in-use <path>` | `fault deny <path>` | `Event::Fault(Deny)` |
   | `fault network-change` | the same | `Event::Fault(NetworkChange)` |
+  | `fault restore-under-write` | the same | `Event::Fault(RestoreUnderWrite)` when armed; when it takes effect `Event::Admin(Restore)`, with Hearth as the restore left it, just before the request it landed under |
   | `fault duplicate`, `watcher-overflow`, `watcher-miss` | left out | no event |
   | `run <n>`, `expect ...` | left out | no event |
   | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `share-perms`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed` | the model has no words | the run is not judged by the model and is counted so |
@@ -675,6 +682,16 @@ should know:
   `EngineAction::Died`, after what the life that ended did in its last
   step and before a database lost with it (`crash-db-lost`). A run that
   passes a bound ends with `Event::Stuck`.
+- Epochs (contract (l)). Every `Write` carries `epochs`, the
+  `X-Hearth-Epoch` header the request carried as sent (`Logged::epochs`;
+  a join after a 202 carries its finish's), never the engine's state; and
+  every mount of a snapshot its storage's present `epoch`
+  (`Picture::epochs`).
+- Mass-change confirmations. The world restarts R1's count only for the
+  crossings (mount, side, count) a confirmation answered
+  (`Witness::mass_confirmed`). The model's `Event::Confirm` names the
+  device alone; when the model's trace gains the crossings, the adapter
+  fills them from the pause it answered (`answer_pause`).
 - Entry ids (R50). Hearth's tree carries every entry's id (the server's
   entry number), and so do the device's view of Hearth (its nodes'
   remote ids) and its synced tree (the id its node last showed: the

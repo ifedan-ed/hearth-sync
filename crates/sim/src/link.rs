@@ -161,6 +161,9 @@ pub struct NetFaults {
     corrupt_read_at: BTreeSet<u64>,
     /// Uploads (counted separately) to alter.
     corrupt_upload_at: BTreeSet<u64>,
+    /// `fault restore-under-write`: Hearth is restored just before the
+    /// next write request reaches it (the request was built before).
+    pub restore_under_write: bool,
 }
 
 /// How a request ended, as the trace records it.
@@ -256,6 +259,10 @@ pub struct Logged {
     pub left_for_good: Vec<Hash>,
     /// The upload session the request belongs to, if it belongs to one.
     pub session: Option<String>,
+    /// The `X-Hearth-Epoch` header the request carried, as the set of
+    /// epochs it named; none when it carried none (8.1). Taken from the
+    /// request as sent, never from the engine's state.
+    pub epochs: Option<BTreeSet<String>>,
     /// How it ended.
     pub outcome: Outcome,
     /// Hearth as this request left it, when the link takes pictures
@@ -274,7 +281,32 @@ pub struct Removed {
     pub hash: Hash,
 }
 
+/// The name of the record a restore under a write leaves in a link's log,
+/// just before the write: not a request, the operator's act at that
+/// moment, with Hearth as it left it (the runner records it so).
+pub const RESTORE_UNDER_WRITE: &str = "restore-under-write";
+
 impl Logged {
+    /// The record of a restore that landed under this device's write.
+    fn restore_under_write(after: Picture) -> Logged {
+        Logged {
+            n: 0,
+            name: RESTORE_UNDER_WRITE,
+            path: None,
+            entry: None,
+            content: None,
+            write: None,
+            condition: None,
+            before: None,
+            removed: Vec::new(),
+            left_for_good: Vec::new(),
+            session: None,
+            epochs: None,
+            outcome: Outcome::Done,
+            after: Some(Rc::new(after)),
+        }
+    }
+
     /// A join Hearth carried out while this device was away after a 202:
     /// a write whose answer the device has not had (10.5).
     #[must_use]
@@ -309,6 +341,7 @@ impl Logged {
                 .collect(),
             left_for_good: j.gone.clone(),
             session: Some(j.session.clone()),
+            epochs: j.epochs.clone(),
             outcome: Outcome::AnswerLost,
             after: Some(Rc::new(j.after.clone())),
         }
@@ -320,6 +353,9 @@ pub struct Link {
     hearth: Rc<RefCell<Hearth>>,
     /// The device's name: who Hearth holds to the epoch header (8.1).
     device: String,
+    /// The `X-Hearth-Epoch` header of the request being sent, as its
+    /// text (8.1); none for a request without one.
+    epoch_header: Option<String>,
     /// The faults armed now.
     pub faults: NetFaults,
     requests: u64,
@@ -381,6 +417,7 @@ impl Link {
         Link {
             hearth,
             device: device.to_owned(),
+            epoch_header: None,
             faults: NetFaults::default(),
             requests: 0,
             downloads: 0,
@@ -709,6 +746,17 @@ impl Link {
         if let Request::UploadStart(s) = req {
             self.sessions.insert(s.id.clone());
         }
+        // The write was planned and built against Hearth's present; the
+        // restore lands between that and its arrival. Logged before it,
+        // as the operator's act (`RESTORE_UNDER_WRITE`).
+        if self.faults.restore_under_write && req.takes_epoch() {
+            self.faults.restore_under_write = false;
+            if self.hearth.borrow_mut().restore() {
+                self.fired.push("restore-under-write");
+                self.log
+                    .push(Logged::restore_under_write(self.hearth.borrow().picture()));
+            }
+        }
         self.judge_i3(req);
         let Facts {
             path,
@@ -738,6 +786,7 @@ impl Link {
                 | Request::UploadAbort(id) => Some(id.clone()),
                 _ => None,
             },
+            epochs: self.epoch_header.as_deref().map(header_epochs),
             outcome: Outcome::Failed,
             after: None,
         };
@@ -1053,9 +1102,15 @@ impl Link {
     fn caller(&self) -> Caller<'_> {
         Caller {
             device: &self.device,
-            epoch: None,
+            epoch: self.epoch_header.as_deref(),
         }
     }
+}
+
+/// The epochs a header names, as a set (its text split as 8.1 writes it;
+/// a malformed one is Hearth's to refuse, and is logged as written).
+fn header_epochs(text: &str) -> BTreeSet<String> {
+    text.split(',').map(|e| e.trim().to_owned()).collect()
 }
 
 fn file_cond(c: &FileCondition) -> Condition {

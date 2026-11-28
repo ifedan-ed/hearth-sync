@@ -144,6 +144,11 @@ pub struct MountView {
     pub versions: bool,
     /// Rights bits.
     pub perms: u8,
+    /// The present epoch of the mount's storage (sync-api 4 and 6.8): a
+    /// value that names the storage and its past together. In a trace
+    /// each mount is one storage; a restore gives every storage a new
+    /// epoch, and nothing else changes one. Compared only for equality.
+    pub epoch: String,
 }
 
 /// Whether a device's sync root is there (sync.md 3.11).
@@ -388,6 +393,12 @@ pub struct Write {
     /// What Hearth held for that entry when the write arrived: a file's
     /// hash, or `None` for a folder or nothing (R50).
     pub before: Option<Hash>,
+    /// The `X-Hearth-Epoch` header the write carried (sync-api 8.1,
+    /// changelog (l)): the epochs of the storages its plan read, as the
+    /// device last applied them. `None`: the request carried no such
+    /// header, as a client built before the feature `epoch-writes` sends
+    /// it.
+    pub epochs: Option<BTreeSet<String>>,
 }
 
 /// The kinds of write (sync-api 9).
@@ -426,7 +437,8 @@ pub enum Condition {
 pub enum Outcome {
     /// Done, and the answer arrived.
     Done,
-    /// Refused with this status and code; nothing changed.
+    /// Refused with this status and code; nothing changed. A write refused
+    /// for its epochs is `Refused(412, "epoch")` (sync-api 8.1, 14.2).
     Refused(u16, String),
     /// Done by Hearth, but the answer was lost (the device cannot know).
     AnswerLost,

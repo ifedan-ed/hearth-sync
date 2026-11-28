@@ -79,6 +79,16 @@ pub enum SimEvent {
         /// before it the device as the step found it.
         last: bool,
     },
+    /// Hearth was restored from its backup between a device's plan of a
+    /// write and that write's arrival (`fault restore-under-write`): the
+    /// operator's `admin restore` at that moment, with Hearth as it left
+    /// it.
+    RestoreUnderWrite {
+        /// The device whose write it landed under.
+        device: String,
+        /// Hearth right after the restore.
+        after: Rc<crate::hearth::Picture>,
+    },
     /// An engine changed its disk in a way a reader could see.
     Disk {
         /// Which device.

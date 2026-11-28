@@ -31,7 +31,7 @@
 //!   wait longer than 50 s is answered 503 `unavailable` instead, and the
 //!   file then appears with the server's next act (10.6).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hearth_sync_core::ids::{Hash, Kind, RemoteId};
 use hearth_sync_core::remote::{
@@ -90,6 +90,10 @@ pub struct JoinDone {
     pub before: Option<Hash>,
     /// Contents the join removed from Hearth for good.
     pub gone: Vec<Hash>,
+    /// The `X-Hearth-Epoch` header of the finish answered 202, as the set
+    /// of epochs it named (none: it carried no header). The model's
+    /// `Write::epochs` of the join is the request's that made it.
+    pub epochs: Option<BTreeSet<String>>,
     /// Hearth right after the join, before the request during which it
     /// went on is handled: what a recorder shows at the join's step.
     pub after: super::Picture,
@@ -316,6 +320,12 @@ impl Hearth {
             ),
             UploadTarget::Create { .. } => (None, None),
         };
+        let epochs = self
+            .state
+            .uploads
+            .get(id)
+            .and_then(|u| u.finish_epochs.clone())
+            .map(|e| e.into_iter().collect());
         let mark = self.gone_for_good.len();
         if let Ok(entry) = self.join(id) {
             let gone = self.gone_for_good.split_off(mark);
@@ -328,6 +338,7 @@ impl Hearth {
                 replaced_entry,
                 before,
                 gone,
+                epochs,
                 after: self.picture(),
             });
         }

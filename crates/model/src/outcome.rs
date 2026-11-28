@@ -1463,7 +1463,10 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                 | FaultOp::Crash(_)
                 | FaultOp::DiskFull(_)
                 | FaultOp::Skew(_)
-                | FaultOp::Corrupt(_) => {}
+                | FaultOp::Corrupt(_)
+                // (The restore this one brings is its own step, `admin
+                // restore`, which ends the exact window there.)
+                | FaultOp::RestoreUnderWrite => {}
                 // A denied path and a computer without a trash last for
                 // the rest of the run, and the merge knows nothing of
                 // either.
@@ -1819,6 +1822,7 @@ mod tests {
                 trash: true,
                 versions: true,
                 perms: perms::ALL,
+                epoch: "e0".into(),
             },
         );
         Snapshot {

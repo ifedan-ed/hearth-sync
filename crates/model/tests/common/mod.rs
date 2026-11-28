@@ -138,6 +138,13 @@ pub(crate) enum Mutant {
     /// I10 (R21 part 3): makes a deleted folder again for what Hearth
     /// holds in it, and does not list it.
     HidesKeptFolder,
+    /// I3 (sync-api 8.1, changelog (l); the simulator's E30): a write
+    /// planned before a restore and arriving after it is carried out on
+    /// the restored entry, its stale epoch not judged.
+    WritesOnARestoredPast,
+    /// I3 (sync-api 6.8, 8.1): answers a 412 `epoch` by sending the same
+    /// write again on the same epochs, without the resync first.
+    ResendsAfterEpochRefusal,
     /// I10 (R16, R21 part 2): uploads a file whose name the rules ignore.
     UploadsIgnored,
     /// I10 (R16; 3.14): removes a folder Hearth deleted together with the
@@ -225,6 +232,13 @@ struct Dev {
     crash_next_round: bool,
     corrupt_next_download: bool,
     disk_full_next: bool,
+    /// `fault <device> restore-under-write`, armed until the device's
+    /// next round with a write, or the settle.
+    restore_under_write: bool,
+    /// The epoch of each mount (by path, "" for home) as the device last
+    /// applied it, from the feed it read at the start of its last round
+    /// (sync-api 8.1: "as the device last applied them").
+    epochs: BTreeMap<String, String>,
     after_crash: bool,
     after_db_loss: bool,
 }
@@ -275,6 +289,9 @@ struct World {
     /// (sync.md 3.5, 7.2: "the run reports which cells of the decision
     /// table were reached").
     cells: BTreeSet<String>,
+    /// How many restores Hearth has been through: every storage's epoch
+    /// is made from it, so a restore gives each a new one (sync-api 6.8).
+    restores: u32,
 }
 
 /// The most rounds of every device after one outside event. The unbroken
@@ -333,12 +350,14 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
         stuck: false,
         ever_on_hearth: BTreeSet::new(),
         cells: BTreeSet::new(),
+        restores: 0,
     };
     for m in w.mounts.clone() {
         if m.present {
             w.make_mount_folder(&m.path);
         }
     }
+    let epochs = w.present_epochs();
     for d in &sc.devices {
         w.devs.insert(
             d.name.clone(),
@@ -376,11 +395,14 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
                 crash_next_round: false,
                 corrupt_next_download: false,
                 disk_full_next: false,
+                restore_under_write: false,
+                epochs: epochs.clone(),
                 after_crash: false,
                 after_db_loss: false,
             },
         );
     }
+
     w.backup = w.take_backup();
     w.trace.start = w.snapshot();
     if mutant == Mutant::NondeterministicLog {
@@ -462,6 +484,7 @@ impl World {
                 trash: true,
                 versions: true,
                 perms: perms::ALL,
+                epoch: self.epoch_of(""),
             },
         );
         for m in self.mounts.iter().filter(|m| m.present) {
@@ -471,6 +494,7 @@ impl World {
                     trash: m.trash,
                     versions: m.versions,
                     perms: m.perms,
+                    epoch: self.epoch_of(&m.path),
                 },
             );
         }
@@ -546,6 +570,40 @@ impl World {
             .iter()
             .filter(|m| m.present && is_within(path, &m.path))
             .max_by_key(|m| m.path.len())
+    }
+
+    /// The path of the mount holding server path `path` ("" for home).
+    fn mount_key(&self, path: &str) -> String {
+        self.mount_at(path)
+            .map_or_else(String::new, |m| m.path.clone())
+    }
+
+    /// The present epoch of the mount at `mount` ("" for home): its own
+    /// for each mount and each restore (a mount's place in the scenario
+    /// names it, so the value is made of safe characters only).
+    fn epoch_of(&self, mount: &str) -> String {
+        let place = self
+            .mounts
+            .iter()
+            .position(|m| m.path == mount)
+            .map_or(0, |i| i + 1);
+        format!("e{}_{place}", self.restores)
+    }
+
+    /// The present epoch of every present mount, by path.
+    fn present_epochs(&self) -> BTreeMap<String, String> {
+        std::iter::once(String::new())
+            .chain(
+                self.mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .map(|m| m.path.clone()),
+            )
+            .map(|m| {
+                let e = self.epoch_of(&m);
+                (m, e)
+            })
+            .collect()
     }
 
     fn keeps_trash(&self, path: &str) -> bool {
@@ -765,33 +823,7 @@ impl World {
                     self.mounts[i].hidden = Some(hidden);
                 }
             }
-            AdminOp::Restore => {
-                let before = std::mem::replace(&mut self.server, self.backup.server.clone());
-                self.kept = self.backup.kept.clone();
-                // The shares of the backup's day are back, and those
-                // given since are gone (seed 8420: the restored tree held
-                // a mount's folder while the mount still read as gone).
-                let was = std::mem::replace(&mut self.mounts, self.backup.mounts.clone());
-                let names: Vec<String> = self.devs.keys().cloned().collect();
-                for (old, new) in was.iter().zip(self.mounts.clone()) {
-                    if old.present == new.present {
-                        continue;
-                    }
-                    for name in &names {
-                        if new.present {
-                            self.share_back_on(name, &new.path);
-                        } else if let Some(root) = lookup(&before, Namespace::Hearth, &old.path) {
-                            self.share_left_on(name, root);
-                        }
-                    }
-                }
-                for d in self.devs.values_mut() {
-                    if self.mutant != Mutant::EpochAsRetention {
-                        // A changed epoch: full resync by hashes (3.11).
-                        d.base = IdTree::new();
-                    }
-                }
-            }
+            AdminOp::Restore => self.restore_hearth(),
             // Emptying Hearth's trash is retention: what Hearth's writes
             // put there stays in the record (R52: "whatever its retention
             // did afterwards").
@@ -821,6 +853,39 @@ impl World {
         }
         self.record(Event::Admin(a.clone()));
         self.sync_all();
+    }
+
+    /// Hearth is restored from its backup of the last settled point: its
+    /// tree, what its writes kept, its shares, and a new epoch for every
+    /// storage (sync-api 6.8). Every device then resyncs without its base
+    /// (3.11, R22).
+    fn restore_hearth(&mut self) {
+        self.restores += 1;
+        let before = std::mem::replace(&mut self.server, self.backup.server.clone());
+        self.kept = self.backup.kept.clone();
+        // The shares of the backup's day are back, and those
+        // given since are gone (seed 8420: the restored tree held
+        // a mount's folder while the mount still read as gone).
+        let was = std::mem::replace(&mut self.mounts, self.backup.mounts.clone());
+        let names: Vec<String> = self.devs.keys().cloned().collect();
+        for (old, new) in was.iter().zip(self.mounts.clone()) {
+            if old.present == new.present {
+                continue;
+            }
+            for name in &names {
+                if new.present {
+                    self.share_back_on(name, &new.path);
+                } else if let Some(root) = lookup(&before, Namespace::Hearth, &old.path) {
+                    self.share_left_on(name, root);
+                }
+            }
+        }
+        for d in self.devs.values_mut() {
+            if self.mutant != Mutant::EpochAsRetention {
+                // A changed epoch: full resync by hashes (3.11).
+                d.base = IdTree::new();
+            }
+        }
     }
 
     /// A mount left (3.17, R6): its local folder stays exactly as it is,
@@ -1047,6 +1112,7 @@ impl World {
                     d.after_db_loss = true;
                 }
                 FaultOp::NoTrash => d.no_trash = true,
+                FaultOp::RestoreUnderWrite => d.restore_under_write = true,
             }
         }
         self.record(Event::Fault {
@@ -1083,6 +1149,7 @@ impl World {
             d.lose_next_answer = false;
             d.crash_next_round = false;
             d.disk_full_next = false;
+            d.restore_under_write = false;
         }
         // A root still away comes back, as its own step: an engine must
         // never be seen acting on a root that the trace shows missing
@@ -1237,7 +1304,12 @@ impl World {
         let Some(dev) = self.devs.get(name).cloned() else {
             return false;
         };
-        // The feed: the device learns Hearth's present state.
+        // The feed: the device learns Hearth's present state, the mounts'
+        // epochs with it.
+        let epochs = self.present_epochs();
+        if let Some(d) = self.devs.get_mut(name) {
+            d.epochs = epochs;
+        }
         let server_paths = self.server.to_paths_with_ids();
         if dev.remote_view != server_paths {
             if let Some(d) = self.devs.get_mut(name) {
@@ -1425,7 +1497,11 @@ impl World {
         if let Some(d) = self.devs.get_mut(name) {
             d.listed = listed;
         }
-        let uploads = self.push_to_server(name, &s);
+        // A write refused for its epoch ends the round: its operation is
+        // dropped, and the next round resyncs (sync-api 6.8, 8.1).
+        let Some(uploads) = self.push_to_server(name, &s) else {
+            return true;
+        };
         self.pull_to_device(name, &dev, &s);
         if let Some(d) = self.devs.get_mut(name) {
             d.remote_view = self.server.to_paths_with_ids();
@@ -2378,7 +2454,8 @@ impl World {
     // Plan the writes, send the contents, then send each write when
     // Hearth can take it: one sequence over one list.
     #[allow(clippy::too_many_lines)]
-    fn push_to_server(&mut self, name: &str, s: &Settled) -> Vec<(String, Hash)> {
+    /// `None` when the round ended at a write refused for its epoch.
+    fn push_to_server(&mut self, name: &str, s: &Settled) -> Option<Vec<(String, Hash)>> {
         let old = self.server.clone();
         let base = self.devs.get(name).map_or_default(|d| d.base.clone());
         let one_request_always = self.mutant == Mutant::DeletesFolderOverIgnored;
@@ -2475,6 +2552,15 @@ impl World {
         // A circle of n moves needs one move aside; more is a fault of
         // this stand-in, stopped here rather than looping.
         let mut asides = 0usize;
+        if let Some((_, _, first)) = pending
+            .iter()
+            .find(|(_, _, change)| self.can_take(change, &s.server, goes_whole))
+            && self.devs.get(name).is_some_and(|d| d.restore_under_write)
+        {
+            let first = first.clone();
+            self.write_under_restore(name, &first);
+            return None;
+        }
         while !pending.is_empty() {
             let next = pending
                 .iter()
@@ -2519,16 +2605,57 @@ impl World {
             d.lose_next_answer = false;
             d.remote_view = self.server.to_paths_with_ids();
         }
-        sends
-            .into_iter()
-            .map(|(path, _, hash)| (path, hash))
-            .collect()
+        Some(
+            sends
+                .into_iter()
+                .map(|(path, _, hash)| (path, hash))
+                .collect(),
+        )
+    }
+
+    /// `fault <device> restore-under-write` taking effect: the round's
+    /// first write was planned on Hearth as it was; Hearth is restored
+    /// before it arrives, and it arrives on the epochs the device last
+    /// applied, none of them present any more. Hearth refuses it 412
+    /// `epoch` and changes nothing (sync-api 8.1, changelog (l)); the
+    /// device drops the operation, and its next round resyncs without its
+    /// base, which the restore dropped (6.8).
+    fn write_under_restore(&mut self, name: &str, change: &Change) {
+        let Some(RequestKind::Write(mut w)) = self.write_request(name, change) else {
+            return;
+        };
+        if let Some(d) = self.devs.get_mut(name) {
+            d.restore_under_write = false;
+        }
+        self.restore_hearth();
+        self.record(Event::Admin(AdminOp::Restore));
+        // What the restored Hearth holds for the entry when it arrives.
+        w.before = w
+            .entry
+            .and_then(|id| self.server.get(id))
+            .and_then(|n| n.kind.hash().cloned());
+        if self.mutant == Mutant::WritesOnARestoredPast
+            && let Change::Content(id, _) = change
+            && self.server.has(*id)
+        {
+            // The defect: the restored entry is overwritten.
+            let before = self.server.clone();
+            change.apply(&mut self.server);
+            self.keep_displaced(&before);
+            self.request(name, RequestKind::Write(w), Outcome::Done);
+            return;
+        }
+        let refused = Outcome::Refused(412, "epoch".into());
+        self.request(name, RequestKind::Write(w.clone()), refused.clone());
+        if self.mutant == Mutant::ResendsAfterEpochRefusal {
+            self.request(name, RequestKind::Write(w), refused);
+        }
     }
 
     /// Sends one write and makes it on Hearth, keeping what Hearth's write
     /// keeps (versions, trash), as one step.
     fn send(&mut self, name: &str, change: &Change, outcome: Outcome) {
-        let Some(kind) = self.write_request(change) else {
+        let Some(kind) = self.write_request(name, change) else {
             return;
         };
         let before = self.server.clone();
@@ -2622,7 +2749,7 @@ impl World {
     /// paths the entries have at this moment (docs/model-needs.md: "the
     /// entry's Hearth path when sent") and the condition its operation
     /// requires (sync-api 8.1). `None` when the entry is not there.
-    fn write_request(&self, change: &Change) -> Option<RequestKind> {
+    fn write_request(&self, name: &str, change: &Change) -> Option<RequestKind> {
         let path_of = |id: NodeId| self.server.path(id).map(|p| p.join("/"));
         let child = |parent: NodeId, name: &str| -> Option<String> {
             let folder = if parent == ROOT {
@@ -2679,12 +2806,25 @@ impl World {
                 )
             }
         };
+        // The epochs of the storages the write touches, as the device last
+        // applied them (sync-api 8.1): its own mount's, and a move's
+        // target mount's too.
+        let mut touched = vec![self.mount_key(&path)];
+        if let WriteOp::Move(to) = &op {
+            touched.push(self.mount_key(to));
+        }
+        let applied = self.devs.get(name).map(|d| &d.epochs);
+        let epochs = touched
+            .iter()
+            .filter_map(|m| applied.and_then(|e| e.get(m)).cloned())
+            .collect();
         Some(RequestKind::Write(Write {
             op,
             path,
             entry,
             condition: self.condition(condition),
             before,
+            epochs: Some(epochs),
         }))
     }
 
@@ -3213,7 +3353,7 @@ fn list_item(
 }
 
 /// One write's effect on Hearth's tree.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Change {
     Insert(NodeId, Node),
     Remove(NodeId),
