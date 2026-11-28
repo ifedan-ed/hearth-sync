@@ -1,0 +1,19 @@
+# I2 and R52 (3.7): Hearth's file is deleted on the web; the device moves
+# its file to the engine's temporary name to take it away, and right after
+# that move a program that holds the file open writes new bytes into it.
+# The compare under the temporary name must find them: the file goes back
+# to its name and the edit wins (row B), uploaded again; nothing a person
+# saved is removed unseen. Written for the mutant local-delete-unchecked,
+# whose race before the step (races/edit-before-local-delete) lands at the
+# name after the move and so never meets the compare.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" edit-after-rename 1 c2
+web delete "f.txt"
+settle
+expect device "Lap" "f.txt" file c2
+expect hearth "f.txt" file c2

@@ -286,6 +286,10 @@ pub enum Fault {
     ReuseNumber,
     /// The n-th download is altered in flight.
     Corrupt(u32),
+    /// Right after the engine's n-th rename of a file from now, a program
+    /// that holds the file open writes these contents into it at its new
+    /// name (between the move to a temporary name and the compare).
+    EditAfterRename(u32, String),
     /// The root disappears.
     RootVanish,
     /// The root disappears at the device's n-th disk call from now: in
@@ -465,6 +469,7 @@ impl Fault {
             Fault::Crash(_) | Fault::CrashDbLost(_) => "crash",
             Fault::DiskFull(_) => "disk-full",
             Fault::RootVanishAt(_) => "root-vanish-at",
+            Fault::EditAfterRename(..) => "edit-after-rename",
             Fault::Corrupt(_) => "corrupt",
             Fault::PowerCut(_) => "power-cut",
             Fault::StoreCut(_) => "store-cut",
@@ -969,6 +974,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["reuse-number"] => Fault::ReuseNumber,
                 ["corrupt", n] => Fault::Corrupt(num(n)?),
                 ["root-vanish"] => Fault::RootVanish,
+                ["edit-after-rename", n, c] => Fault::EditAfterRename(num(n)?, content_token(c)?),
                 ["root-vanish-at", n] => Fault::RootVanishAt(num(n)?),
                 ["root-back"] => Fault::RootBack,
                 ["root-replaced"] => Fault::RootReplaced,
@@ -1127,6 +1133,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::ReuseNumber => format!("fault {d} reuse-number"),
                 Fault::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 Fault::RootVanish => format!("fault {d} root-vanish"),
+                Fault::EditAfterRename(n, c) => format!("fault {d} edit-after-rename {n} {c}"),
                 Fault::RootVanishAt(n) => format!("fault {d} root-vanish-at {n}"),
                 Fault::RootBack => format!("fault {d} root-back"),
                 Fault::RootReplaced => format!("fault {d} root-replaced"),

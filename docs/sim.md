@@ -407,6 +407,12 @@ words, which the model does not know:
     fault "<device>" reboot <seconds>       a clean shutdown, off that long, a new boot
     fault "<device>" reuse-number           the next item made takes the number
                                             of the item removed last
+    fault "<device>" root-vanish-at <n>     the root goes at the n-th disk call,
+                                            inside a step after its root check
+    fault "<device>" edit-after-rename <n> <content>
+                                            right after the engine's n-th rename
+                                            of a file, a program holding it open
+                                            writes into it at its new name
     fault "<device>" watcher-overflow|watcher-miss
     fault "<device>" network-change         the host says the network changed
     fault "<device>" signed-out|revoked|client-refused|account-disabled|api-unsupported

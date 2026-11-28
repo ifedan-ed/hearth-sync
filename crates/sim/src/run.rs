@@ -2563,6 +2563,12 @@ impl<'r> World<'r> {
                 dev.disk.faults.bitrot_at.insert(at);
                 dev.witness.altered();
             }
+            Fault::EditAfterRename(n, c) => {
+                let bytes = content_bytes(c);
+                self.saved.insert(Hash::of(&bytes));
+                let dev = &mut self.devices[d];
+                dev.disk.faults.edit_after_rename = Some(((*n).max(1), bytes));
+            }
             Fault::ChangeDuringRead(p, c) => {
                 let bytes = content_bytes(c);
                 self.saved.insert(Hash::of(&bytes));

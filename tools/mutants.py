@@ -175,6 +175,12 @@ REQUIRED = {
         "races/rename-before-finish-answer-lost",
         re.compile(r"races/(upload|download)-[a-z]+-\d+-then-scan"),
     ],
+    # The scanner's path for a root that goes inside a step, after the
+    # step's own check of it (the lead, after the run on 7b2a348).
+    "missing-root-as-empty": ["world/root-vanishes-during-a-scan"],
+    # I2's compare under the temporary name (R52): an edit written into
+    # the file right after its move there (the lead, the same day).
+    "local-delete-unchecked": ["races/edit-after-the-move-to-the-temporary-name"],
 }
 
 
