@@ -206,11 +206,17 @@ fn an_emptied_root_under_a_running_engine_sends_no_delete() {
     w.fs.remove(&["d"]);
     e.notify(Event::WatcherOverflow);
     let before = w.remote.log.len();
+    let at_start = e.observe().expect("ok");
     let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
     assert_eq!(
         r,
         Settled::Paused(crate::engine::PauseReason::RootUnavailable)
     );
+    // The engine's own I6 check sees the emptied root as missing too
+    // (review note 38): nothing planned or stepped that removes.
+    let v =
+        guarantees::i6_no_deletion_from_missing_root(&at_start, &e.observe().expect("ok"), false);
+    assert!(v.is_empty(), "{v:?}");
     let asked = w.remote.busy_requests_since(before);
     assert!(
         !asked

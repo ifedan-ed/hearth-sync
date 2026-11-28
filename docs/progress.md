@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 38, the I6 and I9 checks (core-fix)
+
+- Review b366666, note 38. I6: `guarantees::i6_no_deletion_from_
+  missing_root` takes the world's word for the root; its parameter is
+  now `root_ours` and says that a root emptied with its marker gone
+  counts as missing, as one absent or unmounted does, and finding 2's
+  test `faults::an_emptied_root_under_a_running_engine_sends_no_delete`
+  calls the check in that scene (it holds). I9: a second copy of one
+  losing version is found by its name; two copies of the same bytes
+  under two names can be two losing versions, which only a trace with
+  times tells apart. Left to the simulator's checker, and said in the
+  function's text. The parameter's rename is the only public change
+  (for crates/sim, which passes it).
+
 ## 2026-11-28, night: note 37, the store's random batches (core-fix)
 
 - Review b366666, note 37: the conformance suite's random batches wrote
