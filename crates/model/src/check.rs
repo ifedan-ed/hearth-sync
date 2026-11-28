@@ -3216,24 +3216,21 @@ impl DepartedShares {
             }
         }
         match &trace.steps[i].event {
+            // The watch ends when the person deletes the folder, moves it
+            // away or makes it a file (R6: "The person then deletes it,
+            // moves it out ..."), the act on the folder itself or on one
+            // above it. An act inside it ends nothing: the rest of the
+            // folder stays as it is (the review of 2026-11-28, finding 10:
+            // deleting one file in it let the engine take every other
+            // away). What the person moves out is outside the folder, and
+            // no longer watched as part of it.
             Event::Person {
                 side: Side::Device(device),
-                act,
-                ..
+                act: Act::Delete { path } | Act::Retype { path, .. } | Act::Rename { from: path, .. },
+                applied: true,
             } => {
-                let touched: Vec<&String> = match act {
-                    Act::Create { path, .. }
-                    | Act::Edit { path, .. }
-                    | Act::Mkdir { path }
-                    | Act::Delete { path }
-                    | Act::Retype { path, .. } => vec![path],
-                    Act::Rename { from, to } | Act::Copy { from, to } => vec![from, to],
-                };
                 self.watched.retain(|(d, folder)| {
-                    d != device
-                        || !touched
-                            .iter()
-                            .any(|p| is_within(&nfc_path(p), &nfc_path(folder)))
+                    d != device || !is_within(&nfc_path(folder), &nfc_path(path))
                 });
             }
             Event::Fault {
