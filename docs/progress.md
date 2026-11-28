@@ -2,6 +2,16 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 36, the fake disk's times (core-fix)
+
+- Review b366666, note 36: the test kit's disk did not move a file's
+  modification time on `truncate` nor the two folders' on `exchange`,
+  and its unlink removed a folder with its contents. Now as a disk does;
+  `remove_temp` refuses a folder. Every core test passes on it (353).
+  Test `faults::note_36_the_fake_disk_moves_times_as_a_disk_does`. (The
+  holding area's `remove_held` went with R52.) For crates/sim: its disk
+  should move the same times.
+
 ## 2026-11-28, night: notes 31, 34, 35: a retention listing, the fake Hearth (core-fix)
 
 - Note 31: an entry a `retention` listing did not deliver was removed at

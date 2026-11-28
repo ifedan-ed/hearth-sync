@@ -3205,3 +3205,43 @@ fn note_35_the_fake_refuses_names_as_section_13_says() {
         );
     }
 }
+
+/// Review note 36: the test kit's disk is no kinder than a real one where
+/// the scanner's change detection is concerned: a truncate moves the
+/// file's modification time, an exchange moves both folders' times, and
+/// `remove_temp` unlinks one file, refusing a folder.
+#[test]
+fn note_36_the_fake_disk_moves_times_as_a_disk_does() {
+    use crate::fs::Fs;
+    use crate::names::LocalPath;
+    let mut fs = crate::testkit::FakeFs::new(VolumeRules::LINUX);
+    fs.write(&["a", "f"], b"content");
+    fs.write(&["b", "g"], b"other");
+    let at = |fs: &mut crate::testkit::FakeFs, p: &[&str]| {
+        fs.stat(&LocalPath::from_strs(p))
+            .expect("ok")
+            .expect("there")
+            .mtime_ns
+    };
+    let f0 = at(&mut fs, &["a", "f"]);
+    fs.truncate(&LocalPath::from_strs(&["a", "f"]), 3)
+        .expect("ok");
+    assert!(at(&mut fs, &["a", "f"]) > f0, "a truncate is a change");
+    let (a0, b0) = (at(&mut fs, &["a"]), at(&mut fs, &["b"]));
+    fs.exchange(
+        &LocalPath::from_strs(&["a", "f"]),
+        &LocalPath::from_strs(&["b", "g"]),
+    )
+    .expect("ok");
+    assert!(at(&mut fs, &["a"]) > a0 && at(&mut fs, &["b"]) > b0);
+    fs.mkdir_all(&[".hearthsync", "tmp", "d"]);
+    fs.write(&[".hearthsync", "tmp", "d", "x"], b"x");
+    assert!(
+        fs.remove_temp(&LocalPath::from_strs(&[".hearthsync", "tmp", "d"]))
+            .is_err()
+    );
+    assert!(
+        fs.exists(&[".hearthsync", "tmp", "d", "x"]),
+        "nothing removed"
+    );
+}
