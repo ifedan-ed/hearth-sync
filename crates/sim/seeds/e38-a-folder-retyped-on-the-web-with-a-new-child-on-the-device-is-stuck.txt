@@ -1,0 +1,13 @@
+# found: on sim-fix 7b2a348 (core-fix f7e8e99, model-fix ca3f9b8), quick seed 67, shrunk 371 -> 4 ops, as E38 in docs/sim-findings.md:
+# The web makes d1, Lap makes d1/p2 in it, the web retypes d1 as a file; Lap lists d1 Stuck for good (I10) and never converges (I8).
+# outcome: I10[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"d1"
+# detail: listed Stuck, which is not so: nothing in this world gives that reason
+# status: open
+hearth-sync-scenario 1
+seed 67
+device "Lap" ext4 +19800
+---
+web mkdir "d1"
+"Lap" create "d10/d14/f16.txt" c317
+"Lap" create "d1/p2" c318
+web retype "d1" c321

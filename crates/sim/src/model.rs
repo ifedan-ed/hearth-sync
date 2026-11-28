@@ -156,6 +156,8 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Fault::CorruptUpload(_) => Some("an upload altered in flight"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
             Fault::VolumeChanged => Some("another volume at the root"),
+            // The model's root goes between steps only.
+            Fault::RootVanishAt(_) => Some("a root that vanishes inside a step"),
             // The model's `no-trash` is the whole volume's.
             Fault::NoTrashBelow(_) => Some("a place without a trash"),
             _ => None,

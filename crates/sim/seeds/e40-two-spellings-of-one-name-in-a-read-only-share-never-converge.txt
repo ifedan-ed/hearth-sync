@@ -1,0 +1,13 @@
+# found: on sim-fix 7b2a348 (core-fix f7e8e99), quick seed 61, shrunk 128 -> 3 ops, as E40 in docs/sim-findings.md:
+# In the read-only share Club, Lap makes "\u{212b}ngstr\u{f6}m" (the Angstrom sign) and the web makes "\u{c5}ngstr\u{f6}m" (one name in NFC); the engine's own check finds the node never converged (I8[Engine], I10[Engine]).
+# outcome: I8[Engine]+I10[Engine]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]
+# detail: n4 not converged: local false, remote true, base false
+# status: open
+hearth-sync-scenario 1
+seed 61
+device "Lap" ext4 +3600
+mount "Club" trash=yes versions=no perms=1 at-start=yes
+---
+settle
+"Lap" create "Club/\u{212b}ngstr\u{f6}m" c69
+web create "Club/\u{c5}ngstr\u{f6}m" c70

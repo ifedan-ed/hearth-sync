@@ -25,6 +25,52 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix 7b2a348 and after (core-fix f7e8e99, model-fix ca3f9b8): the quick set classed
+
+What ran: the three sets on 7b2a348 (named 6 of 430 failing, all
+listed; quick 18 of 200, was 32; determinism 30 seeds, none differed),
+then each unclassed quick seed shrunk and replayed.
+
+- E36 across mounts (the lead's ruling: inside the primary store a
+  person's move between home and a share is one move by id with both
+  epochs; copy and delete only for a mount of kind `external` or
+  `remote`, never read from trash or versions being off): quick 71, 103,
+  121 (folders) and 195 (a file moved into the share Club while the web
+  edits it: the old content is put in Club as a new file, the edit stays
+  behind). `seeds/e36-a-file-moved-into-a-share-while-the-web-edits-it-goes-up-old`.
+- E38 (new, engine): a file and a folder at one name after a retype (a
+  folder retyped on the device while another device edited a file in it;
+  a folder the web retyped holding a file the device made) are listed
+  `Stuck` for good and never converge. Quick 120, 67.
+  `seeds/e38-a-folder-retyped-on-the-device-whose-child-hearth-kept-is-stuck`,
+  `seeds/e38-a-folder-retyped-on-the-web-with-a-new-child-on-the-device-is-stuck`.
+- E39 (new, engine): a download the disk denied is listed `denied`, and
+  after the permission is given back and the watcher reports its folder,
+  it is never tried again; the file never arrives. Quick 137 (111 shows
+  the same listing, not yet replayed).
+  `seeds/e39-a-download-the-disk-denied-is-not-tried-again-when-allowed`.
+- E40 (new, engine): in a read-only share, two spellings of one name in
+  NFC, one from the device and one from the web, never converge by the
+  engine's own check. Quick 61 (172 fails the same check of the engine,
+  not yet replayed).
+  `seeds/e40-two-spellings-of-one-name-in-a-read-only-share-never-converge`.
+- E41 (new, engine, ruled by the lead: R42 and I10 win): a name clash
+  that exists only under the device's volume rules (APFS: the Kelvin sign
+  against `kk`) makes the engine rename Hearth's item to a conflict-copy
+  name; it must stay listed `name_clash` and untouched. Quick 43, 1.
+  `seeds/e41-a-name-clash-of-the-device-renames-hearths-item`.
+- Still `U-`, shrunk and kept for the next sitting (target/arch-u on the
+  worktree, not committed): content back on Hearth after a person
+  deleted its folder (15, 5 ops: a rename to `swap-c6`, one of the
+  engine's name shapes, then the other device deletes the folder; 165);
+  a completed upload sent again (131, 25 ops); a mount's root listed
+  `no_longer_shared` at the path "" after a lost database and the share
+  leaving (73, 85, 9 ops); a name in NFD and NFC on Hearth (113).
+- The simulator's own, fixed: a permission given back at a settle was
+  never reported to the engine's watcher (now a folder change, as
+  inotify's attribute events are); without it E39 could not be told
+  apart from a waiting engine.
+
 ## On sim-fix with core-fix 9b22b91 (E36 by birth time, R1's quiet day)
 
 What ran: sim-fix with core-fix through 9b22b91 and model-fix through
