@@ -2907,3 +2907,25 @@ fn plan_4_3_a_move_between_mounts() {
         Guarantee::I3,
     );
 }
+
+/// The simulator's quick seed 131: I11's record of an answered upload
+/// ended at a restore. Lap's upload of `c1` to `f` was answered; Hearth is
+/// restored, and another device put `c1` at `f` again; Lap, resyncing
+/// without history (R22), sends it once more. That is no transfer redone;
+/// without the restore between, it is.
+#[test]
+fn i11_a_restore_ends_the_record_of_answered_transfers() {
+    let w = synced_f();
+    let put = || sends(upload("f", "c1"));
+    let restored = trace(
+        &w,
+        vec![
+            (put(), w.clone()),
+            (Event::Admin(AdminOp::Restore), w.clone()),
+            (put(), w.clone()),
+        ],
+    );
+    clean(&restored, Guarantee::I11);
+    let t = trace(&w, vec![(put(), w.clone()), (put(), w.clone())]);
+    one(&t, Guarantee::I11, "second upload");
+}

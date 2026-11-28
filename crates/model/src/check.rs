@@ -4221,14 +4221,28 @@ fn steps_aside(write: &Write, path: &str, dev: &str, run_end: &ServerView) -> bo
 /// Checked here: a device never uploads again a content to a path where
 /// an earlier upload of it was answered and Hearth still holds it, and
 /// never downloads again a content to a path where an earlier download
-/// of it was put in place and is still there. (An upload whose answer
-/// was lost may be repeated: the device cannot know, sync-api 8.5.)
+/// of it was put in place and is still there, both since the last
+/// restore (a restore takes away the past they were answered in, R22).
+/// (An upload whose answer was lost may be repeated: the device cannot
+/// know, sync-api 8.5.)
 #[must_use]
 pub fn check_i11(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut uploaded: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     let mut downloaded: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
+        // A restore takes the past those transfers were answered in away:
+        // the devices resync without history (R22: nothing held of the
+        // mount is used again), and a content Hearth holds again at that
+        // path was put there by the restore or by another device, never by
+        // the first upload (the simulator's quick seed 131).
+        if matches!(
+            step.event,
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound)
+        ) {
+            uploaded.clear();
+            downloaded.clear();
+        }
         let Some((dev, r)) = request(&step.event) else {
             continue;
         };
