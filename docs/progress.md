@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: E39, a denied download tried again (core-fix)
+
+- E39 (seed e39-a-download-the-disk-denied-is-not-tried-again-when-
+  allowed), by the lead's ruling: a download the disk refused for its
+  access rules was listed `denied` and never planned again, also after
+  the right came back and the watcher reported its folder. A read of a
+  folder now wakes the listed-`denied` entries Hearth has in it, as a
+  refused read is woken (E22). Not by the slow timer: its retry would be
+  a download, which R46 forbids at a settled point; the full rescan reads
+  every folder and so tries it on that timer (a point for the lead: the
+  ruling named the slow timer too). Test `faults::e39_a_denied_download_
+  is_tried_again_when_its_folder_is_reported` (fails before: nothing
+  comes down). No public change.
+
 ## 2026-11-28, night: E41 and E42 (core-fix)
 
 - E41 (seed e41-a-name-clash-of-the-device-renames-hearths-item, the

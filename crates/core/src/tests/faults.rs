@@ -3320,3 +3320,40 @@ fn e38_a_folder_retyped_on_the_web_with_a_new_child_on_the_device() {
         );
     }
 }
+
+/// E39 from the simulator (seed e39-a-download-the-disk-denied-is-not-
+/// tried-again-when-allowed), by the lead's ruling: a download the disk
+/// refused for its access rules is listed `denied`, and tried again when
+/// the watcher reports its folder, as a refused read is (E22). Here the
+/// system refuses the engine its look at the new file's place; once the
+/// person gives the right back and the folder is reported, the file comes
+/// down.
+#[test]
+fn e39_a_denied_download_is_tried_again_when_its_folder_is_reported() {
+    let (mut w, mut e) = synced(3901, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.remote.client_write(&["d", "f.txt"], b"from the web");
+    w.fs.denied
+        .push(crate::names::LocalPath::from_strs(&["d", "f.txt"]));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let listed: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| p.kind)
+        .collect();
+    assert_eq!(listed, vec![crate::tree::ProblemKind::Denied]);
+    assert!(!w.fs.exists(&["d", "f.txt"]));
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d",
+    ])));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_converged(&w, &e);
+}
