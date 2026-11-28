@@ -200,9 +200,12 @@ struct Dev {
     trash: Vec<(String, Hash)>,
     /// The computer has no trash for this root's volume (R52).
     no_trash: bool,
-    /// Paths (NFC) whose `no_trash` listing the person answered with
-    /// "Remove", until the next settled point.
-    remove_allowed: BTreeSet<String>,
+    /// The files (path in NFC, content) whose `no_trash` listing the
+    /// person answered with "Remove", until the next settled point. Only
+    /// an item listed so when the person pressed it, with the content it
+    /// held then: "Remove" is that listing's control and answers nothing
+    /// else (3.7, R52; the review of 2026-11-28, finding 4).
+    remove_allowed: BTreeSet<(String, Hash)>,
     /// The mutant `RemovesDepartedShare`'s nodes to take off the disk at
     /// its engine's next step.
     pending_removal: BTreeSet<NodeId>,
@@ -634,7 +637,19 @@ impl World {
                 // to the settled point the engine may remove that file.
                 self.end_confirmations(Some(device));
                 if let Some(d) = self.devs.get_mut(device) {
-                    d.remove_allowed.insert(nfc(path));
+                    let listed = d.listed.iter().any(|(at, code)| {
+                        code == "no_trash"
+                            && matches!(at, ListedAt::Device(p) if nfc(p) == nfc(path))
+                    });
+                    let held = lookup(&d.tree, Namespace::Device(d.ctx.volume), path)
+                        .and_then(|id| d.tree.get(id))
+                        .and_then(|n| n.kind.hash().cloned());
+                    if d.no_trash
+                        && listed
+                        && let Some(h) = held
+                    {
+                        d.remove_allowed.insert((nfc(path), h));
+                    }
                 }
                 self.record(Event::Remove {
                     device: device.clone(),
@@ -3149,7 +3164,7 @@ impl World {
             // the old content of that entry; listed `no_trash`, untrue).
             if after.contains(h)
                 || !self.hearth_keeps_nothing(dev.entry_of(*id), h, replace)
-                || dev.remove_allowed.contains(&nfc(&path))
+                || dev.remove_allowed.contains(&(nfc(&path), h.clone()))
             {
                 continue;
             }

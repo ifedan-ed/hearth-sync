@@ -5377,3 +5377,59 @@ fn seed_16900_companion_a_no_trash_listing_hearth_kept_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// The review of 2026-11-28, finding 4 (a checker fault, wider than
+/// R52): "Remove" is the person's answer to a `no_trash` listing, its
+/// one control (3.7: "the engine never chooses that itself"), but the
+/// checker let any `remove <device> <path>` pass the next removal there.
+/// Here Lap has a trash and Team keeps nothing (`trash=no
+/// versions=no`); the web deletes `Team/f`, and an engine that unlinks
+/// `c1` instead of trashing it loses the content. A Remove pressed on
+/// the file, which was never listed, must not excuse that: I1 reports
+/// it with the Remove as without it. Now a Remove answers only an item
+/// listed `no_trash` on a device without a trash when it is pressed,
+/// with the content it held then (`check::removable_items`).
+fn remove_on_an_unlisted_item(press_remove: bool) -> Vec<Violation> {
+    let header = "device \"Lap\" ext4 +0\nmount \"Team\" trash=no versions=no perms=1 at-start=yes";
+    let ops = format!(
+        "web create \"Team/f\" c1\nsettle\n{}web delete \"Team/f\"\nsettle",
+        if press_remove {
+            "remove \"Lap\" \"Team/f\"\n"
+        } else {
+            ""
+        }
+    );
+    let sc = scenario(header, &ops);
+    let mut t = run(&sc, Mutant::None);
+    assert!(check_trace(&t, &CheckConfig::plan_defaults()).is_empty());
+    // The engine unlinks instead of trashing: `c1` never enters the trash.
+    let in_trash = |s: &Snapshot| {
+        s.device("Lap")
+            .is_some_and(|d| d.trash.iter().any(|(_, h)| h == "c1"))
+    };
+    let at = (0..t.steps.len())
+        .find(|i| in_trash(&t.steps[*i].after) && !in_trash(t.before(*i)))
+        .expect("c1 entered the trash");
+    for step in &mut t.steps[at..] {
+        if let Some(d) = step.after.devices.get_mut("Lap") {
+            d.trash.retain(|(_, h)| h != "c1");
+        }
+    }
+    check_trace(&t, &CheckConfig::plan_defaults())
+}
+
+#[test]
+fn review2_finding_4_a_remove_on_an_unlisted_item_excuses_no_unlink() {
+    for press in [false, true] {
+        let found = remove_on_an_unlisted_item(press);
+        assert!(
+            found.iter().any(|v| v.guarantee == Guarantee::I1),
+            "Remove pressed: {press}\n{}",
+            found
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}

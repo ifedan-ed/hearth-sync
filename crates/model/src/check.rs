@@ -404,9 +404,13 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     // Per entry, the backend acts that changed its content behind
     // Hearth's back: (the content replaced, the content written).
     let mut backend: BTreeMap<EntryId, Vec<(Hash, Hash)>> = BTreeMap::new();
-    // (device, path in NFC) the person pressed "Remove" on, until the next
-    // settled point.
-    let mut removable: BTreeSet<(String, String)> = BTreeSet::new();
+    // (device, path in NFC, content) of each item the person pressed
+    // "Remove" on while it was listed `no_trash` on a device without a
+    // trash, with the content it held then, until the next settled point.
+    // "Remove" is that listing's one control (3.7, R52): pressed on
+    // anything else it answers nothing (the review of 2026-11-28,
+    // finding 4).
+    let mut removable: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     // Devices whose computer has no trash (`fault <device> no-trash`, for
     // the rest of the run): what a runner shows entering their trash is
     // in no trash at all, and keeps nothing.
@@ -438,7 +442,9 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
                 }
             }
             Event::Remove { device, path } => {
-                removable.insert((device.clone(), nfc_path(path)));
+                if without_trash.contains(device) {
+                    removable.extend(removable_items(before, device, path));
+                }
             }
             Event::Settled => removable.clear(),
             _ => {}
@@ -479,6 +485,26 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     (out, accepted)
 }
 
+/// What the person's "Remove" on `path` answers, judged on the device's
+/// state as the person pressed it (`before`): the file listed `no_trash`
+/// at that path, with the content it held, or nothing. The caller asks
+/// only for a device without a trash, where alone the listing is true.
+fn removable_items(before: &Snapshot, device: &str, path: &str) -> Vec<(String, String, Hash)> {
+    let Some(d) = before.device(device) else {
+        return Vec::new();
+    };
+    let path = nfc_path(path);
+    d.listed
+        .iter()
+        .filter_map(|(at, code)| match at {
+            ListedAt::Device(p) if code == "no_trash" && nfc_path(p) == path => {
+                d.tree.hash_at(p).map(|h| (device.to_string(), path.clone(), h.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// What one engine step took off one device, judged.
 #[derive(Debug, Default)]
 struct Judged {
@@ -499,7 +525,7 @@ struct Removal<'a> {
     device: &'a str,
     ever: &'a EverHeld<'a>,
     backend: &'a BTreeMap<EntryId, Vec<(Hash, Hash)>>,
-    removable: &'a BTreeSet<(String, String)>,
+    removable: &'a BTreeSet<(String, String, Hash)>,
     /// Whether the device's computer has a trash (no `no-trash` fault).
     has_trash: bool,
 }
@@ -552,7 +578,7 @@ impl Removal<'_> {
             }
             if paths.iter().any(|p| {
                 self.removable
-                    .contains(&(self.device.to_string(), nfc_path(p)))
+                    .contains(&(self.device.to_string(), nfc_path(p), h.clone()))
             }) {
                 judged.removed_by_person.insert(h.clone());
                 continue;
