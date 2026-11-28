@@ -36,6 +36,9 @@ pub fn dump(store: &dyn Store) -> String {
     }
     for n in store.all_nodes().unwrap_or_default() {
         out.push_str(&format!("{:?}\n", store.node(n).ok().flatten()));
+        if let Ok(Some(h)) = store.removal_approval(n) {
+            out.push_str(&format!("  removal approved for {h:?}\n"));
+        }
         out.push_str(&format!(
             "  local kids {:?} synced kids {:?}\n",
             store.local_children(n).unwrap_or_default(),
@@ -329,7 +332,14 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         Side::Remote,
         NodeId(3),
     ));
+    b.push(Write::PutRemovalApproval(NodeId(3), Hash([7; 32])));
+    b.push(Write::PutRemovalApproval(NodeId(4), Hash([8; 32])));
+    b.push(Write::PutRemovalApproval(NodeId(4), Hash([9; 32])));
+    b.push(Write::DelRemovalApproval(NodeId(2)));
     s.apply(b.clone()).expect("batch applies");
+    assert_eq!(s.removal_approval(NodeId(3)).unwrap(), Some(Hash([7; 32])));
+    assert_eq!(s.removal_approval(NodeId(4)).unwrap(), Some(Hash([9; 32])));
+    assert_eq!(s.removal_approval(NodeId(2)).unwrap(), None);
 
     let rec = s.node(NodeId(3)).unwrap().unwrap();
     assert_eq!(rec.remote, Some(remote(3, Some(2), "a.txt", Kind::File)));
@@ -505,9 +515,11 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
             last_ns: 0,
             count: 1,
         }),
+        Write::PutRemovalApproval(NodeId(4), Hash([1; 32])),
         Write::DelNode(NodeId(4)),
     ])
     .unwrap();
+    assert_eq!(s.removal_approval(NodeId(4)).unwrap(), None);
     assert!(s.node(NodeId(4)).unwrap().is_none());
     assert!(s.node_by_remote(&RemoteId("r4".into())).unwrap().is_none());
     assert!(s.dirty(None, 10).unwrap().is_empty());
@@ -631,12 +643,17 @@ fn random_write(rng: &mut Rng) -> Write {
                 [Side::Local, Side::Remote][rng.below(2) as usize],
             ),
         },
-        16 if rng.below(2) == 0 => Write::PutMassCounted(
-            MountId(["home", "share"][rng.below(2) as usize].into()),
-            [Side::Local, Side::Remote][rng.below(2) as usize],
-            NodeId(n),
-        ),
-        _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
+        16 => match rng.below(4) {
+            0 | 1 => Write::PutMassCounted(
+                MountId(["home", "share"][rng.below(2) as usize].into()),
+                [Side::Local, Side::Remote][rng.below(2) as usize],
+                NodeId(n),
+            ),
+            2 if rng.below(2) == 0 => Write::PutRemovalApproval(NodeId(n), Hash([p as u8; 32])),
+            2 => Write::DelRemovalApproval(NodeId(n)),
+            _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
+        },
+        _ => unreachable!("below(17)"),
     }
 }
 

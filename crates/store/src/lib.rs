@@ -39,7 +39,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
+use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
@@ -173,6 +173,7 @@ impl SqliteStore {
                     "DELETE FROM synced WHERE node = ?1",
                     "DELETE FROM dirty WHERE node = ?1",
                     "DELETE FROM unselected WHERE node = ?1",
+                    "DELETE FROM removal_approval WHERE node = ?1",
                     "DELETE FROM node WHERE id = ?1",
                 ] {
                     Self::exec(tx, sql, [id])?;
@@ -296,6 +297,21 @@ impl SqliteStore {
                 tx,
                 "INSERT OR IGNORE INTO mass_counted(mount, side, node) VALUES (?1, ?2, ?3)",
                 params![m.0, side_code(*side), n.0 as i64],
+            ),
+            Write::PutRemovalApproval(n, h) => {
+                if Self::need_node(tx, *n).is_err() {
+                    return constraint(format!("removal approval of missing {n}"));
+                }
+                Self::exec(
+                    tx,
+                    "INSERT OR REPLACE INTO removal_approval(node, hash) VALUES (?1, ?2)",
+                    params![n.0 as i64, h.0.to_vec()],
+                )
+            }
+            Write::DelRemovalApproval(n) => Self::exec(
+                tx,
+                "DELETE FROM removal_approval WHERE node = ?1",
+                [n.0 as i64],
             ),
         }
     }
@@ -601,6 +617,17 @@ impl Store for SqliteStore {
             v.push(NodeId(r.map_err(sql_err)? as u64));
         }
         Ok(v)
+    }
+
+    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
+        let b: Option<Vec<u8>> = self
+            .conn
+            .prepare_cached("SELECT hash FROM removal_approval WHERE node = ?1")
+            .map_err(sql_err)?
+            .query_row([node.0 as i64], |r| r.get(0))
+            .optional()
+            .map_err(sql_err)?;
+        hash_of(b)
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

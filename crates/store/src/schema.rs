@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 5;
+pub(crate) const CURRENT: i64 = 6;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -281,6 +281,18 @@ UPDATE meta SET key = 'next_recovered' WHERE key = 'next_held';
 DELETE FROM meta WHERE key = 'last_purge';
 ";
 
+/// Version 6 (R52, the lead's ruling of 2026-11-28): the person's Remove of
+/// an item listed `no_trash`, with the hash of the content it is for. It
+/// was kept in memory, so after a restart the item was listed again and
+/// the person's explicit decision lost. A database of version 5 has none:
+/// what was approved before the upgrade is asked again.
+const V6: &str = "
+CREATE TABLE removal_approval(
+    node INTEGER PRIMARY KEY REFERENCES node(id),
+    hash BLOB NOT NULL
+) WITHOUT ROWID;
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -318,6 +330,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 5 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V5} PRAGMA user_version = 5; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 6 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V6} PRAGMA user_version = 6; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

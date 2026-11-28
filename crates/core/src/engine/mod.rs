@@ -324,12 +324,6 @@ pub struct Engine<S: Store> {
     /// Failed adoptions of orphan temps so far, for the backoff.
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
-    /// Nodes listed `no_trash` whose removal the person chose to make for
-    /// good (`remove_without_trash`): the next removal or replace of each
-    /// unlinks what it takes away instead of asking the computer's trash.
-    /// In memory: after a restart the item is listed again and the person
-    /// asked again, which removes nothing meanwhile.
-    remove_for_good: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
     /// Why an upload now aborting its session was given up, when it is to
     /// be listed after the abort (R26). In memory: after a restart the
@@ -403,7 +397,6 @@ impl<S: Store> Engine<S> {
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
-            remove_for_good: BTreeSet::new(),
             runtime: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
@@ -680,17 +673,29 @@ impl<S: Store> Engine<S> {
     /// removal, or the replace that waited for it, now goes on and unlinks
     /// what it takes away. Only for an item so listed; the engine never
     /// chooses this itself. Between steps.
+    ///
+    /// The decision is stored with the hash of the content listed (the
+    /// file at its name, which the trash refused), so it outlives a
+    /// restart, and applies to that content alone: a file that changed
+    /// since is asked about again.
     pub fn remove_without_trash(&mut self, node: NodeId) -> EngineResult<()> {
         let listed = self
             .store
             .problems()?
             .into_iter()
             .any(|p| p.subject == Subject::Node(node) && p.kind == ProblemKind::NoTrash);
-        if !listed {
+        let content = self
+            .store
+            .node(node)?
+            .and_then(|r| r.local)
+            .and_then(|l| l.hash);
+        let (true, Some(content)) = (listed, content) else {
             return Ok(());
-        }
-        self.remove_for_good.insert(node);
-        let mut b = vec![Write::MarkDirty(node)];
+        };
+        let mut b = vec![
+            Write::PutRemovalApproval(node, content),
+            Write::MarkDirty(node),
+        ];
         self.clear_problem(node, &mut b);
         self.commit(b)
     }
@@ -772,7 +777,6 @@ impl<S: Store> Engine<S> {
         self.split_deletes.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
-        self.remove_for_good.remove(&n);
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes

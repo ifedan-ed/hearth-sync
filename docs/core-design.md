@@ -268,7 +268,12 @@ journalled state `Trashing`. A refusal of the trash undoes the step
 (`Restoring`: a removal's file renamed back, written down first; a
 replace swapped back and the downloaded file dropped), and the item is
 listed `no_trash` until it or Hearth's side changes, or the person
-chooses Remove, after which that one removal unlinks. A trash fault that
+chooses Remove, after which that one removal unlinks. The person's
+Remove is a row (`Write::PutRemovalApproval`, schema 6) with the hash of
+the content listed: it outlives a restart, applies to that content alone
+(a file changed since goes to the trash again and is asked about again),
+and leaves the store in the batch that uses it or finds it stale, or with
+its node. A trash fault that
 passes (I/O) is retried with the backoff; what waits meanwhile is the
 synced content.
 

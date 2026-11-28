@@ -71,7 +71,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 5);
+        assert_eq!(s.schema_version().expect("ok"), 6);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -124,7 +124,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 5);
+    assert_eq!(s.schema_version().expect("ok"), 6);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -158,7 +158,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 5);
+    assert_eq!(s.schema_version().expect("ok"), 6);
 }
 
 /// A database of schema version 3 (a mass-change count with no items, as
@@ -186,7 +186,7 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
         // holding area's table still there (version 5 replaced it).
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch(
-            "DROP TABLE mass_counted; DROP TABLE recovered;
+            "DROP TABLE mass_counted; DROP TABLE recovered; DROP TABLE removal_approval;
              CREATE TABLE held(id INTEGER PRIMARY KEY, original BLOB NOT NULL,
                  held BLOB NOT NULL, hash BLOB, size INTEGER NOT NULL,
                  reason INTEGER NOT NULL, basis INTEGER NOT NULL,
@@ -196,7 +196,7 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
         .expect("a version 3 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 5);
+    assert_eq!(s.schema_version().expect("ok"), 6);
     let counts = s.mass_counts().expect("ok");
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].count, 12);
@@ -212,6 +212,34 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
     )])
     .expect("the new table is there");
     assert!(s.mass_counted(&home, Side::Local, NodeId(5)).expect("ok"));
+}
+
+/// A database of schema version 5 has no record of the person's Remove
+/// (it was kept in memory): it is brought to version 6 with its rows kept
+/// and none recorded, and the new table takes one (the lead's ruling of
+/// 2026-11-28: the decision outlives a restart).
+#[test]
+fn a_version_5_database_migrates_with_no_removal_approved() {
+    let dir = Scratch::new("migrate-5-6");
+    let path = dir.0.join("state.db");
+    {
+        let mut s = SqliteStore::open(&path).expect("opens");
+        s.apply(vec![Write::PutNode(NodeId(7), MountId("home".into()))])
+            .expect("applies");
+    }
+    {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch("DROP TABLE removal_approval; PRAGMA user_version = 5;")
+            .expect("a version 5 database");
+    }
+    let mut s = SqliteStore::open(&path).expect("migrates");
+    assert_eq!(s.schema_version().expect("ok"), 6);
+    assert!(s.node(NodeId(7)).expect("ok").is_some());
+    assert_eq!(s.removal_approval(NodeId(7)).expect("ok"), None);
+    let h = hearth_sync_core::ids::Hash::of(b"a");
+    s.apply(vec![Write::PutRemovalApproval(NodeId(7), h)])
+        .expect("the new table is there");
+    assert_eq!(s.removal_approval(NodeId(7)).expect("ok"), Some(h));
 }
 
 /// Sets `user_version` through a second connection (as a newer engine

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ids::{ConflictId, FileId, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
+use crate::ids::{ConflictId, FileId, Hash, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::names::NameKey;
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use crate::tree::{
@@ -47,6 +47,7 @@ pub struct MemStore {
     folder_lists: BTreeMap<(MountId, RemoteId), FolderListRow>,
     mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
     mass_counted: BTreeSet<(MountId, Side, NodeId)>,
+    removal_approvals: BTreeMap<NodeId, Hash>,
     fail_after: Option<usize>,
 }
 
@@ -71,6 +72,7 @@ enum Undo {
     FolderList((MountId, RemoteId), Option<FolderListRow>),
     MassCount((MountId, Side), Option<MassCountRow>),
     MassCounted((MountId, Side, NodeId), bool),
+    RemovalApproval(NodeId, Option<Hash>),
 }
 
 fn constraint<T>(msg: String) -> StoreResult<T> {
@@ -301,6 +303,7 @@ impl MemStore {
                 let subject = Subject::Node(n);
                 let p = self.problems.remove(&subject);
                 undo.push(Undo::Problem(subject, p));
+                undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
                 self.remove_node_record(n);
                 undo.push(Undo::NodeRemoved(n, mount));
             }
@@ -420,6 +423,18 @@ impl MemStore {
                 let was = !self.mass_counted.insert(k.clone());
                 undo.push(Undo::MassCounted(k, was));
             }
+            Write::PutRemovalApproval(n, h) => {
+                if !self.nodes.contains_key(&n) {
+                    return constraint(format!("removal approval of missing {n}"));
+                }
+                undo.push(Undo::RemovalApproval(
+                    n,
+                    self.removal_approvals.insert(n, h),
+                ));
+            }
+            Write::DelRemovalApproval(n) => {
+                undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
+            }
         }
         Ok(())
     }
@@ -513,6 +528,12 @@ impl MemStore {
                     } else {
                         self.mass_counted.remove(&k);
                     }
+                }
+                Undo::RemovalApproval(n, v) => {
+                    match v {
+                        Some(h) => self.removal_approvals.insert(n, h),
+                        None => self.removal_approvals.remove(&n),
+                    };
                 }
             }
         }
@@ -679,6 +700,10 @@ impl Store for MemStore {
             .filter(|(m, s, _)| m == mount && *s == side)
             .map(|(_, _, n)| *n)
             .collect())
+    }
+
+    fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>> {
+        Ok(self.removal_approvals.get(&node).copied())
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

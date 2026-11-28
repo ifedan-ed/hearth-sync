@@ -1826,7 +1826,7 @@ impl<S: Store> Engine<S> {
                     || (old_hash.is_some()
                         && rec.synced.as_ref().is_some_and(|s| s.hash == old_hash));
                 if is_synced || old_hash == new_hash {
-                    return self.download_take_away(env, op, rec, old_hash == new_hash);
+                    return self.download_take_away(env, op, rec, old_hash, old_hash == new_hash);
                 }
                 let Some(parent) = l.parent else {
                     return fail(Fail::replan());
@@ -1910,7 +1910,6 @@ impl<S: Store> Engine<S> {
         l: &LocalRow,
         target: &LocalPath,
     ) -> FsResult<Batch> {
-        self.remove_for_good.remove(&op.node);
         let new_l = self.fresh_local(
             env,
             op.node,
@@ -1932,13 +1931,16 @@ impl<S: Store> Engine<S> {
     /// the very content that replaced it), is taken away (3.7, R52): the
     /// swap is made durable first; then it is removed where Hearth keeps
     /// what it replaced (a mount with versions; an identical replacement
-    /// loses nothing; the person's Remove of a `no_trash` listing), and
-    /// otherwise moved to the computer's trash (`Trashing`).
+    /// loses nothing; the person's Remove of a `no_trash` listing for this
+    /// very content, `taken`), and otherwise moved to the computer's trash
+    /// (`Trashing`). The person's Remove leaves the store in the batch
+    /// that uses it or finds it was for another content.
     fn download_take_away(
         &mut self,
         env: &mut Env<'_>,
         mut op: OpRow,
         rec: &NodeRecord,
+        taken: Option<Hash>,
         identical: bool,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
@@ -1950,17 +1952,23 @@ impl<S: Store> Engine<S> {
         if let Err(e) = flush_rename(env, &temp, &target) {
             return fail(Fail::fs(&e));
         }
-        if mount.versions || identical || self.remove_for_good.contains(&op.node) {
+        let (approved, approval) = self.removal_approval(op.node, taken)?;
+        if mount.versions || identical || approved {
             if let Err(e) = remove_temp_durably(env, &temp) {
                 return fail(Fail::fs(&e));
             }
             return match self.download_done_writes(env, &op, rec, &l, &target) {
-                Ok(w) => Ok(Outcome::Done(w)),
+                Ok(mut w) => {
+                    w.extend(approval);
+                    Ok(Outcome::Done(w))
+                }
                 Err(e) => fail(Fail::fs(&e)),
             };
         }
         op.state = OpState::Trashing;
-        self.commit(vec![Write::PutOp(op.clone())])?;
+        let mut b = vec![Write::PutOp(op.clone())];
+        b.extend(approval);
+        self.commit(b)?;
         self.download_to_trash(env, op, rec)
     }
 
@@ -3311,14 +3319,22 @@ impl<S: Store> Engine<S> {
         if let Err(e) = flush_rename(env, path, &temp) {
             return fail(Fail::fs(&e));
         }
-        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {
+        let (approved, approval) = self.removal_approval(op.node, content)?;
+        if approved || Self::hearth_keeps_what_a_delete_takes(rec, content) {
             if let Err(e) = remove_temp_durably(env, &temp) {
                 return fail(Fail::fs(&e));
             }
-            return Ok(Outcome::Done(self.delete_done_writes(op.node, rec, l)));
+            let mut b = self.delete_done_writes(op.node, rec, l);
+            if rec.remote.is_some() {
+                // With the node, `DelNode` takes the approval too.
+                b.extend(approval);
+            }
+            return Ok(Outcome::Done(b));
         }
         op.state = OpState::Trashing;
-        self.commit(vec![Write::PutOp(op.clone())])?;
+        let mut b = vec![Write::PutOp(op.clone())];
+        b.extend(approval);
+        self.commit(b)?;
         self.delete_to_trash(env, op, rec, l, path)
     }
 
@@ -3327,21 +3343,33 @@ impl<S: Store> Engine<S> {
     /// computer's trash (3.7, R52): Hearth's trash took the entry (a
     /// `trashed` marker, R37; never the mount's flag), or a current file
     /// of the entry holds this very content (the person stopped syncing
-    /// the folder, 3.13). Or the person chose Remove for a `no_trash`
-    /// listing. Every other removal (a `deleted` marker, a mount without
-    /// a trash, a listing that lacked the entry) goes to the trash.
-    fn hearth_keeps_what_a_delete_takes(
-        &self,
-        op: &OpRow,
-        rec: &NodeRecord,
-        content: Option<Hash>,
-    ) -> bool {
+    /// the folder, 3.13). Every other removal (a `deleted` marker, a mount
+    /// without a trash, a listing that lacked the entry) goes to the trash,
+    /// unless the person chose Remove for it (`removal_approval`).
+    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, content: Option<Hash>) -> bool {
         let trashed = rec.synced.as_ref().is_some_and(|s| s.trashed.is_some());
         let current = rec
             .remote
             .as_ref()
             .is_some_and(|r| r.hash.is_some() && r.hash == content);
-        trashed || current || self.remove_for_good.contains(&op.node)
+        trashed || current
+    }
+
+    /// Whether the person chose Remove (3.7, R52) for exactly the content a
+    /// removal or a replace of the node is about to take away, and the
+    /// write that removes the person's Remove from the store when there is
+    /// one: it is used now, or it was for a content that has changed since
+    /// (that one is asked about again). Read from the store, so the
+    /// person's decision outlives a restart.
+    fn removal_approval(
+        &self,
+        node: NodeId,
+        taken: Option<Hash>,
+    ) -> EngineResult<(bool, Option<Write>)> {
+        let Some(h) = self.store.removal_approval(node)? else {
+            return Ok((false, None));
+        };
+        Ok((taken == Some(h), Some(Write::DelRemovalApproval(node))))
     }
 
     /// Step 3 of a removal, where Hearth keeps nothing of it: the examined
@@ -3484,7 +3512,6 @@ impl<S: Store> Engine<S> {
     /// file's local picture and base go (the node with them when Hearth
     /// holds nothing of it), and its folder is planned again.
     fn delete_done_writes(&mut self, n: NodeId, rec: &NodeRecord, l: &LocalRow) -> Batch {
-        self.remove_for_good.remove(&n);
         let mut b = vec![Write::DelLocal(n), Write::DelSynced(n)];
         if rec.remote.is_none() {
             b.push(Write::DelNode(n));

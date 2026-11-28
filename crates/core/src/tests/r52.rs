@@ -242,6 +242,64 @@ fn r52_no_trash_leaves_a_replaced_file_in_place_until_the_persons_remove() {
     assert!(e.observe().expect("ok").problems.is_empty());
 }
 
+/// The person's Remove is durable (the lead's ruling of 2026-11-28: a
+/// person's explicit decision survives a restart). Chosen, and the engine
+/// stopped before it acted: the next start removes the file and does not
+/// list it again. Before, the choice was kept in memory, so the start
+/// listed the item `no_trash` once more and the file stayed.
+#[test]
+fn r52_no_trash_remove_survives_a_restart() {
+    let (mut w, mut e) = outside(5214, &[(&["a.txt"], b"a"), (&["b.txt"], b"b")]);
+    w.fs.no_trash = Some("this volume has no trash".into());
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "a.txt");
+    e.remove_without_trash(n).expect("ok");
+    // The stop, before any step: only the store goes on.
+    let store = e.into_store();
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(w.fs.trash.is_empty());
+    assert!(e.observe().expect("ok").problems.is_empty());
+}
+
+/// The person's Remove is for the content that was listed. The file is
+/// edited after the choice: the edit is sent up again (row B), and when
+/// Hearth then deletes the new content, it is listed `no_trash` again and
+/// stays, rather than being unlinked on the strength of a choice the
+/// person made about other bytes.
+#[test]
+fn r52_no_trash_remove_does_not_cover_a_content_changed_since() {
+    let (mut w, mut e) = outside(5215, &[(&["a.txt"], b"a")]);
+    w.fs.no_trash = Some("this volume has no trash".into());
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    let n = node_at(&e, "a.txt");
+    e.remove_without_trash(n).expect("ok");
+    w.fs.write(&["a.txt"], b"edited after the choice");
+    e.notify(crate::engine::Event::FolderChanged(
+        crate::names::LocalPath::root(),
+    ));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["a.txt"]).as_deref(),
+        Some(&b"edited after the choice"[..])
+    );
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["a.txt"]).as_deref(),
+        Some(&b"edited after the choice"[..])
+    );
+    assert_eq!(listed(&e, "a.txt"), vec![ProblemKind::NoTrash]);
+    assert_nothing_lost(&w, &[b"edited after the choice"]);
+}
+
 /// Remove applies only to an item listed `no_trash`: on any other node
 /// it does nothing.
 #[test]

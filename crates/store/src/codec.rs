@@ -46,7 +46,7 @@ fn hash_bytes(h: &Option<Hash>) -> Option<Vec<u8>> {
     h.map(|x| x.0.to_vec())
 }
 
-fn hash_of(b: Option<Vec<u8>>) -> StoreResult<Option<Hash>> {
+pub(crate) fn hash_of(b: Option<Vec<u8>>) -> StoreResult<Option<Hash>> {
     match b {
         None => Ok(None),
         Some(v) => {

@@ -12,20 +12,33 @@ Choices with lasting effect, and why. Newest first.
   the core's; the core's test kit has a fake trash, the Linux one is the
   client author's.
 - There is no separate question "has this place a trash?" before a
-  replace (3.7 says it is found at step 1). With one operation the answer
-  comes at the trash step, as it does on Windows anyway: a replace the
-  trash refuses is swapped back, the downloaded file dropped, and the
-  item listed `no_trash`. The cost is one download of an item the device
-  then does not keep; the listing stops it being fetched again until a
-  change or the person's Remove.
+  replace (3.7 says it is found at step 1). Decided (the lead accepted it
+  as built, 2026-11-28): with one operation the answer comes at the
+  trash step, as it does on Windows anyway: a replace the trash refuses
+  is swapped back, the downloaded file dropped, and the item listed
+  `no_trash`. The cost is one download of an item the device then does
+  not keep; the listing stops it being fetched again until a change or
+  the person's Remove.
 - Which removals go to the trash: a replace on a mount without
   `versions` (an identical replacement loses nothing and is removed); a
   removal from the disk unless its entry left by a `trashed` marker (R37)
   or a current file of the entry holds the same content (the folder was
   unselected). So a `deleted` marker, a mount without a trash and a
   listing that lacked the entry all go to the trash.
-- The person's Remove is kept in memory: after a restart the item is
-  listed again and the person asked again. Nothing is removed meanwhile.
+- The person's Remove is durable (the lead's ruling, 2026-11-28: a
+  person's explicit decision survives a restart): a row of its own
+  (schema 6, `removal_approval`), keyed by the node, with the hash of the
+  content that was listed. A removal or replace of that node unlinks what
+  it takes away only if it is that content; otherwise the approval is
+  dropped and the file goes to the trash as any other, so a file changed
+  since is asked about again. The row goes in the batch that uses it or
+  finds it stale, and with the node. One left unused because Hearth's
+  side changed first (the entry restored) stays bound to that content: a
+  later removal of exactly those bytes from that node is the removal the
+  person already chose.
+- The place the trash put a file (`TrashPlace`) is not kept: accepted by
+  the lead until there is an activity list to show it (a to-do of the
+  merge in docs/progress.md).
 
 ## 2026-11-27: a full disk holds back items, not the engine
 

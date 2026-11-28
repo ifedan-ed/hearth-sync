@@ -2,6 +2,39 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, day: the person's Remove is durable (core-fix)
+
+The lead's rulings on the open choices of the morning's entry:
+
+- No "has this place a trash?" check before a replace: accepted as
+  built; docs/decisions.md now says so as a decision.
+- The person's Remove for a `no_trash` item is durable: a row of its own
+  (`removal_approval`, schema 6) with the hash of the content listed.
+  `Engine::remove_without_trash` writes it with the dirty mark; the
+  removal or replace of that node unlinks what it takes away only when
+  it is that content, and drops the row in the same batch (or when it
+  finds it stale; `DelNode` takes it with the node). The in-memory
+  `remove_for_good` set is gone. Regressions
+  `r52::r52_no_trash_remove_survives_a_restart` (on 07600c4 the start
+  listed the item again and the file stayed) and
+  `r52_no_trash_remove_does_not_cover_a_content_changed_since` (on
+  07600c4 the edited file, sent up again and then deleted on the web,
+  was unlinked on the strength of a choice about the old bytes). Store:
+  `a_version_5_database_migrates_with_no_removal_approved`; the
+  conformance suite round-trips, cascades and randomises the new writes.
+- `TrashPlace` not stored: accepted until there is an activity list.
+
+To do at the merge (kept here until the merge entry takes it over):
+
+- The place the trash put a file (`TrashPlace`) is not kept; when the
+  client's activity list exists, it wants it for a replaced file trashed
+  from an engine folder on macOS and Windows (3.7).
+
+For the owners of crates/sim (and anyone wrapping a `Store`): the
+`Store` trait gains `removal_approval(node) -> Option<Hash>`; `Write`
+gains `PutRemovalApproval(NodeId, Hash)` and `DelRemovalApproval(NodeId)`
+(a wrapper such as `SimStore` delegates the read). Schema 6.
+
 ## 2026-11-28, morning: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. R52 is done in three
