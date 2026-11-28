@@ -24,8 +24,10 @@ mod common;
 use std::fmt::Write as _;
 
 use common::{Mutant, run};
-use hearth_sync_model::check::{CheckConfig, Violation, check_trace};
+use hearth_sync_model::check::{CheckConfig, Guarantee, Violation, check_trace};
 use hearth_sync_model::scenario::Scenario;
+use hearth_sync_model::trace::{Event, Shared, Snapshot, Trace};
+use hearth_sync_model::tree::PathTree;
 
 /// The scenario of a regression: `header` holds its device and mount
 /// lines, `ops` what happens.
@@ -3687,3 +3689,384 @@ admin share-arrive "Club"
 settle"#,
     );
 }
+
+// Note 40, the rest: companions for the listing, I2, I3, I6 and
+// exact-outcome fixes (seeds 286, 3852, 1439, 1363, 8005, 563, 408, 1137,
+// 2621). Each of those fixes narrowed a rule; its companion is a run made
+// wrong in the very way the narrowed rule must still catch, and the
+// finding it gives. Where one change at the last settled point cannot
+// show it (a rule judged at an engine step), the change is made at the
+// step the rule reads, and the companion says which.
+
+/// `tree` with `change` made to it.
+fn edited(tree: &Shared, change: impl FnOnce(&mut PathTree)) -> Shared {
+    let mut t = (**tree).clone();
+    change(&mut t);
+    Shared::new(t)
+}
+
+/// The run of `sc` with `change` made to its `n`-th settled snapshot
+/// (from 0).
+fn settled_changed(sc: &Scenario, n: usize, change: impl Fn(&mut Snapshot)) -> Trace {
+    let mut t = run(sc, Mutant::None);
+    let at = t
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| matches!(s.event, Event::Settled))
+        .nth(n)
+        .map(|(i, _)| i)
+        .expect("that many settled points");
+    change(&mut t.steps[at].after);
+    t
+}
+
+/// The first engine step of `device` after which `path` is gone from its
+/// disk while the disk held it before, with what it held there.
+fn step_removing(t: &Trace, device: &str, path: &str) -> (usize, String) {
+    t.steps
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| {
+            let mine = matches!(&s.event, Event::Engine { device: d, .. } if d == device);
+            let held = t.before(i).devices[device].tree.hash_at(path).cloned();
+            (mine && s.after.devices[device].tree.get(path).is_none())
+                .then_some(())
+                .and(held.map(|h| (i, h)))
+        })
+        .expect("a step that takes the path away")
+}
+
+/// Every finding of `t`, one per line, for a failing assertion.
+fn all_found(t: &Trace) -> String {
+    check_trace(t, &CheckConfig::plan_defaults())
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Seed 286's companion: no window after a refusal is exact, but the
+/// window before it still is. The refusal now comes after the first
+/// settled point, and a file taken off the disk there is reported
+/// against the exact outcome.
+#[test]
+fn seed_286_companion_a_window_before_the_refusal_is_exact() {
+    let header = "device \"Desk\" ext4 +19800";
+    let ops = "web mkdir \"d2\"\n\
+               web create \"n2\" c4\n\
+               settle\n\
+               admin refuse \"n2\" locked\n\
+               fault \"Desk\" offline\n\
+               \"Desk\" rename \"n2\" \"d2/n2\"\n\
+               settle";
+    passes(header, ops);
+    let wrong = settled_changed(&scenario(header, ops), 0, |s| {
+        let d = s.devices.get_mut("Desk").expect("device");
+        d.tree = edited(&d.tree, |t| {
+            t.entries.remove("n2");
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I7, "the model's settled outcome"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 3852's companion: I2 looks for a removed file's content in the
+/// whole synced tree, so a content recorded nowhere in it is still
+/// judged. The step that applies Hearth's delete to the renamed file is
+/// read against a synced tree without that content (the change made at
+/// the step before it and after): the removal is reported.
+#[test]
+fn seed_3852_companion_a_content_never_recorded_as_synced_is_judged() {
+    let header = "device \"Lap\" ntfs +46800\n\
+                  device \"Phone-1\" ntfs -18000";
+    let ops = "web mkdir \"d2\"\n\
+               web create \"n2\" c1\n\
+               web copy \"n2\" \"d2/n3\"\n\
+               \"Lap\" edit \"d2/n3\" c8\n\
+               fault \"Phone-1\" offline\n\
+               \"Phone-1\" rename \"d2/n3\" \"d2/n4\"\n\
+               web delete \"d2\"\n\
+               admin empty-trash\n\
+               settle";
+    let mut t = run(&scenario(header, ops), Mutant::None);
+    let (at, h) = step_removing(&t, "Phone-1", "d2/n4");
+    let unrecord = |d: &mut hearth_sync_model::trace::DeviceView| {
+        d.synced = edited(&d.synced, |s| {
+            s.entries.retain(|_, k| k.hash() != Some(&h));
+        });
+    };
+    for step in &mut t.steps[at - 1..] {
+        if let Some(d) = step.after.devices.get_mut("Phone-1") {
+            unrecord(d);
+        }
+        if let Some(d) = step.held.as_mut() {
+            unrecord(d);
+        }
+    }
+    assert!(
+        reported(&t, Guarantee::I2, &format!("unsynced content {h}")),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Seed 1439's companion: an entry that leaves a listed folder for the
+/// place its synced row records was moved back, not touched; one that
+/// leaves it for any other place was touched. The folder moved back out
+/// of `Team/n2` is shown going to `n3b` instead (from that step on): the
+/// listed item's change is reported.
+#[test]
+fn seed_1439_companion_a_move_out_to_another_place_is_touching() {
+    let header = "device \"Desk\" ntfs -18000\n\
+                  mount \"Team\" trash=yes versions=yes perms=1 at-start=yes";
+    let ops = "web create \"Team/n2\" c1\n\
+               \"Desk\" retype \"Team/n2\" c7\n\
+               web mkdir \"n3\"\n\
+               \"Desk\" rename \"n3\" \"Team/n2/n3\"\n\
+               settle";
+    let mut t = run(&scenario(header, ops), Mutant::None);
+    let at = t
+        .steps
+        .iter()
+        .enumerate()
+        .position(|(i, s)| {
+            matches!(&s.event, Event::Engine { device, .. } if device == "Desk")
+                && t.before(i).devices["Desk"].tree.get("Team/n2/n3").is_some()
+                && s.after.devices["Desk"].tree.get("n3").is_some()
+        })
+        .expect("the step that moves n3 back");
+    for step in &mut t.steps[at..] {
+        let d = step.after.devices.get_mut("Desk").expect("device");
+        d.tree = edited(&d.tree, |tree| {
+            if let Some(k) = tree.entries.remove("n3") {
+                tree.entries.insert("n3b".into(), k);
+            }
+        });
+    }
+    assert!(
+        reported(&t, Guarantee::I10, "left untouched"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Seed 1363's companion: a copy made since the last sync is not its
+/// original, and the original's own edit must survive. The edit `c9`
+/// lost everywhere is reported.
+#[test]
+fn seed_1363_companion_the_originals_edit_lost_is_reported() {
+    loss_is_reported(
+        "device \"Lap\" ntfs +3600",
+        "web mkdir \"d1\"\n\
+         web create \"n2\" c5\n\
+         fault \"Lap\" offline\n\
+         \"Lap\" copy \"n2\" \"d1/n3\"\n\
+         \"Lap\" edit \"n2\" c9\n\
+         \"Lap\" retype \"d1\" c10\n\
+         settle",
+        "c9",
+    );
+}
+
+/// Seed 8005's companion: a content Hearth has held again since the
+/// restore is past I6's resync rule, and one it has not is not. A file
+/// the device took down after the last settled point, which the restore
+/// (to that point) takes away from Hearth, read by the mutant
+/// `EpochAsRetention` as deleted, is reported.
+#[test]
+fn seed_8005_companion_a_file_the_restore_took_away_is_kept() {
+    let header = "device \"Lap\" ext4 -18000\n\
+                  mount \"Team\" trash=no versions=yes perms=31 at-start=yes";
+    let ops = "web create \"Team/n2\" c5\n\
+               settle\n\
+               web create \"Team/n9\" c6\n\
+               admin restore\n\
+               \"Lap\" rename \"Team/n2\" \"Team/n3\"\n\
+               web delete \"Team/n3\"\n\
+               settle";
+    passes(header, ops);
+    let wrong = run(&scenario(header, ops), Mutant::EpochAsRetention);
+    assert!(
+        reported(&wrong, Guarantee::I6, "without its history"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 563's companion: a folder's delete is judged by its contents in
+/// the whole synced tree, so a child whose content this device never
+/// had is still judged. Hearth's renamed child is shown with a content
+/// of its own (`c77`) just before the device's delete takes it away: the
+/// request is reported.
+#[test]
+fn seed_563_companion_a_child_the_device_never_had_is_judged() {
+    let header = "device \"Lap\" hfsplus +0\n\
+                  device \"Phone-1\" ext4 +46800";
+    let ops = "web mkdir \"d1\"\n\
+               web create \"d1/n2\" c1\n\
+               fault \"Phone-1\" offline\n\
+               \"Lap\" rename \"d1/n2\" \"d1/n3\"\n\
+               \"Phone-1\" delete \"d1\"\n\
+               settle";
+    let mut t = run(&scenario(header, ops), Mutant::None);
+    // The first write of Phone-1 that takes `d1/n3` away on Hearth.
+    let at = t
+        .steps
+        .iter()
+        .enumerate()
+        .position(|(i, s)| {
+            matches!(&s.event, Event::Engine { device, .. } if device == "Phone-1")
+                && t.before(i).server.tree.get("d1/n3").is_some()
+                && s.after.server.tree.get("d1/n3").is_none()
+        })
+        .expect("the delete of d1/n3 on Hearth");
+    let before = &mut t.steps[at - 1].after;
+    before.server.tree = edited(&before.server.tree, |tree| {
+        tree.entries.insert(
+            "d1/n3".into(),
+            hearth_sync_model::tree::Kind::File {
+                hash: "c77".into(),
+                mtime: 0,
+            },
+        );
+    });
+    assert!(
+        reported(&t, Guarantee::I3, "content c77, which this request removes"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Seed 408's companion: a folder kept for Hearth's sake is on both
+/// sides and syncs like any folder, but 3.14's folder, kept on the
+/// device alone for an ignored file in it (the web deleted it), is left
+/// untouched. Such a folder renamed by the engine (a step added after
+/// the run) is reported.
+#[test]
+fn seed_408_companion_a_folder_kept_on_the_device_alone_is_untouched() {
+    let header = "device \"Lap\" ntfs -18000";
+    let ops = "web mkdir \"d1\"\n\
+               \"Lap\" create \"d1/Thumbs.db\" c3\n\
+               settle\n\
+               web delete \"d1\"\n\
+               settle";
+    let t = run(&scenario(header, ops), Mutant::None);
+    let s = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        s.devices["Lap"]
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Device("d1".into()))
+            .map(String::as_str),
+        Some("kept_for_ignored"),
+        "{:?}",
+        s.devices["Lap"].listed
+    );
+    let mut wrong = t.clone();
+    let mut renamed = s.clone();
+    let d = renamed.devices.get_mut("Lap").expect("device");
+    d.tree = edited(&d.tree, |tree| {
+        tree.entries = std::mem::take(&mut tree.entries)
+            .into_iter()
+            .map(|(p, k)| (p.replacen("d1", "D1", 1), k))
+            .collect();
+    });
+    wrong.steps.push(hearth_sync_model::trace::Step::new(
+        Event::Engine {
+            device: "Lap".into(),
+            action: hearth_sync_model::trace::EngineAction::Disk("rename d1 D1".into()),
+        },
+        renamed,
+    ));
+    assert!(
+        reported(&wrong, Guarantee::I10, "left untouched"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 1137's companion: the `kept_for_ignored` listing is asked only
+/// where Hearth holds in the deleted folder something this device does
+/// not sync. Where it does (an ignored name), the folder made again
+/// without the listing is reported.
+#[test]
+fn seed_1137_companion_a_folder_back_for_an_ignored_file_is_listed() {
+    let header = "device \"Phone-1\" ext4 +3600";
+    let ops = "web mkdir \"d1\"\n\
+               web create \"d1/Thumbs.db\" c8\n\
+               \"Phone-1\" create \"d1/n2\" c9\n\
+               settle\n\
+               \"Phone-1\" delete \"d1\"\n\
+               settle";
+    passes(header, ops);
+    let wrong = last_settled_changed(&scenario(header, ops), |s| {
+        s.devices
+            .get_mut("Phone-1")
+            .expect("device")
+            .listed
+            .retain(|_, why| why != "kept_for_ignored");
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "listed as kept_for_ignored"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 2621's companion: a `denied` listing does not keep a deleted
+/// folder on Hearth, but a name this device cannot hold does (R21 part
+/// 3). The folder's delete sent all the same (a step added after the
+/// run, taking the folder and the file with it off Hearth) is reported.
+#[test]
+fn seed_2621_companion_a_folder_holding_what_the_device_cannot_hold_stays() {
+    let header = "device \"Lap\" ntfs +19800";
+    let ops = "web mkdir \"d1\"\n\
+               web create \"d1/a:b\" c5\n\
+               settle\n\
+               \"Lap\" delete \"d1\"\n\
+               settle";
+    passes(header, ops);
+    let t = run(&scenario(header, ops), Mutant::None);
+    let end = &t.steps.last().expect("a step").after;
+    let id = end.server.tree.id_at("d1").expect("d1 stays on Hearth");
+    let mut gone = end.clone();
+    gone.server.tree = edited(&gone.server.tree, |tree| {
+        tree.entries.retain(|p, _| !p.starts_with("d1"));
+        tree.ids.retain(|p, _| !p.starts_with("d1"));
+    });
+    let mut wrong = t.clone();
+    wrong.steps.push(hearth_sync_model::trace::Step::new(
+        Event::Engine {
+            device: "Lap".into(),
+            action: hearth_sync_model::trace::EngineAction::Request(
+                hearth_sync_model::trace::Request {
+                    kind: hearth_sync_model::trace::RequestKind::Write(
+                        hearth_sync_model::trace::Write {
+                            op: hearth_sync_model::trace::WriteOp::DeleteFolder,
+                            path: "d1".into(),
+                            entry: Some(id),
+                            condition: None,
+                            before: None,
+                            epochs: None,
+                        },
+                    ),
+                    outcome: hearth_sync_model::trace::Outcome::Done,
+                },
+            ),
+        },
+        gone,
+    ));
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I3,
+            "leave on Hearth what this device does not sync"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
