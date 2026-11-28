@@ -248,11 +248,11 @@ impl History {
         // A file is in use only while the disk has a file at that path
         // (the person may delete it or make it a folder; 3.10 speaks of
         // the file the disk reports).
+        // (A root that is away hides its disk; the file is not gone.)
         self.in_use.retain(|(device, path), _| {
-            after
-                .devices
-                .get(device)
-                .is_some_and(|d| has_file(&d.tree, path))
+            after.devices.get(device).is_some_and(|d| {
+                d.root != crate::trace::RootState::Present || has_file(&d.tree, path)
+            })
         });
         match event {
             Event::Admin(AdminOp::Refuse { path, code }) => {

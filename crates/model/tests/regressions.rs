@@ -28,7 +28,7 @@ use common::{Mutant, run};
 use hearth_sync_model::check::{CheckConfig, Guarantee, Violation, check_trace};
 use hearth_sync_model::scenario::Scenario;
 use hearth_sync_model::trace::{Event, Shared, Snapshot, Trace};
-use hearth_sync_model::tree::PathTree;
+use hearth_sync_model::tree::{Kind, PathTree};
 
 /// The scenario of a regression: `header` holds its device and mount
 /// lines, `ops` what happens.
@@ -1738,6 +1738,28 @@ fn seed_10717_an_edit_under_a_name_hearth_refuses_is_not_sent() {
         hearth_sync_model::check::Guarantee::I10,
         "true of this item"
     ));
+    // And the narrowed version rule itself (the review of 2026-11-28,
+    // note 22): renamed to a name Hearth takes, the edit goes up, and
+    // Hearth's old content back at the old name is reported.
+    let sent = ops.replace("back\\\\slash", "ok");
+    assert_ne!(sent, ops);
+    let wrong = last_settled_changed(&scenario(header, &sent), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "n1".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c1".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("n1".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I7, "content c1 gone"),
+        "{}",
+        all_found(&wrong)
+    );
 }
 
 /// The review's finding 7 (a fault of the merge, its scenario failing
@@ -6269,7 +6291,7 @@ fn sim_seed_43_a_name_clash_ends_with_its_reason() {
         Mutant::None,
     );
     let last = &t.steps.last().expect("a step").after;
-    assert!(last.server.tree.get("kk").is_some_and(|k| k.is_folder()));
+    assert!(last.server.tree.get("kk").is_some_and(Kind::is_folder));
 }
 
 /// Its companion: while Desk still holds `K\u{212a}`, Hearth's `kk` waits,
@@ -6313,5 +6335,52 @@ fn sim_seed_43_companion_while_the_clash_holds_the_item_waits() {
         reported(&t, Guarantee::I10, "not written by this device"),
         "{}",
         all_found(&t)
+    );
+}
+
+/// Seed 3430 (I3 reported wrongly; a checker fault of plan 4.3's rule).
+/// Hearth refuses writes at `d1/n2`; Lap's person moves it into Team and
+/// deletes it there, and then moves `d1` into Team too. The rows moved
+/// with `d1` were taken from the synced tree, `d1/n2`'s among them,
+/// whose item its person had already deleted; its delete, sent later, is
+/// the person's. Only the rows of what the disk holds there move.
+#[test]
+fn seed_3430_a_row_whose_item_is_deleted_does_not_move_with_its_folder() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 3430
+device "Lap" ntfs +3600
+mount "Team" trash=no versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "d1/n2" c2
+admin refuse "d1/n2" locked
+"Lap" rename "d1/n2" "Team/n2"
+"Lap" delete "Team/n2"
+"Lap" rename "d1" "Team/d9"
+web rename "d1" "d10"
+settle
+"#,
+    );
+}
+
+/// Seed 2222 (I10 reported wrongly; a checker fault found with the
+/// review's finding 11): a file in use on a disk whose root then went
+/// away was taken for gone, its listing for untrue. A root that is away
+/// hides its disk; the file is in use still.
+#[test]
+fn seed_2222_a_file_in_use_stays_in_use_while_its_root_is_away() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 2222
+device "Lap" ntfs +0
+---
+web mkdir "d3"
+"Lap" create "d3/n2" c6
+fault "Lap" in-use "d3/n2"
+fault "Lap" root-vanish
+web edit "d3/n2" c9
+settle
+"#,
     );
 }

@@ -62,6 +62,16 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// A file's modification time (microseconds), 0 for a folder: what
+    /// names a conflict copy (3.5.1, R11), and nothing else.
+    #[must_use]
+    pub fn mtime(&self) -> i64 {
+        match self {
+            Kind::File { mtime, .. } => *mtime,
+            Kind::Folder => 0,
+        }
+    }
+
     /// The content hash of a file, `None` for a folder.
     #[must_use]
     pub fn hash(&self) -> Option<&Hash> {

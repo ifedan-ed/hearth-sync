@@ -1404,7 +1404,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             }
             if let Some(paths) = in_use.get_mut(device) {
                 // (Only while the disk has the file: 3.10.)
-                if let Some(d) = step.after.device(device) {
+                if let Some(d) = step.after.device(device)
+                    && d.root == RootState::Present
+                {
                     paths.retain(|p| crate::listing::has_file(&d.tree, p));
                 }
                 pending.extend(changes.under(paths));

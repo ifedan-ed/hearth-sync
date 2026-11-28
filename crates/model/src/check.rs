@@ -263,12 +263,17 @@ pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
                     && !crate::scenario::is_external_kind(&vb.kind)
                     && let Some(dv) = before.device(d)
                 {
+                    // The rows of what the disk holds there: a row whose
+                    // item its person already deleted (its delete still
+                    // to be sent) moved nowhere (seed 3430).
                     let from = nfc_path(from);
+                    let on_disk: BTreeSet<String> =
+                        dv.tree.entries.keys().map(|p| nfc_path(p)).collect();
                     let ids = dv
                         .synced
                         .ids
                         .iter()
-                        .filter(|(p, _)| is_within(p, &from))
+                        .filter(|(p, _)| is_within(p, &from) && on_disk.contains(*p))
                         .map(|(_, id)| (*id, b.clone()));
                     moved.entry(d.clone()).or_default().extend(ids);
                 }
@@ -408,10 +413,11 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
             }
             _ => {}
         }
+        // (A root that is away hides its disk; the file is not gone.)
         in_use.retain(|(device, path)| {
-            step.after
-                .device(device)
-                .is_some_and(|d| crate::listing::has_file(&d.tree, path))
+            step.after.device(device).is_some_and(|d| {
+                d.root != RootState::Present || crate::listing::has_file(&d.tree, path)
+            })
         });
     }
     out

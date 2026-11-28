@@ -1830,11 +1830,11 @@ impl World {
                         .iter()
                         .find(|(id, n)| **id != c.id && n.name == c.original_name)
                         .map(|(id, _)| *id);
-                    let local_mtime = s.server.get(c.id).map_or(0, |n| mtime(&n.kind));
+                    let local_mtime = s.server.get(c.id).map_or(0, |n| n.kind.mtime());
                     s.server.nodes.remove(&c.id);
                     s.device.nodes.remove(&c.id);
                     if let Some(o) = original {
-                        let remote_mtime = s.server.get(o).map_or(0, |n| mtime(&n.kind));
+                        let remote_mtime = s.server.get(o).map_or(0, |n| n.kind.mtime());
                         if local_mtime > remote_mtime {
                             let kind = Kind::File {
                                 hash: c.hash.clone(),
@@ -2005,7 +2005,7 @@ impl World {
                     if let (Listing::NameClash, true, false, Some(n)) =
                         (why, was_listed, s.device.has(id), s.server.get(id).cloned())
                     {
-                        let stamp = Stamp::local(mtime(&n.kind), dev.ctx.utc_offset_secs);
+                        let stamp = Stamp::local(n.kind.mtime(), dev.ctx.utc_offset_secs);
                         let name = conflict_name(&n.name, &dev.ctx.device, stamp, 1, 250);
                         let renamed = Node { name, ..n };
                         for t in [&mut s.server, &mut s.device, &mut s.base] {
@@ -2494,7 +2494,7 @@ impl World {
                         let Some(n) = s.server.get(rival).cloned() else {
                             continue;
                         };
-                        let stamp = Stamp::local(mtime(&n.kind), dev.ctx.utc_offset_secs);
+                        let stamp = Stamp::local(n.kind.mtime(), dev.ctx.utc_offset_secs);
                         // One of the first names is free: the folder
                         // holds fewer entries than there are numbers.
                         let name = (1..=u32::MAX)
@@ -3974,13 +3974,6 @@ impl Change {
                 }
             }
         }
-    }
-}
-
-fn mtime(k: &Kind) -> i64 {
-    match k {
-        Kind::File { mtime, .. } => *mtime,
-        Kind::Folder => 0,
     }
 }
 
