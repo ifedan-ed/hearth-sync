@@ -542,9 +542,11 @@ without trash or versions, possibly arriving later; the review's note
 36: R1's count per mount across two shares, moves between them), a few web
 folders and files, then one to four rounds, each ending in `settle`.
 Wherever a pattern may take away more than fifty files at once (a mass
-delete or overwrite, a folder deleted or made a file by anyone, a
-restore, a replaced root), every device confirms before the round's
-`settle` (seeds 239, 4050; MG1), as many times over as there are
+delete or overwrite, any delete or type change by anyone, on the web,
+a device or the backend, whatever the generator's picture holds there,
+a rename to a name outside sync, a restore, a replaced root), every
+device confirms before the round's `settle` (seeds 239, 4050, 8424;
+MG1), as many times over as there are
 devices, since one device's confirmed burst may pause the next, and
 after bringing every device back online (a pause shows only online:
 seed 7784). A

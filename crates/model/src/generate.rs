@@ -891,6 +891,7 @@ impl Gen {
                                 path: path.clone(),
                                 content: content.clone(),
                             };
+                            self.note_mass_change(&act);
                             apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
                             self.next_id = next;
                             AdminOp::BackendRetype { path, content }
@@ -947,27 +948,22 @@ impl Gen {
     }
 
     /// Whether `act` may take away more files at once than the mass-change
-    /// guard lets go unasked (sync.md 3.11: 50): a folder deleted, replaced
-    /// by a file, or renamed to a name outside sync, by any pattern (seed
-    /// 239: an ordinary delete of a folder that a mass pattern had filled
-    /// paused the device, and nobody confirmed). Then every device
-    /// confirms before the round's `settle`.
+    /// guard lets go unasked (sync.md 3.11: 50): any delete, type change,
+    /// or rename to a name outside sync, by any pattern (seed 239: an
+    /// ordinary delete of a folder that a mass pattern had filled paused
+    /// the device, and nobody confirmed). Then every device confirms
+    /// before the round's `settle`. Whatever the target is in the
+    /// generator's picture: the picture follows its own acts, not the
+    /// merge's outcome, and what it holds for a file or a small folder
+    /// may be a full folder on Hearth or a disk (seeds 4050, 8424). A
+    /// confirmation where no pause waits does nothing, and a pause that
+    /// was not due is itself a finding, so confirming more often than a
+    /// pause comes hides nothing.
     fn note_mass_change(&mut self, act: &Act) {
-        let path = match act {
-            Act::Delete { path } | Act::Retype { path, .. } => path,
-            Act::Rename { from, to } if has_ignored_path(to) => from,
-            _ => return,
-        };
-        let Some(id) = crate::apply::lookup(&self.world, Namespace::Hearth, path) else {
-            return;
-        };
-        // Any folder: the generator's picture follows its own acts, not
-        // the merge's outcome, and a folder it counts small may hold more
-        // on Hearth (seed 4050: a folder another device's edit kept alive
-        // was in it). A confirmation with no pause to answer changes
-        // nothing.
-        if self.world.get(id).is_some_and(|n| n.kind.is_folder()) {
-            self.pending_confirm = true;
+        match act {
+            Act::Delete { .. } | Act::Retype { .. } => self.pending_confirm = true,
+            Act::Rename { to, .. } if has_ignored_path(to) => self.pending_confirm = true,
+            _ => {}
         }
     }
 
@@ -1198,6 +1194,35 @@ mod tests {
                         );
                     }
                     Op::Settle => offline.clear(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Seed 8424: every delete or type change, whatever the picture
+    /// holds at its path, is followed by every device's confirmation
+    /// before the round's `settle`.
+    #[test]
+    fn seed_8424_a_delete_of_anything_is_confirmed() {
+        for seed in 0..3000 {
+            let s = generate(seed, &GenConfig::small());
+            let mut waiting: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for op in &s.ops {
+                match op {
+                    Op::Person {
+                        act: Act::Delete { .. } | Act::Retype { .. },
+                        ..
+                    }
+                    | Op::Admin(AdminOp::BackendDelete { .. } | AdminOp::BackendRetype { .. }) => {
+                        waiting = s.devices.iter().map(|d| d.name.as_str()).collect();
+                    }
+                    Op::Confirm { device } => {
+                        waiting.remove(device.as_str());
+                    }
+                    Op::Settle => {
+                        assert!(waiting.is_empty(), "seed {seed}: {waiting:?} not confirmed");
+                    }
                     _ => {}
                 }
             }
