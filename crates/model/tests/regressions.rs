@@ -3526,3 +3526,20 @@ confirm "Desk"
 settle"#,
     );
 }
+
+/// Seed 11385 (I8 reported). A stand-in fault, in `share_back_on`: two
+/// shares left and the second came back; its return ended every
+/// `no_longer_shared` listing, the first share's too, whose folder stayed
+/// on the device unlisted. Only the returning mount's listing ends.
+#[test]
+fn seed_11385_a_share_that_returns_ends_only_its_own_listing() {
+    passes(
+        r#"device "Phone-1" ext4 +3600
+mount "Team" trash=yes versions=yes perms=1 at-start=yes
+mount "Club" trash=yes versions=yes perms=5 at-start=yes"#,
+        r#"admin share-leave "Team"
+admin share-leave "Club"
+admin share-arrive "Club"
+settle"#,
+    );
+}

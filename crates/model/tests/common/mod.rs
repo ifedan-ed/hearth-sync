@@ -917,7 +917,13 @@ impl World {
                 }
             }
         }
-        d.listed.retain(|_, r| r != "no_longer_shared");
+        // Only this mount's listing ends: another share that left stays
+        // listed while it is gone (seed 11385: the second share's return
+        // took the first's listing with it).
+        let back = nfc(path);
+        d.listed.retain(|at, r| {
+            r != "no_longer_shared" || !matches!(at, ListedAt::Device(p) if nfc(p) == back)
+        });
     }
 
     /// Without its history a device cannot know that a file on its disk
