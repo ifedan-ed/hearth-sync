@@ -36,6 +36,8 @@ struct World {
     time: i64,
     /// Every mount's present epoch ("" in a test that does not look).
     epoch: &'static str,
+    /// `Team`'s present epoch, where it is another storage than home's.
+    team_epoch: Option<&'static str>,
     /// The device's elapsed time (`DeviceView::on_time`), if given.
     on_time: Option<i64>,
 }
@@ -90,7 +92,7 @@ impl World {
                     trash,
                     versions,
                     perms: perms::ALL,
-                    epoch: self.epoch.into(),
+                    epoch: self.team_epoch.unwrap_or(self.epoch).into(),
                 },
             );
         }
@@ -2230,7 +2232,7 @@ fn l_the_epoch_on_every_write() {
             )],
         ),
         Guarantee::I3,
-        "412 `epoch` only for a write that misses",
+        "412 `epoch` only for a write that names an epoch that is not",
     );
     // Broken: the refused write changed what Hearth kept.
     let kept_anyway = World {
@@ -2679,5 +2681,69 @@ fn e36_a_reused_file_id_with_a_new_birth_time_is_a_delete_plus_create() {
         &trace(&start, broken),
         Guarantee::I1,
         "stays deleted on Hearth",
+    );
+}
+
+/// Contract (m), sync-api 8.1 and 18.7's C1-unnamed (the simulator's E37):
+/// "412 `epoch` is answered only when an epoch the request named is not
+/// that storage's present epoch. A storage the write touches whose epoch
+/// it did not name ... is judged by the write's ordinary conditions
+/// only." A move from home into `Team`, another storage, naming home's
+/// present epoch alone: carried out is kept, refused 412 `epoch` is a
+/// finding. Naming a stale epoch beside home's: refused 412 `epoch` is
+/// kept, carried out is a finding.
+#[test]
+fn m_412_epoch_only_for_a_stale_epoch_the_write_named() {
+    let start = World {
+        hearth: vec![("Team", "", 9), ("f", "c1", 1)],
+        disk: vec![("Team", ""), ("f", "c1")],
+        synced: vec![("Team", "", 9), ("f", "c1", 1)],
+        team: Some((true, true)),
+        epoch: "e1",
+        team_epoch: Some("t1"),
+        ..World::default()
+    };
+    let moved = World {
+        hearth: vec![("Team", "", 9), ("Team/f", "c1", 1)],
+        disk: vec![("Team", ""), ("Team/f", "c1")],
+        synced: vec![("Team", "", 9), ("Team/f", "c1", 1)],
+        ..start.clone()
+    };
+    let move_naming = |epochs: &[&str]| {
+        RequestKind::Write(Write {
+            op: WriteOp::Move("Team/f".into()),
+            path: "f".into(),
+            entry: Some(1),
+            condition: Some(version("c1")),
+            before: Some("c1".into()),
+            epochs: Some(epochs.iter().map(|e| (*e).to_string()).collect()),
+        })
+    };
+    let refused = || Outcome::Refused(412, "epoch".into());
+    let only_home = || move_naming(&["e1"]);
+    let with_stale = || move_naming(&["e1", "t0"]);
+    clean(
+        &trace(&start, vec![(sends(only_home()), moved.clone())]),
+        Guarantee::I3,
+    );
+    clean(
+        &trace(
+            &start,
+            vec![(sends_with(with_stale(), refused()), start.clone())],
+        ),
+        Guarantee::I3,
+    );
+    one(
+        &trace(
+            &start,
+            vec![(sends_with(only_home(), refused()), start.clone())],
+        ),
+        Guarantee::I3,
+        "a storage touched but not named",
+    );
+    one(
+        &trace(&start, vec![(sends(with_stale()), moved)]),
+        Guarantee::I3,
+        "a write planned in a past a restore took away",
     );
 }

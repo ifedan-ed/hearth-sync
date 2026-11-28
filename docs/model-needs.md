@@ -170,7 +170,9 @@ for every request that names an entry, that entry's id"):
   as the content hash of the version it names (etags map one to one to
   versions; the runner translates); `epochs` is the `X-Hearth-Epoch`
   header the request carried, as a set of the epochs named, or `None`
-  when it carried none (sync-api 8.1, changelog (l)). New with (l): a
+  when it carried none (sync-api 8.1, changelogs (l) and (m): only a
+  named epoch that is stale earns 412 `epoch`; a storage touched but not
+  named gets the ordinary 412 `precondition`). New with (l): a
   runner must fill it from the request as sent, never from the engine's
   state. An engine built to (l) sends it on every write; one built before
   it sends `None`, and is then judged only where the contract judges a

@@ -40,8 +40,8 @@ use crate::listing::{Facts, History, Listings, Reason};
 use crate::name::nfc;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{
-    Condition, DeviceView, EngineAction, Event, ListedAt, MountView, Outcome, Request, RequestKind,
-    RootState, ServerView, Shared, Snapshot, Trace, Write, WriteOp,
+    Condition, DeviceView, EngineAction, Event, ListedAt, Outcome, Request, RequestKind, RootState,
+    ServerView, Shared, Snapshot, Trace, Write, WriteOp,
 };
 use crate::tree::{EntryId, Hash, Kind, PathTree, base_name, is_within, nfc_path, parent_path};
 
@@ -1022,27 +1022,30 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
     out
 }
 
-/// I3 with the epoch on every write (sync-api 8.1, changelog (l); sync.md
-/// 3.11; the simulator's E30): "a write planned in a past a restore took
-/// away is refused 412 `epoch`, also when its etag is that of the restored
-/// entry", and the refusal "changes nothing".
+/// I3 with the epoch on every write (sync-api 8.1, changelogs (l) and
+/// (m); sync.md 3.11; the simulator's E30 and E37): "a write planned in a
+/// past a restore took away is refused 412 `epoch`, also when its etag is
+/// that of the restored entry", and the refusal "changes nothing".
 ///
 /// A write's epochs are the `X-Hearth-Epoch` it carried ([`Write::epochs`]);
-/// a mount's present epoch is [`MountView::epoch`] in the snapshot before
-/// the step. The storages a write touches are the mount of its path and,
-/// for a move, the mount of its target. Checked:
+/// a storage's present epoch is [`crate::trace::MountView::epoch`] of its mount in the
+/// snapshot before the step. An epoch is given to no other storage or
+/// lineage (6.8), so a named epoch is stale exactly when it is no
+/// storage's present epoch. A storage whose mount is away (a share that
+/// left) keeps the epoch it last had until a restore, which gives every
+/// storage a new one, seen or not. Checked:
 ///
-/// - a write Hearth carried out that carried epochs named the present
-///   epoch of every mount it touches ("The write holds only if every
-///   storage it touches ... has one of the named epochs as its present
-///   epoch");
+/// - a write Hearth carried out that carried epochs named none that is
+///   stale ("412 `epoch` is answered only when an epoch the request named
+///   is not that storage's present epoch");
 /// - a write carried out without epochs came from a device that never
 ///   sent them ("a device that has sent the header once is 428 without
 ///   it, so a client cannot lose the protection by leaving the header out
 ///   once");
-/// - a write refused 412 `epoch` carried epochs and missed the present
-///   epoch of a mount it touches (a refusal for an epoch that is present
-///   is no refusal the contract gives);
+/// - a write refused 412 `epoch` named a stale epoch. A storage the write
+///   touches but did not name is no evidence of a restore and is judged
+///   by the write's ordinary conditions only (changelog (m), C1-unnamed):
+///   a refusal for it is no refusal the contract gives;
 /// - after a 412 `epoch`, the device sends no write that names the epoch
 ///   it was refused for: "it drops the operation, and resyncs every mount
 ///   whose epoch it sent ... before it plans anything there again", and
@@ -1050,13 +1053,19 @@ pub fn check_i3(trace: &Trace) -> Vec<Violation> {
 ///
 /// That a refused write changes nothing is `check_i3`'s rule for every
 /// engine step ("Hearth's files change only at a write Hearth carried
-/// out"), with what Hearth's writes kept. The resync without history that
-/// follows a 412 `epoch` is judged from the restore that made the epoch
-/// stale (`admin restore`, also a restore under a device's write): every
-/// device is held to it from there to the next settled point
-/// (`check_i6`). And an epoch changes nowhere else than at such a restore
-/// or where Hearth found a restore made by hand (`admin restore-found`,
-/// MQ11): [`epochs_renewed_only_by_a_restore`].
+/// out"), with what Hearth's writes kept; that the ordinary conditions
+/// hold for a storage not named is `check_i3`'s too. The resync without
+/// history that follows a 412 `epoch` is judged from the restore that
+/// made the epoch stale (`admin restore`, also a restore under a device's
+/// write): every device is held to it from there to the next settled
+/// point (`check_i6`). And an epoch changes nowhere else than at such a
+/// restore or where Hearth found a restore made by hand (`admin
+/// restore-found`, MQ11): [`epochs_renewed_only_by_a_restore`].
+///
+/// A trace carries one list of epochs per write; a session's start and
+/// its finishing request are judged on that one list (8.1 judges each of
+/// the two lists against its storages, which the trace does not tell
+/// apart).
 #[must_use]
 pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
     let mut out = epochs_renewed_only_by_a_restore(trace);
@@ -1064,15 +1073,36 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
     let mut sent_epochs: BTreeSet<&str> = BTreeSet::new();
     // Per device, the epochs a 412 `epoch` refused it for.
     let mut refused_for: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    // Every storage seen, by its mount's path, with its present epoch.
+    let mut storages: BTreeMap<&str, &str> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
+        let before = trace.before(i);
+        for (path, m) in &before.server.mounts {
+            storages.insert(path.as_str(), m.epoch.as_str());
+        }
+        if matches!(
+            step.event,
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound)
+        ) {
+            // Every storage gets a new epoch; one whose mount is away
+            // gets one nobody sees, so its last epoch is stale from here.
+            let present = &step.after.server.mounts;
+            storages.retain(|path, _| present.contains_key(*path));
+            continue;
+        }
         let Some((dev, request)) = request(&step.event) else {
             continue;
         };
         let RequestKind::Write(w) = &request.kind else {
             continue;
         };
-        let before = trace.before(i);
-        let missing = stale_epochs(w, &before.server);
+        let stale: Vec<&str> = w
+            .epochs
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|e| !storages.values().any(|now| now == e))
+            .collect();
         let mut report = |expected: &str, found: String| {
             out.push(violation(
                 Guarantee::I3,
@@ -1093,9 +1123,9 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
         }
         let carried = matches!(request.outcome, Outcome::Done | Outcome::AnswerLost);
         match (&w.epochs, carried) {
-            (Some(_), true) if !missing.is_empty() => report(
+            (Some(_), true) if !stale.is_empty() => report(
                 "a write planned in a past a restore took away refused 412 `epoch` (sync-api 8.1, changelog (l))",
-                format!("carried out without the present epoch of {missing:?}"),
+                format!("carried out naming the stale epochs {stale:?}"),
             ),
             (None, true) if sent_epochs.contains(dev) => report(
                 "a device that has sent `X-Hearth-Epoch` once refused 428 without it (sync-api 8.1)",
@@ -1104,21 +1134,13 @@ pub fn check_i3_epochs(trace: &Trace) -> Vec<Violation> {
             _ => {}
         }
         if matches!(&request.outcome, Outcome::Refused(412, code) if code == "epoch") {
-            if w.epochs.is_none() || missing.is_empty() {
+            if stale.is_empty() {
                 report(
-                    "412 `epoch` only for a write that misses the present epoch of a storage it touches (sync-api 8.1)",
+                    "412 `epoch` only for a write that names an epoch that is not its storage's present one; a storage touched but not named is judged by the ordinary conditions (sync-api 8.1, changelog (m))",
                     format!("refused with epochs {:?}", w.epochs),
                 );
             }
-            if let Some(epochs) = &w.epochs {
-                let present = present_epochs(w, &before.server);
-                refused_for.entry(dev).or_default().extend(
-                    epochs
-                        .iter()
-                        .filter(|e| !present.contains(e.as_str()))
-                        .map(String::as_str),
-                );
-            }
+            refused_for.entry(dev).or_default().extend(stale);
         }
         if w.epochs.is_some() {
             sent_epochs.insert(dev);
@@ -1168,43 +1190,6 @@ fn epochs_renewed_only_by_a_restore(trace: &Trace) -> Vec<Violation> {
         }
     }
     out
-}
-
-/// The mounts write `w` touches (sync-api 8.1: "that of the mount the
-/// write is in, and for a move or a copy from one storage to another, that
-/// of the other storage too"), as present in `server`.
-fn touched_mounts<'a>(w: &Write, server: &'a ServerView) -> Vec<(&'a String, &'a MountView)> {
-    let mut paths = vec![nfc_path(&w.path)];
-    if let WriteOp::Move(to) = &w.op {
-        paths.push(nfc_path(to));
-    }
-    let mut out: Vec<(&String, &MountView)> = Vec::new();
-    for p in paths {
-        if let Some(m) = server.mount_of(&p)
-            && !out.iter().any(|(path, _)| *path == m.0)
-        {
-            out.push(m);
-        }
-    }
-    out
-}
-
-/// The present epochs of the mounts `w` touches.
-fn present_epochs<'a>(w: &Write, server: &'a ServerView) -> BTreeSet<&'a str> {
-    touched_mounts(w, server)
-        .into_iter()
-        .map(|(_, m)| m.epoch.as_str())
-        .collect()
-}
-
-/// The mounts `w` touches whose present epoch it did not name (all of
-/// them for a write without epochs).
-fn stale_epochs(w: &Write, server: &ServerView) -> Vec<String> {
-    touched_mounts(w, server)
-        .into_iter()
-        .filter(|(_, m)| w.epochs.as_ref().is_none_or(|e| !e.contains(&m.epoch)))
-        .map(|(path, _)| path.clone())
-        .collect()
 }
 
 /// "A person's delete or edit against what they saw is never undone", and
