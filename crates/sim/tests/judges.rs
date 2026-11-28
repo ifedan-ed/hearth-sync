@@ -263,7 +263,7 @@ fn a_persons_move_put_back_is_found() {
 #[test]
 fn an_outside_file_removed_without_the_trash_is_found() {
     let sc = Scenario::parse(
-        "hearth-sync-scenario 1\nseed 3\ndevice \"Lap\" ext4 +0\n\
+        "hearth-sync-scenario 2\nseed 3\ndevice \"Lap\" ext4 +0\n\
          mount \"Ext\" kind=external trash=no versions=no perms=31 at-start=yes\n---\n\
          web create \"Ext/a.txt\" c1\nweb create \"b.txt\" c1\nsettle\n\
          \"Lap\" allow-mount \"Ext\"\nsettle\nrun 30\nweb create \"c.txt\" c2\nsettle\n",

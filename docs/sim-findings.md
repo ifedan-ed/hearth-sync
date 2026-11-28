@@ -25,6 +25,34 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix with model-fix 0211a43 merged
+
+The three sets: named 3 of 438 failing, all listed; quick 9 of 200 (E47,
+MR-E41 and MQ12's seven); determinism 30 seeds, none differed. The model
+judged 120 of the quick set's 200 runs; the judges disagreed 8 times
+(MQ12's seven and MR-E41), the pins CI holds the quick set to (N12).
+
+The adapter follows the model's changes: each mount's kind in the trace
+(`MountView::kind`), the file in use as the model's own fault (`fault <d>
+in-use`, `in-use-end`, which a settle records for every file it closes,
+and the disk's refusal of an engine's call as `DiskRefused`), and its
+scenario format 2 (`kind=` on every mount; the simulator reads 1 and 2
+and writes 2; kinds `team` and `library` are the primary store, as
+`share`). A settle that closes a file in use lets time pass to the
+engine's slow retry, as after a missed change, so a settled device lists
+`in_use` only while the file is in use (`nextcloud/discovery/file-in-use`).
+
+- MQ12 (the model, ruled by the lead; quick 23, 61, 85, 99, 119, 163,
+  165): the model ended a confirmed mass change's approval at another
+  device's unrelated write and counted the approved plan's removals as
+  unconfirmed. The lead: the approved plan's own removals stay confirmed
+  whatever unrelated writes happen meanwhile; an approved item whose
+  content or place changed since the confirmation counts afresh, as does
+  anything outside the plan. With the model's author; the world's R1
+  count now counts a changed item afresh. `target/arch-mc/3.11-seed61.txt`
+  on the worktree (shrunk).
+- MR-E46 is fixed on model-fix and passes here. MR-E41 (seed 43, `seeds/e41-*`) still fails here by the same finding although c10c4c6 is merged: sent back to the lead.
+
 ## On sim-fix with core-fix 95c2e73 merged
 
 The three sets: named 3 of 438 failing, all listed (MR16 1, R21, MQ3);

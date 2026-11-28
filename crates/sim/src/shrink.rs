@@ -185,7 +185,7 @@ mod tests {
     use super::*;
 
     fn sc(text: &str) -> Scenario {
-        Scenario::parse(&format!("{}\n{text}", crate::scenario::HEADER)).expect("parses")
+        Scenario::parse(&format!("{}\n{text}", crate::scenario::HEADER_V1)).expect("parses")
     }
 
     /// Review N26: a mount an op still names below its folder is kept,

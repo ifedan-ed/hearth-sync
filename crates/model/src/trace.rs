@@ -144,6 +144,11 @@ pub struct MountView {
     pub versions: bool,
     /// Rights bits.
     pub perms: u8,
+    /// The storage's kind, as the contract's mounts answer gives it
+    /// (sync-api 4: `home`, `share`, `team`, `library`, `external`,
+    /// `remote`). Plan 4.3 judges a move between mounts by it (Hearth main
+    /// 79c1a8ac); never read from `trash` or `versions` (the lead).
+    pub kind: String,
     /// The present epoch of the mount's storage (sync-api 4 and 6.8): a
     /// value that names the storage and its past together. In a trace
     /// each mount is one storage; a restore gives every storage a new
@@ -323,6 +328,17 @@ pub enum EngineAction {
     /// trash, a rename, a folder made). The snapshot shows its effect;
     /// the text is for people reading a counterexample.
     Disk(String),
+    /// A disk operation on the item at `path` (as on the disk) that the
+    /// disk refused, with the reason: `in_use` where the disk reports the
+    /// file in use by another program (sync.md 3.10: listed "in use" after
+    /// two failures in a row for that reason). Nothing changed on the
+    /// disk.
+    DiskRefused {
+        /// The item's path on the disk.
+        path: String,
+        /// Why: `in_use`.
+        reason: String,
+    },
     /// Anything else the runner wants in the record (a scan, a commit).
     /// Never a request: every request is [`EngineAction::Request`].
     Note(String),

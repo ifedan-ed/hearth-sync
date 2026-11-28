@@ -25,7 +25,19 @@ use std::fmt::Write as _;
 use crate::name::Volume;
 
 /// The first line of every scenario text: the format and its version.
-pub const HEADER: &str = "hearth-sync-scenario 1";
+/// Version 2 gives each mount its kind (`kind=`, sync-api 4: the
+/// contract's mounts answer), which plan 4.3 judges a move between
+/// mounts by (Hearth main 79c1a8ac).
+pub const HEADER: &str = "hearth-sync-scenario 2";
+
+/// The first line of a scenario of version 1, still read: its mounts
+/// have no kind, and every one is a share of the primary store, which is
+/// what that version meant (it knew no external storage).
+pub const HEADER_V1: &str = "hearth-sync-scenario 1";
+
+/// The kinds a mount line may name (sync-api 4, `kind`; `home` is the
+/// person's own storage, never a mount line).
+pub const MOUNT_KINDS: [&str; 5] = ["share", "team", "library", "external", "remote"];
 
 /// One device taking part.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +64,27 @@ pub struct MountSpec {
     /// Whether it exists when the run starts (else it arrives later by
     /// [`AdminOp::ShareArrive`]).
     pub at_start: bool,
+    /// The storage's kind as the contract's mounts answer gives it (one
+    /// of [`MOUNT_KINDS`]): `external` and `remote` are outside the
+    /// primary store (plan 4.3: a move to or from one is a copy and a
+    /// delete), never read from `trash` or `versions`.
+    pub kind: String,
+}
+
+impl MountSpec {
+    /// Whether the mount's storage is outside Hearth's primary store
+    /// (sync-api 4: `external`, `remote`).
+    #[must_use]
+    pub fn is_external(&self) -> bool {
+        is_external_kind(&self.kind)
+    }
+}
+
+/// Whether a mount of contract kind `kind` is outside the primary store
+/// (sync-api 4: `external`, `remote`; plan 4.3).
+#[must_use]
+pub fn is_external_kind(kind: &str) -> bool {
+    matches!(kind, "external" | "remote")
 }
 
 /// Who acts: a person on one device, or a person on Hearth's web app
@@ -211,6 +244,12 @@ pub enum FaultOp {
     DiskFull(u32),
     /// Permission denied on this path (locally).
     Deny(String),
+    /// From now on the disk reports the file at this path in use by
+    /// another program (sync.md 3.10, "File in use"; 7.3: "a file locked
+    /// by another program"), until `InUseEnd` of the same path.
+    InUse(String),
+    /// The other program lets the file at this path go.
+    InUseEnd(String),
     /// The device's clock moves by this many seconds.
     Skew(i64),
     /// The n-th download's bytes are altered in flight.
@@ -336,12 +375,13 @@ impl Scenario {
         for m in &self.mounts {
             let _ = writeln!(
                 out,
-                "mount {} trash={} versions={} perms={} at-start={}",
+                "mount {} trash={} versions={} perms={} at-start={} kind={}",
                 quote(&m.path),
                 yes(m.trash),
                 yes(m.versions),
                 m.perms,
-                yes(m.at_start)
+                yes(m.at_start),
+                m.kind
             );
         }
         let _ = writeln!(out, "---");
@@ -362,10 +402,11 @@ impl Scenario {
             let t = l.trim();
             !t.is_empty() && !t.starts_with('#')
         });
-        match lines.next() {
-            Some((_, l)) if l.trim() == HEADER => {}
+        let version = match lines.next() {
+            Some((_, l)) if l.trim() == HEADER => 2,
+            Some((_, l)) if l.trim() == HEADER_V1 => 1,
             _ => return Err(format!("line 1: expected {HEADER:?}")),
-        }
+        };
         let mut sc = Scenario {
             seed: 0,
             devices: Vec::new(),
@@ -395,7 +436,8 @@ impl Scenario {
                     utc_offset_secs: off.parse().map_err(|_| at(format!("bad offset {off:?}")))?,
                 }),
                 ["mount", path, rest @ ..] => {
-                    sc.mounts.push(parse_mount(path, rest).map_err(at)?);
+                    sc.mounts
+                        .push(parse_mount(path, rest, version).map_err(at)?);
                 }
                 _ => return Err(at(format!("unexpected {line:?} before ---"))),
             }
@@ -469,6 +511,8 @@ pub fn op_text(op: &Op) -> String {
                 FaultOp::Crash(n) => format!("fault {d} crash {n}"),
                 FaultOp::DiskFull(n) => format!("fault {d} disk-full {n}"),
                 FaultOp::Deny(p) => format!("fault {d} deny {}", quote(p)),
+                FaultOp::InUse(p) => format!("fault {d} in-use {}", quote(p)),
+                FaultOp::InUseEnd(p) => format!("fault {d} in-use-end {}", quote(p)),
                 FaultOp::Skew(s) => format!("fault {d} skew {s:+}"),
                 FaultOp::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 FaultOp::RootVanish => format!("fault {d} root-vanish"),
@@ -486,13 +530,15 @@ pub fn op_text(op: &Op) -> String {
     }
 }
 
-fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
+fn parse_mount(path: &str, rest: &[&str], version: u8) -> Result<MountSpec, String> {
     let mut m = MountSpec {
         path: path.to_string(),
         trash: true,
         versions: true,
         perms: 31,
         at_start: true,
+        // Version 1 knew only the primary store's shares ([`HEADER_V1`]).
+        kind: "share".into(),
     };
     let mut seen = Vec::new();
     for kv in rest {
@@ -509,13 +555,24 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
             "versions" => m.versions = flag()?,
             "perms" => m.perms = v.parse().map_err(|_| format!("bad perms {v:?}"))?,
             "at-start" => m.at_start = flag()?,
+            "kind" if version >= 2 => {
+                if !MOUNT_KINDS.contains(&v) {
+                    return Err(format!("unknown mount kind {v:?}"));
+                }
+                m.kind = (*v).to_string();
+            }
             _ => return Err(format!("unknown mount key {k:?}")),
         }
         seen.push(k);
     }
     // One explicit setting per thing: every key must be written.
-    for k in ["trash", "versions", "perms", "at-start"] {
-        if !seen.contains(&k) {
+    let keys: &[&str] = if version >= 2 {
+        &["trash", "versions", "perms", "at-start", "kind"]
+    } else {
+        &["trash", "versions", "perms", "at-start"]
+    };
+    for k in keys {
+        if !seen.contains(k) {
             return Err(format!("mount needs {k}="));
         }
     }
@@ -593,6 +650,8 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
                 ["crash", n] => FaultOp::Crash(num(n)?),
                 ["disk-full", n] => FaultOp::DiskFull(num(n)?),
                 ["deny", p] => FaultOp::Deny((*p).to_string()),
+                ["in-use", p] => FaultOp::InUse((*p).to_string()),
+                ["in-use-end", p] => FaultOp::InUseEnd((*p).to_string()),
                 ["skew", s] => FaultOp::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
                 ["corrupt", n] => FaultOp::Corrupt(num(n)?),
                 ["root-vanish"] => FaultOp::RootVanish,
@@ -734,6 +793,7 @@ mod tests {
                 versions: true,
                 perms: 1,
                 at_start: false,
+                kind: "external".into(),
             }],
             ops: vec![
                 Op::Person {

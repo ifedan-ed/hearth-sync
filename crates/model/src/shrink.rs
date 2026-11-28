@@ -226,7 +226,7 @@ fn rename_everywhere(s: &Scenario, from: &str, to: &str) -> Scenario {
                 }
             },
             Op::Fault {
-                fault: FaultOp::Deny(p),
+                fault: FaultOp::Deny(p) | FaultOp::InUse(p) | FaultOp::InUseEnd(p),
                 ..
             } => fix(p),
             Op::Admin(

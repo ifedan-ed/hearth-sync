@@ -4,7 +4,7 @@
 # ask`), synced once the person allows it. The world's judge `edge` holds
 # the delete of the home half until Hearth has the contents in the
 # external mount.
-hearth-sync-scenario 1
+hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
 mount "Ext" kind=external trash=no versions=no perms=31 at-start=yes

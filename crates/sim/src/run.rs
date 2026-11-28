@@ -364,6 +364,9 @@ struct Device {
     /// a settle lifts it, the watcher reports the change of permissions
     /// there, as inotify's `IN_ATTRIB` and its kin do.
     denied_paths: Vec<String>,
+    /// The paths `fault in-use` holds open, in order, so a settle can say
+    /// which it closes (the model's `in-use-end`).
+    in_use_paths: Vec<String>,
     /// Joins Hearth carried out for this device while it was away, to be
     /// judged with its next step.
     joined: Vec<Logged>,
@@ -629,6 +632,7 @@ impl<'r> World<'r> {
                     lost_database: false,
                     lose_database_at_death: false,
                     denied_paths: Vec::new(),
+                    in_use_paths: Vec::new(),
                     joined: Vec::new(),
                     witness: Witness::default(),
                     armed: Vec::new(),
@@ -1059,6 +1063,13 @@ impl<'r> World<'r> {
             });
         }
         let after_files = self.devices[d].disk.files();
+        for path in self.devices[d].disk.take_refused_in_use() {
+            self.record(SimEvent::DiskRefused {
+                device: name.clone(),
+                path: path.display(),
+                reason: "in_use".to_owned(),
+            });
+        }
         let disk_changed = self.record_disk(d, &before_files, &after_files);
         if logged.is_empty() && !disk_changed && before_obs != self.devices[d].obs {
             self.record(SimEvent::Note {
@@ -1637,6 +1648,7 @@ impl<'r> World<'r> {
                 if applied {
                     self.person_names.extend(judge::person_file_name(act));
                     self.excuse_moves(op);
+                    self.note_item_changed(side, act);
                 }
                 self.record(SimEvent::Person {
                     side: side.clone(),
@@ -1701,6 +1713,25 @@ impl<'r> World<'r> {
                 if let Some(detail) = self.unmet(e) {
                     self.find(Judge::Run, None, found("expect", detail));
                 }
+            }
+        }
+    }
+
+    /// A person's change of an item's content or place, for the world's
+    /// R1 count (MQ12: an approved item changed since its confirmation
+    /// counts afresh): the web's reaches every device, a device's its own.
+    fn note_item_changed(&mut self, side: &Side, act: &Act) {
+        let paths: Vec<&String> = match act {
+            Act::Edit { path, .. } | Act::Retype { path, .. } | Act::Delete { path } => vec![path],
+            Act::Rename { from, to } => vec![from, to],
+            _ => return,
+        };
+        for dev in &mut self.devices {
+            if matches!(side, Side::Device(n) if *n != dev.spec.name) {
+                continue;
+            }
+            for p in &paths {
+                dev.witness.item_changed(p);
             }
         }
     }
@@ -2594,6 +2625,14 @@ impl<'r> World<'r> {
                 dev.witness
                     .blocked(p, files_below(&dev.disk, p), judge::Blocked::InUse);
                 dev.disk.hold_open(keys);
+                if !dev.in_use_paths.contains(p) {
+                    dev.in_use_paths.push(p.clone());
+                }
+            }
+            Fault::InUseEnd(p) => {
+                let keys = path_keys(&dev.disk, p);
+                dev.disk.close(&keys);
+                dev.in_use_paths.retain(|x| x != p);
             }
             Fault::Bitrot(n) => {
                 let at = dev.disk.reads() + u64::from((*n).max(1));
@@ -2811,10 +2850,27 @@ impl<'r> World<'r> {
     /// What a settle lifts on every device: the disk's denials and files
     /// held open, Hearth's refusals of the device, the lack of network.
     fn lift_device_conditions(&mut self) {
+        let mut closed = Vec::new();
         for dev in &mut self.devices {
             dev.disk.faults.denied.clear();
             dev.disk.faults.read_only.clear();
             dev.disk.faults.in_use.clear();
+            let was_open = std::mem::take(&mut dev.in_use_paths);
+            if !was_open.is_empty() {
+                // Nothing tells the engine a file was closed: it tries the
+                // item again on its slow timer (3.10), and the settle lets
+                // time pass to that retry, as to the periodic scan after a
+                // missed change (the model: a settled device lists `in_use`
+                // only while the file is in use).
+                let slow = i64::try_from(dev.cfg.problem_retry_s)
+                    .unwrap_or(i64::MAX / 2)
+                    .saturating_mul(1_000_000_000);
+                let until = self.time.now_ns().saturating_add(slow.saturating_add(1));
+                dev.missed_until = Some(dev.missed_until.map_or(until, |t| t.max(until)));
+            }
+            for p in was_open {
+                closed.push((dev.spec.name.clone(), p));
+            }
             // Permissions given back are a change the disk reports (the
             // item's attributes changed); a file another program closes
             // is not, and waits for the engine's own slow retry.
@@ -2838,6 +2894,14 @@ impl<'r> World<'r> {
             }
             dev.quiet = false;
             dev.waited = false;
+        }
+        // Every file another program held open is closed: an event of the
+        // trace, as the scenario's own `in-use-end` is.
+        for (device, path) in closed {
+            self.record(SimEvent::Fault {
+                device,
+                fault: Fault::InUseEnd(path),
+            });
         }
     }
 

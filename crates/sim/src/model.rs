@@ -87,7 +87,6 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         Fault::Throttle(n) | Fault::Unavailable(n) | Fault::Draining(n) => vec![Fault::Drop(*n)],
         Fault::ServerError(n) => vec![Fault::LoseAnswer(*n)],
         Fault::Bitrot(n) => vec![Fault::Corrupt(*n)],
-        Fault::InUse(p) => vec![Fault::Deny(p.clone())],
         // A race is told to the model as the person's acts it makes, when
         // it makes them (`SimEvent::Person`); the watcher's lateness is
         // the engine's affair. A clean reboot loses nothing and shows only
@@ -610,6 +609,17 @@ impl Recorder for TraceRecorder {
                 },
                 world,
             ),
+            SimEvent::DiskRefused {
+                device,
+                path,
+                reason,
+            } => self.push(
+                mt::Event::Engine {
+                    device,
+                    action: mt::EngineAction::DiskRefused { path, reason },
+                },
+                world,
+            ),
             SimEvent::Disk { device, what } => self.push(
                 mt::Event::Engine {
                     device,
@@ -686,6 +696,8 @@ fn model_fault_op(f: &Fault) -> Option<ms::FaultOp> {
         Fault::Crash(n) => ms::FaultOp::Crash(n),
         Fault::DiskFull(n) => ms::FaultOp::DiskFull(n),
         Fault::Deny(p) => ms::FaultOp::Deny(p),
+        Fault::InUse(p) => ms::FaultOp::InUse(p),
+        Fault::InUseEnd(p) => ms::FaultOp::InUseEnd(p),
         Fault::Skew(s) => ms::FaultOp::Skew(s),
         Fault::Corrupt(n) => ms::FaultOp::Corrupt(n),
         Fault::RootVanish => ms::FaultOp::RootVanish,
@@ -841,6 +853,8 @@ fn snapshot(
                 versions: m.versions,
                 // The five rights bits of sync-api.md 5.2.
                 perms: u8::try_from(m.perms & 0x1f).unwrap_or(0x1f),
+                // The contract's word, as the mounts answer gives it.
+                kind: m.kind.clone(),
                 // Every mount's storage has an epoch (the server's
                 // invariant); one per storage, and one storage per mount
                 // here.
@@ -1233,9 +1247,8 @@ fn listing_code(
         // "Hearth refused for another reason (its code is in the text)":
         // the device's own refusal is `Denied` since core-fix b160360.
         ProblemKind::Refused => "refused:forbidden".into(),
-        // The disk's refusal; the model has no word for a file in use and
-        // reads the `in-use` fault as its `deny` (`model_faults`).
-        ProblemKind::Denied | ProblemKind::InUse => "denied".into(),
+        ProblemKind::Denied => "denied".into(),
+        ProblemKind::InUse => "in_use".into(),
         ProblemKind::ScanUnavailable => "refused:scan_unavailable".into(),
         ProblemKind::HoldsListed => "holds_listed".into(),
         ProblemKind::MountGone => "no_longer_shared".into(),

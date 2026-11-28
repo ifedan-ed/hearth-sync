@@ -4,7 +4,7 @@
 # holds every content (the world's judge `edge`). A second device follows
 # the move: its copy in the external mount goes to the computer's trash
 # (R52: a removal reported `deleted`), and the contents arrive in home.
-hearth-sync-scenario 1
+hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
 device "Desk" ntfs +3600

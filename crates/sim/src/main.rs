@@ -427,7 +427,46 @@ fn set(
         }
     });
     print_stats(label, first, &st);
-    conclude(args, label, &st.results)
+    let pinned = pinned_counts(args, label, &st);
+    conclude(args, label, &st.results).and(pinned)
+}
+
+/// Review N12: how many runs the model judged, and how many times the
+/// judges disagreed, are held to what a set's caller pins
+/// (`--model-judged-at-least <n>`, `--disagreements-at-most <n>`), so a
+/// change that quietly takes runs away from the second judge, or makes
+/// the judges part, fails the set. Each is checked only when given.
+fn pinned_counts(args: &[String], label: &str, st: &Stats) -> Result<(), Failed> {
+    let mut wrong = Vec::new();
+    if let Some(n) = arg(args, "--model-judged-at-least")? {
+        let n: u64 = n
+            .parse()
+            .map_err(|_| usage(format!("not a count: {n:?}")))?;
+        if st.model_judged < n {
+            wrong.push(format!(
+                "the model judged {} runs, fewer than {n}",
+                st.model_judged
+            ));
+        }
+    }
+    if let Some(n) = arg(args, "--disagreements-at-most")? {
+        let n: usize = n
+            .parse()
+            .map_err(|_| usage(format!("not a count: {n:?}")))?;
+        if st.disagreements.len() > n {
+            wrong.push(format!(
+                "the judges disagreed {} times, more than {n}",
+                st.disagreements.len()
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    for w in &wrong {
+        println!("{label}: {w}");
+    }
+    Err((format!("{label}: {}", wrong.join("; ")), 1))
 }
 
 /// Log lines with each run of lines equal but for their tick (`t123 `)

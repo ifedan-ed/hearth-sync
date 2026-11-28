@@ -116,6 +116,24 @@ fn i10_takes_a_departed_share_away() {
     );
 }
 
+/// R6 (the review of 2026-11-28, finding 10): the person's act inside a
+/// departed share's folder releases nothing else in it. Team leaves while
+/// the device is away; its person deletes `Team/b.txt`; a sync that then
+/// takes `Team/a.txt` away is reported by R6 itself.
+#[test]
+fn i10_takes_a_departed_share_away_after_an_act_inside_it() {
+    bites(
+        Mutant::RemovesDepartedShare,
+        Guarantee::I10,
+        "departed share",
+        &scenario(
+            ONE,
+            "mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+            "web create \"Team/a.txt\" c1\nweb create \"Team/b.txt\" c2\nsettle\nfault \"A\" offline\nadmin share-leave \"Team\"\n\"A\" delete \"Team/b.txt\"\nfault \"A\" online\nsettle",
+        ),
+    );
+}
+
 /// The review's finding 11: a replace recorded as an upload alone, with
 /// no write, changes Hearth's files outside any write.
 #[test]
