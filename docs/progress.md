@@ -2,6 +2,22 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E47, a removal the disk refused (core-fix)
+
+From the simulator (seed e47-a-removal-the-disk-denied-is-not-tried-
+again-when-allowed), the lead's ruling, E39's family: Hearth deleted
+`d3/README` while the disk denied the device that file; the removal was
+refused and listed `denied`, and never tried again, also after the right
+came back and the folder was reported (E39's wake looked at Hearth's
+children of the folder only, and the file is no longer Hearth's). Now a
+read of a folder wakes the device's children listed `denied` too, and the
+slow timer's look on the disk alone (`Engine::wake_denied_writes`, was
+`wake_denied_downloads`) covers a waiting removal at the item's own
+place. No request either way; the listing stays until the removal is
+done. Test `faults::e47_a_denied_removal_is_tried_again_once_the_disk_
+allows_it` (the folder reported, and no event at all; each half fails
+without its part of the fix). No public change.
+
 ## 2026-11-28, late night: finding 15, clippy's pedantic group on core and store (core-fix)
 
 The review's finding 15: AGENTS.md said pedantic was on and it was not.

@@ -1195,9 +1195,9 @@ impl<S: Store> Engine<S> {
             // The slow timer tries again what waits for a lock or a full
             // quota, and nothing else (R25): also an upload for owners
             // whose quota was full (14.2: "until the quota or the usage
-            // changes", which only a write's answer tells). A download the
-            // disk refused is woken only after a look at its folder on the
-            // disk alone finds it open (E39).
+            // changes", which only a write's answer tells). A download or a
+            // removal the disk refused is woken only after a look at its
+            // place on the disk alone finds it open (E39, E47).
             self.quota_full.clear();
             self.read_unread_again();
             let mut b = Vec::new();
@@ -1210,7 +1210,7 @@ impl<S: Store> Engine<S> {
                 }
             }
             self.commit(b)?;
-            self.wake_denied_downloads(env)?;
+            self.wake_denied_writes(env)?;
         }
         Ok(())
     }

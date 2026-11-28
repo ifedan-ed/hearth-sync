@@ -3621,3 +3621,56 @@ fn e45_a_file_moved_within_a_folder_hearth_deleted_goes_with_it() {
         assert_nothing_lost(&w, &[b"c3", b"s"]);
     }
 }
+
+/// E47 from the simulator (seed e47-a-removal-the-disk-denied-is-not-tried-
+/// again-when-allowed), the lead's ruling, as E39 for a removal: Hearth
+/// deletes `d3/README` while the disk denies the device that file. The
+/// removal is refused and listed `denied`, and the file stays. While the
+/// disk still refuses, a slow period passes with nothing done. When the
+/// right comes back, a read of its folder brings the removal; with no
+/// event, the slow timer's look at the place on the disk alone does. No
+/// request either way, and the listing stays until the removal is done.
+#[test]
+fn e47_a_denied_removal_is_tried_again_once_the_disk_allows_it() {
+    for told in [true, false] {
+        let tag = format!("folder reported {told}");
+        let (mut w, mut e) = synced(4701, VolumeRules::MACOS, &[(&["d3", "README"], b"c1")]);
+        w.fs.denied
+            .push(crate::names::LocalPath::from_strs(&["d3", "README"]));
+        w.remote.client_delete(&["d3", "README"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let listed: Vec<_> = e
+            .observe()
+            .expect("ok")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![(crate::tree::ProblemKind::Denied, "d3/README".to_owned())],
+            "{tag}"
+        );
+        assert!(w.fs.exists(&["d3", "README"]), "{tag}");
+        after_one_slow_period(&mut w, &mut e);
+        assert!(w.fs.exists(&["d3", "README"]), "{tag}: still refused");
+        assert_eq!(e.observe().expect("ok").problems.len(), 1, "{tag}");
+        let from = w.remote.log.len();
+        w.fs.denied.clear();
+        if told {
+            e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+                "d3",
+            ])));
+            settle(&mut w, &mut e);
+        } else {
+            after_one_slow_period(&mut w, &mut e);
+        }
+        assert!(!w.fs.exists(&["d3", "README"]), "{tag}: removed");
+        let asked = w.remote.busy_requests_since(from);
+        assert!(asked.is_empty(), "{tag}: no request: {asked:?}");
+        assert_empty(&e.observe().expect("ok").problems);
+        assert_converged(&w, &e);
+        assert_nothing_lost(&w, &[b"c1"]);
+    }
+}
