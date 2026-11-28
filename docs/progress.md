@@ -139,6 +139,163 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+## 2026-11-28, night: finding 41, the containment step is needed (core-fix)
+
+- Review b366666, finding 41, as the lead ruled (a hand-written case
+  first): `local_blocker`'s containment step is kept. A circle through
+  it is broken by its lowest member that holds a wanted name, and only
+  that member's own pass can make the step; when that member is not the
+  node whose Hearth folder sits inside it on disk, its pass sees the
+  circle only by following that node's wait into the folder, which is
+  the step. Test `faults::finding_41_a_circle_through_a_folder_inside_
+  the_one_it_enters_is_broken_by_another_member` (the device holds `a`
+  and `b/p`; Hearth takes `p` out as `a`, puts `b` into it as `z`, and
+  renames the first `a` to `b`): with the step removed nothing moves and
+  the two sides differ at the end; with it, both volumes end as Hearth
+  is, with no request but reads. The random runs had not met the shape (8656fc4's
+  entry). Nothing for the owner now.
+
+## 2026-11-28, night: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Built against the plan
+at Hearth main c609e721 and contract (m) at 8cf3ad8e (no engine change
+for (m)); `CONTRACT` not moved (the lead moves it at the merge).
+
+Proof of 52b8709 (the last code commit): fmt, the whole core and store
+suites, 20,000 cases of every random-run property (26 passed), clippy
+as CI runs it. Earlier commits each had the same proof except where an
+entry below says it failed and what put it right (9b22b91's store
+migration tests, 9b79519; 5c64534's clippy, c5832d4; c5832d4's random
+case, 52b8709).
+
+Done since ebd7f92, each with named tests: the parking folder (fbf9d64),
+the file in use (b160360), E36 (9b22b91, 9b79519), R47 to R51 (5c64534,
+52b8709), contract (m)'s test (17b432a), findings 18 (7711fcc) and 19
+(c5832d4).
+
+Finding 41, measured, not changed: with `local_blocker`'s containment
+step removed (`Blocked::Inside` at its `local_cycle` test), all 26
+random-run properties pass at 20,000 cases and the three circle
+regressions pass (the run on 52b8709's tree). No case that needs the
+step was found. It is kept: removing a guard of the circles on the
+evidence of random runs alone is the owner's or the lead's call (keep,
+as now, or remove as code no test needs). For the lead.
+
+Next, in order:
+
+1. The review's open notes (b366666, docs/reviews/2026-11-27-core.md):
+   20, 22 to 26, 30 to 40, 42 (21 was done with 14; 27, 28 and 29 went
+   with R52's retirement of the holding area). Each needs checking
+   against today's code first.
+2. Finding 15, clippy pedantic for crates/core and crates/store, its own
+   commit: 599 warnings on 52b8709 (`ci/cargo.sh clippy -p
+   hearth-sync-core -p hearth-sync-store --all-targets --locked -- -W
+   clippy::pedantic`): 98 missing `# Errors`, 71 u64 to i64 casts, 104
+   `must_use`, 52 `assert!` on emptiness, 39 i64 to u64 casts, 22
+   `format!` appended, 20 u64 to usize casts, and smaller groups. The
+   casts (the store's codec most) each want a checked conversion or an
+   `#[allow]` with its reason, not a blanket allow.
+3. The final proof: as above, plus the first sync of a million entries
+   measured again with the machine's load (docs/performance.md), and the
+   ready-for-review entry listing every public change for crates/fs,
+   crates/remote, crates/sim and crates/cli (they are in the entries
+   since ebd7f92: `ProblemKind::InUse`, `FakeFs::locked`, `fs::Meta::
+   birth_ns`, `LocalRow::birth_ns`, schema 9, `FakeFs::birth_times`,
+   `mkdir_reusing_id`, `file_id_at`).
+
+Decisions left to the owner: finding 41's step (above); no migration of
+name keys for the thirteen new foldings (docs/decisions.md).
+
+## 2026-11-28, night: R51's step and a listed holder (core-fix)
+
+- Found by c5832d4's 20,000-case run (`random_changes_on_a_case_
+  insensitive_volume`, seed 0), caused by R51's planner change of
+  5c64534 (whose own 20,000 cases, drawn at random, missed it): on NTFS
+  the device deletes `a/f.txt` and makes `a/F.txt`, which the scanner
+  takes for the same file edited (one name here), while Hearth moves the
+  file to `b/F.txt` beside `b/f.txt` (a clash here, listed) and makes a
+  new `a/F.txt`. R51's step in `check_local_target` had the new entry
+  wait for the moved node to step aside; a listed node decides nothing,
+  so the entry was neither downloaded nor listed (I10). Now a listed
+  holder is the clash, as before R51. Regression
+  `props::regression_a_new_entry_onto_the_name_of_a_listed_moved_node`
+  (fails on c5832d4). A run of the same property with finding 41's step
+  removed met the same case (seeds 2), so that run is made again.
+
+## 2026-11-28, evening: finding 19, the case folding (core-fix)
+
+- Review b366666, finding 19: `fold_char` now equals Unicode 18.0.0's
+  simple case folding (statuses C and S) for every scalar value, checked
+  by `names::tests::fold_char_is_the_simple_case_folding_of_the_named_
+  unicode_version` against CaseFolding.txt kept in crates/core/data/. It
+  found thirteen missing mappings (the review's nine and four status S
+  additions after Unicode 15.1); the test fails on 7711fcc with exactly
+  those. No key migration (docs/decisions.md says why; a decision for the
+  owner if an older database must be carried on).
+- Put right with it: clippy's `manual_is_multiple_of` in the store
+  conformance suite (9b22b91's birth times), which failed the CI clippy
+  run of 5c64534's proof (its suite and 20,000-case properties passed).
+
+## 2026-11-28, evening: finding 18, I8 compares places (core-fix)
+
+- Review b366666, finding 18: `guarantees::i8_converged` compared kinds,
+  hashes and the local and remote names, never places, so a node in
+  folder A on the device and B on Hearth passed (the review's S3), and
+  the case-insensitive property, which judges by that check, could not
+  see a node left in the wrong folder. It now requires one place on all
+  three pictures: the local name in NFC equal to Hearth's and to the
+  base's, the local parent equal to the base's, and that parent's Hearth
+  id equal to the remote parent (a mount's root excepted). Test
+  `faults::i8_sees_a_file_in_two_folders` (Hearth's parent, then the
+  base's, moved to `B`: one violation each; it passes on 17b432a's check
+  only for the unchanged observation). Every core test passes on the
+  stricter check, the random-run properties at 20,000 cases with it
+  (the next proof).
+
+## 2026-11-28, evening: contract (m) confirmed with a test (core-fix)
+
+The lead's request: contract (m) at Hearth 8cf3ad8e (the change in
+697a3939) answers 412 `epoch` only for a stale epoch the write named; a
+storage the write touches without naming it gives the ordinary 412
+`precondition` with the entry, which the engine already plans again
+from (E23). Confirmed, nothing changed in the engine:
+`e30::e30_a_move_whose_entry_went_to_another_storage_is_planned_again_
+not_resynced` (the device renames a file while the web moves its entry
+into a share; the device's move, planned on the old picture, is refused;
+the file ends where Hearth put it, one copy on each side, no 412
+`epoch`, no `tree` read). `CONTRACT` moves with the engine's merge (the
+lead's), to 8cf3ad8e or later.
+
+## 2026-11-28, evening: R47 to R51 (core-fix)
+
+Built against the plan at Hearth c609e721; `CONTRACT` not moved.
+
+- R47 (window-busy) held: `rulings_r20_r41::r47_window_busy` (drafted;
+  `big.bin` is now new to the device so the run's one exchange is
+  `f.txt`'s) passes on 9b79519's engine and stands as the ruling's test.
+- R48 held: `rulings_r20_r41::r48_restore_then_news` (a restore to an
+  older content, then the web deletes the file before the device
+  lists: the newer content never leaves the device and ends on Hearth
+  as a new file).
+- R49 held: R21's test (d) continued, in `r21_a_folder_is_not_deleted_
+  on_hearth_over_what_the_device_does_not_sync` (the litter deleted on
+  the web: the folder on both sides, empty, not listed, no delete sent);
+  kept-listed-restart is in `r44_holds_denied`.
+- R50: nothing for the engine.
+- R51, changed in the planner: a synced node the person moved onto the
+  exact name of an entry of Hearth's not in the base was a name clash
+  on both sides whenever that entry was listed (waiting for its name,
+  3.8), and nothing moved. Now 3.5's name wanted twice decides, the
+  listing no reason to stay: a file meeting a folder steps aside on
+  Hearth by a rename of its own entry (`check_local_target` through
+  `Planner::aside_on_hearth`, factored out of `pair`); otherwise the
+  moved node steps aside under a conflict copy's name by a rename of
+  its own entry (`check_remote_target`: `ConflictAsideLocal`, then the
+  move on Hearth by id). Tests (drafted): `r51_seed_562_...` and
+  `r51_waiting_folder_shared` fail on 9b79519; `r51_waiting_near_miss`
+  held.
+
+No public change for crates/fs, crates/remote, crates/sim or crates/cli.
 
 ## 2026-11-28, evening: E36, a folder known by its birth time (core-fix)
 
@@ -170,6 +327,10 @@ option 2, no fallback); `CONTRACT` not moved.
   birth time ignored (the old rule) the first two fail. Store:
   `a_version_8_database_migrates_with_its_birth_times_unread`; the
   conformance suite writes pictures with and without a birth time.
+- Put right in the next commit: the store's migration tests of versions
+  3, 5, 6 and 7 make their older database from a current one and did
+  not drop `local.birth_ns`, so version 9's step met the column already
+  there (9b22b91's store suite failed; the engine was not at fault).
 
 For the owners of crates/fs, crates/remote, crates/sim and crates/cli
 (public changes): `fs::Meta` gains `birth_ns: Option<i64>`; a host's

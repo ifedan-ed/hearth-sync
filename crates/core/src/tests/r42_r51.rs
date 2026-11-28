@@ -613,3 +613,126 @@ fn r46_scan_unavailable_is_a_slow_retry() {
     assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
     assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
 }
+
+/// Hearth's entries under a conflict copy's name, by path.
+fn remote_conflict_names(w: &World) -> Vec<String> {
+    w.remote
+        .files()
+        .into_keys()
+        .filter(|k| k.contains(" (conflict "))
+        .collect()
+}
+
+/// R51, seed 562: Hearth holds a folder `README` and a file `readme`; on
+/// NTFS the folder is synced and the file waits for its name (3.8). The
+/// person renames the folder to `readme` here. Settled: Hearth holds the
+/// folder `readme` (its own entry) and the file under a conflict copy's
+/// name with its content and its id; the device holds both; nothing is
+/// listed and nothing was deleted.
+#[test]
+fn r51_seed_562_a_waiting_file_steps_aside_for_a_folder_renamed_onto_its_name() {
+    let (mut w, mut e) = setup(5621, VolumeRules::WINDOWS);
+    w.remote.client_write(&["README", "in.txt"], b"inside");
+    w.remote.client_write(&["readme"], b"the file");
+    settle(&mut w, &mut e);
+    assert!(
+        listed_at(&e, "readme").contains(&ProblemKind::NameClash),
+        "{:?}",
+        reasons(&e)
+    );
+    let folder = w.remote.id_at(&["README"]).expect("folder");
+    let file = w.remote.id_at(&["readme"]).expect("file");
+    let from = w.remote.log.len();
+    w.fs.rename(&["README"], &["readme"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.id_at(&["readme"]), Some(folder));
+    let copies: Vec<String> = w
+        .remote
+        .files()
+        .into_iter()
+        .filter(|(k, v)| k.contains(" (conflict ") && v == b"the file")
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(copies.len(), 1, "{:?}", w.remote.files());
+    let parts: Vec<&str> = copies[0].split('/').collect();
+    assert_eq!(w.remote.id_at(&parts), Some(file));
+    assert_eq!(
+        w.fs.read_file(&["readme", "in.txt"]).as_deref(),
+        Some(&b"inside"[..])
+    );
+    assert_eq!(w.fs.read_file(&parts).as_deref(), Some(&b"the file"[..]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+    let asked = w.remote.busy_requests_since(from);
+    assert!(!asked.iter().any(|r| r.starts_with("delete")), "{asked:?}");
+    assert_converged(&w, &e);
+}
+
+/// R51 waiting-near-miss: the person renames the folder to `Readme`
+/// instead, a name only this volume holds equal to the file's: Hearth's
+/// folder becomes `Readme`, the file stays `readme` and listed
+/// `name_clash`, and no rename of the file was sent.
+#[test]
+fn r51_waiting_near_miss() {
+    let (mut w, mut e) = setup(5622, VolumeRules::WINDOWS);
+    w.remote.client_write(&["README", "in.txt"], b"inside");
+    w.remote.client_write(&["readme"], b"the file");
+    settle(&mut w, &mut e);
+    let folder = w.remote.id_at(&["README"]).expect("folder");
+    let file = w.remote.id_at(&["readme"]).expect("file");
+    let from = w.remote.log.len();
+    w.fs.rename(&["README"], &["Readme"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.id_at(&["Readme"]), Some(folder));
+    assert_eq!(w.remote.id_at(&["readme"]), Some(file));
+    assert!(
+        listed_at(&e, "readme").contains(&ProblemKind::NameClash),
+        "{:?}",
+        reasons(&e)
+    );
+    let moves = w
+        .remote
+        .busy_requests_since(from)
+        .into_iter()
+        .filter(|r| r == "move")
+        .count();
+    assert_eq!(moves, 1, "{:?}", w.remote.busy_requests_since(from));
+    assert!(remote_conflict_names(&w).is_empty());
+}
+
+/// R51 waiting-folder-shared: Hearth holds a private folder `Taxes` and
+/// a folder `taxes` (shared with another person), which waits on NTFS.
+/// The person renames `Taxes` to `taxes` here. Two entries of Hearth's
+/// are never made one: both exist with their ids, the private one under
+/// a conflict copy's name, nothing of it in `taxes`, no delete sent.
+#[test]
+fn r51_waiting_folder_shared() {
+    let (mut w, mut e) = setup(5623, VolumeRules::WINDOWS);
+    w.remote.client_write(&["Taxes", "mine.txt"], b"private");
+    w.remote.client_write(&["taxes", "shared.txt"], b"shared");
+    settle(&mut w, &mut e);
+    let private = w.remote.id_at(&["Taxes"]).expect("private");
+    let shared = w.remote.id_at(&["taxes"]).expect("shared");
+    let from = w.remote.log.len();
+    w.fs.rename(&["Taxes"], &["taxes"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.id_at(&["taxes"]), Some(shared));
+    assert_eq!(
+        w.remote
+            .files()
+            .keys()
+            .filter(|k| k.starts_with("taxes/"))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec!["taxes/shared.txt".to_owned()]
+    );
+    let copies = remote_conflict_names(&w);
+    assert_eq!(copies.len(), 1, "{:?}", w.remote.files());
+    let folder_of_copy: Vec<&str> = copies[0].split('/').take(1).collect();
+    assert!(copies[0].ends_with("/mine.txt"), "{copies:?}");
+    assert_eq!(w.remote.id_at(&folder_of_copy), Some(private));
+    let asked = w.remote.busy_requests_since(from);
+    assert!(!asked.iter().any(|r| r.starts_with("delete")), "{asked:?}");
+}

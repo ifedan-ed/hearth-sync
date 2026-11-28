@@ -400,3 +400,48 @@ fn moving_names_are_exactly_the_engines_own() {
         assert!(!is_moving_name(name), "{name:?}");
     }
 }
+
+/// R7 and finding 19 (review b366666, S1): `fold_char` is exactly Unicode
+/// simple case folding, the mappings of status C and S of CaseFolding.txt
+/// of the version docs/decisions.md names (18.0.0, the pinned compiler's
+/// tables), and the identity for every other scalar value. The file is
+/// kept in the repository as published (crates/core/data), so the table
+/// can never drift from the one it is named after.
+#[test]
+fn fold_char_is_the_simple_case_folding_of_the_named_unicode_version() {
+    let data = include_str!("../../data/CaseFolding-18.0.0.txt");
+    assert!(data.starts_with("# CaseFolding-18.0.0.txt"));
+    assert_eq!(
+        char::UNICODE_VERSION,
+        (18, 0, 0),
+        "the version the keys are built on"
+    );
+    let mut simple = std::collections::BTreeMap::new();
+    for line in data.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(';').map(str::trim).collect();
+        let (code, status, mapping) = (fields[0], fields[1], fields[2]);
+        if status != "C" && status != "S" {
+            continue;
+        }
+        let from = char::from_u32(u32::from_str_radix(code, 16).expect("hex")).expect("a char");
+        let to = char::from_u32(u32::from_str_radix(mapping, 16).expect("hex")).expect("a char");
+        simple.insert(from, to);
+    }
+    let differ: Vec<String> = (0..=0x10FFFFu32)
+        .filter_map(char::from_u32)
+        .filter(|c| fold_char(*c) != simple.get(c).copied().unwrap_or(*c))
+        .map(|c| {
+            format!(
+                "U+{:04X}: {:04X} not {:04X}",
+                c as u32,
+                fold_char(c) as u32,
+                simple.get(&c).copied().unwrap_or(c) as u32
+            )
+        })
+        .collect();
+    assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
+}

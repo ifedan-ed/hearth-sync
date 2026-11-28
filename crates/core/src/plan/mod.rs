@@ -1972,6 +1972,25 @@ impl<'a> Planner<'a> {
             w.extend(self.merge(&orec, rec)?);
             return Ok(Target::Instead(Decision::Record(w)));
         }
+        // R51, the other half: this entry of Hearth's is not in the base,
+        // and the person moved a synced node onto exactly its name here.
+        // A file meeting a folder steps aside on Hearth by a rename of its
+        // own entry (R11); otherwise the moved node steps aside by its own
+        // decision (`check_remote_target`) and this one waits for it. A
+        // moved node that is itself listed decides nothing; this one is
+        // then the clash below, listed with it.
+        if me_remote_only
+            && orec.synced.is_some()
+            && !self.problems.contains_key(&o)
+            && o_name.as_deref() == Some(place.name.as_str())
+            && view::base_place(&orec).as_ref() != Some(place)
+        {
+            let o_folder = orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+            if o_folder && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::File) {
+                return Ok(Target::Instead(self.aside_on_hearth(rec)?));
+            }
+            return Ok(Target::Wait(Some(o)));
+        }
         if self.problems.contains_key(&o) {
             // Its holder cannot move (it is listed): this one cannot either.
             return Ok(self.clash(
@@ -2022,6 +2041,10 @@ impl<'a> Planner<'a> {
         let Some(parent) = rp.parent else {
             return Ok(None);
         };
+        // The wait `move_local` itself answers for such a node. Another
+        // member's pass follows the circle through it only by this step;
+        // when that member is the one to step aside, nothing else breaks
+        // the circle (finding 41, `faults::finding_41_...`).
         if rec.local.is_some() && self.local_cycle(n, Some(parent))? {
             return Ok(Some((parent, Blocked::Inside)));
         }
@@ -2625,6 +2648,29 @@ impl<'a> Planner<'a> {
             {
                 return Ok(Target::Instead(Decision::Record(self.merge(rec, &orec)?)));
             }
+            // R51: the person moved this node onto the exact name of an
+            // entry of Hearth's that is not in the base (one Hearth made
+            // meanwhile, or one that waits here for its name, 3.8, and is
+            // listed for it). Two entries of Hearth's want one name, and
+            // are never made one: a file meeting a folder steps aside on
+            // Hearth by a rename of its own entry (R11), by its own
+            // decision (`check_local_target`), and this folder waits for
+            // it; otherwise this node steps aside under a conflict copy's
+            // name, by a rename of its own entry (here, then on Hearth by
+            // its id). Its listing is no reason to stay: on Hearth it is an
+            // entry like any other.
+            if o_remote_only && rec.synced.is_some() {
+                if self.busy(&o) {
+                    return Ok(Target::Wait(Some(o)));
+                }
+                let me_folder = rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+                if me_folder && or.kind == Kind::File {
+                    return Ok(Target::Wait(Some(o)));
+                }
+                return Ok(Target::Instead(Decision::Op(PlannedOp::new(
+                    OpKind::ConflictAsideLocal,
+                ))));
+            }
             // Its holder cannot move (it is listed): this one cannot either.
             // A holder listed for a lock or a full quota is tried again by
             // the slow timer and may still leave (a circle that Hearth
@@ -2727,25 +2773,32 @@ impl<'a> Planner<'a> {
             (Kind::File, Kind::Folder) => {
                 Ok(aside(local, PlannedOp::new(OpKind::ConflictAsideLocal)))
             }
-            (Kind::Folder, Kind::File) => {
-                let Some(m) = self.mounts.get(&remote.mount) else {
-                    return Ok(Decision::Wait(None));
-                };
-                if !m.perms.allows(Perms::DELETE | Perms::CREATE) {
-                    return Ok(Decision::Problem(
-                        ProblemKind::NameClash,
-                        "a file on Hearth has this folder's name, in a read-only folder".into(),
-                    ));
-                }
-                match file_condition(r) {
-                    Some(c) => Ok(aside(
-                        remote,
-                        PlannedOp::new(OpKind::ConflictAsideRemote).cond(c),
-                    )),
-                    None => Ok(Decision::Wait(None)),
-                }
-            }
+            (Kind::Folder, Kind::File) if remote.node == me => self.aside_on_hearth(remote),
+            (Kind::Folder, Kind::File) => Ok(Decision::Wait(Some(remote.node))),
         }
+    }
+
+    /// Hearth's file steps aside for a folder of its name on the device:
+    /// its own entry is renamed to a conflict copy's name on Hearth (R11),
+    /// with its condition. Listed instead where the mount allows no such
+    /// rename.
+    fn aside_on_hearth(&self, remote: &NodeRecord) -> StoreResult<Decision> {
+        let Some(r) = &remote.remote else {
+            return Ok(Decision::Wait(None));
+        };
+        let Some(m) = self.mounts.get(&remote.mount) else {
+            return Ok(Decision::Wait(None));
+        };
+        if !m.perms.allows(Perms::DELETE | Perms::CREATE) {
+            return Ok(Decision::Problem(
+                ProblemKind::NameClash,
+                "a file on Hearth has this folder's name, in a read-only folder".into(),
+            ));
+        }
+        Ok(match file_condition(r) {
+            Some(c) => Decision::Op(PlannedOp::new(OpKind::ConflictAsideRemote).cond(c)),
+            None => Decision::Wait(None),
+        })
     }
 
     /// The writes that make a local-only node and a Hearth-only node one:
