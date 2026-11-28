@@ -17,7 +17,7 @@ each with its tests:
 - The lead's rule after E33 (world, I8): a folder a device deletes on
   Hearth is one its person took away, or below one. E33's scenario fails
   by it on the unfixed engine; so does E25's archived seed (now E33).
-- R1W as ruled: the world counts R1 from the last confirmation (or a
+- R1W as ruled: the world counts R1 from the last confirmation of that crossing (or a
   new engine's first start), not from a settled point, the approved plan
   excepted; `rulings/r52-mass-delete-arriving-a-few-at-a-time`.
 - The adapter's `recovered` is every file in `recovered/` (MQ9): the ten

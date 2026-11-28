@@ -1439,7 +1439,7 @@ impl<'r> World<'r> {
         dev.lost_database = true;
         dev.witness.restarted(true);
         // A new engine on an empty database starts R1's window afresh.
-        dev.witness.mass_confirmed(&[]);
+        dev.witness.mass_first_start();
         // What the new engine records (nothing) is what its first step is
         // judged against.
         self.observe(d);
