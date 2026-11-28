@@ -314,3 +314,39 @@ fn an_item_under_a_moving_name_after_a_lost_database_goes_to_recovered() {
     );
     assert_converged(&w, &e);
 }
+
+/// Review note 26: a download's bytes so far are flushed only at its end,
+/// so a power cut may lose some of those its progress counts. For a file
+/// whose hash Hearth does not know there is no check to find that: after
+/// a restart its transfer starts again from its first byte, and what
+/// becomes visible is Hearth's content, never the bytes a power cut left.
+#[test]
+fn note_26_an_unchecked_download_cut_by_power_starts_again_from_zero() {
+    let mut w = World::new(2601, VolumeRules::LINUX);
+    w.remote.client_write(&["f.txt"], b"twelve bytes");
+    w.remote.client_set_hash(&["f.txt"], false, false);
+    let mut e = engine_on(MemStore::new());
+    let mut reads = 0;
+    while reads < 2 {
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+        reads = w.remote.log.iter().filter(|r| *r == "read").count();
+    }
+    let ops = e.store().ops().expect("ok");
+    let op = ops
+        .iter()
+        .find(|o| o.kind == crate::tree::OpKind::Download)
+        .expect("a download");
+    let temp = crate::fs::layout::temp_for(op.id).display();
+    let parts: Vec<&str> = temp.split('/').collect();
+    let written = w.fs.read_file(&parts).expect("the temp file");
+    assert_eq!(written, b"twelve b", "two ranges written");
+    // The power cut: the page cache never reached the disk.
+    w.fs.write(&parts, &vec![0u8; written.len()]);
+    let mut e = engine_on(e.into_store());
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["f.txt"]).as_deref(),
+        Some(&b"twelve bytes"[..])
+    );
+    assert_converged(&w, &e);
+}

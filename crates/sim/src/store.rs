@@ -103,6 +103,12 @@ impl Store for SimStore {
     fn problems(&self) -> StoreResult<Vec<ProblemRow>> {
         self.inner.problems()
     }
+    fn problem(
+        &self,
+        subject: &hearth_sync_core::tree::Subject,
+    ) -> StoreResult<Option<ProblemRow>> {
+        self.inner.problem(subject)
+    }
     fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
         self.inner.recovered()
     }

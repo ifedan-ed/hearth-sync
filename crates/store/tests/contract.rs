@@ -51,8 +51,10 @@ struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Scratch {
-        let p =
-            std::env::temp_dir().join(format!("hearth-sync-store-{name}-{}", std::process::id()));
+        // Under the target folder (`CARGO_TARGET_TMPDIR`), never the system's
+        // temporary folder, which is memory on the build server (note 40).
+        let p = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("hearth-sync-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).expect("scratch folder");
         Scratch(p)
@@ -71,7 +73,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 9);
+        assert_eq!(s.schema_version().expect("ok"), 10);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -124,7 +126,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 9);
+    assert_eq!(s.schema_version().expect("ok"), 10);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -158,7 +160,7 @@ fn a_version_1_database_migrates_to_the_current_version() {
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 9);
+    assert_eq!(s.schema_version().expect("ok"), 10);
 }
 
 /// A database of schema version 3 (a mass-change count with no items, as
@@ -197,7 +199,7 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
         .expect("a version 3 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 9);
+    assert_eq!(s.schema_version().expect("ok"), 10);
     let counts = s.mass_counts().expect("ok");
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].count, 12);
@@ -236,7 +238,7 @@ fn a_version_5_database_migrates_with_no_removal_approved() {
         .expect("a version 5 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 9);
+    assert_eq!(s.schema_version().expect("ok"), 10);
     assert!(s.node(NodeId(7)).expect("ok").is_some());
     assert_eq!(s.removal_approval(NodeId(7)).expect("ok"), None);
     let h = hearth_sync_core::ids::Hash::of(b"a");
@@ -283,7 +285,7 @@ fn a_version_6_database_migrates_with_no_swap_members() {
             .expect("a version 6 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 9);
+    assert_eq!(s.schema_version().expect("ok"), 10);
     assert_eq!(s.ops().expect("ok"), vec![op]);
     assert!(s.swap_members(OpId(3)).expect("ok").is_empty());
     let m = SwapMemberRow {
@@ -356,7 +358,7 @@ fn a_version_7_database_migrates_with_its_counts_unread() {
         .expect("a version 7 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 9);
+    assert_eq!(s.schema_version().expect("ok"), 10);
     let counts = s.mass_counts().expect("ok");
     assert_eq!(counts.len(), 1);
     assert_eq!((counts[0].count, counts[0].quiet.clone()), (30, None));
@@ -412,10 +414,74 @@ fn a_version_8_database_migrates_with_its_birth_times_unread() {
             .expect("a version 8 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 9);
+    assert_eq!(s.schema_version().expect("ok"), 10);
     let read = |s: &SqliteStore| s.node(NodeId(1)).expect("ok").and_then(|r| r.local);
     assert_eq!(read(&s), Some(row(None)));
     s.apply(vec![Write::PutLocal(row(Some(1_795_000_000_000_000_000)))])
         .expect("applies");
     assert_eq!(read(&s), Some(row(Some(1_795_000_000_000_000_000))));
+}
+
+/// Schema 10 (review note 22): a database of version 9 keeps the upload
+/// session tag its sessions were started under, taken from its root
+/// marker as version 9 took it, so a session begun before the upgrade is
+/// still aborted under its own id. One without a marker gets none (its
+/// engine draws one at its next start).
+#[test]
+fn a_version_9_database_migrates_with_its_session_tag() {
+    for (name, marker) in [
+        ("migrate-9-10", Some("0123456789abcdef0123456789abcdef")),
+        ("migrate-9-10-none", None),
+    ] {
+        let dir = Scratch::new(name);
+        let path = dir.0.join("state.db");
+        {
+            let mut s = SqliteStore::open(&path).expect("opens");
+            if let Some(m) = marker {
+                s.apply(vec![Write::PutMeta(MetaKey::RootMarker, m.into())])
+                    .expect("applies");
+            }
+        }
+        {
+            let c = rusqlite::Connection::open(&path).expect("opens");
+            c.execute_batch("DELETE FROM meta WHERE key = 'session_tag'; PRAGMA user_version = 9;")
+                .expect("a version 9 database");
+        }
+        let s = SqliteStore::open(&path).expect("migrates");
+        assert_eq!(s.schema_version().expect("ok"), 10);
+        assert_eq!(
+            s.meta(MetaKey::SessionTag).expect("ok").as_deref(),
+            marker.map(|_| "0123456789abcdef"),
+            "{name}"
+        );
+        assert_eq!(s.meta(MetaKey::RootMarker).expect("ok").as_deref(), marker);
+    }
+}
+
+/// Review note 37: a mount whose listing has no generation is not a row
+/// this engine wrote (`put_mount` writes it with every listing): it is
+/// read as corrupt, never as generation 0.
+#[test]
+fn a_listing_without_its_generation_is_a_corrupt_row() {
+    let dir = Scratch::new("listing-generation");
+    let path = dir.0.join("state.db");
+    {
+        let mut w = World::new(2, VolumeRules::LINUX);
+        w.remote.client_write(&["a.txt"], b"a");
+        let s = SqliteStore::open(&path).expect("opens");
+        let mut e = Engine::new(s, World::config(VolumeRules::LINUX)).expect("ok");
+        let r = run_to_idle(&mut e, &mut w, 10_000).expect("ok");
+        assert!(matches!(r, Settled::Idle { .. }), "{r:?}");
+    }
+    {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch("UPDATE mount SET listing_reason = 0, listing_generation = NULL;")
+            .expect("a damaged row");
+    }
+    let s = SqliteStore::open(&path).expect("opens");
+    assert!(
+        matches!(s.mounts(), Err(StoreError::Corrupt(_))),
+        "{:?}",
+        s.mounts()
+    );
 }

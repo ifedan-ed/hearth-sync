@@ -44,7 +44,7 @@ use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
     ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, Side, SwapMemberRow, TransferRow,
+    RecoveredRow, Side, Subject, SwapMemberRow, TransferRow,
 };
 
 use codec::*;
@@ -500,6 +500,19 @@ impl Store for SqliteStore {
         // The in-memory store's order: by subject.
         v.sort_by(|a, b| a.subject.cmp(&b.subject));
         Ok(v)
+    }
+
+    fn problem(&self, subject: &Subject) -> StoreResult<Option<ProblemRow>> {
+        let (k, b) = subject_cols(subject);
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT {PROBLEM_COLS} FROM problem WHERE subject_kind = ?1 AND subject = ?2"
+            ))
+            .map_err(sql_err)?
+            .query_row(params![k, b], read_problem)
+            .optional()
+            .map_err(sql_err)?
+            .transpose()
     }
 
     fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {

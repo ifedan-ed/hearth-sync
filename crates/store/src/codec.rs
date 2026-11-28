@@ -193,7 +193,11 @@ pub(crate) fn read_mount(r: &Row<'_>) -> rusqlite::Result<StoreResult<MountRow>>
                 reason: reason_of(c)?,
                 page,
                 cursor: lcursor.map(Cursor),
-                generation: generation.unwrap_or(0) as u64,
+                // Written with every listing (`put_mount`); one without
+                // it is not this engine's row, never guessed (note 37).
+                generation: generation
+                    .and_then(|g| u64::try_from(g).ok())
+                    .ok_or_else(|| corrupt("listing generation"))?,
             }),
         };
         Ok(MountRow {

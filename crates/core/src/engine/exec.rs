@@ -1190,7 +1190,10 @@ impl<S: Store> Engine<S> {
 
     /// A present entry from a refusal goes into the remote picture by the
     /// feed's own rules (8.4: "apply entry, plan again"). It is news like
-    /// the feed's, so it is held to the same rule 9.
+    /// the feed's, so it is held to the same rule 9, and a folder it brings
+    /// across mounts is listed in the same batch, as the feed's upsert
+    /// would have it (rule 4; review note 39): the feed's own upsert of it
+    /// is then no newer, and would never list it.
     fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
         let mount_id = match self.store.node(n)? {
             Some(rec) => rec.remote.map(|r| r.mount).unwrap_or(rec.mount),
@@ -1202,10 +1205,13 @@ impl<S: Store> Engine<S> {
         let mut lists = Vec::new();
         let mut ov = Overlay::new(&self.store);
         let done = Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut lists)?;
-        let w = std::mem::take(&mut ov.writes);
+        let mut w = std::mem::take(&mut ov.writes);
         drop(ov);
         match done {
-            Upserted::Applied => self.commit(w),
+            Upserted::Applied => {
+                self.queue_folder_lists(&m.id, lists, &mut w)?;
+                self.commit(w)
+            }
             Upserted::KindChanged(holder) => {
                 self.resync_without_history(env, &[m.id, holder].into())
             }
@@ -2944,7 +2950,12 @@ impl<S: Store> Engine<S> {
     /// succeeded (a session's finish, 8.5): the id is then held, by a node
     /// with nothing but Hearth's picture, because the feed brought this
     /// very creation first; that is true, and the planner makes the two
-    /// nodes one.
+    /// nodes one. It is this creation only when that picture is the entry
+    /// the answer gives: of its kind, under its name in its folder, with
+    /// its content. Any other entry held from the feed alone (one not yet
+    /// downloaded, or ignored here) under that id is the answer that
+    /// cannot be true (review note 24): taken for an echo, it would pair
+    /// this file with an entry it never was.
     fn creation_cannot_be_true(
         &self,
         rec: &NodeRecord,
@@ -2964,7 +2975,12 @@ impl<S: Store> Engine<S> {
         let Some(hrec) = self.store.node(holder)? else {
             return Ok(None);
         };
-        let echo = may_be_repeat && hrec.local.is_none() && hrec.synced.is_none();
+        let echo = may_be_repeat
+            && hrec.local.is_none()
+            && hrec.synced.is_none()
+            && hrec.remote.as_ref().is_some_and(|r| {
+                r.kind == e.kind && r.name == e.name && r.parent == e.parent && r.hash == e.hash
+            });
         if echo {
             return Ok(None);
         }
@@ -3037,18 +3053,19 @@ impl<S: Store> Engine<S> {
         Ok(Outcome::Done(b))
     }
 
-    /// The session id: derived from the operation and the device, so a
-    /// retry after a crash finds its own session (10.1).
+    /// The session id: the store's session tag and the operation's id, so
+    /// a retry after a crash, or the abort after a replaced root (R26),
+    /// finds its own session (10.1). Within 10.1's 8 to 64 characters of
+    /// `[A-Za-z0-9_-]`: `u`, 16 hex digits, `-`, a decimal `u64`.
     fn session_id(&self, op: &OpRow) -> EngineResult<String> {
-        let marker = self
-            .store
-            .meta(crate::store::MetaKey::RootMarker)?
-            .unwrap_or_default();
-        let tag: String = marker
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(16)
-            .collect();
+        // Written by the first start (`start_root`) before any operation
+        // runs, and never removed: a store without it is not ours.
+        let Some(tag) = self.store.meta(crate::store::MetaKey::SessionTag)? else {
+            return Err(crate::store::StoreError::Corrupt(
+                "no upload session tag in the state database".into(),
+            )
+            .into());
+        };
         Ok(format!("u{tag}-{}", op.id.0))
     }
 

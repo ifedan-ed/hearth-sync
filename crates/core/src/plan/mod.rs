@@ -152,6 +152,22 @@ enum Side {
     Remote,
 }
 
+/// Whether a local-only item and a Hearth-only entry whose names are
+/// equal only under this volume's rules (case or normalisation) are one
+/// item, to be made one node (R42's last point): two folders, two files of
+/// one content, or a file here not hashed yet (the pairing then waits for
+/// its hash). Otherwise they are two items, which Hearth, comparing names
+/// exactly, holds side by side: neither is renamed to a conflict copy's
+/// name for it, that being for names equal on Hearth itself (3.5; E41, the
+/// lead's ruling: R42 and I10 win). Hearth's entry is then listed
+/// `name_clash` here and the device's goes up under its own name.
+fn same_item_by_volume_rules(local: &NodeRecord, remote: &NodeRecord) -> bool {
+    let (Some(l), Some(r)) = (&local.local, &remote.remote) else {
+        return false;
+    };
+    l.kind == r.kind && (l.kind == Kind::Folder || l.hash.is_none() || l.hash == r.hash)
+}
+
 /// Why a node cannot take its place yet, on disk (for a step that follows
 /// Hearth) or on Hearth (for a step that follows the disk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,8 +562,15 @@ impl<'a> Planner<'a> {
                 Write::MarkDirty(n),
             ]));
         }
-        // A local move into another mount's folder: that is a copy there and
-        // a delete here (4.3), so the local picture becomes a new node.
+        // A local move into another mount's folder (4.3 at Hearth 79c1a8ac).
+        // Inside the primary store it is one move by id, carrying both
+        // mounts' epochs (`Engine::write_epochs`): the entry keeps its id,
+        // shares and versions (contract 9.5), and the ordinary rows plan it
+        // as any move the person made. To or from external or remote
+        // storage, by the mount's `kind` alone (never its trash or
+        // versions), Hearth refuses such a move: it is a copy there and a
+        // delete here, so the local picture becomes a new node (E36 across
+        // mounts, the lead's ruling).
         //
         // Only when the device moved it: its place on disk is not the
         // base's, and Hearth still has it in the base's mount. An entry
@@ -571,7 +594,10 @@ impl<'a> Planner<'a> {
             {
                 return self.undo_move(&rec);
             }
-            return self.split_local(&rec);
+            let outside = |m: &MountRow| matches!(m.kind, MountKind::External | MountKind::Remote);
+            if outside(mount) || into.is_some_and(outside) {
+                return self.split_local(&rec);
+            }
         }
         match &rec.synced {
             Some(s) => self.plan_with_base(&rec, s, mount),
@@ -1947,6 +1973,21 @@ impl<'a> Planner<'a> {
             ));
         }
         if o_local_only && me_remote_only {
+            // Equal only under this volume's rules, and not one item: two
+            // names on Hearth, one here (R42, E41). Hearth's entry stays as
+            // it is, listed; the device's goes up under its own name.
+            if o_name.as_deref() != Some(place.name.as_str())
+                && !same_item_by_volume_rules(&orec, rec)
+            {
+                return Ok(self.clash(
+                    rec.node,
+                    o,
+                    format!(
+                        "name clash on this device with {:?}",
+                        o_name.unwrap_or_default()
+                    ),
+                ));
+            }
             return Ok(Target::Instead(self.pair(&orec, rec, rec.node)?));
         }
         // A folder that stayed on the device only because ignored files
@@ -1971,6 +2012,26 @@ impl<'a> Planner<'a> {
             let mut w = vec![Write::DelSynced(o)];
             w.extend(self.merge(&orec, rec)?);
             return Ok(Target::Instead(Decision::Record(w)));
+        }
+        // E38 (the lead's ruling, E10's family): Hearth turned a folder the
+        // device holds into a file (a delete and a new entry), and the
+        // folder stays here because something below it stays (3.5, F: it
+        // is made again on Hearth). The folder keeps the name, with what
+        // it holds; this file, new on Hearth, steps aside there under a
+        // conflict copy's name by a rename of its own entry (R11) and
+        // syncs as an ordinary file. The folder waits for that rename
+        // (`check_remote_target`). Without it each waited for the other,
+        // listed `Stuck`.
+        if me_remote_only
+            && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::File)
+            && orec.remote.is_none()
+            && orec.synced.is_some()
+            && orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
+            && !self.problems.contains_key(&o)
+            && o_name.as_deref() == Some(place.name.as_str())
+            && self.local_child_survives(o)? == Some(true)
+        {
+            return Ok(Target::Instead(self.aside_on_hearth(rec)?));
         }
         // R51, the other half: this entry of Hearth's is not in the base,
         // and the person moved a synced node onto exactly its name here.
@@ -2628,6 +2689,7 @@ impl<'a> Planner<'a> {
                     && me_local_only
                     && o_remote_only
                     && key_of_str(&or.name, &self.cfg.volume) == my_key
+                    && same_item_by_volume_rules(rec, &orec)
                 {
                     return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
                 }

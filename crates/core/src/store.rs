@@ -35,6 +35,14 @@ pub enum MetaKey {
     InstanceId,
     /// The random id written in `.hearthsync/root` at set-up.
     RootMarker,
+    /// The tag that begins every upload session id this store chooses
+    /// (contract 10.1: chosen by the client, unique per account; the
+    /// operation's id follows it). Random, written at the first start of
+    /// the store, and never changed: a replaced root's new marker leaves
+    /// it, so a session begun before is still aborted under its own id
+    /// (R26), and a new store after a lost one draws its own, so its
+    /// operation ids, which start again at 1, never name an old session.
+    SessionTag,
     /// The sync root's volume, as probed at set-up.
     Volume,
     /// The device id Hearth gave (sync-api.md 3).
@@ -67,9 +75,10 @@ pub enum MetaKey {
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 14] = [
+    pub const ALL: [MetaKey; 15] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
+        MetaKey::SessionTag,
         MetaKey::Volume,
         MetaKey::DeviceId,
         MetaKey::MountsTag,
@@ -89,6 +98,7 @@ impl MetaKey {
         match self {
             MetaKey::InstanceId => "instance_id",
             MetaKey::RootMarker => "root_marker",
+            MetaKey::SessionTag => "session_tag",
             MetaKey::Volume => "volume",
             MetaKey::DeviceId => "device_id",
             MetaKey::MountsTag => "mounts_tag",
@@ -103,6 +113,18 @@ impl MetaKey {
             MetaKey::EpochWrites => "epoch_writes",
         }
     }
+}
+
+/// The session tag a store of schema 9 or older used: the root marker's
+/// first 16 letters and digits. The state database's step to schema 10
+/// keeps it as `MetaKey::SessionTag`, so a session begun under it is
+/// still aborted under its own id; a new store draws a random tag.
+pub fn session_tag_of_marker(marker: &str) -> String {
+    marker
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(16)
+        .collect()
 }
 
 /// One change inside a batch.
@@ -271,6 +293,9 @@ pub trait Store {
     fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>>;
     /// Every problem.
     fn problems(&self) -> StoreResult<Vec<ProblemRow>>;
+    /// The problem of one subject, by its key (review note 30: listing an
+    /// item reads one row, not every one).
+    fn problem(&self, subject: &Subject) -> StoreResult<Option<ProblemRow>>;
     /// Every recovered file's record.
     fn recovered(&self) -> StoreResult<Vec<RecoveredRow>>;
     /// Every recorded conflict copy.

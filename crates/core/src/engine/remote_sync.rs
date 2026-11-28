@@ -30,11 +30,13 @@
 //! - A folder Hearth said to list is a row (`FolderListRow`) from the
 //!   batch that applies its upsert to the batch that applies its listing's
 //!   last page; planning, and every removal not yet begun, wait for it.
+//! - `/sync/ack` names only cursors already committed, each mount at most
+//!   once a minute and once per cursor; nothing waits for its answer.
 
 use super::overlay::Overlay;
 use super::{Engine, EngineResult, PauseReason, WaitOutcome};
 use crate::env::Env;
-use crate::failure::{Failure, StopReason, backoff_ms, classify_remote};
+use crate::failure::{Failure, StopReason, backoff_ms, classify_feed};
 use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
@@ -52,6 +54,19 @@ pub(super) fn mount_named_down(e: &RemoteError) -> Option<(MountId, Option<u64>)
         }
         _ => None,
     }
+}
+
+/// The contract's "at most once a minute per mount" for `/sync/ack`
+/// (6.7), in nanoseconds of the engine's clock.
+const ACK_PERIOD_NS: i64 = 60_000_000_000;
+
+/// The last `/sync/ack` sent for one mount (`Engine::send_acks`).
+#[derive(Clone, Debug)]
+pub(super) struct Acked {
+    /// The cursor it named.
+    cursor: Cursor,
+    /// When it was sent, on the engine's clock.
+    at_ns: i64,
 }
 
 /// What applying one entry to the remote picture came to.
@@ -174,7 +189,7 @@ impl<S: Store> Engine<S> {
             self.hold_mount(env, &mount, after_s, true);
             return Ok(false);
         }
-        match classify_remote(e) {
+        match classify_feed(e) {
             Failure::Stop(r) => {
                 self.stop(r);
                 Ok(true)
@@ -236,6 +251,7 @@ impl<S: Store> Engine<S> {
         match r {
             StopReason::SignedOut(m) => PauseReason::SignedOut(m),
             StopReason::ClientRefused(m) => PauseReason::ClientRefused(m),
+            StopReason::Forbidden(m) => PauseReason::Forbidden(m),
             StopReason::ApiVersion => PauseReason::ApiVersion,
             StopReason::InstanceChanged(now) => PauseReason::InstanceChanged {
                 was: self
@@ -800,12 +816,22 @@ impl<S: Store> Engine<S> {
                 && r.listed != listing.generation
             {
                 match listing.reason {
-                    ListReason::Relist => {
+                    // Not delivered is not yet gone: an entry that changed
+                    // while the pages were read may be missing from them,
+                    // and the feed from the listing's cursor delivers it
+                    // (6.4, F6). Held as departed, it leaves once that
+                    // feed and a round over the other mounts have not
+                    // brought it back (`resolve_departed`). After
+                    // `retention` its node, base and all, is then the one
+                    // the feed's upsert finds (review note 31).
+                    ListReason::Relist | ListReason::Retention => {
                         let mut r2 = r.clone();
                         r2.departed = Some(round);
                         w.push(Write::PutRemote(r2));
                     }
-                    ListReason::First | ListReason::Retention | ListReason::Untrusted => {
+                    // Nothing held is trusted, or nothing is held: what
+                    // the feed brings is compared by content anyway.
+                    ListReason::First | ListReason::Untrusted => {
                         w.push(Write::DelRemote(n));
                     }
                 }
@@ -816,7 +842,7 @@ impl<S: Store> Engine<S> {
                 w.push(Write::MarkDirty(n));
             }
         }
-        if listing.reason == ListReason::Relist {
+        if matches!(listing.reason, ListReason::Relist | ListReason::Retention) {
             self.wake_all_mounts();
         }
         Ok(w)
@@ -883,7 +909,7 @@ impl<S: Store> Engine<S> {
 
     /// Adds the rows of folders to list (contract 6.3) to a batch, leaving
     /// a listing already under way where it is.
-    fn queue_folder_lists(
+    pub(super) fn queue_folder_lists(
         &self,
         mount: &MountId,
         folders: Vec<RemoteId>,
@@ -1364,7 +1390,11 @@ impl<S: Store> Engine<S> {
     }
 
     /// Rule 7: a departed entry that no other mount picked up after a full
-    /// round of requests left the person's view, and is removed.
+    /// round of requests left the person's view, and is removed. Its own
+    /// mount must be caught up as well, with no listing under way: an
+    /// entry a listing did not deliver may still come in that mount's feed
+    /// from the listing's cursor (6.4, F6), which `caught_up` says has
+    /// been read to its end.
     ///
     /// Not while a folder listing is pending: a folder that came back may
     /// hold departed entries that only its listing brings back (6.3).
@@ -1380,6 +1410,13 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             let Some(at) = r.departed else { continue };
+            let own_read = mounts
+                .iter()
+                .find(|o| o.id == r.mount)
+                .is_none_or(|o| o.caught_up && o.listing.is_none());
+            if !own_read {
+                continue;
+            }
             let all_rounded = mounts
                 .iter()
                 .filter(|o| o.id != r.mount && o.selected && o.cursor.is_some())
@@ -1451,6 +1488,9 @@ impl<S: Store> Engine<S> {
         if cursors.is_empty() {
             return Ok(WaitOutcome::NotAsked);
         }
+        if let Some(p) = self.send_acks(env, &cursors, now) {
+            return Ok(WaitOutcome::Paused(p));
+        }
         let tag = self.store.meta(MetaKey::MountsTag)?.unwrap_or_default();
         let wait = self
             .hello
@@ -1470,7 +1510,7 @@ impl<S: Store> Engine<S> {
             }
             // The wait is one request for every mount: whatever refused
             // it, the next one waits for the backoff.
-            Err(e) => Ok(match classify_remote(&e) {
+            Err(e) => Ok(match classify_feed(&e) {
                 Failure::Stop(r) => {
                     self.stop(r.clone());
                     WaitOutcome::Paused(self.pause_for(r))
@@ -1485,6 +1525,68 @@ impl<S: Store> Engine<S> {
                     }
                 }
             }),
+        }
+    }
+
+    /// `/sync/ack` before the wait (6.7): the cursors of the mounts whose
+    /// cursor moved since their last ack, each mount at most once a
+    /// minute (`ACK_PERIOD_NS`). `cursors` are those the wait is about to
+    /// carry, each committed with the batch that applied its page, so
+    /// each names what is durably applied. A settled device therefore
+    /// tells each mount's last cursor once and then sends only the wait
+    /// (I7, contract 17): one whose minute had not passed is told by a
+    /// later wait's call, since a host calls the wait again when it ends.
+    ///
+    /// Advice only ("correctness never depends on it"): an ack that fails
+    /// is not sent again for that cursor and starts no backoff (the wait
+    /// sent next finds out about the network for itself), but an answer
+    /// that stops the engine (signed out, another instance) stops it, as
+    /// any request's would. The pause, when there is one, is returned.
+    fn send_acks(
+        &mut self,
+        env: &mut Env<'_>,
+        cursors: &[(MountId, Cursor)],
+        now: i64,
+    ) -> Option<PauseReason> {
+        // Mounts no longer followed are forgotten.
+        self.acked
+            .retain(|m, _| cursors.iter().any(|(c, _)| c == m));
+        let due: Vec<(MountId, Cursor)> = cursors
+            .iter()
+            .filter(|(m, c)| {
+                self.acked.get(m).is_none_or(|a| {
+                    // A clock moved back counts as the minute passed, as
+                    // every timer is brought forward then.
+                    &a.cursor != c && (now < a.at_ns || now - a.at_ns >= ACK_PERIOD_NS)
+                })
+            })
+            .cloned()
+            .collect();
+        if due.is_empty() {
+            return None;
+        }
+        let answer = env.remote.ack(&due);
+        for (m, c) in due {
+            self.acked.insert(
+                m,
+                Acked {
+                    cursor: c,
+                    at_ns: now,
+                },
+            );
+        }
+        match answer.map_err(|e| classify_feed(&e)) {
+            Err(Failure::Stop(r)) => {
+                self.stop(r.clone());
+                Some(self.pause_for(r))
+            }
+            Ok(())
+            | Err(
+                Failure::Retry { .. }
+                | Failure::Replan
+                | Failure::WaitForChange(..)
+                | Failure::Resync,
+            ) => None,
         }
     }
 

@@ -87,3 +87,142 @@ fn e36_without_birth_times_only_the_known_child_test_applies() {
     let new_a = w.remote.id_at(&["B", "A"]).expect("B/A");
     assert_ne!(new_a, a, "A had no known child inside");
 }
+
+/// A world with home and one more mount at `Team`, of the kind given, on
+/// a storage of its own, both synced with a folder `A` (holding `f`) at
+/// home and a file `t` in the mount.
+fn two_mounts(seed: u64, kind: &str) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote.add_mount("m:2", kind, "other:1", "Team", "ada");
+    w.remote.client_write(&["A", "f"], b"in A");
+    w.remote.client_write(&["Team", "t"], b"in Team");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// E36 across mounts (the lead's ruling; plan 4.3 at Hearth 79c1a8ac): a
+/// synced folder the person moves from home into a share, and back out,
+/// is one move by id each way, carrying both mounts' epochs. It keeps its
+/// id (and so its shares and versions); nothing is deleted, made or
+/// uploaded on Hearth.
+#[test]
+fn e36_a_folder_moved_into_a_share_and_out_again_keeps_its_id() {
+    let (mut w, mut e) = two_mounts(9364, "share");
+    let a = w.remote.id_at(&["A"]).expect("A");
+    let f = w.remote.id_at(&["A", "f"]).expect("f");
+    for (from, to) in [(&["A"][..], &["Team", "A"][..]), (&["Team", "A"], &["A"])] {
+        let before = w.remote.log.len();
+        w.fs.rename(from, to);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        let mut there: Vec<&str> = to.to_vec();
+        assert_eq!(w.remote.id_at(&there), Some(a.clone()), "{to:?}");
+        there.push("f");
+        assert_eq!(w.remote.id_at(&there), Some(f.clone()), "{to:?}");
+        let asked = w.remote.busy_requests_since(before);
+        assert_eq!(
+            asked.iter().filter(|r| *r == "move").count(),
+            1,
+            "{to:?}: {asked:?}"
+        );
+        assert!(
+            !asked.iter().any(|r| r.starts_with("delete")
+                || r == "make_folder"
+                || r.starts_with("create")
+                || r.starts_with("upload")
+                || r == "copy"),
+            "{to:?}: {asked:?}"
+        );
+        let carried = w.remote.write_epochs.last().expect("a write").1.clone();
+        assert!(!carried.is_empty(), "the move carries the epochs");
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+}
+
+/// E36 across mounts, a file the web edits while the person moves it into
+/// the share (the simulator's third seed, where the old content went up):
+/// the move by id carries the etag the device saw, is refused 412, and is
+/// planned again from the feed; the file ends in the share with the web's
+/// edit, one copy, its id kept, the old content never uploaded.
+#[test]
+fn e36_a_file_moved_into_a_share_while_the_web_edits_it_keeps_the_edit() {
+    let (mut w, mut e) = two_mounts(9365, "share");
+    let f = w.remote.id_at(&["A", "f"]).expect("f");
+    w.fs.rename(&["A", "f"], &["Team", "f"]);
+    e.notify(Event::WatcherOverflow);
+    w.remote.client_write(&["A", "f"], b"edited on the web");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.id_at(&["Team", "f"]), Some(f));
+    assert_eq!(
+        w.remote.read_path(&["Team", "f"]).as_deref(),
+        Some(&b"edited on the web"[..])
+    );
+    assert!(w.remote.id_at(&["A", "f"]).is_none());
+    assert!(
+        !w.remote
+            .log
+            .iter()
+            .any(|r| r.starts_with("create") || r.starts_with("upload")),
+        "the old content never went up: {:?}",
+        w.remote.log
+    );
+    assert!(conflict_copies(&w).is_empty());
+}
+
+/// The other half of the ruling: to or from external storage (by the
+/// mount's kind) a move is a copy there and a delete here, by hash, as
+/// Hearth refuses it (9.5, 409 `cross_storage`): the file is created in
+/// the external mount under a new id and deleted at home; no move is sent.
+#[test]
+fn e36_a_file_moved_into_external_storage_is_a_copy_and_a_delete() {
+    let (mut w, mut e) = two_mounts(9366, "external");
+    let f = w.remote.id_at(&["A", "f"]).expect("f");
+    let before = w.remote.log.len();
+    w.fs.rename(&["A", "f"], &["Team", "f"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let now = w
+        .remote
+        .id_at(&["Team", "f"])
+        .expect("in the external mount");
+    assert_ne!(now, f, "a new entry there");
+    assert!(w.remote.id_at(&["A", "f"]).is_none(), "deleted here");
+    let asked = w.remote.busy_requests_since(before);
+    assert!(!asked.iter().any(|r| r == "move"), "{asked:?}");
+    assert!(asked.iter().any(|r| r.starts_with("delete")), "{asked:?}");
+}
+
+/// E42 from the simulator, by the lead's ruling: a mount is external
+/// storage only by its `kind`, never because its trash or versions are
+/// off. A file moved into a share without either is still one move by id,
+/// keeping its id.
+#[test]
+fn e42_a_share_without_trash_or_versions_is_still_the_primary_store() {
+    let (mut w, mut e) = setup(9367, VolumeRules::LINUX);
+    w.remote.add_mount("m:2", "share", "other:1", "Club", "ada");
+    w.remote.mount_mut("m:2").trash = false;
+    w.remote.mount_mut("m:2").versions = false;
+    w.remote.client_write(&["f"], b"a file");
+    w.remote.client_write(&["Club", "t"], b"in Club");
+    settle(&mut w, &mut e);
+    let f = w.remote.id_at(&["f"]).expect("f");
+    let before = w.remote.log.len();
+    w.fs.rename(&["f"], &["Club", "f"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.id_at(&["Club", "f"]), Some(f));
+    let asked = w.remote.busy_requests_since(before);
+    assert!(asked.iter().any(|r| r == "move"), "{asked:?}");
+    assert!(
+        !asked
+            .iter()
+            .any(|r| r.starts_with("delete") || r.starts_with("create")),
+        "{asked:?}"
+    );
+}

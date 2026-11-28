@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 9;
+pub(crate) const CURRENT: i64 = 10;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -338,6 +338,34 @@ const V9: &str = "
 ALTER TABLE local ADD COLUMN birth_ns INTEGER;
 ";
 
+/// Version 10 (review note 22, R26): the upload session tag is a fact of
+/// its own (`MetaKey::SessionTag`), no longer read from the root marker,
+/// which a replaced root changes under sessions still to be aborted. A
+/// database of version 9 keeps the tag its sessions were started under,
+/// taken from its marker as version 9 took it
+/// (`store::session_tag_of_marker`); one without a marker has had no
+/// session yet and draws its tag at its next start. No table changes.
+fn to_v10(conn: &Connection) -> StoreResult<()> {
+    let marker: Option<String> = match conn.query_row(
+        "SELECT value FROM meta WHERE key = 'root_marker'",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(m) => Some(m),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(sql_err(e)),
+    };
+    if let Some(m) = marker {
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('session_tag', ?1)",
+            [hearth_sync_core::store::session_tag_of_marker(&m)],
+        )
+        .map_err(sql_err)?;
+    }
+    conn.execute_batch("PRAGMA user_version = 10;")
+        .map_err(sql_err)
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -401,6 +429,18 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
             "BEGIN IMMEDIATE; {V9} PRAGMA user_version = 9; COMMIT;"
         ))
         .map_err(sql_err)?;
+    }
+    if version < 10 {
+        conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
+        if let Err(e) = to_v10(conn) {
+            // The step is all or nothing, as the others: what it wrote is
+            // rolled back and the database stays at version 9. Should the
+            // rollback fail too, the open fails with the first error and
+            // SQLite rolls the transaction back when the connection closes.
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e);
+        }
+        conn.execute_batch("COMMIT;").map_err(sql_err)?;
     }
     Ok(())
 }

@@ -89,6 +89,12 @@ pub enum PauseReason {
     SignedOut(String),
     /// Hearth refused this client version (`client_refused`).
     ClientRefused(String),
+    /// Hearth answered 403 `forbidden` to a request of the whole root
+    /// (hello, the mounts, the feed, the wait): these credentials do not
+    /// open the sync API, as a guest's do not (sync-api.md 14.1, 3.5).
+    /// Hearth's message is kept, to be shown. `resume()` once the person
+    /// has connected the device with an account of their own.
+    Forbidden(String),
     /// Hearth speaks no contract version this engine speaks.
     ApiVersion,
     /// The engine's temporary folder (`.hearthsync/tmp`) cannot be read
@@ -265,6 +271,10 @@ pub struct Engine<S: Store> {
     wake: BTreeSet<MountId>,
     remote_retry_at: Option<i64>,
     remote_attempt: u32,
+    /// The last `/sync/ack` of each mount: the cursor it named and when it
+    /// was sent (6.7: after a batch, at most once a minute per mount). In
+    /// memory: after a restart each mount's cursor is told once more.
+    acked: BTreeMap<MountId, remote_sync::Acked>,
     /// Mounts whose storage is down (R31).
     mount_holds: BTreeMap<MountId, MountHold>,
     /// Owners whose quota a 507 said is used up: uploads that count
@@ -406,6 +416,7 @@ impl<S: Store> Engine<S> {
             wake: BTreeSet::new(),
             remote_retry_at: None,
             remote_attempt: 0,
+            acked: BTreeMap::new(),
             mount_holds: BTreeMap::new(),
             quota_full: BTreeSet::new(),
             lock_ends: BTreeMap::new(),
@@ -617,6 +628,7 @@ impl<S: Store> Engine<S> {
                 PauseReason::RootUnavailable
                     | PauseReason::SignedOut(_)
                     | PauseReason::ClientRefused(_)
+                    | PauseReason::Forbidden(_)
                     | PauseReason::ApiVersion
                     | PauseReason::TempFolderUnreadable(_)
             )
@@ -655,7 +667,10 @@ impl<S: Store> Engine<S> {
     /// what the database held of the old root's disk is forgotten, and the
     /// folder is synced as after a lost database (I12): equal contents
     /// adopted, different ones conflict copies, nothing deleted on either
-    /// side because of it.
+    /// side because of it. The journal goes with the old root's disk, but
+    /// for an upload whose session was started: it stays, as `Aborting`,
+    /// until Hearth has answered its abort (R26), so no finish of the old
+    /// root's bytes can land later.
     pub fn confirm_replaced_root(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         if self.pause != Some(PauseReason::RootUnavailable) {
             return Ok(());
@@ -671,7 +686,15 @@ impl<S: Store> Engine<S> {
         };
         let mut b = Vec::new();
         for op in self.store.ops()? {
-            b.push(Write::DelOp(op.id));
+            let uploading = matches!(op.kind, OpKind::Upload | OpKind::UploadNew);
+            if exec::has_session(&op) || (uploading && op.state == OpState::Aborting) {
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                b.push(Write::PutOp(op));
+            } else {
+                b.push(Write::DelOp(op.id));
+            }
         }
         // The disk's pictures, deepest first; the bases of everything.
         if let Some(root) = self.root {
@@ -1014,11 +1037,7 @@ impl<S: Store> Engine<S> {
         reason: String,
         now: i64,
     ) -> EngineResult<Write> {
-        let old = self
-            .store
-            .problems()?
-            .into_iter()
-            .find(|p| p.subject == subject);
+        let old = self.store.problem(&subject)?;
         if let Subject::Node(n) = &subject {
             self.with_problem.insert(*n);
         }
