@@ -31,7 +31,7 @@ use crate::corpus::{CLASH_PAIRS, NAMES, long_names};
 use crate::name::Volume;
 use crate::rng::Rng;
 use crate::scenario::{Act, AdminOp, DeviceSpec, FaultOp, MountSpec, Op, Scenario, Side};
-use crate::tree::{IdTree, NodeId, ROOT};
+use crate::tree::{IdTree, NodeId, ROOT, is_within};
 
 /// Settings of a generated scenario.
 #[derive(Debug, Clone)]
@@ -604,6 +604,55 @@ impl Gen {
                     self.push(Side::Device(d), Act::Edit { path, content: c2 });
                 }
             }
+            // A quarter of the time (from the second stream, so the first
+            // one's choices stay as they were) the two sides meet on a
+            // folder: both move it, or one moves it and the other deletes
+            // it, so that every span reaches the folder cells of moves
+            // (sync.md 3.5, 7.2: `folder:move/move`, `folder:move/delete`
+            // and the reverse were missed in half the spans on 6df8de2).
+            //
+            // The two sides are never one: a web act against a web act
+            // would only find the folder gone. The renames leave the
+            // generator's picture as it is (which of the two wins is the
+            // merge's to say; a later act on a path that is gone is
+            // skipped); the delete takes the folder out of it.
+            Pattern::ConcurrentEdit if self.second.chance(25) && !self.paths(true).is_empty() => {
+                if let Some(folder) = self.existing(true) {
+                    let a = self.side();
+                    let mut b = self.side();
+                    if b == a {
+                        b = if a == Side::Web {
+                            Side::Device(self.device())
+                        } else {
+                            Side::Web
+                        };
+                    }
+                    let deletes = self.second.chance(40);
+                    for (i, side) in [a, b].into_iter().enumerate() {
+                        if i == 1 && deletes {
+                            self.push(
+                                side,
+                                Act::Delete {
+                                    path: folder.clone(),
+                                },
+                            );
+                            continue;
+                        }
+                        let mut parent = self.folder();
+                        if is_within(&parent, &folder) {
+                            parent = String::new();
+                        }
+                        let to = join(&parent, &self.plain_name(true));
+                        self.ops.push(Op::Person {
+                            side,
+                            act: Act::Rename {
+                                from: folder.clone(),
+                                to,
+                            },
+                        });
+                    }
+                }
+            }
             Pattern::ConcurrentEdit => {
                 if let Some(path) = self.existing(false) {
                     let a = self.side();
@@ -1108,6 +1157,56 @@ mod tests {
             }
         }
         assert!(restores > 0);
+    }
+
+    /// The folder cells of moves (sync.md 3.5, 7.2): two sides move one
+    /// folder, or one moves it and another deletes it, within a round,
+    /// often enough that a span of seeds meets both (on 6df8de2 half the
+    /// spans of 2000 seeds missed `folder:move/move` or
+    /// `folder:move/delete`). Counted in the first 500 seeds; the
+    /// property run with `MODEL_REQUIRE_CELLS=1` is the gate itself.
+    #[test]
+    fn folders_are_moved_against_moves_and_deletes() {
+        let (mut move_move, mut move_delete) = (0, 0);
+        for seed in 0..500 {
+            let s = generate(seed, &GenConfig::small());
+            // The folders made so far, and per round the sides that moved
+            // each folder path.
+            let mut folders: std::collections::BTreeSet<&String> =
+                std::collections::BTreeSet::new();
+            let mut moved: Vec<(String, Side)> = Vec::new();
+            for op in &s.ops {
+                match op {
+                    Op::Settle => moved.clear(),
+                    Op::Person {
+                        act: Act::Mkdir { path },
+                        ..
+                    } => {
+                        folders.insert(path);
+                    }
+                    Op::Person {
+                        side,
+                        act: Act::Rename { from, .. },
+                    } if folders.contains(from) => {
+                        if moved.iter().any(|(p, other)| p == from && other != side) {
+                            move_move += 1;
+                        }
+                        moved.push((from.clone(), side.clone()));
+                    }
+                    Op::Person {
+                        side,
+                        act: Act::Delete { path },
+                    } if moved.iter().any(|(p, other)| p == path && other != side) => {
+                        move_delete += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            move_move >= 10 && move_delete >= 10,
+            "move/move {move_move}, move/delete {move_delete}"
+        );
     }
 
     /// Seed 2552: a confirmation answers a pause only when the device's
