@@ -2,6 +2,57 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Built against the plan
+at Hearth main c609e721 and contract (m) at 8cf3ad8e (no engine change
+for (m)); `CONTRACT` not moved (the lead moves it at the merge).
+
+Proof of 52b8709 (the last code commit): fmt, the whole core and store
+suites, 20,000 cases of every random-run property (26 passed), clippy
+as CI runs it. Earlier commits each had the same proof except where an
+entry below says it failed and what put it right (9b22b91's store
+migration tests, 9b79519; 5c64534's clippy, c5832d4; c5832d4's random
+case, 52b8709).
+
+Done since ebd7f92, each with named tests: the parking folder (fbf9d64),
+the file in use (b160360), E36 (9b22b91, 9b79519), R47 to R51 (5c64534,
+52b8709), contract (m)'s test (17b432a), findings 18 (7711fcc) and 19
+(c5832d4).
+
+Finding 41, measured, not changed: with `local_blocker`'s containment
+step removed (`Blocked::Inside` at its `local_cycle` test), all 26
+random-run properties pass at 20,000 cases and the three circle
+regressions pass (the run on 52b8709's tree). No case that needs the
+step was found. It is kept: removing a guard of the circles on the
+evidence of random runs alone is the owner's or the lead's call (keep,
+as now, or remove as code no test needs). For the lead.
+
+Next, in order:
+
+1. The review's open notes (b366666, docs/reviews/2026-11-27-core.md):
+   20, 22 to 26, 30 to 40, 42 (21 was done with 14; 27, 28 and 29 went
+   with R52's retirement of the holding area). Each needs checking
+   against today's code first.
+2. Finding 15, clippy pedantic for crates/core and crates/store, its own
+   commit: 599 warnings on 52b8709 (`ci/cargo.sh clippy -p
+   hearth-sync-core -p hearth-sync-store --all-targets --locked -- -W
+   clippy::pedantic`): 98 missing `# Errors`, 71 u64 to i64 casts, 104
+   `must_use`, 52 `assert!` on emptiness, 39 i64 to u64 casts, 22
+   `format!` appended, 20 u64 to usize casts, and smaller groups. The
+   casts (the store's codec most) each want a checked conversion or an
+   `#[allow]` with its reason, not a blanket allow.
+3. The final proof: as above, plus the first sync of a million entries
+   measured again with the machine's load (docs/performance.md), and the
+   ready-for-review entry listing every public change for crates/fs,
+   crates/remote, crates/sim and crates/cli (they are in the entries
+   since ebd7f92: `ProblemKind::InUse`, `FakeFs::locked`, `fs::Meta::
+   birth_ns`, `LocalRow::birth_ns`, schema 9, `FakeFs::birth_times`,
+   `mkdir_reusing_id`, `file_id_at`).
+
+Decisions left to the owner: finding 41's step (above); no migration of
+name keys for the thirteen new foldings (docs/decisions.md).
+
 ## 2026-11-28, night: R51's step and a listed holder (core-fix)
 
 - Found by c5832d4's 20,000-case run (`random_changes_on_a_case_
