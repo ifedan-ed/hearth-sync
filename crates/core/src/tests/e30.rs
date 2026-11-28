@@ -512,3 +512,45 @@ fn e30_after_a_lost_database_only_epochs_applied_since_are_sent() {
     assert_eq!(w.remote.read_path(&["b.txt"]).as_deref(), Some(&b"b2"[..]));
     assert_converged(&w, &e);
 }
+
+/// Contract (m) (Hearth 8cf3ad8e): 412 `epoch` comes only for an epoch the
+/// write named that is stale; a storage the write touches without naming
+/// it gives the ordinary 412 `precondition` with the entry. The device
+/// renames a file while the web moves its entry into a share (another
+/// storage); the device's move is planned on the old picture and answered
+/// 412 with the entry. The engine takes the entry in, reads the feed and
+/// plans again (E23): the file ends where Hearth put it, with no resync
+/// (nothing listed again) and no second copy anywhere.
+#[test]
+fn e30_a_move_whose_entry_went_to_another_storage_is_planned_again_not_resynced() {
+    let (mut w, mut e) = setup(3001, VolumeRules::LINUX);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["a.txt"], b"the file");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.rename(&["a.txt"], &["b.txt"]);
+    changed_root(&mut e);
+    step_until_planned(&mut w, &mut e, OpKind::MoveRemote);
+    w.remote.client_move(&["a.txt"], &["Team", "a.txt"]);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let refused = w
+        .remote
+        .write_epochs
+        .iter()
+        .filter(|(n, _)| n.ends_with(" 412"))
+        .count();
+    assert_eq!(refused, 0, "no 412 epoch: {:?}", w.remote.write_epochs);
+    let asked = w.remote.busy_requests_since(from);
+    assert!(asked.iter().any(|r| r == "move"), "{asked:?}");
+    assert!(!asked.iter().any(|r| r == "tree"), "no resync: {asked:?}");
+    let files = w.fs.user_files();
+    assert_eq!(
+        files.into_iter().collect::<Vec<_>>(),
+        vec![("Team/a.txt".to_owned(), b"the file".to_vec())],
+        "where Hearth put it, one copy"
+    );
+    assert_eq!(w.remote.files().len(), 1, "{:?}", w.remote.files());
+}

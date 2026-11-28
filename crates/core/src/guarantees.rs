@@ -279,6 +279,13 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
         .collect();
     let problems: BTreeSet<NodeId> = obs.problems.iter().filter_map(|p| p.node).collect();
     let inside = inside_listed(obs, &problems);
+    // Hearth's id of each node, to compare a local parent with a remote
+    // one: the same place is the same folder on all three pictures.
+    let remote_ids: BTreeMap<NodeId, &RemoteId> = obs
+        .nodes
+        .iter()
+        .filter_map(|n| n.remote.as_ref().map(|r| (n.node, &r.id)))
+        .collect();
     let mut out = Vec::new();
     for n in &obs.nodes {
         if !selected.contains(&n.mount)
@@ -306,13 +313,22 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
                         }
                     };
                 let lname = l.name.as_str().map(to_nfc);
-                let same_name = r.parent.is_none() || lname.as_deref() == Some(r.name.as_str());
-                if !same_kind || !same_hash || !same_name {
+                // A mount's root has no parent on Hearth, and its place on
+                // the device is the mount's, not compared here. Any other
+                // node is at one place on all three: the same name (in
+                // NFC), and a local parent whose Hearth id is the remote
+                // parent, which is also the base's parent (finding 18).
+                let same_place = r.parent.is_none()
+                    || (lname.as_deref() == Some(r.name.as_str())
+                        && s.name == r.name
+                        && l.parent == s.parent
+                        && l.parent.and_then(|p| remote_ids.get(&p).copied()) == r.parent.as_ref());
+                if !same_kind || !same_hash || !same_place {
                     out.push(v(
                         "I8",
                         format!(
-                            "{} not converged: local {lname:?} {:?}, remote {:?} {:?}, base {:?}",
-                            n.node, l.hash, r.name, r.hash, s.hash
+                            "{} not converged: local {lname:?} in {:?} {:?}, remote {:?} in {:?} {:?}, base in {:?} {:?}",
+                            n.node, l.parent, l.hash, r.name, r.parent, r.hash, s.parent, s.hash
                         ),
                     ));
                 }

@@ -2,6 +2,26 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: the case folding is checked against the named file (R7, finding 19)
+
+- `names::fold_char` stays a short table of where simple folding
+  differs from the library's lowercase mapping (fast: nearly every name
+  is ASCII and never reaches it), and a test compares it, for every
+  scalar value, with CaseFolding.txt of Unicode 18.0.0, kept as
+  published in crates/core/data/ (its header carries Unicode's notice;
+  the Unicode licence allows copies with it). A new compiler's Unicode
+  version fails that test until the file and the table move with it.
+- The check found thirteen missing mappings (the review's nine Cyrillic
+  forms U+1C80 to U+1C88, and four status S additions since 15.1:
+  U+1FD3, U+1FE3, U+FB05, U+1DF95). Adding them changes the name key of
+  a name holding one of them. R7 calls that a migration of the stored
+  keys. None is written: no database outside the tests exists (no real
+  files before the gates, AGENTS.md), and a key the volume does not
+  share still fails loudly on the no-replace create, costing one listed
+  item (R7). For the owner: if a database from before this commit must
+  ever be carried on, its keys are to be rebuilt by a full scan after a
+  lost database (I12).
+
 ## 2026-11-28: a file in use waits, listed, and is never written into (3.10, the lead)
 
 The lead's ruling, in the plan's 3.10 at Hearth c609e721: a file in use

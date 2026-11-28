@@ -2980,3 +2980,104 @@ fn e33_a_folder_the_engine_made_survives_a_power_cut() {
     assert_converged(&w, &e);
     assert!(e.observe().expect("ok").problems.is_empty());
 }
+
+/// Finding 18 (review b366666, S3): I8's check compared kinds, hashes and
+/// names, never places, so a file in folder `A` on the device and in
+/// folder `B` on Hearth passed. A converged observation with the file's
+/// Hearth parent changed to `B` (or its base's parent) is reported.
+#[test]
+fn i8_sees_a_file_in_two_folders() {
+    let (_w, e) = synced(
+        1801,
+        VolumeRules::LINUX,
+        &[(&["A", "x"], b"x"), (&["B", "y"], b"y")],
+    );
+    let obs = e.observe().expect("ok");
+    assert!(guarantees::i8_converged(&obs).is_empty());
+    let at = |path: &str| {
+        obs.nodes
+            .iter()
+            .position(|n| n.local_path.as_ref().is_some_and(|p| p.display() == path))
+            .expect("a node")
+    };
+    let (x, b) = (at("A/x"), at("B"));
+    let b_id = obs.nodes[b].remote.as_ref().expect("on Hearth").id.clone();
+    let b_node = obs.nodes[b].node;
+    let mut on_hearth_in_b = obs.clone();
+    on_hearth_in_b.nodes[x]
+        .remote
+        .as_mut()
+        .expect("on Hearth")
+        .parent = Some(b_id);
+    assert_eq!(guarantees::i8_converged(&on_hearth_in_b).len(), 1);
+    let mut base_in_b = obs.clone();
+    base_in_b.nodes[x].synced.as_mut().expect("a base").parent = Some(b_node);
+    assert_eq!(guarantees::i8_converged(&base_in_b).len(), 1);
+}
+
+/// Finding 41 of the review: the containment step of `local_blocker` (a
+/// node whose Hearth folder is, on disk, inside it waits for that folder)
+/// is needed when the circle it closes is to be broken by another member.
+/// The device holds `a` (Y) and `b/p` (X holding P); Hearth renames `a`
+/// out of the way, takes `p` out to the top as `a`, puts `b` into it as
+/// `z`, and renames the first `a` to `b`. Three waits make a circle: X
+/// cannot enter P while P is inside it on disk; P wants the name `a`,
+/// which Y holds; Y wants the name `b`, which X holds. The members that
+/// hold a wanted name are X and Y, and Y, the lower node, is the one to
+/// step to a parking name. Only Y's own pass can make that step, and it
+/// sees the circle only by following X's wait into P: without the step
+/// the three wait for each other and are listed `Stuck`.
+#[test]
+fn finding_41_a_circle_through_a_folder_inside_the_one_it_enters_is_broken_by_another_member() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = synced(
+            4101,
+            rules,
+            &[
+                (&["a", "y.txt"], b"y"),
+                (&["b", "x.txt"], b"x"),
+                (&["b", "p", "p.txt"], b"p"),
+            ],
+        );
+        let id = |w: &World, path: &[&str]| w.remote.id_at(path).expect("on Hearth");
+        let (y, x, p) = (id(&w, &["a"]), id(&w, &["b"]), id(&w, &["b", "p"]));
+        // The circle is broken by Y only when Y is the lower of the two
+        // name holders; the scene is built so, and says so.
+        let obs = e.observe().expect("ok");
+        let node_of = |r: &RemoteId| {
+            obs.nodes
+                .iter()
+                .find(|n| n.remote.as_ref().is_some_and(|x| &x.id == r))
+                .expect("a node")
+                .node
+        };
+        assert!(node_of(&y) < node_of(&x), "{rules:?}: Y is the lower node");
+        let from = w.remote.log.len();
+        w.remote.client_move(&["a"], &["t"]);
+        w.remote.client_move(&["b", "p"], &["a"]);
+        w.remote.client_move(&["b"], &["a", "z"]);
+        w.remote.client_move(&["t"], &["b"]);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_eq!(w.remote.id_at(&["b"]), Some(y), "{rules:?}");
+        assert_eq!(w.remote.id_at(&["a"]), Some(p), "{rules:?}");
+        assert_eq!(w.remote.id_at(&["a", "z"]), Some(x), "{rules:?}");
+        assert_eq!(w.fs.read_file(&["b", "y.txt"]).as_deref(), Some(&b"y"[..]));
+        assert_eq!(
+            w.fs.read_file(&["a", "z", "x.txt"]).as_deref(),
+            Some(&b"x"[..])
+        );
+        assert_eq!(w.fs.read_file(&["a", "p.txt"]).as_deref(), Some(&b"p"[..]));
+        // The device follows Hearth: it sends no write.
+        let asked = w.remote.busy_requests_since(from);
+        assert!(
+            !asked.iter().any(|r| r.starts_with("delete")
+                || r.starts_with("move")
+                || r == "make_folder"
+                || r.starts_with("create")),
+            "{rules:?}: {asked:?}"
+        );
+    }
+}
