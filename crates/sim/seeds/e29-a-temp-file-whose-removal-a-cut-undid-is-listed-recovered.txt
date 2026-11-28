@@ -4,7 +4,8 @@
 # now (core-fix 07600c4) the same cut shows E33: the mount folder `Team`, made by the engine at its first sync and never flushed into the root, is lost; the device lists it MountRootMissing for good (the model's I8 and I10).
 # outcome: I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
 # detail: expected the device to hold Hearth's Folder (or list why not); found not held, not listed
-# status: open
+# status: fixed
+# fixed: passes with every judge on core-fix 8eb20f4 (E33)
 hearth-sync-scenario 1
 seed 13
 device "Lap" ext4 +3600

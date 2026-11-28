@@ -1,9 +1,8 @@
 # found: on sim-fix 55c9d7d with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 73, shrunk 29 -> 4 ops), as E26 in docs/sim-findings.md:
-# The device renames f4.txt to d1/a<b while the web moves f4.txt into the share Team (a new etag); the device sends its move with the old etag, is answered 412 with the current entry, and sends the same move again for ever without reading the feed (I7).
-# outcome: I7[World]+I7 convergence and quiescence[Model] @"loop: move Some(\"Team/f6.txt\") Refused(412, \"Precondition\")"
-# detail: a sync loop: My:PC|with a name over thirty characters sent move Some("Team/f6.txt") Refused(412, "Precondition") 1000 times in a row while settling
-# status: fixed
-# fixed: passes with every judge on core-fix 14d1f06 (E23)
+# The device renames f4.txt to d1/a<b while the web moves f4.txt into the share Team (a new etag); the device sends its move with the old etag, is answered 412 with the current entry, and sends the same move again for ever without reading the feed (I7). Since fixed (E23); the outcome below is the seed's new failure.
+# status: open
+# outcome: I9 one conflict copy per losing version[Model]
+# reopened: on sim-fix with core-fix 8eb20f4 and model-fix c0fe3c9 it fails again, otherwise: one losing version copied twice by the model's I9 (E37 in docs/sim-findings.md); passed on core-fix 14d1f06 (E23)
 hearth-sync-scenario 1
 seed 73
 device "My:PC|with a name over thirty characters" hfsplus +46800
