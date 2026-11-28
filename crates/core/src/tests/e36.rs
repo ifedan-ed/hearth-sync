@@ -196,3 +196,33 @@ fn e36_a_file_moved_into_external_storage_is_a_copy_and_a_delete() {
     assert!(!asked.iter().any(|r| r == "move"), "{asked:?}");
     assert!(asked.iter().any(|r| r.starts_with("delete")), "{asked:?}");
 }
+
+/// E42 from the simulator, by the lead's ruling: a mount is external
+/// storage only by its `kind`, never because its trash or versions are
+/// off. A file moved into a share without either is still one move by id,
+/// keeping its id.
+#[test]
+fn e42_a_share_without_trash_or_versions_is_still_the_primary_store() {
+    let (mut w, mut e) = setup(9367, VolumeRules::LINUX);
+    w.remote.add_mount("m:2", "share", "other:1", "Club", "ada");
+    w.remote.mount_mut("m:2").trash = false;
+    w.remote.mount_mut("m:2").versions = false;
+    w.remote.client_write(&["f"], b"a file");
+    w.remote.client_write(&["Club", "t"], b"in Club");
+    settle(&mut w, &mut e);
+    let f = w.remote.id_at(&["f"]).expect("f");
+    let before = w.remote.log.len();
+    w.fs.rename(&["f"], &["Club", "f"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.id_at(&["Club", "f"]), Some(f));
+    let asked = w.remote.busy_requests_since(before);
+    assert!(asked.iter().any(|r| r == "move"), "{asked:?}");
+    assert!(
+        !asked
+            .iter()
+            .any(|r| r.starts_with("delete") || r.starts_with("create")),
+        "{asked:?}"
+    );
+}

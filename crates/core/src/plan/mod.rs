@@ -152,6 +152,22 @@ enum Side {
     Remote,
 }
 
+/// Whether a local-only item and a Hearth-only entry whose names are
+/// equal only under this volume's rules (case or normalisation) are one
+/// item, to be made one node (R42's last point): two folders, two files of
+/// one content, or a file here not hashed yet (the pairing then waits for
+/// its hash). Otherwise they are two items, which Hearth, comparing names
+/// exactly, holds side by side: neither is renamed to a conflict copy's
+/// name for it, that being for names equal on Hearth itself (3.5; E41, the
+/// lead's ruling: R42 and I10 win). Hearth's entry is then listed
+/// `name_clash` here and the device's goes up under its own name.
+fn same_item_by_volume_rules(local: &NodeRecord, remote: &NodeRecord) -> bool {
+    let (Some(l), Some(r)) = (&local.local, &remote.remote) else {
+        return false;
+    };
+    l.kind == r.kind && (l.kind == Kind::Folder || l.hash.is_none() || l.hash == r.hash)
+}
+
 /// Why a node cannot take its place yet, on disk (for a step that follows
 /// Hearth) or on Hearth (for a step that follows the disk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1957,6 +1973,21 @@ impl<'a> Planner<'a> {
             ));
         }
         if o_local_only && me_remote_only {
+            // Equal only under this volume's rules, and not one item: two
+            // names on Hearth, one here (R42, E41). Hearth's entry stays as
+            // it is, listed; the device's goes up under its own name.
+            if o_name.as_deref() != Some(place.name.as_str())
+                && !same_item_by_volume_rules(&orec, rec)
+            {
+                return Ok(self.clash(
+                    rec.node,
+                    o,
+                    format!(
+                        "name clash on this device with {:?}",
+                        o_name.unwrap_or_default()
+                    ),
+                ));
+            }
             return Ok(Target::Instead(self.pair(&orec, rec, rec.node)?));
         }
         // A folder that stayed on the device only because ignored files
@@ -2658,6 +2689,7 @@ impl<'a> Planner<'a> {
                     && me_local_only
                     && o_remote_only
                     && key_of_str(&or.name, &self.cfg.volume) == my_key
+                    && same_item_by_volume_rules(rec, &orec)
                 {
                     return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
                 }

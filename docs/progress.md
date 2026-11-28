@@ -2,6 +2,31 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: E41 and E42 (core-fix)
+
+- E41 (seed e41-a-name-clash-of-the-device-renames-hearths-item, the
+  lead's ruling: R42 and I10 win over 3.5): with no base, a folder `KK`
+  made on a case-insensitive device and a file `kk` made on the web were
+  paired by R42's last point, and the pairing of a folder with a file
+  renamed Hearth's file to a conflict copy's name. Names equal only under
+  the volume's rules are now made one node only when they are one item
+  (two folders, two files of one content, or a file here not hashed yet,
+  which waits): `plan::same_item_by_volume_rules`, at both pairing sites.
+  Otherwise Hearth's entry stays untouched, listed `name_clash`, and the
+  device's item goes up under its own name (Hearth compares exactly). A
+  conflict copy is for names equal on Hearth itself. Test `r42_r51::e41_
+  a_clash_only_under_the_volumes_rules_never_renames_hearths_item`
+  (macOS and Windows rules; a folder and a file of other content; fails
+  before: Hearth's `kk` renamed).
+- E42 (the lead's ruling): a mount is external storage only by its
+  `kind`. The planner's split of a move across mounts reads the kind
+  alone since 3c07ab4; nothing else infers it from the trash or versions
+  flags (the one use of `versions` is the replace's proof that Hearth
+  keeps the old content, I1). Test `e36::e42_a_share_without_trash_or_
+  versions_is_still_the_primary_store`.
+
+No public change.
+
 ## 2026-11-28, night: E38, a file and a folder at one name after a retype (core-fix)
 
 From the simulator (seeds e38-a-folder-retyped-on-the-device-whose-
