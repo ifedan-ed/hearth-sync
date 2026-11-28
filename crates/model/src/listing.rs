@@ -263,8 +263,7 @@ impl History {
                 let rows = before
                     .devices
                     .get(device)
-                    .map(|d| rows_at_or_below(&d.synced, &from))
-                    .unwrap_or_default();
+                    .map_or_default(|d| rows_at_or_below(&d.synced, &from));
                 self.renames.push(Rename {
                     device: device.clone(),
                     from,
@@ -787,7 +786,11 @@ fn rows_at_or_below(synced: &PathTree, top: &str) -> Vec<(String, EntryId, Hash)
             let hash = kind.hash()?.clone();
             let id = synced.id_at(row)?;
             let below = &row[top.len()..];
-            Some((below.strip_prefix('/').unwrap_or(below).to_string(), id, hash))
+            Some((
+                below.strip_prefix('/').unwrap_or(below).to_string(),
+                id,
+                hash,
+            ))
         })
         .collect()
 }
