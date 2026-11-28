@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: contract (m) confirmed with a test (core-fix)
+
+The lead's request: contract (m) at Hearth 8cf3ad8e (the change in
+697a3939) answers 412 `epoch` only for a stale epoch the write named; a
+storage the write touches without naming it gives the ordinary 412
+`precondition` with the entry, which the engine already plans again
+from (E23). Confirmed, nothing changed in the engine:
+`e30::e30_a_move_whose_entry_went_to_another_storage_is_planned_again_
+not_resynced` (the device renames a file while the web moves its entry
+into a share; the device's move, planned on the old picture, is refused;
+the file ends where Hearth put it, one copy on each side, no 412
+`epoch`, no `tree` read). `CONTRACT` moves with the engine's merge (the
+lead's), to 8cf3ad8e or later.
+
 ## 2026-11-28, evening: R47 to R51 (core-fix)
 
 Built against the plan at Hearth c609e721; `CONTRACT` not moved.
