@@ -197,6 +197,13 @@ pub(crate) fn violation(
 #[must_use]
 pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     let mut out = Vec::new();
+    // The steps in which the root went are judged on their own (the
+    // engine's local picture, and the runner's rule); every other check
+    // reads them as the root's going.
+    out.extend(check_local_picture(trace));
+    out.extend(check_root_goes_alone(trace));
+    let judged = root_goes_as_fault(trace);
+    let trace = judged.as_ref();
     out.extend(check_i1(trace));
     out.extend(check_folder_deletes(trace));
     out.extend(check_i2(trace));
@@ -213,6 +220,7 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_mass_change(trace, cfg));
     out.extend(check_one_disk_change_per_step(trace));
     out.extend(check_in_use(trace));
+    out.extend(check_edit_under_temporary(trace));
     out.extend(check_moves_between_mounts(trace));
     out.extend(crate::outcome::check_outcomes(trace));
     out
@@ -423,6 +431,200 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
     out
 }
 
+/// The trace as the checks other than [`check_local_picture`] read it:
+/// an engine step in which the root went (it began with the root there
+/// and ended with it missing, `fault root-vanish-at`) and that sent no
+/// request is read as the root's going, a `fault root-vanish` at that
+/// very place in the run, so that its disk leaving sight is never taken
+/// for the engine's removal of everything on it (I1, I2, I10, I12, the
+/// guard). Its step index is unchanged. A step that also sent a request
+/// stays an engine step, and the runner is reported for it
+/// ([`check_root_goes_alone`]).
+fn root_goes_as_fault(trace: &Trace) -> std::borrow::Cow<'_, Trace> {
+    let gone: Vec<(usize, String)> = trace
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| match &step.event {
+            Event::Engine { device, action } if !matches!(action, EngineAction::Request(_)) => {
+                root_went(trace, i, device).then(|| (i, device.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    if gone.is_empty() {
+        return std::borrow::Cow::Borrowed(trace);
+    }
+    let mut out = trace.clone();
+    for (i, device) in gone {
+        out.steps[i].event = Event::Fault {
+            device,
+            fault: FaultOp::RootVanish,
+        };
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Whether step `i` began with `device`'s root there and ended with it
+/// missing.
+fn root_went(trace: &Trace, i: usize, device: &str) -> bool {
+    trace
+        .before(i)
+        .device(device)
+        .is_some_and(|b| b.root == RootState::Present)
+        && trace.steps[i]
+            .after
+            .device(device)
+            .is_some_and(|a| a.root == RootState::Missing)
+}
+
+/// The runner's rule of docs/model-needs.md: an engine step in which the
+/// root goes sends no request (the root goes at a disk call; a request
+/// is a step of its own). Judged otherwise, its disk leaving sight would
+/// read as the engine's work.
+#[must_use]
+pub fn check_root_goes_alone(trace: &Trace) -> Vec<Violation> {
+    trace
+        .steps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, step)| match &step.event {
+            Event::Engine {
+                device,
+                action: EngineAction::Request(_),
+            } if root_went(trace, i, device) => Some(violation(
+                Guarantee::Runner,
+                i,
+                Some(device),
+                None,
+                "the root goes only in an engine step that sends no request (docs/model-needs.md)"
+                    .into(),
+                "it went in a step with a request".into(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// I6 for the engine's local picture, at every engine step of the run:
+/// see [`local_picture_kept`].
+#[must_use]
+pub fn check_local_picture(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let Some(dev) = engine_device(&step.event) else {
+            continue;
+        };
+        if let Some(b) = trace.before(i).device(dev) {
+            out.extend(local_picture_kept(i, dev, b, step.after.device(dev)));
+        }
+    }
+    out
+}
+
+/// I6 for the engine's local picture (`DeviceView::local_view`, its local
+/// tree): in an engine step that begins or ends with the root missing,
+/// nothing the engine saw is dropped from it, except what the disk no
+/// longer held when the step began with the root there (the person's
+/// delete or move before the step, seen by its scan before the root
+/// went). A root that vanished during a scan (`fault root-vanish-at`)
+/// read as empty drops everything: "the person deleted everything".
+fn local_picture_kept(
+    i: usize,
+    device: &str,
+    b: &crate::trace::DeviceView,
+    a: Option<&crate::trace::DeviceView>,
+) -> Vec<Violation> {
+    let Some(a) = a else {
+        return Vec::new();
+    };
+    if b.root != RootState::Missing && a.root != RootState::Missing {
+        return Vec::new();
+    }
+    b.local_view
+        .entries
+        .keys()
+        .filter(|p| a.local_view.get(p).is_none())
+        .filter(|p| b.root != RootState::Present || b.tree.get(p).is_some())
+        .map(|p| {
+            violation(
+                Guarantee::I6,
+                i,
+                Some(device),
+                Some(p),
+                "nothing the engine saw is dropped from its local picture in a step that begins or ends with the root missing".into(),
+                format!("dropped (the root {:?} to {:?})", b.root, a.root),
+            )
+        })
+        .collect()
+}
+
+/// sync.md 3.7 steps 4 and 5 (I2: "Before a replace the old file is held
+/// and compared; if it differs it is kept"), for a program's write into
+/// a file under its temporary name (`fault <device> edit-after-rename`).
+/// The content written is the person's from the fault on. At each engine
+/// step that takes it out of the device's temporary place it must be at
+/// a real name of that device after the step (back at its name, or a
+/// conflict copy) or in `recovered/`; and no settled point finds it
+/// still there. (Its loss everywhere is I1's as well.)
+#[must_use]
+pub fn check_edit_under_temporary(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // (device, content) of every program's write the run has set.
+    let mut written: BTreeSet<(&str, &Hash)> = BTreeSet::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        match &step.event {
+            Event::Fault {
+                device,
+                fault: FaultOp::EditAfterRename(_, content),
+            } => {
+                written.insert((device.as_str(), content));
+            }
+            Event::Settled => {
+                for (device, content) in &written {
+                    if step
+                        .after
+                        .device(device)
+                        .is_some_and(|d| d.temporary.contains(*content))
+                    {
+                        out.push(violation(
+                            Guarantee::I2,
+                            i,
+                            Some(device),
+                            None,
+                            format!("content {content}, written under a temporary name, kept at a real name by the settled point (3.7 step 5)"),
+                            "still under the temporary name".into(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+        let Some(dev) = engine_device(&step.event) else {
+            continue;
+        };
+        let (Some(b), Some(a)) = (trace.before(i).device(dev), step.after.device(dev)) else {
+            continue;
+        };
+        for (device, content) in &written {
+            if *device != dev || !b.temporary.contains(*content) || a.temporary.contains(*content) {
+                continue;
+            }
+            if !a.tree.holds(content) && !a.recovered.contains(*content) {
+                out.push(violation(
+                    Guarantee::I2,
+                    i,
+                    Some(dev),
+                    None,
+                    format!("content {content}, written under a temporary name after the engine's move, found by the compare and kept at a real name (3.7 step 5)"),
+                    "it left the temporary place for no real name".into(),
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// The runner's rule of docs/model-needs.md: "at least one step per
 /// change that a reader of the disk could see ... two visible changes
 /// must not" share one. The guard counts a step's losses by its shape
@@ -528,6 +730,13 @@ impl<'a> EverHeld<'a> {
                     .extend(d.tree.entries.values().filter_map(Kind::hash));
             }
         }
+    }
+
+    /// A content a program wrote into a file of `device` under its
+    /// temporary name (`fault edit-after-rename`): from then on a saved
+    /// content of that disk, as if it had held it at a real name.
+    fn note_written(&mut self, device: &'a str, hash: &'a Hash) {
+        self.disks.entry(device).or_default().insert(hash);
     }
 
     /// Whether `device`'s disk has held `hash` at a real name.
@@ -665,6 +874,12 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
             } => {
                 without_trash.insert(device.clone());
             }
+            // A program's write into a file under its temporary name is a
+            // saved content of that device from the fault on.
+            Event::Fault {
+                device,
+                fault: FaultOp::EditAfterRename(_, content),
+            } => ever.note_written(device, content),
             Event::Admin(AdminOp::BackendEdit { path, .. }) => {
                 let path = nfc_path(path);
                 if let Some(id) = before.server.tree.id_at(&path)
@@ -2052,6 +2267,14 @@ pub fn check_i4_i5(trace: &Trace) -> Vec<Violation> {
                 fault: FaultOp::Corrupt(_),
             } => {
                 corrupted.insert(device);
+            }
+            // A program's write into a file under its temporary name is
+            // saved by its person (`fault edit-after-rename`).
+            Event::Fault {
+                fault: FaultOp::EditAfterRename(_, content),
+                ..
+            } => {
+                known.insert(content.clone());
             }
             // A share's content and a restored backup were saved by
             // people before (they come from Hearth's own past); a backend

@@ -162,12 +162,7 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Fault::Duplicate(_) => Some("a request delivered twice"),
             Fault::ReadOnly(_) => Some("a place that may be read and not written"),
             Fault::ChangeDuringRead(..) => Some("a file changing while it is read"),
-            Fault::EditAfterRename(..) => {
-                Some("a file written through an open handle after a rename")
-            }
             Fault::VolumeChanged => Some("another volume at the root"),
-            // The model's root goes between steps only.
-            Fault::RootVanishAt(_) => Some("a root that vanishes inside a step"),
             // The model's `no-trash` is the whole volume's.
             Fault::NoTrashBelow(_) => Some("a place without a trash"),
             _ => None,
@@ -325,7 +320,11 @@ impl Names {
                     Admin::BackendChange(_, c)
                     | Admin::BackendEdit(_, c)
                     | Admin::BackendRetype(_, c),
-                ) => add(c),
+                )
+                | Op::Fault {
+                    fault: Fault::EditAfterRename(_, c),
+                    ..
+                } => add(c),
                 _ => {}
             }
         }
@@ -472,6 +471,51 @@ impl TraceRecorder {
         self.steps.push(step);
     }
 
+    /// The device's root went inside its engine step under way
+    /// (`SimEvent::RootWent`): an engine step of its own that sends no
+    /// request (docs/model-needs.md), showing the device as the step
+    /// found it but for what the disk shows now (the root missing, its
+    /// tree out of sight) and the engine's local picture as the step
+    /// leaves it, and Hearth as the snapshot before shows it. The local
+    /// picture is shown here because I6 judges it across this very step,
+    /// against the disk as the step found it with the root there
+    /// (`check_local_picture`: what the person removed before the step
+    /// may leave it, nothing else); a later record of the step would see
+    /// only a root already missing. What else the step committed shows
+    /// at its closing record, as for any step; requests the step sent
+    /// after the root went are shown and judged against this view.
+    fn root_went(&mut self, device: &str, world: &WorldView<'_>) {
+        let Some(d) = world.devices.iter().find(|d| d.name == device) else {
+            return;
+        };
+        let previous = self.last().and_then(|s| s.devices.get(device)).cloned();
+        let memory = self.entries.entry(device.to_owned()).or_default();
+        let now = device_view(d, &self.names, previous.as_ref(), memory);
+        let view = match self.begun.as_ref().filter(|(on, _)| on == device) {
+            Some((_, found)) => mt::DeviceView {
+                tree: now.tree,
+                temporary: now.temporary,
+                recovered: now.recovered,
+                trash: now.trash,
+                root: now.root,
+                local_view: now.local_view,
+                ..found.clone()
+            },
+            None => now,
+        };
+        self.begun = Some((device.to_owned(), view.clone()));
+        self.push_at(
+            mt::Event::Engine {
+                device: device.to_owned(),
+                action: mt::EngineAction::Note("the sync root went".to_owned()),
+            },
+            world,
+            None,
+            Some((device.to_owned(), view)),
+            None,
+        );
+    }
+
     /// What a request of `device` made in the engine step under way is
     /// judged against: the device as the step found it, when the snapshot
     /// before this trace step no longer shows that (an earlier request of
@@ -499,6 +543,7 @@ fn same_device(a: &mt::DeviceView, b: &mt::DeviceView) -> bool {
         && a.listed == b.listed
         && a.synced == b.synced
         && a.remote_view == b.remote_view
+        && a.local_view == b.local_view
         && a.root == b.root
         && a.online == b.online
         && a.paused == b.paused
@@ -529,6 +574,7 @@ impl Recorder for TraceRecorder {
         });
     }
 
+    #[allow(clippy::too_many_lines)] // one short arm per kind of event, in the order record.rs lists them
     fn event(&mut self, e: SimEvent, world: &WorldView<'_>) {
         if let SimEvent::Fault {
             device,
@@ -620,6 +666,7 @@ impl Recorder for TraceRecorder {
                 },
                 world,
             ),
+            SimEvent::RootWent { device } => self.root_went(&device, world),
             SimEvent::Disk { device, what } => self.push(
                 mt::Event::Engine {
                     device,
@@ -701,6 +748,11 @@ fn model_fault_op(f: &Fault) -> Option<ms::FaultOp> {
         Fault::Skew(s) => ms::FaultOp::Skew(s),
         Fault::Corrupt(n) => ms::FaultOp::Corrupt(n),
         Fault::RootVanish => ms::FaultOp::RootVanish,
+        // The model's words since model-fix 396aae3: the trace shows the
+        // root going in an engine step of its own (`SimEvent::RootWent`),
+        // and the program's write in the device's temporary places.
+        Fault::RootVanishAt(n) => ms::FaultOp::RootVanishAt(n),
+        Fault::EditAfterRename(n, c) => ms::FaultOp::EditAfterRename(n, c),
         Fault::RootBack => ms::FaultOp::RootBack,
         Fault::RootReplaced => ms::FaultOp::RootReplaced,
         Fault::DbDeleted => ms::FaultOp::DbDeleted,
@@ -890,6 +942,7 @@ fn device_view(
         Some(obs) => from_observation(obs, d.disk, &files, names, memory),
         None => Default::default(),
     };
+    let local_view = d.obs.map_or_default(|o| local_tree(o, names));
     // Every content under `.hearthsync/recovered/` (R52: the one place
     // of the engine's own that keeps a content). Saved or not: after a
     // lost database the engine cannot tell its own download stub from a
@@ -910,6 +963,9 @@ fn device_view(
         // (a download in progress, empty when it begins) is nobody's
         // saved bytes (plan section 2; the rule the world's I1 uses,
         // `holds_saved_content`).
+        // And a program's write into a file there during the step being
+        // recorded, though the step took the file back to its name before
+        // it ended (docs/model-needs.md, `edit-after-rename`).
         temporary: files
             .iter()
             .filter(|f| {
@@ -918,6 +974,7 @@ fn device_view(
                     && holds_saved_content(d.disk, f)
             })
             .map(|f| names.name(&f.hash))
+            .chain(d.written_under_temporary.iter().map(|h| names.name(h)))
             .collect(),
         recovered,
         // The computer's trash (R52): what entered it from this root, by
@@ -932,6 +989,7 @@ fn device_view(
         listed,
         synced: shared(before.map(|b| &b.synced), synced),
         remote_view: shared(before.map(|b| &b.remote_view), remote_view),
+        local_view: shared(before.map(|b| &b.local_view), local_view),
         root: match d.disk.root_state() {
             RootState::Present => mt::RootState::Present,
             // The model has no word for another volume; such a scenario
@@ -979,6 +1037,35 @@ fn disk_tree(
     }
     for p in folders.iter().filter(|p| shown(p)) {
         t.entries.insert(p.display(), MKind::Folder);
+    }
+    t
+}
+
+/// The engine's local tree (docs/model-needs.md, `devices[d].local_view`:
+/// "what it last saw on disk"), by path under the sync root as the
+/// engine's local picture names it, without ids: every node that has a
+/// local picture whose parents reach the root (`NodeView::local_path`),
+/// the root itself left out. A file's content is the hash the engine
+/// recorded (empty while it has none yet), its time the one it read.
+/// Read from the engine's documented observation as its state database
+/// holds it at the end of the step, never from the disk.
+fn local_tree(obs: &Observation, names: &Names) -> PathTree {
+    let mut t = PathTree::default();
+    for n in &obs.nodes {
+        let (Some(l), Some(path)) = (&n.local, &n.local_path) else {
+            continue;
+        };
+        if path.0.is_empty() {
+            continue;
+        }
+        let kind = match l.kind {
+            CoreKind::File => MKind::File {
+                hash: l.hash.map_or_default(|h| names.name(&h)),
+                mtime: l.mtime_ns / 1000,
+            },
+            CoreKind::Folder => MKind::Folder,
+        };
+        t.entries.insert(path.display(), kind);
     }
     t
 }
@@ -1476,6 +1563,68 @@ mod tests {
         );
         let epoch = |i: usize| trace.steps[i].after.server.mounts[""].epoch.clone();
         assert_ne!(epoch(at), epoch(at - 1), "a restore gives a new epoch");
+    }
+
+    /// The runner's rule of docs/model-needs.md for a root that goes
+    /// inside a step (`root-vanish-at`, model-fix 396aae3): the step in
+    /// which it went begins with the root present, ends with it missing
+    /// and sends no request; the engine's local picture is in the trace
+    /// (`local_view`), whole at the step the root went in, which the
+    /// model's I6 judges.
+    #[test]
+    fn a_root_that_goes_inside_a_step_goes_in_a_step_of_its_own() {
+        let trace = recorded(
+            "web mkdir \"d1\"\nweb create \"d1/a.txt\" c1\nweb create \"c.txt\" c3\nsettle\n\
+             fault \"Lap\" root-vanish-at 6\nfault \"Lap\" watcher-overflow\nrun 40\n\
+             fault \"Lap\" root-back\nsettle\n",
+        );
+        let went: Vec<usize> = (0..trace.steps.len())
+            .filter(|&i| {
+                trace.before(i).device("Lap").is_some_and(|b| b.root == mt::RootState::Present)
+                    && trace.steps[i]
+                        .after
+                        .device("Lap")
+                        .is_some_and(|a| a.root == mt::RootState::Missing)
+            })
+            .collect();
+        assert_eq!(went.len(), 1, "the root goes once");
+        let step = &trace.steps[went[0]];
+        assert!(
+            matches!(&step.event, mt::Event::Engine { device, action }
+                if device == "Lap" && !matches!(action, mt::EngineAction::Request(_))),
+            "{:?}",
+            step.event
+        );
+        let local = &step.after.devices["Lap"].local_view;
+        for p in ["d1", "d1/a.txt", "c.txt"] {
+            assert!(local.get(p).is_some(), "{p} in the engine's local picture");
+        }
+        assert!(hearth_sync_model::check::check_root_goes_alone(&trace).is_empty());
+        assert!(hearth_sync_model::check::check_local_picture(&trace).is_empty());
+    }
+
+    /// The second rule (docs/model-needs.md, `edit-after-rename`): a
+    /// program's write into a file under the engine's temporary name
+    /// shows in the device's temporary places at the step it happened
+    /// in, though that step put the file back at its name; the model
+    /// counts it as the person's content from there.
+    #[test]
+    fn a_programs_write_under_the_temporary_name_shows_there() {
+        let trace = recorded(
+            "web create \"f.txt\" c1\nsettle\nfault \"Lap\" edit-after-rename 1 c2\n\
+             web delete \"f.txt\"\nsettle\n",
+        );
+        let shown = trace.steps.iter().position(|s| {
+            matches!(&s.event, mt::Event::Engine { device, .. } if device == "Lap")
+                && s.after.devices["Lap"].temporary.contains("c2")
+        });
+        let shown = shown.expect("the write shows under the temporary name");
+        let next = trace.steps[shown + 1..]
+            .iter()
+            .find(|s| matches!(&s.event, mt::Event::Engine { device, .. } if device == "Lap"))
+            .expect("a later step of the engine");
+        assert!(!next.after.devices["Lap"].temporary.contains("c2"), "shown once");
+        assert!(hearth_sync_model::check::check_edit_under_temporary(&trace).is_empty());
     }
 
     /// Hearth's tree carries every entry's id, and at the settled point a

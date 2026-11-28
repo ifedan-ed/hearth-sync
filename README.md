@@ -154,7 +154,9 @@ and the protocol alone.
 - Every failure a random run found is kept as a named test with its
   shrunk script (`crates/model/tests/regressions.rs`).
 - Scenarios name each mount's kind (`kind=`, from the server's mounts
-  answer) and can make a file "in use" by another program; the nightly
+  answer) and can make a file "in use" by another program, take the
+  root away in the middle of a scan, or have a program write into a file
+  just after the engine moved it to its temporary name; the nightly
   run plays a new span of 2,000 random scenarios each night with the
   decision table's coverage gate on (`MODEL_REQUIRE_CELLS=1`).
 - The scenarios the plan's rulings name as their tests are played with

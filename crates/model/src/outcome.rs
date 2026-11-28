@@ -733,6 +733,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut denied: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // Each device's files in use (3.10, NFC), while the disk says so.
     let mut in_use: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // (device, content) of each program's write under a temporary name
+    // that is set and has not shown yet (`fault edit-after-rename`).
+    let mut to_be_written: BTreeSet<(String, Hash)> = BTreeSet::new();
     // What each device's person changed and may not have sent yet.
     let mut unsent: BTreeMap<String, Unsent> = BTreeMap::new();
     // What each device's person made and renamed since the last settled
@@ -821,6 +824,27 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // A person's act, or a backend act behind Hearth's back, which
         // the scanner reports as the same change (R37, R52: "a removal
         // on the backend behind Hearth's back is such an act").
+        // A program's write into a file under its temporary name is a
+        // content its person made: live, as an edit is, from the step
+        // that shows it under the device's temporary names (one that
+        // never comes about makes nothing).
+        if let Event::Fault {
+            device,
+            fault: FaultOp::EditAfterRename(_, content),
+        } = &step.event
+        {
+            to_be_written.insert((device.clone(), content.clone()));
+        }
+        to_be_written.retain(|(device, content)| {
+            let shown = step
+                .after
+                .device(device)
+                .is_some_and(|d| d.temporary.contains(content));
+            if shown {
+                *live.entry(content.clone()).or_insert(0) += 1;
+            }
+            !shown
+        });
         let acted = match &step.event {
             Event::Person {
                 side,
@@ -974,6 +998,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             }
         }
         match &step.event {
+            // A program's write into a file under its temporary name is a
+            // content its person made (`fault edit-after-rename`): live
+            // from the fault on, as an edit is.
             Event::Admin(AdminOp::Refuse { path, .. }) => {
                 // From now on Hearth refuses every write there: what it
                 // holds there stays, whatever a device has not sent yet
@@ -1686,7 +1713,11 @@ pub fn exact_windows(trace: &Trace) -> (Vec<Violation>, usize) {
                     blocked_ever = true;
                     w.clean = false;
                 }
+                // (A program's write under the temporary name is a
+                // person's edit the window's acts do not name.)
                 FaultOp::RootVanish
+                | FaultOp::RootVanishAt(_)
+                | FaultOp::EditAfterRename(..)
                 | FaultOp::RootBack
                 | FaultOp::RootReplaced
                 | FaultOp::DbDeleted => {
@@ -2054,6 +2085,7 @@ mod tests {
                             tree: tree(files),
                             synced: tree(files),
                             remote_view: tree(hearth),
+                            local_view: tree(files),
                             root: *root,
                             online: true,
                             ..DeviceView::default()

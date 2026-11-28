@@ -21,6 +21,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use hearth_sync_core::ids::Hash;
 use hearth_sync_core::observe::Observation;
 
 use crate::disk::SimDisk;
@@ -110,6 +111,15 @@ pub enum SimEvent {
         /// Hearth right then.
         after: Rc<crate::hearth::Picture>,
     },
+    /// The device's sync root went inside one of its engine steps, at a
+    /// disk call (`fault root-vanish-at`). Recorded in its place among
+    /// the step's requests (after those sent while the root was there),
+    /// and never as part of a request's record: a step in which the root
+    /// goes sends no request in the model's trace (docs/model-needs.md).
+    RootWent {
+        /// Which device.
+        device: String,
+    },
     /// An engine changed its disk in a way a reader could see.
     Disk {
         /// Which device.
@@ -156,6 +166,11 @@ pub struct DeviceView<'a> {
     /// How long its machine has been on over all its boots, microseconds
     /// (`SimClock::on_time_ns`): R1's quiet day for the model.
     pub on_time_us: i64,
+    /// Contents another program wrote into a file at one of the engine's
+    /// places during the engine step being recorded (`fault
+    /// edit-after-rename`), to be shown in its temporary places at that
+    /// step's records; empty outside them.
+    pub written_under_temporary: &'a [Hash],
 }
 
 /// The whole world, read-only, at one moment.

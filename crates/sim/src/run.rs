@@ -370,6 +370,15 @@ struct Device {
     /// Joins Hearth carried out for this device while it was away, to be
     /// judged with its next step.
     joined: Vec<Logged>,
+    /// Contents another program wrote into a file at one of the engine's
+    /// places during the engine step being recorded (`fault
+    /// edit-after-rename`): a recorder shows them in the device's
+    /// temporary places at that step's records, though the step may have
+    /// taken the file back to its name before it ended
+    /// (docs/model-needs.md: "the write shows in the device's
+    /// `temporary` at the engine step it happened in"). Set while the
+    /// step's records are made, empty at every other moment.
+    written_under_temporary: Vec<Hash>,
     /// What the world's judge remembers of it.
     witness: Witness,
     /// Numbered faults armed, by word, with the scenario's line.
@@ -600,13 +609,17 @@ impl<'r> World<'r> {
                 let clock = Rc::new(SimClock::new(time.clone(), offset));
                 let cfg = sim_config(spec);
                 let store = SimStore::new(MemStore::new(), dead.clone());
+                let disk = SimDisk::new(spec.volume, volume_id, clock.clone(), dead.clone());
                 Device {
-                    disk: SimDisk::new(spec.volume, volume_id, clock.clone(), dead.clone()),
                     link: {
                         let mut link = Link::new(hearth.clone(), sc.seed, &spec.name, dead.clone());
                         link.pictures = recorder.wants_pictures();
+                        // Each request records whether the root was there
+                        // when it was sent (a root that goes inside a step).
+                        link.root_away = disk.root_away_flag();
                         link
                     },
+                    disk,
                     engine: Some(
                         Engine::new(store, cfg.clone())
                             .expect("the simulator's settings are valid"),
@@ -634,6 +647,7 @@ impl<'r> World<'r> {
                     denied_paths: Vec::new(),
                     in_use_paths: Vec::new(),
                     joined: Vec::new(),
+                    written_under_temporary: Vec::new(),
                     witness: Witness::default(),
                     armed: Vec::new(),
                     fired: BTreeMap::new(),
@@ -923,6 +937,11 @@ impl<'r> World<'r> {
         let misannounced = dev.link.take_misannounced();
         let replaced = dev.disk.take_replaced();
         let written = dev.disk.take_written();
+        dev.written_under_temporary = written
+            .iter()
+            .filter(|f| judge::in_tmp(&f.path) || judge::is_temp_name(&f.path))
+            .map(|f| f.hash)
+            .collect();
         for word in dev
             .link
             .take_fired()
@@ -1036,8 +1055,24 @@ impl<'r> World<'r> {
         // step committed (its synced tree, its listings) shows at a step
         // of that engine, never first at somebody else's
         // (docs/model-needs.md, "One step").
+        //
+        // A root that went inside the step (`fault root-vanish-at`) is a
+        // record of its own, in its place among the step's requests: after
+        // those sent while the root was there, before those sent after it.
+        // No request's record shows it going (docs/model-needs.md: a step
+        // in which the root goes sends no request). When no request came
+        // after it, the step is closed by the records that follow (its
+        // disk, or a note), never by a request.
+        let root_went = root_before == RootState::Present
+            && self.devices[d].disk.root_state() != RootState::Present;
+        let mut root_recorded = false;
+        let any_after_root = sequence.iter().any(|(_, l)| l.root_away);
         let count = sequence.len();
         for (i, (owner, l)) in sequence.into_iter().enumerate() {
+            if root_went && !root_recorded && l.root_away {
+                root_recorded = true;
+                self.record(SimEvent::RootWent { device: name.clone() });
+            }
             if l.name == RESTORE_FOUND
                 && let Some(after) = l.after.clone()
             {
@@ -1059,9 +1094,14 @@ impl<'r> World<'r> {
             self.record(SimEvent::Request {
                 device: self.devices[owner].spec.name.clone(),
                 logged: l,
-                last: i + 1 == count,
+                last: i + 1 == count && (!root_went || any_after_root),
             });
         }
+        if root_went && !root_recorded {
+            self.record(SimEvent::RootWent { device: name.clone() });
+        }
+        // Whether a request's record closed the step (showed what it did).
+        let closed_by_request = !logged.is_empty() && (!root_went || any_after_root);
         let after_files = self.devices[d].disk.files();
         for path in self.devices[d].disk.take_refused_in_use() {
             self.record(SimEvent::DiskRefused {
@@ -1071,12 +1111,15 @@ impl<'r> World<'r> {
             });
         }
         let disk_changed = self.record_disk(d, &before_files, &after_files);
-        if logged.is_empty() && !disk_changed && before_obs != self.devices[d].obs {
+        if !closed_by_request && !disk_changed && before_obs != self.devices[d].obs {
             self.record(SimEvent::Note {
                 device: name.clone(),
                 what: "commit".to_owned(),
             });
         }
+        // The step's own records are made: a program's write under a
+        // temporary name shows no more.
+        self.devices[d].written_under_temporary.clear();
         if death.is_some() {
             // After what the life that ended did in its last step: what
             // the engine does from here is its next life.
@@ -3281,6 +3324,7 @@ fn world_view<'a>(hearth: &'a Rc<RefCell<Hearth>>, devices: &'a [Device]) -> Wor
                 obs: d.obs.as_ref(),
                 online: !d.link.faults.offline,
                 on_time_us: d.clock.on_time_ns() / 1000,
+                written_under_temporary: &d.written_under_temporary,
             })
             .collect(),
     }
