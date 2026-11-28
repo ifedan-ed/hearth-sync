@@ -26,7 +26,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
-use crate::names::{LocalName, remote_refusal};
 use crate::remote::{
     ApiError, Change, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
     FinishAnswer, GoneReason, HaveHash, Hello, Limits, MountInfo, Mounts, MoveCondition,
@@ -158,6 +157,10 @@ pub struct FakeRemote {
     pub log: Vec<String>,
     /// The cursors of every `/sync/ack` answered, in order (6.7).
     pub acks: Vec<Vec<(MountId, Cursor)>>,
+    /// Entries every listing leaves out, standing for entries that
+    /// changed while a listing was read: 6.4 lets a listing miss such an
+    /// entry, since the feed from its cursor delivers it (F6).
+    pub listing_skips: BTreeSet<u64>,
     /// How many of the next reads return damaged bytes (a fault in the
     /// network or a proxy; I5 must keep them off the disk).
     pub corrupt_reads: u32,
@@ -227,6 +230,7 @@ impl FakeRemote {
             faults: VecDeque::new(),
             log: Vec::new(),
             acks: Vec::new(),
+            listing_skips: BTreeSet::new(),
             corrupt_reads: 0,
             corrupt_writes: 0,
             limits: Limits {
@@ -543,26 +547,46 @@ impl FakeRemote {
             .map(|e| e.id)
     }
 
-    fn check_name(name: &str) -> RemoteResult<()> {
+    /// The server's names, version 1 (sync-api.md 13), read from that
+    /// section here and not from the engine's own reading of it
+    /// (`names::remote_refusal`), so a fault in the engine's reading is not
+    /// shared by its judge (review note 35). Names arrive as UTF-8 text;
+    /// the limit is the one this fake announces. Each refusal carries the
+    /// section's `details.reason`. (E2EE folders are not modelled.)
+    fn check_name(&self, name: &str) -> RemoteResult<()> {
+        let refused = |reason: &str| {
+            Err(api(
+                422,
+                "name_refused",
+                Details {
+                    reason: Some(reason.to_owned()),
+                    ..Details::default()
+                },
+            ))
+        };
         if !unicode_normalization::is_nfc(name) {
-            return Err(api(
-                422,
-                "name_refused",
-                Details {
-                    reason: Some("not_nfc".into()),
-                    ..Details::default()
-                },
-            ));
+            return refused("not_nfc");
         }
-        if let Some(r) = remote_refusal(&LocalName(name.as_bytes().to_vec()), 250) {
-            return Err(api(
-                422,
-                "name_refused",
-                Details {
-                    reason: Some(format!("{r:?}")),
-                    ..Details::default()
-                },
-            ));
+        if name.is_empty() {
+            return refused("empty");
+        }
+        if name == "." || name == ".." {
+            return refused("dot");
+        }
+        if name.len() > self.limits.name_bytes_max {
+            return refused("too_long");
+        }
+        if name.contains(['/', '\\']) {
+            return refused("separator");
+        }
+        if name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
+            return refused("control");
+        }
+        if name.chars().all(char::is_whitespace) {
+            return refused("blank");
+        }
+        if [".htaccess", ".part"].contains(&name.to_lowercase().as_str()) {
+            return refused("reserved");
         }
         Ok(())
     }
@@ -603,7 +627,7 @@ impl FakeRemote {
         exec: bool,
     ) -> RemoteResult<Entry> {
         self.check_folder(parent)?;
-        Self::check_name(name)?;
+        self.check_name(name)?;
         if let Some(o) = self.child_named(parent, name) {
             return Err(api(409, "exists", self.details_entry(o)));
         }
@@ -1280,33 +1304,38 @@ impl Remote for FakeRemote {
             return Err(not_found());
         }
         let head = self.head(&self.mounts[m].storage);
-        let (offset, cur) = match page {
+        // The page names the last id given and the listing's cursor: the
+        // fake pages by id, as 6.4 says Hearth does, so an entry removed
+        // or added between two pages moves no other one across the page
+        // boundary (review note 34). An invalid page is refused, never
+        // read as the first.
+        let (after, cur) = match page {
             Some(p) => {
-                let (o, c) = p
+                let parsed = p
                     .strip_prefix('p')
                     .and_then(|x| x.split_once(':'))
-                    .ok_or_else(|| api(400, "page_invalid", Details::default()))?;
-                (
-                    o.parse::<usize>().unwrap_or(0),
-                    c.parse::<u64>().unwrap_or(0),
-                )
+                    .and_then(|(o, c)| Some((o.parse::<u64>().ok()?, c.parse::<u64>().ok()?)));
+                let Some((o, c)) = parsed else {
+                    return Err(api(400, "page_invalid", Details::default()));
+                };
+                (Some(o), c)
             }
-            None => (0, head),
+            None => (None, head),
         };
         let mut ids = self.below(top);
-        ids.sort_unstable();
-        let limit = limit.max(1) as usize;
-        let slice: Vec<Entry> = ids
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(|i| self.entry_of(&self.entries[i]))
-            .collect();
-        let next = (offset + limit < ids.len()).then(|| format!("p{}:{cur}", offset + limit));
         let root_size = ids
             .iter()
             .map(|i| self.entries[i].content.len() as u64)
             .sum();
+        ids.sort_unstable();
+        ids.retain(|i| after.is_none_or(|a| *i > a) && !self.listing_skips.contains(i));
+        let limit = limit.max(1) as usize;
+        let slice: Vec<Entry> = ids
+            .iter()
+            .take(limit)
+            .map(|i| self.entry_of(&self.entries[i]))
+            .collect();
+        let next = (ids.len() > limit).then(|| format!("p{}:{cur}", ids[limit - 1]));
         Ok(TreePage {
             epoch: self.epoch.clone(),
             root_size: Some(root_size),
@@ -1512,7 +1541,7 @@ impl Remote for FakeRemote {
             if s.mounts[src].storage != s.mounts[dst].storage {
                 return Err(api(409, "cross_storage", Details::default()));
             }
-            Self::check_name(&req.name)?;
+            s.check_name(&req.name)?;
             if s.below(i).contains(&p) {
                 return Err(api(409, "into_itself", Details::default()));
             }

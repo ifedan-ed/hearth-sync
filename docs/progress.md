@@ -2,6 +2,31 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: notes 31, 34, 35: a retention listing, the fake Hearth (core-fix)
+
+- Note 31: an entry a `retention` listing did not deliver was removed at
+  the listing's end, though 6.4 lets a listing miss an entry that
+  changed while its pages were read, which the feed from the listing's
+  cursor then brings (F6); the entry came back as a new node, its base
+  lost. It is now held as departed, as after a relist, and leaves only
+  when its own mount's feed has been read to its end (no listing under
+  way) and the other mounts have gone round (`resolve_departed`, which
+  now asks the own mount too, also for a relist). Test `faults::note_31_
+  an_entry_changed_during_a_retention_listing_keeps_its_node` (on the old
+  handling: another node).
+- Note 34: the test kit's Hearth paged a listing by offset; it now pages
+  by id, as 6.4 says Hearth does, and refuses a page it cannot read.
+  Test `faults::note_34_the_fake_pages_a_listing_by_id`. `FakeRemote::
+  listing_skips` stands for entries that changed during a listing.
+- Note 35: the test kit's Hearth refused names with the engine's own
+  `names::remote_refusal` (and gave its Rust names as reasons); it now
+  reads section 13 itself and answers its `details.reason`. Test
+  `faults::note_35_the_fake_refuses_names_as_section_13_says`. The
+  simulated Hearth should be checked for the same two points (crates/sim).
+
+No public change of the core. For crates/sim: paging by id and a name
+check of its own, as above.
+
 ## 2026-11-28, night: note 33, a backslash in an ignore rule (core-fix)
 
 - Review b366666, note 33: `ignore::compile` dropped a leading backslash

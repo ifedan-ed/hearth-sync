@@ -816,12 +816,22 @@ impl<S: Store> Engine<S> {
                 && r.listed != listing.generation
             {
                 match listing.reason {
-                    ListReason::Relist => {
+                    // Not delivered is not yet gone: an entry that changed
+                    // while the pages were read may be missing from them,
+                    // and the feed from the listing's cursor delivers it
+                    // (6.4, F6). Held as departed, it leaves once that
+                    // feed and a round over the other mounts have not
+                    // brought it back (`resolve_departed`). After
+                    // `retention` its node, base and all, is then the one
+                    // the feed's upsert finds (review note 31).
+                    ListReason::Relist | ListReason::Retention => {
                         let mut r2 = r.clone();
                         r2.departed = Some(round);
                         w.push(Write::PutRemote(r2));
                     }
-                    ListReason::First | ListReason::Retention | ListReason::Untrusted => {
+                    // Nothing held is trusted, or nothing is held: what
+                    // the feed brings is compared by content anyway.
+                    ListReason::First | ListReason::Untrusted => {
                         w.push(Write::DelRemote(n));
                     }
                 }
@@ -832,7 +842,7 @@ impl<S: Store> Engine<S> {
                 w.push(Write::MarkDirty(n));
             }
         }
-        if listing.reason == ListReason::Relist {
+        if matches!(listing.reason, ListReason::Relist | ListReason::Retention) {
             self.wake_all_mounts();
         }
         Ok(w)
@@ -1380,7 +1390,11 @@ impl<S: Store> Engine<S> {
     }
 
     /// Rule 7: a departed entry that no other mount picked up after a full
-    /// round of requests left the person's view, and is removed.
+    /// round of requests left the person's view, and is removed. Its own
+    /// mount must be caught up as well, with no listing under way: an
+    /// entry a listing did not deliver may still come in that mount's feed
+    /// from the listing's cursor (6.4, F6), which `caught_up` says has
+    /// been read to its end.
     ///
     /// Not while a folder listing is pending: a folder that came back may
     /// hold departed entries that only its listing brings back (6.3).
@@ -1396,6 +1410,13 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             let Some(at) = r.departed else { continue };
+            let own_read = mounts
+                .iter()
+                .find(|o| o.id == r.mount)
+                .is_none_or(|o| o.caught_up && o.listing.is_none());
+            if !own_read {
+                continue;
+            }
             let all_rounded = mounts
                 .iter()
                 .filter(|o| o.id != r.mount && o.selected && o.cursor.is_some())

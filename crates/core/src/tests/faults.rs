@@ -3081,3 +3081,127 @@ fn finding_41_a_circle_through_a_folder_inside_the_one_it_enters_is_broken_by_an
         );
     }
 }
+
+/// Review note 31: a `retention` listing may miss an entry that changed
+/// while its pages were read; the feed from its cursor delivers it (6.4,
+/// F6). The entry keeps its node and base: the edit is a plain download,
+/// with no deletion here, no conflict copy and nothing in the trash.
+#[test]
+fn note_31_an_entry_changed_during_a_retention_listing_keeps_its_node() {
+    let (mut w, mut e) = setup(3101, VolumeRules::LINUX);
+    w.remote.limits.page_max = 1;
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        w.remote.client_write(&[f], f.as_bytes());
+    }
+    settle(&mut w, &mut e);
+    let b = w.remote.id_at(&["b.txt"]).expect("there");
+    let node_of = |e: &Engine<MemStore>| {
+        e.observe()
+            .expect("ok")
+            .nodes
+            .iter()
+            .find(|n| n.remote.as_ref().is_some_and(|r| r.id == b))
+            .map(|n| n.node)
+    };
+    let node = node_of(&e).expect("held");
+    w.remote.client_write(&["k.txt"], b"k");
+    w.remote.expire_markers();
+    e.notify(Event::RemoteHint);
+    let before = w.remote.log.len();
+    while !w.remote.log[before..].iter().any(|r| r == "tree") {
+        assert_eq!(
+            e.step(&mut w.env()).expect("ok"),
+            crate::engine::StepOutcome::Worked
+        );
+    }
+    // `b.txt` changes after the listing's first page, which leaves it out
+    // of the pages still to come (its id is above the first page's).
+    w.remote.client_write(&["b.txt"], b"b, edited on the web");
+    w.remote
+        .listing_skips
+        .insert(b.0.parse().expect("a number"));
+    settle(&mut w, &mut e);
+    assert!(
+        w.remote.log[before..]
+            .iter()
+            .filter(|r| *r == "tree")
+            .count()
+            > 1,
+        "the listing took several pages"
+    );
+    assert_converged(&w, &e);
+    assert_eq!(node_of(&e), Some(node), "the same node");
+    assert_eq!(
+        w.fs.read_file(&["b.txt"]).as_deref(),
+        Some(&b"b, edited on the web"[..])
+    );
+    assert!(conflict_copies(&w).is_empty());
+    assert!(w.fs.trash.is_empty(), "nothing removed here");
+}
+
+/// Review note 34: the fake Hearth pages a listing by id, as 6.4 says
+/// Hearth does: an entry removed between two pages makes no unchanged one
+/// skip the listing.
+#[test]
+fn note_34_the_fake_pages_a_listing_by_id() {
+    use crate::remote::Remote;
+    let mut w = World::new(3401, VolumeRules::LINUX);
+    for f in ["a", "b", "c", "d"] {
+        w.remote.client_write(&[f], f.as_bytes());
+    }
+    let home = crate::ids::MountId("home".into());
+    let first = w.remote.tree(&home, None, None, 2).expect("a page");
+    let mut seen: Vec<String> = first.entries.iter().map(|x| x.name.clone()).collect();
+    w.remote.client_delete(&["a"]);
+    let mut page = first.page;
+    while let Some(p) = page {
+        let next = w.remote.tree(&home, None, Some(&p), 2).expect("a page");
+        seen.extend(next.entries.iter().map(|x| x.name.clone()));
+        page = next.page;
+    }
+    for f in ["b", "c", "d"] {
+        assert!(seen.iter().any(|s| s == f), "{f} listed: {seen:?}");
+    }
+    assert!(
+        w.remote.tree(&home, None, Some("p:x"), 2).is_err(),
+        "an invalid page is refused"
+    );
+}
+
+/// Review note 35: the fake Hearth refuses names by its own reading of
+/// the contract's section 13, with the section's `details.reason`, not
+/// by the engine's (`names::remote_refusal`), and accepts what section 13
+/// accepts that Windows would not.
+#[test]
+fn note_35_the_fake_refuses_names_as_section_13_says() {
+    use crate::remote::{Epochs, Remote, RemoteError};
+    let mut w = World::new(3501, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["d"]);
+    let d = w.remote.id_at(&["d"]).expect("there");
+    let long = "x".repeat(251);
+    let decomposed = "A\u{30a}ngstr\u{f6}m";
+    for (name, reason) in [
+        ("", "empty"),
+        ("..", "dot"),
+        (long.as_str(), "too_long"),
+        ("a\\b", "separator"),
+        ("a\u{7}", "control"),
+        ("   ", "blank"),
+        (".PART", "reserved"),
+        (decomposed, "not_nfc"),
+    ] {
+        match w.remote.make_folder(&d, name, &Epochs::none()) {
+            Err(RemoteError::Api(a)) => {
+                assert_eq!(a.status, 422, "{name:?}");
+                assert_eq!(a.details.reason.as_deref(), Some(reason), "{name:?}");
+            }
+            other => panic!("{name:?} accepted: {other:?}"),
+        }
+    }
+    for name in ["CON", "trailing. ", "a<b>:c", ".hearthsync", "-dash"] {
+        assert!(
+            w.remote.make_folder(&d, name, &Epochs::none()).is_ok(),
+            "{name:?} is Hearth's to accept"
+        );
+    }
+}
