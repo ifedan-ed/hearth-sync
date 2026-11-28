@@ -483,6 +483,16 @@ pub struct OpRow {
     pub created_ns: i64,
 }
 
+impl OpRow {
+    /// Whether it may run at `now_ns`: it has no retry time, or one not
+    /// after `now_ns`. The one definition of "runnable" for the stores'
+    /// `count_runnable_ops` and `runnable_ops` and the executor.
+    #[must_use]
+    pub fn runnable_at(&self, now_ns: i64) -> bool {
+        self.next_try_ns.is_none_or(|t| t <= now_ns)
+    }
+}
+
 /// What one member of a `SwapRemote` does (R53).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SwapStep {

@@ -150,14 +150,19 @@ impl<S: Store> Engine<S> {
     // `planner` and `planned_at` are the pass's own words.
     #[allow(clippy::similar_names)]
     pub(super) fn plan_pass(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let ops = self.store.ops()?;
-        let budget = self.cfg.max_ops_in_flight.saturating_sub(ops.len());
+        // The budget from a count: a full journal (the first sync, most of
+        // the time) ends the pass before anything is read of it.
+        let budget = self
+            .cfg
+            .max_ops_in_flight
+            .saturating_sub(self.store.op_count()?);
         if budget == 0 {
             return Ok(false);
         }
         let Some(root) = self.root else {
             return Ok(false);
         };
+        let ops = self.store.ops()?;
         let in_flight = self.nodes_in_flight(&ops)?;
         let echoes = self.possible_own_echoes(&ops)?;
         // The names on disk that operations in flight are about to take.
@@ -470,7 +475,7 @@ impl<S: Store> Engine<S> {
         // what waits for it.
         if !progressed
             && self.missing.is_empty()
-            && self.store.ops()?.is_empty()
+            && self.store.op_count()? == 0
             && !self.store.waiting(1)?.is_empty()
             && self.list_stuck(now)?
         {
@@ -773,7 +778,7 @@ impl<S: Store> Engine<S> {
     /// deletes that reached the device a few per feed read were mirrored
     /// in full without a question.
     pub(super) fn count_ahead_again_if_settled(&mut self) -> EngineResult<()> {
-        if self.store.ops()?.is_empty()
+        if self.store.op_count()? == 0
             && self.store.dirty(None, 1)?.is_empty()
             && self.store.waiting(1)?.is_empty()
         {

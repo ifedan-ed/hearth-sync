@@ -6,6 +6,54 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-29: the journal read by index, not whole (core-fix, after dc8b88e)
+
+How: `engine_first_sync` (5,000 files, 1,000 operations in flight, the
+database in memory), with every `Store` call timed by a wrapper kept out
+of the repository; dc8b88e and this commit built side by side and run one
+after the other on the shared server (load 39 to 43 throughout, so the
+absolute times are higher than on 2026-11-28; compare the two columns).
+
+| | dc8b88e | this commit |
+| --- | --- | --- |
+| whole run, 25,117 steps (the same steps) | 102.8 s | 16.9 s |
+| `ops()`, the whole journal decoded | 77,921 calls, 56.1 s | 7,699 calls, 4.5 s |
+| `remote_departed` | 50,210 calls, 15.7 s | 0.04 s |
+| `transfer` (the free-space check) | 2.36 M calls, 4.1 s | 10,000 calls, 0.05 s |
+| `apply` (in memory, no flush) | 3.6 s | 1.2 s |
+| the store in all | 85.5 s | 10.3 s |
+
+What changed:
+
+- The next operation is chosen by the store: `count_runnable_ops` counts
+  every operation less those whose retry time is still ahead (index
+  `op_retry`), and `runnable_ops` returns the one at the scheduler's
+  position by stepping the index `op_runnable` (ids with their retry
+  times). The choice is the old one: the engine's own holds (a pending
+  listing, orphan temps, an item missing, a hash mismatch's backoff, a
+  mount down) still read every runnable operation and filter them as
+  before (`engine/choose.rs`), and a test compares the new choice with
+  the old whole-journal one on 4,000 random journals and holds, the
+  scheduler's draws included.
+- R24's window and the wait ask only for the operations in `Swapping` and
+  `Swapped` (`ops_in_states`, index `op_state`); the planner's budget is a
+  count (`op_count`); the free space promised to downloads under way is
+  one query (`transfer_bytes_left`); a failed step finds its row by id
+  (`op`).
+- Schema 11: those indexes, the dirty nodes that wait for nothing in node
+  order (`dirty_ready`: in a first sync nearly every file waits for its
+  folder, and each page of dirty nodes stepped over all of them), and the
+  departed entries indexed by node, so their read in node order walks the
+  few departed ones instead of every remote picture. The hot reads name
+  their index (`INDEXED BY`), so a statement fails rather than fall back
+  to a whole table.
+- The connection keeps 128 prepared statements instead of rusqlite's 16:
+  the store has about fifty, and most were prepared again at every step.
+
+Left: the planning pass still reads the whole journal once (the nodes in
+flight, the names they claim), 0.6 ms at 1,000 operations; and every step
+still commits durably. Both are the next commits'.
+
 ## 2026-11-28: the first sync again, and the engine's own step (core-fix)
 
 How: crates/store/tests/budgets.rs in release, in the capped container

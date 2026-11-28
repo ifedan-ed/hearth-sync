@@ -35,6 +35,7 @@
 //!
 //! docs/core-design.md, "What a host must do", is the host's side of this.
 
+mod choose;
 mod exec;
 mod overlay;
 mod plan_pass;

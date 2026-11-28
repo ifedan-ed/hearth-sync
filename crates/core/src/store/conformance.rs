@@ -56,6 +56,28 @@ pub fn dump(store: &dyn Store) -> String {
             let _ = writeln!(out, "  {m:?}");
         }
     }
+    // The journal's indexed reads, so two stores are compared on them too.
+    let _ = writeln!(out, "op count {:?}", store.op_count());
+    for now in RUNNABLE_TIMES {
+        let _ = writeln!(
+            out,
+            "runnable at {now}: {:?} {:?}, page {:?}",
+            store.count_runnable_ops(now),
+            store.runnable_ops(now, 0, usize::MAX),
+            store.runnable_ops(now, 1, 2)
+        );
+    }
+    for state in OpState::ALL {
+        let _ = writeln!(out, "in {state:?}: {:?}", store.ops_in_states(&[state]));
+        for kind in [OpKind::Download, OpKind::Upload] {
+            let _ = writeln!(
+                out,
+                "  {kind:?} bytes left {:?}, but op 1 {:?}",
+                store.transfer_bytes_left(kind, state, OpId(u64::MAX >> 1)),
+                store.transfer_bytes_left(kind, state, OpId(1))
+            );
+        }
+    }
     for p in store.problems().unwrap_or_default() {
         let _ = writeln!(out, "{p:?}");
     }
@@ -198,6 +220,10 @@ fn op(id: u64, node: u64) -> OpRow {
         created_ns: 5,
     }
 }
+
+/// The times the journal's runnable reads are compared at: before, at and
+/// after every retry time the random batches write (none, -1, 5).
+const RUNNABLE_TIMES: [i64; 5] = [i64::MIN, -1, 0, 5, i64::MAX];
 
 /// The rows of a small tree: root folder 1, folder 2 inside, files 3 and 4.
 fn swap_member(op: u64, ord: u32, node: u64) -> SwapMemberRow {
@@ -746,7 +772,15 @@ fn random_write(rng: &mut Rng) -> Write {
         7 => Write::DelLocal(NodeId(n)),
         8 => Write::PutSynced(synced(n, Some(p), name, kind)),
         9 => Write::DelSynced(NodeId(n)),
-        10 => Write::PutOp(op(rng.below(4), n)),
+        10 => {
+            // A retry time from what was drawn already (the sequence of
+            // draws stays as it was): none, past, or between the times the
+            // runnable reads are asked at.
+            let id = rng.below(4);
+            let mut o = op(id, n);
+            o.next_try_ns = [None, Some(-1), Some(5)][usize::try_from((id + n) % 3).unwrap_or(0)];
+            Write::PutOp(o)
+        }
         11 => Write::DelOp(OpId(rng.below(4))),
         12 => Write::MarkDirty(NodeId(n)),
         13 => Write::Wait(NodeId(n), NodeId(rng.below(9))),
@@ -899,9 +933,119 @@ pub fn agrees_with_the_reference_on_random_batches<S: Store>(
     }
 }
 
+/// The journal's indexed reads (`op`, `op_count`, `count_runnable_ops`,
+/// `runnable_ops`, `ops_in_states`, `transfer_bytes_left`) say what the
+/// store's whole journal (`ops`) says, on random journals: the same
+/// operations, in the same order, at every time and position asked. The
+/// executor's choice of the next operation rests on this (I13).
+///
+/// # Panics
+///
+/// When a read disagrees with the journal, with the seed.
+pub fn journal_reads_agree_with_the_whole_journal<S: Store>(
+    make: &dyn Fn() -> S,
+    seeds: std::ops::Range<u64>,
+) {
+    for seed in seeds {
+        let mut rng = Rng(seed);
+        let mut s = make();
+        let mut b = vec![Write::PutNode(NodeId(1), MountId("home".into()))];
+        let ops = rng.below(30);
+        for id in 1..=ops {
+            let mut o = op(id, 1);
+            o.kind = nth(&OpKind::ALL, rng.next_u64());
+            o.state = nth(&OpState::ALL, rng.next_u64());
+            o.next_try_ns = [
+                None,
+                Some(i64::MIN),
+                Some(-7),
+                Some(0),
+                Some(40),
+                Some(i64::MAX),
+            ][rng.index(6)];
+            b.push(Write::PutOp(o));
+            if rng.below(3) != 0 {
+                b.push(Write::PutTransfer(TransferRow {
+                    op: OpId(id),
+                    temp: None,
+                    upload_id: None,
+                    total: rng.below(1000),
+                    chunk_size: 8,
+                    done: rng.below(1000),
+                    expect_etag: None,
+                    new_file_id: None,
+                    aside: None,
+                }));
+            }
+        }
+        s.apply(b).expect("a valid journal");
+        let all = s.ops().expect("reads");
+        assert_eq!(s.op_count().expect("reads"), all.len(), "seed {seed}");
+        for o in &all {
+            assert_eq!(s.op(o.id).expect("reads").as_ref(), Some(o), "seed {seed}");
+        }
+        assert_eq!(s.op(OpId(ops + 1)).expect("reads"), None, "seed {seed}");
+        for now in [i64::MIN, -8, -7, 0, 39, 40, i64::MAX] {
+            let runnable: Vec<OpRow> = all.iter().filter(|o| o.runnable_at(now)).cloned().collect();
+            assert_eq!(
+                s.count_runnable_ops(now).expect("reads"),
+                runnable.len(),
+                "seed {seed} at {now}"
+            );
+            for skip in 0..=runnable.len() + 1 {
+                for limit in [0, 1, 3, usize::MAX] {
+                    let want: Vec<OpRow> =
+                        runnable.iter().skip(skip).take(limit).cloned().collect();
+                    assert_eq!(
+                        s.runnable_ops(now, skip, limit).expect("reads"),
+                        want,
+                        "seed {seed} at {now}, skip {skip}, limit {limit}"
+                    );
+                }
+            }
+        }
+        let states: Vec<OpState> = OpState::ALL
+            .iter()
+            .copied()
+            .filter(|_| rng.below(3) == 0)
+            .collect();
+        let want: Vec<OpRow> = all
+            .iter()
+            .filter(|o| states.contains(&o.state))
+            .cloned()
+            .collect();
+        assert_eq!(
+            s.ops_in_states(&states).expect("reads"),
+            want,
+            "seed {seed}"
+        );
+        for kind in OpKind::ALL {
+            for state in OpState::ALL {
+                let except = OpId(1 + rng.below(ops + 1));
+                let mut left: u64 = 0;
+                for o in &all {
+                    if o.id != except
+                        && o.kind == kind
+                        && o.state == state
+                        && let Some(t) = s.transfer(o.id).expect("reads")
+                    {
+                        left = left.saturating_add(t.total.saturating_sub(t.done));
+                    }
+                }
+                assert_eq!(
+                    s.transfer_bytes_left(kind, state, except).expect("reads"),
+                    left,
+                    "seed {seed}: {kind:?} {state:?} but {except}"
+                );
+            }
+        }
+    }
+}
+
 /// Runs the whole suite.
 pub fn run_all<S: Store>(make: &dyn Fn() -> S, random_seeds: std::ops::Range<u64>) {
     round_trips_every_row(make);
+    journal_reads_agree_with_the_whole_journal(make, 0..200);
     constraints_refuse_whole_batches(make);
     removing_a_node_cascades(make);
     injected_failures_at_every_write_point(make);

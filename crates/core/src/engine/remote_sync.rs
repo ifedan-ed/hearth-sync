@@ -1476,7 +1476,12 @@ impl<S: Store> Engine<S> {
             return Ok(WaitOutcome::NotAsked);
         }
         // R24 (b): not even the wait comes before a replaced file's check.
-        if self.store.ops()?.iter().any(super::startup::is_in_window) {
+        if self
+            .store
+            .ops_in_states(&super::startup::WINDOW_STATES)?
+            .iter()
+            .any(super::startup::is_in_window)
+        {
             return Ok(WaitOutcome::NotAsked);
         }
         let now = env.clock.now_ns();

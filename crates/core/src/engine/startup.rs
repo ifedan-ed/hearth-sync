@@ -395,12 +395,13 @@ impl<S: Store> Engine<S> {
     /// What the journal holds between a swap and its check (R24): the
     /// replaced file may be under the operation's temporary name, and the
     /// engine steps such an operation before anything else, or, while one
-    /// waits for its retry, does nothing else. One read of the journal
-    /// answers both (it is read whole, so a step reads it as few times as
-    /// it can: docs/performance.md, 2026-11-28).
+    /// waits for its retry, does nothing else. One read of the operations
+    /// in the window's states, by the store's index of states, answers
+    /// both: every step asks, and that read is empty but in the window
+    /// (docs/performance.md, 2026-11-29).
     pub(super) fn window(&self, now: i64) -> EngineResult<Window> {
         let mut waiting = false;
-        for o in self.store.ops()? {
+        for o in self.store.ops_in_states(&WINDOW_STATES)? {
             if is_in_window(&o) {
                 if o.next_try_ns.is_none_or(|t| t <= now) {
                     return Ok(Window::Due(o));
@@ -618,9 +619,12 @@ pub(super) enum Window {
 /// held may be the person's unsynced edit. Not `Trashing` or `Restoring`:
 /// what waits then was examined and is the synced content.
 pub(super) fn is_in_window(op: &crate::tree::OpRow) -> bool {
-    matches!(op.kind, OpKind::Download | OpKind::DeleteLocal)
-        && matches!(op.state, OpState::Swapping | OpState::Swapped)
+    matches!(op.kind, OpKind::Download | OpKind::DeleteLocal) && WINDOW_STATES.contains(&op.state)
 }
+
+/// The states of R24's window (`is_in_window`), as the store is asked for
+/// them.
+pub(super) const WINDOW_STATES: [OpState; 2] = [OpState::Swapping, OpState::Swapped];
 
 /// Whether an operation has begun a change on the disk that only its own
 /// steps can finish: dropping it would leave a file between two places

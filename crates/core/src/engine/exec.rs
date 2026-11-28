@@ -426,105 +426,16 @@ fn file_condition(c: Option<&Condition>) -> Option<FileCondition> {
 }
 
 impl<S: Store> Engine<S> {
-    /// One step of one runnable operation, chosen by the scheduler. False
-    /// when none is runnable now. Operations of a mount whose storage
-    /// Hearth said is down wait together (R31); an abort does not, since
-    /// it needs nothing of the storage.
-    ///
-    /// While the temp folder's orphans of an earlier life are not yet all
-    /// taken in, no download starts (R17, R24 (e)).
-    ///
-    /// While a folder listing is pending (contract 6.3), no removal that
-    /// has not begun runs, on either side: Hearth's picture of that
-    /// folder's contents is not whole until the listing ends, and a removal
-    /// planned before the folder came back (restored, moved in) may be of
-    /// something the listing brings back. One already begun (a rename into
-    /// its temporary place) finishes, since stopping it would leave a file
-    /// between two places.
+    /// One step of one runnable operation, chosen by the scheduler
+    /// (`choose_op`, with the holds that keep an operation back now: a
+    /// mount whose storage is down, R31; temp files of an earlier life not
+    /// yet taken in, R17 and R24 (e); a folder listing pending, contract
+    /// 6.3; an item missing, not yet confirmed). False when none is
+    /// runnable now.
     pub(super) fn op_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
-        let listing = !self.store.folder_lists()?.is_empty();
-        let mut ready: Vec<OpRow> = self
-            .store
-            .ops()?
-            .into_iter()
-            .filter(|o| o.next_try_ns.is_none_or(|t| t <= now))
-            .filter(|o| !(listing && o.state == OpState::Planned && is_removal(o.kind)))
-            // A download or a removal from the disk not yet begun puts a
-            // file under its temporary name: never while files of an
-            // earlier life may sit under the temp names
-            // (`adopt_orphan_temps`).
-            .filter(|o| {
-                !(self.orphan_temps_pending
-                    && o.state == OpState::Planned
-                    && matches!(o.kind, OpKind::Download | OpKind::DeleteLocal))
-            })
-            .collect();
-        if !self.missing.is_empty() {
-            // An operation whose node, or the folder it goes into, is on
-            // the way below an item missing, not yet confirmed, waits until
-            // the scanner finds the item or confirms it gone: its answer
-            // would otherwise be recorded on pictures that are about to
-            // change (a creation's answer joined to its echo would carry
-            // the missing local picture to a node the scanner no longer
-            // follows). Not the replaced file's window (R24), which nothing
-            // may hold, nor an abort (R26), which touches no picture.
-            let missing: BTreeSet<NodeId> = self.missing.keys().copied().collect();
-            let mut free = Vec::with_capacity(ready.len());
-            for op in ready {
-                let holdable = !matches!(
-                    op.state,
-                    OpState::Swapping
-                        | OpState::Swapped
-                        | OpState::Trashing
-                        | OpState::Restoring
-                        | OpState::Aborting
-                );
-                let mut on_the_way = view::local_ancestor_in(&self.store, op.node, &missing)?;
-                if on_the_way.is_none()
-                    && let Some(p) = op.target_parent
-                {
-                    on_the_way = view::local_ancestor_in(&self.store, p, &missing)?;
-                }
-                if !(holdable && on_the_way.is_some()) {
-                    free.push(op);
-                }
-            }
-            ready = free;
-        }
-        if !self.mismatches.is_empty() {
-            // A node whose last transfer failed its hash check begins the
-            // next one after the transfer backoff (`hash_mismatch`).
-            ready.retain(|o| {
-                o.state != OpState::Planned
-                    || self
-                        .mismatches
-                        .get(&o.node)
-                        .is_none_or(|m| m.retry_at_ns <= now)
-            });
-        }
-        if !self.mount_holds.is_empty() {
-            let mut free = Vec::with_capacity(ready.len());
-            for op in ready {
-                let held = op.state != OpState::Aborting
-                    && self
-                        .store
-                        .node(op.node)?
-                        .is_some_and(|rec| self.held_back(&rec.mount, now));
-                if !held {
-                    free.push(op);
-                }
-            }
-            ready = free;
-        }
-        if ready.is_empty() {
+        let Some(op) = self.choose_op(env.scheduler, now)? else {
             return Ok(false);
-        }
-        let i = if ready.len() > 1 {
-            env.scheduler.pick(ready.len()) % ready.len()
-        } else {
-            0
         };
-        let op = ready[i].clone();
         self.run_op(env, op)?;
         Ok(true)
     }
@@ -624,8 +535,7 @@ impl<S: Store> Engine<S> {
                 // a download that has swapped back before its swap, and
                 // its next try would take the replaced file for a
                 // download's leftover.
-                let journalled = self.store.ops()?.into_iter().find(|o| o.id == op.id);
-                if let Some(current) = journalled {
+                if let Some(current) = self.store.op(op.id)? {
                     self.fail_op(env, current, *f)?;
                 }
             }
@@ -1671,16 +1581,9 @@ impl<S: Store> Engine<S> {
     /// The bytes the downloads under way, other than `except`, have still
     /// to write to their temp files.
     fn bytes_promised_to_downloads(&self, except: crate::ids::OpId) -> EngineResult<u64> {
-        let mut promised: u64 = 0;
-        for o in self.store.ops()? {
-            if o.id == except || o.kind != OpKind::Download || o.state != OpState::Transferring {
-                continue;
-            }
-            if let Some(t) = self.store.transfer(o.id)? {
-                promised = promised.saturating_add(t.total.saturating_sub(t.done));
-            }
-        }
-        Ok(promised)
+        Ok(self
+            .store
+            .transfer_bytes_left(OpKind::Download, OpState::Transferring, except)?)
     }
 
     /// The timer of the items waiting for space (`ProblemKind::NoSpace`):

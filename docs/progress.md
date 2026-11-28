@@ -2,6 +2,30 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29: after dc8b88e, for the delta review (core-fix)
+
+Everything below is new after dc8b88e (the head the second review read),
+one commit per item, each pushed. Built against the same plan and contract
+as dc8b88e; `CONTRACT` not moved.
+
+1. The journal read by index, not whole (docs/performance.md,
+   2026-11-29). In memory the first sync of 5,000 files goes from 102.8 s
+   to 16.9 s on the same machine, the same steps.
+   - New `Store` methods: `op`, `op_count`, `count_runnable_ops`,
+     `runnable_ops`, `ops_in_states`, `transfer_bytes_left`; `OpRow::
+     runnable_at`. In `MemStore`, the SQLite store and the conformance
+     suite (`journal_reads_agree_with_the_whole_journal`, and `dump`
+     compares both stores on them in the random batches).
+   - The executor's choice moved to `engine/choose.rs`; test
+     `engine::choose::tests::the_indexed_choice_is_the_whole_journals_choice`
+     (the old whole-journal choice kept in the test as the reference).
+   - Schema 11 (indexes only): `op_retry`, `op_runnable`, `op_state`,
+     `dirty_ready`, `remote_departed` on the node; test
+     `a_version_10_database_migrates_with_its_rows_and_new_indexes`.
+   - The SQLite connection keeps 128 prepared statements.
+   - For crates/sim and anyone implementing `Store`: the six methods
+     above are required (`MemStore` has them).
+
 ## 2026-11-28, late night: core-fix is ready for review (core-fix)
 
 Head: the commit that adds this entry. Built against the plan at Hearth

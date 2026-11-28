@@ -17,8 +17,9 @@ use crate::ids::{ConflictId, FileId, Hash, Kind, MountId, NodeId, OpId, Recovere
 use crate::names::NameKey;
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use crate::tree::{
-    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow,
+    OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
+    TransferRow,
 };
 
 /// The state database in memory. Everything committed survives a dropped
@@ -648,6 +649,54 @@ impl Store for MemStore {
 
     fn ops(&self) -> StoreResult<Vec<OpRow>> {
         Ok(self.ops.values().cloned().collect())
+    }
+
+    fn op(&self, id: OpId) -> StoreResult<Option<OpRow>> {
+        Ok(self.ops.get(&id).cloned())
+    }
+
+    fn op_count(&self) -> StoreResult<usize> {
+        Ok(self.ops.len())
+    }
+
+    // The journal holds at most the operations budget (1,000 by default),
+    // so a walk of it in memory is a few microseconds; the SQLite store
+    // answers the same from its indexes.
+    fn count_runnable_ops(&self, now_ns: i64) -> StoreResult<usize> {
+        Ok(self.ops.values().filter(|o| o.runnable_at(now_ns)).count())
+    }
+
+    fn runnable_ops(&self, now_ns: i64, skip: usize, limit: usize) -> StoreResult<Vec<OpRow>> {
+        Ok(self
+            .ops
+            .values()
+            .filter(|o| o.runnable_at(now_ns))
+            .skip(skip)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>> {
+        Ok(self
+            .ops
+            .values()
+            .filter(|o| states.contains(&o.state))
+            .cloned()
+            .collect())
+    }
+
+    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64> {
+        let mut left: u64 = 0;
+        for o in self.ops.values() {
+            if o.id == except || o.kind != kind || o.state != state {
+                continue;
+            }
+            if let Some(t) = self.transfers.get(&o.id) {
+                left = left.saturating_add(t.total.saturating_sub(t.done));
+            }
+        }
+        Ok(left)
     }
 
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>> {

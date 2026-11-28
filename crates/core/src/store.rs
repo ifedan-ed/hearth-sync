@@ -20,8 +20,9 @@ use std::fmt;
 use crate::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use crate::names::NameKey;
 use crate::tree::{
-    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow,
+    OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
+    TransferRow,
 };
 
 #[cfg(any(test, feature = "testkit"))]
@@ -353,6 +354,59 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn ops(&self) -> StoreResult<Vec<OpRow>>;
+    /// One operation, by its id.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn op(&self, id: OpId) -> StoreResult<Option<OpRow>>;
+    /// How many operations are in flight (the planner's budget).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read.
+    fn op_count(&self) -> StoreResult<usize>;
+    /// How many operations are runnable at `now_ns`: those with no retry
+    /// time, or one not after `now_ns` (`OpRow::runnable_at`). The same set
+    /// `runnable_ops` returns, counted from an index of the retry times
+    /// rather than read row by row (docs/performance.md, 2026-11-29).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read.
+    fn count_runnable_ops(&self, now_ns: i64) -> StoreResult<usize>;
+    /// The next runnable operations at `now_ns` (as `count_runnable_ops`),
+    /// lowest ids first: the `skip` lowest are passed over and at most
+    /// `limit` are returned. The scheduler's choice among them is by
+    /// position (I13), so the order is the journal's, by id, in every
+    /// store; only the rows asked for are read and decoded.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn runnable_ops(&self, now_ns: i64, skip: usize, limit: usize) -> StoreResult<Vec<OpRow>>;
+    /// The operations in any of these states, lowest ids first, from an
+    /// index of the states. R24's window asks for `Swapping` and
+    /// `Swapped`, which hold few operations at a time.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>>;
+    /// The bytes the transfers of the operations of `kind` in `state`,
+    /// other than `except`, have still to move: each transfer's `total`
+    /// less its `done` (never below zero), summed without overflow. An
+    /// operation without a transfer row adds nothing. A download's
+    /// free-space check asks it for the downloads under way.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64>;
     /// A transfer's state.
     ///
     /// # Errors

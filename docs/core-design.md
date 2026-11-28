@@ -432,6 +432,15 @@ writes (a duplicate name key in a folder, a remote id on two nodes, a
 node removed while an operation or a child holds it), which the
 conformance suite checks on random batches against each other.
 
+No read a step makes decodes the whole journal (docs/performance.md,
+2026-11-29): the next operation is counted and fetched by position from
+the store's index of retry times (`count_runnable_ops`, `runnable_ops`;
+`engine/choose.rs` applies the engine's own holds when any is in force),
+R24's window asks for its two states only (`ops_in_states`), and the
+planner's budget is a count. The order is the journal's, by id, in both
+stores, so the scheduler's choice, and with it every simulated run, is
+what it was when the whole journal was read (I13).
+
 `Store::fail_writes_after` makes the next batch fail at its n-th write,
 for crash tests and for the simulator's power cuts of the database.
 

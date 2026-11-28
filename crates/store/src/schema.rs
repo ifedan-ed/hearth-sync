@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 10;
+pub(crate) const CURRENT: i64 = 11;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -366,6 +366,38 @@ fn to_v10(conn: &Connection) -> StoreResult<()> {
         .map_err(sql_err)
 }
 
+/// Version 11 (docs/performance.md, 2026-11-29): indexes for the reads
+/// every step makes, so none of them reads a whole table. No column
+/// changes, so a database of version 10 keeps every row as it is.
+///
+/// - `op_retry`: the journal by retry time. The runnable operations are
+///   counted as every operation less those whose retry time is still
+///   ahead (`Store::count_runnable_ops`): a count of the table's pages and
+///   a range of this index, which holds few retry times ahead at once.
+/// - `op_runnable`: the journal's ids with their retry times, in id order,
+///   so the runnable operation at a position is found by stepping over
+///   small index entries, not rows (`Store::runnable_ops`).
+/// - `op_state`: the journal by state and kind, for R24's window and the
+///   bytes the downloads under way have still to write.
+/// - `dirty_ready`: the dirty nodes that wait for nothing, in node order.
+///   In a first sync nearly every file waits for its folder, and the
+///   planner's page of dirty nodes stepped over every waiting one.
+/// - `remote_departed`, again, on the node (it was on the departed mark):
+///   the read of the few departed entries, in node order, now walks those
+///   entries alone instead of every remote picture.
+///
+/// Each statement may meet its index already made (a database a test
+/// marked as an older version without undoing this one), so each is
+/// written to be repeated.
+const V11: &str = "
+CREATE INDEX IF NOT EXISTS op_retry ON op(next_try_ns);
+CREATE INDEX IF NOT EXISTS op_runnable ON op(id, next_try_ns);
+CREATE INDEX IF NOT EXISTS op_state ON op(state, kind);
+CREATE INDEX IF NOT EXISTS dirty_ready ON dirty(node) WHERE waits_on IS NULL;
+DROP INDEX IF EXISTS remote_departed;
+CREATE INDEX remote_departed ON remote(node) WHERE departed IS NOT NULL;
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -441,6 +473,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
             return Err(e);
         }
         conn.execute_batch("COMMIT;").map_err(sql_err)?;
+    }
+    if version < 11 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V11} PRAGMA user_version = 11; COMMIT;"
+        ))
+        .map_err(sql_err)?;
     }
     Ok(())
 }

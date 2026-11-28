@@ -47,8 +47,8 @@ use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
-    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, Side, Subject, SwapMemberRow, TransferRow,
+    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow, OpState,
+    ProblemRow, RecoveredRow, Side, Subject, SwapMemberRow, TransferRow,
 };
 
 use codec::{
@@ -60,6 +60,10 @@ use codec::{
     read_problem, read_recovered, read_remote, read_swap_member, read_synced, read_transfer,
     side_code, subject_cols, uint, volume_col,
 };
+
+/// How many prepared statements the connection keeps: more than the store
+/// has (`prepare_cached` everywhere), so none is prepared twice.
+const STATEMENTS_KEPT: usize = 128;
 
 /// The state database in a SQLite file.
 pub struct SqliteStore {
@@ -116,6 +120,11 @@ impl SqliteStore {
     fn init(conn: Connection) -> StoreResult<SqliteStore> {
         schema::configure(&conn)?;
         schema::migrate(&conn)?;
+        // Every statement of the store is prepared once and kept: about
+        // fifty are in use, and with rusqlite's default of 16 kept each
+        // step prepared most of them again (docs/performance.md,
+        // 2026-11-29). A kept statement is a few kilobytes.
+        conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT);
         Ok(SqliteStore {
             conn,
             fail_after: None,
@@ -141,6 +150,17 @@ impl SqliteStore {
             out.push(NodeId(uint(r.map_err(sql_err)?, "node id")?));
         }
         Ok(out)
+    }
+
+    /// The operations a query of `OP_COLS` returns, in its order.
+    fn op_rows(&self, sql: &str, p: impl rusqlite::Params) -> StoreResult<Vec<OpRow>> {
+        let mut st = self.conn.prepare_cached(sql).map_err(sql_err)?;
+        let rows = st.query_map(p, read_op).map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(r.map_err(sql_err)??);
+        }
+        Ok(v)
     }
 
     fn exists(tx: &Transaction<'_>, sql: &str, p: impl rusqlite::Params) -> StoreResult<bool> {
@@ -507,16 +527,109 @@ impl Store for SqliteStore {
     }
 
     fn ops(&self) -> StoreResult<Vec<OpRow>> {
+        self.op_rows(&format!("SELECT {OP_COLS} FROM op ORDER BY id"), [])
+    }
+
+    fn op(&self, id: OpId) -> StoreResult<Option<OpRow>> {
+        self.conn
+            .prepare_cached(&format!("SELECT {OP_COLS} FROM op WHERE id = ?1"))
+            .map_err(sql_err)?
+            .query_row([int(id.0, "id")?], read_op)
+            .optional()
+            .map_err(sql_err)?
+            .transpose()
+    }
+
+    fn op_count(&self) -> StoreResult<usize> {
+        let n: i64 = self
+            .conn
+            .prepare_cached("SELECT count(*) FROM op")
+            .map_err(sql_err)?
+            .query_row([], |r| r.get(0))
+            .map_err(sql_err)?;
+        usize::try_from(n).map_err(|_| StoreError::Corrupt("a negative count".into()))
+    }
+
+    // Every operation, counted from the table's pages, less those whose
+    // retry time is still ahead, a range of `op_retry` (schema 11) that
+    // holds few at once: no row of the journal is read.
+    fn count_runnable_ops(&self, now_ns: i64) -> StoreResult<usize> {
+        let n: i64 = self
+            .conn
+            .prepare_cached(
+                "SELECT (SELECT count(*) FROM op) \
+                 - (SELECT count(*) FROM op INDEXED BY op_retry WHERE next_try_ns > ?1)",
+            )
+            .map_err(sql_err)?
+            .query_row([now_ns], |r| r.get(0))
+            .map_err(sql_err)?;
+        usize::try_from(n).map_err(|_| StoreError::Corrupt("a negative count".into()))
+    }
+
+    // The ids by `op_runnable` (schema 11), id and retry time side by side
+    // in id order: the `skip` runnable ones are stepped over in the index,
+    // and only the `limit` rows returned are read and decoded. The first
+    // runnable operation, what a real host's scheduler takes, is one entry
+    // and one row.
+    fn runnable_ops(&self, now_ns: i64, skip: usize, limit: usize) -> StoreResult<Vec<OpRow>> {
+        let skip = i64::try_from(skip).unwrap_or(i64::MAX);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.op_rows(
+            &format!(
+                "SELECT {OP_COLS} FROM op WHERE id IN (\
+                 SELECT id FROM op INDEXED BY op_runnable \
+                 WHERE next_try_ns IS NULL OR next_try_ns <= ?1 \
+                 ORDER BY id LIMIT ?3 OFFSET ?2) ORDER BY id"
+            ),
+            params![now_ns, skip, limit],
+        )
+    }
+
+    fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>> {
+        if states.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The states' codes are the engine's own small numbers, never
+        // outside input, so they are written into the statement; each list
+        // asked for is one cached statement.
+        let codes: Vec<String> = states.iter().map(|s| s.code().to_string()).collect();
+        self.op_rows(
+            &format!(
+                "SELECT {OP_COLS} FROM op INDEXED BY op_state WHERE state IN ({}) ORDER BY id",
+                codes.join(", ")
+            ),
+            [],
+        )
+    }
+
+    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64> {
         let mut st = self
             .conn
-            .prepare_cached(&format!("SELECT {OP_COLS} FROM op ORDER BY id"))
+            .prepare_cached(
+                "SELECT transfer.total, transfer.done \
+                 FROM op INDEXED BY op_state JOIN transfer ON transfer.op = op.id \
+                 WHERE op.state = ?1 AND op.kind = ?2 AND op.id != ?3",
+            )
             .map_err(sql_err)?;
-        let rows = st.query_map([], read_op).map_err(sql_err)?;
-        let mut v = Vec::new();
+        let rows = st
+            .query_map(
+                params![
+                    i64::from(state.code()),
+                    i64::from(kind.code()),
+                    int(except.0, "id")?
+                ],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .map_err(sql_err)?;
+        // Summed here, as the in-memory store sums: saturating, so the
+        // answer is the same in both and never an overflow error.
+        let mut left: u64 = 0;
         for r in rows {
-            v.push(r.map_err(sql_err)??);
+            let (total, done) = r.map_err(sql_err)?;
+            let (total, done) = (uint(total, "size")?, uint(done, "size")?);
+            left = left.saturating_add(total.saturating_sub(done));
         }
-        Ok(v)
+        Ok(left)
     }
 
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>> {
@@ -587,6 +700,9 @@ impl Store for SqliteStore {
         Ok(v)
     }
 
+    // `INDEXED BY` on the reads every step makes: the statement fails to
+    // prepare rather than fall back to reading the whole table should the
+    // index ever not serve it (docs/performance.md, 2026-11-29).
     fn dirty(&self, after: Option<NodeId>, limit: usize) -> StoreResult<Vec<NodeId>> {
         let after = match after {
             None => -1,
@@ -594,7 +710,8 @@ impl Store for SqliteStore {
         };
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.ids(
-            "SELECT node FROM dirty WHERE node > ?1 AND waits_on IS NULL ORDER BY node LIMIT ?2",
+            "SELECT node FROM dirty INDEXED BY dirty_ready \
+             WHERE node > ?1 AND waits_on IS NULL ORDER BY node LIMIT ?2",
             params![after, limit],
         )
     }
@@ -616,7 +733,8 @@ impl Store for SqliteStore {
 
     fn remote_departed(&self) -> StoreResult<Vec<NodeId>> {
         self.ids(
-            "SELECT node FROM remote WHERE departed IS NOT NULL ORDER BY node",
+            "SELECT node FROM remote INDEXED BY remote_departed \
+             WHERE departed IS NOT NULL ORDER BY node",
             [],
         )
     }
