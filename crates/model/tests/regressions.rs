@@ -4527,3 +4527,78 @@ fn seed_1491_companion_a_second_replace_without_trashing_is_reported() {
         all_found(&t)
     );
 }
+
+/// Seed 927's scenario, shrunk: Hearth makes a file of a mount without
+/// trash or versions a folder while the device has no trash; the device
+/// keeps the file, listed `no_trash`, and its person moves it deep into
+/// another folder.
+const SEED_927: &str = r#"hearth-sync-scenario 1
+seed 927
+device "Lap" ntfs +0
+device "Phone-1" ntfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+mount "Club" trash=no versions=no perms=5 at-start=yes
+---
+web create "Club/n2" c2
+"Lap" mkdir "d5"
+"Lap" mkdir "d5/n4"
+"Lap" mkdir "d5/n4/n5"
+"Lap" mkdir "d5/n4/n5/n6"
+"Lap" mkdir "d5/n4/n5/n6/n7"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10/n11"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10/n11/n12"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16"
+"Lap" mkdir "d5/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17"
+"Phone-1" rename "d5" "d6"
+fault "Phone-1" no-trash
+web retype "Club/n2" c8
+"Phone-1" rename "Club/n2" "d6/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/d10"
+settle
+"#;
+
+/// The moved file's place in seed 927.
+const SEED_927_ITEM: &str = "d6/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/d10";
+
+/// Seed 927 (I10 reported wrongly: a true `no_trash` listing read as
+/// untrue). A checker fault, in `listing::no_trash_on_device`: it read
+/// the synced row at the item's earlier place at the settled point, but
+/// by then Hearth's folder that replaced the file had taken the freed
+/// name and that row (3.5: a retype is a delete plus a create; row D, the
+/// file cannot go to a trash that is not there, so it waits where its
+/// person put it, 3.7). Fixed: `History` keeps, at each move a person
+/// makes, the synced rows the moved item stood for then.
+#[test]
+fn seed_927_a_moved_no_trash_item_keeps_the_row_it_had_when_moved() {
+    passes_text(SEED_927);
+}
+
+/// Seed 927's companion: the listing is still judged by the content.
+/// The moved item with a content its row never had is not the item that
+/// waits, and its `no_trash` listing is reported untrue.
+#[test]
+fn seed_927_companion_a_no_trash_listing_on_other_content_is_reported() {
+    let sc = Scenario::parse(SEED_927).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        let d = s.devices.get_mut("Phone-1").expect("device");
+        d.tree = edited(&d.tree, |t| {
+            t.entries.insert(
+                SEED_927_ITEM.into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c77".into(),
+                    mtime: 0,
+                },
+            );
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}

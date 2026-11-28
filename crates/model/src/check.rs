@@ -2578,7 +2578,7 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
     // (E35; seed 7525: the person moved the item after its row).
     let mut history = History::default();
     for (i, step) in trace.steps.iter().enumerate() {
-        history.note(&step.event, &trace.before(i).server, &step.after.server);
+        history.note(&step.event, trace.before(i), &step.after);
         if !matches!(step.event, Event::Settled) {
             continue;
         }
@@ -2928,7 +2928,7 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
                 );
             }
         }
-        history.note(&step.event, &before.server, &step.after.server);
+        history.note(&step.event, before, &step.after);
         if matches!(step.event, Event::Settled) {
             out.extend(invented_names(
                 i,

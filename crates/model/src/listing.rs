@@ -28,8 +28,8 @@ use std::collections::BTreeSet;
 use crate::name::{Volume, device_refuses, hearth_refuses_local, name_key};
 use crate::reconcile::perms;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
-use crate::trace::{DeviceView, Event, ListedAt, ServerView};
-use crate::tree::{PathTree, base_name, is_within, nfc_path, parent_path};
+use crate::trace::{DeviceView, Event, ListedAt, ServerView, Snapshot};
+use crate::tree::{EntryId, Hash, PathTree, base_name, is_within, nfc_path, parent_path};
 
 /// A reason code, read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,20 +196,40 @@ pub struct History {
     /// a rule that needs the synced row of that very item (R52's
     /// `no_trash`, seed 7525). A disk knows no ids, so this is the one
     /// link a judge has between a moved item and its row.
-    renames: Vec<(String, String, String)>,
+    renames: Vec<Rename>,
+}
+
+/// One rename or move a person carried out on a device, with the synced
+/// rows of what it moved as they were just before it.
+#[derive(Debug, Clone)]
+struct Rename {
+    /// The device whose disk it was.
+    device: String,
+    /// Where the item was, in NFC.
+    from: String,
+    /// Where it went, in NFC.
+    to: String,
+    /// The file rows of the device's synced tree at or below `from` just
+    /// before the move, each by its place relative to `from` (`""` for
+    /// the item itself), with Hearth's entry and the content. Read then,
+    /// not later: once the item has left, another item may take the row
+    /// at its old place (seed 927: Hearth's folder that replaced the file
+    /// is synced there while the file waits elsewhere, listed `no_trash`).
+    rows: Vec<(String, EntryId, Hash)>,
 }
 
 impl History {
-    /// Takes note of one step of the run: its event, and Hearth before
+    /// Takes note of one step of the run: its event, and the run before
     /// and after it. A mount has left when Hearth had it before a step
     /// and not after, whatever took it (a share withdrawn, or a restore
     /// to a day before the share was given).
-    pub fn note(&mut self, event: &Event, before: &ServerView, after: &ServerView) {
+    pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.left.extend(
             before
+                .server
                 .mounts
                 .keys()
-                .filter(|mount| !after.mounts.contains_key(*mount))
+                .filter(|mount| !after.server.mounts.contains_key(*mount))
                 .map(|mount| nfc_path(mount)),
         );
         match event {
@@ -239,8 +259,18 @@ impl History {
                 act: Act::Rename { from, to },
                 applied: true,
             } => {
-                self.renames
-                    .push((device.clone(), nfc_path(from), nfc_path(to)));
+                let from = nfc_path(from);
+                let rows = before
+                    .devices
+                    .get(device)
+                    .map(|d| rows_at_or_below(&d.synced, &from))
+                    .unwrap_or_default();
+                self.renames.push(Rename {
+                    device: device.clone(),
+                    from,
+                    to: nfc_path(to),
+                    rows,
+                });
             }
             _ => {}
         }
@@ -256,10 +286,34 @@ impl History {
     pub fn earlier_places(&self, device: &str, path: &str) -> Vec<String> {
         let mut at = nfc_path(path);
         let mut out = vec![at.clone()];
-        for (d, from, to) in self.renames.iter().rev() {
-            if d == device && is_within(&at, to) {
-                at = format!("{from}{}", &at[to.len()..]);
+        for r in self.renames.iter().rev() {
+            if r.device == device && is_within(&at, &r.to) {
+                at = format!("{}{}", r.from, &at[r.to.len()..]);
                 out.push(at.clone());
+            }
+        }
+        out
+    }
+
+    /// The synced rows the device item now at `path` stood for at each of
+    /// its person's moves, as they were just before that move: (Hearth's
+    /// entry, content). Walks the same way back as
+    /// [`History::earlier_places`].
+    #[must_use]
+    pub fn rows_when_moved(&self, device: &str, path: &str) -> Vec<(EntryId, Hash)> {
+        let mut at = nfc_path(path);
+        let mut out = Vec::new();
+        for r in self.renames.iter().rev() {
+            if r.device == device && is_within(&at, &r.to) {
+                let below = &at[r.to.len()..];
+                let rel = below.strip_prefix('/').unwrap_or(below);
+                out.extend(
+                    r.rows
+                        .iter()
+                        .filter(|(row, _, _)| row == rel)
+                        .map(|(_, id, hash)| (*id, hash.clone())),
+                );
+                at = format!("{}{below}", r.from);
             }
         }
         out
@@ -695,20 +749,47 @@ fn no_trash_on_device(
     let Some(hash) = here.hash() else {
         return false;
     };
-    facts.history.no_trash.contains(facts.device_name)
-        && facts
+    let now = facts
+        .history
+        .earlier_places(facts.device_name, path)
+        .iter()
+        .any(|place| {
+            let row = all.to_hearth(place);
+            facts.device.synced.hash_at(&row) == Some(hash)
+                && facts
+                    .device
+                    .synced
+                    .id_at(&row)
+                    .is_some_and(|id| hearth_lets_it_go(id, hash, facts))
+        });
+    // The row the item stood for when its person moved it, which another
+    // item may hold by now (seed 927: Hearth made the file a folder, the
+    // folder took the freed name and its row; the file waits where its
+    // person put it, as row D of 3.5 and 3.7's "no trash" say).
+    let when_moved = || {
+        facts
             .history
-            .earlier_places(facts.device_name, path)
+            .rows_when_moved(facts.device_name, path)
             .iter()
-            .any(|place| {
-                let row = all.to_hearth(place);
-                facts.device.synced.hash_at(&row) == Some(hash)
-                    && facts
-                        .device
-                        .synced
-                        .id_at(&row)
-                        .is_some_and(|id| hearth_lets_it_go(id, hash, facts))
-            })
+            .any(|(id, old)| old == hash && hearth_lets_it_go(*id, hash, facts))
+    };
+    facts.history.no_trash.contains(facts.device_name) && (now || when_moved())
+}
+
+/// The file rows of `synced` at or below `top`, by their place relative
+/// to `top` (`""` for `top` itself), with entry and content.
+fn rows_at_or_below(synced: &PathTree, top: &str) -> Vec<(String, EntryId, Hash)> {
+    synced
+        .entries
+        .iter()
+        .filter(|(row, _)| is_within(row, top))
+        .filter_map(|(row, kind)| {
+            let hash = kind.hash()?.clone();
+            let id = synced.id_at(row)?;
+            let below = &row[top.len()..];
+            Some((below.strip_prefix('/').unwrap_or(below).to_string(), id, hash))
+        })
+        .collect()
 }
 
 /// Whether Hearth no longer has entry `id` with `hash` and kept nothing
