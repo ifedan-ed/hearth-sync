@@ -4602,3 +4602,148 @@ fn seed_927_companion_a_no_trash_listing_on_other_content_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// Seed 1343's scenario, shrunk: another device copies `n1` and deletes
+/// it, then the web makes and edits 47 files Desk holds.
+const SEED_1343: &str = r#"hearth-sync-scenario 1
+seed 1343
+device "Lap" ntfs +3600
+device "Desk" ext4 +19800
+device "Phone-1" ext4 +46800
+---
+web create "n1" c1
+web create "n2" c5
+fault "Desk" offline
+"Lap" copy "n1" "n3"
+"Lap" delete "n1"
+settle
+web edit "n2" c17
+web edit "n2" c18
+web mkdir "d16"
+web create "d16/n5" c19
+web create "d16/n6" c20
+web create "d16/n7" c21
+web create "d16/n8" c22
+web create "d16/n9" c23
+web create "d16/n10" c24
+web create "d16/n11" c25
+web create "d16/n12" c39
+web create "d16/n13" c40
+web create "d16/n14" c41
+web create "d16/n15" c42
+web create "d16/n16" c43
+web create "d16/n17" c44
+web create "d16/n18" c45
+web create "d16/n19" c46
+web create "d16/n20" c47
+web create "d16/n21" c48
+web create "d16/n22" c49
+web create "d16/n23" c50
+web create "d16/n24" c51
+web create "d16/n25" c52
+web create "d16/n26" c53
+web create "d16/n27" c54
+web create "d16/n28" c55
+web create "d16/n29" c56
+web create "d16/n30" c57
+web create "d16/n31" c58
+web create "d16/n32" c59
+web create "d16/n33" c60
+web create "d16/n34" c61
+web create "d16/n35" c62
+web create "d16/n36" c63
+web create "d16/n37" c64
+web create "d16/n38" c65
+web create "d16/n39" c66
+web create "d16/n40" c67
+web create "d16/n41" c68
+web create "d16/n42" c69
+web create "d16/n43" c70
+web create "d16/n44" c71
+web create "d16/n45" c72
+web create "d16/n46" c73
+web create "d16/n47" c74
+web create "d16/n48" c75
+web create "d16/n49" c76
+web create "d16/n50" c77
+web create "d16/n51" c78
+web edit "d16/n5" c79
+web edit "d16/n6" c80
+web edit "d16/n7" c81
+web edit "d16/n8" c82
+web edit "d16/n9" c83
+web edit "d16/n10" c84
+web edit "d16/n11" c85
+web edit "d16/n12" c99
+web edit "d16/n13" c100
+web edit "d16/n14" c101
+web edit "d16/n15" c102
+web edit "d16/n16" c103
+web edit "d16/n17" c104
+web edit "d16/n18" c105
+web edit "d16/n19" c106
+web edit "d16/n20" c107
+web edit "d16/n21" c108
+web edit "d16/n22" c109
+web edit "d16/n23" c110
+web edit "d16/n24" c111
+web edit "d16/n25" c112
+web edit "d16/n26" c113
+web edit "d16/n27" c114
+web edit "d16/n28" c115
+web edit "d16/n29" c116
+web edit "d16/n30" c117
+web edit "d16/n31" c118
+web edit "d16/n32" c119
+web edit "d16/n33" c120
+web edit "d16/n34" c121
+web edit "d16/n35" c122
+web edit "d16/n36" c123
+web edit "d16/n37" c124
+web edit "d16/n38" c125
+web edit "d16/n39" c126
+web edit "d16/n40" c127
+web edit "d16/n41" c128
+web edit "d16/n42" c129
+web edit "d16/n43" c130
+web edit "d16/n44" c131
+web edit "d16/n45" c132
+web edit "d16/n46" c133
+web edit "d16/n47" c134
+web edit "d16/n48" c135
+web edit "d16/n49" c136
+web edit "d16/n50" c137
+web edit "d16/n51" c138
+"Phone-1" retype "d16/n48" c139
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+"#;
+
+/// Seed 1343 (3.11: 51 files overwritten or deleted on Desk with no
+/// pause). A fault of the stand-in, in `World::mass_counts`: it compared
+/// the round's start with its end, so the delete of `n1` (another device
+/// copied it to `n3`, then deleted it) was cancelled by `n3` arriving at
+/// the next step, and Desk's count stayed at 50. The checker counts step
+/// by step, as R1W says both must. Fixed: the stand-in counts the
+/// device's two steps of a round apart, and on Hearth each write alone.
+/// The generator confirms every device before each settle; the shrinker
+/// had taken those confirmations out, since the faulty stand-in never
+/// paused, and they are put back here as the generator writes them (the
+/// scenario is otherwise as shrunk). Desk now pauses on the 51st.
+#[test]
+fn seed_1343_a_delete_is_not_cancelled_by_a_copy_that_arrives_later() {
+    passes_text(SEED_1343);
+    let t = run(
+        &Scenario::parse(SEED_1343).expect("the scenario"),
+        Mutant::None,
+    );
+    assert!(
+        t.steps.iter().any(|s| s
+            .after
+            .device("Desk")
+            .is_some_and(|d| d.paused.as_deref() == Some("mass_change"))),
+        "Desk never paused"
+    );
+}

@@ -2485,10 +2485,20 @@ impl World {
 
     /// The files deleted or overwritten from `tree_before` to `tree_after`
     /// (the device) and from `server_before` to `server_after` (Hearth),
-    /// per side (`true`: Hearth) and per mount (the one each path is in).
-    /// A content that a new path of that side takes in (a move, a conflict
-    /// copy) does not count; sixty files of one content deleted count
-    /// sixty (as the checker counts them).
+    /// per side (`true`: Hearth) and per mount (the one each path is in),
+    /// counted step by step as the checker counts them (R1W: "the
+    /// stand-in and the generator count the same"). A content that leaves
+    /// a path counts unless a new path takes it in at the same step: a
+    /// move, a conflict copy. Sixty files of one content deleted count
+    /// sixty.
+    ///
+    /// The steps are the round's own: on the device, first the moves and
+    /// removals ([`moved_shape`]), then the contents put in place; on
+    /// Hearth, each write alone, so only an entry's own move keeps its
+    /// content. Compared across the whole round instead, a file deleted
+    /// and the same content arriving at another name later in the round
+    /// (a copy made elsewhere, then the original deleted) would cancel,
+    /// and the round would pass the line without a pause (seed 1343).
     fn mass_counts(
         &self,
         tree_before: &IdTree,
@@ -2498,7 +2508,8 @@ impl World {
     ) -> BTreeMap<(bool, String), usize> {
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
         let mut changed: BTreeMap<(bool, String), usize> = BTreeMap::new();
-        let mut count = |before: PathTree, after: PathTree, on_hearth: bool| {
+        // One step of the device's disk, by path and content.
+        let mut step = |before: PathTree, after: PathTree| {
             let mut lost: BTreeMap<Hash, BTreeMap<String, usize>> = BTreeMap::new();
             let mut gained: BTreeMap<Hash, usize> = BTreeMap::new();
             for (p, k) in &before.entries {
@@ -2525,13 +2536,27 @@ impl World {
                     let kept = n.min(spare);
                     spare -= kept;
                     if n > kept {
-                        *changed.entry((on_hearth, m)).or_insert(0) += n - kept;
+                        *changed.entry((false, m)).or_insert(0) += n - kept;
                     }
                 }
             }
         };
-        count(server_before.to_paths(), server_after.to_paths(), true);
-        count(tree_before.to_paths(), tree_after.to_paths(), false);
+        let moved = moved_shape(tree_before, tree_after);
+        step(tree_before.to_paths(), moved.to_paths());
+        step(moved.to_paths(), tree_after.to_paths());
+        // Hearth: each write is a step of its own, and the one write that
+        // takes a content to a new path is the move of its own entry. So
+        // a file counts when its entry goes or its content changes,
+        // wherever the entry moved, at the mount it was in.
+        for (id, was) in &server_before.nodes {
+            let Some(h) = was.kind.hash() else { continue };
+            let kept = server_after
+                .get(*id)
+                .is_some_and(|now| now.kind.hash() == Some(h));
+            if !kept && let Some(p) = server_before.path(*id) {
+                *changed.entry((true, mount(&p.join("/")))).or_insert(0) += 1;
+            }
+        }
         changed
     }
 
@@ -3169,26 +3194,16 @@ impl World {
     // it breaks.
     #[allow(clippy::too_many_lines)]
     fn pull_to_device(&mut self, name: &str, dev: &Dev, s: &Settled) {
-        // The disk after the first step: the outcome's shape, with the
-        // contents the device has now. Files that are new here come later.
-        let mut kept = IdTree::new();
+        let kept = moved_shape(&dev.tree, &s.device);
         // (entry, content) of the files that go, and of those replaced.
         let mut removed: Vec<(NodeId, Hash)> = Vec::new();
         let mut replaced: Vec<(NodeId, Hash)> = Vec::new();
         for (id, after) in &s.device.nodes {
-            match dev.tree.get(*id) {
-                Some(now) => {
-                    kept.insert(*id, after.parent, &after.name, now.kind.clone());
-                    if !now.kind.same_content(&after.kind)
-                        && let Some(h) = now.kind.hash()
-                    {
-                        replaced.push((*id, h.clone()));
-                    }
-                }
-                None if after.kind.is_folder() => {
-                    kept.insert(*id, after.parent, &after.name, Kind::Folder);
-                }
-                None => {}
+            if let Some(now) = dev.tree.get(*id)
+                && !now.kind.same_content(&after.kind)
+                && let Some(h) = now.kind.hash()
+            {
+                replaced.push((*id, h.clone()));
             }
         }
         for (id, now) in &dev.tree.nodes {
@@ -3627,6 +3642,28 @@ fn drop_orphan_rows(base: &mut IdTree) {
             base.nodes.remove(&id);
         }
     }
+}
+
+/// The disk after the first visible step of a round that takes the disk
+/// from `now` to `outcome`: every item at its place in the outcome with
+/// the content it has now, what goes already gone, and the files new to
+/// the disk not yet there (they and the new contents come at the next
+/// step, "put in place"). A folder new to the disk is made here, so the
+/// moves have somewhere to go.
+fn moved_shape(now: &IdTree, outcome: &IdTree) -> IdTree {
+    let mut kept = IdTree::new();
+    for (id, after) in &outcome.nodes {
+        match now.get(*id) {
+            Some(here) => {
+                kept.insert(*id, after.parent, &after.name, here.kind.clone());
+            }
+            None if after.kind.is_folder() => {
+                kept.insert(*id, after.parent, &after.name, Kind::Folder);
+            }
+            None => {}
+        }
+    }
+    kept
 }
 
 /// What the stand-in's mass-change guard holds for a device (3.11, R1,
