@@ -1,8 +1,9 @@
 # found: on sim-fix bcdeee8 (core-fix 9bb3836), quick seed 73, shrunk, as E44 in docs/sim-findings.md:
 # After a lost database the share Team leaves before its folder is read again: for a step the engine lists it no_longer_shared at the path "" (the sync root), then at "Team".
-# outcome: I10 unsyncable items listed and untouched[Model] @""
+# fixed: passes every judge on core-fix 95c2e73 (merged into sim-fix after f6def25).
+# outcome: pass
 # detail: expected a folder listed as no longer shared only when its mount left (3.17, R6, R31); found Hearth("") listed as "no_longer_shared"; no mount has left that path
-# status: open
+# status: fixed
 hearth-sync-scenario 1
 seed 73
 device "My:PC|with a name over thirty characters" hfsplus +46800

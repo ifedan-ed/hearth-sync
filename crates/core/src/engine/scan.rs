@@ -24,6 +24,9 @@
 //!
 //! When the index shows such a node (a pairing that the reads missed),
 //! the quiet rule does not decide: a full scan is queued and decides.
+//! Whichever way an item stops being missing (found, moved, confirmed
+//! gone), it is marked dirty, which wakes what the planner left waiting
+//! for it, the item itself included (E38).
 //! "Missing" lasts only until a read finds the node again: a node that
 //! any later read matches, by whichever rule below, is no longer missing
 //! (and is marked dirty, which wakes what waited for it), so a folder
@@ -452,12 +455,21 @@ impl<S: Store> Engine<S> {
                 }
             };
             if !used.insert(key.clone()) {
-                batch.push(self.problem_write(
-                    Subject::Path(child_path),
-                    ProblemKind::NameClash,
-                    "another item here has the same name on Hearth".into(),
-                    now,
-                )?);
+                // In a folder the device may not add to, the second
+                // spelling of a name Hearth's item holds here could never
+                // go up in any case: it is listed for that (E40).
+                let (kind, why) = if self.yields_to_hearths_spelling(dir, &key, &mounts)? {
+                    (
+                        ProblemKind::ReadOnly,
+                        crate::plan::READ_ONLY_CREATE.to_owned(),
+                    )
+                } else {
+                    (
+                        ProblemKind::NameClash,
+                        "another item here has the same name on Hearth".to_owned(),
+                    )
+                };
+                batch.push(self.problem_write(Subject::Path(child_path), kind, why, now)?);
                 continue;
             }
             if !tied
@@ -520,7 +532,7 @@ impl<S: Store> Engine<S> {
             if let Some(c) = self.find_moved(env, dir, &e.meta, *kind, &seen)? {
                 claimed[i] = Some(c);
                 seen.insert(c);
-                self.missing.remove(&c);
+                self.leave_missing(c, &mut batch)?;
             }
         }
         for (i, (_, key, _)) in cands.iter().enumerate() {
@@ -542,9 +554,7 @@ impl<S: Store> Engine<S> {
         // Its dirty mark wakes whatever the planner left waiting for it
         // while it was missing, also when the read finds nothing changed.
         for n in claimed.iter().flatten() {
-            if self.missing.remove(n).is_some() {
-                batch.push(Write::MarkDirty(*n));
-            }
+            self.leave_missing(*n, &mut batch)?;
         }
         // A name here now held by an item that moved in: the node that held
         // it is gone from this place, and lets go of the name in this batch
@@ -559,7 +569,7 @@ impl<S: Store> Engine<S> {
                 && self.remove_local_subtree(x, &mut batch, &mut freed)?
             {
                 seen.insert(x);
-                self.missing.remove(&x);
+                self.leave_missing(x, &mut batch)?;
             }
         }
         // Rows: nodes that move or are new take their names after every
@@ -643,9 +653,8 @@ impl<S: Store> Engine<S> {
         // E39: a read of the folder is a hint, too, for a download into it
         // that the disk refused for its access rules (listed `denied`):
         // the person may have given the right back. It is planned again
-        // now, as a refused read is (E22). Not on the slow timer: its
-        // retry would be a download (R46); the full rescan's reading of
-        // every folder brings it on that timer instead.
+        // now, as a refused read is (E22). With no hint, the slow timer
+        // looks at the folder first (`wake_denied_downloads`).
         if !self.with_problem.is_empty()
             && let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote)
         {
@@ -942,11 +951,25 @@ impl<S: Store> Engine<S> {
         let mut batch = Vec::new();
         let mut removed = BTreeSet::new();
         for n in gone {
-            self.missing.remove(&n);
+            self.leave_missing(n, &mut batch)?;
             self.remove_local_subtree(n, &mut batch, &mut removed)?;
         }
         self.commit(batch)?;
         Ok(true)
+    }
+
+    /// An item stops being missing, not yet confirmed: whatever the
+    /// planner left waiting for it meanwhile, the item itself included
+    /// (`Planner::unconfirmed_on_the_way`), is planned again by its dirty
+    /// mark. Also when its local picture went before by another path (a
+    /// folder above it retyped, E38's device order): the removal of the
+    /// picture wakes it only when there is one to remove, and without this
+    /// mark it waited on itself for good, listed `Stuck`.
+    fn leave_missing(&mut self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+        if self.missing.remove(&n).is_some() && self.store.node(n)?.is_some() {
+            batch.push(Write::MarkDirty(n));
+        }
+        Ok(())
     }
 
     /// Whether another node's local picture holds a missing node's file
@@ -1170,6 +1193,109 @@ impl<S: Store> Engine<S> {
         self.hash_queue.extend(self.refused_reads.iter().copied());
     }
 
+    /// E39, the lead's ruling: on the slow timer, a file Hearth has whose
+    /// download the disk refused for its access rules (listed `denied`) is
+    /// looked at again on the disk alone, with no request to Hearth: the
+    /// folder it goes into is listed, its place there looked at, and the
+    /// folder's permission read (`Fs::may_write_in`). Only when all three
+    /// allow it is the download woken (planned again). So a folder still
+    /// closed costs no request at a settled point (R46), and one opened
+    /// again with no watcher event comes down within one slow period, not
+    /// at the full rescan hours later.
+    ///
+    /// Files the system refused the engine reading (`refused_reads`) and
+    /// folders it refused listing (`unread`) are not looked at here: they
+    /// are read again on the same timer (`read_unread_again`), and a read
+    /// that succeeds wakes what waits in the folder.
+    ///
+    /// Any disk error leaves the item listed as it is, for the next period
+    /// or a read of its folder; the root's absence is the scanner's to
+    /// find (I6), not this look's.
+    pub(super) fn wake_denied_downloads(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+        if self.root.is_none() {
+            return Ok(());
+        }
+        let mut batch = Vec::new();
+        for p in self.store.problems()? {
+            let Subject::Node(n) = p.subject else {
+                continue;
+            };
+            if p.kind != ProblemKind::Denied
+                || self.refused_reads.contains(&n)
+                || self.unread.contains_key(&n)
+            {
+                continue;
+            }
+            let Some(place) = self.download_place(n)? else {
+                continue;
+            };
+            if download_place_open(env, &place) {
+                batch.push(Write::MarkDirty(n));
+            }
+        }
+        self.commit(batch)
+    }
+
+    /// Where a download of `n` would put Hearth's file: the folder and the
+    /// path in it. The file's own place when the device holds it (a
+    /// replace swaps there); else Hearth's name, in NFC, in the folder
+    /// that holds Hearth's parent on the device. None for an item with no
+    /// download to wait for (no file on Hearth, or Hearth's the content the
+    /// device holds as synced, so the refusal was of something else), or
+    /// whose folder the device does not hold.
+    fn download_place(&self, n: NodeId) -> EngineResult<Option<(LocalPath, LocalPath)>> {
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(None);
+        };
+        let Some(remote) = rec.remote.filter(|r| r.kind == Kind::File) else {
+            return Ok(None);
+        };
+        let synced_etag = rec.synced.as_ref().and_then(|b| b.remote_etag.as_ref());
+        if rec.local.is_some() && synced_etag == remote.etag.as_ref() {
+            return Ok(None);
+        }
+        if rec.local.is_some() {
+            let Some(path) = view::local_path(&self.store, n)? else {
+                return Ok(None);
+            };
+            return Ok(path.parent().map(|folder| (folder, path)));
+        }
+        let Some(parent) = remote.parent else {
+            return Ok(None);
+        };
+        let Some(folder_node) = self.store.node_by_remote(&parent)? else {
+            return Ok(None);
+        };
+        let Some(folder) = view::local_path(&self.store, folder_node)? else {
+            return Ok(None);
+        };
+        let path = folder.join(&LocalName::from_str_nfc(&remote.name));
+        Ok(Some((folder, path)))
+    }
+
+    /// Whether a second item at the name key `key` in the folder `dir` is
+    /// the device's own spelling beside Hearth's (E40): the key is held by
+    /// an item Hearth has, and the folder's mount takes no new items from
+    /// this device.
+    fn yields_to_hearths_spelling(
+        &self,
+        dir: NodeId,
+        key: &crate::names::NameKey,
+        mounts: &[crate::tree::MountRow],
+    ) -> EngineResult<bool> {
+        let Some(holder) = self.store.local_child_by_key(dir, key)? else {
+            return Ok(false);
+        };
+        let Some(rec) = self.store.node(holder)? else {
+            return Ok(false);
+        };
+        Ok(rec.remote.is_some()
+            && mounts
+                .iter()
+                .find(|m| m.id == rec.mount)
+                .is_some_and(|m| !m.perms.allows(crate::ids::Perms::CREATE)))
+    }
+
     fn retry_hash(&mut self, n: NodeId, now: i64) -> EngineResult<()> {
         let tries = self.hash_tries.entry(n).or_insert(0);
         *tries += 1;
@@ -1251,4 +1377,13 @@ pub(super) fn read_hash(
         h.update(&bytes);
     }
     Ok(h.finish())
+}
+
+/// E39's look at a refused download's place, on the disk alone: the folder
+/// can be listed, the place in it looked at, and the folder's permission
+/// lets entries be made there. Any error is a no: the item stays listed.
+fn download_place_open(env: &mut Env<'_>, (folder, path): &(LocalPath, LocalPath)) -> bool {
+    env.fs.list_dir(folder).is_ok()
+        && env.fs.stat(path).is_ok()
+        && env.fs.may_write_in(folder) == Ok(true)
 }

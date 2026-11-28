@@ -2580,6 +2580,15 @@ impl<'r> World<'r> {
                 dev.disk.deny(keys);
                 dev.denied_paths.push(p.clone());
             }
+            Fault::ReadOnly(p) => {
+                let keys = path_keys(&dev.disk, p);
+                // The engine's refusal of a write there is the disk's
+                // denial (`Denied`), so the listing's judge reads it as one.
+                dev.witness
+                    .blocked(p, files_below(&dev.disk, p), judge::Blocked::Denied);
+                dev.disk.make_read_only(keys);
+                dev.denied_paths.push(p.clone());
+            }
             Fault::InUse(p) => {
                 let keys = path_keys(&dev.disk, p);
                 dev.witness
@@ -2804,6 +2813,7 @@ impl<'r> World<'r> {
     fn lift_device_conditions(&mut self) {
         for dev in &mut self.devices {
             dev.disk.faults.denied.clear();
+            dev.disk.faults.read_only.clear();
             dev.disk.faults.in_use.clear();
             // Permissions given back are a change the disk reports (the
             // item's attributes changed); a file another program closes

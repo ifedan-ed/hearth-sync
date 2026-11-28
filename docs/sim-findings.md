@@ -25,6 +25,28 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix with core-fix 95c2e73 merged
+
+The three sets: named 3 of 438 failing, all listed (MR16 1, R21, MQ3);
+quick 2 of 200 (was 12); determinism 30 seeds, none differed.
+
+- Fixed by the engine and marked so: E38 when the device retypes (its
+  seed), E40, E43 (and `nextcloud/conflicts/same-content-both-sides` off
+  the list), E44, E45 (both seeds; quick 15, 103), E46 for the engine's
+  part.
+- MR-E46 (the model): the same seed now fails by the model alone, which
+  expects nothing at a folder Hearth renamed out of an ignored name
+  (R21 makes it an ordinary item); queued on model-fix.
+- E47 (new, engine; quick 111): a removal of a file the disk denied (the
+  web deleted it) is never tried again once the permission is back and
+  the watcher reported the folder: listed `Denied` for good, the file on
+  the device and not on Hearth (E39's kind, for a removal).
+  `seeds/e47-a-removal-the-disk-denied-is-not-tried-again-when-allowed`.
+- Quick 43 is MR-E41 (fixed on model-fix c10c4c6, not merged here yet).
+- The simulated disk answers `Fs::may_write_in` from its denials and
+  from a new standing fault, `fault <d> read-only <path>` (the core's
+  `FakeFs::read_only`).
+
 ## On sim-fix after bcdeee8 (core-fix 9bb3836): the U- seeds classed, outside storage
 
 Every `U-` seed of the quick set replayed and shrunk again on bcdeee8
@@ -722,6 +744,16 @@ happened. Determinism: 30 seeds twice, 0 differed. By cause
   silently.
 
 ## The mutation check
+
+### missing-root-as-empty and local-delete-unchecked on f6def25
+
+`tools/mutants.py missing-root-as-empty local-delete-unchecked` (100
+seeds, both judges; baseline 538 scenarios, 9 failing there): the
+unmutated engine NOT CAUGHT; missing-root-as-empty CAUGHT AS MEANT by
+I6[World] in `world/root-vanishes-during-a-scan`; local-delete-unchecked
+CAUGHT AS MEANT by I1[World] in
+`races/edit-after-the-move-to-the-temporary-name`. Both are REQUIRED
+catches as meant now. No mutant is left uncaught.
 
 ### On sim-fix 3bf969e (core-fix 9bb3836)
 

@@ -1,8 +1,9 @@
 # found: on sim-fix 7b2a348 (core-fix f7e8e99, model-fix ca3f9b8), quick seed 120, shrunk 14 -> 7 ops, as E38 in docs/sim-findings.md:
 # Tab edits n1.jpg/n2.jpg while Lap deletes it and retypes the folder n1.jpg as a file; Lap lists n1.jpg/n2.jpg Stuck for good (I10), never converging (I8).
-# outcome: I10[World]+I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"n1.jpg/n2.jpg"
+# fixed: passes every judge on core-fix 95c2e73 (merged into sim-fix after f6def25).
+# outcome: pass
 # detail: listed Stuck, which is not so: nothing in this world gives that reason
-# status: open
+# status: fixed
 hearth-sync-scenario 1
 seed 120
 device "Lap" ntfs +3600

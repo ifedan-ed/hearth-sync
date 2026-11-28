@@ -119,6 +119,13 @@ pub struct FakeFs {
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
     pub denied: Vec<LocalPath>,
+    /// Folders whose entries the system will not let the engine change, as
+    /// a folder without write permission (`chmod a-w`): making, renaming or
+    /// removing an entry directly in one of them is refused
+    /// `PermissionDenied`, and `may_write_in` answers false for it, while
+    /// listing, looking at and reading still work, until it is taken out
+    /// again. Only the folder itself: one below it has its own rights.
+    pub read_only: Vec<LocalPath>,
     /// Paths open elsewhere in a way that blocks moving them (a Windows
     /// sharing violation): a rename or exchange of one of them, or of
     /// anything below, is refused `InUse` until it is taken out again.
@@ -182,6 +189,7 @@ impl FakeFs {
             fail_at: None,
             fail_call: None,
             denied: Vec::new(),
+            read_only: Vec::new(),
             in_use: Vec::new(),
             locked: Vec::new(),
             birth_times: true,
@@ -333,6 +341,15 @@ impl FakeFs {
     /// `PermissionDenied` for a path at or below one of `denied`.
     fn check_denied(&self, path: &LocalPath) -> FsResult<()> {
         if self.denied.iter().any(|d| path.0.starts_with(&d.0)) {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(())
+    }
+
+    /// `PermissionDenied` for a change of the entry at `path` when the
+    /// folder holding it is one of `read_only`.
+    fn check_writable(&self, path: &LocalPath) -> FsResult<()> {
+        if path.parent().is_some_and(|p| self.read_only.contains(&p)) {
             return Err(FsError::PermissionDenied);
         }
         Ok(())
@@ -725,6 +742,16 @@ impl Fs for FakeFs {
         }
     }
 
+    fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool> {
+        self.check_fault("may_write_in")?;
+        self.check_denied(dir)?;
+        let i = self.resolve(dir)?.ok_or(FsError::NotFound)?;
+        if !matches!(self.inodes[&i].content, Content::Dir(_)) {
+            return Err(FsError::NotAFolder);
+        }
+        Ok(!self.read_only.contains(dir))
+    }
+
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
         self.check_fault("read")?;
         self.check_denied(path)?;
@@ -746,6 +773,7 @@ impl Fs for FakeFs {
 
     fn create(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("create")?;
+        self.check_writable(path)?;
         self.insert(path, Content::File(Vec::new())).map(|_| ())
     }
 
@@ -812,6 +840,8 @@ impl Fs for FakeFs {
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.check_fault("rename_noreplace")?;
+        self.check_writable(from)?;
+        self.check_writable(to)?;
         self.check_in_use(from)?;
         self.check_same_volume(from, to)?;
         let (fp, fname) = self.parent_of(from)?;
@@ -854,6 +884,8 @@ impl Fs for FakeFs {
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
         self.check_fault("exchange")?;
+        self.check_writable(a)?;
+        self.check_writable(b)?;
         self.check_in_use(a)?;
         self.check_in_use(b)?;
         self.check_same_volume(a, b)?;
@@ -878,6 +910,7 @@ impl Fs for FakeFs {
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("mkdir")?;
+        self.check_writable(path)?;
         let (dir, name) = self.parent_of(path)?;
         let item = self.insert(path, Content::Dir(BTreeMap::new()))?;
         self.unflushed.push(Unflushed::Made { item, dir, name });
@@ -886,6 +919,7 @@ impl Fs for FakeFs {
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("remove_empty_dir")?;
+        self.check_writable(path)?;
         let (p, name) = self.parent_of(path)?;
         let (real, i) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
         match &self.inodes[&i].content {
@@ -905,6 +939,7 @@ impl Fs for FakeFs {
 
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("remove_temp")?;
+        self.check_writable(path)?;
         assert!(
             Self::is_engine_temp(path),
             "remove_temp on a path not the engine's temporary places: {path:?}"

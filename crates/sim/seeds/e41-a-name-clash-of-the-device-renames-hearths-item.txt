@@ -2,6 +2,7 @@
 # On APFS, Desk holds "K\u{212a}" (Kelvin sign) while the web makes "kk", one name on that volume only; Desk lists Hearth's kk name_clash, then renames it on Hearth to a conflict-copy name (the model's I10; R42: the item stays listed and untouched).
 # outcome: I10 unsyncable items listed and untouched[Model] @"kk"
 # detail: expected listed Hearth item (name_clash) not written by this device; found Engine { device: "Desk", action: Request(Request { kind: Write(Write { op: Move("kk (conflict Desk, 2026-11-25 15.03.22)"), path: "kk", entry: Some(101), condition: Some(Version("c13")), before: Some("c13"), epochs: Some({"e_
+# ruled by the lead (2026-11-28): the engine is right (3.5's creation rule once the volume-only clash ended); the model holds the listing past its reason: MR-E41, with the model's author.
 # status: open
 hearth-sync-scenario 1
 seed 43

@@ -345,6 +345,9 @@ pub enum Fault {
     DiskFull(u32),
     /// Permission denied below a path.
     Deny(String),
+    /// sim: nothing at or below a path may be changed; it may be read (a
+    /// folder without write permission). Lifted at settle, as `deny`.
+    ReadOnly(String),
     /// The clock moves by seconds.
     Skew(i64),
     /// The machine shuts down cleanly (the engine stops between steps,
@@ -1076,6 +1079,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["crash", n] => Fault::Crash(num(n)?),
                 ["disk-full", n] => Fault::DiskFull(num(n)?),
                 ["deny", p] => Fault::Deny((*p).to_owned()),
+                ["read-only", p] => Fault::ReadOnly((*p).to_owned()),
                 ["skew", s] => Fault::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
                 ["reboot", n] => {
                     Fault::Reboot(n.parse().map_err(|_| format!("bad seconds {n:?}"))?)
@@ -1241,6 +1245,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::Crash(n) => format!("fault {d} crash {n}"),
                 Fault::DiskFull(n) => format!("fault {d} disk-full {n}"),
                 Fault::Deny(p) => format!("fault {d} deny {}", quote(p)),
+                Fault::ReadOnly(p) => format!("fault {d} read-only {}", quote(p)),
                 Fault::Skew(s) => format!("fault {d} skew {s:+}"),
                 Fault::Reboot(n) => format!("fault {d} reboot {n}"),
                 Fault::ReuseNumber => format!("fault {d} reuse-number"),

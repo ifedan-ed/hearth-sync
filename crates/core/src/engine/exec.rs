@@ -207,6 +207,27 @@ impl Fail {
 /// request would meet again until Hearth's state is read anew (E23). Not
 /// the codes of a transfer's own life (a session gone, a range, a cursor),
 /// whose repeat is a new session or read and not the same request.
+/// Whether a server copy (9.6) was refused for its source, so that the
+/// file is uploaded instead: the source gone (404) or no longer holding
+/// the bytes (409 `hash_unknown`, 412 on its condition), a folder, on
+/// other storage, or across an encryption boundary. The hash check that
+/// chose it is a hint (12), and none of these says anything of the place
+/// the file is to take. Every other answer does, or stops the plan, and
+/// is taken as the upload's own (E43).
+fn copy_refused_for_its_source(e: &RemoteError) -> bool {
+    matches!(
+        e.code(),
+        Some(
+            ErrorCode::NotFound
+                | ErrorCode::HashUnknown
+                | ErrorCode::Precondition
+                | ErrorCode::IsFolder
+                | ErrorCode::CrossStorage
+                | ErrorCode::Crypt
+        )
+    )
+}
+
 fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
     matches!(
         code,
@@ -1369,16 +1390,51 @@ impl<S: Store> Engine<S> {
     /// folder (two names on Hearth that fold to one here: R7). The
     /// planner sees such a clash for names held when it plans; this is
     /// the same check at the moment of the write, so that two pictures
-    /// never take one key whatever the disk itself would allow.
+    /// never take one key whatever the disk itself would allow. The one
+    /// holder that does not count is one that gives way to Hearth's
+    /// spelling (`holder_giving_way`, E40): the disk holds both names.
     fn name_taken_locally(&self, op: &OpRow) -> EngineResult<bool> {
         let (Some(parent), Some(name)) = (op.target_parent, &op.target_name) else {
             return Ok(false);
         };
         let key = key_of_str(name, &self.cfg.volume);
-        Ok(self
-            .store
-            .local_child_by_key(parent, &key)?
-            .is_some_and(|o| o != op.node))
+        let Some(o) = self.store.local_child_by_key(parent, &key)? else {
+            return Ok(false);
+        };
+        Ok(o != op.node && self.holder_giving_way(op)? != Some(o))
+    }
+
+    /// E40: the device's own file that holds another spelling of the name a
+    /// new download gives, in a folder the device may not add to, on a
+    /// volume that holds both spellings (`plan::comes_down_beside`), and
+    /// that no operation acts on. Hearth's file goes beside it on the disk,
+    /// and when it is recorded there the holder gives up its node (the
+    /// disk's picture holds one item per name key) and stays on the disk
+    /// untouched, listed by its path.
+    fn holder_giving_way(&self, op: &OpRow) -> EngineResult<Option<NodeId>> {
+        let (Some(parent), Some(name)) = (op.target_parent, &op.target_name) else {
+            return Ok(None);
+        };
+        if op.kind != OpKind::Download {
+            return Ok(None);
+        }
+        let key = key_of_str(name, &self.cfg.volume);
+        let Some(o) = self.store.local_child_by_key(parent, &key)? else {
+            return Ok(None);
+        };
+        let (Some(holder), Some(hearth)) = (self.rec(o)?, self.rec(op.node)?) else {
+            return Ok(None);
+        };
+        let Some(mount) = self.mount_of(&hearth)? else {
+            return Ok(None);
+        };
+        if o == op.node
+            || !crate::plan::comes_down_beside(&holder, &hearth, name, &mount, &self.cfg.volume)
+            || self.nodes_in_flight(&self.store.ops()?)?.contains(&o)
+        {
+            return Ok(None);
+        }
+        Ok(Some(o))
     }
 
     fn mount_of(&self, rec: &NodeRecord) -> EngineResult<Option<crate::tree::MountRow>> {
@@ -1967,7 +2023,24 @@ impl<S: Store> Engine<S> {
             Err(e) => return fail(Fail::fs(&e)),
         };
         let s = Self::base_from(&l, Self::read_etag(op, rec));
-        Ok(Outcome::Done(vec![Write::PutLocal(l), Write::PutSynced(s)]))
+        let mut done = Vec::new();
+        if let Some(holder) = self.holder_giving_way(op)? {
+            // E40: the device's file under the other spelling gives up its
+            // node to Hearth's, which holds the name key from now on; the
+            // file stays on the disk as it is, listed by its path.
+            if let Some(path) = self.path(holder)? {
+                done.push(self.problem_write(
+                    Subject::Path(path),
+                    ProblemKind::ReadOnly,
+                    crate::plan::READ_ONLY_CREATE.into(),
+                    env.clock.now_ns(),
+                )?);
+            }
+            done.push(Write::DelNode(holder));
+        }
+        done.push(Write::PutLocal(l));
+        done.push(Write::PutSynced(s));
+        Ok(Outcome::Done(done))
     }
 
     /// Steps 5 and 6 of 3.7: what was replaced is examined. The synced
@@ -2329,8 +2402,17 @@ impl<S: Store> Engine<S> {
         };
         let s = Self::base_from(&l, None);
         let mut b = vec![Write::PutLocal(l)];
-        if rec.remote.is_some() {
+        if let Some(r) = &rec.remote {
             b.push(Write::PutSynced(s));
+            // What Hearth holds in the folder is planned again now that the
+            // folder is on the disk (E46): a child the planner left out
+            // while the folder bore an ignored name (R21), and that Hearth's
+            // rename of the folder alone never told of, would otherwise
+            // never come down. The others were waiting for the folder and
+            // are woken anyway.
+            for c in self.store.remote_children(&r.id)? {
+                b.push(Write::MarkDirty(c));
+            }
         }
         Ok(Outcome::Done(b))
     }
@@ -2771,18 +2853,17 @@ impl<S: Store> Engine<S> {
                 else {
                     return fail(Fail::replan());
                 };
-                // A copy that was refused falls back to the upload: the
-                // hash check is a hint, true when it was made (12), and its
-                // refusal says nothing about this file's place.
+                // A copy refused for its source falls back to the upload:
+                // the hash check is a hint, true when it was made (12).
+                // Any other refusal (the name taken, the folder, the
+                // rights, a stop, 412 `epoch`) is about this file's place
+                // or the plan, and an upload would meet it too: it is
+                // answered as the upload's own (E43: a 409 `exists` is
+                // settled from the entry it carries, 8.5, never sent again
+                // as a create).
                 match self.try_copy(env, rec, &parent, &name, l, &epochs)? {
                     Some(Ok(entry)) => Ok(entry),
-                    // A stop, or 412 `epoch`: the plan's past is gone, and
-                    // an upload would be refused the same way.
-                    Some(Err(e))
-                        if matches!(classify_remote(&e), Failure::Stop(_) | Failure::Resync) =>
-                    {
-                        Err(e)
-                    }
+                    Some(Err(e)) if !copy_refused_for_its_source(&e) => Err(e),
                     Some(Err(_)) | None => env
                         .remote
                         .create_file(&parent, &name, &body, expect, mtime_us, l.exec, &epochs),

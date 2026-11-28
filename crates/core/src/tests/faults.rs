@@ -3357,3 +3357,244 @@ fn e39_a_denied_download_is_tried_again_when_its_folder_is_reported() {
     assert!(e.observe().expect("ok").problems.is_empty());
     assert_converged(&w, &e);
 }
+
+/// Lets the slow timer's period pass (and not the full rescan's), and runs
+/// to idle again.
+fn after_one_slow_period(w: &mut World, e: &mut Engine<MemStore>) {
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(w, e);
+}
+
+/// How many times Hearth was asked for a file's bytes so far.
+fn reads_of_hearth(w: &World) -> usize {
+    w.remote.log.iter().filter(|r| *r == "read").count()
+}
+
+/// E39, the lead's ruling: the slow timer looks again at the folder a
+/// refused download goes into, on the disk alone. Here the folder has no
+/// write permission, so the download's move into it is refused and the file
+/// is listed `denied`. While the folder stays closed, a slow period passes
+/// with no request at all (R46). Then the person opens it again, and no
+/// watcher event says so: the next slow period's look finds it open, and
+/// the file comes down, long before the full rescan.
+#[test]
+fn e39_a_denied_download_goes_ahead_on_the_slow_timer_once_its_folder_opens() {
+    let (mut w, mut e) = synced(3902, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    let d = crate::names::LocalPath::from_strs(&["d"]);
+    w.fs.read_only.push(d.clone());
+    w.remote.client_write(&["d", "f.txt"], b"from the web");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let listed: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![(crate::tree::ProblemKind::Denied, "d/f.txt".to_owned())]
+    );
+    assert!(!w.fs.exists(&["d", "f.txt"]));
+    let reads = reads_of_hearth(&w);
+
+    let from = w.remote.log.len();
+    after_one_slow_period(&mut w, &mut e);
+    let asked = w.remote.busy_requests_since(from);
+    assert!(
+        asked.is_empty(),
+        "a folder still closed costs no request: {asked:?}"
+    );
+    assert!(
+        w.fs.calls.contains(&"may_write_in"),
+        "the folder was looked at"
+    );
+    assert_eq!(e.observe().expect("ok").problems.len(), 1, "still listed");
+
+    w.fs.read_only.clear();
+    after_one_slow_period(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    assert_eq!(reads_of_hearth(&w), reads + 1, "fetched once more, once");
+    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_converged(&w, &e);
+}
+
+/// E39 as the simulator's seed has it (e39-a-download-the-disk-denied-is-
+/// not-tried-again-when-allowed): the system refuses the engine its look at
+/// the new file's place; the right comes back with no watcher event, and the
+/// slow timer's look at the place brings the file down.
+#[test]
+fn e39_a_denied_place_is_looked_at_again_on_the_slow_timer() {
+    let (mut w, mut e) = synced(3903, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.remote.client_write(&["d", "f.txt"], b"from the web");
+    w.fs.denied
+        .push(crate::names::LocalPath::from_strs(&["d", "f.txt"]));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(e.observe().expect("ok").problems.len(), 1);
+    let from = w.remote.log.len();
+    after_one_slow_period(&mut w, &mut e);
+    let asked = w.remote.busy_requests_since(from);
+    assert!(asked.is_empty(), "still refused: no request: {asked:?}");
+    w.fs.denied.clear();
+    after_one_slow_period(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_converged(&w, &e);
+}
+
+/// E38 in the device's order (seed e38-a-folder-retyped-on-the-device-
+/// whose-child-hearth-kept-is-stuck), by the E10 and E38 ruling: the device
+/// deletes `n1.jpg/n2.jpg`, and the read of its folder finds it missing,
+/// not yet confirmed; then the device turns the folder `n1.jpg` into a
+/// file, while the web edits `n2.jpg`. The folder's delete is refused for
+/// the edit; Hearth's folder and the child it kept stay, the device's file
+/// becomes an ordinary conflict copy beside them, and the edit comes down.
+/// Nothing is `Stuck`. It was: the child waited, while missing, on itself
+/// (`Planner::unconfirmed_on_the_way`), its local picture went with the
+/// retyped folder, and its confirmation then woke nothing.
+#[test]
+fn e38_a_child_missing_when_its_folder_is_retyped_on_the_device_comes_down() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = synced(3804, rules, &[(&["n1.jpg", "n2.jpg"], b"c1")]);
+        w.remote.client_write(&["n1.jpg", "n2.jpg"], b"c4");
+        w.fs.remove(&["n1.jpg", "n2.jpg"]);
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "n1.jpg",
+        ])));
+        for _ in 0..3 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.fs.remove(&["n1.jpg"]);
+        w.fs.write(&["n1.jpg"], b"c5");
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        settle(&mut w, &mut e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["n1.jpg", "n2.jpg"]).as_deref(),
+            Some(&b"c4"[..]),
+            "{rules:?}: the edit came down into Hearth's folder"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{rules:?}: {copies:?}");
+        assert_eq!(copies.values().next().map(Vec::as_slice), Some(&b"c5"[..]));
+        assert_nothing_lost(&w, &[b"c4", b"c5"]);
+    }
+}
+
+/// E43 from the simulator (quick 131): a new file whose content Hearth
+/// holds elsewhere goes up as a server copy (9.6), and meanwhile another
+/// device made a file of that name. The copy is refused 409 `exists`, and
+/// that is the name taken, not the source: an upload would be refused the
+/// same way. It is answered as an upload's 409 (8.5) from the entry it
+/// carries, and never sent again as a create. With the same content the
+/// entry is adopted; with another, the two are planned as a creation
+/// conflict and the device's file becomes a conflict copy.
+#[test]
+fn e43_a_copy_refused_for_a_taken_name_is_never_sent_again_as_a_create() {
+    let big = |b: u8| vec![b; 1 << 20];
+    for same in [true, false] {
+        let (mut w, mut e) = synced(4301, VolumeRules::LINUX, &[(&["a.bin"], &big(1))]);
+        w.fs.write(&["x.bin"], &big(1));
+        let theirs = if same { big(1) } else { big(2) };
+        w.remote.client_write(&["x.bin"], &theirs);
+        let x = w.remote.id_at(&["x.bin"]).expect("there");
+        let from = w.remote.log.len();
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        settle(&mut w, &mut e);
+        let asked: Vec<_> = w.remote.log[from..].to_vec();
+        assert!(asked.iter().any(|r| r == "copy"), "{same}: {asked:?}");
+        assert!(
+            !asked.iter().any(|r| r == "create_file"),
+            "{same}: a refused copy is not sent again as a create: {asked:?}"
+        );
+        assert_eq!(w.remote.id_at(&["x.bin"]), Some(x), "{same}: untouched");
+        assert_eq!(w.remote.read_path(&["x.bin"]), Some(theirs.clone()));
+        assert_converged(&w, &e);
+        assert_eq!(conflict_copies(&w).len(), usize::from(!same), "{same}");
+        assert_nothing_lost(&w, &[&big(1), &theirs]);
+    }
+}
+
+/// E45 from the simulator (quick 15, 165), by the lead's ruling: the
+/// device deletes the folder `d2` while the web renames `d2/f5.txt` to
+/// `d2/other.txt`, an unchanged file renamed inside the folder. Plan 3.5's
+/// row F keeps a child only if the other side edited or created it (rows B
+/// and E), and R8 keeps only an item moved out of the deleted folder: a
+/// rename within it is neither. So the file goes with its folder, its
+/// content in Hearth's trash, and the folder's delete is never undone for
+/// it. In both orders of reading the two sides.
+#[test]
+fn e45_a_file_renamed_inside_a_folder_the_device_deleted_goes_with_it() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        for local_first in [true, false] {
+            let tag = format!("{rules:?}, local first {local_first}");
+            let (mut w, mut e) = synced(4501, rules, &[(&["d2", "f5.txt"], b"c3")]);
+            w.remote
+                .client_move(&["d2", "f5.txt"], &["d2", "other.txt"]);
+            w.fs.remove(&["d2"]);
+            if local_first {
+                e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+                settle(&mut w, &mut e);
+                e.notify(Event::RemoteHint);
+            } else {
+                e.notify(Event::RemoteHint);
+                settle(&mut w, &mut e);
+                e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+            }
+            settle(&mut w, &mut e);
+            assert!(!w.fs.exists(&["d2"]), "{tag}: the person's delete stands");
+            assert!(w.remote.files().is_empty(), "{tag}: {:?}", w.remote.files());
+            assert_converged(&w, &e);
+            assert!(e.observe().expect("ok").problems.is_empty(), "{tag}");
+            assert_nothing_lost(&w, &[b"c3"]);
+        }
+    }
+}
+
+/// E45's mirror and its deeper form, by the same ruling: the web deletes
+/// the folder `d2` while the device renames `d2/f5.txt` inside it, or moves
+/// it into `d2/sub` (also deleted): the file goes with the folder on the
+/// device too (its content is in Hearth's trash), and the delete on Hearth
+/// is not undone. A move out of `d2` still survives (R8,
+/// `rulings::r8_moved_out_of_a_deleted_folder_survives`).
+#[test]
+fn e45_a_file_moved_within_a_folder_hearth_deleted_goes_with_it() {
+    for into_sub in [false, true] {
+        let tag = format!("into the subfolder {into_sub}");
+        let (mut w, mut e) = synced(
+            4502,
+            VolumeRules::LINUX,
+            &[(&["d2", "f5.txt"], b"c3"), (&["d2", "sub", "s.txt"], b"s")],
+        );
+        if into_sub {
+            w.fs.rename(&["d2", "f5.txt"], &["d2", "sub", "other.txt"]);
+        } else {
+            w.fs.rename(&["d2", "f5.txt"], &["d2", "other.txt"]);
+        }
+        w.remote.client_delete(&["d2"]);
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "d2",
+        ])));
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "d2", "sub",
+        ])));
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert!(!w.fs.exists(&["d2"]), "{tag}: {:?}", w.fs.user_files());
+        assert!(w.remote.files().is_empty(), "{tag}: {:?}", w.remote.files());
+        assert_converged(&w, &e);
+        assert!(e.observe().expect("ok").problems.is_empty(), "{tag}");
+        assert_nothing_lost(&w, &[b"c3", b"s"]);
+    }
+}

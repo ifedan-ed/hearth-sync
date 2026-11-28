@@ -158,6 +158,18 @@ pub struct VolumeRules {
     /// The longest name in UTF-16 units, if the volume limits it so (255 on
     /// NTFS and APFS).
     pub max_name_utf16: Option<usize>,
+    /// Two Unicode forms of one name (a composed `Å`, a decomposed `A`
+    /// with its ring, the Ångström sign) can stand side by side in one
+    /// folder as two names: ext4, btrfs and xfs, which keep names as bytes.
+    /// False on APFS and HFS+, which compare names normalised, and on NTFS
+    /// and FAT, which the engine treats as holding one form, as R7's
+    /// estimate of their comparison does (E40, the lead's ruling).
+    ///
+    /// Read in one place only: a file Hearth has whose name another
+    /// spelling of it holds on the device, in a folder the device may not
+    /// add to (E40, `plan`). Everywhere else names that are one in NFC
+    /// are one name for sync (the name keys), whatever this says.
+    pub forms_distinct: bool,
 }
 
 impl VolumeRules {
@@ -167,6 +179,7 @@ impl VolumeRules {
         windows_names: false,
         max_name_bytes: Some(255),
         max_name_utf16: None,
+        forms_distinct: true,
     };
     /// APFS by default: case-insensitive, 255 UTF-16 units.
     pub const MACOS: VolumeRules = VolumeRules {
@@ -174,6 +187,7 @@ impl VolumeRules {
         windows_names: false,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        forms_distinct: false,
     };
     /// NTFS: case-insensitive, Windows' name rules, 255 UTF-16 units.
     pub const WINDOWS: VolumeRules = VolumeRules {
@@ -181,6 +195,7 @@ impl VolumeRules {
         windows_names: true,
         max_name_bytes: None,
         max_name_utf16: Some(255),
+        forms_distinct: false,
     };
 }
 

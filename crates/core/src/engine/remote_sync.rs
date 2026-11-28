@@ -537,12 +537,24 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::PutNode(n, home.clone()));
             }
         }
-        batch.push(self.problem_write(
-            Subject::Node(m.root_node),
-            ProblemKind::MountGone,
-            "no_longer_shared: the local folder is kept as it is and not synced".into(),
-            now,
-        )?);
+        // Listed at its folder, and only once that folder has been read
+        // (E44): a root with no local picture yet (a lost database, the
+        // folder not read since) has no place to be shown at, and the
+        // planner lists it when the read brings it in (R6's listing of a
+        // left mount's root, `plan`). Listed before, it showed at the sync
+        // root's path.
+        if self
+            .store
+            .node(m.root_node)?
+            .is_some_and(|r| r.local.is_some())
+        {
+            batch.push(self.problem_write(
+                Subject::Node(m.root_node),
+                ProblemKind::MountGone,
+                crate::plan::NO_LONGER_SHARED.into(),
+                now,
+            )?);
+        }
         batch.push(Write::Unselect(m.root_node));
         if rehome.is_none() {
             let mut gone = m.clone();
