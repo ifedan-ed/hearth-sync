@@ -2,6 +2,31 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E39 on the slow timer, by a look at the disk (core-fix)
+
+The lead's ruling on E39: the full rescan alone is too slow a retry. On
+the slow timer the engine now looks again, on the disk alone, at the
+place of each download listed `denied` (Hearth has a file the device
+does not hold as synced): the folder is listed, the place in it looked
+at, and the folder's permission read. Only when all three allow it is
+the download planned again (`Engine::wake_denied_downloads`, scan.rs).
+A folder still closed costs no request (R46). Refused reads and refused
+listings keep their own retry (`read_unread_again`).
+
+- Test `faults::e39_a_denied_download_goes_ahead_on_the_slow_timer_
+  once_its_folder_opens`: a folder without write permission; a slow
+  period with it closed sends nothing; opened with no watcher event, the
+  next period brings the file down, fetched once more. Test `faults::
+  e39_a_denied_place_is_looked_at_again_on_the_slow_timer`: the seed's
+  shape (the place itself refused). Both fail with the wake taken out.
+
+Public change, for crates/fs and crates/sim: `Fs::may_write_in(dir) ->
+FsResult<bool>` (access(2) `W_OK | X_OK`; Windows: the effective rights
+to add a file and delete a child; never a probe write), in docs/core-
+design.md's table. The test kit's `FakeFs::read_only` (folders whose
+entries cannot be changed). The simulator's disk must answer
+`may_write_in` from its `deny` faults.
+
 ## 2026-11-28, late night: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Built against the plan

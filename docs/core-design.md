@@ -594,6 +594,7 @@ links, never through them).
 | `read_marker`, `write_marker` | Read and write `.hearthsync/root`. None when the root is there and the marker is not. The write is durable before it returns (file and folder flushed) and makes `.hearthsync` if needed. |
 | `list_dir` | Every entry but `.` and `..`, with metadata as `lstat` gives it, names as the disk holds them (also names that are not UTF-8). `NotFound` when the folder is gone, `NotAFolder`, `PermissionDenied`. |
 | `stat` | `Ok(None)` when nothing is at the path (also when a component above it is missing or is a file); links reported as links. |
+| `may_write_in` | Whether the system's access rules let this process make, rename and remove entries in a folder, read from its permissions alone and never by writing a probe: `access(2)` with `W_OK \| X_OK` on Unix (ACLs and a read-only mount included), the folder's effective rights to add a file and delete a child on Windows. `NotFound`, `NotAFolder`, `PermissionDenied` as `stat`. Asked only on the slow timer, for a download the disk refused (E39). |
 | `read` | Up to `len` bytes at `offset`; fewer only at the end of the file. `InUse` when the file is locked against reading. |
 | `create` | A new empty file, never replacing: `Exists` otherwise. Used for the engine's temp files only. |
 | `write_at`, `truncate` | On an existing regular file. |
@@ -620,7 +621,7 @@ Errors by class, which is what the engine acts on:
 | `FsError` | From | The engine |
 | --- | --- | --- |
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
-| `PermissionDenied` | access refused, a read-only volume | lists the item |
+| `PermissionDenied` | access refused, a read-only volume | lists the item; a download refused so is planned again when a read of its folder succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that (E39, R46) |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
 | `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
 | `Io(text)` | anything else, with the system's words | tries again with backoff |
@@ -640,7 +641,10 @@ temporary places. The fake's file ids are reused only when a test asks
 inode numbers after a delete, which the engine's move detection allows
 for: a file also compares size and time; a folder its birth time, or,
 where either reading has none, a known child still inside (3.4 rule 3,
-E36). The fake reports birth times unless `FakeFs::birth_times` is off.
+E36). The fake reports birth times unless `FakeFs::birth_times` is off. Its
+folders without write permission (`FakeFs::read_only`) refuse a change of
+their entries and answer `may_write_in` false; a real disk reads that
+from the folder's mode and ACL.
 
 ### `Remote`: Hearth's sync API
 

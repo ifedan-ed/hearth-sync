@@ -547,7 +547,7 @@ impl<S: Store> Engine<S> {
         if self.store.ops()?.iter().any(startup::is_in_window) {
             return Ok(false);
         }
-        self.fire_timers(now, env.clock)?;
+        self.fire_timers(now, env)?;
         if self.next_space_check_ns.is_some_and(|t| t <= now) {
             self.check_space(env, now)?;
         }
@@ -1115,7 +1115,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// Timers that came due put their work in the queues.
-    fn fire_timers(&mut self, now: i64, clock: &dyn crate::env::Clock) -> EngineResult<()> {
+    fn fire_timers(&mut self, now: i64, env: &mut Env<'_>) -> EngineResult<()> {
         if self.next_rescan_ns.is_some_and(|t| t <= now) {
             self.next_rescan_ns = Some(now + secs(self.cfg.rescan_interval_s));
             self.queue_full_scan();
@@ -1141,11 +1141,13 @@ impl<S: Store> Engine<S> {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
             // The mass-change counts' quiet periods are read and stored
             // (R1), so a reboot loses at most one period of quiet time.
-            self.read_quiet_periods(clock)?;
+            self.read_quiet_periods(env.clock)?;
             // The slow timer tries again what waits for a lock or a full
             // quota, and nothing else (R25): also an upload for owners
             // whose quota was full (14.2: "until the quota or the usage
-            // changes", which only a write's answer tells).
+            // changes", which only a write's answer tells). A download the
+            // disk refused is woken only after a look at its folder on the
+            // disk alone finds it open (E39).
             self.quota_full.clear();
             self.read_unread_again();
             let mut b = Vec::new();
@@ -1158,6 +1160,7 @@ impl<S: Store> Engine<S> {
                 }
             }
             self.commit(b)?;
+            self.wake_denied_downloads(env)?;
         }
         Ok(())
     }

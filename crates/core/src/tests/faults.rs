@@ -3357,3 +3357,96 @@ fn e39_a_denied_download_is_tried_again_when_its_folder_is_reported() {
     assert!(e.observe().expect("ok").problems.is_empty());
     assert_converged(&w, &e);
 }
+
+/// Lets the slow timer's period pass (and not the full rescan's), and runs
+/// to idle again.
+fn after_one_slow_period(w: &mut World, e: &mut Engine<MemStore>) {
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(w, e);
+}
+
+/// How many times Hearth was asked for a file's bytes so far.
+fn reads_of_hearth(w: &World) -> usize {
+    w.remote.log.iter().filter(|r| *r == "read").count()
+}
+
+/// E39, the lead's ruling: the slow timer looks again at the folder a
+/// refused download goes into, on the disk alone. Here the folder has no
+/// write permission, so the download's move into it is refused and the file
+/// is listed `denied`. While the folder stays closed, a slow period passes
+/// with no request at all (R46). Then the person opens it again, and no
+/// watcher event says so: the next slow period's look finds it open, and
+/// the file comes down, long before the full rescan.
+#[test]
+fn e39_a_denied_download_goes_ahead_on_the_slow_timer_once_its_folder_opens() {
+    let (mut w, mut e) = synced(3902, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    let d = crate::names::LocalPath::from_strs(&["d"]);
+    w.fs.read_only.push(d.clone());
+    w.remote.client_write(&["d", "f.txt"], b"from the web");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let listed: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![(crate::tree::ProblemKind::Denied, "d/f.txt".to_owned())]
+    );
+    assert!(!w.fs.exists(&["d", "f.txt"]));
+    let reads = reads_of_hearth(&w);
+
+    let from = w.remote.log.len();
+    after_one_slow_period(&mut w, &mut e);
+    let asked = w.remote.busy_requests_since(from);
+    assert!(
+        asked.is_empty(),
+        "a folder still closed costs no request: {asked:?}"
+    );
+    assert!(
+        w.fs.calls.contains(&"may_write_in"),
+        "the folder was looked at"
+    );
+    assert_eq!(e.observe().expect("ok").problems.len(), 1, "still listed");
+
+    w.fs.read_only.clear();
+    after_one_slow_period(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    assert_eq!(reads_of_hearth(&w), reads + 1, "fetched once more, once");
+    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_converged(&w, &e);
+}
+
+/// E39 as the simulator's seed has it (e39-a-download-the-disk-denied-is-
+/// not-tried-again-when-allowed): the system refuses the engine its look at
+/// the new file's place; the right comes back with no watcher event, and the
+/// slow timer's look at the place brings the file down.
+#[test]
+fn e39_a_denied_place_is_looked_at_again_on_the_slow_timer() {
+    let (mut w, mut e) = synced(3903, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.remote.client_write(&["d", "f.txt"], b"from the web");
+    w.fs.denied
+        .push(crate::names::LocalPath::from_strs(&["d", "f.txt"]));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(e.observe().expect("ok").problems.len(), 1);
+    let from = w.remote.log.len();
+    after_one_slow_period(&mut w, &mut e);
+    let asked = w.remote.busy_requests_since(from);
+    assert!(asked.is_empty(), "still refused: no request: {asked:?}");
+    w.fs.denied.clear();
+    after_one_slow_period(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_converged(&w, &e);
+}
