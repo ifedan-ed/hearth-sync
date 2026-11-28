@@ -1418,3 +1418,38 @@ fn every_cell_is_reached() {
         .collect();
     assert!(missing.is_empty(), "cells never reached: {missing:?}");
 }
+
+/// The lead's ruling on seed 9779 (R4): two spellings on the device and
+/// Hearth's own file of that name, of another content. The spelling R4
+/// prefers loses the name to Hearth's file and becomes a conflict copy;
+/// the other is then alone at the name and becomes one too, and Hearth's
+/// file comes down. The same at once as round by round: merging the
+/// outcome again changes nothing.
+#[test]
+fn r4_two_spellings_meet_hearths_own_file_the_same_at_once_and_round_by_round() {
+    let ext4 = ctx(Volume::Ext4, vec![]);
+    let mut local = IdTree::new();
+    local.insert(30, ROOT, "\u{212b}ngstr\u{f6}m", file("c9"));
+    local.insert(31, ROOT, "\u{c5}ngstr\u{f6}m", file("c10"));
+    let mut remote = IdTree::new();
+    remote.insert(8, ROOT, "\u{c5}ngstr\u{f6}m", file("c11"));
+    let s = reconcile(&IdTree::new(), &local, &remote, &ext4, 100).expect("ok");
+    let server = files(&s.server);
+    assert_eq!(server.len(), 3, "{server:?}");
+    assert!(server.contains(&("\u{c5}ngstr\u{f6}m".into(), "c11".into())));
+    for h in ["c9", "c10"] {
+        assert!(
+            server
+                .iter()
+                .any(|(p, c)| c == h && p.contains(" (conflict ")),
+            "{h} not a conflict copy: {server:?}"
+        );
+    }
+    assert_eq!(files(&s.device), server);
+    assert!(s.listed.is_empty(), "{:?}", s.listed);
+    // Round by round: the outcome merged again is the outcome.
+    let again = reconcile(&s.base, &s.device, &s.server, &ext4, 200).expect("ok");
+    assert_eq!(files(&again.server), server);
+    assert_eq!(files(&again.device), server);
+    assert!(again.listed.is_empty(), "{:?}", again.listed);
+}

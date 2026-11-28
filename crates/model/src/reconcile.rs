@@ -470,7 +470,21 @@ fn settled_base(out: &Settled, old_base: &IdTree) -> IdTree {
             && out.device.has(*id)
             && let Some(old) = old_base.get(*id)
         {
-            base.nodes.insert(*id, old.clone());
+            // A row names one place. Where the round gives the old place
+            // to another entry (the item stepped aside on Hearth for a
+            // newcomer, by this device's own write: seed 11410), the row
+            // follows the entry to its place on Hearth, its content as it
+            // was synced.
+            let taken = base
+                .nodes
+                .values()
+                .any(|n| n.parent == old.parent && n.name == old.name);
+            let mut row = old.clone();
+            if taken && let Some(s) = out.server.get(*id) {
+                row.parent = s.parent;
+                row.name.clone_from(&s.name);
+            }
+            base.nodes.insert(*id, row);
         }
     }
     base
@@ -1111,6 +1125,8 @@ pub fn reconcile(
     }
     decided.extend(copies);
 
+    join_kept_folders(&mut decided, ctx, &mut out, &mut merged);
+
     // Stage 7: two nodes wanting one name on Hearth (3.5, "Creations").
     resolve_server_clashes(
         &mut decided,
@@ -1165,6 +1181,7 @@ pub fn reconcile(
     }
 
     keep_folders_of_what_stays(&mut decided, local, &mut out);
+    join_kept_folders(&mut decided, ctx, &mut out, &mut merged);
 
     for (id, d) in &decided {
         if !d.alive {
@@ -1204,6 +1221,66 @@ pub fn reconcile(
         }
     }
     Ok(out)
+}
+
+/// 3.17, R44: "A folder so kept holds its name as R43 says", and R43:
+/// "A folder on Hearth, of the same mount, that wants the name (not a
+/// mount's root ...): the two are one folder (3.5, 'folder and folder')".
+/// A folder the device keeps alone for an item kept back in it
+/// (`holds_listed`) meets a folder of Hearth's at its place and name: the
+/// kept folder becomes Hearth's (its id, so its row and Hearth's entry
+/// are one), what it holds is in that one from now on, and the listing
+/// ends (seeds 10544, 11162, 12047: a new folder of another device's at
+/// the name kept the two apart, and the kept one stayed listed beside a
+/// folder Hearth has). A file of Hearth's at that name is not joined: it
+/// waits, as R43 says (stage 8). Run where the kept folders are known:
+/// after stages 5 and 6, and after [`keep_folders_of_what_stays`].
+fn join_kept_folders(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    ctx: &DeviceContext,
+    out: &mut Settled,
+    merged: &mut BTreeMap<NodeId, NodeId>,
+) {
+    // Each pass joins one kept folder, and a joined one is no longer
+    // alive, so there are no more passes than nodes.
+    for _ in 0..=decided.len() {
+        let pair = decided.iter().find_map(|(kept, k)| {
+            let held = k.alive
+                && k.is_folder
+                && k.device_only
+                && out.listed.get(kept) == Some(&Listing::HoldsListed);
+            if !held {
+                return None;
+            }
+            decided
+                .iter()
+                .find(|(twin, t)| {
+                    *twin != kept
+                        && t.alive
+                        && t.is_folder
+                        && !t.device_only
+                        && !t.server_only
+                        && t.server.parent == k.device.parent
+                        && t.server.name == k.device.name
+                        && !ctx.mounts.iter().any(|m| m.root == **twin)
+                })
+                .map(|(twin, _)| (*kept, *twin))
+        });
+        let Some((kept, twin)) = pair else { return };
+        for d in decided.values_mut() {
+            if d.server.parent == kept {
+                d.server.parent = twin;
+            }
+            if d.device.parent == kept {
+                d.device.parent = twin;
+            }
+        }
+        if let Some(k) = decided.get_mut(&kept) {
+            k.alive = false;
+        }
+        out.listed.remove(&kept);
+        merged.insert(kept, twin);
+    }
 }
 
 /// The review's finding 7 and 3.17, R44: whatever the outcome keeps on
@@ -1639,6 +1716,28 @@ fn resolve_server_clashes(
                     on_disk.into_bytes(),
                 )
             });
+            // The lead's ruling on seed 9779: R4's listing lasts while two
+            // spellings compete for the name. Where Hearth holds another
+            // item at it and the first spelling loses the name to that
+            // item (a file against Hearth's folder, or against Hearth's
+            // file of another content: it becomes a conflict copy), the
+            // first leaves the name now, and the next pass ranks the
+            // spellings left against Hearth's item again: the outcome is
+            // the same whether the window is merged at once or round by
+            // round.
+            let hearths = group
+                .iter()
+                .copied()
+                .find(|id| on_hearth(id) && !ranked.contains(id));
+            if let (Some(h), Some(top)) = (hearths, ranked.first().copied()) {
+                let (t, held) = (&decided[&top], &decided[&h]);
+                let loses = !t.is_folder
+                    && (held.is_folder || !t.server.kind.same_content(&held.server.kind));
+                if loses {
+                    rename_to_copy(decided, top, &wanted, ctx, out);
+                    continue;
+                }
+            }
             for f in ranked.iter().skip(1) {
                 // A new item stays on the device only, with what is in it.
                 // One that Hearth has under another name (the person
@@ -1742,9 +1841,17 @@ fn rename_to_copy(
     let stamp = Stamp::local(mtime(&d.server.kind), ctx.utc_offset_secs);
     let parent = d.server.parent;
     let name = free_conflict_name(decided, parent, wanted, ctx, stamp);
+    // An item the device keeps under a place of its own (a name Hearth
+    // refuses, stage 4) steps aside on Hearth only: on the device it is
+    // left as it is, listed (seed 11410: renamed on the disk too, the
+    // item lost its listing and its row, and its synced content was
+    // overwritten).
+    let kept_apart = d.device.parent != d.server.parent || d.device.name != d.server.name;
     if let Some(d) = decided.get_mut(&id) {
         d.server.name.clone_from(&name);
-        d.device.name = name;
+        if !kept_apart {
+            d.device.name = name;
+        }
         out.copies.push(CopyMade {
             id,
             hash: d.server.kind.hash().cloned().unwrap_or_default(),

@@ -2743,14 +2743,20 @@ settle"#,
     );
 }
 
-// What the run of seeds 0 to 15999 found last and this branch leaves open:
-// each shrunk scenario kept by name, ignored with what is known of it.
-// docs/progress.md lists them; `cargo test -- --ignored` runs them.
+// What the run of seeds 0 to 15999 on 5d67eed found last, each fixed at
+// the root (kept ignored while open; `cargo test -- --ignored` runs any
+// still so).
 
-/// Seed 7525, open: I10: both sides moved a file, the web also edited it, on a computer without a trash; the device item kept back `no_trash` stands at its new local place while its synced row is at the old one, and the listing rule looks for the row by the item's path. The rule should follow the person's renames to the row.
+/// Seed 7525, second shape (I10 reported wrongly). A checker fault, in
+/// `listing::no_trash_on_device` and the Hearth side's `no_trash` rule:
+/// both sides moved a file, the web also edited it, on a computer without a
+/// trash; the device's item, kept back `no_trash`, stands at the place its
+/// person moved it to while its synced row is where the move left it
+/// unsent, and the rule looked for the row by the item's present path.
+/// Fixed: `History::earlier_places` walks the person's renames back, and
+/// the rule looks at the row of each place the item had.
 #[test]
-#[ignore = "open: seed 7525, I10: both sides moved a file, the web also edited it, on a computer without a trash; the device item kept back `no_trash` stands at its new local place while its synced row is at the old one, and the listing rule looks for the row by the item's path. The rule should follow the person's renames to the row."]
-fn open_seed_7525_2() {
+fn seed_7525_a_no_trash_item_moved_by_its_person_is_found_by_its_row() {
     passes(
         r#"device "My:PC|with a name over thirty characters" fat +0
 mount "Team" trash=no versions=no perms=31 at-start=yes"#,
@@ -2768,10 +2774,13 @@ settle"#,
     );
 }
 
-/// Seed 10544, open: I10: a folder kept `holds_listed` for an item with a name Hearth refuses, while Hearth makes a new folder of the same name; the two should be one folder (3.5 "folder and folder").
+/// Seed 10544 (I10 reported). A fault of the merge: a folder kept
+/// `holds_listed` for an item with a name Hearth refuses met a new folder
+/// of Hearth's of the same name, and stayed beside it, listed. R44: "A
+/// folder so kept holds its name as R43 says": the two are one folder.
+/// Fixed in reconcile.rs, `join_kept_folders`.
 #[test]
-#[ignore = "open: seed 10544, I10: a folder kept `holds_listed` for an item with a name Hearth refuses, while Hearth makes a new folder of the same name; the two should be one folder (3.5 \"folder and folder\")."]
-fn open_seed_10544() {
+fn seed_10544_a_kept_folder_joins_hearths_new_folder_of_its_name() {
     passes(
         r#"device "Desk" fat -18000
 device "Phone-1" fat +19800"#,
@@ -2785,10 +2794,10 @@ settle"#,
     );
 }
 
-/// Seed 11162, open: I10: as seed 10544 (a folder made a file and a folder again on another device).
+/// Seed 11162 (I10 reported): seed 10544's fault, the folder made a file
+/// and a folder again on another device.
 #[test]
-#[ignore = "open: seed 11162, I10: as seed 10544 (a folder made a file and a folder again on another device)."]
-fn open_seed_11162() {
+fn seed_11162_a_kept_folder_joins_a_folder_made_again_on_hearth() {
     passes(
         r#"device "Desk" apfs -18000
 device "Phone-1" hfsplus +46800"#,
@@ -2800,10 +2809,13 @@ settle"#,
     );
 }
 
-/// Seed 11245, open: I10: an item listed `no_trash` was taken off the disk afterwards.
+/// Seed 11245 (I10 reported). A stand-in fault, in `keep_without_trash`: an
+/// item kept `no_trash` was listed at the path it had before the round,
+/// while a folder above it that Hearth moved carried it along; the listing
+/// named a path the item had left. Fixed: listed at the place it has when
+/// the round is done (as a kept-back item is, seed 43).
 #[test]
-#[ignore = "open: seed 11245, I10: an item listed `no_trash` was taken off the disk afterwards."]
-fn open_seed_11245() {
+fn seed_11245_a_no_trash_item_is_listed_where_its_folder_took_it() {
     passes(
         r#"device "Lap" hfsplus +0
 device "Desk" ntfs +46800
@@ -2829,10 +2841,18 @@ settle"#,
     );
 }
 
-/// Seed 11410, open: I1 and I2: a conflict copy taken off the disk.
+/// Seed 11410 (I1 and I2 reported). A fault of the merge, in
+/// `rename_to_copy` and `settled_base`: the device renamed a synced file to
+/// a name Hearth refuses and then made a folder at the file's old name,
+/// while another device edited the file. Hearth's entry steps aside for the
+/// new folder under a conflict copy's name; the merge renamed the device's
+/// item too, which ended its listing, kept its synced row at the old name
+/// (now the folder's), and let the next round overwrite its synced content
+/// as if unsynced. Fixed: an item kept under a place of its own steps aside
+/// on Hearth only, and a listed item's row follows its entry when the round
+/// gives the old place to another.
 #[test]
-#[ignore = "open: seed 11410, I1 and I2: a conflict copy taken off the disk."]
-fn open_seed_11410() {
+fn seed_11410_an_item_kept_under_a_refused_name_steps_aside_on_hearth_only() {
     passes(
         r#"device "Lap" ext4 +19800
 device "Desk" ntfs +3600"#,
@@ -2845,10 +2865,10 @@ settle"#,
     );
 }
 
-/// Seed 12047, open: I10: as seed 10544.
+/// Seed 12047 (I10 reported): seed 10544's fault, after a delete, a file
+/// and a type change on three devices.
 #[test]
-#[ignore = "open: seed 12047, I10: as seed 10544."]
-fn open_seed_12047() {
+fn seed_12047_a_kept_folder_joins_hearths_folder_after_a_retype() {
     passes(
         r#"device "Lap" ext4 +46800
 device "Desk" apfs +0
@@ -2862,10 +2882,9 @@ settle"#,
     );
 }
 
-/// Seed 12923, open: I10: an item listed `no_trash` deep in a folder tree was taken off the disk afterwards.
+/// Seed 12923 (I10 reported): seed 11245's fault, deep in a folder tree.
 #[test]
-#[ignore = "open: seed 12923, I10: an item listed `no_trash` deep in a folder tree was taken off the disk afterwards."]
-fn open_seed_12923() {
+fn seed_12923_a_deep_no_trash_item_is_listed_where_its_folders_took_it() {
     passes(
         r#"device "My:PC|with a name over thirty characters" ext4 +0
 device "Desk" apfs +0"#,
@@ -2895,10 +2914,10 @@ settle"#,
     );
 }
 
-/// Seed 14321, open: I10: as seed 11245.
+/// Seed 14321 (I10 reported): seed 11245's fault, another device's rename
+/// of the folder.
 #[test]
-#[ignore = "open: seed 14321, I10: as seed 11245."]
-fn open_seed_14321() {
+fn seed_14321_a_no_trash_item_follows_its_folders_rename() {
     passes(
         r#"device "My:PC|with a name over thirty characters" ntfs +46800
 device "Desk" hfsplus -18000
@@ -2912,10 +2931,16 @@ settle"#,
     );
 }
 
-/// Seed 14383, open: I7: a content a person deleted came back on Hearth.
+/// Seed 14383 (I7 reported wrongly). A checker fault, in
+/// `outcome::check_versions`, ruled by the lead: the person deleted a file
+/// and then its folder while the engine was paused, and the web moved the
+/// file out of the folder. The engine never observed the folder without the
+/// file, so it cannot tell the two deletes apart and R8 keeps the file at
+/// Hearth's new place. R8's allowance is granted by the device's
+/// observations in the window, not by the people's acts (unit test
+/// `r8_is_judged_by_what_the_engine_observed` has both ways).
 #[test]
-#[ignore = "open: seed 14383, I7: a content a person deleted came back on Hearth."]
-fn open_seed_14383() {
+fn seed_14383_r8_by_what_the_engine_observed() {
     passes(
         r#"device "Lap" apfs +0"#,
         r#"web mkdir "d1"
@@ -2983,10 +3008,13 @@ settle"#,
     );
 }
 
-/// Seed 15595, open: I1 and I8: a name the device cannot hold ("time 10:30") and its pair.
+/// Seed 15595 (I1 and I8 reported). A stand-in fault, in `sync_device`: a
+/// denied file that Hearth renamed to a name the device cannot hold was
+/// listed by the merge's reasons (a name left behind, whose content goes on
+/// syncing) over the listing its block gave it (`denied`). Fixed: an item
+/// kept back keeps its block's listing.
 #[test]
-#[ignore = "open: seed 15595, I1 and I8: a name the device cannot hold (\"time 10:30\") and its pair."]
-fn open_seed_15595() {
+fn seed_15595_a_kept_back_item_keeps_its_blocks_listing() {
     passes(
         r#"device "Lap" fat +46800"#,
         r#"web create "n1" c3
@@ -2997,10 +3025,9 @@ settle"#,
     );
 }
 
-/// Seed 8668, open: I8: as seed 15595.
+/// Seed 8668 (I8 reported): seed 15595's fault for a path Hearth refuses.
 #[test]
-#[ignore = "open: seed 8668, I8: as seed 15595."]
-fn open_seed_8668() {
+fn seed_8668_a_refused_item_keeps_its_blocks_listing() {
     passes(
         r#"device "Desk" ntfs +3600"#,
         r#"web mkdir "d1"
@@ -3012,10 +3039,14 @@ settle"#,
     );
 }
 
-/// Seed 9245, open: I8: a folder renamed to a name too long for Hearth while the web renamed a file in it to a name the device cannot hold (two listings of one item).
+/// Seed 9245 (I8 reported wrongly). A checker fault, in `check_i8`: a
+/// folder renamed on the device to a name Hearth refuses, and in it a file
+/// Hearth renamed to one the device cannot hold. The file is synced under
+/// the name it has here, in its folder as Hearth knows that folder; the
+/// checker looked only at Hearth's path and the device's own. Fixed: the
+/// folder's pair is followed too.
 #[test]
-#[ignore = "open: seed 9245, I8: a folder renamed to a name too long for Hearth while the web renamed a file in it to a name the device cannot hold (two listings of one item)."]
-fn open_seed_9245() {
+fn seed_9245_an_item_kept_under_its_name_in_a_paired_folder_is_synced_there() {
     passes(
         r#"device "Lap" ntfs +46800"#,
         r#"web mkdir "d6"
@@ -3026,10 +3057,17 @@ settle"#,
     );
 }
 
-/// Seed 9779, open: the exact outcome: a conflict copy of a name the volume spells otherwise.
+/// Seed 9779 (the exact outcome reported). A fault of the merge, ruled by
+/// the lead: two spellings of one name on the device and Hearth's own file
+/// of that name. R4's listing lasts while two spellings compete; the
+/// spelling R4 prefers loses the name to Hearth's file and becomes a
+/// conflict copy, and then the other is alone and becomes one too. The
+/// merge left it listed in one pass and copied it in the next. Fixed in
+/// `resolve_server_clashes`: the merge is a fixed point of itself (table
+/// test `r4_two_spellings_meet_hearths_own_file_the_same_at_once_and_round_
+/// by_round`).
 #[test]
-#[ignore = "open: seed 9779, the exact outcome: a conflict copy of a name the volume spells otherwise."]
-fn open_seed_9779() {
+fn seed_9779_two_spellings_and_hearths_file_the_same_at_once_and_round_by_round() {
     passes(
         r#"device "Lap" ext4 +3600"#,
         r#"web mkdir "d1"
@@ -3039,5 +3077,287 @@ fault "Lap" offline
 "Lap" create "d1/\u{c5}ngstr\u{f6}m" c10
 web create "d1/\u{c5}ngstr\u{f6}m" c11
 settle"#,
+    );
+}
+
+// The review's note 40: companions for the older checker-fault
+// regressions. Each of those fixes narrowed what a checker asks for; its
+// companion is the stand-in's run with one change at its last settled
+// point that makes the run wrong, and the finding the narrowed rule must
+// still give.
+
+/// `tree` without the files holding `hash`.
+fn without(
+    tree: &hearth_sync_model::tree::PathTree,
+    hash: &str,
+) -> hearth_sync_model::trace::Shared {
+    let mut t = tree.clone();
+    let gone: Vec<String> = t
+        .entries
+        .iter()
+        .filter(|(_, k)| k.hash().is_some_and(|h| h == hash))
+        .map(|(p, _)| p.clone())
+        .collect();
+    for p in gone {
+        t.entries.remove(&p);
+        t.ids.remove(&p);
+    }
+    hearth_sync_model::trace::Shared::new(t)
+}
+
+/// The snapshot with content `hash` gone from every place people can see
+/// it: Hearth, what Hearth's writes kept, every disk and every place of a
+/// device's own, with the listings of what went.
+fn lose_everywhere(s: &mut hearth_sync_model::trace::Snapshot, hash: &str) {
+    s.server.tree = without(&s.server.tree, hash);
+    for kept in s.server.kept.values_mut() {
+        kept.remove(hash);
+    }
+    for d in s.devices.values_mut() {
+        let tree = without(&d.tree, hash);
+        d.listed.retain(|at, _| match at {
+            hearth_sync_model::trace::ListedAt::Device(p) => tree.get(p).is_some(),
+            hearth_sync_model::trace::ListedAt::Hearth(p) => s.server.tree.get(p).is_some(),
+            hearth_sync_model::trace::ListedAt::Recovered(h) => h != hash,
+        });
+        d.tree = tree;
+        d.temporary.remove(hash);
+        d.recovered.remove(hash);
+        d.trash.retain(|(_, h)| h != hash);
+    }
+}
+
+/// The companion of an I1 fix: the run of `header` and `ops` that loses
+/// `hash`, a content that must survive, is reported by the settled rule.
+fn loss_is_reported(header: &str, ops: &str, hash: &str) {
+    let wrong = last_settled_changed(&scenario(header, ops), |s| lose_everywhere(s, hash));
+    assert!(
+        reported(
+            &wrong,
+            hearth_sync_model::check::Guarantee::I1,
+            &format!("content {hash}, which no person")
+        ),
+        "the loss of {hash} is not reported"
+    );
+}
+
+/// Seed 17's companion: the person's last edit, c21, lost.
+#[test]
+fn seed_17_companion_the_last_edit_lost_is_reported() {
+    loss_is_reported(
+        "device \"Lap\" apfs +3600",
+        "web create \"n1\" c6\n\
+         fault \"Lap\" db-deleted\n\
+         \"Lap\" edit \"n1\" c20\n\
+         \"Lap\" edit \"n1\" c21\n\
+         settle",
+        "c21",
+    );
+}
+
+/// Seed 298's companion: Desk's edit, c4, lost.
+#[test]
+fn seed_298_companion_the_edit_lost_is_reported() {
+    loss_is_reported(
+        "device \"Lap\" fat +19800\n\
+         device \"Desk\" ntfs +3600\n\
+         device \"Phone-1\" ntfs +0",
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c2\n\
+         fault \"Phone-1\" offline\n\
+         \"Desk\" edit \"d1/n2\" c4\n\
+         fault \"Phone-1\" db-deleted\n\
+         fault \"Phone-1\" root-replaced\n\
+         confirm \"Phone-1\"\n\
+         settle",
+        "c4",
+    );
+}
+
+/// Seed 7797's companion: Desk's edit, c14, lost.
+#[test]
+fn seed_7797_companion_the_edit_lost_is_reported() {
+    loss_is_reported(
+        "device \"Lap\" apfs -18000\n\
+         device \"Desk\" hfsplus +19800",
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c5\n\
+         fault \"Lap\" offline\n\
+         fault \"Desk\" offline\n\
+         web rename \"d1\" \"D1\"\n\
+         \"Desk\" edit \"D1/n2\" c14\n\
+         fault \"Lap\" db-deleted\n\
+         fault \"Lap\" online\n\
+         settle",
+        "c14",
+    );
+}
+
+/// Seed 219's companion: the web's edit, c6, lost.
+#[test]
+fn seed_219_companion_the_web_edit_lost_is_reported() {
+    loss_is_reported(
+        "device \"Lap\" ext4 +0\n\
+         device \"Desk\" ntfs +19800",
+        "web mkdir \"d1\"\n\
+         web create \"n2\" c1\n\
+         fault \"Lap\" offline\n\
+         fault \"Desk\" offline\n\
+         \"Desk\" copy \"n2\" \"d1/n3\"\n\
+         web edit \"n2\" c6\n\
+         fault \"Desk\" root-replaced\n\
+         confirm \"Desk\"\n\
+         settle",
+        "c6",
+    );
+}
+
+/// The companion of a fix that lets a content stay on Hearth by a rule:
+/// the allowance is one file's, and a second file of `hash` that no
+/// person made, added to Hearth at the last settled point, is reported
+/// (I9's bound, or I7 for a content no rule lets stay).
+fn extra_copy_is_reported(header: &str, ops: &str, hash: &str) {
+    let wrong = last_settled_changed(&scenario(header, ops), |s| {
+        let mut t = (*s.server.tree).clone();
+        let id = t.ids.values().max().copied().unwrap_or(0) + 1_000;
+        t.entries.insert(
+            "companion extra".into(),
+            hearth_sync_model::tree::Kind::File {
+                hash: hash.into(),
+                mtime: 0,
+            },
+        );
+        t.ids.insert("companion extra".into(), id);
+        s.server.tree = hearth_sync_model::trace::Shared::new(t);
+    });
+    assert!(
+        reported(
+            &wrong,
+            hearth_sync_model::check::Guarantee::I9,
+            &format!("content {hash} on Hearth at most")
+        ) || reported(
+            &wrong,
+            hearth_sync_model::check::Guarantee::I7,
+            &format!("content {hash} gone")
+        ),
+        "a second {hash} on Hearth is not reported; found:\n{}",
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+/// Seed 113's companion: the returning mount's version may stay once.
+#[test]
+fn seed_113_companion_a_second_copy_is_reported() {
+    extra_copy_is_reported(
+        "device \"Desk\" ext4 +0\n\
+         mount \"Team\" trash=yes versions=no perms=31 at-start=yes",
+        "web create \"Team/n2\" c1\n\
+         fault \"Desk\" offline\n\
+         \"Desk\" edit \"Team/n2\" c8\n\
+         admin share-leave \"Team\"\n\
+         admin share-arrive \"Team\"\n\
+         settle",
+        "c1",
+    );
+}
+
+/// Seed 239's companion: the refused file's old version may stay once.
+#[test]
+fn seed_239_companion_a_second_copy_is_reported() {
+    extra_copy_is_reported(
+        "device \"Lap\" ext4 +0",
+        "web mkdir \"d3\"\n\
+         web create \"d3/n2\" c5\n\
+         fault \"Lap\" offline\n\
+         \"Lap\" edit \"d3/n2\" c8\n\
+         admin refuse \"d3/n2\" virus\n\
+         settle",
+        "c5",
+    );
+}
+
+/// Seed 1952's companion: the version the rights keep may stay once.
+#[test]
+fn seed_1952_companion_a_second_copy_is_reported() {
+    extra_copy_is_reported(
+        "device \"Lap\" fat +0\n\
+         mount \"Team\" trash=yes versions=yes perms=1 at-start=yes",
+        "web mkdir \"d1\"\n\
+         web create \"Team/f3.txt\" c1\n\
+         fault \"Lap\" offline\n\
+         \"Lap\" rename \"Team/f3.txt\" \"d1/f3.txt\"\n\
+         \"Lap\" edit \"d1/F3.TXT\" c9\n\
+         settle",
+        "c1",
+    );
+}
+
+/// Seed 3437's companion: the file moved out of the deleted folder
+/// survives once (R8).
+#[test]
+fn seed_3437_companion_a_second_copy_is_reported() {
+    extra_copy_is_reported(
+        "device \"Lap\" apfs -18000\n\
+         device \"Desk\" apfs +3600",
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c2\n\
+         fault \"Desk\" offline\n\
+         \"Lap\" rename \"d1/n2\" \"n2\"\n\
+         \"Desk\" retype \"d1\" c9\n\
+         settle",
+        "c2",
+    );
+}
+
+/// Seed 7298's companion: the version the rights keep may stay once.
+#[test]
+fn seed_7298_companion_a_second_copy_is_reported() {
+    extra_copy_is_reported(
+        "device \"Desk\" ntfs +46800\n\
+         device \"Phone-1\" hfsplus +46800\n\
+         mount \"Team\" trash=yes versions=yes perms=5 at-start=yes",
+        "web mkdir \"d1\"\n\
+         web create \"d1/n2\" c2\n\
+         fault \"Desk\" offline\n\
+         \"Desk\" edit \"d1/n2\" c8\n\
+         \"Phone-1\" rename \"d1\" \"Team/d1\"\n\
+         settle",
+        "c2",
+    );
+}
+
+/// Seed 1300's companion: the refused file stays on Hearth once.
+#[test]
+fn seed_1300_companion_a_second_copy_is_reported() {
+    extra_copy_is_reported(
+        "device \"My:PC|with a name over thirty characters\" fat +46800",
+        "web create \"n1\" c2\n\
+         admin refuse \"n1\" quota\n\
+         \"My:PC|with a name over thirty characters\" rename \"n1\" \"n2\"\n\
+         \"My:PC|with a name over thirty characters\" delete \"n2\"\n\
+         settle",
+        "c2",
+    );
+}
+
+/// Seed 8451's companion: the file back after a lost database may stay
+/// once.
+#[test]
+fn seed_8451_companion_a_second_copy_is_reported() {
+    extra_copy_is_reported(
+        "device \"Lap\" ntfs +46800\n\
+         device \"Desk\" apfs -18000",
+        "web mkdir \"d2\"\n\
+         web create \"d2/n2\" c4\n\
+         fault \"Lap\" offline\n\
+         \"Desk\" rename \"d2/n2\" \"d2/.~lock.report.odt#\"\n\
+         fault \"Lap\" db-deleted\n\
+         \"Desk\" edit \"d2/.~lock.report.odt#\" c9\n\
+         settle",
+        "c4",
     );
 }
