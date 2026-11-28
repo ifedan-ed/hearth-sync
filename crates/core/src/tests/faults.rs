@@ -2076,7 +2076,7 @@ fn e22_an_edit_under_a_refused_path_is_read_again() {
         let problems = e.observe().expect("ok").problems;
         assert!(
             problems.iter().any(|p| p.path == "t/f5.txt"
-                && p.kind == crate::tree::ProblemKind::Refused
+                && p.kind == crate::tree::ProblemKind::Denied
                 && p.reason.starts_with("the system refused access")),
             "listed at once: {problems:#?}"
         );

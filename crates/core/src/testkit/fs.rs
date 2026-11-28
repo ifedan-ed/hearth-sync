@@ -116,6 +116,11 @@ pub struct FakeFs {
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
     pub denied: Vec<LocalPath>,
+    /// Paths open elsewhere in a way that blocks moving them (a Windows
+    /// sharing violation): a rename or exchange of one of them, or of
+    /// anything below, is refused `InUse` until it is taken out again.
+    /// Reads still work, as they do for a file opened for writing.
+    pub in_use: Vec<LocalPath>,
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
     unflushed: Vec<Unflushed>,
@@ -164,6 +169,7 @@ impl FakeFs {
             fail_at: None,
             fail_call: None,
             denied: Vec::new(),
+            in_use: Vec::new(),
             unflushed: Vec::new(),
             trash: Vec::new(),
             no_trash: None,
@@ -313,6 +319,14 @@ impl FakeFs {
     fn check_denied(&self, path: &LocalPath) -> FsResult<()> {
         if self.denied.iter().any(|d| path.0.starts_with(&d.0)) {
             return Err(FsError::PermissionDenied);
+        }
+        Ok(())
+    }
+
+    /// `InUse` for a path at or below one of `in_use`.
+    fn check_in_use(&self, path: &LocalPath) -> FsResult<()> {
+        if self.in_use.iter().any(|d| path.0.starts_with(&d.0)) {
+            return Err(FsError::InUse);
         }
         Ok(())
     }
@@ -726,6 +740,7 @@ impl Fs for FakeFs {
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
         self.check_fault("rename_noreplace")?;
+        self.check_in_use(from)?;
         self.check_same_volume(from, to)?;
         let (fp, fname) = self.parent_of(from)?;
         let (real, i) = self.lookup(fp, &fname).ok_or(FsError::NotFound)?;
@@ -767,6 +782,8 @@ impl Fs for FakeFs {
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
         self.check_fault("exchange")?;
+        self.check_in_use(a)?;
+        self.check_in_use(b)?;
         self.check_same_volume(a, b)?;
         let (ap, an) = self.parent_of(a)?;
         let (bp, bn) = self.parent_of(b)?;

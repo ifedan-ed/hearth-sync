@@ -274,9 +274,16 @@ impl<S: Store> Engine<S> {
                 // what changed inside it meanwhile is not lost.
                 let recursive = recursive || self.unread.get(&dir).copied().unwrap_or(false);
                 self.unread.insert(dir, recursive);
+                // The disk's own refusal is `Denied`; any other failure of
+                // the read is listed as the system's answer it was.
+                let kind = if e == FsError::PermissionDenied {
+                    ProblemKind::Denied
+                } else {
+                    ProblemKind::Refused
+                };
                 let w = self.problem_write(
                     Subject::Node(dir),
-                    ProblemKind::Refused,
+                    kind,
                     format!("this folder cannot be read: {e}"),
                     now,
                 )?;
@@ -291,11 +298,13 @@ impl<S: Store> Engine<S> {
             self.with_problem.remove(&dir);
         }
         // Path problems of this folder are listed afresh.
+        let mut listed_by_path_before = BTreeSet::new();
         for p in self.store.problems()? {
             if let Subject::Path(pp) = &p.subject
                 && pp.parent().as_ref() == Some(&path)
             {
                 batch.push(Write::DelProblem(p.subject.clone()));
+                listed_by_path_before.insert(pp.clone());
             }
         }
         let existing = self.store.local_children(dir)?;
@@ -415,6 +424,23 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             cands.push((e, key, kind));
+        }
+        // The items listed by their path have no node, so no row of theirs
+        // wakes the planner: when the set of them here changes, the folder
+        // itself is planned again (a folder Hearth deleted stays for such
+        // an item and goes with the last of them, R44).
+        let listed_by_path_now: BTreeSet<LocalPath> = batch
+            .iter()
+            .filter_map(|w| match w {
+                Write::PutProblem(p) => match &p.subject {
+                    Subject::Path(pp) if pp.parent().as_ref() == Some(&path) => Some(pp.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if listed_by_path_now != listed_by_path_before {
+            batch.push(Write::MarkDirty(dir));
         }
         // Then matching, in an order that follows identity before names, so
         // the result does not depend on the order of the names: (rule 1)
@@ -926,7 +952,7 @@ impl<S: Store> Engine<S> {
         self.refused_reads.insert(n);
         let w = self.problem_write(
             Subject::Node(n),
-            ProblemKind::Refused,
+            ProblemKind::Denied,
             "the system refused access to this item: it is read again when it may be".into(),
             now,
         )?;

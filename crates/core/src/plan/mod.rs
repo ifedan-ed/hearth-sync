@@ -56,11 +56,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::config::Config;
 use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::ignore::IgnoreRules;
-use crate::names::{HoldRefusal, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal};
+use crate::names::{
+    HoldRefusal, LocalPath, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal,
+};
 use crate::store::{Store, StoreResult, Write};
 use crate::tree::{
-    Condition, MountKind, MountRow, NodeRecord, OpKind, ProblemKind, SwapAt, SwapMemberRow,
-    SwapStep, SyncedRow,
+    Condition, MountKind, MountRow, NodeRecord, OpKind, ProblemKind, Subject, SwapAt,
+    SwapMemberRow, SwapStep, SyncedRow,
 };
 use crate::view::{self, Place};
 use table::{FileChange, FileStep, FolderCell, FolderChange, file_cell, file_step, folder_cell};
@@ -224,6 +226,12 @@ pub struct Planner<'a> {
     /// calls it otherwise (R10, R42), with what it is listed as.
     notes: RefCell<BTreeMap<NodeId, (ProblemKind, String)>>,
     remote_paths: RefCell<BTreeMap<NodeId, Option<Vec<String>>>>,
+    /// Per pass, read on first use: the folders on disk that hold an item
+    /// listed by its path (a symbolic link, a special file, a name that is
+    /// not UTF-8, the second of two names that are one on Hearth). Such an
+    /// item has no node, so a folder's children do not show it; R44 keeps
+    /// the folder for it.
+    path_listed_in: RefCell<Option<BTreeSet<LocalPath>>>,
     /// Names on disk that an operation in flight, or one decided in this
     /// pass, is about to take: folder and key, and the node taking it. Two
     /// entries whose names are one name on this volume must not both be
@@ -300,6 +308,7 @@ impl<'a> Planner<'a> {
             excluded: RefCell::new(BTreeMap::new()),
             notes: RefCell::new(BTreeMap::new()),
             remote_paths: RefCell::new(BTreeMap::new()),
+            path_listed_in: RefCell::new(None),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
@@ -1232,12 +1241,18 @@ impl<'a> Planner<'a> {
         mount: &MountRow,
     ) -> StoreResult<Decision> {
         let kids = self.store.local_children(rec.node)?;
-        if kids.is_empty() {
+        let holds_by_path = self.holds_path_listed(rec.node)?;
+        if kids.is_empty() && !holds_by_path {
             return Ok(Decision::Op(PlannedOp::new(OpKind::RemoveLocalFolder)));
         }
         let mut unknown = None;
         let mut leaving = None;
+        let mut held = None;
         for c in kids {
+            if self.held_by_device(c)? {
+                held = held.or(Some(c));
+                continue;
+            }
             match self.local_child_survives(c)? {
                 Some(true) => return self.mkdir_remote(rec, mount),
                 Some(false) => leaving = leaving.or(Some(c)),
@@ -1247,9 +1262,81 @@ impl<'a> Planner<'a> {
         // Wait for a child whose content is not known yet (its hash, or
         // its going before it was hashed, wakes this folder: "not ready"
         // would wake nothing, and the folder was left on the device for
-        // ever), else for a child that leaves: its going (or its being
+        // ever): it may be a creation, which makes the folder again.
+        if unknown.is_some() {
+            return Ok(Decision::Wait(unknown));
+        }
+        // R44: the folder holds an item sync cannot take. It stays on the
+        // device alone, holding just that, listed, and is never made again
+        // on Hearth; what else is in it leaves by its own rows meanwhile.
+        // The held item's change or going plans the folder again (a node
+        // as its blocker; an item listed by path through the read of this
+        // folder, which marks it).
+        if held.is_some() || holds_by_path {
+            if let Some(h) = held {
+                self.blockers.borrow_mut().insert(rec.node, h);
+            }
+            return Ok(Decision::Problem(
+                ProblemKind::HoldsListed,
+                Self::HOLDS_LISTED.into(),
+            ));
+        }
+        // Else wait for a child that leaves: its going (or its being
         // listed) wakes this folder.
-        Ok(Decision::Wait(unknown.or(leaving)))
+        Ok(Decision::Wait(leaving))
+    }
+
+    /// The words of a folder kept for an item sync cannot take (R44).
+    const HOLDS_LISTED: &'static str = "holds_listed: Hearth deleted this folder; it stays on this device for an item in it that cannot sync";
+
+    /// Whether a local item is one sync cannot take, listed where it is
+    /// (R44): a path the disk denies, a name Hearth refuses or that clashes
+    /// here (R4's second name, an item kept under its own name by R10 or
+    /// R42), an item whose removal the computer cannot take (no trash,
+    /// another volume), or a folder itself kept for such an item or for
+    /// ignored files. A folder that holds one stays on the device alone.
+    /// An item listed for a refusal of Hearth's (a lock, the quota, the
+    /// scanner) is not one: it is an edit or a creation that 3.5 keeps, and
+    /// its folder is made again on Hearth (R44, second point).
+    fn held_by_device(&self, n: NodeId) -> StoreResult<bool> {
+        let Some(kind) = self.problems.get(&n) else {
+            return Ok(false);
+        };
+        let cannot_take = matches!(
+            kind,
+            ProblemKind::Denied
+                | ProblemKind::NameRefused
+                | ProblemKind::NameClash
+                | ProblemKind::NameNotHoldable
+                | ProblemKind::NoTrash
+                | ProblemKind::OtherVolume
+                | ProblemKind::HoldsListed
+                | ProblemKind::KeptForIgnored
+        );
+        Ok(cannot_take && self.store.node(n)?.is_some_and(|r| r.local.is_some()))
+    }
+
+    /// Whether the folder holds an item listed by its path (R44).
+    fn holds_path_listed(&self, folder: NodeId) -> StoreResult<bool> {
+        if self.path_listed_in.borrow().is_none() {
+            let mut parents = BTreeSet::new();
+            for p in self.store.problems()? {
+                if let Subject::Path(path) = &p.subject
+                    && let Some(parent) = path.parent()
+                {
+                    parents.insert(parent);
+                }
+            }
+            *self.path_listed_in.borrow_mut() = Some(parents);
+        }
+        let Some(path) = view::local_path(self.store, folder)? else {
+            return Ok(false);
+        };
+        Ok(self
+            .path_listed_in
+            .borrow()
+            .as_ref()
+            .is_some_and(|set| set.contains(&path)))
     }
 
     /// Whether a local item inside a folder Hearth deleted stays (it is
@@ -1269,8 +1356,14 @@ impl<'a> Planner<'a> {
         let Some(rec) = self.store.node(n)? else {
             return Ok(Some(false));
         };
-        // A listed item is left where it is (I10), so it stays here, and so
-        // does the folder that holds it.
+        // An item sync cannot take stays, but keeps nothing on Hearth: the
+        // folder around it stays on the device alone (R44), so for the
+        // folders above it counts as leaving.
+        if self.held_by_device(n)? {
+            return Ok(Some(false));
+        }
+        // Any other listed item is left where it is (I10), so it stays
+        // here, and so does the folder that holds it.
         if self.problems.contains_key(&n) && rec.local.is_some() {
             return Ok(Some(true));
         }

@@ -2,6 +2,57 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: R44, a folder that holds what cannot sync (core-fix)
+
+- R44 as ruled: a folder Hearth deleted that holds an item sync cannot
+  take stays on the device alone, holding just that, listed
+  `holds_listed` (`ProblemKind::HoldsListed`, stored code 23); it is
+  never uploaded nor made again on Hearth, what else is in it leaves by
+  its own rows, and it goes with its last such item. The planner's
+  `held_by_device` names those items: denied by the disk, a name Hearth
+  refuses or that clashes here (R4's second name, an item R10 or R42
+  keeps under its own name), no trash, another volume, and a folder kept
+  so itself (`holds_listed`, `kept_for_ignored`); an item listed by its
+  path (a symbolic link, a special file, a name that is not UTF-8) is
+  found through the folder's by-path listings (`holds_path_listed`). An
+  edit or a creation still makes the folder again (3.5 F), and an item
+  listed for a refusal of Hearth's counts as one, as before.
+- Before, such a folder was made again on Hearth for any listed child,
+  and a folder holding only a symbolic link looped (its removal met
+  `NotEmpty`, was planned again, for ever). The scanner now plans a folder
+  again when the set of items it lists there by path changes, so the
+  folder goes when the last of them does.
+- The disk's own refusal has a kind of its own, `ProblemKind::Denied`
+  (stored code 24; the model's `denied`): `classify_fs` gives it for
+  `PermissionDenied`, and the scanner for a folder or file it may not
+  read. Hearth's refusals stay `Refused`. R44 needs the difference: a
+  file the disk denies keeps its folder on the device alone, a file
+  Hearth refused (a lock, the quota) is an edit that makes it again.
+- Tests (crates/core/src/tests/r42_r51.rs): `r44_holds_denied` (the
+  plan's holds-denied, with a restart while it stands: R49's
+  kept-listed-restart for this listing), `r44_holds_in_use`,
+  `r44_holds_a_symlink`, `r44_holds_an_item_kept_by_r42`. With the
+  planner's step switched off three fail (the symlink case does not
+  settle); `r44_holds_in_use` held already and stands as the plan's
+  test. `faults::e22_...` now expects `Denied`.
+- Found, not changed (for the lead): the plan's 3.10 puts "file in use"
+  among the waits for a change (listed, retried on a change or the slow
+  timer); the engine classifies `FsError::InUse` as retry soon, so an
+  item held open for hours is retried every five minutes and never
+  listed. Changing it touches R46 (a slow retry sends no download), so it
+  waits for a ruling of how a disk-side wait is retried.
+
+For the owners of crates/fs, crates/remote and crates/sim (public
+changes):
+
+- `ProblemKind::HoldsListed` and `ProblemKind::Denied`; `ALL` has 25
+  kinds. A match over `ProblemKind` gains both. The simulator maps
+  `HoldsListed` to `holds_listed` and `Denied` to `denied`.
+- `classify_fs(PermissionDenied)` is `WaitForChange(Denied, ..)`: a
+  host's file system keeps answering `PermissionDenied` as it does.
+- The test kit's disk: `FakeFs::in_use` (a rename or exchange of such a
+  path is refused `InUse`).
+
 ## 2026-11-28, evening: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Done this evening: E30

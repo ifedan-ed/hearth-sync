@@ -696,6 +696,19 @@ from that side:
 | (g) 10.5 the target and conditions checked before the join | Nothing: a refusal is a refusal, sooner. |
 | (g) 10.6 an abort may answer 503 | Asked again with backoff; the node waits for the abort's answer. |
 
+## The rulings of 2026-11-27 in the engine
+
+docs/sync.md 3.17, R42 to R53, one by one. The tests are in
+crates/core/src/tests/r42_r51.rs (R42 to R51), r52.rs and r53.rs, named
+after the plan's tests.
+
+| Ruling | What the engine does |
+| --- | --- |
+| R42 a name another item here holds | The item keeps its name, listed `name_clash` with `other_name`, and syncs by identity; without a base a name pairs exactly first. Tests `r42_clash_rename`, `..._freed`, `..._lost_db`. |
+| R43 the kept folder's name | A folder on Hearth of the kept folder's name becomes one with it; a file of that name waits there, listed. Tests `r43_kept_folder_returns`, `r43_kept_folder_file`. |
+| R44 a folder that holds what cannot sync | A folder Hearth deleted that holds an item sync cannot take (`Planner::held_by_device`: denied by the disk, a link or special file listed by its path, a name refused or clashing, an R10 or R42 item, an item without trash or on another volume, a folder kept so) stays, listed `holds_listed`, and is never made again on Hearth; what else is in it leaves; it goes with its last such item (the scanner plans a folder again when the items it lists by path change). An edit or a creation still makes the folder again (3.5 F). Tests `r44_holds_denied`, `r44_holds_in_use`, `r44_holds_a_symlink`, `r44_holds_an_item_kept_by_r42`. |
+| R45 the hash check and a settled device | Moot (R52): the engine sends no hash check. |
+
 ## Decisions taken here
 
 See docs/decisions.md.

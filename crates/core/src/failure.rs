@@ -161,7 +161,7 @@ pub fn classify_fs(e: &FsError) -> Failure {
             Failure::Replan
         }
         FsError::PermissionDenied => Failure::WaitForChange(
-            ProblemKind::Refused,
+            ProblemKind::Denied,
             "the system refused access to this item".into(),
         ),
         FsError::NameNotHoldable => Failure::WaitForChange(

@@ -668,11 +668,25 @@ pub enum ProblemKind {
     /// 6). Listed for as long as that lasts; it moves to its place on the
     /// device as soon as Hearth's place is free.
     SwapInterrupted,
+    /// A folder Hearth deleted that stays on the device because it holds
+    /// an item sync cannot take (R44): a path the disk denies, a symbolic
+    /// link or special file, a name Hearth refuses, the second of two
+    /// names that are one on Hearth (R4), an item kept here under its own
+    /// name by R10 or R42 while its entry lives elsewhere on Hearth. The
+    /// folder holds just that, is never uploaded nor made again on Hearth,
+    /// and goes once it is empty. The item keeps its own listing.
+    HoldsListed,
+    /// The device's file system denied the engine access to the item (its
+    /// permissions). A refused read is read again on the slow timer and on
+    /// a read of its folder (E22: that costs no request); anything else
+    /// waits for a change the disk reports. Never Hearth's refusal, which
+    /// is `Refused`.
+    Denied,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 23] = [
+    pub const ALL: [ProblemKind; 25] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -697,6 +711,8 @@ impl ProblemKind {
         ProblemKind::NoTrash,
         ProblemKind::OtherVolume,
         ProblemKind::SwapInterrupted,
+        ProblemKind::HoldsListed,
+        ProblemKind::Denied,
     ];
 
     /// A stable small number for storage.
