@@ -47,8 +47,11 @@ impl<S: Store> Engine<S> {
         let hello = match env.remote.hello() {
             Ok(h) => h,
             Err(e) => {
-                // Offline at start: the disk side still works; try again
-                // after a backoff (3.10, "retry soon").
+                // Offline at start: tried again after a backoff (3.10,
+                // "retry soon"). Nothing else runs meanwhile, the disk's
+                // side included: the start's stages run in order (root,
+                // journal, the replaced file's window, hello), and the
+                // scan comes after them (review note 23).
                 if !self.remote_unreachable(env, &e)? {
                     return Ok(true);
                 }

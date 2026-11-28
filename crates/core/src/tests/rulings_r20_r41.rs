@@ -956,6 +956,91 @@ fn r25_a_network_change_while_settled_sends_only_a_wait() {
     );
 }
 
+/// Contract 6.7 (review note 20): `/sync/ack` tells each mount's cursor
+/// once it is applied, at most once a minute per mount, and a settled
+/// device sends it once for its last cursor and then only the wait.
+#[test]
+fn ack_each_applied_cursor_is_told_once_at_most_once_a_minute() {
+    let (mut w, mut e) = synced(251, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    let home = |w: &World| w.remote.acks.last().expect("an ack")[0].clone();
+    assert_eq!(w.remote.acks.len(), 1, "the start's cursor, told once");
+    let (mount, first) = home(&w);
+    assert_eq!(mount.0, "home");
+    // Settled: more waits, no more acks, also after minutes.
+    for _ in 0..3 {
+        w.clock.advance(120_000_000_000);
+        settle(&mut w, &mut e);
+    }
+    assert_eq!(w.remote.acks.len(), 1);
+    // A change within the minute is applied, but told only once the
+    // minute since the last ack has passed, by a later wait's call.
+    w.clock.advance(120_000_000_000);
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["b.txt"], b"b");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 2, "a minute had passed: told");
+    let (_, second) = home(&w);
+    assert_ne!(second, first);
+    w.remote.client_write(&["c.txt"], b"c");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 2, "within the minute: not yet");
+    w.clock.advance(61_000_000_000);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 3, "the minute passed: told");
+    assert_ne!(home(&w).1, second);
+    w.clock.advance(120_000_000_000);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 3, "then only waits");
+    assert_converged(&w, &e);
+}
+
+/// Contract 6.7 (review note 20): an ack is advice. One that fails is not
+/// sent again for that cursor and holds back nothing, not even the wait
+/// sent right after it; a 401 to it stops the engine as any request's.
+#[test]
+fn ack_a_failed_one_is_not_repeated_and_a_401_stops() {
+    let (mut w, mut e) = setup(252, VolumeRules::LINUX);
+    w.remote.client_write(&["a.txt"], b"a");
+    w.remote.faults.push_back(Fault::RefuseRequest(
+        "ack".into(),
+        503,
+        "unavailable".into(),
+    ));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let first = w
+        .remote
+        .log
+        .iter()
+        .position(|r| r == "ack")
+        .expect("an ack");
+    assert_eq!(
+        w.remote.log.get(first + 1).map(String::as_str),
+        Some("wait")
+    );
+    assert!(w.remote.acks.is_empty(), "refused, never answered");
+    for _ in 0..3 {
+        w.clock.advance(120_000_000_000);
+        settle(&mut w, &mut e);
+    }
+    assert_eq!(count(&w, 0, "ack"), 1, "not sent again for that cursor");
+    w.clock.advance(120_000_000_000);
+    w.remote.client_write(&["b.txt"], b"b");
+    w.remote.faults.push_back(Fault::RefuseRequest(
+        "ack".into(),
+        401,
+        "unauthorized".into(),
+    ));
+    e.notify(Event::RemoteHint);
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert!(
+        matches!(&r, Settled::Paused(PauseReason::SignedOut(_))),
+        "{r:?}"
+    );
+}
+
 /// R25 (the start): while Hearth cannot be reached at start, the hello is
 /// retried on its backoff timer, not on every step, and a network change
 /// tries it at once.

@@ -455,7 +455,8 @@ from that thread, one at a time.
 - `Idle { wake_at }`: nothing to do until an event, a change on Hearth,
   or the time `wake_at` (nanoseconds on the `Clock`; none when no timer
   runs). The host then calls `wait_remote`, the one request an idle
-  engine makes (`POST /sync/wait`), which blocks for up to the seconds
+  engine makes (`POST /sync/wait`, after a `POST /sync/ack` when a
+  mount's applied cursor has moved: 6.7), which blocks for up to the seconds
   it is given: `Config::wait_s` (the recommended value; the engine caps
   it at the server's `waitMax`), and never past `wake_at`. A wait that
   outlasted `wake_at` would hold back a retry the engine has timed (an
@@ -684,6 +685,7 @@ blocks until it has an answer or gives up. An implementation:
 | `delete_file`, `delete_folder` | The marker's `reason` from the answer. |
 | `upload_start` ... `upload_abort` | 200 or 201 to a finish is `Done(entry)`; 202 is `Finishing(Retry-After)`. An abort answered 503 is an ordinary refusal: the engine asks again (contract 10.6). |
 | `hashes_have` | Within the mount named. |
+| `ack` | `POST /sync/ack` with the cursors given; 204. The engine sends it before a wait, for the mounts whose committed cursor moved since their last ack, each at most once a minute (6.7); advice only: a failure is not sent again for that cursor, and only an answer that stops any request (401, another instance) stops the engine. |
 
 What the test kit's fake Hearth does silently and a real client must do
 itself: the headers above; the instance check; conditions in the right

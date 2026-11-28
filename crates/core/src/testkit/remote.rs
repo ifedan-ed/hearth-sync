@@ -156,6 +156,8 @@ pub struct FakeRemote {
     pub faults: VecDeque<Fault>,
     /// Every request, by name, in order (for quiescence checks).
     pub log: Vec<String>,
+    /// The cursors of every `/sync/ack` answered, in order (6.7).
+    pub acks: Vec<Vec<(MountId, Cursor)>>,
     /// How many of the next reads return damaged bytes (a fault in the
     /// network or a proxy; I5 must keep them off the disk).
     pub corrupt_reads: u32,
@@ -224,6 +226,7 @@ impl FakeRemote {
             versions: BTreeMap::new(),
             faults: VecDeque::new(),
             log: Vec::new(),
+            acks: Vec::new(),
             corrupt_reads: 0,
             corrupt_writes: 0,
             limits: Limits {
@@ -1122,11 +1125,13 @@ impl FakeRemote {
     }
 
     /// Requests that change something or ask for something other than
-    /// the wait, since index `from` of the log.
+    /// the wait and the ack, since index `from` of the log: what a settled
+    /// device must not send (contract 6.7; the acks themselves are bounded
+    /// by `acks`, and tested on their own).
     pub fn busy_requests_since(&self, from: usize) -> Vec<String> {
         self.log[from..]
             .iter()
-            .filter(|r| r.as_str() != "wait")
+            .filter(|r| r.as_str() != "wait" && r.as_str() != "ack")
             .cloned()
             .collect()
     }
@@ -1354,6 +1359,14 @@ impl Remote for FakeRemote {
             changed,
             mounts_changed: tag != self.tag(),
             mounts_tag: self.tag(),
+        })
+    }
+
+    fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()> {
+        // Advice only: nothing of the feed depends on it (6.7).
+        self.guarded("ack", |s| {
+            s.acks.push(cursors.to_vec());
+            Ok(())
         })
     }
 

@@ -2,6 +2,28 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 20, `/sync/ack` (core-fix)
+
+- Review b366666, note 20: the engine never sent `/sync/ack`, which 6.7
+  asks of a client "after applying a batch, at most once a minute per
+  mount" (advice only). It now sends one before a wait for the mounts
+  whose committed cursor moved since their last ack, each at most once a
+  minute (`remote_sync::ACK_PERIOD_NS`; in memory, so a restart tells each
+  cursor once more). A failed ack is not sent again for that cursor and
+  starts no backoff; a 401 or another instance stops the engine as any
+  request's answer does. A settled device sends one ack per mount for
+  its last cursor and then only the wait (contract 17, row I7). Tests
+  `rulings_r20_r41::ack_each_applied_cursor_is_told_once_at_most_once_a_
+  minute`, `ack_a_failed_one_is_not_repeated_and_a_401_stops`.
+
+For the owners of crates/remote, crates/sim and crates/cli (public
+changes): `Remote` gains `ack(&mut self, cursors: &[(MountId, Cursor)])
+-> RemoteResult<()>` (`POST /api/v1/sync/ack` with `{"cursors": {...}}`,
+204; errors as any request's). The simulated Hearth answers it, and its
+quiescence check allows one ack per mount after the last change, as
+contract 17's I7 row does. The test kit's `FakeRemote` records `acks`;
+`busy_requests_since` leaves out the ack as it does the wait.
+
 ## 2026-11-28, night: note 22, a replaced root aborts open sessions (core-fix)
 
 - Review b366666, note 22: `Engine::confirm_replaced_root` dropped every

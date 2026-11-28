@@ -30,6 +30,8 @@
 //! - A folder Hearth said to list is a row (`FolderListRow`) from the
 //!   batch that applies its upsert to the batch that applies its listing's
 //!   last page; planning, and every removal not yet begun, wait for it.
+//! - `/sync/ack` names only cursors already committed, each mount at most
+//!   once a minute and once per cursor; nothing waits for its answer.
 
 use super::overlay::Overlay;
 use super::{Engine, EngineResult, PauseReason, WaitOutcome};
@@ -52,6 +54,19 @@ pub(super) fn mount_named_down(e: &RemoteError) -> Option<(MountId, Option<u64>)
         }
         _ => None,
     }
+}
+
+/// The contract's "at most once a minute per mount" for `/sync/ack`
+/// (6.7), in nanoseconds of the engine's clock.
+const ACK_PERIOD_NS: i64 = 60_000_000_000;
+
+/// The last `/sync/ack` sent for one mount (`Engine::send_acks`).
+#[derive(Clone, Debug)]
+pub(super) struct Acked {
+    /// The cursor it named.
+    cursor: Cursor,
+    /// When it was sent, on the engine's clock.
+    at_ns: i64,
 }
 
 /// What applying one entry to the remote picture came to.
@@ -1451,6 +1466,9 @@ impl<S: Store> Engine<S> {
         if cursors.is_empty() {
             return Ok(WaitOutcome::NotAsked);
         }
+        if let Some(p) = self.send_acks(env, &cursors, now) {
+            return Ok(WaitOutcome::Paused(p));
+        }
         let tag = self.store.meta(MetaKey::MountsTag)?.unwrap_or_default();
         let wait = self
             .hello
@@ -1485,6 +1503,68 @@ impl<S: Store> Engine<S> {
                     }
                 }
             }),
+        }
+    }
+
+    /// `/sync/ack` before the wait (6.7): the cursors of the mounts whose
+    /// cursor moved since their last ack, each mount at most once a
+    /// minute (`ACK_PERIOD_NS`). `cursors` are those the wait is about to
+    /// carry, each committed with the batch that applied its page, so
+    /// each names what is durably applied. A settled device therefore
+    /// tells each mount's last cursor once and then sends only the wait
+    /// (I7, contract 17): one whose minute had not passed is told by a
+    /// later wait's call, since a host calls the wait again when it ends.
+    ///
+    /// Advice only ("correctness never depends on it"): an ack that fails
+    /// is not sent again for that cursor and starts no backoff (the wait
+    /// sent next finds out about the network for itself), but an answer
+    /// that stops the engine (signed out, another instance) stops it, as
+    /// any request's would. The pause, when there is one, is returned.
+    fn send_acks(
+        &mut self,
+        env: &mut Env<'_>,
+        cursors: &[(MountId, Cursor)],
+        now: i64,
+    ) -> Option<PauseReason> {
+        // Mounts no longer followed are forgotten.
+        self.acked
+            .retain(|m, _| cursors.iter().any(|(c, _)| c == m));
+        let due: Vec<(MountId, Cursor)> = cursors
+            .iter()
+            .filter(|(m, c)| {
+                self.acked.get(m).is_none_or(|a| {
+                    // A clock moved back counts as the minute passed, as
+                    // every timer is brought forward then.
+                    &a.cursor != c && (now < a.at_ns || now - a.at_ns >= ACK_PERIOD_NS)
+                })
+            })
+            .cloned()
+            .collect();
+        if due.is_empty() {
+            return None;
+        }
+        let answer = env.remote.ack(&due);
+        for (m, c) in due {
+            self.acked.insert(
+                m,
+                Acked {
+                    cursor: c,
+                    at_ns: now,
+                },
+            );
+        }
+        match answer.map_err(|e| classify_remote(&e)) {
+            Err(Failure::Stop(r)) => {
+                self.stop(r.clone());
+                Some(self.pause_for(r))
+            }
+            Ok(())
+            | Err(
+                Failure::Retry { .. }
+                | Failure::Replan
+                | Failure::WaitForChange(..)
+                | Failure::Resync,
+            ) => None,
         }
     }
 

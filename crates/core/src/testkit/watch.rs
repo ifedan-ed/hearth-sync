@@ -145,6 +145,10 @@ impl<R: Remote> Remote for Watched<R> {
         self.inner.wait(cursors, mounts_tag, wait_s)
     }
 
+    fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()> {
+        self.inner.ack(cursors)
+    }
+
     fn read(
         &mut self,
         id: &RemoteId,

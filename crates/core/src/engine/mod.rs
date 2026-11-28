@@ -265,6 +265,10 @@ pub struct Engine<S: Store> {
     wake: BTreeSet<MountId>,
     remote_retry_at: Option<i64>,
     remote_attempt: u32,
+    /// The last `/sync/ack` of each mount: the cursor it named and when it
+    /// was sent (6.7: after a batch, at most once a minute per mount). In
+    /// memory: after a restart each mount's cursor is told once more.
+    acked: BTreeMap<MountId, remote_sync::Acked>,
     /// Mounts whose storage is down (R31).
     mount_holds: BTreeMap<MountId, MountHold>,
     /// Owners whose quota a 507 said is used up: uploads that count
@@ -406,6 +410,7 @@ impl<S: Store> Engine<S> {
             wake: BTreeSet::new(),
             remote_retry_at: None,
             remote_attempt: 0,
+            acked: BTreeMap::new(),
             mount_holds: BTreeMap::new(),
             quota_full: BTreeSet::new(),
             lock_ends: BTreeMap::new(),
