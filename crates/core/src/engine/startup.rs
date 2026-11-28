@@ -298,6 +298,28 @@ impl<S: Store> Engine<S> {
                 // Retry at once after a restart.
                 let mut op = op;
                 op.next_try_ns = None;
+                // The bytes of a download so far are flushed only at its
+                // end, so a power cut may have lost some that its progress
+                // counts. Hearth's hash finds that at the check (the
+                // remote picture's, read then); a file whose hash Hearth
+                // does not know, as planned or as held now, has no check,
+                // so its transfer starts again from its first byte
+                // (review note 26, I5).
+                let unchecked = op.expect_hash.is_none()
+                    || self
+                        .store
+                        .node(op.node)?
+                        .and_then(|r| r.remote)
+                        .is_none_or(|r| r.hash.is_none());
+                if op.kind == OpKind::Download
+                    && op.state == OpState::Transferring
+                    && unchecked
+                    && let Some(mut t) = self.store.transfer(op.id)?
+                    && t.done > 0
+                {
+                    t.done = 0;
+                    batch.push(Write::PutTransfer(t));
+                }
                 if matches!(
                     op.kind,
                     OpKind::Upload | OpKind::UploadNew | OpKind::MkdirRemote | OpKind::MoveRemote

@@ -254,7 +254,9 @@ the transaction that changes the pictures. Its durable points (planned,
 transferring, verified, swapping, swapped, finishing) are the plan's
 3.10. Recovery after a crash keeps only the operations whose restart
 would redo a transfer or leave a file between two places, and looks at
-the world before continuing them: the file ids say whether a swap
+the world before continuing them (a download's bytes so far, flushed
+only at its end, are kept when Hearth's hash will check them and read
+again from the first byte when it will not): the file ids say whether a swap
 happened; Hearth's session status says which chunks arrived; the place an
 old file was being put aside is written down before the rename. Every
 other operation is dropped and its node marked dirty: the pictures still

@@ -2,6 +2,18 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 26, an unchecked download after a power cut (core-fix)
+
+- Review b366666, note 26: a download records its progress after each
+  range and flushes its temp file only at the end, so a power cut can
+  lose bytes the progress counts. Hearth's hash finds that at the check;
+  for a file whose hash Hearth does not know (as planned or as held at
+  the start) there was no check, and the lost bytes became the file. The
+  start's recovery now reads such a download again from its first byte.
+  Test `recovery::note_26_an_unchecked_download_cut_by_power_starts_
+  again_from_zero` (with the reset switched off, the zeros a power cut
+  left reach the file's real name). No public change.
+
 ## 2026-11-28, night: note 25, a 403 to the whole root stops it (core-fix)
 
 - Review b366666, note 25: a 403 `forbidden` to a feed request (a
