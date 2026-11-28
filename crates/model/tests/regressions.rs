@@ -4280,3 +4280,121 @@ settle
 "#,
     );
 }
+
+// The last spans of the run on d2082c2 (12000 to 15999).
+
+/// Seed 13143: see seed 2136 (`σοφίας` names `Σοφίας` on NTFS, made a folder behind Hearth's back).
+#[test]
+fn seed_13143_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 13143
+device "Phone-1" ntfs +0
+---
+"Phone-1" create "\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c5
+admin backend-retype "\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c7
+"Phone-1" delete "\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}"
+settle
+"#,
+    );
+}
+
+/// Seed 13268: see seed 2136 (`readme` names `README` on NTFS).
+#[test]
+fn seed_13268_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 13268
+device "Lap" ntfs +46800
+---
+web mkdir "d1"
+web create "d1/README" c6
+"Lap" retype "d1/README" c9
+"Lap" delete "d1/readme"
+settle
+"#,
+    );
+}
+
+/// Seed 14836: see seed 3187 (another device renamed `d2` to `D2`).
+#[test]
+fn seed_14836_a_folder_deleted_by_the_persons_own_act() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 14836
+device "Desk" ntfs +46800
+device "Phone-1" ext4 +19800
+---
+web mkdir "d2"
+"Phone-1" rename "d2" "D2"
+"Desk" delete "d2"
+settle
+"#,
+    );
+}
+
+/// Seed 12827, second shape (I7 reported wrongly: "content c5 gone: a
+/// person replaced or deleted it after seeing it; found it is on Hearth
+/// again"). A checker fault, in `outcome::check_versions`. A share left;
+/// one device copied its file out of the share's folder into its own
+/// files (a new live file, sent), and another device edited its own copy
+/// inside the departed folder. That edit retired a live file, and the
+/// only one was the copy. The departed folder is shut out of sync (R6);
+/// its contents were retired when the share left and are kept aside for
+/// its return, so replacing one there retires nothing live, unless the
+/// person made it there since or a restore counted it again (seed 49
+/// below). Fixed: `in_departed` and `made_while_away`.
+#[test]
+fn seed_12827_an_edit_in_a_departed_folder_retires_no_copy_made_out_of_it() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 12827
+device "My:PC|with a name over thirty characters" apfs +3600
+device "Desk" apfs +19800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web mkdir "d2"
+web create "Team/n3" c5
+admin share-leave "Team"
+"Desk" copy "Team/n3" "d2/n4"
+"My:PC|with a name over thirty characters" edit "Team/n3" c15
+settle
+"#,
+    );
+}
+
+/// Seed 49, two shapes found while fixing seed 12827: what a person makes
+/// inside a departed folder is live as any edit and its next edit retires
+/// it; after a restore the disks are counted again, the departed folder
+/// with them, and an edit there retires what it replaced.
+#[test]
+fn seed_49_edits_in_a_departed_folder_retire_what_they_replace() {
+    let header = "device \"Lap\" ext4 +19800\n\
+                  mount \"Team\" trash=yes versions=yes perms=31 at-start=yes\n\
+                  mount \"Club\" trash=yes versions=yes perms=31 at-start=yes";
+    passes(
+        header,
+        "\"Lap\" create \"Team/n2\" c7\n\
+         admin share-leave \"Team\"\n\
+         \"Lap\" edit \"Team/n2\" c11\n\
+         \"Lap\" edit \"Team/n2\" c12\n\
+         settle",
+    );
+    passes(
+        header,
+        "\"Lap\" create \"Team/n2\" c7\n\
+         admin share-leave \"Team\"\n\
+         settle\n\
+         admin restore\n\
+         \"Lap\" edit \"Team/n2\" c11\n\
+         settle",
+    );
+    passes(
+        header,
+        "\"Lap\" create \"Team/n2\" c7\n\
+         admin share-leave \"Team\"\n\
+         admin restore\n\
+         \"Lap\" edit \"Team/n2\" c12\n\
+         settle",
+    );
+}
