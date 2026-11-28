@@ -2,6 +2,85 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Done this evening: E30
+(698a3bf), R42 with R43's tests (8c8a1aa), each with 20,000 cases of the
+random-run properties, the whole core and store suites and clippy as CI
+runs it.
+
+Next, in the lead's order:
+
+1. R44 to R51 (R43 holds, shown by its tests). What each asks of the
+   engine, as read so far, not yet checked against the code:
+   - R44: a folder Hearth deleted that holds an item sync cannot take
+     stays, listed `holds_listed` (a new `ProblemKind`, stored code 23),
+     is never uploaded nor made again on Hearth; when the last such item
+     goes, the empty folder is removed. Today the props regression
+     `folder_deleted_around_a_listed_item` keeps such a folder; whether it
+     is listed and never sent up is not checked. Tests: holds-denied,
+     holds-in-use (sync.md 3.17 R44).
+   - R46: the slow retry sends writes only, once per period
+     (`problem_retry_s`), and once more at a lock's `until`; a retry that
+     meets 404/409/412 reads the feed; no mounts read at a settled point.
+     Test: slow-retry.
+   - R47: no wait opened while a replaced content is under a temp name;
+     no request after a crash before it is back at a real name. Test:
+     window-busy.
+   - R48, R50: nothing if R22 and R27 hold; test restore-then-news and
+     mutant-blind-retry-twin's honest half.
+   - R49: the listing of 3.14 / R21 part 3 / R44 is one row, true while its
+     cause stands, outlives a restart. Tests: R21 (d) continued,
+     kept-listed-restart.
+   - R51: a folder renamed on the device onto a waiting item's name: the
+     waiting item steps aside on Hearth by a rename of its own entry
+     (R11), two entries are never made one. Tests: seed 562,
+     waiting-near-miss, waiting-folder-shared.
+2. Findings 18, 19, 41 and the notes (20 to 40, 42) of
+   origin/review-core b366666 docs/reviews/2026-11-27-core.md; then 15
+   (clippy pedantic for crates/core and crates/store) in its own commit.
+3. The last proof and the ready-for-review entry, with the first sync of
+   a million entries measured again (docs/performance.md).
+
+Not changed, seen on the way: R42's holder is looked for among items
+the scanner pictures; an ignored item that holds the name under the
+volume's rules is not seen as a holder (a download onto it meets
+`Exists` and is planned again). The planner's `remote_place` serves R10
+and R42; other nodes' checks read it too, so a note may be recorded for
+a node while another is planned (as R10's already was): harmless, the
+note is taken when that node is planned.
+
+## 2026-11-28, evening: R42, a name another item here holds (core-fix)
+
+- R42 as ruled: when Hearth renames an item the device keeps at its
+  base's place to a name that another item here holds under the volume's
+  rules (not exactly) and keeps, the item keeps its name on the device,
+  is listed `name_clash` with `other_name: Hearth calls it ...`, and syncs
+  on by identity, as R10's (`Planner::remote_place`, `staying_holder`).
+  The holder is never renamed, moved or held; a holder that is itself to
+  take another place Hearth gave it is still waited for; the holder's
+  change or departure plans the item again (it is registered as the
+  item's blocker). Moved by Hearth into another folder too: there under
+  its own name when free there, otherwise it stays, listed the same.
+  Planner notes now carry their kind (`take_note` gives `(ProblemKind,
+  String)`).
+- Tests (crates/core/src/tests/r42_r51.rs): `r42_clash_rename` fails on
+  698a3bf (the item was listed and its edit never reached Hearth's
+  `REPORT.TXT`); `r42_clash_rename_freed` and `r42_clash_rename_lost_db`
+  already held on 698a3bf (the pairing by exact name first was built with
+  E10, the freed name by the clash's blocker) and stand as the ruling's
+  tests. Found on the way, kept as `props::regression_a_new_file_where_
+  hearth_moves_one_is_not_r42`: exactly one name wanted twice is 3.5's,
+  not R42's.
+- R43 already held before this commit: `r43_kept_folder_returns` and
+  `r43_kept_folder_file` (the plan's kept-folder-returns and
+  kept-folder-file) pass on it; built earlier with the kept folder's
+  merge in `check_local_target` (props regression `a_folder_kept_for_
+  ignored_files_meets_a_new_folder_of_its_name`).
+- Proof: the whole core suite (300), clippy as CI runs it, fmt;
+  PROPTEST_CASES=20000 of the random-run properties (23 passed, 190 s,
+  release).
+
 ## 2026-11-28, evening: E30, every write carries the device's epochs (core-fix)
 
 Built against contract changelog (l) (Hearth 278e3228, read at af63b034
@@ -47,9 +126,9 @@ on sim-fix (a167b29) and the pin moves with the merge of both.
   not read, the restart and the 428 tests fail; with the 428 ignored, the
   428 test fails. `failure::tests::the_four_classes` covers the two new
   classifications.
-- Proof: the whole core and store suites, clippy as CI runs it (the
-  workspace), fmt; PROPTEST_CASES=20000 of the random-run properties
-  (the figure in the next line of this entry).
+- Proof on 698a3bf's code: the whole core and store suites, clippy as CI
+  runs it (the workspace), fmt; PROPTEST_CASES=20000 of the random-run
+  properties (22 passed, 108 s, release).
 
 For the owners of crates/remote and crates/sim (public changes):
 

@@ -1534,8 +1534,9 @@ struct Excused {
     /// refusal of Hearth's (rights, quota) keeps from going up. What
     /// Hearth has there is still compared.
     device_only_below: BTreeSet<String>,
-    /// Hearth's path prefix to the device's, for items kept under an old
-    /// name (R10).
+    /// Hearth's path (NFC, as Hearth spells it: never the volume's key,
+    /// which another item of a name clash shares, R42) to the device's
+    /// comparison key, for one item under two paths and what is below it.
     renamed: Vec<(String, String)>,
 }
 
@@ -1577,7 +1578,7 @@ fn listings(
             // R10: only the name stays behind; the item and what is below
             // it are compared under the device's name.
             (ProblemKind::NameNotHoldable, Some(l), Some(r)) if l != r => {
-                ex.renamed.push((key(kind, r), key(kind, l)));
+                ex.renamed.push((r.nfc().collect(), key(kind, l)));
             }
             // A problem that passes on its own excuses nothing at a
             // settled point (docs/model-needs.md, `transient`).
@@ -1593,7 +1594,7 @@ fn listings(
                 // item at the device's place (R53 point 6, below).
                 let paired = match (&l, &r) {
                     (Some(l), Some(r)) if l != r && listed_kind != ProblemKind::SwapInterrupted => {
-                        ex.renamed.push((key(kind, r), key(kind, l)));
+                        ex.renamed.push((r.nfc().collect(), key(kind, l)));
                         true
                     }
                     _ => false,
@@ -1952,22 +1953,23 @@ fn i8_trees_equal(
         .collect();
     // The most specific pair wins: an item listed below a listed folder
     // is compared under its own device path.
-    let map_renamed = |k: String| {
+    let map_renamed = |p: &str| {
+        let nfc: String = p.nfc().collect();
         let best = ex
             .renamed
             .iter()
-            .filter(|(r, _)| within(&k, r))
+            .filter(|(r, _)| within(&nfc, r))
             .max_by_key(|(r, _)| r.len());
         match best {
-            Some((r, l)) if k == *r => l.clone(),
-            Some((r, l)) => format!("{l}{}", &k[r.len()..]),
-            None => k,
+            Some((r, l)) if nfc == *r => l.clone(),
+            Some((r, l)) => format!("{l}/{}", key(kind, &nfc[r.len() + 1..])),
+            None => key(kind, p),
         }
     };
     let mut out = Vec::new();
     let mut remote: BTreeMap<String, (String, Option<Hash>)> = BTreeMap::new();
     for (p, v) in hearth {
-        let k = map_renamed(key(kind, p));
+        let k = map_renamed(p);
         if let Some((other, _)) = remote.get(&k) {
             // Two of Hearth's items would stand for one item of the
             // device: a pair the listings make that the world does not

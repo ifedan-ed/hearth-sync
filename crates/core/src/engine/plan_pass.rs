@@ -230,13 +230,14 @@ impl<S: Store> Engine<S> {
                         continue;
                     }
                     let decision = planner.plan(n)?;
-                    // R10: a name this device cannot hold is listed while
-                    // everything else about the item syncs.
+                    // R10, R42: a name this device cannot hold, or that
+                    // another item here holds, is listed while everything
+                    // else about the item syncs.
                     let note = planner.take_note(n);
-                    if let Some(why) = &note
+                    if let Some((kind, why)) = &note
                         && !matches!(decision, Decision::Problem(..))
                     {
-                        problems.push((n, ProblemKind::NameNotHoldable, why.clone()));
+                        problems.push((n, *kind, why.clone()));
                     }
                     match decision {
                         Decision::Clean => {

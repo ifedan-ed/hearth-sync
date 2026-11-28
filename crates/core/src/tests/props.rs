@@ -944,3 +944,19 @@ fn regression_an_edit_in_a_folder_hearth_deleted_then_deleted_here() {
     )
     .expect("converges and loses nothing");
 }
+
+/// Regression, from the first build of R42 (2026-11-28): Hearth moves
+/// `a/f.txt` to `b/g.txt` while the device makes a new `b/g.txt`. Both want
+/// exactly one name, which is 3.5's row for a name wanted twice, not R42's
+/// (a name the device's volume alone makes one): R42 kept the moved file
+/// at its old place, listed, and the new file waited for it for good.
+#[test]
+fn regression_a_new_file_where_hearth_moves_one_is_not_r42() {
+    let r = mixed_case(
+        0,
+        &[Change::Write(1, 1, 0)],
+        &[Change::Move(0, 0, 1, 1)],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
