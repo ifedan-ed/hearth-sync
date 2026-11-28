@@ -9,6 +9,12 @@
 //! a listed name that does not exist: the list can only shrink. Each
 //! scenario must also meet every numbered fault it arms
 //! (`RunConfig::named`).
+//!
+//! Only with the feature `model`: the list pins outcomes with the model's
+//! judge, so a build without it has nothing to compare, and a test that
+//! ran and compared nothing would pass while testing nothing (review
+//! N11). CI runs it with the feature.
+#![cfg(feature = "model")]
 
 use std::collections::BTreeMap;
 
@@ -20,13 +26,10 @@ use hearth_sync_sim::run::RunConfig;
 /// The fewest scenarios this test must have run. Raise it when scenarios
 /// are added; never lower it: a corpus that silently lost files would
 /// otherwise pass.
-const AT_LEAST: usize = 306;
+const AT_LEAST: usize = 424;
 
 #[test]
 fn every_named_scenario() {
-    // The list pins outcomes with the model's judge: without the feature
-    // the model's findings cannot be made, so the list is not checked.
-    let model = cfg!(feature = "model");
     let root = default_dir();
     let all = named(&root).expect("every scenario file parses");
     assert!(
@@ -38,7 +41,7 @@ fn every_named_scenario() {
     let mut results = BTreeMap::new();
     let (mut steps, mut armed, mut fired) = (0, 0, 0);
     for (name, sc) in &all {
-        let r = judged(sc, &cfg, model);
+        let r = judged(sc, &cfg, true);
         steps += r.steps;
         armed += r.faults_armed;
         fired += r.faults_fired;
@@ -51,15 +54,6 @@ fn every_named_scenario() {
         "{} named scenarios, {steps} engine steps, {armed} numbered faults armed, {fired} happened",
         all.len()
     );
-    if !model {
-        let failing: Vec<&String> = results
-            .iter()
-            .filter(|(_, o)| !o.passed())
-            .map(|(n, _)| n)
-            .collect();
-        println!("without the model's judge the list is not checked; failing: {failing:?}");
-        return;
-    }
     let text = std::fs::read_to_string(root.join(EXPECTED_FILE)).expect("the list is there");
     let list = Expected::parse(&text).expect("the list parses");
     let diffs = list.check(&results);

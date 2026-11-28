@@ -89,6 +89,13 @@ pub enum SimEvent {
         /// Hearth right after the restore.
         after: Rc<crate::hearth::Picture>,
     },
+    /// Hearth's guard found a database put back by hand and renewed every
+    /// storage's epoch (6.8, R29), at a request or at a restart: the
+    /// moment the restore becomes visible (the lead's ruling on MQ11).
+    RestoreFound {
+        /// Hearth right then.
+        after: Rc<crate::hearth::Picture>,
+    },
     /// An engine changed its disk in a way a reader could see.
     Disk {
         /// Which device.

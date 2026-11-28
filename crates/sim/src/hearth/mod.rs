@@ -582,6 +582,12 @@ pub struct Hearth {
     /// guard of 6.8 has not found it yet (R29). None: the lineage value
     /// outside the database equals the one in it.
     put_back_us: Option<i64>,
+    /// The guard found a database put back by hand and renewed the
+    /// epochs since this was last taken (`take_restore_found`), with
+    /// Hearth as it was right then, before the request it was found at:
+    /// the moment a trace records the restore as found (the lead's ruling
+    /// on MQ11).
+    restore_found: Option<Picture>,
     /// Storages that are down (R31): their mounts stay listed, and the
     /// requests that need the storage are answered 503 `unavailable`.
     down: BTreeSet<String>,
@@ -732,6 +738,7 @@ impl Hearth {
             joins_done: Vec::new(),
             epoch_senders: BTreeSet::new(),
             put_back_us: None,
+            restore_found: None,
             down: BTreeSet::new(),
             ids_given: state_next_id,
             ids_reused: 0,
@@ -780,6 +787,7 @@ impl Hearth {
             .is_some_and(|t| self.time.now_us() - t >= GUARD_PERIOD_US)
         {
             self.new_epochs();
+            self.restore_found = Some(self.picture());
         }
         if let Some(mount) = self.storage_down_for(req) {
             return Err(refuse(503, "unavailable", unavailable_mount(&mount)));
@@ -1385,7 +1393,14 @@ impl Hearth {
         }
         if self.put_back_us.is_some() {
             self.new_epochs();
+            self.restore_found = Some(self.picture());
         }
+    }
+
+    /// Hearth as it was when the guard found a database put back by hand
+    /// (and renewed the epochs), if it did since the last call.
+    pub fn take_restore_found(&mut self) -> Option<Picture> {
+        self.restore_found.take()
     }
 
     /// Markers expire: every cursor older than now is expired by

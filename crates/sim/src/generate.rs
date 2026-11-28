@@ -19,8 +19,11 @@
 //! - The scenario for a seed depends on the seed and the settings alone:
 //!   the same seed gives the same scenario on every machine (I13).
 //! - A generated scenario ends every round with `settle`, confirms every
-//!   pause it provokes on purpose, and lifts every standing condition
-//!   that only a person or the operator can lift before that `settle`.
+//!   pause it provokes on purpose; the `settle` itself lifts what a
+//!   device or its network lost (docs/sim.md, "How a run goes", 4). The
+//!   operator's refusals and quota stand through it (review
+//!   N28): the listings they cause are judged at the settled point, each
+//!   by what stands then (judge.rs, `listing_untrue`).
 //! - Acts on paths that turn out not to exist are harmless: the runner
 //!   skips them and logs `applied false`.
 
@@ -31,6 +34,14 @@ use crate::scenario::{
     Act, Admin, DeviceSpec, Fault, MountSpec, Op, RaceKind, RaceOrder, RefuseCode, Scenario, Side,
 };
 use crate::volume::VolumeKind;
+
+/// The volumes a generated device's root is on: every kind but FAT.
+const ROOT_VOLUMES: [VolumeKind; 4] = [
+    VolumeKind::Ext4,
+    VolumeKind::Apfs,
+    VolumeKind::HfsPlus,
+    VolumeKind::Ntfs,
+];
 
 /// The corpus file every layer reads (docs/sync.md 7.7).
 const CORPUS: &str = include_str!("../../core/corpus/nasty-names.txt");
@@ -144,7 +155,9 @@ pub fn names_scenarios() -> Vec<(String, Scenario)> {
 /// The generator's settings.
 #[derive(Clone, Debug)]
 pub struct GenConfig {
-    /// At most this many devices.
+    /// At least this many devices...
+    pub min_devices: usize,
+    /// ...and at most this many (the plan's 7.3: two to five).
     pub max_devices: usize,
     /// At most this many rounds (each ends in `settle`).
     pub max_rounds: usize,
@@ -327,7 +340,8 @@ impl GenConfig {
     #[must_use]
     pub fn small() -> GenConfig {
         GenConfig {
-            max_devices: 3,
+            min_devices: 2,
+            max_devices: 5,
             max_rounds: 3,
             max_ops: 12,
             corpus_percent: 25,
@@ -366,11 +380,17 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         next_content: 0,
         ops: Vec::new(),
     };
-    let n_dev = crate::index_of(g.rng.range(1, cfg.max_devices.max(1) as u64));
     let names = ["Lap", "Desk", "Work", "Old", "Tab"];
+    let n_dev = crate::index_of(g.rng.range(
+        cfg.min_devices.max(1) as u64,
+        cfg.max_devices.clamp(1, names.len()) as u64,
+    ));
     let mut devices = Vec::new();
     for name in names.iter().take(n_dev) {
-        let volume = *g.rng.pick(&VolumeKind::ALL).unwrap_or(&VolumeKind::Ext4);
+        // FAT is refused as a sync root by default (plan 3.7): no device
+        // of a generated run is one (review N17). The names corpus still
+        // syncs every name to FAT (`names_scenarios`).
+        let volume = *g.rng.pick(&ROOT_VOLUMES).unwrap_or(&VolumeKind::Ext4);
         let utc_offset = *g
             .rng
             .pick(&[0i64, 3600, -18_000, 19_800, 46_800])

@@ -264,6 +264,10 @@ pub struct Logged {
     /// epochs it named; none when it carried none (8.1). Taken from the
     /// request as sent, never from the engine's state.
     pub epochs: Option<BTreeSet<String>>,
+    /// A finish Hearth answered 202 (10.5: the join goes on): `Done` in
+    /// the trace like a 200, told apart here for a reader of the log
+    /// (review N30).
+    pub accepted: bool,
     /// How it ended.
     pub outcome: Outcome,
     /// Hearth as this request left it, when the link takes pictures
@@ -287,12 +291,23 @@ pub struct Removed {
 /// moment, with Hearth as it left it (the runner records it so).
 pub const RESTORE_UNDER_WRITE: &str = "restore-under-write";
 
+/// The name of the record the guard's finding of a database put back by
+/// hand leaves in a link's log, just before the request it was found at
+/// (the epochs renewed then: 6.8, R29), with Hearth as it left it.
+pub const RESTORE_FOUND: &str = "restore-found";
+
 impl Logged {
     /// The record of a restore that landed under this device's write.
     fn restore_under_write(after: Picture) -> Logged {
+        Logged::operator(RESTORE_UNDER_WRITE, after)
+    }
+
+    /// A record of the operator's or the server's own act in the middle of
+    /// a request, by its name.
+    fn operator(name: &'static str, after: Picture) -> Logged {
         Logged {
             n: 0,
-            name: RESTORE_UNDER_WRITE,
+            name,
             path: None,
             entry: None,
             content: None,
@@ -303,6 +318,7 @@ impl Logged {
             left_for_good: Vec::new(),
             session: None,
             epochs: None,
+            accepted: false,
             outcome: Outcome::Done,
             after: Some(Rc::new(after)),
         }
@@ -343,6 +359,7 @@ impl Logged {
             left_for_good: j.gone.clone(),
             session: Some(j.session.clone()),
             epochs: j.epochs.clone(),
+            accepted: false,
             outcome: Outcome::AnswerLost,
             after: Some(Rc::new(j.after.clone())),
         }
@@ -746,6 +763,22 @@ impl Link {
         }
     }
 
+    /// `fault restore-under-write`: the write was planned and built
+    /// against Hearth's present; the restore lands between that and its
+    /// arrival. Logged before it, as the operator's act
+    /// (`RESTORE_UNDER_WRITE`).
+    fn restore_under_write_if_armed(&mut self, req: &Request) {
+        if !(self.faults.restore_under_write && req.takes_epoch()) {
+            return;
+        }
+        self.faults.restore_under_write = false;
+        if self.hearth.borrow_mut().restore() {
+            self.fired.push("restore-under-write");
+            self.log
+                .push(Logged::restore_under_write(self.hearth.borrow().picture()));
+        }
+    }
+
     /// Sends one write with the epochs the engine gave it: the header
     /// for this request only, as the `Remote` trait says ("keep no state
     /// about them").
@@ -772,17 +805,7 @@ impl Link {
         if let Request::UploadStart(s) = req {
             self.sessions.insert(s.id.clone());
         }
-        // The write was planned and built against Hearth's present; the
-        // restore lands between that and its arrival. Logged before it,
-        // as the operator's act (`RESTORE_UNDER_WRITE`).
-        if self.faults.restore_under_write && req.takes_epoch() {
-            self.faults.restore_under_write = false;
-            if self.hearth.borrow_mut().restore() {
-                self.fired.push("restore-under-write");
-                self.log
-                    .push(Logged::restore_under_write(self.hearth.borrow().picture()));
-            }
-        }
+        self.restore_under_write_if_armed(req);
         self.judge_i3(req);
         let Facts {
             path,
@@ -813,6 +836,7 @@ impl Link {
                 _ => None,
             },
             epochs: self.epoch_header.as_deref().map(header_epochs),
+            accepted: false,
             outcome: Outcome::Failed,
             after: None,
         };
@@ -837,6 +861,13 @@ impl Link {
             ));
         }
         let (r, fate) = self.deliver(n, req);
+        // The guard found a restore by hand while Hearth served this
+        // request (or a replay before it): recorded before the request,
+        // with Hearth as it was at the finding.
+        let found = self.hearth.borrow_mut().take_restore_found();
+        if let Some(at) = found {
+            self.log.push(Logged::operator(RESTORE_FOUND, at));
+        }
         // Joins answered 202 that Hearth carried out while handling this
         // request, whoever's sessions they are: logged before it, in the
         // order they happened (the runner gives each to its session's
@@ -866,6 +897,7 @@ impl Link {
         // A finish answered 202 has written nothing yet (10.5), whether
         // or not the 202 arrived: the join is logged when Hearth carries
         // it out (`Logged::of_join`, above).
+        log.accepted = fate == Fate::Joining;
         if fate == Fate::Joining || joined_here {
             log.write = None;
             log.condition = None;

@@ -759,6 +759,13 @@ impl Scenario {
                     ["seed", s] => {
                         sc.seed = s.parse().map_err(|_| at(format!("bad seed {s:?}")))?;
                     }
+                    // Two devices of one name would be one in every act,
+                    // and `web` is the web person's word (review N27).
+                    ["device", name, ..]
+                        if *name == "web" || sc.devices.iter().any(|d| d.name == *name) =>
+                    {
+                        return Err(at(format!("device name {name:?} is taken")));
+                    }
                     ["device", name, vol, off] => sc.devices.push(DeviceSpec {
                         name: (*name).to_owned(),
                         volume: VolumeKind::from_code(vol)
@@ -848,7 +855,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
         ["run", n] => Op::Run(num(n)?),
         ["expect", rest @ ..] => {
             let item = |w: &[&str]| match w {
-                ["file", c] => Ok(Item::File((*c).to_owned())),
+                ["file", c] => Ok(Item::File(content_token(c)?)),
                 ["folder"] => Ok(Item::Folder),
                 ["absent"] => Ok(Item::Absent),
                 _ => Err(format!(
@@ -858,12 +865,16 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             let s = |x: &str| x.to_owned();
             Op::Expect(match rest {
                 ["hearth", p, what @ ..] => Expect::Hearth(s(p), item(what)?),
-                ["trash", c] => Expect::Trash(s(c), true),
-                ["no-trash", c] => Expect::Trash(s(c), false),
-                ["computer-trash", d, c] => Expect::ComputerTrash(device(d)?, s(c), true),
-                ["not-computer-trash", d, c] => Expect::ComputerTrash(device(d)?, s(c), false),
-                ["recovered", d, c] => Expect::Recovered(device(d)?, s(c), true),
-                ["not-recovered", d, c] => Expect::Recovered(device(d)?, s(c), false),
+                ["trash", c] => Expect::Trash(content_token(c)?, true),
+                ["no-trash", c] => Expect::Trash(content_token(c)?, false),
+                ["computer-trash", d, c] => {
+                    Expect::ComputerTrash(device(d)?, content_token(c)?, true)
+                }
+                ["not-computer-trash", d, c] => {
+                    Expect::ComputerTrash(device(d)?, content_token(c)?, false)
+                }
+                ["recovered", d, c] => Expect::Recovered(device(d)?, content_token(c)?, true),
+                ["not-recovered", d, c] => Expect::Recovered(device(d)?, content_token(c)?, false),
                 ["engine-folder-clean", d] => Expect::EngineFolderClean(device(d)?),
                 ["listed", d, p, kind] => Expect::Listed(device(d)?, s(p), s(kind)),
                 ["lists-nothing", d] => Expect::ListsNothing(device(d)?),
@@ -875,9 +886,9 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["sent", d, name] => Expect::Sent(device(d)?, s(name), true),
                 ["never-sent-in-round", d, name] => Expect::SentInRound(device(d)?, s(name), false),
                 ["sent-in-round", d, name] => Expect::SentInRound(device(d)?, s(name), true),
-                ["hearth-holds", c] => Expect::HearthHolds(s(c)),
-                ["hearth-kept", c] => Expect::HearthKept(s(c)),
-                ["device-holds", d, c] => Expect::DeviceHolds(device(d)?, s(c)),
+                ["hearth-holds", c] => Expect::HearthHolds(content_token(c)?),
+                ["hearth-kept", c] => Expect::HearthKept(content_token(c)?),
+                ["device-holds", d, c] => Expect::DeviceHolds(device(d)?, content_token(c)?),
                 ["device", d, p, what @ ..] => Expect::Device(device(d)?, s(p), item(what)?),
                 _ => return Err(format!("unknown expectation {rest:?}")),
             })
@@ -912,11 +923,11 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["maintenance", "off"] => Admin::Maintenance(false),
             ["wait", n] => Admin::Wait(n.parse().map_err(|_| format!("bad seconds {n:?}"))?),
             ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
-            ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), (*c).to_owned()),
+            ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), content_token(c)?),
             ["hash-all"] => Admin::HashAll,
-            ["backend-edit", p, c] => Admin::BackendEdit((*p).to_owned(), (*c).to_owned()),
+            ["backend-edit", p, c] => Admin::BackendEdit((*p).to_owned(), content_token(c)?),
             ["backend-delete", p] => Admin::BackendDelete((*p).to_owned()),
-            ["backend-retype", p, c] => Admin::BackendRetype((*p).to_owned(), (*c).to_owned()),
+            ["backend-retype", p, c] => Admin::BackendRetype((*p).to_owned(), content_token(c)?),
             ["storage-down", p] => Admin::StorageDown((*p).to_owned()),
             ["storage-up", p] => Admin::StorageUp((*p).to_owned()),
             ["share-top-rename", p, n] => Admin::ShareTopRename((*p).to_owned(), (*n).to_owned()),
@@ -961,7 +972,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["draining", n] => Fault::Draining(num(n)?),
                 ["corrupt-upload", n] => Fault::CorruptUpload(num(n)?),
                 ["change-during-read", p, c] => {
-                    Fault::ChangeDuringRead((*p).to_owned(), (*c).to_owned())
+                    Fault::ChangeDuringRead((*p).to_owned(), content_token(c)?)
                 }
                 ["volume-changed"] => Fault::VolumeChanged,
                 ["no-trash"] => Fault::NoTrash,
@@ -984,11 +995,11 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             let act = match (*verb, args) {
                 ("create", [p, c]) => Act::Create {
                     path: s(p),
-                    content: s(c),
+                    content: content_token(c)?,
                 },
                 ("edit", [p, c]) => Act::Edit {
                     path: s(p),
-                    content: s(c),
+                    content: content_token(c)?,
                 },
                 ("mkdir", [p]) => Act::Mkdir { path: s(p) },
                 ("rename", [a, b]) => Act::Rename {
@@ -1002,7 +1013,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 },
                 ("retype", [p, c]) => Act::Retype {
                     path: s(p),
-                    content: s(c),
+                    content: content_token(c)?,
                 },
                 ("symlink", [p, t]) => Act::Symlink {
                     path: s(p),
@@ -1176,6 +1187,17 @@ pub fn op_text(op: &Op) -> String {
     }
 }
 
+/// A content token as the format writes it, `c` and a number (`c0` is the
+/// empty file); any other word is refused, never read as a content
+/// (review N27: `c1O` was one).
+fn content_token(c: &str) -> Result<String, String> {
+    let digits = c.strip_prefix('c').unwrap_or_default();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("{c:?} is not a content (c and a number)"));
+    }
+    Ok(c.to_owned())
+}
+
 /// The bytes a content token stands for: deterministic, distinct per
 /// token; `c0` is empty; about one token in eight is larger than the
 /// simulated Hearth's one-request limit.
@@ -1259,10 +1281,24 @@ mod tests {
             "expect computer-trash \"Desk\" c1",
             "expect held \"Lap\" c1",
             "expect nothing",
+            // Review N27: a misspelt content is no content.
+            "\"Lap\" create \"a\" c1O",
+            "web edit \"a\" x",
+            "expect hearth-holds c",
         ] {
             assert!(
                 Scenario::parse(&format!("{head}{line}\n")).is_err(),
                 "{line} must be refused"
+            );
+        }
+        // Review N27: two devices of one name, and a device named `web`.
+        for devices in [
+            "device \"Lap\" ext4 +0\ndevice \"Lap\" ntfs +0\n",
+            "device \"web\" ext4 +0\n",
+        ] {
+            assert!(
+                Scenario::parse(&format!("{HEADER}\n{devices}---\n")).is_err(),
+                "{devices} must be refused"
             );
         }
         // A time zone no zone has (review N21).
