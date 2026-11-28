@@ -32,6 +32,10 @@ use hearth_sync_model::scenario::Scenario;
 use hearth_sync_model::shrink::shrink;
 
 /// How many seeds this run tries: `MODEL_SEEDS`, else 100.
+/// A seed that takes longer than this (generation, run, check and any
+/// shrink together) is reported with where its time went.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn seeds() -> u64 {
     match std::env::var("MODEL_SEEDS") {
         Ok(v) => v
@@ -119,6 +123,7 @@ fn naive_sync_satisfies_every_checker() {
     let mut accepted = 0usize;
     let mut digests = String::new();
     for seed in first_seed()..first_seed() + seeds() {
+        let started = std::time::Instant::now();
         let sc = generate(seed, &cfg);
         let Some((trace, reached)) = run_counted(&sc) else {
             let _ = writeln!(
@@ -146,7 +151,9 @@ fn naive_sync_satisfies_every_checker() {
             .filter(|s| matches!(s.event, hearth_sync_model::trace::Event::Settled))
             .count();
         exact += hearth_sync_model::outcome::exact_windows(&trace).1;
+        let ran = started.elapsed();
         let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        let checking = started.elapsed().saturating_sub(ran);
         let _ = writeln!(
             digests,
             "seed {seed} scenario {:016x} start {:016x} steps {} trace {:016x} log {:016x} findings {}",
@@ -197,6 +204,17 @@ fn naive_sync_satisfies_every_checker() {
                         .collect::<Vec<_>>()
                         .join("\n")
                 ),
+            );
+        }
+        // A seed that takes long is named with where its time went, so
+        // that a span that does not finish can be read (a slow run, a
+        // slow check or a slow shrink).
+        if started.elapsed() > SLOW {
+            eprintln!(
+                "slow seed {seed}: {} steps; run {ran:?}, check {:?}, shrink {:?}",
+                trace.steps.len(),
+                checking,
+                started.elapsed().saturating_sub(ran + checking)
             );
         }
         scenarios.push(sc);

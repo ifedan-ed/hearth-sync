@@ -13,15 +13,17 @@
 //! - A seed and a configuration give one scenario, on every machine and
 //!   for ever: the only randomness is [`Rng`], and no map with a random
 //!   order is walked.
-//! - Every scenario ends in `settle`, and every `settle` that follows a
-//!   pattern that may pause a device (a mass delete or overwrite, a
-//!   folder deleted or made a file, a restore, a replaced root) is
-//!   preceded by every device's confirmation, as many times over as there
-//!   are devices (one device's confirmed burst may pause the next). A
-//!   confirmation answers only a pause the device shows, so one too many
-//!   lets nothing through (the mass-change check holds a runner to that);
-//!   every device is online before those confirmations (a device shows
-//!   its pause only online).
+//! - Every scenario ends in `settle`, and every `settle` is preceded by
+//!   every device's confirmation, as many times over as there are devices
+//!   (one device's confirmed plan may pause the next). The mass-change
+//!   count runs across settled points until a confirmation (the lead's
+//!   ruling R1W), so any round may bring the pause: a few deletes or
+//!   edits added to what earlier rounds counted, beside the mass
+//!   patterns, a folder deleted or made a file, a restore and a replaced
+//!   root. A confirmation answers only a pause the device shows, so one
+//!   too many lets nothing through (the mass-change check holds a runner
+//!   to that); every device is online before those confirmations (a
+//!   device shows its pause only online).
 //! - A root that vanished is back before the round's `settle`.
 
 use crate::apply::{Namespace, apply_act};
@@ -29,7 +31,7 @@ use crate::corpus::{CLASH_PAIRS, NAMES, long_names};
 use crate::name::Volume;
 use crate::rng::Rng;
 use crate::scenario::{Act, AdminOp, DeviceSpec, FaultOp, MountSpec, Op, Scenario, Side};
-use crate::tree::{IdTree, NodeId, ROOT};
+use crate::tree::{IdTree, NodeId, ROOT, is_within};
 
 /// Settings of a generated scenario.
 #[derive(Debug, Clone)]
@@ -163,9 +165,6 @@ struct Gen {
     /// it left every scenario without one as it was (the seed archive's
     /// numbers keep their scenarios).
     second: Rng,
-    /// A pause is waiting for the person (a mass change, a replaced
-    /// root): every `settle` is preceded by the confirmations.
-    pending_confirm: bool,
     /// Roots made to vanish in this round, to come back before the next
     /// `settle` (seed 2552: a mass pattern's own settle came while a root
     /// was away, and its confirmation answered nothing).
@@ -193,7 +192,6 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         devices: Vec::new(),
         mounts: Vec::new(),
         second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
-        pending_confirm: false,
         away: Vec::new(),
         offline_now: std::collections::BTreeSet::new(),
         at_settle: IdTree::new(),
@@ -360,7 +358,6 @@ impl Gen {
     }
 
     fn push(&mut self, side: Side, act: Act) {
-        self.note_mass_change(&act);
         let mut next = self.next_id;
         apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
         self.next_id = next;
@@ -429,7 +426,6 @@ impl Gen {
             let pattern = WEIGHTS[i].0;
             match self.pattern(pattern) {
                 After::Nothing => {}
-                After::Confirm => self.pending_confirm = true,
                 After::RootBack(d) => self.away.push(d),
             }
         }
@@ -455,24 +451,27 @@ impl Gen {
         }
         // A person answers the pause a device shows, and a confirmation
         // where nothing waits does nothing (docs/model.md, the guard).
-        // One device's confirmed burst may pause another (the deletes it
-        // sends are news to the others), so the person looks at every
-        // device once more for each device there is: a chain of pauses
-        // as long as the devices are many is answered before `settle`.
-        if self.pending_confirm {
-            // A device shows its pause only once it is online: the person
-            // confirms after bringing every device back (seed 7784: a
-            // device offline from a pattern came back only at the
-            // `settle`, paused, with its confirmation given before).
-            for d in std::mem::take(&mut self.offline_now) {
-                self.fault(&d, FaultOp::Online);
+        // Any round may bring a pause (R1W: the count runs across settled
+        // points, so a few deletes may be the ones that cross; and the
+        // generator's picture cannot tell what a delete takes away, seeds
+        // 4050 and 8424), so every `settle` is preceded by the
+        // confirmations. One device's confirmed plan may pause another
+        // (the deletes it sends are news to the others), so the person
+        // looks at every device once more for each device there is: a
+        // chain of pauses as long as the devices are many is answered
+        // before `settle`.
+        //
+        // A device shows its pause only once it is online: the person
+        // confirms after bringing every device back (seed 7784: a device
+        // offline from a pattern came back only at the `settle`, paused,
+        // with its confirmation given before).
+        for d in std::mem::take(&mut self.offline_now) {
+            self.fault(&d, FaultOp::Online);
+        }
+        for _ in 0..self.devices.len() {
+            for d in self.devices.clone() {
+                self.ops.push(Op::Confirm { device: d });
             }
-            for _ in 0..self.devices.len() {
-                for d in self.devices.clone() {
-                    self.ops.push(Op::Confirm { device: d });
-                }
-            }
-            self.pending_confirm = false;
         }
         self.ops.push(Op::Settle);
     }
@@ -605,6 +604,55 @@ impl Gen {
                     self.push(Side::Device(d), Act::Edit { path, content: c2 });
                 }
             }
+            // A quarter of the time (from the second stream, so the first
+            // one's choices stay as they were) the two sides meet on a
+            // folder: both move it, or one moves it and the other deletes
+            // it, so that every span reaches the folder cells of moves
+            // (sync.md 3.5, 7.2: `folder:move/move`, `folder:move/delete`
+            // and the reverse were missed in half the spans on 6df8de2).
+            //
+            // The two sides are never one: a web act against a web act
+            // would only find the folder gone. The renames leave the
+            // generator's picture as it is (which of the two wins is the
+            // merge's to say; a later act on a path that is gone is
+            // skipped); the delete takes the folder out of it.
+            Pattern::ConcurrentEdit if self.second.chance(25) && !self.paths(true).is_empty() => {
+                if let Some(folder) = self.existing(true) {
+                    let a = self.side();
+                    let mut b = self.side();
+                    if b == a {
+                        b = if a == Side::Web {
+                            Side::Device(self.device())
+                        } else {
+                            Side::Web
+                        };
+                    }
+                    let deletes = self.second.chance(40);
+                    for (i, side) in [a, b].into_iter().enumerate() {
+                        if i == 1 && deletes {
+                            self.push(
+                                side,
+                                Act::Delete {
+                                    path: folder.clone(),
+                                },
+                            );
+                            continue;
+                        }
+                        let mut parent = self.folder();
+                        if is_within(&parent, &folder) {
+                            parent = String::new();
+                        }
+                        let to = join(&parent, &self.plain_name(true));
+                        self.ops.push(Op::Person {
+                            side,
+                            act: Act::Rename {
+                                from: folder.clone(),
+                                to,
+                            },
+                        });
+                    }
+                }
+            }
             Pattern::ConcurrentEdit => {
                 if let Some(path) = self.existing(false) {
                     let a = self.side();
@@ -726,10 +774,7 @@ impl Gen {
                         self.fault(&d, FaultOp::RootVanish);
                         return After::RootBack(d);
                     }
-                    1 => {
-                        self.fault(&d, FaultOp::RootReplaced);
-                        return After::Confirm;
-                    }
+                    1 => self.fault(&d, FaultOp::RootReplaced),
                     2 => self.fault(&d, FaultOp::DbDeleted),
                     3 => {
                         if let Some(p) = self.existing(false) {
@@ -824,9 +869,6 @@ impl Gen {
                 } else {
                     self.ops.push(Op::Admin(op));
                 }
-                if restored {
-                    return After::Confirm;
-                }
             }
             Pattern::MassDelete => {
                 let side = Side::Web;
@@ -850,7 +892,6 @@ impl Gen {
                 self.settle();
                 let deleter = self.side();
                 self.push(deleter, Act::Delete { path: folder });
-                return After::Confirm;
             }
             Pattern::MassOverwrite => {
                 let folder = self.plain_name(true);
@@ -886,7 +927,6 @@ impl Gen {
                     );
                 }
                 self.fault(&away, FaultOp::Online);
-                return After::Confirm;
             }
             Pattern::Backend => {
                 if let Some(path) = self.existing(false) {
@@ -896,7 +936,6 @@ impl Gen {
                             content: self.content(),
                         },
                         1 => {
-                            self.note_mass_change(&Act::Delete { path: path.clone() });
                             self.forget(&path);
                             AdminOp::BackendDelete { path }
                         }
@@ -908,7 +947,6 @@ impl Gen {
                                 path: path.clone(),
                                 content: content.clone(),
                             };
-                            self.note_mass_change(&act);
                             apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
                             self.next_id = next;
                             AdminOp::BackendRetype { path, content }
@@ -964,26 +1002,6 @@ impl Gen {
         After::Nothing
     }
 
-    /// Whether `act` may take away more files at once than the mass-change
-    /// guard lets go unasked (sync.md 3.11: 50): any delete, type change,
-    /// or rename to a name outside sync, by any pattern (seed 239: an
-    /// ordinary delete of a folder that a mass pattern had filled paused
-    /// the device, and nobody confirmed). Then every device confirms
-    /// before the round's `settle`. Whatever the target is in the
-    /// generator's picture: the picture follows its own acts, not the
-    /// merge's outcome, and what it holds for a file or a small folder
-    /// may be a full folder on Hearth or a disk (seeds 4050, 8424). A
-    /// confirmation where no pause waits does nothing, and a pause that
-    /// was not due is itself a finding, so confirming more often than a
-    /// pause comes hides nothing.
-    fn note_mass_change(&mut self, act: &Act) {
-        match act {
-            Act::Delete { .. } | Act::Retype { .. } => self.pending_confirm = true,
-            Act::Rename { to, .. } if has_ignored_path(to) => self.pending_confirm = true,
-            _ => {}
-        }
-    }
-
     /// Takes `path` out of the generator's picture (an act the picture
     /// does not follow by itself).
     fn forget(&mut self, path: &str) {
@@ -998,19 +1016,8 @@ impl Gen {
 /// What a round must do after a pattern, before it settles.
 enum After {
     Nothing,
-    /// Every device confirms (a mass change or a replaced root pauses).
-    Confirm,
     /// The device's root comes back.
     RootBack(String),
-}
-
-/// Whether any name on `path` might be one the default rules ignore,
-/// as a folder's or a file's (sync.md 3.14): what a rename into it takes
-/// out of sync.
-fn has_ignored_path(path: &str) -> bool {
-    path.split('/').enumerate().any(|(i, name)| {
-        crate::name::is_ignored(name, i == 0, true) || crate::name::is_ignored(name, i == 0, false)
-    })
 }
 
 /// Whether any name on `path` is one the default rules ignore (sync.md
@@ -1150,6 +1157,56 @@ mod tests {
             }
         }
         assert!(restores > 0);
+    }
+
+    /// The folder cells of moves (sync.md 3.5, 7.2): two sides move one
+    /// folder, or one moves it and another deletes it, within a round,
+    /// often enough that a span of seeds meets both (on 6df8de2 half the
+    /// spans of 2000 seeds missed `folder:move/move` or
+    /// `folder:move/delete`). Counted in the first 500 seeds; the
+    /// property run with `MODEL_REQUIRE_CELLS=1` is the gate itself.
+    #[test]
+    fn folders_are_moved_against_moves_and_deletes() {
+        let (mut move_move, mut move_delete) = (0, 0);
+        for seed in 0..500 {
+            let s = generate(seed, &GenConfig::small());
+            // The folders made so far, and per round the sides that moved
+            // each folder path.
+            let mut folders: std::collections::BTreeSet<&String> =
+                std::collections::BTreeSet::new();
+            let mut moved: Vec<(String, Side)> = Vec::new();
+            for op in &s.ops {
+                match op {
+                    Op::Settle => moved.clear(),
+                    Op::Person {
+                        act: Act::Mkdir { path },
+                        ..
+                    } => {
+                        folders.insert(path);
+                    }
+                    Op::Person {
+                        side,
+                        act: Act::Rename { from, .. },
+                    } if folders.contains(from) => {
+                        if moved.iter().any(|(p, other)| p == from && other != side) {
+                            move_move += 1;
+                        }
+                        moved.push((from.clone(), side.clone()));
+                    }
+                    Op::Person {
+                        side,
+                        act: Act::Delete { path },
+                    } if moved.iter().any(|(p, other)| p == path && other != side) => {
+                        move_delete += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            move_move >= 10 && move_delete >= 10,
+            "move/move {move_move}, move/delete {move_delete}"
+        );
     }
 
     /// Seed 2552: a confirmation answers a pause only when the device's

@@ -330,6 +330,14 @@ impl<'a> Listings<'a> {
         out
     }
 
+    /// The device items listed `no_trash` (sync.md 3.7, R52).
+    pub fn no_trash_on_device(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.device
+            .iter()
+            .filter(|(_, r)| matches!(r, Reason::NoTrash))
+            .map(|(path, _)| *path)
+    }
+
     /// The Hearth path a device path stands for: through the pair that
     /// covers it (an item kept here under another name carries everything
     /// below it along, R10), else the same path in NFC (I8).

@@ -476,6 +476,118 @@ fn r52_no_trash_keeps_the_file_listed_until_the_person_removes_it() {
     );
 }
 
+/// R52 and 3.7: a computer without a trash (`fault no-trash`) keeps
+/// nothing there, so a removal a runner shows entering its trash is a
+/// removal for good (I1); the same removal on a computer with a trash is
+/// kept there.
+fn trashed_on(no_trash: bool) -> Trace {
+    let start = World {
+        hearth: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        disk: vec![("Team", ""), ("Team/f", "c1")],
+        synced: vec![("Team", "", 10), ("Team/f", "c1", 1)],
+        team: Some((false, false)),
+        ..World::default()
+    };
+    let deleted = World {
+        hearth: vec![("Team", "", 10)],
+        ..start.clone()
+    };
+    let trashed = World {
+        disk: vec![("Team", "")],
+        synced: vec![("Team", "", 10)],
+        trash: vec![("Team/f", "c1")],
+        ..deleted.clone()
+    };
+    let mut steps = Vec::new();
+    if no_trash {
+        steps.push((fault(FaultOp::NoTrash), start.clone()));
+    }
+    steps.push((web_delete("Team/f"), deleted));
+    steps.push((disk_step("moved to the trash"), trashed.clone()));
+    steps.push((Event::Settled, trashed));
+    trace(&start, steps)
+}
+
+#[test]
+fn r52_a_computer_without_a_trash_keeps_nothing_there() {
+    clean(&trashed_on(false), Guarantee::I1);
+    assert_ne!(found(&trashed_on(true), Guarantee::I1), Vec::new());
+}
+
+/// The lead's ruling E35, the plan's no-trash case: "A replace there:
+/// the old content stays, the new one waits". On a device without a
+/// trash, the web replaces a synced file of a mount without versions;
+/// the device keeps `c1`, and Hearth holds `c2` for the same entry.
+/// `listed`: the device item the `no_trash` listing is on, if any;
+/// `same_entry`: whether Hearth's file is still the synced entry (else
+/// the web deleted it and made a new file of that name, another item).
+fn replace_waiting(listed: Option<&'static str>, same_entry: bool) -> Trace {
+    let start = World {
+        hearth: vec![("Team", "", 10), ("Team/f", "c1", 1), ("Team/g", "c5", 2)],
+        disk: vec![("Team", ""), ("Team/f", "c1"), ("Team/g", "c5")],
+        synced: vec![("Team", "", 10), ("Team/f", "c1", 1), ("Team/g", "c5", 2)],
+        team: Some((false, false)),
+        ..World::default()
+    };
+    let replaced = World {
+        hearth: vec![
+            ("Team", "", 10),
+            ("Team/f", "c2", if same_entry { 1 } else { 3 }),
+            ("Team/g", "c5", 2),
+        ],
+        ..start.clone()
+    };
+    let waits = World {
+        listed: listed.map_or_default(|p| vec![(ListedAt::Device(p.into()), "no_trash")]),
+        ..replaced.clone()
+    };
+    let mut steps = vec![(fault(FaultOp::NoTrash), start.clone())];
+    if same_entry {
+        steps.push((web_edit("Team/f", "c2"), replaced));
+    } else {
+        steps.push((
+            web_delete("Team/f"),
+            World {
+                hearth: vec![("Team", "", 10), ("Team/g", "c5", 2)],
+                ..start.clone()
+            },
+        ));
+        steps.push((
+            web(Act::Create {
+                path: "Team/f".into(),
+                content: "c2".into(),
+            }),
+            replaced,
+        ));
+    }
+    steps.push((commit(), waits.clone()));
+    steps.push((Event::Settled, waits));
+    trace(&start, steps)
+}
+
+/// E35: one listing per item. The `no_trash` listing on the device's
+/// item explains Hearth's new content of that entry as well; none at
+/// all, a listing on another item, or one on the same path standing for
+/// an entry Hearth no longer has, leaves Hearth's file "not held, not
+/// listed" (I8).
+#[test]
+fn e35_a_no_trash_listing_explains_hearths_new_content_of_its_item() {
+    let one_listing = replace_waiting(Some("Team/f"), true);
+    assert_eq!(
+        check_trace(&one_listing, &CheckConfig::plan_defaults()),
+        Vec::new()
+    );
+    let hearth_side = |t: &Trace| {
+        found(t, Guarantee::I8)
+            .into_iter()
+            .filter(|v| v.path.as_deref() == Some("Team/f") && v.found == "not held, not listed")
+            .count()
+    };
+    assert_eq!(hearth_side(&replace_waiting(None, true)), 1);
+    assert_eq!(hearth_side(&replace_waiting(Some("Team/g"), true)), 1);
+    assert_eq!(hearth_side(&replace_waiting(Some("Team/f"), false)), 1);
+}
+
 /// The double fault of R24 (e): a crash inside the swap's window and the
 /// database lost before recovery. `listed`: whether the content is
 /// listed `recovered` once it is in `recovered/`; `removed`: whether the
@@ -1467,6 +1579,48 @@ fn r1_a_pause_not_due_is_a_finding() {
     // Due, it is no finding (the burst after it passes the thresholds).
     clean(
         &deletes_on_hearth(60, 0, false, Some(0)),
+        Guarantee::MassChange,
+    );
+}
+
+/// `trace` with a settled point after every `every`-th delete it sends.
+fn settled_every(trace: &Trace, every: usize) -> Trace {
+    let mut t = trace.clone();
+    t.steps.clear();
+    let mut deletes = 0;
+    for step in &trace.steps {
+        t.steps.push(step.clone());
+        if carried_write(&step.event).is_some() {
+            deletes += 1;
+            if deletes % every == 0 {
+                t.steps.push(Step::new(Event::Settled, step.after.clone()));
+            }
+        }
+    }
+    t
+}
+
+/// The lead's ruling R1W: R1 counts between two confirmations, or from
+/// the first start; a settled point does not end the count. Sixty
+/// deletes in batches of five with settled points between them: the
+/// 51st without a pause is a finding; with a pause and its confirmation
+/// before the 51st, none.
+#[test]
+fn r1w_sixty_deletes_in_batches_of_five_count_across_settled_points() {
+    let unasked = settled_every(&deletes_on_hearth(60, 0, false, None), 5);
+    assert!(
+        unasked
+            .steps
+            .iter()
+            .filter(|s| matches!(s.event, Event::Settled))
+            .count()
+            >= 10
+    );
+    let v = found(&unasked, Guarantee::MassChange);
+    assert_eq!(v.len(), 1, "{v:#?}");
+    assert!(v[0].found.starts_with("51 files"), "{v:#?}");
+    clean(
+        &settled_every(&deletes_on_hearth(60, 0, false, Some(50)), 5),
         Guarantee::MassChange,
     );
 }
