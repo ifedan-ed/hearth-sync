@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: finding 19, the case folding (core-fix)
+
+- Review b366666, finding 19: `fold_char` now equals Unicode 18.0.0's
+  simple case folding (statuses C and S) for every scalar value, checked
+  by `names::tests::fold_char_is_the_simple_case_folding_of_the_named_
+  unicode_version` against CaseFolding.txt kept in crates/core/data/. It
+  found thirteen missing mappings (the review's nine and four status S
+  additions after Unicode 15.1); the test fails on 7711fcc with exactly
+  those. No key migration (docs/decisions.md says why; a decision for the
+  owner if an older database must be carried on).
+- Put right with it: clippy's `manual_is_multiple_of` in the store
+  conformance suite (9b22b91's birth times), which failed the CI clippy
+  run of 5c64534's proof (its suite and 20,000-case properties passed).
+
 ## 2026-11-28, evening: finding 18, I8 compares places (core-fix)
 
 - Review b366666, finding 18: `guarantees::i8_converged` compared kinds,

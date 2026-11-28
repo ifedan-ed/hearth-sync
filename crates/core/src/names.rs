@@ -237,7 +237,9 @@ fn fold_char(c: char) -> char {
     match c {
         // Folding targets that differ from lowercase (CaseFolding.txt,
         // status C and S, where the lowercase mapping is the identity or
-        // something else).
+        // something else). The test `fold_char_is_the_simple_case_
+        // folding_of_the_named_unicode_version` compares every scalar with
+        // the file itself (crates/core/data/CaseFolding-18.0.0.txt).
         '\u{00B5}' => '\u{03BC}', // micro sign -> mu
         '\u{017F}' => 's',        // long s
         '\u{0345}' => '\u{03B9}', // combining ypogegrammeni -> iota
@@ -252,6 +254,23 @@ fn fold_char(c: char) -> char {
         '\u{1E9B}' => '\u{1E61}', // long s with dot above
         '\u{1FBE}' => '\u{03B9}', // prosgegrammeni
         '\u{1E9E}' => '\u{00DF}', // capital sharp s -> sharp s
+        // Cyrillic letter forms of old manuscripts, whose lowercase is
+        // themselves (finding 19).
+        '\u{1C80}' => '\u{0432}', // rounded ve -> ve
+        '\u{1C81}' => '\u{0434}', // long-legged de -> de
+        '\u{1C82}' => '\u{043E}', // narrow o -> o
+        '\u{1C83}' => '\u{0441}', // wide es -> es
+        '\u{1C84}' => '\u{0442}', // tall te -> te
+        '\u{1C85}' => '\u{0442}', // three-legged te -> te
+        '\u{1C86}' => '\u{044A}', // tall hard sign -> hard sign
+        '\u{1C87}' => '\u{0463}', // tall yat -> yat
+        '\u{1C88}' => '\u{A64B}', // unblended uk -> monograph uk
+        // Status S additions of later versions: letters that full folding
+        // already made equal, now also simple.
+        '\u{1FD3}' => '\u{0390}',  // iota with dialytika and oxia
+        '\u{1FE3}' => '\u{03B0}',  // upsilon with dialytika and oxia
+        '\u{FB05}' => '\u{FB06}',  // ligature long s t -> s t
+        '\u{1DF95}' => '\u{00DF}', // a Latin small sharp s variant -> sharp s
         // Cherokee: folding maps the small letters to the capitals.
         '\u{AB70}'..='\u{ABBF}' => char::from_u32(c as u32 - 0xAB70 + 0x13A0).unwrap_or(c),
         '\u{13F8}'..='\u{13FD}' => char::from_u32(c as u32 - 8).unwrap_or(c),
