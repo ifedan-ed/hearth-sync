@@ -2,6 +2,15 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 33, a backslash in an ignore rule (core-fix)
+
+- Review b366666, note 33: `ignore::compile` dropped a leading backslash
+  before any character (`\*.txt` ignored every `.txt` file) and cut a
+  trailing space a backslash quoted. A backslash now quotes the character
+  after it anywhere, as gitignore has it; unquoted trailing spaces are
+  dropped as before. Test `ignore::tests::a_backslash_quotes_anywhere_
+  and_keeps_a_trailing_space`. No public change.
+
 ## 2026-11-28, night: note 30, a problem read by its key (core-fix)
 
 - Review b366666, note 30 (speed), its second half: `problem_write` read
