@@ -186,10 +186,6 @@ pub trait Fs {
     /// only after `sync_dir` of that folder (`engine::exec::
     /// remove_temp_durably`, E29).
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()>;
-    /// Empties one entry of the holding area after its days, once its
-    /// bytes are proven to exist elsewhere (3.7). Never called on a path
-    /// outside `.hearthsync/held`.
-    fn remove_held(&mut self, path: &LocalPath) -> FsResult<()>;
     /// Moves one file the engine has examined into the computer's own
     /// trash (docs/sync.md 3.7, R52): used only where Hearth keeps nothing
     /// of what leaves (a replace on a mount without versions, a delete on
@@ -248,8 +244,17 @@ pub mod layout {
         LocalPath::from_strs(&[ENGINE_DIR, "tmp"])
     }
 
-    /// `.hearthsync/held`.
-    pub fn held_root() -> LocalPath {
+    /// `.hearthsync/recovered`: what a crash and a lost database left in
+    /// the temporary places, kept and listed, never removed by the engine
+    /// (R17, R24 (e), R52).
+    pub fn recovered_dir() -> LocalPath {
+        LocalPath::from_strs(&[ENGINE_DIR, "recovered"])
+    }
+
+    /// `.hearthsync/held`: an older engine's holding area. Read once at a
+    /// start, to move what it holds into `recovered_dir` (R52); never
+    /// written.
+    pub fn old_held_dir() -> LocalPath {
         LocalPath::from_strs(&[ENGINE_DIR, "held"])
     }
 

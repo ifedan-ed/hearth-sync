@@ -71,7 +71,7 @@ fn a_file_database_survives_reopening() {
     let path = dir.0.join("state.db");
     {
         let mut s = SqliteStore::open(&path).expect("opens");
-        assert_eq!(s.schema_version().expect("ok"), 4);
+        assert_eq!(s.schema_version().expect("ok"), 5);
         s.apply(vec![Write::PutMeta(MetaKey::InstanceId, "x".into())])
             .expect("applies");
     }
@@ -115,13 +115,16 @@ fn a_version_1_database_migrates_to_the_current_version() {
                                        'c1', NULL, NULL, NULL, NULL, 1, 4);
              INSERT INTO node VALUES (1, 'home');
              INSERT INTO node VALUES (2, 'home');
-             INSERT INTO synced VALUES (2, 1, 'a.txt', 0, 3, NULL, 't1', 7, x'00000000000000000000000000000009', 5, 0);",
+             INSERT INTO synced VALUES (2, 1, 'a.txt', 0, 3, NULL, 't1', 7, x'00000000000000000000000000000009', 5, 0);
+             INSERT INTO held VALUES (3, x'612e747874', x'2e68656172746873796e630068656c6400312d612e747874', NULL, 3, 1, 0, 'home', 9);
+             INSERT INTO meta VALUES ('next_held', '4');
+             INSERT INTO meta VALUES ('last_purge', '8');",
             hearth_sync_store::schema_v1_for_tests()
         ))
         .expect("a version 1 database");
     }
     let s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 4);
+    assert_eq!(s.schema_version().expect("ok"), 5);
     let mounts = s.mounts().expect("ok");
     assert_eq!(mounts.len(), 1);
     assert_eq!(mounts[0].owner, "");
@@ -137,10 +140,25 @@ fn a_version_1_database_migrates_to_the_current_version() {
     assert!(s.synced_trashed().expect("ok").is_empty());
     assert!(s.folder_lists().expect("ok").is_empty());
     assert!(s.mass_counts().expect("ok").is_empty());
+    // Version 5 (R52): the holding area's row is a recovered file's, at
+    // the place it had and with its original path; no basis, no reason
+    // survives (findings 4, 12: a basis from version 1's mount flag is
+    // gone with the table). Its id counter carries over; the trimming
+    // time goes.
+    let rec = s.recovered().expect("ok");
+    assert_eq!(rec.len(), 1);
+    assert_eq!(rec[0].id.0, 3);
+    assert_eq!(rec[0].original.display(), "a.txt");
+    assert_eq!(rec[0].place.display(), ".hearthsync/held/1-a.txt");
+    assert_eq!(rec[0].size, 3);
+    assert_eq!(
+        s.meta(MetaKey::NextRecovered).expect("ok").as_deref(),
+        Some("4")
+    );
     // A second opening changes nothing.
     drop(s);
     let s = SqliteStore::open(&path).expect("reopens");
-    assert_eq!(s.schema_version().expect("ok"), 4);
+    assert_eq!(s.schema_version().expect("ok"), 5);
 }
 
 /// A database of schema version 3 (a mass-change count with no items, as
@@ -164,13 +182,21 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
         .expect("applies");
     }
     {
-        // What version 3 was: the same tables but the items' one.
+        // What version 3 was: the items' table not yet made, and the
+        // holding area's table still there (version 5 replaced it).
         let c = rusqlite::Connection::open(&path).expect("opens");
-        c.execute_batch("DROP TABLE mass_counted; PRAGMA user_version = 3;")
-            .expect("a version 3 database");
+        c.execute_batch(
+            "DROP TABLE mass_counted; DROP TABLE recovered;
+             CREATE TABLE held(id INTEGER PRIMARY KEY, original BLOB NOT NULL,
+                 held BLOB NOT NULL, hash BLOB, size INTEGER NOT NULL,
+                 reason INTEGER NOT NULL, basis INTEGER NOT NULL,
+                 mount TEXT NOT NULL, at_ns INTEGER NOT NULL);
+             PRAGMA user_version = 3;",
+        )
+        .expect("a version 3 database");
     }
     let mut s = SqliteStore::open(&path).expect("migrates");
-    assert_eq!(s.schema_version().expect("ok"), 4);
+    assert_eq!(s.schema_version().expect("ok"), 5);
     let counts = s.mass_counts().expect("ok");
     assert_eq!(counts.len(), 1);
     assert_eq!(counts[0].count, 12);

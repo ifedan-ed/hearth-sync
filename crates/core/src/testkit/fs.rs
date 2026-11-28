@@ -38,7 +38,7 @@ enum Unflushed {
         to_dir: u128,
         to_name: Vec<u8>,
     },
-    /// A file's removal (`remove_temp`, `remove_held`), committed with the
+    /// A file's removal (`remove_temp`), committed with the
     /// folder it left: the cut puts the file back at its name (E29).
     Unlink {
         item: u128,
@@ -830,15 +830,6 @@ impl Fs for FakeFs {
             file_id,
         });
         Ok(TrashPlace(format!("trash/files/{}", self.trash.len())))
-    }
-
-    fn remove_held(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_fault("remove_held")?;
-        assert!(
-            path.0.len() > 2 && path.0[0].0 == b".hearthsync" && path.0[1].0 == b"held",
-            "remove_held outside the holding area: {path:?}"
-        );
-        self.unlink(path)
     }
 
     fn free_space(&mut self) -> FsResult<u64> {

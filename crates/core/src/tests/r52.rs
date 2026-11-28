@@ -349,3 +349,103 @@ fn r52_a_stop_at_any_call_of_a_delete_to_the_computers_trash_loses_nothing() {
 fn r52_a_stop_at_any_call_of_a_replace_to_the_computers_trash_loses_nothing() {
     crash_at_every_call(false, true);
 }
+
+/// held-migrated (engine): a root with an old `.hearthsync/held/` from a
+/// test build starts; its contents are in `recovered/`, each listed once,
+/// and nothing is removed.
+#[test]
+fn r52_held_migrated() {
+    let (mut w, e) = synced(5212, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.fs.write(&[".hearthsync", "held", "2026-11-20", "3-b.txt"], b"held b");
+    w.fs.write(&[".hearthsync", "held", "2026-11-21", "4-c.txt"], b"held c");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert!(
+        !w.fs.exists(&[".hearthsync", "held"]),
+        "{:?}",
+        engine_files(&w)
+    );
+    let obs = e.observe().expect("ok");
+    let mut kept: Vec<Vec<u8>> = obs
+        .recovered
+        .iter()
+        .map(|r| {
+            assert!(r.path.display().starts_with(".hearthsync/recovered/"));
+            let parts: Vec<String> = r
+                .path
+                .0
+                .iter()
+                .map(crate::names::LocalName::display)
+                .collect();
+            let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+            w.fs.read_file(&refs).expect("there")
+        })
+        .collect();
+    kept.sort();
+    assert_eq!(kept, vec![b"held b".to_vec(), b"held c".to_vec()]);
+    let listed = obs
+        .problems
+        .iter()
+        .filter(|p| p.kind == ProblemKind::Recovered)
+        .count();
+    assert_eq!(listed, 2);
+    // A second start lists them no more than once.
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 2);
+    assert_eq!(
+        obs.problems
+            .iter()
+            .filter(|p| p.kind == ProblemKind::Recovered)
+            .count(),
+        2
+    );
+    assert_nothing_lost(&w, &[b"held b", b"held c"]);
+}
+
+/// A file in `recovered/` the person took away: at the next start its row
+/// and listing go. One with no row after a lost database is recorded and
+/// listed again. The engine never removes one.
+#[test]
+fn r52_recovered_follows_what_the_person_does_with_it() {
+    let (mut w, e) = synced(5213, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    w.fs.write(&[".hearthsync", "tmp", "op900"], b"orphan one");
+    w.fs.write(&[".hearthsync", "tmp", "op901"], b"orphan two");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 2);
+    let gone = obs.recovered[0].path.clone();
+    let parts: Vec<String> = gone
+        .0
+        .iter()
+        .map(crate::names::LocalName::display)
+        .collect();
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    w.fs.remove(&refs);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 1);
+    assert_eq!(
+        obs.problems
+            .iter()
+            .filter(|p| p.kind == ProblemKind::Recovered)
+            .count(),
+        1
+    );
+    // The database lost: the file still there is recorded and listed again.
+    drop(e);
+    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert_eq!(obs.recovered.len(), 1);
+    assert_eq!(
+        obs.problems
+            .iter()
+            .filter(|p| p.kind == ProblemKind::Recovered)
+            .count(),
+        1
+    );
+}

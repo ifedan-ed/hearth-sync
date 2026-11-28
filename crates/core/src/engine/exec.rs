@@ -268,7 +268,7 @@ pub(super) fn is_removal(kind: OpKind) -> bool {
 /// the folder it enters (ext4's directory journal; the simulator's disk
 /// does the same), so a flush of the folder left alone lets a power cut
 /// undo the rename after the journal recorded it done: a file moved into
-/// the holding area came back at its old name with no node, and was sent
+/// a temporary name came back at its old name with no node, and was sent
 /// up again as somebody's new file (E24, E28). The caller records the
 /// rename as done only after this returns `Ok`; on an error the operation
 /// stays as it was and its next try flushes again.
@@ -1316,23 +1316,23 @@ impl<S: Store> Engine<S> {
         Ok(true)
     }
 
-    /// The holding area's place for an item: `.hearthsync/held/<date>/<id>-<name>`.
-    pub(super) fn held_place(
+    /// A place in `.hearthsync/recovered/` for a file the engine keeps
+    /// there: `recovered/<date>/<id>-<name>` (the date makes the folder easy
+    /// for a person to read; the id keeps two files of one name apart).
+    pub(super) fn recovered_place(
         &mut self,
         env: &mut Env<'_>,
         name: &LocalName,
-    ) -> Result<(crate::ids::HeldId, LocalPath), FsError> {
+    ) -> Result<(crate::ids::RecoveredId, LocalPath), FsError> {
         let date = format_date(env.clock.now_ns().div_euclid(1_000_000_000));
-        let dir = layout::held_root().join(&LocalName(date.into_bytes()));
-        match env.fs.mkdir(&layout::held_root()) {
-            Ok(()) | Err(FsError::Exists) => {}
-            Err(e) => return Err(e),
+        let dir = layout::recovered_dir().join(&LocalName(date.into_bytes()));
+        for d in [layout::recovered_dir(), dir.clone()] {
+            match env.fs.mkdir(&d) {
+                Ok(()) | Err(FsError::Exists) => {}
+                Err(e) => return Err(e),
+            }
         }
-        match env.fs.mkdir(&dir) {
-            Ok(()) | Err(FsError::Exists) => {}
-            Err(e) => return Err(e),
-        }
-        let id = self.alloc_held();
+        let id = self.alloc_recovered();
         let mut n = format!("{}-", id.0).into_bytes();
         n.extend_from_slice(&name.0);
         Ok((id, dir.join(&LocalName(n))))

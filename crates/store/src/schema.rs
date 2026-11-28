@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 4;
+pub(crate) const CURRENT: i64 = 5;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -255,6 +255,32 @@ CREATE TABLE mass_counted(
 ) WITHOUT ROWID;
 ";
 
+/// Version 5 (R52, 2026-11-27): devices keep no copies of what sync removes
+/// or replaces, so the holding area's table goes. What it recorded is
+/// kept as a `recovered` row with its original place, so that the person
+/// still sees where each file came from; the engine's next start moves the
+/// files from `.hearthsync/held/` into `.hearthsync/recovered/`, lists each
+/// once and never removes one (`take_stock_of_recovered`). The reason and
+/// the emptying basis are dropped: nothing is emptied any more, so neither
+/// has a use (findings 4, 12 and 13 of the review go with them). The
+/// meta key of the holding area's ids becomes the recovered files', and its
+/// last trimming time goes.
+const V5: &str = "
+CREATE TABLE recovered(
+    id INTEGER PRIMARY KEY,
+    original BLOB NOT NULL,
+    place BLOB NOT NULL,
+    hash BLOB,
+    size INTEGER NOT NULL,
+    at_ns INTEGER NOT NULL
+);
+INSERT INTO recovered(id, original, place, hash, size, at_ns)
+    SELECT id, original, held, hash, size, at_ns FROM held;
+DROP TABLE held;
+UPDATE meta SET key = 'next_recovered' WHERE key = 'next_held';
+DELETE FROM meta WHERE key = 'last_purge';
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -286,6 +312,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 4 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V4} PRAGMA user_version = 4; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 5 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V5} PRAGMA user_version = 5; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

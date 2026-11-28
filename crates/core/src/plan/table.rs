@@ -46,7 +46,7 @@ pub enum FileCell {
     MoveLocally,
     /// none / both: move, then download.
     MoveLocallyThenDownload,
-    /// none / delete: remove locally through the holding area (H).
+    /// none / delete: remove locally (H): the synced content, examined first (3.7).
     RemoveLocally,
     /// edit / none.
     Upload,
@@ -183,7 +183,7 @@ pub enum FileStep {
     MoveLocal,
     /// Move on Hearth to the local place.
     MoveRemote,
-    /// Take the local file into the holding area.
+    /// Take the local file away (examined first; 3.7, R52).
     DeleteLocal,
     /// Delete on Hearth.
     DeleteRemote,

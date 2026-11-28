@@ -75,7 +75,7 @@ and is not called on any hot path.
         nodes: Vec<NodeView>,         // sorted by node id
         ops: Vec<OpView>,             // operations in flight, by op id
         problems: Vec<ProblemView>,   // what is not synced and why (I10)
-        held: Vec<HeldView>,          // the holding area, "Removed by sync"
+        recovered: Vec<RecoveredView>, // what .hearthsync/recovered/ keeps
         mass_change: Option<MassChangeView>,
         absent_roots: Vec<NodeId>,    // mount roots missing on disk
         ignored: u64,                 // items the ignore rules keep out (R16)
@@ -169,25 +169,30 @@ Which listing means what, since the rulings of 2026-11-25:
 - `no_longer_shared` (kind `MountGone`): the folder of a mount that
   left, listed once, at the folder; what is in it is not listed (R6).
 - kind `Recovered`: a file found under one of the engine's temporary
-  names that no operation could examine any more, moved to the holding
-  area and never emptied without proof (R17, R24 (e)).
-- kind `Refused` on a node whose download is between its swap and its
-  check: the disk refuses a step of the check, which is being retried
-  before anything else (R24).
+  names that no operation could examine any more (a crash and a lost
+  database), or in an older engine's holding area, moved to
+  `.hearthsync/recovered/` and never removed by the engine (R17, R24 (e),
+  R52). Listed by its path there.
+- kind `NoTrash`: Hearth keeps nothing of what a removal or a replace
+  would take away, and the computer has no trash for it: the file stays
+  at its name (for a replace the new content waits). Ends with a change,
+  or with the person's Remove, `Engine::remove_without_trash(node)` (3.7,
+  R52).
+- kind `OtherVolume`: the item is on another volume than the engine's
+  temporary folder (a volume mounted inside the root), and is left where
+  it is (3.7).
+- kind `Refused` on a node whose download or removal is between its swap
+  and its check: the disk refuses a step of the check, which is being
+  retried before anything else (R24).
 
-### HeldView
+### RecoveredView
 
-`id`, `original_path`, `held_path` (under `.hearthsync/held/<date>/`),
-`hash`, `size`, `reason` (`HeldReason`: RemoteDelete, Replaced, Unselected,
-Retired), `at` (ns), `basis` (`PurgeBasis`: why it may be emptied after
-its 7 days: `RemoteTrash`, `RemoteVersions`, `RemoteFile`,
-`IdenticalReplacement`, or `Unproven`, which is never emptied without a
-hash check against Hearth). `RemoteTrash` is recorded only when a
-`trashed` marker took the entry (R37), never from the mount's `trash`
-flag; a file that left by a `deleted` marker, by a name the device
-ignores, or by a listing that lacked it is `Unproven`. Every basis that
-rests on Hearth becomes `Unproven` when its storage's epoch changes or
-an answer shows the server's past is not the device's (R22).
+`id`, `original_path` (where it was found: the temporary place, or the
+place an older engine's holding area recorded), `path` (under
+`.hearthsync/recovered/<date>/`), `hash` (when it could be read), `size`,
+`at` (ns). The engine never removes such a file; when the person has
+taken it away, the next start drops its record and listing, and after a
+lost database a start records and lists what is there again.
 
 ### MassChangeView
 
@@ -204,8 +209,10 @@ paths. `Engine::approve_mass_change(token)` lets exactly that plan go on.
   is in, and may have been renamed, moved or removed by the person
   since. A client that shows it reads the node's present path, and falls
   back to the bare name when the node is gone.
-- The holding area (`held`) is the device's own place where bytes the
-  engine removed still exist (I1).
+- `.hearthsync/recovered/` (`recovered`) is the one place of the
+  engine's own that keeps a content (I1, R52); what sync removes or
+  replaces is in Hearth's versions or trash, or in the computer's trash
+  (`guarantees::WorldHashes::computer_trash`).
 - `Observation::ops` shows intent written before effect (I11): an op
   appears before its first side effect and disappears in the transaction
   that changes the trees.

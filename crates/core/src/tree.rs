@@ -11,7 +11,8 @@
 //! map them to columns one to one.
 
 use crate::ids::{
-    ConflictId, Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    ConflictId, Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId,
+    RemoteId,
 };
 use crate::names::{LocalName, LocalPath, NameKey};
 
@@ -266,8 +267,9 @@ pub struct SyncedRow {
     pub exec: bool,
     /// Set when Hearth's entry left by a marker whose reason was
     /// `trashed`: the id it had. The base's content is then in Hearth's
-    /// trash, and this is the one fact from which a held file's basis may
-    /// be "Hearth's trash has it" (R37: never the mount's `trash` flag).
+    /// trash, and this is the one fact from which "Hearth's trash has it"
+    /// is known, so that the device's copy is removed rather than moved to
+    /// the computer's trash (R37, R52: never the mount's `trash` flag).
     /// Cleared when that id comes back (a restore from the trash is an
     /// upsert of the same id, sync-api.md 6.10), which also gives the
     /// entry back to this node; gone with the base.
@@ -512,8 +514,9 @@ pub enum ProblemKind {
     /// Hearth refused for another reason (its code is in the text).
     Refused,
     /// A file found in the engine's temp folder after a restart that no
-    /// operation of the journal names: moved to the holding area, never
-    /// unlinked (R14, R17), listed once.
+    /// operation of the journal names, or in an older engine's holding
+    /// area: moved to `.hearthsync/recovered/`, never unlinked (R14, R17,
+    /// R52), listed once.
     Recovered,
     /// Waiting for space: the device's disk has too little room for this
     /// item (a download that does not fit beside the reserve, or a disk
@@ -620,55 +623,25 @@ pub struct ProblemRow {
     pub count: u32,
 }
 
-/// Why something is in the holding area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum HeldReason {
-    /// Deleted on Hearth, so taken off the disk.
-    RemoteDelete,
-    /// Replaced by a newer version from Hearth.
-    Replaced,
-    /// The person chose not to sync its folder any more.
-    Unselected,
-    /// Taken off the disk for another reason the engine records.
-    Retired,
-}
-
-/// Why a held entry may be emptied after its days (docs/sync.md 3.7: only
-/// entries whose bytes Hearth still has, or that were replaced by equal
-/// content).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PurgeBasis {
-    /// Deleted on a mount with a trash: the bytes went to Hearth's trash.
-    RemoteTrash,
-    /// Replaced on a mount with versions: the bytes are a version.
-    RemoteVersions,
-    /// The same bytes are a current file on Hearth (unselected folders).
-    RemoteFile,
-    /// Replaced by identical content.
-    IdenticalReplacement,
-    /// No proof: kept until a hash check against Hearth finds the bytes.
-    Unproven,
-}
-
-/// One entry of the holding area (`held` table).
+/// One file the engine keeps in `.hearthsync/recovered/` (`recovered`
+/// table): what a crash and a lost database left in the temporary places
+/// that no operation names, which may be the person's newest work (R17,
+/// R24 (e)), and what an older engine's holding area held (R52). Listed
+/// `recovered`, never removed by the engine; the row and its listing go
+/// when the person has taken the file away.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HeldRow {
+pub struct RecoveredRow {
     /// Its id.
-    pub id: HeldId,
-    /// Where it was (display form for the client's restore list).
+    pub id: RecoveredId,
+    /// Where it was found (a temporary place, or the original path an
+    /// older engine's holding area recorded), for the person.
     pub original: LocalPath,
-    /// Where it is now, under `.hearthsync/held/<date>/`.
-    pub held: LocalPath,
-    /// Its content.
+    /// Where it is now, under `.hearthsync/recovered/<date>/`.
+    pub place: LocalPath,
+    /// Its content, when it could be read.
     pub hash: Option<Hash>,
     /// Bytes.
     pub size: u64,
-    /// Why it was taken.
-    pub reason: HeldReason,
-    /// Why it may be emptied.
-    pub basis: PurgeBasis,
-    /// The mount it came from (for the hash check before emptying).
-    pub mount: MountId,
     /// When (ns).
     pub at_ns: i64,
 }

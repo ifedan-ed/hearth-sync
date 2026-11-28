@@ -10,15 +10,16 @@
 //! from the seed printed.
 
 use crate::ids::{
-    ConflictId, Cursor, Etag, FileId, Hash, HeldId, Kind, MountId, NodeId, OpId, Perms, RemoteId,
+    ConflictId, Cursor, Etag, FileId, Hash, Kind, MountId, NodeId, OpId, Perms, RecoveredId,
+    RemoteId,
 };
 use crate::memstore::MemStore;
 use crate::names::{LocalName, LocalPath, NameKey};
 use crate::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use crate::tree::{
-    Condition, ConflictRow, Crypt, FolderListRow, HeldReason, HeldRow, ListReason, Listing,
-    LocalRow, MassCountRow, MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow,
-    PurgeBasis, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
+    MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
+    Side, Subject, SyncedRow, TransferRow,
 };
 
 /// A complete, deterministic text of everything a store holds, for
@@ -48,7 +49,7 @@ pub fn dump(store: &dyn Store) -> String {
     for p in store.problems().unwrap_or_default() {
         out.push_str(&format!("{p:?}\n"));
     }
-    for h in store.held().unwrap_or_default() {
+    for h in store.recovered().unwrap_or_default() {
         out.push_str(&format!("{h:?}\n"));
     }
     for c in store.conflicts().unwrap_or_default() {
@@ -268,15 +269,12 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         last_ns: 1,
         count: 1,
     }));
-    b.push(Write::PutHeld(HeldRow {
-        id: HeldId(1),
-        original: LocalPath::from_strs(&["Docs", "x"]),
-        held: LocalPath::from_strs(&[".hearthsync", "held", "2026-11-24", "1-x"]),
+    b.push(Write::PutRecovered(RecoveredRow {
+        id: RecoveredId(1),
+        original: LocalPath::from_strs(&[".hearthsync", "tmp", "op3"]),
+        place: LocalPath::from_strs(&[".hearthsync", "recovered", "2026-11-24", "1-op3"]),
         hash: Some(Hash::of(b"x")),
         size: 1,
-        reason: HeldReason::Replaced,
-        basis: PurgeBasis::RemoteVersions,
-        mount: MountId("home".into()),
         at_ns: 77,
     }));
     b.push(Write::PutConflict(ConflictRow {
@@ -345,7 +343,7 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     assert_eq!(s.ops().unwrap(), vec![op(10, 3), op(11, 4)]);
     assert_eq!(s.transfer(OpId(10)).unwrap().unwrap().total, u64::MAX >> 1);
     assert_eq!(s.problems().unwrap().len(), 2);
-    assert_eq!(s.held().unwrap().len(), 1);
+    assert_eq!(s.recovered().unwrap().len(), 1);
     assert_eq!(s.conflicts().unwrap().len(), 1);
     assert_eq!(s.dirty(None, 10).unwrap(), vec![NodeId(2), NodeId(4)]);
     assert_eq!(s.dirty(None, 1).unwrap(), vec![NodeId(2)]);

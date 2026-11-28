@@ -726,7 +726,7 @@ impl<'a> Planner<'a> {
     }
 
     /// A node inside a folder the person chose not to sync (3.13): what is
-    /// on disk and synced leaves through the holding area; what is only
+    /// on disk and synced leaves the device (R52: Hearth holds it); what is only
     /// local is listed; what is only on Hearth stays there.
     fn plan_unselected(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         match (&rec.local, &rec.remote, &rec.synced) {

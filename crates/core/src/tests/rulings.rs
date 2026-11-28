@@ -207,14 +207,20 @@ fn r14_engine_names_are_never_synced() {
 /// R14, R17: a file in the engine's temp folder that no operation names is
 /// moved to the holding area at start, never unlinked, and listed once.
 #[test]
-fn r17_an_orphan_temp_file_is_held_not_removed() {
+fn r17_an_orphan_temp_file_is_kept_in_recovered_not_removed() {
     let (mut w, e) = synced(110, VolumeRules::LINUX, &[(&["f.txt"], b"f")]);
     w.fs.write(&[".hearthsync", "tmp", "op999"], b"a replaced file");
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&[".hearthsync", "tmp", "op999"]));
     let obs = e.observe().expect("ok");
-    assert_eq!(obs.held.len(), 1);
+    assert_eq!(obs.recovered.len(), 1);
+    assert!(
+        obs.recovered[0]
+            .path
+            .display()
+            .starts_with(".hearthsync/recovered/")
+    );
     assert!(
         obs.problems
             .iter()

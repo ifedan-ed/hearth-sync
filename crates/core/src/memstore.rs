@@ -13,12 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ids::{ConflictId, FileId, HeldId, Kind, MountId, NodeId, OpId, RemoteId};
+use crate::ids::{ConflictId, FileId, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::names::NameKey;
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use crate::tree::{
-    ConflictRow, FolderListRow, HeldRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow,
-    ProblemRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    RecoveredRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
 };
 
 /// The state database in memory. Everything committed survives a dropped
@@ -38,7 +38,7 @@ pub struct MemStore {
     ops: BTreeMap<OpId, OpRow>,
     transfers: BTreeMap<OpId, TransferRow>,
     problems: BTreeMap<Subject, ProblemRow>,
-    held: BTreeMap<HeldId, HeldRow>,
+    recovered: BTreeMap<RecoveredId, RecoveredRow>,
     conflicts: BTreeMap<ConflictId, ConflictRow>,
     dirty: BTreeSet<NodeId>,
     waits: BTreeMap<NodeId, NodeId>,
@@ -63,7 +63,7 @@ enum Undo {
     Op(OpId, Option<OpRow>),
     Transfer(OpId, Option<TransferRow>),
     Problem(Subject, Option<ProblemRow>),
-    Held(HeldId, Option<HeldRow>),
+    Recovered(RecoveredId, Option<RecoveredRow>),
     Conflict(ConflictId, Option<ConflictRow>),
     Dirty(NodeId, bool),
     Wait(NodeId, Option<NodeId>),
@@ -350,11 +350,13 @@ impl MemStore {
                 let old = self.problems.remove(&s);
                 undo.push(Undo::Problem(s, old));
             }
-            Write::PutHeld(h) => {
-                let id = h.id;
-                undo.push(Undo::Held(id, self.held.insert(id, h)));
+            Write::PutRecovered(r) => {
+                let id = r.id;
+                undo.push(Undo::Recovered(id, self.recovered.insert(id, r)));
             }
-            Write::DelHeld(id) => undo.push(Undo::Held(id, self.held.remove(&id))),
+            Write::DelRecovered(id) => {
+                undo.push(Undo::Recovered(id, self.recovered.remove(&id)));
+            }
             Write::PutConflict(c) => {
                 let id = c.id;
                 undo.push(Undo::Conflict(id, self.conflicts.insert(id, c)));
@@ -472,10 +474,10 @@ impl MemStore {
                         None => self.problems.remove(&s),
                     };
                 }
-                Undo::Held(id, v) => {
+                Undo::Recovered(id, v) => {
                     match v {
-                        Some(v) => self.held.insert(id, v),
-                        None => self.held.remove(&id),
+                        Some(v) => self.recovered.insert(id, v),
+                        None => self.recovered.remove(&id),
                     };
                 }
                 Undo::Conflict(id, v) => {
@@ -608,8 +610,8 @@ impl Store for MemStore {
         Ok(self.problems.values().cloned().collect())
     }
 
-    fn held(&self) -> StoreResult<Vec<HeldRow>> {
-        Ok(self.held.values().cloned().collect())
+    fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
+        Ok(self.recovered.values().cloned().collect())
     }
 
     fn conflicts(&self) -> StoreResult<Vec<ConflictRow>> {

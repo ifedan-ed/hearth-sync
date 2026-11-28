@@ -40,7 +40,7 @@ use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
     Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
-    PurgeBasis, RemoteRow, Subject,
+    RemoteRow, Subject,
 };
 
 /// The mount a refusal names as down, with its `Retry-After`, when it is
@@ -540,9 +540,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Drops what the engine held of a mount from Hearth: the remote
-    /// pictures, the bases (and with them the held ids), the operations in
-    /// flight, and the proofs recorded for held files that rested on the
-    /// mount's storage (sync-api.md 6.8; R22 part 2). The disk's pictures
+    /// pictures, the bases (and with them the held ids) and the operations
+    /// in flight (sync-api.md 6.8; R22 part 2). The disk's pictures
     /// stay, so nothing is deleted: every node is planned again from what
     /// is on disk and what Hearth lists.
     ///
@@ -594,25 +593,6 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::PutOp(op));
             } else {
                 batch.push(Write::DelOp(op.id));
-            }
-        }
-        // A recorded proof that bytes held aside are in that storage's
-        // trash, versions or current files is void from now on.
-        let same_storage: std::collections::BTreeSet<MountId> = self
-            .store
-            .mounts()?
-            .into_iter()
-            .filter(|o| o.storage == m.storage)
-            .map(|o| o.id)
-            .collect();
-        for mut h in self.store.held()? {
-            let rests_on_hearth = matches!(
-                h.basis,
-                PurgeBasis::RemoteTrash | PurgeBasis::RemoteVersions | PurgeBasis::RemoteFile
-            );
-            if rests_on_hearth && (h.mount == m.id || same_storage.contains(&h.mount)) {
-                h.basis = PurgeBasis::Unproven;
-                batch.push(Write::PutHeld(h));
             }
         }
         // A folder listing of the mount is not needed any more: whatever

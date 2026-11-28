@@ -151,7 +151,7 @@ fn a_folder_trashed_and_restored_between_two_reads_is_listed() {
     assert_eq!(w.fs.read_file(&["d", "a.txt"]).as_deref(), Some(&b"a"[..]));
     assert_eq!(w.fs.read_file(&["d", "b.txt"]).as_deref(), Some(&b"b"[..]));
     assert!(
-        e.observe().expect("ok").held.is_empty(),
+        e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
         "nothing left the disk"
     );
 }
@@ -185,7 +185,7 @@ fn a_folder_moved_out_and_back_between_two_reads_is_listed() {
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["d", "a.txt"]).as_deref(), Some(&b"a"[..]));
     assert!(
-        e.observe().expect("ok").held.is_empty(),
+        e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
         "nothing left the disk"
     );
 }
@@ -504,7 +504,7 @@ fn a_restore_between_two_pages_of_a_listing_removes_nothing() {
     assert_eq!(w.fs.read_file(&["e.txt"]).as_deref(), Some(&b"e"[..]));
     assert_eq!(w.remote.read_path(&["e.txt"]).as_deref(), Some(&b"e"[..]));
     assert!(
-        e.observe().expect("ok").held.is_empty(),
+        e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
         "nothing left the disk"
     );
     assert_converged(&w, &e);
@@ -780,14 +780,16 @@ fn a_removal_planned_before_the_entry_came_back_is_planned_again() {
         w.fs.read_file(&["a.txt"]).as_deref(),
         Some(&b"new content"[..])
     );
+    // Finding 9's basis under R52 (T10c): the old content is in no current
+    // file and in no version (the mount keeps none, and the restore took it
+    // out of Hearth's trash), so the replace put it in the computer's trash;
+    // nothing rests on a record that it was "a current file" any more.
     assert!(
-        e.observe()
-            .expect("ok")
-            .held
-            .iter()
-            .all(|h| h.basis != crate::tree::PurgeBasis::RemoteFile),
-        "no proof recorded for bytes no current file holds"
+        w.fs.trash.iter().any(|t| t.bytes == b"old content"),
+        "{:?}",
+        w.fs.trash
     );
+    assert!(!w.remote.keeps(&crate::ids::Hash::of(b"old content")));
     assert_nothing_lost(&w, &[b"old content"]);
 }
 

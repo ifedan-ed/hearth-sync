@@ -21,8 +21,6 @@ pub struct Config {
     /// ...and more than this many per thousand of the mount's items (both
     /// must be exceeded; 250 is the plan's quarter).
     pub mass_change_per_mille: u64,
-    /// Days the holding area keeps what sync removed (3.7).
-    pub held_days: u32,
     /// Bytes kept free on the volume besides a download (3.10).
     pub disk_reserve_bytes: u64,
     /// Files up to this size go in one request; larger ones in a session
@@ -88,7 +86,6 @@ impl Config {
                 .collect(),
             mass_change_count: 50,
             mass_change_per_mille: 250,
-            held_days: 7,
             disk_reserve_bytes: 1 << 30,
             small_file_max: 8 << 20,
             chunk_size: 8 << 20,

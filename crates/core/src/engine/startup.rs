@@ -4,8 +4,17 @@
 //!
 //! The order is an invariant: nothing before the hello makes a request,
 //! so a replaced file that waited under its temporary name when the
-//! device stopped is at a real name (its conflict copy's) or in the
-//! holding area before the device asks Hearth anything (R24 (d)).
+//! device stopped is at a real name (its conflict copy's) or taken away
+//! before the device asks Hearth anything (R24 (d)).
+//!
+//! `.hearthsync/recovered/` is the one place of the engine's that keeps a
+//! content (R52): what a crash and a lost database left in the temporary
+//! places, which may be the person's newest work. A file is moved there,
+//! never copied, recorded and listed `recovered`, and never removed by the
+//! engine. A start also moves what an older engine's holding area
+//! (`.hearthsync/held/`) holds into it, listed once, and takes stock of it:
+//! a file the person took away loses its row and listing, and a file with
+//! no row (the database was lost) gets one.
 //!
 //! Recovery looks at the world, never trusts the journal alone. The rule
 //! that keeps it small: an operation is kept across a restart only where
@@ -79,7 +88,11 @@ impl<S: Store> Engine<S> {
         if !self.root_is_ours(env)? {
             return Ok(true);
         }
-        for dir in [layout::engine_dir(), layout::tmp_dir(), layout::held_root()] {
+        for dir in [
+            layout::engine_dir(),
+            layout::tmp_dir(),
+            layout::recovered_dir(),
+        ] {
             match env.fs.mkdir(&dir) {
                 Ok(()) | Err(FsError::Exists) => {}
                 Err(_) => {
@@ -88,8 +101,77 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
+        self.take_stock_of_recovered(env)?;
         self.stage = Stage::Recover;
         Ok(true)
+    }
+
+    /// What `.hearthsync/recovered/` holds, at a start (R52): an older
+    /// engine's holding area is moved into it, each file listed once with
+    /// the original place that area recorded; a row whose file the person
+    /// has taken away goes with its listing; a file there with no row (the
+    /// database was lost since) is recorded and listed. Nothing is ever
+    /// removed or overwritten; a disk call that fails leaves things as they
+    /// are for the next start.
+    fn take_stock_of_recovered(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
+        let rows = self.store.recovered()?;
+        if let Ok(old) = files_below(env, &layout::old_held_dir()) {
+            for (path, _) in old {
+                let row = rows.iter().find(|r| r.place == path);
+                let original = row.map_or_else(|| path.clone(), |r| r.original.clone());
+                self.hold_recovered(
+                    env,
+                    &path,
+                    original,
+                    row.map(|r| r.id),
+                    "kept by an older version of sync in its holding area; moved here",
+                )?;
+            }
+            remove_empty_folders(env, &layout::old_held_dir());
+        }
+        let mut b = Vec::new();
+        for r in self.store.recovered()? {
+            if matches!(env.fs.stat(&r.place), Ok(None)) {
+                b.push(Write::DelRecovered(r.id));
+                b.push(Write::DelProblem(crate::tree::Subject::Path(r.place)));
+            }
+        }
+        self.commit(b)?;
+        let known: std::collections::BTreeSet<crate::names::LocalPath> = self
+            .store
+            .recovered()?
+            .into_iter()
+            .map(|r| r.place)
+            .collect();
+        let Ok(found) = files_below(env, &layout::recovered_dir()) else {
+            return Ok(());
+        };
+        let now = env.clock.now_ns();
+        for (path, meta) in found {
+            if known.contains(&path) {
+                continue;
+            }
+            let id = self.alloc_recovered();
+            let hash = super::scan::read_hash(env, &path, meta.size, self.cfg.range_size).ok();
+            let w = vec![
+                Write::PutRecovered(crate::tree::RecoveredRow {
+                    id,
+                    original: path.clone(),
+                    place: path.clone(),
+                    hash,
+                    size: meta.size,
+                    at_ns: now,
+                }),
+                self.problem_write(
+                    crate::tree::Subject::Path(path),
+                    crate::tree::ProblemKind::Recovered,
+                    "kept by sync after a crash; its record was lost with the database".into(),
+                    now,
+                )?,
+            ];
+            self.commit(w)?;
+        }
+        Ok(())
     }
 
     /// Checks (and on a first start, writes) the root marker and volume.
@@ -263,17 +345,18 @@ impl<S: Store> Engine<S> {
             .find(|o| is_in_window(o) && o.next_try_ns.is_none_or(|t| t <= now)))
     }
 
-    /// Moves a file the engine will not examine further into the holding
-    /// area, never unlinking it (R14, R17, R24 (e)), lists it `recovered`,
-    /// and records it as unproven: it is never emptied without proof that
-    /// Hearth has its bytes. False when it could not be moved (it stays
-    /// where it is, and is found again at the next start).
+    /// Moves a file the engine will not examine further into
+    /// `.hearthsync/recovered/`, never unlinking it (R14, R17, R24 (e),
+    /// R52), records it and lists it `recovered`. `replaces` is the record
+    /// it had before (an older engine's holding area), which the new one
+    /// takes over in the same batch. False when it could not be moved: it
+    /// stays where it is, and is found again at the next start.
     pub(super) fn hold_recovered(
         &mut self,
         env: &mut Env<'_>,
         place: &crate::names::LocalPath,
         original: crate::names::LocalPath,
-        mount: crate::ids::MountId,
+        replaces: Option<crate::ids::RecoveredId>,
         why: &str,
     ) -> EngineResult<bool> {
         let Ok(Some(meta)) = env.fs.stat(place) else {
@@ -282,33 +365,34 @@ impl<S: Store> Engine<S> {
         let Some(name) = place.file_name().cloned() else {
             return Ok(false);
         };
-        let Ok((id, held)) = self.held_place(env, &name) else {
+        let Ok((id, kept)) = self.recovered_place(env, &name) else {
             return Ok(false);
         };
-        if env.fs.rename_noreplace(place, &held).is_err() {
+        if env.fs.rename_noreplace(place, &kept).is_err() {
             return Ok(false);
         }
-        // Flushed before it is recorded held (E28). A failed flush does
-        // not stop the record: the file is in the holding area now, and a
-        // power cut that undoes the rename puts it back at the temp place,
-        // which the next start takes in again as an orphan. Either way it
-        // is kept and listed, never removed.
-        let _ = super::exec::flush_rename(env, place, &held);
+        // Flushed before it is recorded (E28). A failed flush does not stop
+        // the record: the file is in `recovered/` now, and a power cut that
+        // undoes the rename puts it back where it was, which the next start
+        // takes in again. Either way it is kept and listed, never removed.
+        let _ = super::exec::flush_rename(env, place, &kept);
         let now = env.clock.now_ns();
-        let hash = super::scan::read_hash(env, &held, meta.size, self.cfg.range_size).ok();
-        let mut b = vec![Write::PutHeld(crate::tree::HeldRow {
+        let hash = super::scan::read_hash(env, &kept, meta.size, self.cfg.range_size).ok();
+        let mut b = Vec::new();
+        if let Some(old) = replaces {
+            b.push(Write::DelRecovered(old));
+        }
+        b.push(Write::DelProblem(crate::tree::Subject::Path(place.clone())));
+        b.push(Write::PutRecovered(crate::tree::RecoveredRow {
             id,
             original,
-            held: held.clone(),
+            place: kept.clone(),
             hash,
             size: meta.size,
-            reason: crate::tree::HeldReason::Retired,
-            basis: crate::tree::PurgeBasis::Unproven,
-            mount,
             at_ns: now,
-        })];
+        }));
         b.push(self.problem_write(
-            crate::tree::Subject::Path(held),
+            crate::tree::Subject::Path(kept),
             crate::tree::ProblemKind::Recovered,
             why.into(),
             now,
@@ -320,10 +404,10 @@ impl<S: Store> Engine<S> {
     /// A temp file of an operation dropped at recovery held only downloaded
     /// bytes and was removed with it. Any other file in the temp folder is
     /// tied to no operation: it may be a replaced file waiting for its
-    /// check, so it is never unlinked (R14, R17). It goes to the holding
-    /// area, emptied only when Hearth is shown to have its bytes, and is
-    /// listed once. An empty one holds no saved bytes and is removed,
-    /// unlisted (MQ9). Run once after start, when the home mount is known.
+    /// check, so it is never unlinked (R14, R17). It goes to
+    /// `.hearthsync/recovered/`, listed once, and stays there (R52). An
+    /// empty one holds no saved bytes and is removed, unlisted (MQ9). Run
+    /// once after start, when the root is known.
     ///
     /// It stays pending until the temp folder was read and every orphan in
     /// it was moved: until then no download starts (`op_work`), because
@@ -333,14 +417,6 @@ impl<S: Store> Engine<S> {
     /// (R17, R24 (e)). A failed attempt is tried again after a backoff.
     pub(super) fn adopt_orphan_temps(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         let now = env.clock.now_ns();
-        let Some(mount) = self
-            .store
-            .mounts()?
-            .into_iter()
-            .find(|m| m.local_path.is_empty())
-        else {
-            return Ok(());
-        };
         // Only an operation that has begun owns a temp file of this life.
         // One still `Planned` has made none (no download starts while this
         // is pending), so a file under its number is an earlier life's,
@@ -377,8 +453,8 @@ impl<S: Store> Engine<S> {
                 env,
                 &p,
                 p.clone(),
-                mount.id.clone(),
-                "found in the engine's temp folder after a restart; kept in the holding area",
+                None,
+                "found in the engine's temp folder after a restart; kept here",
             )?;
         }
         if all_moved {
@@ -429,5 +505,49 @@ pub(super) fn begun_on_disk(op: &crate::tree::OpRow) -> bool {
         OpKind::DeleteLocal => op.state != OpState::Planned,
         OpKind::MoveLocal => op.state == OpState::Transferring,
         _ => false,
+    }
+}
+
+/// Every file at or below a folder, with its metadata (folders first read
+/// in no promised order; the result sorted by path, so the same disk gives
+/// the same order). `NotFound` when the folder is not there.
+fn files_below(
+    env: &mut Env<'_>,
+    dir: &crate::names::LocalPath,
+) -> crate::fs::FsResult<Vec<(crate::names::LocalPath, crate::fs::Meta)>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.clone()];
+    while let Some(d) = stack.pop() {
+        for e in env.fs.list_dir(&d)? {
+            let p = d.join(&e.name);
+            match e.meta.kind {
+                crate::fs::EntryKind::Folder => stack.push(p),
+                crate::fs::EntryKind::File => out.push((p, e.meta)),
+                _ => {}
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// Removes the empty folders at and below `dir`, deepest first. A folder
+/// that is not empty (something could not be moved) stays; nothing but an
+/// empty folder is ever removed.
+fn remove_empty_folders(env: &mut Env<'_>, dir: &crate::names::LocalPath) {
+    let mut order = Vec::new();
+    let mut stack = vec![dir.clone()];
+    while let Some(d) = stack.pop() {
+        if let Ok(entries) = env.fs.list_dir(&d) {
+            for e in entries {
+                if e.meta.kind == crate::fs::EntryKind::Folder {
+                    stack.push(d.join(&e.name));
+                }
+            }
+        }
+        order.push(d);
+    }
+    for d in order.into_iter().rev() {
+        let _ = env.fs.remove_empty_dir(&d);
     }
 }

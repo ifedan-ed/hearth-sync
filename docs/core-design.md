@@ -11,7 +11,7 @@ docs/observation.md.
     ids, names, ignore      values: typed ids, SHA-256, names and their keys,
                             the corpus of nasty names, gitignore rules
     tree                    the rows: three pictures per node, the journal,
-                            transfers, problems, the holding area
+                            transfers, problems, what was recovered
     store, memstore         the Store interface (reads by index, batches
                             all or nothing) and the in-memory store
     fs, remote, env         the outside world as traits: disk, Hearth,
@@ -485,7 +485,6 @@ links, never through them).
 | `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
 | `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. |
 | `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path (the test kit's fake asserts it). The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
-| `remove_held` | Unlinks one file under `.hearthsync/held`. An implementation refuses any other path. |
 | `move_to_system_trash` | Moves one examined file from the engine's temporary name (`temp`, under `.hearthsync/tmp` or a `.hearthtmp` name; any other path refused) into the computer's own trash, recording `original`, its real path, so the trash shows its real name and folder and Restore puts it back there (freedesktop.org `.trashinfo`; the place macOS and Windows record). Moved, never copied: by a rename on its own volume that replaces nothing in the trash. Durable on return (the trash's record and the file in it flushed, the folder it left flushed). On any error the file is still at `temp`. Never a permanent delete: no trash for the place, or a system that would delete instead of trashing, is `NoTrash` with nothing moved. Returns where the file went (`TrashPlace`, for the person). Any renaming a system needs for the trash to show the real name is the implementation's own. |
 | `free_space` | Bytes this user may still write on the root's volume. |
 
@@ -512,8 +511,8 @@ itself: flush for real (the fake's `sync_*` only check the path);
 answer `RootUnavailable`, not `NotFound`, whenever the root is gone;
 report links and special files as such; compare names as the volume
 does in `rename_noreplace`, `create` and `mkdir`; keep identities across
-`exchange`; refuse `remove_temp` and `remove_held` outside their
-places. The fake's file ids are never reused; a real volume reuses
+`exchange`; refuse `remove_temp` and `move_to_system_trash` outside the
+temporary places. The fake's file ids are never reused; a real volume reuses
 inode numbers after a delete, which the engine's move detection already
 allows for (it also compares size and time, or a folder's known child).
 
@@ -577,9 +576,9 @@ rulings_r20_r41.rs, named after the ruling.
 
 | Ruling | What the engine does |
 | --- | --- |
-| R20 the hash check answers for current files only | Nothing new: a held file without a recorded proof is emptied only when `hashes/have` finds its bytes in a current file of its mount; otherwise it stays. |
+| R20 the hash check answers for current files only | Nothing since R52: there is no holding area to empty, and the engine sends no hash check (R45 moot). |
 | R21 the engine's names, ignored names, folder deletes | Part 1: an engine name on Hearth is listed (`engine_name: ...`) and never downloaded, checked before the ignore list so no list can switch it off; on the device it is counted among the ignored. Part 2: the planner's input leaves out Hearth's side of an entry under an ignored name (it gets a node of its own that is never planned), and the scanner makes no picture for an ignored name on disk; a rename into or out of such a name is then a delete or a creation by the ordinary rows. Part 3: a folder goes from Hearth in one request only when everything the remote picture holds below it is in the base unchanged; otherwise child by child, and a folder kept on Hearth for what the device does not sync is made again on the device and listed `kept_for_ignored` while that lasts. |
-| R22 ids and a restored server | Part 2: after `epoch`, `ahead`, `invalid` (and when the mounts answer shows a new epoch) the mount's remote pictures, bases, held ids and operations are dropped before the listing; the listing is paired with the disk by path and content; where Hearth's hash is unknown the file is downloaded to its temp place and compared before anything is decided; recorded proofs resting on that storage become unproven. Part 3: a creation's answer with a held id, an entry of another kind than held (in any answer), and a 404 the feed does not explain are not applied, the operation is dropped, and the mount (and the mount holding the id) is resynced the same way. Part 4: no 404 removes an entry; the feed is read first and nothing is planned meanwhile. Part 5: a mount is the one held only with the same id, storage and root; otherwise the held one leaves (R6) and the listed one is new. For the home mount the sync root is then synced with the new one as after a lost database. |
+| R22 ids and a restored server | Part 2: after `epoch`, `ahead`, `invalid` (and when the mounts answer shows a new epoch) the mount's remote pictures, bases, held ids and operations are dropped before the listing; the listing is paired with the disk by path and content; where Hearth's hash is unknown the file is downloaded to its temp place and compared before anything is decided. Part 3: a creation's answer with a held id, an entry of another kind than held (in any answer), and a 404 the feed does not explain are not applied, the operation is dropped, and the mount (and the mount holding the id) is resynced the same way. Part 4: no 404 removes an entry; the feed is read first and nothing is planned meanwhile. Part 5: a mount is the one held only with the same id, storage and root; otherwise the held one leaves (R6) and the listed one is new. For the home mount the sync root is then synced with the new one as after a lost database. |
 | R23 numbers never cross storages | A node arriving from another mount takes the arriving state and number whatever it held (rule 4); a folder arriving so is listed. |
 | R24 the replaced file's window | The swap and the check of what it replaced are one step. A check the disk refuses is retried before anything else, a request and the wait included. After a crash the check is finished before the hello. An operation in the window leaves the journal only when nothing is under its temporary name. |
 | R25 what a settled device sends | A network change reads nothing; it only brings retries forward. The wait is not sent while a retry time has not come. |
@@ -592,7 +591,7 @@ rulings_r20_r41.rs, named after the ruling.
 | R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` is listed as a refusal by the engine like any request it got wrong; the host that signs in sees it first. |
 | R35 `owner` | `MountInfo::owner` is kept on the mount row and compared for equality only: after a 507, uploads to mounts with that owner are listed as waiting without being sent, until the slow timer tries one or an upload for that owner succeeds. `owner_name` is only shown (`MountView::owner_name`). |
 | R36 events | `Event::RemoteHint` carries nothing. |
-| R37 a change of kind; the trash basis | "Hearth's trash has it" is recorded for a held file only when a `trashed` marker took its entry (the base keeps that id until the entry is back). A changed `type` is R22 part 3. |
+| R37 a change of kind; the trash basis | "Hearth's trash has it" is known only from a `trashed` marker that took the entry (the base keeps that id until the entry is back): then the device's copy is removed; any other removal goes to the computer's trash (R52). A changed `type` is R22 part 3. |
 | R38 `replace.ifHash` | HTTP passes `failed` through as text; the engine plans again for any 412. It sends no `replace`. |
 | R39 times on S3 | Nothing: the engine records the answer's `mtime`. |
 | R40 a create whose folder moved | Nothing: the answer's entry says where the file is, and the feed says where the folder is. |

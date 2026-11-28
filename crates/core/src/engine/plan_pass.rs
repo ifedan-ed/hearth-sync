@@ -1,6 +1,6 @@
-//! A planning pass over the dirty nodes, the guards around it (the root
-//! marker before deletions, the mass-change pause), and the holding area's
-//! trimming (docs/sync.md 3.5, 3.7, 3.11).
+//! A planning pass over the dirty nodes and the guards around it (the root
+//! marker before deletions, the mass-change pause): docs/sync.md 3.5,
+//! 3.11.
 //!
 //! What this module keeps true:
 //!
@@ -17,12 +17,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineResult, PauseReason};
 use crate::env::Env;
-use crate::fs::layout;
 use crate::ids::{MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
-use crate::store::{MetaKey, Store, Write};
-use crate::tree::{MassCountRow, OpKind, OpRow, OpState, ProblemKind, PurgeBasis, Subject};
+use crate::store::{Store, Write};
+use crate::tree::{MassCountRow, OpKind, OpRow, OpState, ProblemKind, Subject};
 use crate::view;
 
 /// Whether an operation may only run while the sync root is the one set
@@ -663,64 +662,5 @@ impl<S: Store> Engine<S> {
             stack.extend(self.store.remote_children(&r.id)?);
         }
         Ok(files)
-    }
-
-    /// Empties one holding-area entry whose days are over, when its bytes
-    /// are proven to exist elsewhere (3.7). At most one per step; checked
-    /// at most once an hour.
-    pub(super) fn purge_held(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
-        let last: i64 = self
-            .store
-            .meta(MetaKey::LastPurge)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        // Short of space, the age does not wait (R12); the proof always
-        // does: what is not known to exist elsewhere is never emptied.
-        let low = env
-            .fs
-            .free_space()
-            .is_ok_and(|f| f < self.cfg.disk_reserve_bytes);
-        if now - last < super::secs(if low { 60 } else { 3600 }) {
-            return Ok(false);
-        }
-        let keep_ns = super::secs(u64::from(self.cfg.held_days) * 86_400);
-        for h in self.store.held()? {
-            if !low && h.at_ns.saturating_add(keep_ns) > now {
-                continue;
-            }
-            let proven = match h.basis {
-                PurgeBasis::RemoteTrash
-                | PurgeBasis::RemoteVersions
-                | PurgeBasis::RemoteFile
-                | PurgeBasis::IdenticalReplacement => true,
-                PurgeBasis::Unproven => match h.hash {
-                    Some(hash) if self.hello.as_ref().is_some_and(|x| x.has("hashes")) => env
-                        .remote
-                        .hashes_have(&h.mount, &[hash])
-                        .map(|v| v.iter().any(|x| x.hash == hash))
-                        .unwrap_or(false),
-                    _ => false,
-                },
-            };
-            if !proven {
-                continue;
-            }
-            match env.fs.remove_held(&h.held) {
-                Ok(()) | Err(crate::fs::FsError::NotFound) => {}
-                Err(_) => continue,
-            }
-            if let Some(dir) = h.held.parent()
-                && dir != layout::held_root()
-            {
-                let _ = env.fs.remove_empty_dir(&dir);
-            }
-            self.commit(vec![
-                Write::DelHeld(h.id),
-                Write::DelProblem(crate::tree::Subject::Path(h.held.clone())),
-            ])?;
-            return Ok(true);
-        }
-        self.commit(vec![Write::PutMeta(MetaKey::LastPurge, now.to_string())])?;
-        Ok(false)
     }
 }

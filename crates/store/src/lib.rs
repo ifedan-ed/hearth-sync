@@ -43,8 +43,8 @@ use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use hearth_sync_core::tree::{
-    ConflictRow, FolderListRow, HeldRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    Side, TransferRow,
+    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    RecoveredRow, Side, TransferRow,
 };
 
 use codec::*;
@@ -235,8 +235,10 @@ impl SqliteStore {
                     params![k, b],
                 )
             }
-            Write::PutHeld(h) => put_held(tx, h),
-            Write::DelHeld(id) => Self::exec(tx, "DELETE FROM held WHERE id = ?1", [id.0 as i64]),
+            Write::PutRecovered(r) => put_recovered(tx, r),
+            Write::DelRecovered(id) => {
+                Self::exec(tx, "DELETE FROM recovered WHERE id = ?1", [id.0 as i64])
+            }
             Write::PutConflict(c) => put_conflict(tx, c),
             Write::MarkDirty(n) => {
                 if Self::need_node(tx, *n).is_err() {
@@ -472,12 +474,14 @@ impl Store for SqliteStore {
         Ok(v)
     }
 
-    fn held(&self) -> StoreResult<Vec<HeldRow>> {
+    fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
         let mut st = self
             .conn
-            .prepare_cached(&format!("SELECT {HELD_COLS} FROM held ORDER BY id"))
+            .prepare_cached(&format!(
+                "SELECT {RECOVERED_COLS} FROM recovered ORDER BY id"
+            ))
             .map_err(sql_err)?;
-        let rows = st.query_map([], read_held).map_err(sql_err)?;
+        let rows = st.query_map([], read_recovered).map_err(sql_err)?;
         let mut v = Vec::new();
         for r in rows {
             v.push(r.map_err(sql_err)??);

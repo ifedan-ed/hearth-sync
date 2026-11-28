@@ -47,7 +47,7 @@ use std::fmt;
 
 use crate::config::{Config, ConfigError};
 use crate::env::Env;
-use crate::ids::{ConflictId, HeldId, MountId, NodeId, OpId, RemoteId};
+use crate::ids::{ConflictId, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::ignore::IgnoreRules;
 use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
@@ -199,7 +199,7 @@ enum Stage {
 pub(super) struct Counters {
     pub(super) node: u64,
     op: u64,
-    held: u64,
+    recovered: u64,
     conflict: u64,
     round: u64,
     generation: u64,
@@ -522,9 +522,6 @@ impl<S: Store> Engine<S> {
         if self.op_work(env, now)? {
             return Ok(true);
         }
-        if self.purge_held(env, now)? {
-            return Ok(true);
-        }
         Ok(false)
     }
 
@@ -655,7 +652,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Stops syncing a folder (3.13): what is on disk and synced leaves
-    /// through the holding area; nothing is deleted on Hearth.
+    /// the device (a current file on Hearth holds it, so it is removed, as
+    /// R52 has it); nothing is deleted on Hearth.
     pub fn unselect(&mut self, folder: NodeId) -> EngineResult<()> {
         let mut b = vec![Write::Unselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
@@ -854,7 +852,10 @@ impl<S: Store> Engine<S> {
         if self.ids.changed {
             batch.push(Write::PutMeta(MetaKey::NextNode, self.ids.node.to_string()));
             batch.push(Write::PutMeta(MetaKey::NextOp, self.ids.op.to_string()));
-            batch.push(Write::PutMeta(MetaKey::NextHeld, self.ids.held.to_string()));
+            batch.push(Write::PutMeta(
+                MetaKey::NextRecovered,
+                self.ids.recovered.to_string(),
+            ));
             batch.push(Write::PutMeta(
                 MetaKey::NextConflict,
                 self.ids.conflict.to_string(),
@@ -886,7 +887,7 @@ impl<S: Store> Engine<S> {
         self.ids = Counters {
             node: get(&self.store, MetaKey::NextNode)?,
             op: get(&self.store, MetaKey::NextOp)?,
-            held: get(&self.store, MetaKey::NextHeld)?,
+            recovered: get(&self.store, MetaKey::NextRecovered)?,
             conflict: get(&self.store, MetaKey::NextConflict)?,
             round: get(&self.store, MetaKey::FeedRound)?,
             generation: get(&self.store, MetaKey::NextGeneration)?,
@@ -909,9 +910,9 @@ impl<S: Store> Engine<S> {
         n
     }
 
-    fn alloc_held(&mut self) -> HeldId {
-        let n = HeldId(self.ids.held);
-        self.ids.held += 1;
+    fn alloc_recovered(&mut self) -> RecoveredId {
+        let n = RecoveredId(self.ids.recovered);
+        self.ids.recovered += 1;
         self.ids.changed = true;
         n
     }

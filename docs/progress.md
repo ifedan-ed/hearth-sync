@@ -2,6 +2,47 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: R52 (2), the holding area retired; `.hearthsync/recovered/` (core-fix)
+
+- Devices keep no copies of their own: the holding area is gone with
+  everything that served it: `HeldRow`, `HeldReason`, `PurgeBasis`,
+  `HeldId`, `Store::held`, `Write::PutHeld`/`DelHeld`, `Fs::remove_held`,
+  `purge_held` and its hourly hash checks (R45 moot; finding 13 gone with
+  it), the voiding of recorded proofs at a resync (R22's last part, R48's
+  last point), `Config::held_days`, `MetaKey::NextHeld` and `LastPurge`.
+  Findings 4 (the `RemoteFile` basis) and 12 (version 1's flag-based
+  bases) are moot: no basis is recorded any more.
+- `.hearthsync/recovered/` is the one place of the engine's that keeps a
+  content: the orphans a crash and a lost database leave in the
+  temporary places (R17, R24 (e); MQ9's file with bytes goes there),
+  recorded in a `recovered` table (`RecoveredRow`, `Store::recovered`,
+  `Write::PutRecovered`/`DelRecovered`, `observe::RecoveredView`,
+  `Observation::recovered`), listed `recovered`, never removed by the
+  engine. At each start (`take_stock_of_recovered`): an old
+  `.hearthsync/held/` is moved into it with the original places its rows
+  recorded, each listed once, the emptied folders removed; a row whose
+  file the person took away goes with its listing; a file with no row
+  (a lost database) is recorded and listed.
+- Schema 5: `recovered` made from `held`'s rows (original place kept),
+  `held` dropped, the id counter's key renamed, the trimming time
+  dropped. The migration test opens a version 1 database with a `held`
+  row and its meta keys (finding 12's request); the version 3 test builds
+  a true version 3 database.
+- AGENTS.md's I1 is now the model author's wording with one sentence
+  added from the plan (a file waiting under the temporary names for its
+  check is still on the device, R17); I2 as in the previous commit.
+- Tests: `r52::r52_held_migrated` (held-migrated) and
+  `r52_recovered_follows_what_the_person_does_with_it`; the older R17 and
+  R24 double-fault tests now find the file in `recovered/`; finding 9's
+  test (`a_removal_planned_before_the_entry_came_back_is_planned_again`,
+  T10c's scene) asks that the old content is in the computer's trash.
+
+For the owners of crates/fs, crates/remote and crates/sim: `Fs::
+remove_held` is gone; `layout::held_root` is now `layout::old_held_dir`
+(read once at a start) beside `layout::recovered_dir`; the observation's
+`held: Vec<HeldView>` is `recovered: Vec<RecoveredView>`; `ids::HeldId`
+is `ids::RecoveredId`; `Config::held_days` is gone.
+
 ## 2026-11-28, night: R52 (1), what sync takes away is examined, and trashed where Hearth keeps nothing (core-fix)
 
 Built against the plan at Hearth 4f31298d (R52, 3.7) and the lead's

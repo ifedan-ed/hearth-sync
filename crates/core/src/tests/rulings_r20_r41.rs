@@ -272,7 +272,7 @@ fn r21_a_rule_added_drops_the_node_and_touches_neither_side() {
         "{busy:?}"
     );
     let o = obs(&e);
-    assert!(o.held.is_empty());
+    assert!(o.recovered.is_empty() && w.fs.trash.is_empty());
     assert!(
         o.nodes
             .iter()
@@ -327,7 +327,10 @@ fn r22_a_changed_epoch_resyncs_the_mount_without_its_base() {
     let copies = conflict_copies(&w);
     assert_eq!(copies.len(), 1, "{:?}", copies.keys());
     assert!(copies.values().any(|b| b == b"edited after the backup"));
-    assert!(obs(&e).held.is_empty(), "nothing went to the holding area");
+    assert!(
+        obs(&e).recovered.is_empty() && w.fs.trash.is_empty(),
+        "nothing went to the holding area"
+    );
 }
 
 /// R22 part 2: what the device held of the mount is dropped when the
@@ -438,7 +441,7 @@ fn r22_an_entry_of_another_kind_than_held_is_not_applied() {
     let before = w.remote.log.len();
     run(&mut w, &mut e);
     assert!(count(&w, before, "tree") >= 1, "the mount is resynced");
-    assert!(obs(&e).held.is_empty());
+    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
     assert!(
         w.fs.user_files().values().any(|b| b == b"a file"),
         "the device's file is still at a real name: {:?}",
@@ -476,7 +479,7 @@ fn r22_a_404_the_feed_does_not_explain_deletes_nothing() {
         w.remote.read_path(&["a.txt"]).as_deref(),
         Some(&b"edited here"[..])
     );
-    assert!(obs(&e).held.is_empty());
+    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
     assert_converged(&w, &e);
 }
 
@@ -585,7 +588,7 @@ fn r22_a_mount_with_another_root_under_a_held_id_is_another_mount() {
         "{:#?}",
         o.problems
     );
-    assert!(o.held.is_empty());
+    assert!(o.recovered.is_empty() && w.fs.trash.is_empty());
 }
 
 /// R22 part 5 for the home mount: under another root it is synced with
@@ -598,7 +601,7 @@ fn r22_the_home_mount_under_another_root_is_resynced_by_content() {
     run(&mut w, &mut e);
     assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"a"[..]));
     assert_eq!(w.remote.read_path(&["b.txt"]).as_deref(), Some(&b"b"[..]));
-    assert!(obs(&e).held.is_empty());
+    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
     assert_eq!(local_names(&w).len(), 2);
 }
 
@@ -1535,7 +1538,7 @@ fn e6_a_share_that_leaves_and_returns_is_synced_again() {
         w.fs.read_file(&["Team", "new"]).as_deref(),
         Some(&b"made here"[..])
     );
-    assert!(o.held.is_empty());
+    assert!(o.recovered.is_empty() && w.fs.trash.is_empty());
     // The listing survives the slow timer's retry and a restart.
     w.clock.advance(3601 * 1_000_000_000);
     settle(&mut w, &mut e);
@@ -1818,7 +1821,7 @@ fn regression_a_hint_in_one_of_two_folders_that_swapped_names_is_not_lost() {
     );
     assert_eq!(count(&w, before, "move"), 3, "aside, across, back");
     assert!(obs(&e).problems.is_empty(), "{:?}", obs(&e).problems);
-    assert!(obs(&e).held.is_empty());
+    assert!(obs(&e).recovered.is_empty() && w.fs.trash.is_empty());
 }
 
 // ----- R27: what a refusal's entry may be used for -----
