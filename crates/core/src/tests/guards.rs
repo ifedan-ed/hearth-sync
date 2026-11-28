@@ -16,10 +16,11 @@ fn a_missing_root_is_never_everything_deleted() {
     w.fs.set_root_present(false);
     e.notify(Event::WatcherOverflow);
     let before = w.remote.log.len();
+    let at_start = e.observe().expect("ok");
     let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
     assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
     let obs = e.observe().expect("ok");
-    assert!(guarantees::i6_no_deletion_from_missing_root(&obs, false).is_empty());
+    assert!(guarantees::i6_no_deletion_from_missing_root(&at_start, &obs, false).is_empty());
     assert!(
         !w.remote
             .busy_requests_since(before)
@@ -146,29 +147,6 @@ fn cursor_retention_expiry_resyncs_by_listing() {
 }
 
 #[test]
-fn the_holding_area_is_emptied_after_its_days_only_with_proof() {
-    let (mut w, mut e) = synced(76, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    w.remote.client_delete(&["a.txt"]);
-    e.notify(Event::RemoteHint);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 1);
-    // Six days later: still held.
-    w.clock.advance(6 * 86_400 * 1_000_000_000);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 1);
-    // Eight days: emptied (the delete went to Hearth's trash).
-    w.clock.advance(2 * 86_400 * 1_000_000_000);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 0);
-    assert!(
-        !w.fs
-            .files()
-            .iter()
-            .any(|f| f.path.display().starts_with(".hearthsync/held/") && f.hash == Hash::of(b"a"))
-    );
-}
-
-#[test]
 fn a_locked_file_is_listed_and_blocks_nothing_else() {
     let (mut w, mut e) = synced(
         77,
@@ -212,7 +190,7 @@ fn lost_answers_never_duplicate_a_file() {
 }
 
 #[test]
-fn unselecting_a_folder_takes_it_off_the_disk_through_the_holding_area() {
+fn unselecting_a_folder_takes_it_off_the_disk_keeping_no_copy() {
     let (mut w, mut e) = synced(
         79,
         VolumeRules::LINUX,
@@ -233,6 +211,9 @@ fn unselecting_a_folder_takes_it_off_the_disk_through_the_holding_area() {
         w.remote.read_path(&["big", "x"]).is_some(),
         "nothing deleted on Hearth"
     );
+    // R52: a current file on Hearth holds it, so the device keeps nothing.
+    assert!(w.fs.trash.is_empty());
+    assert!(!w.fs.files().iter().any(|f| f.hash == Hash::of(b"x")));
     assert_nothing_lost(&w, &[b"x"]);
     e.reselect(big).expect("ok");
     settle(&mut w, &mut e);

@@ -11,7 +11,7 @@ docs/observation.md.
     ids, names, ignore      values: typed ids, SHA-256, names and their keys,
                             the corpus of nasty names, gitignore rules
     tree                    the rows: three pictures per node, the journal,
-                            transfers, problems, the holding area
+                            transfers, problems, what was recovered
     store, memstore         the Store interface (reads by index, batches
                             all or nothing) and the in-memory store
     fs, remote, env         the outside world as traits: disk, Hearth,
@@ -102,6 +102,12 @@ the cell into its first step and checks that step's preconditions:
 - the target folder exists on that side, else wait for that folder;
 - the name is free on that side, or its holder leaves (wait for it), or
   Hearth keeps the name and the local item steps aside as a conflict copy;
+  a holder gone from the disk leaves Hearth's name only when its delete
+  will be sent: the mount allows deletes and, for a folder, nothing below
+  it on Hearth survives (E10); with no base on either side, a name pairs
+  with the entry of exactly that name first and with one of the same
+  name under the volume's rules only when none has it exactly, on both
+  sides alike (R42);
 - the device can hold Hearth's name, Hearth accepts the local name;
 - the mount's rights allow the write, else the read-only rows of 3.5;
 - no cycle (Hearth's move wins, the local one is undone);
@@ -137,7 +143,10 @@ yet; until it is, a refusal in the middle leaves the member under the
 transient name and the rest is planned again from the three trees.
 
 A node that cannot go yet is parked with the node it waits for (its
-folder, a name's holder). The batch that changes that node wakes it, in
+folder, a name's holder). One that waits, directly or through other
+parked nodes, for a listed item is inside that listing and is not listed
+again (`inside_listed`); only a wait that nothing listed, in flight or
+missing explains is listed `Stuck`, as a fault. The batch that changes that node wakes it, in
 the same transaction. Parked nodes are not read by later passes, so a
 first sync of a million files does not plan the waiting ones again after
 every completed download.
@@ -158,13 +167,25 @@ every completed download.
   planned left to do, nothing dirty) or the person approved that mount
   and side. A pass is cut at `max_ops_in_flight` operations, so a count
   of one pass would never reach a quarter of a mount four times that
-  size; the count of every pass since the counting began does. The
-  denominator is the mount's synced files when the count first passes
-  the absolute threshold, kept until the counting ends. An approval
-  covers exactly the counts shown; the counting of those mounts and
-  sides then starts again, so between two confirmations no more than the
-  thresholds is removed or replaced. An operation dropped at a restart
-  and planned again is counted twice: the guard can only ask sooner.
+  size; the count of every pass since the counting began does. Each item
+  is counted once (E31): the items counted are kept with the count
+  (`Write::PutMassCounted`, schema 4), so an item planned again after a
+  refusal, a restart or a resync is not counted again; a folder's delete
+  on Hearth counts the files below it. The denominator is taken when the
+  count first passes the absolute threshold: the mount's synced files
+  then and the counted items no longer among them, kept until the
+  counting ends (raised only by an item that became a file since), so
+  the count never exceeds the mount's files. An approval covers exactly
+  the counts shown; the number of those mounts and sides then starts
+  again from zero, and what was approved is not counted again before the
+  next settle, so between two confirmations no more than the thresholds
+  is removed or replaced. The pause comes before the plan's first
+  removal (R1, R52): the first pass of a counting period that is cut at
+  the budget with something to count plans every other dirty node too,
+  for the count alone, before it journals anything; a mass change larger
+  than one pass is asked about before any of it runs. The cost is one
+  more planning of the dirty nodes per counting period, and only when
+  removals or overwrites are among them.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies
@@ -213,9 +234,43 @@ the disk) is the item listed `HashMismatch`; the count starts again when
 the content changes on either side, and the slow timer tries a listed
 item again. The count is in memory: a restart costs a few more tries.
 
+An operation leaves the journal only once everything it did on disk is
+durable, the removal of its temp file included (E29): a download given
+up before its swap removes its temp file and flushes the temp folder
+first (`exec::remove_temp_durably`). When that fails, the operation stays
+as `Aborting`, which for a download means "only its temp file to clear",
+and is tried again after the backoff (`step_clear_temp`); its listing, if
+it was given up for one, follows the clearing, as an upload's follows
+R26's abort. Otherwise a cut of the disk alone brings the temp file back
+with no operation naming it, and the next start lists it `recovered`.
+At a start, a temp file no operation names that is empty holds no saved
+bytes and is removed, unlisted (MQ9); one with bytes is kept and listed.
+
 From a download's swap to the check of what it replaced (R24), the step
 runs whatever Hearth's picture became meanwhile: a change there sends a
 download back to the planner only before its swap.
+
+Taking a file away (3.7, R52). A removal from the disk takes the path of
+a replace without the new file: `Planned` (the look: the local picture,
+the base and Hearth's side as planned), `Swapping` (written before the
+rename to `.hearthsync/tmp/<op id>`), `Swapped` (examined there in the
+same step: anything but the synced content, or a Hearth side no longer
+the one planned on, goes back to its name, or beside it as a conflict
+copy when the name was taken, and the node is planned again). Both the
+download and the removal are in R24's window while something
+unexamined is under the temporary name; a single fault there keeps the
+file under that name and tries again, never moving it elsewhere. The
+synced content is then removed where Hearth keeps it (a replace on a
+mount with versions or by an identical content; a removal whose entry
+left by a `trashed` marker, R37, or whose entry's current file holds the
+same content) and otherwise moved to the computer's trash, as the
+journalled state `Trashing`. A refusal of the trash undoes the step
+(`Restoring`: a removal's file renamed back, written down first; a
+replace swapped back and the downloaded file dropped), and the item is
+listed `no_trash` until it or Hearth's side changes, or the person
+chooses Remove, after which that one removal unlinks. A trash fault that
+passes (I/O) is retried with the backoff; what waits meanwhile is the
+synced content.
 
 A pass that ends in a change of the store alone (a `Record`: a split, a
 merge, an agreement) commits the decisions it made before that record
@@ -373,7 +428,10 @@ facts: the engine looks for itself.
 - `Paused(reason)`: nothing changes anywhere until the host calls the
   matching method: `resume()` after the cause is gone (`RootUnavailable`:
   the disk is back; `SignedOut`, also for a removed device,
-  R32: connected again; `ClientRefused`; `ApiVersion`),
+  R32: connected again; `ClientRefused`; `ApiVersion`;
+  `TempFolderUnreadable(why)`: `.hearthsync/tmp` could not be read at a
+  start, and what an earlier life left in it may be the person's replaced
+  file, so nothing syncs until it is read, finding 10),
   `approve_mass_change(token)`, `confirm_new_instance()`,
   `confirm_replaced_root(env)`. A paused engine answers `Paused` to
   every `step` and sends nothing.
@@ -434,9 +492,9 @@ links, never through them).
 | `sync_dir` | The folder's entries on stable storage (nothing to do where the system has no such call). |
 | `rename_noreplace` | Atomic. `Exists` when the target name is taken, under whatever the volume holds as the same name. Works for files and folders, between any two folders under the root (the holding area included). `NotFound` when the source or the target's folder is missing. The engine never asks it to rename an item onto another spelling of its own name; it goes through a temp name for that. |
 | `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
-| `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. |
-| `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path. |
-| `remove_held` | Unlinks one file under `.hearthsync/held`. An implementation refuses any other path. |
+| `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. A removal is committed with the folder it left: the engine flushes that folder (`sync_dir`) before it forgets the removed folder's node, so `sync_dir` must make it durable. |
+| `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path (the test kit's fake asserts it). The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
+| `move_to_system_trash` | Moves one examined file from the engine's temporary name (`temp`, under `.hearthsync/tmp` or a `.hearthtmp` name; any other path refused) into the computer's own trash, recording `original`, its real path, so the trash shows its real name and folder and Restore puts it back there (freedesktop.org `.trashinfo`; the place macOS and Windows record). Moved, never copied: by a rename on its own volume that replaces nothing in the trash. Durable on return (the trash's record and the file in it flushed, the folder it left flushed). On any error the file is still at `temp`. Never a permanent delete: no trash for the place, or a system that would delete instead of trashing, is `NoTrash` with nothing moved. Returns where the file went (`TrashPlace`, for the person). Any renaming a system needs for the trash to show the real name is the implementation's own. |
 | `free_space` | Bytes this user may still write on the root's volume. |
 
 `Meta`: `file_id` is the volume's own identity of the item (volume and
@@ -454,14 +512,16 @@ Errors by class, which is what the engine acts on:
 | `InUse`, `Io(text)` | a sharing violation; anything else, with the system's words | tries again with backoff |
 | `NoSpace` | disk or quota full | the item waits for space, listed `NoSpace`; the engine goes on |
 | `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
+| `NoTrash(text)` | `move_to_system_trash` only: the computer has no trash for this place | undoes the step (the file back at its name; a replace swapped back) and lists the item `no_trash`, until a change or the person's Remove (`Engine::remove_without_trash`) |
+| `CrossVolume` | a rename or exchange between two volumes (EXDEV) | lists the item `OtherVolume` and leaves it where it is (I10) |
 
 What the test kit's fake disk does silently and a real one must do
 itself: flush for real (the fake's `sync_*` only check the path);
 answer `RootUnavailable`, not `NotFound`, whenever the root is gone;
 report links and special files as such; compare names as the volume
 does in `rename_noreplace`, `create` and `mkdir`; keep identities across
-`exchange`; refuse `remove_temp` and `remove_held` outside their
-places. The fake's file ids are never reused; a real volume reuses
+`exchange`; refuse `remove_temp` and `move_to_system_trash` outside the
+temporary places. The fake's file ids are never reused; a real volume reuses
 inode numbers after a delete, which the engine's move detection already
 allows for (it also compares size and time, or a folder's known child).
 
@@ -525,9 +585,9 @@ rulings_r20_r41.rs, named after the ruling.
 
 | Ruling | What the engine does |
 | --- | --- |
-| R20 the hash check answers for current files only | Nothing new: a held file without a recorded proof is emptied only when `hashes/have` finds its bytes in a current file of its mount; otherwise it stays. |
+| R20 the hash check answers for current files only | Nothing since R52: there is no holding area to empty, and the engine sends no hash check (R45 moot). |
 | R21 the engine's names, ignored names, folder deletes | Part 1: an engine name on Hearth is listed (`engine_name: ...`) and never downloaded, checked before the ignore list so no list can switch it off; on the device it is counted among the ignored. Part 2: the planner's input leaves out Hearth's side of an entry under an ignored name (it gets a node of its own that is never planned), and the scanner makes no picture for an ignored name on disk; a rename into or out of such a name is then a delete or a creation by the ordinary rows. Part 3: a folder goes from Hearth in one request only when everything the remote picture holds below it is in the base unchanged; otherwise child by child, and a folder kept on Hearth for what the device does not sync is made again on the device and listed `kept_for_ignored` while that lasts. |
-| R22 ids and a restored server | Part 2: after `epoch`, `ahead`, `invalid` (and when the mounts answer shows a new epoch) the mount's remote pictures, bases, held ids and operations are dropped before the listing; the listing is paired with the disk by path and content; where Hearth's hash is unknown the file is downloaded to its temp place and compared before anything is decided; recorded proofs resting on that storage become unproven. Part 3: a creation's answer with a held id, an entry of another kind than held (in any answer), and a 404 the feed does not explain are not applied, the operation is dropped, and the mount (and the mount holding the id) is resynced the same way. Part 4: no 404 removes an entry; the feed is read first and nothing is planned meanwhile. Part 5: a mount is the one held only with the same id, storage and root; otherwise the held one leaves (R6) and the listed one is new. For the home mount the sync root is then synced with the new one as after a lost database. |
+| R22 ids and a restored server | Part 2: after `epoch`, `ahead`, `invalid` (and when the mounts answer shows a new epoch) the mount's remote pictures, bases, held ids and operations are dropped before the listing; the listing is paired with the disk by path and content; where Hearth's hash is unknown the file is downloaded to its temp place and compared before anything is decided. Part 3: a creation's answer with a held id, an entry of another kind than held (in any answer), and a 404 the feed does not explain are not applied, the operation is dropped, and the mount (and the mount holding the id) is resynced the same way. Part 4: no 404 removes an entry; the feed is read first and nothing is planned meanwhile. Part 5: a mount is the one held only with the same id, storage and root; otherwise the held one leaves (R6) and the listed one is new. For the home mount the sync root is then synced with the new one as after a lost database. |
 | R23 numbers never cross storages | A node arriving from another mount takes the arriving state and number whatever it held (rule 4); a folder arriving so is listed. |
 | R24 the replaced file's window | The swap and the check of what it replaced are one step. A check the disk refuses is retried before anything else, a request and the wait included. After a crash the check is finished before the hello. An operation in the window leaves the journal only when nothing is under its temporary name. |
 | R25 what a settled device sends | A network change reads nothing; it only brings retries forward. The wait is not sent while a retry time has not come. |
@@ -540,7 +600,7 @@ rulings_r20_r41.rs, named after the ruling.
 | R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` is listed as a refusal by the engine like any request it got wrong; the host that signs in sees it first. |
 | R35 `owner` | `MountInfo::owner` is kept on the mount row and compared for equality only: after a 507, uploads to mounts with that owner are listed as waiting without being sent, until the slow timer tries one or an upload for that owner succeeds. `owner_name` is only shown (`MountView::owner_name`). |
 | R36 events | `Event::RemoteHint` carries nothing. |
-| R37 a change of kind; the trash basis | "Hearth's trash has it" is recorded for a held file only when a `trashed` marker took its entry (the base keeps that id until the entry is back). A changed `type` is R22 part 3. |
+| R37 a change of kind; the trash basis | "Hearth's trash has it" is known only from a `trashed` marker that took the entry (the base keeps that id until the entry is back): then the device's copy is removed; any other removal goes to the computer's trash (R52). A changed `type` is R22 part 3. |
 | R38 `replace.ifHash` | HTTP passes `failed` through as text; the engine plans again for any 412. It sends no `replace`. |
 | R39 times on S3 | Nothing: the engine records the answer's `mtime`. |
 | R40 a create whose folder moved | Nothing: the answer's entry says where the file is, and the feed says where the folder is. |

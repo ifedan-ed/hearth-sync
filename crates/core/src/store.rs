@@ -20,8 +20,8 @@ use std::fmt;
 use crate::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use crate::names::NameKey;
 use crate::tree::{
-    ConflictRow, FolderListRow, HeldRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow,
-    ProblemRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    RecoveredRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
 };
 
 #[cfg(any(test, feature = "testkit"))]
@@ -45,8 +45,8 @@ pub enum MetaKey {
     NextNode,
     /// The next operation id to give.
     NextOp,
-    /// The next holding-area id to give.
-    NextHeld,
+    /// The next recovered file's id to give.
+    NextRecovered,
     /// The next conflict record id to give.
     NextConflict,
     /// The feed round counter (contract 6.6 rule 7).
@@ -55,15 +55,13 @@ pub enum MetaKey {
     NextGeneration,
     /// The ignore rules, one per line.
     IgnoreRules,
-    /// When the holding area was last trimmed (ns).
-    LastPurge,
     /// The node of the sync root, kept across a forgotten instance.
     RootNode,
 }
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 14] = [
+    pub const ALL: [MetaKey; 13] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::Volume,
@@ -71,12 +69,11 @@ impl MetaKey {
         MetaKey::MountsTag,
         MetaKey::NextNode,
         MetaKey::NextOp,
-        MetaKey::NextHeld,
+        MetaKey::NextRecovered,
         MetaKey::NextConflict,
         MetaKey::FeedRound,
         MetaKey::NextGeneration,
         MetaKey::IgnoreRules,
-        MetaKey::LastPurge,
         MetaKey::RootNode,
     ];
 
@@ -90,12 +87,11 @@ impl MetaKey {
             MetaKey::MountsTag => "mounts_tag",
             MetaKey::NextNode => "next_node",
             MetaKey::NextOp => "next_op",
-            MetaKey::NextHeld => "next_held",
+            MetaKey::NextRecovered => "next_recovered",
             MetaKey::NextConflict => "next_conflict",
             MetaKey::FeedRound => "feed_round",
             MetaKey::NextGeneration => "next_generation",
             MetaKey::IgnoreRules => "ignore_rules",
-            MetaKey::LastPurge => "last_purge",
             MetaKey::RootNode => "root_node",
         }
     }
@@ -141,10 +137,10 @@ pub enum Write {
     PutProblem(ProblemRow),
     /// Remove a problem.
     DelProblem(Subject),
-    /// Insert or replace a holding-area entry.
-    PutHeld(HeldRow),
-    /// Remove a holding-area entry (it was emptied).
-    DelHeld(crate::ids::HeldId),
+    /// Insert or replace a recovered file's record.
+    PutRecovered(RecoveredRow),
+    /// Remove a recovered file's record (the person took the file away).
+    DelRecovered(crate::ids::RecoveredId),
     /// Record a conflict copy.
     PutConflict(ConflictRow),
     /// Mark a node as needing the planner (and end any wait of it).
@@ -169,8 +165,13 @@ pub enum Write {
     DelFolderList(MountId, RemoteId),
     /// Insert or replace the mass-change count of a mount and side.
     PutMassCount(MassCountRow),
-    /// Remove the mass-change count of a mount and side.
+    /// Remove the mass-change count of a mount and side, and every item
+    /// recorded as counted in it.
     DelMassCount(MountId, Side),
+    /// Record a node as counted in the mass-change count of a mount and
+    /// side, so that a later pass does not count it again (E31: a file
+    /// planned again and again was counted once per pass, "51 of 1").
+    PutMassCounted(MountId, Side, NodeId),
 }
 
 /// A list of writes applied all or nothing.
@@ -246,8 +247,8 @@ pub trait Store {
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>>;
     /// Every problem.
     fn problems(&self) -> StoreResult<Vec<ProblemRow>>;
-    /// Every holding-area entry.
-    fn held(&self) -> StoreResult<Vec<HeldRow>>;
+    /// Every recovered file's record.
+    fn recovered(&self) -> StoreResult<Vec<RecoveredRow>>;
     /// Every recorded conflict copy.
     fn conflicts(&self) -> StoreResult<Vec<ConflictRow>>;
     /// Up to `limit` dirty nodes above `after`, lowest ids first (not the
@@ -269,6 +270,13 @@ pub trait Store {
     fn folder_lists(&self) -> StoreResult<Vec<FolderListRow>>;
     /// Every mass-change count, by mount and side.
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
+    /// Whether a node is already counted in the mass-change count of a
+    /// mount and side (`Write::PutMassCounted`).
+    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool>;
+    /// Every node counted in the mass-change count of a mount and side,
+    /// lowest first. Read only when the count first goes over the absolute
+    /// threshold (the guard's denominator).
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>>;
     /// Applies a batch: every write or none.
     fn apply(&mut self, batch: Batch) -> StoreResult<()>;
     /// Makes the next `apply` calls fail at their `n`-th write (counting

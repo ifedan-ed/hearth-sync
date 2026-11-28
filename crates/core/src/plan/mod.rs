@@ -48,7 +48,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::Config;
-use crate::ids::{Hash, Kind, MountId, NodeId, Perms};
+use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::ignore::IgnoreRules;
 use crate::names::{HoldRefusal, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal};
 use crate::store::{Store, StoreResult, Write};
@@ -390,6 +390,33 @@ impl<'a> Planner<'a> {
         let local_only = rec.local.is_some() && rec.remote.is_none() && rec.synced.is_none();
         let remote_only = rec.remote.is_some() && rec.local.is_none() && rec.synced.is_none();
         if mount.has_left() {
+            // E27: a file the person moved out of the share's folder into
+            // another mount's, before the share left, is the person's
+            // content in the mount it now sits in, and is uploaded there as
+            // new (4.3: a move across mounts is a copy and a delete). The
+            // share's leaving dropped its base, so it is only on the
+            // device; outside the share's folder on disk it is not the
+            // share's to shut out. Its local children, if it is a folder,
+            // are planned again with it and follow it the same way.
+            if local_only
+                && n != mount.root_node
+                && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+                && let Some(prec) = self.store.node(p)?
+                && prec.mount != rec.mount
+                && self.mounts.get(&prec.mount).is_some_and(|m| !m.has_left())
+                && view::local_ancestor_in(
+                    self.store,
+                    p,
+                    &std::iter::once(mount.root_node).collect(),
+                )?
+                .is_none()
+            {
+                let mut w = vec![Write::PutNode(n, prec.mount), Write::MarkDirty(n)];
+                for c in self.store.local_children(n)? {
+                    w.push(Write::MarkDirty(c));
+                }
+                return Ok(Decision::Record(w));
+            }
             // R6: the folder of a mount that left is listed once, at its
             // top; what is in it is shut out of sync and not listed item
             // by item.
@@ -699,7 +726,7 @@ impl<'a> Planner<'a> {
     }
 
     /// A node inside a folder the person chose not to sync (3.13): what is
-    /// on disk and synced leaves through the holding area; what is only
+    /// on disk and synced leaves the device (R52: Hearth holds it); what is only
     /// local is listed; what is only on Hearth stays there.
     fn plan_unselected(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         match (&rec.local, &rec.remote, &rec.synced) {
@@ -1208,6 +1235,18 @@ impl<'a> Planner<'a> {
         Ok(Decision::Wait(first))
     }
 
+    /// Whether anything Hearth holds in this folder stays when the device
+    /// deleted the folder (`remote_child_survives` of any child): the
+    /// folder is then made again on the device, not deleted on Hearth.
+    fn remote_children_survive(&self, folder: &RemoteId) -> StoreResult<bool> {
+        for c in self.store.remote_children(folder)? {
+            if self.remote_child_survives(c)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether an entry inside a folder deleted locally stays (new or
     /// edited on Hearth, or holding such an entry).
     fn remote_child_survives(&self, n: NodeId) -> StoreResult<bool> {
@@ -1231,14 +1270,7 @@ impl<'a> Planner<'a> {
                 Some(h) => Some(h) != s.hash,
                 None => r.etag != s.remote_etag,
             }),
-            Kind::Folder => {
-                for c in self.store.remote_children(&r.id)? {
-                    if self.remote_child_survives(c)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
+            Kind::Folder => self.remote_children_survive(&r.id),
         }
     }
 
@@ -2090,7 +2122,26 @@ impl<'a> Planner<'a> {
         if pr.kind != Kind::Folder {
             return Ok(Target::Wait(Some(parent)));
         }
-        for o in self.store.remote_children(&pr.id)? {
+        let me_local_only = rec.remote.is_none() && rec.synced.is_none();
+        // R42's last point: with no base (a new item here, or the disk
+        // and Hearth paired again after a lost database or a restore), a
+        // name pairs with the entry of exactly that name first, and with
+        // one that is the same name under this volume's rules only when no
+        // entry has exactly it. Without the second, a folder `d3` here and
+        // Hearth's `D3` on a case-insensitive volume were made two folders
+        // on Hearth, the second then a name clash on the device, and what
+        // was inside it never came down (E10).
+        let kids = self.store.remote_children(&pr.id)?;
+        let mut exact = false;
+        for o in &kids {
+            if *o != rec.node
+                && let Some(or) = self.store.node(*o)?.and_then(|r| r.remote)
+            {
+                exact |= or.name == place.name;
+            }
+        }
+        let my_key = key_of_str(&place.name, &self.cfg.volume);
+        for o in kids {
             if o == rec.node {
                 continue;
             }
@@ -2100,11 +2151,17 @@ impl<'a> Planner<'a> {
             let Some(or) = &orec.remote else {
                 continue;
             };
+            let o_remote_only = orec.local.is_none() && orec.synced.is_none();
             if or.name != place.name {
+                if !exact
+                    && me_local_only
+                    && o_remote_only
+                    && key_of_str(&or.name, &self.cfg.volume) == my_key
+                {
+                    return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
+                }
                 continue;
             }
-            let o_remote_only = orec.local.is_none() && orec.synced.is_none();
-            let me_local_only = rec.remote.is_none() && rec.synced.is_none();
             if o_remote_only && me_local_only {
                 return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
             }
@@ -2142,13 +2199,21 @@ impl<'a> Planner<'a> {
                 }
                 // Gone from the disk: it leaves Hearth's name by a delete,
                 // unless Hearth itself moved it to this name (then Hearth's
-                // place wins and it comes back to the disk there: E, G).
+                // place wins and it comes back to the disk there: E, G),
+                // or the delete is not sent: the mount refuses deletes, or
+                // it is a folder that something below it on Hearth keeps
+                // (3.5, F: made again on the device). Then the name stays
+                // Hearth's and this item steps aside (E10).
                 (None, Some(os)) => {
                     let unchanged = match or.kind {
                         Kind::File => or.hash == os.hash,
-                        Kind::Folder => true,
+                        Kind::Folder => !self.remote_children_survive(&or.id)?,
                     };
-                    unchanged && self.remote_place(&orec)? == view::base_place(&orec)
+                    let deletable = self
+                        .mounts
+                        .get(&orec.mount)
+                        .is_some_and(|m| m.perms.allows(Perms::DELETE));
+                    unchanged && deletable && self.remote_place(&orec)? == view::base_place(&orec)
                 }
                 _ => false,
             };

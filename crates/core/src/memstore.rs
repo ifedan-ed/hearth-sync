@@ -13,12 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ids::{ConflictId, FileId, HeldId, Kind, MountId, NodeId, OpId, RemoteId};
+use crate::ids::{ConflictId, FileId, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::names::NameKey;
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
 use crate::tree::{
-    ConflictRow, FolderListRow, HeldRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow,
-    ProblemRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
+    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    RecoveredRow, RemoteRow, Side, Subject, SyncedRow, TransferRow,
 };
 
 /// The state database in memory. Everything committed survives a dropped
@@ -38,7 +38,7 @@ pub struct MemStore {
     ops: BTreeMap<OpId, OpRow>,
     transfers: BTreeMap<OpId, TransferRow>,
     problems: BTreeMap<Subject, ProblemRow>,
-    held: BTreeMap<HeldId, HeldRow>,
+    recovered: BTreeMap<RecoveredId, RecoveredRow>,
     conflicts: BTreeMap<ConflictId, ConflictRow>,
     dirty: BTreeSet<NodeId>,
     waits: BTreeMap<NodeId, NodeId>,
@@ -46,6 +46,7 @@ pub struct MemStore {
     unselected: BTreeSet<NodeId>,
     folder_lists: BTreeMap<(MountId, RemoteId), FolderListRow>,
     mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
+    mass_counted: BTreeSet<(MountId, Side, NodeId)>,
     fail_after: Option<usize>,
 }
 
@@ -62,13 +63,14 @@ enum Undo {
     Op(OpId, Option<OpRow>),
     Transfer(OpId, Option<TransferRow>),
     Problem(Subject, Option<ProblemRow>),
-    Held(HeldId, Option<HeldRow>),
+    Recovered(RecoveredId, Option<RecoveredRow>),
     Conflict(ConflictId, Option<ConflictRow>),
     Dirty(NodeId, bool),
     Wait(NodeId, Option<NodeId>),
     Unselected(NodeId, bool),
     FolderList((MountId, RemoteId), Option<FolderListRow>),
     MassCount((MountId, Side), Option<MassCountRow>),
+    MassCounted((MountId, Side, NodeId), bool),
 }
 
 fn constraint<T>(msg: String) -> StoreResult<T> {
@@ -348,11 +350,13 @@ impl MemStore {
                 let old = self.problems.remove(&s);
                 undo.push(Undo::Problem(s, old));
             }
-            Write::PutHeld(h) => {
-                let id = h.id;
-                undo.push(Undo::Held(id, self.held.insert(id, h)));
+            Write::PutRecovered(r) => {
+                let id = r.id;
+                undo.push(Undo::Recovered(id, self.recovered.insert(id, r)));
             }
-            Write::DelHeld(id) => undo.push(Undo::Held(id, self.held.remove(&id))),
+            Write::DelRecovered(id) => {
+                undo.push(Undo::Recovered(id, self.recovered.remove(&id)));
+            }
             Write::PutConflict(c) => {
                 let id = c.id;
                 undo.push(Undo::Conflict(id, self.conflicts.insert(id, c)));
@@ -397,9 +401,24 @@ impl MemStore {
                 undo.push(Undo::MassCount(k.clone(), self.mass_counts.insert(k, c)));
             }
             Write::DelMassCount(m, side) => {
+                let items: Vec<_> = self
+                    .mass_counted
+                    .iter()
+                    .filter(|(im, is, _)| *im == m && *is == side)
+                    .cloned()
+                    .collect();
+                for k in items {
+                    self.mass_counted.remove(&k);
+                    undo.push(Undo::MassCounted(k, true));
+                }
                 let k = (m, side);
                 let old = self.mass_counts.remove(&k);
                 undo.push(Undo::MassCount(k, old));
+            }
+            Write::PutMassCounted(m, side, n) => {
+                let k = (m, side, n);
+                let was = !self.mass_counted.insert(k.clone());
+                undo.push(Undo::MassCounted(k, was));
             }
         }
         Ok(())
@@ -455,10 +474,10 @@ impl MemStore {
                         None => self.problems.remove(&s),
                     };
                 }
-                Undo::Held(id, v) => {
+                Undo::Recovered(id, v) => {
                     match v {
-                        Some(v) => self.held.insert(id, v),
-                        None => self.held.remove(&id),
+                        Some(v) => self.recovered.insert(id, v),
+                        None => self.recovered.remove(&id),
                     };
                 }
                 Undo::Conflict(id, v) => {
@@ -487,6 +506,13 @@ impl MemStore {
                         Some(v) => self.mass_counts.insert(k, v),
                         None => self.mass_counts.remove(&k),
                     };
+                }
+                Undo::MassCounted(k, was) => {
+                    if was {
+                        self.mass_counted.insert(k);
+                    } else {
+                        self.mass_counted.remove(&k);
+                    }
                 }
             }
         }
@@ -584,8 +610,8 @@ impl Store for MemStore {
         Ok(self.problems.values().cloned().collect())
     }
 
-    fn held(&self) -> StoreResult<Vec<HeldRow>> {
-        Ok(self.held.values().cloned().collect())
+    fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
+        Ok(self.recovered.values().cloned().collect())
     }
 
     fn conflicts(&self) -> StoreResult<Vec<ConflictRow>> {
@@ -640,6 +666,19 @@ impl Store for MemStore {
 
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
         Ok(self.mass_counts.values().cloned().collect())
+    }
+
+    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool> {
+        Ok(self.mass_counted.contains(&(mount.clone(), side, node)))
+    }
+
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        Ok(self
+            .mass_counted
+            .iter()
+            .filter(|(m, s, _)| m == mount && *s == side)
+            .map(|(_, _, n)| *n)
+            .collect())
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {

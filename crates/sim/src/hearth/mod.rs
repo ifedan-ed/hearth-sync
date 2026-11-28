@@ -559,6 +559,10 @@ pub struct Hearth {
     /// Contents removed for good (no trash, no versions kept) since the
     /// link or the runner last took them.
     gone_for_good: Vec<Hash>,
+    /// Contents a backend act replaced behind Hearth's back on a mount
+    /// with versions, since the runner last took them: never a version
+    /// (R52's accepted risk, docs/model-needs.md `outside_change`).
+    outside_changed: Vec<Hash>,
     /// The content each etag named (etags are never reused).
     etag_hashes: BTreeMap<String, Hash>,
     /// Joins carried out while their clients were away, until taken.
@@ -712,6 +716,7 @@ impl Hearth {
             quota: None,
             service: Service::Up,
             gone_for_good: Vec::new(),
+            outside_changed: Vec::new(),
             etag_hashes: BTreeMap::new(),
             joins_done: Vec::new(),
             put_back_us: None,
@@ -1084,6 +1089,20 @@ impl Hearth {
             .collect();
         out.extend(self.state.versions.iter().copied());
         out
+    }
+
+    /// Every content Hearth's own writes ever put into an entry's versions
+    /// or trash (`HearthState::kept`), whatever its retention did since:
+    /// where I1 lets a device count on Hearth (R52).
+    #[must_use]
+    pub fn kept_hashes(&self) -> BTreeSet<Hash> {
+        self.state.kept.values().flatten().copied().collect()
+    }
+
+    /// Contents a backend act replaced on a mount with versions since the
+    /// last call (R52's accepted risk).
+    pub fn take_outside_changed(&mut self) -> Vec<Hash> {
+        std::mem::take(&mut self.outside_changed)
     }
 
     /// Hashes in the trash.

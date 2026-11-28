@@ -17,8 +17,9 @@ file system or HTTP code yet, so it does not sync real folders yet.
 - Know files by identity, not by path, so a rename or a move is one cheap
   operation on any size of folder.
 - Never remove or overwrite anything without the replaced bytes existing
-  somewhere else first: on the server (trash, versions) or in a holding
-  area on the device.
+  somewhere else first: on the server (trash, versions), or, where the
+  server keeps nothing of what leaves, in the computer's own trash. The
+  device keeps no copies of its own.
 - Keep both versions when two devices change the same file, the second
   as a clearly named conflict copy.
 - Verify every transfer by SHA-256 from end to end.
@@ -62,8 +63,9 @@ kept with the server. `CONTRACT` names the version this code implements.
   local and remote change as data; a planner that checks names, rights,
   free places and cycles before any step; an executor with resumable
   downloads and upload sessions, SHA-256 checks end to end, swaps that
-  keep what they replace, conflict copies, and a holding area for
-  everything sync removes. Guards for a missing root, mass deletions, a
+  examine what they replace, removals that examine what they take,
+  conflict copies, and the computer's trash where the server keeps
+  nothing of what leaves. Guards for a missing root, mass deletions, a
   changed or restored server. Every outside thing (disk, Hearth, clock,
   randomness, scheduling) is an interface, so a run replays from a seed.
   It follows the rulings of the plan's section 3.17: moves the rights
@@ -91,7 +93,8 @@ kept with the server. `CONTRACT` names the version this code implements.
   `crates/desktop` are placeholders so far.
 - `crates/sim`: the whole engine run against a simulated disk (each
   operating system's name rules, file ids, what a power cut keeps and
-  loses), a simulated Hearth built from the sync API's text, a network
+  loses, the computer's own trash and a switch for a volume or a folder
+  without one), a simulated Hearth built from the sync API's text, a network
   that drops, stalls, loses and repeats requests, and clocks that move
   only when told; several devices and a web user changing things at any
   moment; crashes, power cuts and database failures at numbered points;

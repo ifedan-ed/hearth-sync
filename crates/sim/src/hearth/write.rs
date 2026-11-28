@@ -844,7 +844,11 @@ impl Hearth {
         if self.state.entries[&id].kind != Kind::File {
             return false;
         }
-        let storage = self.state.entries[&id].storage.clone();
+        let e = self.state.entries[&id].clone();
+        if self.mount_of(&e).is_some_and(|m| m.versions) && e.bytes != bytes {
+            self.outside_changed.push(Hash::of(&e.bytes));
+        }
+        let storage = e.storage;
         let seq = self.next_seq(&storage);
         let etag = self.new_etag(&bytes);
         let now = self.time.now_us();

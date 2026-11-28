@@ -207,14 +207,20 @@ fn r14_engine_names_are_never_synced() {
 /// R14, R17: a file in the engine's temp folder that no operation names is
 /// moved to the holding area at start, never unlinked, and listed once.
 #[test]
-fn r17_an_orphan_temp_file_is_held_not_removed() {
+fn r17_an_orphan_temp_file_is_kept_in_recovered_not_removed() {
     let (mut w, e) = synced(110, VolumeRules::LINUX, &[(&["f.txt"], b"f")]);
     w.fs.write(&[".hearthsync", "tmp", "op999"], b"a replaced file");
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&[".hearthsync", "tmp", "op999"]));
     let obs = e.observe().expect("ok");
-    assert_eq!(obs.held.len(), 1);
+    assert_eq!(obs.recovered.len(), 1);
+    assert!(
+        obs.recovered[0]
+            .path
+            .display()
+            .starts_with(".hearthsync/recovered/")
+    );
     assert!(
         obs.problems
             .iter()
@@ -245,18 +251,4 @@ fn r5_a_confirmed_replaced_root_deletes_nothing() {
     assert_converged(&w, &e);
     assert_eq!(w.remote.files().len(), 3, "{:?}", w.remote.files().keys());
     assert!(conflict_copies(&w).is_empty());
-}
-
-/// R12: short of space, a proven holding-area entry is emptied before its
-/// days; an unproven one never.
-#[test]
-fn r12_low_space_empties_only_proven_entries() {
-    let (mut w, mut e) = synced(112, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    w.remote.client_delete(&["a.txt"]);
-    run(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 1);
-    w.fs.capacity = 1;
-    w.clock.advance(120 * 1_000_000_000);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 0);
 }

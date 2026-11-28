@@ -161,8 +161,9 @@ pub struct GenConfig {
 /// the swap of a conflicting download (`window-crash`: after the restart
 /// the replaced, unsynced content must be at a real name again before
 /// any request), and the same with the state database lost before the
-/// restart (`window-double-fault`: the content is in the holding area,
-/// listed `recovered`, and still there after the holding time).
+/// restart (`window-double-fault`: the content is kept, in
+/// `.hearthsync/recovered/` and listed `recovered` where nothing else has
+/// it, and still there after a week: R52 keeps it for good).
 ///
 /// # Panics
 ///

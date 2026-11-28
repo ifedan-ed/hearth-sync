@@ -27,8 +27,8 @@ use hearth_sync_core::ids::{FileId, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
 use hearth_sync_core::tree::{
-    ConflictRow, FolderListRow, HeldRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    TransferRow,
+    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
+    RecoveredRow, Side, TransferRow,
 };
 
 /// The in-memory store with a kill switch.
@@ -100,8 +100,8 @@ impl Store for SimStore {
     fn problems(&self) -> StoreResult<Vec<ProblemRow>> {
         self.inner.problems()
     }
-    fn held(&self) -> StoreResult<Vec<HeldRow>> {
-        self.inner.held()
+    fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
+        self.inner.recovered()
     }
     fn conflicts(&self) -> StoreResult<Vec<ConflictRow>> {
         self.inner.conflicts()
@@ -126,6 +126,12 @@ impl Store for SimStore {
     }
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
         self.inner.mass_counts()
+    }
+    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool> {
+        self.inner.mass_counted(mount, side, node)
+    }
+    fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
+        self.inner.mass_counted_nodes(mount, side)
     }
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {
         if self.dead.get() {

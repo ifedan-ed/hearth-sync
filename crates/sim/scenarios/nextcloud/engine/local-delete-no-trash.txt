@@ -1,4 +1,5 @@
-# testLocalDelete (delete variant): a share without trash: the device's holding area keeps the bytes.
+# testLocalDelete (delete variant): a share without trash: the other device
+# puts its copy in the computer's trash (R52).
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
@@ -9,3 +10,7 @@ web create "Team/a.txt" c1
 settle
 "Lap" delete "Team/a.txt"
 settle
+expect device "Desk" "Team/a.txt" absent
+expect computer-trash "Desk" c1
+expect not-computer-trash "Lap" c1
+expect engine-folder-clean "Desk"

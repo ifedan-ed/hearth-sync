@@ -47,7 +47,7 @@ use std::fmt;
 
 use crate::config::{Config, ConfigError};
 use crate::env::Env;
-use crate::ids::{ConflictId, HeldId, MountId, NodeId, OpId, RemoteId};
+use crate::ids::{ConflictId, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::ignore::IgnoreRules;
 use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
@@ -91,6 +91,13 @@ pub enum PauseReason {
     ClientRefused(String),
     /// Hearth speaks no contract version this engine speaks.
     ApiVersion,
+    /// The engine's temporary folder (`.hearthsync/tmp`) cannot be read
+    /// at a start, with the system's words (finding 10). What an earlier
+    /// life left there may be the person's replaced, unexamined file, and
+    /// a new download or removal would meet it under its own temporary
+    /// name; so nothing is synced until the folder can be read and what it
+    /// holds is taken in. `resume()` after the cause is fixed.
+    TempFolderUnreadable(String),
 }
 
 /// What `Engine::wait_remote` came to: what the host does next.
@@ -199,7 +206,7 @@ enum Stage {
 pub(super) struct Counters {
     pub(super) node: u64,
     op: u64,
-    held: u64,
+    recovered: u64,
     conflict: u64,
     round: u64,
     generation: u64,
@@ -317,6 +324,12 @@ pub struct Engine<S: Store> {
     /// Failed adoptions of orphan temps so far, for the backoff.
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
+    /// Nodes listed `no_trash` whose removal the person chose to make for
+    /// good (`remove_without_trash`): the next removal or replace of each
+    /// unlinks what it takes away instead of asking the computer's trash.
+    /// In memory: after a restart the item is listed again and the person
+    /// asked again, which removes nothing meanwhile.
+    remove_for_good: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
     /// Why an upload now aborting its session was given up, when it is to
     /// be listed after the abort (R26). In memory: after a restart the
@@ -327,6 +340,10 @@ pub struct Engine<S: Store> {
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
     mass_approved: Option<u64>,
+    /// The dirty nodes past an operations budget were counted for the
+    /// mass-change guard in this counting period (`plan_pass`). In memory:
+    /// a start counts ahead once more, which counts nothing twice.
+    mass_counted_ahead: bool,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
@@ -386,10 +403,12 @@ impl<S: Store> Engine<S> {
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
+            remove_for_good: BTreeSet::new(),
             runtime: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
             mass_approved: None,
+            mass_counted_ahead: false,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_space_check_ns: None,
@@ -515,9 +534,6 @@ impl<S: Store> Engine<S> {
         if self.op_work(env, now)? {
             return Ok(true);
         }
-        if self.purge_held(env, now)? {
-            return Ok(true);
-        }
         Ok(false)
     }
 
@@ -566,6 +582,7 @@ impl<S: Store> Engine<S> {
                     | PauseReason::SignedOut(_)
                     | PauseReason::ClientRefused(_)
                     | PauseReason::ApiVersion
+                    | PauseReason::TempFolderUnreadable(_)
             )
         ) {
             self.pause = None;
@@ -648,12 +665,33 @@ impl<S: Store> Engine<S> {
     }
 
     /// Stops syncing a folder (3.13): what is on disk and synced leaves
-    /// through the holding area; nothing is deleted on Hearth.
+    /// the device (a current file on Hearth holds it, so it is removed, as
+    /// R52 has it); nothing is deleted on Hearth.
     pub fn unselect(&mut self, folder: NodeId) -> EngineResult<()> {
         let mut b = vec![Write::Unselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
             b.push(Write::MarkDirty(n));
         }
+        self.commit(b)
+    }
+
+    /// The person's "Remove" on an item listed `no_trash` (3.7, R52): the
+    /// computer has no trash for it, so sync left it where it was. Its
+    /// removal, or the replace that waited for it, now goes on and unlinks
+    /// what it takes away. Only for an item so listed; the engine never
+    /// chooses this itself. Between steps.
+    pub fn remove_without_trash(&mut self, node: NodeId) -> EngineResult<()> {
+        let listed = self
+            .store
+            .problems()?
+            .into_iter()
+            .any(|p| p.subject == Subject::Node(node) && p.kind == ProblemKind::NoTrash);
+        if !listed {
+            return Ok(());
+        }
+        self.remove_for_good.insert(node);
+        let mut b = vec![Write::MarkDirty(node)];
+        self.clear_problem(node, &mut b);
         self.commit(b)
     }
 
@@ -734,6 +772,7 @@ impl<S: Store> Engine<S> {
         self.split_deletes.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
+        self.remove_for_good.remove(&n);
     }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes
@@ -826,7 +865,10 @@ impl<S: Store> Engine<S> {
         if self.ids.changed {
             batch.push(Write::PutMeta(MetaKey::NextNode, self.ids.node.to_string()));
             batch.push(Write::PutMeta(MetaKey::NextOp, self.ids.op.to_string()));
-            batch.push(Write::PutMeta(MetaKey::NextHeld, self.ids.held.to_string()));
+            batch.push(Write::PutMeta(
+                MetaKey::NextRecovered,
+                self.ids.recovered.to_string(),
+            ));
             batch.push(Write::PutMeta(
                 MetaKey::NextConflict,
                 self.ids.conflict.to_string(),
@@ -858,7 +900,7 @@ impl<S: Store> Engine<S> {
         self.ids = Counters {
             node: get(&self.store, MetaKey::NextNode)?,
             op: get(&self.store, MetaKey::NextOp)?,
-            held: get(&self.store, MetaKey::NextHeld)?,
+            recovered: get(&self.store, MetaKey::NextRecovered)?,
             conflict: get(&self.store, MetaKey::NextConflict)?,
             round: get(&self.store, MetaKey::FeedRound)?,
             generation: get(&self.store, MetaKey::NextGeneration)?,
@@ -881,9 +923,9 @@ impl<S: Store> Engine<S> {
         n
     }
 
-    fn alloc_held(&mut self) -> HeldId {
-        let n = HeldId(self.ids.held);
-        self.ids.held += 1;
+    fn alloc_recovered(&mut self) -> RecoveredId {
+        let n = RecoveredId(self.ids.recovered);
+        self.ids.recovered += 1;
         self.ids.changed = true;
         n
     }

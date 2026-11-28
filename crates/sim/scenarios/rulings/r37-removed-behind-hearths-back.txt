@@ -1,6 +1,7 @@
-# R37: a file is removed on the storage behind Hearth's back, on a mount with
-# a trash. The marker says `deleted`: it is not in the trash, so the device's
-# held copy is the only one and is still there after the holding time.
+# R37 with R52 (behind-the-back-remove): a file is removed on the storage
+# behind Hearth's back, on a mount with a trash. The marker says `deleted`:
+# it is not in Hearth's trash, so the device's copy goes to the computer's
+# trash, never unlinked because the mount has a trash.
 hearth-sync-scenario 1
 seed 0
 device "Lap" ext4 +0
@@ -11,7 +12,8 @@ admin backend-delete "f.txt"
 settle
 expect no-trash c1
 expect device "Lap" "f.txt" absent
-expect held "Lap" c1
+expect computer-trash "Lap" c1
+expect engine-folder-clean "Lap"
 admin wait 700000
 settle
-expect held "Lap" c1
+expect computer-trash "Lap" c1

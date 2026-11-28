@@ -6,7 +6,7 @@
 //!
 //! Findings 8 and 9 of the review: the step a process dies in and the
 //! first step after a deleted database are judged; an unsynced file
-//! parked in the holding area is found.
+//! put in the computer's trash is found.
 
 use std::fmt::Write as _;
 
@@ -92,15 +92,15 @@ fn the_first_step_after_a_deleted_database_is_judged() {
     assert_eq!(first.path.as_deref(), Some("a"));
 }
 
-/// R24 (a): an unsynced file is never moved to `held/`. An engine that
-/// parks it there and makes no conflict copy used to pass every judge
-/// but the model.
+/// I2 since R52: an unsynced file is never left only in the computer's
+/// trash. An engine that trashes it unexamined, with no conflict copy, is
+/// found at that step.
 #[test]
-fn an_unsynced_file_parked_in_the_holding_area_is_found() {
+fn an_unsynced_file_put_in_the_computers_trash_is_found() {
     let sc = scenario("settle\nfault \"Lap\" offline\n\"Lap\" create \"a\" c1\nrun 20\nsettle\n");
     let clean = play(&sc, None);
     assert!(!clean.failed(), "{}", clean.summary(5));
-    let broken = play(&sc, Some(Sabotage::HoldAfter(0, "a".into())));
+    let broken = play(&sc, Some(Sabotage::TrashAfter(0, "a".into())));
     let first = broken.findings.first().expect("the breach is found");
     assert_eq!(
         (first.guarantee.as_str(), first.judge),
@@ -122,7 +122,7 @@ fn a_persons_own_file_at_an_engine_name_is_never_removed() {
     assert!(!clean.failed(), "{}", clean.summary(5));
     for (sabotage, guarantee) in [
         (Sabotage::RemoveAfter(0, "n1.hearthtmp".into()), "I1"),
-        (Sabotage::HoldAfter(0, "n1.hearthtmp".into()), "I10"),
+        (Sabotage::TrashAfter(0, "n1.hearthtmp".into()), "I10"),
     ] {
         let broken = play(&sc, Some(sabotage));
         let first = broken.findings.first().expect("the breach is found");

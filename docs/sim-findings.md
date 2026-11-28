@@ -25,7 +25,51 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
-## On sim-fix with core-fix 2c4572a and model-fix 3945bdd (latest)
+## On sim-fix with core-fix 07600c4 (R52) and model-fix 3945bdd (latest)
+
+What ran: sim-fix with core-fix through 07600c4 (R52 in three commits,
+E10, E24 to E29, E31, MQ9, findings 10 and 17) and the model of
+model-fix 3945bdd. The simulated disk now has the computer's trash
+(`Fs::move_to_system_trash`, durable on return, a death inside the call
+leaving the file at its temporary name or in the trash), a no-trash
+switch per volume or per place, and no holding area; the world's I1 and
+I2 are AGENTS.md's since R52, and a judge R52 finds any file the engine
+keeps in `.hearthsync/` outside its temporary places and `recovered/`.
+
+- R52's 27 quick-set and 16 named failures are gone (the plan's tests
+  are `rulings/r52-*`, `rulings/r37-removed-behind-hearths-back` and
+  `world/trash-emptied-after-a-delete`; all pass but `r52-no-trash`,
+  E35).
+- Fixed and marked so in the archive: E10 (five seeds, core-fix
+  a53457b), E24 and E28 (44859f5), E25 (e9b3b01), E27 (d2a74a2), E29's
+  second seed and MQ9 (70b1f24).
+- E33 (new, engine): a folder the engine makes is never flushed into its
+  parent, so a power cut can lose it after it is recorded as synced. An
+  empty folder the web made is then read as the person's delete and
+  deleted on Hearth; a mount's own folder (made at the first sync) is
+  listed `MountRootMissing` for good. `world/folders-the-engine-made-last-a-power-cut`;
+  E29's first seed now shows it (`seeds/e29-a-temp-file-whose-removal-a-cut-undid-is-listed-recovered`).
+  Neither judge sees the empty folder deleted on Hearth: the world has
+  no rule that a delete a device sends must follow a person's delete
+  (only the scenario's `expect` does), and the model's trees agree once
+  both sides lack it. A judge hole, sent with the finding.
+- E34 (new, engine, no loss): a file the web renames into a name the
+  device ignores goes to the computer's trash, though Hearth's current
+  file holds its content (3.7: unlinked on a mount with versions and
+  trash unless the removal was reported `deleted`).
+  `rulings/r21b-web-renames-into-an-ignored-name`.
+- E35 (new, engine): a replace waiting on a volume without a trash is
+  listed on the device's item only; docs/model-needs.md (`no_trash`)
+  and 3.7 ask for the new content on Hearth's side to be listed as
+  well (the model's I8). `rulings/r52-no-trash`.
+- MQ9's model side: `r24-window-double-fault-12` to `-21` list the
+  download stub `c4` `recovered` after the double fault, which the model
+  of model-fix 766c9d5 accepts (not merged in this run).
+- The quick set on this tree: 13 of 200 (was 44): R51 2, E30 3 (149,
+  166, 171), E32 1 (43), and seven not yet classed (`U-`, below in
+  progress). The named corpus: 19 of 396 failing, all listed.
+
+## On sim-fix with core-fix 2c4572a and model-fix 3945bdd
 
 What ran: sim-fix with core-fix through 2c4572a (F4, E21, E22) and
 model-fix through 3945bdd (MQ5, MQ6, MQ7). The simulator gained the
