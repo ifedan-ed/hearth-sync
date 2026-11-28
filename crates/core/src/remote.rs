@@ -12,6 +12,15 @@
 //! variant; a create always sends `If-None-Match: *`; a folder move always
 //! sends its `ifSeq`; a folder delete always sends its cursor. I3 is
 //! enforced by the compiler before any test runs.
+//!
+//! Why every write also takes an `Epochs` argument (contract 8.1, feature
+//! `epoch-writes`, changelog (l)): an etag names a state of one entry but
+//! not the past it was seen in, and after a restore from a backup the
+//! server holds old etags again. The epochs the engine applied are the
+//! device's view of whole storages, and the server refuses a write planned
+//! in a past it no longer has. The engine passes them explicitly with each
+//! write, so an implementation keeps no state of its own about them: it
+//! sends what it is given, and nothing when it is given none.
 
 use std::fmt;
 
@@ -245,6 +254,48 @@ pub struct ReadAnswer {
     pub hash: Option<Hash>,
 }
 
+/// The restore epochs a write carries in `X-Hearth-Epoch` (sync-api.md
+/// 8.1, feature `epoch-writes`): those of the storages the write's plan
+/// read, as the device last applied them (section 4's `epoch`, 6.8).
+///
+/// Kept sorted and without repeats, so the same plan always gives the same
+/// header. Empty means "send no header": the server does not offer the
+/// feature and this device has never sent it. An implementation sends a
+/// non-empty value as one header line, the epochs separated by commas,
+/// exactly as given; it never adds, drops or remembers one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Epochs(Vec<String>);
+
+impl Epochs {
+    /// No header: the write is sent as before the feature.
+    pub fn none() -> Epochs {
+        Epochs(Vec::new())
+    }
+
+    /// The epochs given, sorted, each once.
+    pub fn of<I: IntoIterator<Item = String>>(epochs: I) -> Epochs {
+        let mut v: Vec<String> = epochs.into_iter().collect();
+        v.sort();
+        v.dedup();
+        Epochs(v)
+    }
+
+    /// Whether no header is sent.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The epochs, sorted.
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
+    }
+
+    /// Whether one epoch is among them.
+    pub fn contains(&self, epoch: &str) -> bool {
+        self.0.iter().any(|e| e == epoch)
+    }
+}
+
 /// The condition of a write to a file (sync-api.md 8.1). There is no way
 /// to say "no condition".
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -411,6 +462,10 @@ pub enum ErrorCode {
     LengthRequired,
     /// 412 `precondition`.
     Precondition,
+    /// 412 `epoch` (8.1, changelog (l)): a storage the write touches is no
+    /// longer in the epoch the device named. Hearth was restored since the
+    /// plan; nothing changed. The client resyncs as after 410 `epoch`.
+    Epoch,
     /// 413 `too_large`.
     TooLarge,
     /// 416 `range`.
@@ -472,6 +527,7 @@ impl ErrorCode {
             "page_invalid" => ErrorCode::PageInvalid,
             "length_required" => ErrorCode::LengthRequired,
             "precondition" => ErrorCode::Precondition,
+            "epoch" => ErrorCode::Epoch,
             "too_large" => ErrorCode::TooLarge,
             "range" => ErrorCode::Range,
             "invalid" => ErrorCode::Invalid,
@@ -513,6 +569,10 @@ pub struct Details {
     /// Whose quota a 507 `quota` counts against: the same key as a
     /// mount's `owner` (14.2, R35).
     pub owner: Option<String>,
+    /// The condition a 428 `precondition_required` found missing (14.2):
+    /// `"epoch"` when a device that has sent `X-Hearth-Epoch` left it out
+    /// (8.1). The engine decides on this field, never on the message.
+    pub condition: Option<String>,
 }
 
 /// A refusal from Hearth (sync-api.md 1.8).
@@ -582,6 +642,11 @@ pub type RemoteResult<T> = Result<T, RemoteError>;
 /// `RemoteError::InstanceChanged` before giving any body (1.9); must send
 /// `X-Hearth-Sync-Api: 1` on every request but `hello`; and must never
 /// retry a write on their own (the engine decides, from 8.5).
+///
+/// Every write that changes a mount takes `epochs` last (8.1): an
+/// implementation sends `X-Hearth-Epoch` with exactly those when they are
+/// not empty, and no such header when they are. The engine decides when to
+/// send them (hello's `epoch-writes`, and for good once it has sent them).
 pub trait Remote {
     /// `GET /sync/hello`.
     fn hello(&mut self) -> RemoteResult<Hello>;
@@ -621,6 +686,9 @@ pub trait Remote {
         len: u64,
     ) -> RemoteResult<ReadAnswer>;
     /// `PUT /sync/files?parent=&name=` with `If-None-Match: *`.
+    // One argument per part of the contract's request (9.1); bundling them
+    // into a struct would only rename them.
+    #[allow(clippy::too_many_arguments)]
     fn create_file(
         &mut self,
         parent: &RemoteId,
@@ -629,6 +697,7 @@ pub trait Remote {
         hash: Hash,
         mtime_us: i64,
         exec: bool,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `PUT /sync/files/{id}/content` on a condition.
     fn replace_content(
@@ -638,11 +707,22 @@ pub trait Remote {
         body: &[u8],
         hash: Hash,
         mtime_us: i64,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `POST /sync/folders` (create only: its own condition).
-    fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry>;
+    fn make_folder(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry>;
     /// `POST /sync/files/{id}/move`.
-    fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry>;
+    fn move_entry(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry>;
     /// `POST /sync/files/{id}/copy` on the source's hash.
     fn copy(
         &mut self,
@@ -650,26 +730,36 @@ pub trait Remote {
         parent: &RemoteId,
         name: &str,
         if_hash: Hash,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `DELETE /sync/files/{id}` of a file, on its condition; answers the
     /// marker's reason.
-    fn delete_file(&mut self, id: &RemoteId, condition: &FileCondition)
-    -> RemoteResult<GoneReason>;
+    fn delete_file(
+        &mut self,
+        id: &RemoteId,
+        condition: &FileCondition,
+        epochs: &Epochs,
+    ) -> RemoteResult<GoneReason>;
     /// `DELETE /sync/files/{id}` of a folder, on "unchanged since".
     fn delete_folder(
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason>;
-    /// `POST /sync/uploads`.
-    fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession>;
-    /// `PUT /sync/uploads/{id}/{n}`.
+    /// `POST /sync/uploads`. The epochs are the session's for its life
+    /// (10.1); a start repeated with the same body keeps those of the
+    /// first.
+    fn upload_start(&mut self, start: &UploadStart, epochs: &Epochs)
+    -> RemoteResult<UploadSession>;
+    /// `PUT /sync/uploads/{id}/{n}` (no epochs: a chunk changes no mount).
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()>;
     /// `GET /sync/uploads/{id}`.
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession>;
-    /// `POST /sync/uploads/{id}/finish`.
-    fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer>;
-    /// `DELETE /sync/uploads/{id}`.
+    /// `POST /sync/uploads/{id}/finish`, judged against the start's epochs
+    /// and these together (10.5).
+    fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer>;
+    /// `DELETE /sync/uploads/{id}` (no epochs: an abort changes no mount).
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()>;
     /// `POST /sync/hashes/have`.
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>>;

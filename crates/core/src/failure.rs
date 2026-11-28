@@ -1,9 +1,9 @@
 //! Errors classified once, in one place (docs/sync.md 3.10), and the
 //! backoff of retries.
 //!
-//! Every failure of a request or a disk call becomes one of four answers:
-//! retry soon, wait for a change (and list the item), plan again, or stop
-//! the root. Code that meets an error asks here and acts on the answer; it
+//! Every failure of a request or a disk call becomes one of five answers:
+//! retry soon, wait for a change (and list the item), plan again, resync
+//! the mounts a write was planned on (412 `epoch`), or stop the root. Code that meets an error asks here and acts on the answer; it
 //! never decides by a status number of its own.
 //!
 //! A full local disk is a wait for one item, not a stop of the root: only
@@ -33,6 +33,14 @@ pub enum Failure {
     /// assumed. Drop the operation, take in what the answer says, plan
     /// again.
     Replan,
+    /// 412 `epoch` (sync-api.md 8.1, 6.8; changelog (l)): Hearth was
+    /// restored from a backup since the write was planned, and nothing
+    /// changed. The plan was made in a past the server no longer has, so
+    /// no condition of it can be trusted: the operation is dropped, and
+    /// every mount whose epoch the write carried is resynced without its
+    /// base and its held ids, as after 410 `epoch`. The refusal carries
+    /// no entry, and none is taken in.
+    Resync,
     /// Signed out, refused client, root gone: stop the whole root and say
     /// why; touch nothing. A full disk is not among them: it holds back
     /// only the item that does not fit (I10; `ProblemKind::NoSpace`).
@@ -93,6 +101,19 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
         ErrorCode::MountRoot | ErrorCode::CrossStorage | ErrorCode::Crypt => {
             Failure::WaitForChange(ProblemKind::Refused, format!("{:?}: {msg}", api.code))
         }
+        // 8.1: this device has sent `X-Hearth-Epoch` before and a write
+        // went without it. The engine's own fault (its record of having
+        // sent it was lost, as with a lost database): listed, never sent
+        // again as it was; the executor records the header as owed first,
+        // so the next try of the item carries it.
+        ErrorCode::PreconditionRequired if api.details.condition.as_deref() == Some("epoch") => {
+            Failure::WaitForChange(
+                ProblemKind::Refused,
+                "Hearth holds this device to sending its restore epochs, and a write went \
+                 without them; the next try sends them"
+                    .into(),
+            )
+        }
         ErrorCode::Precondition
         | ErrorCode::NotFound
         | ErrorCode::Exists
@@ -108,6 +129,7 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
         | ErrorCode::Range
         | ErrorCode::CursorExpired
         | ErrorCode::PageInvalid => Failure::Replan,
+        ErrorCode::Epoch => Failure::Resync,
         // A request this client got wrong: a bug. List it, never loop.
         ErrorCode::BadRequest
         | ErrorCode::DeviceRequired
@@ -225,6 +247,8 @@ mod tests {
             Failure::WaitForChange(ProblemKind::Quota, _)
         ));
         assert_eq!(classify_remote(&api(412, "precondition")), Failure::Replan);
+        // A write planned in a past a restore took away (8.1, 6.8).
+        assert_eq!(classify_remote(&api(412, "epoch")), Failure::Resync);
         assert_eq!(classify_remote(&api(404, "not_found")), Failure::Replan);
         assert_eq!(classify_remote(&api(409, "exists")), Failure::Replan);
         assert!(matches!(
@@ -239,6 +263,19 @@ mod tests {
         assert!(matches!(
             classify_remote(&api(418, "new_thing")),
             Failure::WaitForChange(ProblemKind::Refused, _)
+        ));
+        // A 428 decided by `details.condition`, never by the message.
+        let mut missing_epoch = api(428, "precondition_required");
+        if let RemoteError::Api(a) = &mut missing_epoch {
+            a.details.condition = Some("epoch".into());
+        }
+        assert!(matches!(
+            classify_remote(&missing_epoch),
+            Failure::WaitForChange(ProblemKind::Refused, why) if why.contains("epochs")
+        ));
+        assert!(matches!(
+            classify_remote(&api(428, "precondition_required")),
+            Failure::WaitForChange(ProblemKind::Refused, why) if why.contains("faulty")
         ));
         // A full disk holds back the item, never the root (I10).
         assert!(matches!(

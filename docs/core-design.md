@@ -233,6 +233,30 @@ one that had in fact succeeded is seen as such through the feed.
 Remote writes cannot be written without a condition: the request types
 of the `Remote` trait have no "unconditional" form (I3 by the compiler).
 
+An etag names a state of one entry, not the past it was seen in: after a
+restore from a backup Hearth holds old etags again. So every write also
+carries the epochs of the mounts its plan read (contract 8.1, feature
+`epoch-writes`, changelog (l); E30): an explicit `Epochs` argument on each
+write of the `Remote` trait, so the remote keeps no state of its own about
+it. `Engine::write_epochs` takes them from the mount rows (the node's
+mount, the one its entry came through, the folder it goes into, and for
+R53's circle every member's), which change their epoch only together with
+a resync that drops the mount's operations. They are sent when hello
+offers the feature, and for good once sent: `MetaKey::EpochWrites` is
+committed before the first such request leaves, so neither a restart nor
+a hello without the feature drops the header (Hearth answers 428
+otherwise). A 412 `epoch` is `Failure::Resync`: the operation is dropped
+and every mount whose epoch it carried is resynced without its base and
+its held ids, as after 410 `epoch` (6.8); a circle refused so goes with
+the resync, not into its way back. A 428 whose `details.condition` is
+`"epoch"` (the store lost the flag, as with a lost database) lists the
+item and records the flag first, so its next try carries the epochs. A
+write never reads two mounts of one storage under different epochs: moves
+and copies stay inside one mount (a move into another mount is a copy
+there and a delete here), and a resync drops every operation with a node
+in the resynced mount. A confirmed new instance forgets the flag with the
+rest of Hearth's history.
+
 An operation that follows Hearth (a folder made, a download, a move on
 disk) is planned from Hearth's picture, and the feed can change that
 picture before the step runs. Each such step, before it touches the
@@ -561,6 +585,9 @@ blocks until it has an answer or gives up. An implementation:
   token and `X-Hearth-Device`;
 - compares `X-Hearth-Instance` on every answer with the latest `hello`'s
   and answers `RemoteError::InstanceChanged` before giving any body;
+- sends `X-Hearth-Epoch` on a write exactly when its `epochs` argument
+  is not empty, as one line of the epochs joined by commas, and no such
+  header otherwise; it adds, drops and remembers none itself (8.1);
 - never repeats a write on its own, and need not repeat a read: the
   engine decides, from the contract's 8.5, and has its own backoff;
 - gives up after a timeout of its own with `RemoteError::Lost` (the
@@ -574,7 +601,8 @@ blocks until it has an answer or gives up. An implementation:
   `failed` (as text; the engine plans again for any 412 whatever it
   names, so `replace.ifHash` and names not yet invented need no code:
   R38), `reason`, `lock`, `missing`, `mount` (503 `unavailable`: R31),
-  `owner` (507 `quota`: R35). An answer of a proxy without a body is
+  `owner` (507 `quota`: R35), `condition` (428: `"epoch"`, 8.1). A 412
+  with code `epoch` is `ErrorCode::Epoch`. An answer of a proxy without a body is
   parsed with an empty code;
 - rotates the device's token itself (contract 3.4, R28): every request
   built after the new token is stored carries the new one, a retry

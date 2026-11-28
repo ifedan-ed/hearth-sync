@@ -2,6 +2,73 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: E30, every write carries the device's epochs (core-fix)
+
+Built against contract changelog (l) (Hearth 278e3228, read at af63b034
+and later); `CONTRACT` is not moved here: the simulated server's (l) is
+on sim-fix (a167b29) and the pin moves with the merge of both.
+
+- With `epoch-writes` in hello, every write that changes a mount carries
+  the epochs of the mounts its plan read (`Engine::write_epochs`: the
+  node's mount, the mount its entry came through, the target folder's,
+  and for R53's circle every member's), taken from the mount rows, whose
+  epoch changes only with a resync that drops the mount's operations.
+- Sent for good once sent: `MetaKey::EpochWrites` (`epoch_writes`, no
+  schema change) is committed before the first such write leaves; a
+  restart or a hello without the feature keeps sending it. A confirmed
+  new instance clears it.
+- 412 `epoch` is `ErrorCode::Epoch` and `Failure::Resync`: `fail_op`
+  resyncs every mount whose epoch the write carried, without base and
+  ids (`resync_without_history`, the former `cannot_be_true`, which the
+  resync of rule 9 also calls); the resync drops the operation (an
+  upload with a session is aborted first, R26). A `SwapRemote` refused so
+  goes with the resync, not into its way back.
+- The lead's request: `Details::condition`; a 428 with condition `epoch`
+  is decided on that field. It is listed `refused` and not sent again as
+  it was; the flag is recorded before the listing, so the next try of the
+  item (a change, or the slow timer) carries the epochs. The engine meets
+  this 428 only when its store lost the flag (a lost database while
+  Hearth holds the device to the header), so rather than stopping the
+  mount for good it records what the store lacked (docs/decisions.md).
+- Tests (crates/core/src/tests/e30.rs), each restore landing between the
+  plan and the write: `e30_a_replace_planned_before_a_restore_keeps_both_
+  contents` (seed 166), `e30_an_edit_after_a_restore_does_not_replace_
+  what_hearth_has` (seed 149), `..._a_delete_..._is_not_sent`,
+  `..._a_folder_delete_..._is_not_sent`, `..._a_rename_..._leaves_the_
+  item_at_both_places`, `..._a_session_started_before_a_restore_is_
+  aborted_not_finished`, `..._a_swap_planned_before_a_restore_goes_with_
+  the_resync`, `e30_every_write_carries_the_mounts_epoch`,
+  `e30_the_header_is_never_dropped_once_sent`, `e30_without_the_feature_
+  no_epochs_are_sent`, `e30_a_428_for_missing_epochs_lists_the_item_and_
+  the_next_try_sends_them`, `e30_after_a_lost_database_only_epochs_
+  applied_since_are_sent` (the lead's condition: what a next try sends is
+  an epoch applied after the resync). Mutation check: with no epochs sent, ten of
+  the eleven fail (all but the one without the feature); with the flag
+  not read, the restart and the 428 tests fail; with the 428 ignored, the
+  428 test fails. `failure::tests::the_four_classes` covers the two new
+  classifications.
+- Proof: the whole core and store suites, clippy as CI runs it (the
+  workspace), fmt; PROPTEST_CASES=20000 of the random-run properties
+  (the figure in the next line of this entry).
+
+For the owners of crates/remote and crates/sim (public changes):
+
+- `Remote`: a last argument `epochs: &Epochs` on `create_file`,
+  `replace_content`, `make_folder`, `move_entry`, `copy`, `delete_file`,
+  `delete_folder`, `upload_start` and `upload_finish` (not on chunk,
+  status or abort). Send `X-Hearth-Epoch` with exactly those epochs, one
+  line joined by `, `, when not empty; no header when empty; keep no
+  state about them.
+- `remote::Epochs` (`none`, `of`, `is_empty`, `as_slice`, `contains`).
+- `ErrorCode::Epoch` (`parse("epoch", _)`), `Details::condition` (from
+  `details.condition`, 428).
+- `failure::Failure::Resync`: a match over `Failure` gains it.
+- `MetaKey::EpochWrites` (`ALL` has 14 keys).
+- The test kit's Hearth offers `epoch-writes` by default
+  (`FakeRemote::epoch_writes`), judges epochs whatever hello says,
+  answers 412 `epoch` and 428 with `condition`; `write_epochs`,
+  `epoch_refusals`, `device_sent_epochs`, `hold_device_to_epochs`.
+
 ## 2026-11-28, afternoon: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Done today, each with
