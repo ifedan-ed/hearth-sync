@@ -2,6 +2,26 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: core-fix 9bb3836 merged; /sync/ack; edit-after-rename (sim-fix)
+
+- core-fix 9bb3836 (E36 across mounts by mount kind, E38, E39, E41, E42,
+  `Remote::ack`, `PauseReason::Forbidden`, schema 10, `Store::problem`).
+  The simulated Hearth answers `/sync/ack` 204 and drops no marker early
+  (6.7: advice only); the model reads the request as its `Ack` (R25).
+- Seeds now passing and marked fixed: E36's three, E38's web-retype seed,
+  E39. Still failing, with engine author 14 (sent by the lead): E38's
+  device-retype seed, E41 (the model's I10), E40.
+- `fault <d> edit-after-rename <n> <content>` and
+  `races/edit-after-the-move-to-the-temporary-name`: the mutant
+  local-delete-unchecked removes R52's compare under the temporary name,
+  which `races/edit-before-local-delete` never meets (its edit lands at
+  the name after the move). Both missed mutants are REQUIRED catches.
+- The mutation tool's own fault: copies kept the commit's file times, so
+  cargo reused the previous copy's build (the baseline ran transient-base);
+  copies are stamped at extraction (5c88219). The full check is run again
+  on this commit; its log is in the simulator's output folder
+  (`runs/mutants-<head>.log`).
+
 ## 2026-11-28, late: the quick set classed, E38 to E41, the mutation check rerun, notes N22 and N26 (sim-fix)
 
 On 7b2a348 (core-fix f7e8e99, model-fix ca3f9b8): named 6 of 430 failing
@@ -173,6 +193,363 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+## 2026-11-28, late night: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Built against the plan
+at Hearth main 79c1a8ac (4.3) and contract (m) at 8cf3ad8e; `CONTRACT`
+not moved (the lead moves it at the merge).
+
+Proof of 7db5784 (the last code commit): fmt; clippy as CI runs it (the
+workspace, `-D warnings`); the whole core suite (362) and the store's
+(16 contract tests and the crash test); 20,000 cases of every random-run
+property (26 passed, release). The store's random batches also passed
+3,000 seeds on 4857143.
+
+Done since 8656fc4, each with its named tests (the entries below):
+finding 41 kept, with the case that needs it (f7e8e99); review notes
+20, 22 to 26, 30 (the problem read), 31, 33 to 40, 42; and from the
+simulator with the lead's rulings: E36 across mounts and E42 (3c07ab4,
+9213fdf), E38 (7000316), E41 (9213fdf), E39 (7db5784).
+
+Notes answered without a change: 21 (with finding 14), 27 to 29 (R52),
+32 (E13 already sends a refused finish again from the start: `faults::
+e13_an_upload_altered_twice_after_an_earlier_failure_is_sent_again`).
+
+Next, in order:
+
+1. E40 (seed e40-two-spellings-of-one-name-in-a-read-only-share-never-
+   converge). Found: under R4 the engine takes the device's decomposed
+   `Ångström` and Hearth's composed one for one name; `Planner::pair`
+   (two files, other contents) has the device's file step aside as a
+   conflict copy, which a read-only share can never take up, so Hearth's
+   entry waits unlisted on the device's (listed `read_only`), and I8
+   fails for it. The ruling says Hearth's spelling wins on the device and
+   the other stays listed and untouched. On a volume that holds both
+   spellings (Linux) that is: Hearth's file comes down at its own bytes,
+   the device's stays listed. On one that holds one (APFS, NTFS) both
+   cannot be there: wanted from the lead, which one the device then holds.
+   A draft test was written and taken out again (not committed).
+2. Finding 15, clippy pedantic for crates/core and crates/store, its own
+   commit: about 600 warnings on 7db5784 (`ci/cargo.sh clippy -p
+   hearth-sync-core -p hearth-sync-store --all-targets --locked -- -W
+   clippy::pedantic`): 100 missing `# Errors`, 71 u64 to i64 casts, 105
+   `must_use`, 51 `assert!` on emptiness, 38 i64 to u64 casts, 24 u64 to
+   usize, 22 `format!` appended, 11 missing `# Panics`, and smaller
+   groups. Not begun.
+3. The final proof, the first sync of a million entries measured again
+   (note 30's first half: `step` reading the journal several times is
+   the suspect named by the review), and the ready-for-review entry.
+
+Public changes so far, for crates/fs, crates/remote, crates/sim and
+crates/cli (in the entries since ebd7f92): `ProblemKind::InUse`,
+`FakeFs::locked`, `fs::Meta::birth_ns`, `LocalRow::birth_ns`,
+`FakeFs::birth_times`, `mkdir_reusing_id`, `file_id_at`; and since
+8656fc4: `store::MetaKey::SessionTag` and `store::session_tag_of_marker`
+(schema 10, a data step); `Remote::ack`; `Store::problem`;
+`PauseReason::Forbidden`, `failure::StopReason::Forbidden`,
+`failure::classify_feed`; `guarantees::i6_no_deletion_from_missing_
+root`'s parameter `root_ours`; `FakeRemote::acks`, `listing_skips`,
+paging by id, its own section 13, moves between storages of the primary
+store (`relocate`); the fake disk's times on truncate and exchange.
+
+For the merge checklist: a later change of the case-folding tables
+(`names::fold_char`, CaseFolding.txt) changes name keys, and needs a
+migration of the stored keys once real databases exist (none does yet;
+docs/decisions.md, 2026-11-28, finding 19).
+
+Decisions left to the owner: none new. For the lead: E40 (above); E39's
+retry by the rescan rather than the slow timer (R46).
+
+## 2026-11-28, night: E39, a denied download tried again (core-fix)
+
+- E39 (seed e39-a-download-the-disk-denied-is-not-tried-again-when-
+  allowed), by the lead's ruling: a download the disk refused for its
+  access rules was listed `denied` and never planned again, also after
+  the right came back and the watcher reported its folder. A read of a
+  folder now wakes the listed-`denied` entries Hearth has in it, as a
+  refused read is woken (E22). Not by the slow timer: its retry would be
+  a download, which R46 forbids at a settled point; the full rescan reads
+  every folder and so tries it on that timer (a point for the lead: the
+  ruling named the slow timer too). Test `faults::e39_a_denied_download_
+  is_tried_again_when_its_folder_is_reported` (fails before: nothing
+  comes down). No public change.
+
+## 2026-11-28, night: E41 and E42 (core-fix)
+
+- E41 (seed e41-a-name-clash-of-the-device-renames-hearths-item, the
+  lead's ruling: R42 and I10 win over 3.5): with no base, a folder `KK`
+  made on a case-insensitive device and a file `kk` made on the web were
+  paired by R42's last point, and the pairing of a folder with a file
+  renamed Hearth's file to a conflict copy's name. Names equal only under
+  the volume's rules are now made one node only when they are one item
+  (two folders, two files of one content, or a file here not hashed yet,
+  which waits): `plan::same_item_by_volume_rules`, at both pairing sites.
+  Otherwise Hearth's entry stays untouched, listed `name_clash`, and the
+  device's item goes up under its own name (Hearth compares exactly). A
+  conflict copy is for names equal on Hearth itself. Test `r42_r51::e41_
+  a_clash_only_under_the_volumes_rules_never_renames_hearths_item`
+  (macOS and Windows rules; a folder and a file of other content; fails
+  before: Hearth's `kk` renamed).
+- E42 (the lead's ruling): a mount is external storage only by its
+  `kind`. The planner's split of a move across mounts reads the kind
+  alone since 3c07ab4; nothing else infers it from the trash or versions
+  flags (the one use of `versions` is the replace's proof that Hearth
+  keeps the old content, I1). Test `e36::e42_a_share_without_trash_or_
+  versions_is_still_the_primary_store`.
+
+No public change.
+
+## 2026-11-28, night: E38, a file and a folder at one name after a retype (core-fix)
+
+From the simulator (seeds e38-a-folder-retyped-on-the-device-whose-
+child-hearth-kept-is-stuck, e38-a-folder-retyped-on-the-web-with-a-new-
+child-on-the-device-is-stuck), with the lead's ruling (E10's family):
+the folder and the children kept stay a folder; the other item becomes
+an ordinary conflict copy; nothing ends `Stuck`.
+
+- The web turning a folder the device holds into a file (a delete and a
+  new entry) while the device made something in it: the folder stays for
+  what it holds (3.5, F) and waited for Hearth's file to leave the name,
+  which waited for the folder; both ended `Stuck` and `name_clash`, never
+  converged. Now Hearth's file steps aside on Hearth under a conflict
+  copy's name by a rename of its own entry (R11, `aside_on_hearth`), as
+  R51 already had it for a folder the person moved there
+  (`check_local_target`). Test `faults::e38_a_folder_retyped_on_the_web_
+  with_a_new_child_on_the_device` (fails before: the device keeps
+  `d1/p2`, Hearth the file `d1`).
+- The device's retype under a child Hearth kept: test `faults::e38_a_
+  folder_retyped_on_the_device_whose_child_hearth_kept` passes on the
+  core as it was (E10's fix covers this order of events); the simulator's
+  seed may reach it in another order. Not replayed here: the sim-fix
+  worktree runs its own copy of the core. To be replayed there once this
+  branch is merged into it.
+
+No public change.
+
+## 2026-11-28, night: E36 across mounts, a move by id (core-fix)
+
+From the simulator (seeds e36-a-folder-moved-into-a-share-is-made-anew,
+e36-a-folder-moved-out-of-a-share-is-made-anew, e36-a-file-moved-into-
+a-share-while-the-web-edits-it-goes-up-old), with the lead's ruling and
+plan 4.3 at Hearth 79c1a8ac: a synced item the person moved across a
+mount boundary reached Hearth as a delete and a new item (a folder lost
+its id, shares and versions; a file went up with its old content).
+
+- The planner's split of such a move (`split_local`) now applies only to
+  or from external or remote storage, by the mount's `kind` alone, never
+  by trash or versions being off. Inside the primary store the move is
+  planned by the ordinary rows as the person's move, by id, and carries
+  both mounts' epochs (`Engine::write_epochs` already takes the target
+  folder's mount). R18 still undoes it where the rights refuse.
+- The test kit's Hearth moved entries between storages only for the web
+  (`client_move`) and refused the API's move 409 `cross_storage`; both
+  now go through one routine (`FakeRemote::relocate`, contract 9.5 and
+  6.2), and the API refuses only to or from external or remote storage.
+  (That test kit change went out by mistake in 6c798b5, with notes 40
+  and 42: that commit's `git add -A` ran while it was being written. It
+  compiled there and is described here.)
+- Tests (crates/core/src/tests/e36.rs): `e36_a_folder_moved_into_a_
+  share_and_out_again_keeps_its_id` (one move each way, epochs carried,
+  no delete, creation or upload), `e36_a_file_moved_into_a_share_while_
+  the_web_edits_it_keeps_the_edit`, `e36_a_file_moved_into_external_
+  storage_is_a_copy_and_a_delete`. With the split always taken the first
+  two fail. docs/core-design.md's line on moves between mounts follows
+  4.3.
+
+No public change. The simulated Hearth must accept a move between two
+storages of the primary store (9.5) as the test kit now does.
+
+## 2026-11-28, night: notes 40 and 42 (core-fix)
+
+- Note 40: crates/store's tests wrote their databases under the system's
+  temporary folder (memory on the build server under a plain `cargo
+  test`); they now use Cargo's `CARGO_TARGET_TMPDIR`, under the target
+  folder, whatever runs them.
+- Note 42: `regression_a_refused_folder_delete_is_planned_again_from_
+  the_feed` passed with the replan switched off; it shows the child-by-
+  child path. Renamed `regression_a_folder_deleted_here_keeps_what_
+  hearth_made_in_it_meanwhile`, its text saying so; the replan is shown
+  by its sister `regression_a_folder_made_and_removed_before_the_feed_
+  is_read_leaves_hearth`.
+
+## 2026-11-28, night: note 39, a folder learnt from a refusal is listed (core-fix)
+
+- Review b366666, note 39: `take_in_entry` threw away the folders the
+  upsert asked to list, so a folder that crossed mounts of one storage,
+  learnt first from a refusal's entry, was never listed; the feed's own
+  upsert of it was then no newer, and its contents were taken for gone.
+  They are now queued in the same batch. Test `e30::note_39_a_folder_
+  learnt_from_a_refusal_across_mounts_is_listed` (a share on home's own
+  storage; the device makes `x` while the web moves the share's `x`
+  there; before the fix the device ended without `x/y.txt`). No public
+  change.
+
+## 2026-11-28, night: note 38, the I6 and I9 checks (core-fix)
+
+- Review b366666, note 38. I6: `guarantees::i6_no_deletion_from_
+  missing_root` takes the world's word for the root; its parameter is
+  now `root_ours` and says that a root emptied with its marker gone
+  counts as missing, as one absent or unmounted does, and finding 2's
+  test `faults::an_emptied_root_under_a_running_engine_sends_no_delete`
+  calls the check in that scene (it holds). I9: a second copy of one
+  losing version is found by its name; two copies of the same bytes
+  under two names can be two losing versions, which only a trace with
+  times tells apart. Left to the simulator's checker, and said in the
+  function's text. The parameter's rename is the only public change
+  (for crates/sim, which passes it).
+
+## 2026-11-28, night: note 37, the store's random batches (core-fix)
+
+- Review b366666, note 37: the conformance suite's random batches wrote
+  only the node tables. They now also write transfers (with and without
+  their operation), problems by node and by path, conflicts, recovered
+  files, mounts, selections and members of a circle; the SQLite store
+  and `MemStore` agree on 3,000 seeds (`STORE_SEEDS=3000`). And the
+  codec read a listing's missing `generation` as 0; such a row is now
+  corrupt. Test `a_listing_without_its_generation_is_a_corrupt_row`
+  (crates/store/tests/contract.rs). No public change.
+
+## 2026-11-28, night: note 36, the fake disk's times (core-fix)
+
+- Review b366666, note 36: the test kit's disk did not move a file's
+  modification time on `truncate` nor the two folders' on `exchange`,
+  and its unlink removed a folder with its contents. Now as a disk does;
+  `remove_temp` refuses a folder. Every core test passes on it (353).
+  Test `faults::note_36_the_fake_disk_moves_times_as_a_disk_does`. (The
+  holding area's `remove_held` went with R52.) For crates/sim: its disk
+  should move the same times.
+
+## 2026-11-28, night: notes 31, 34, 35: a retention listing, the fake Hearth (core-fix)
+
+- Note 31: an entry a `retention` listing did not deliver was removed at
+  the listing's end, though 6.4 lets a listing miss an entry that
+  changed while its pages were read, which the feed from the listing's
+  cursor then brings (F6); the entry came back as a new node, its base
+  lost. It is now held as departed, as after a relist, and leaves only
+  when its own mount's feed has been read to its end (no listing under
+  way) and the other mounts have gone round (`resolve_departed`, which
+  now asks the own mount too, also for a relist). Test `faults::note_31_
+  an_entry_changed_during_a_retention_listing_keeps_its_node` (on the old
+  handling: another node).
+- Note 34: the test kit's Hearth paged a listing by offset; it now pages
+  by id, as 6.4 says Hearth does, and refuses a page it cannot read.
+  Test `faults::note_34_the_fake_pages_a_listing_by_id`. `FakeRemote::
+  listing_skips` stands for entries that changed during a listing.
+- Note 35: the test kit's Hearth refused names with the engine's own
+  `names::remote_refusal` (and gave its Rust names as reasons); it now
+  reads section 13 itself and answers its `details.reason`. Test
+  `faults::note_35_the_fake_refuses_names_as_section_13_says`. The
+  simulated Hearth should be checked for the same two points (crates/sim).
+
+No public change of the core. For crates/sim: paging by id and a name
+check of its own, as above.
+
+## 2026-11-28, night: note 33, a backslash in an ignore rule (core-fix)
+
+- Review b366666, note 33: `ignore::compile` dropped a leading backslash
+  before any character (`\*.txt` ignored every `.txt` file) and cut a
+  trailing space a backslash quoted. A backslash now quotes the character
+  after it anywhere, as gitignore has it; unquoted trailing spaces are
+  dropped as before. Test `ignore::tests::a_backslash_quotes_anywhere_
+  and_keeps_a_trailing_space`. No public change.
+
+## 2026-11-28, night: note 30, a problem read by its key (core-fix)
+
+- Review b366666, note 30 (speed), its second half: `problem_write` read
+  every problem row to find the one of its subject, once per item
+  listed. It now reads that one by its key (`Store::problem`, a lookup in
+  both stores). The conformance suite checks it against `problems()`.
+  The first half (the first sync of a million entries over its budget,
+  `step` reading the journal several times) is measured with the final
+  proof (docs/performance.md).
+
+For the owners of crates/sim (and anyone wrapping a `Store`): the
+`Store` trait gains `problem(&Subject) -> StoreResult<Option<ProblemRow>>`;
+a wrapper such as `SimStore` delegates it.
+
+## 2026-11-28, night: note 26, an unchecked download after a power cut (core-fix)
+
+- Review b366666, note 26: a download records its progress after each
+  range and flushes its temp file only at the end, so a power cut can
+  lose bytes the progress counts. Hearth's hash finds that at the check;
+  for a file whose hash Hearth does not know (as planned or as held at
+  the start) there was no check, and the lost bytes became the file. The
+  start's recovery now reads such a download again from its first byte.
+  Test `recovery::note_26_an_unchecked_download_cut_by_power_starts_
+  again_from_zero` (with the reset switched off, the zeros a power cut
+  left reach the file's real name). No public change.
+
+## 2026-11-28, night: note 25, a 403 to the whole root stops it (core-fix)
+
+- Review b366666, note 25: a 403 `forbidden` to a feed request (a
+  guest's credentials, 14.1, 3.5) was backed off and asked again for
+  ever, shown to nobody. A request of the whole root (hello, mounts, a
+  feed page or listing, the wait, the ack) refused so now stops the root
+  with Hearth's message (`failure::classify_feed`, `StopReason::
+  Forbidden`, `PauseReason::Forbidden`); `resume()` goes on. An item's
+  own request refused so is listed with it, as before (R34). Tests
+  `rulings_r20_r41::r34_a_forbidden_feed_request_stops_and_shows_the_
+  message` (at the start's hello and on a feed page), `failure::tests::
+  the_four_classes`.
+
+For the owners of crates/cli and crates/sim (public changes):
+`PauseReason::Forbidden(String)` is a new pause: show the message, ask
+the person to connect the device with an account of their own, then
+`resume()`. `failure::StopReason::Forbidden`, `failure::classify_feed`.
+
+## 2026-11-28, night: note 24, a creation's echo is that entry (core-fix)
+
+- Review b366666, note 24: a session's finish answered with an id held
+  by a node with only Hearth's picture was taken for the echo of this
+  creation, whatever entry that node held. It is the echo now only when
+  that picture is the entry the answer gives (kind, name, folder,
+  content); otherwise R22 part 3: not applied, the mount resynced. Tests
+  `rulings_r20_r41::r22_a_finish_answered_with_the_id_of_another_entry_
+  held_from_the_feed_is_not_applied` (fails on 1daca57: no resync) and
+  `r22_a_repeated_finish_whose_file_the_feed_brought_first_is_its_echo`
+  (the true echo still pairs: no resync, one upload). No public change.
+
+## 2026-11-28, night: note 20, `/sync/ack` (core-fix)
+
+- Review b366666, note 20: the engine never sent `/sync/ack`, which 6.7
+  asks of a client "after applying a batch, at most once a minute per
+  mount" (advice only). It now sends one before a wait for the mounts
+  whose committed cursor moved since their last ack, each at most once a
+  minute (`remote_sync::ACK_PERIOD_NS`; in memory, so a restart tells each
+  cursor once more). A failed ack is not sent again for that cursor and
+  starts no backoff; a 401 or another instance stops the engine as any
+  request's answer does. A settled device sends one ack per mount for
+  its last cursor and then only the wait (contract 17, row I7). Tests
+  `rulings_r20_r41::ack_each_applied_cursor_is_told_once_at_most_once_a_
+  minute`, `ack_a_failed_one_is_not_repeated_and_a_401_stops`.
+
+For the owners of crates/remote, crates/sim and crates/cli (public
+changes): `Remote` gains `ack(&mut self, cursors: &[(MountId, Cursor)])
+-> RemoteResult<()>` (`POST /api/v1/sync/ack` with `{"cursors": {...}}`,
+204; errors as any request's). The simulated Hearth answers it, and its
+quiescence check allows one ack per mount after the last change, as
+contract 17's I7 row does. The test kit's `FakeRemote` records `acks`;
+`busy_requests_since` leaves out the ack as it does the wait.
+
+## 2026-11-28, night: note 22, a replaced root aborts open sessions (core-fix)
+
+- Review b366666, note 22: `Engine::confirm_replaced_root` dropped every
+  operation, also an upload whose session was started, without its abort
+  (R26). Such an upload now stays, as `Aborting`, and the start's
+  recovery keeps it; the rest of the old root's journal goes as before
+  (as with a lost database). Found with it: the session id was read from
+  the root marker, which the same batch replaces, so the abort named a
+  session that did not exist. The id now carries the store's own tag
+  (`MetaKey::SessionTag`, docs/decisions.md). Test `rulings_r20_r41::
+  r26_a_confirmed_replaced_root_aborts_an_open_upload_session` (an abort
+  first, once, and no session left open); store
+  `a_version_9_database_migrates_with_its_session_tag`.
+
+For the owners of crates/fs, crates/remote, crates/sim and crates/cli
+(public changes): `store::MetaKey` gains `SessionTag` (`MetaKey::ALL`
+has 15 keys); `store::session_tag_of_marker`; the state database is
+schema 10 (a data step, no table changes). A wrapper of `Store` such as
+`SimStore` delegates `meta` as before; nothing else to follow.
 
 ## 2026-11-28, night: finding 41, the containment step is needed (core-fix)
 

@@ -476,6 +476,98 @@ fn r22_a_creation_answered_with_a_held_id_is_not_applied_e9() {
     assert_eq!(kinds(&e), vec![]);
 }
 
+/// R22 part 3 (review note 24): a session's finish answered with the id
+/// of an entry the device holds only from the feed, but another entry
+/// than the one this upload made (another name, another content), is no
+/// echo of this creation. It is not applied, the mount is resynced, the
+/// finish is not asked again in a loop, and the upload ends on Hearth.
+/// (The other file has an ignored name, so it is held from the feed and
+/// never downloaded, whatever the order of the steps.)
+#[test]
+fn r22_a_finish_answered_with_the_id_of_another_entry_held_from_the_feed_is_not_applied() {
+    let mut w = World::new(265, VolumeRules::LINUX);
+    w.remote.limits.chunk_min = 1;
+    let mut c = World::config(VolumeRules::LINUX);
+    c.small_file_max = 8;
+    c.chunk_size = 4;
+    c.range_size = 4;
+    c.ignore.push("*.log".into());
+    let mut e = Engine::new(MemStore::new(), c).expect("ok");
+    w.remote.client_write(&["other.log"], b"another file");
+    settle(&mut w, &mut e);
+    let other = w.remote.id_at(&["other.log"]).expect("there");
+    let held = e.observe().expect("ok").nodes.iter().any(|n| {
+        n.remote.as_ref().is_some_and(|r| r.id == other) && n.local.is_none() && n.synced.is_none()
+    });
+    assert!(held, "held from the feed only");
+    w.fs.write(&["big.bin"], b"a file sent in chunks");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    w.remote.force_next_id = Some(other.0.parse().expect("a number"));
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(count(&w, before, "tree") >= 1, "the mount is resynced");
+    assert!(
+        count(&w, before, "upload_finish") <= 2,
+        "no loop: {:?}",
+        &w.remote.log[before..]
+    );
+    // The fake gave the id out again and so no longer has the other file
+    // (a server whose past is not the device's); the upload is there.
+    assert_eq!(
+        w.remote.read_path(&["big.bin"]).as_deref(),
+        Some(&b"a file sent in chunks"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["big.bin"]).as_deref(),
+        Some(&b"a file sent in chunks"[..])
+    );
+    assert_eq!(kinds(&e), vec![]);
+}
+
+/// The other half of note 24: a finish whose answer was lost, whose file
+/// the feed brought before the finish was asked again, is this upload's
+/// own creation (8.5). The repeated finish's answer names the entry the
+/// device holds from the feed, as it is: the two nodes become one, with
+/// no resync and no second upload.
+#[test]
+fn r22_a_repeated_finish_whose_file_the_feed_brought_first_is_its_echo() {
+    let (mut w, mut e) = sessions(266);
+    w.fs.write(&["big.bin"], b"a file sent in chunks");
+    for _ in 0..BOUND {
+        if count(&w, 0, "upload_chunk") == 6 {
+            break;
+        }
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    // The next request is the finish: it is done, its answer lost.
+    w.remote.faults.push_back(Fault::LostAfter);
+    let before = w.remote.log.len();
+    while count(&w, before, "upload_finish") == 0 {
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    assert!(
+        w.remote.read_path(&["big.bin"]).is_some(),
+        "the finish made it"
+    );
+    e.notify(Event::RemoteHint);
+    let fed =
+        |e: &Engine<MemStore>| {
+            e.observe().expect("ok").nodes.iter().any(|n| {
+                n.local.is_none() && n.remote.as_ref().is_some_and(|r| r.name == "big.bin")
+            })
+        };
+    while !fed(&e) {
+        assert_eq!(count(&w, before, "upload_finish"), 1, "the feed first");
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    settle(&mut w, &mut e);
+    assert_eq!(count(&w, before, "upload_finish"), 2, "asked again once");
+    assert_eq!(count(&w, before, "tree"), 0, "no resync");
+    assert_eq!(count(&w, 0, "upload_start"), 1);
+    assert_eq!(remote_names(&w), vec!["big.bin".to_owned()]);
+    assert_converged(&w, &e);
+}
+
 /// R22 part 3: an entry whose `type` is not the one held for its id is
 /// not applied; the mount is resynced and nothing is deleted or held.
 #[test]
@@ -956,6 +1048,91 @@ fn r25_a_network_change_while_settled_sends_only_a_wait() {
     );
 }
 
+/// Contract 6.7 (review note 20): `/sync/ack` tells each mount's cursor
+/// once it is applied, at most once a minute per mount, and a settled
+/// device sends it once for its last cursor and then only the wait.
+#[test]
+fn ack_each_applied_cursor_is_told_once_at_most_once_a_minute() {
+    let (mut w, mut e) = synced(251, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    let home = |w: &World| w.remote.acks.last().expect("an ack")[0].clone();
+    assert_eq!(w.remote.acks.len(), 1, "the start's cursor, told once");
+    let (mount, first) = home(&w);
+    assert_eq!(mount.0, "home");
+    // Settled: more waits, no more acks, also after minutes.
+    for _ in 0..3 {
+        w.clock.advance(120_000_000_000);
+        settle(&mut w, &mut e);
+    }
+    assert_eq!(w.remote.acks.len(), 1);
+    // A change within the minute is applied, but told only once the
+    // minute since the last ack has passed, by a later wait's call.
+    w.clock.advance(120_000_000_000);
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["b.txt"], b"b");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 2, "a minute had passed: told");
+    let (_, second) = home(&w);
+    assert_ne!(second, first);
+    w.remote.client_write(&["c.txt"], b"c");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 2, "within the minute: not yet");
+    w.clock.advance(61_000_000_000);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 3, "the minute passed: told");
+    assert_ne!(home(&w).1, second);
+    w.clock.advance(120_000_000_000);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.acks.len(), 3, "then only waits");
+    assert_converged(&w, &e);
+}
+
+/// Contract 6.7 (review note 20): an ack is advice. One that fails is not
+/// sent again for that cursor and holds back nothing, not even the wait
+/// sent right after it; a 401 to it stops the engine as any request's.
+#[test]
+fn ack_a_failed_one_is_not_repeated_and_a_401_stops() {
+    let (mut w, mut e) = setup(252, VolumeRules::LINUX);
+    w.remote.client_write(&["a.txt"], b"a");
+    w.remote.faults.push_back(Fault::RefuseRequest(
+        "ack".into(),
+        503,
+        "unavailable".into(),
+    ));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let first = w
+        .remote
+        .log
+        .iter()
+        .position(|r| r == "ack")
+        .expect("an ack");
+    assert_eq!(
+        w.remote.log.get(first + 1).map(String::as_str),
+        Some("wait")
+    );
+    assert!(w.remote.acks.is_empty(), "refused, never answered");
+    for _ in 0..3 {
+        w.clock.advance(120_000_000_000);
+        settle(&mut w, &mut e);
+    }
+    assert_eq!(count(&w, 0, "ack"), 1, "not sent again for that cursor");
+    w.clock.advance(120_000_000_000);
+    w.remote.client_write(&["b.txt"], b"b");
+    w.remote.faults.push_back(Fault::RefuseRequest(
+        "ack".into(),
+        401,
+        "unauthorized".into(),
+    ));
+    e.notify(Event::RemoteHint);
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert!(
+        matches!(&r, Settled::Paused(PauseReason::SignedOut(_))),
+        "{r:?}"
+    );
+}
+
 /// R25 (the start): while Hearth cannot be reached at start, the hello is
 /// retried on its backoff timer, not on every step, and a network change
 /// tries it at once.
@@ -1190,6 +1367,44 @@ fn r26_a_file_changed_under_a_joining_upload_aborts_the_session() {
     assert_converged(&w, &e);
 }
 
+/// R26 with R5 (review note 22): "go on" for a replaced root forgets the
+/// old root's journal, but not an upload whose session was started. It is
+/// aborted on Hearth, under the session's own id though the root has a new
+/// marker, before anything of the new root is sent, so the old root's
+/// bytes can never be finished into the entry later. (The id was once read
+/// from the marker: the abort then named a session that did not exist.)
+#[test]
+fn r26_a_confirmed_replaced_root_aborts_an_open_upload_session() {
+    let (mut w, mut e) = sessions(264);
+    w.fs.write(&["big.bin"], b"a file sent in chunks");
+    for _ in 0..BOUND {
+        if w.remote.log.iter().any(|r| r == "upload_chunk") {
+            break;
+        }
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    assert_eq!(w.remote.open_uploads().len(), 1, "a session is open");
+    // The process stops; another folder stands at the root's place.
+    w.fs = crate::testkit::FakeFs::new(VolumeRules::LINUX);
+    w.fs.write(&["big.bin"], b"the other folder's file");
+    let cfg = e.config().clone();
+    let mut e = Engine::new(e.into_store(), cfg).expect("ok");
+    let r = crate::testkit::run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
+    let before = w.remote.log.len();
+    e.confirm_replaced_root(&mut w.env()).expect("ok");
+    settle(&mut w, &mut e);
+    let after: Vec<&str> = w.remote.log[before..]
+        .iter()
+        .map(String::as_str)
+        .filter(|r| r.starts_with("upload_") || *r == "create_file")
+        .collect();
+    assert_eq!(after.first(), Some(&"upload_abort"), "{after:?}");
+    assert_eq!(count(&w, before, "upload_abort"), 1, "{after:?}");
+    assert!(w.remote.open_uploads().is_empty(), "{after:?}");
+    assert_converged(&w, &e);
+}
+
 // ----- R31: a mount that is gone, and one that is down -----
 
 /// R31: a mounts answer without the home mount is not acted on at all: it
@@ -1303,6 +1518,48 @@ fn r31_a_503_naming_a_mount_holds_back_that_mount_only() {
 }
 
 // ----- R32, R36: sign-in codes and events -----
+
+/// Contract 14.1 with R34 (review note 25): a 403 `forbidden` to a request
+/// of the whole root (a guest's credentials on any address of the API) is
+/// no backoff loop that nobody sees: the root stops with Hearth's message
+/// and sends nothing more, at the start's hello and on a feed page alike;
+/// once the device is connected again, `resume()` goes on.
+#[test]
+fn r34_a_forbidden_feed_request_stops_and_shows_the_message() {
+    for at_start in [true, false] {
+        let (mut w, mut e) = if at_start {
+            setup(282, VolumeRules::LINUX)
+        } else {
+            synced(282, VolumeRules::LINUX, &[(&["a.txt"], b"a")])
+        };
+        w.remote.client_write(&["b.txt"], b"new on Hearth");
+        let disk = w.fs.user_files();
+        w.remote
+            .faults
+            .push_back(Fault::Refuse(403, "forbidden".into()));
+        e.notify(Event::RemoteHint);
+        let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+        assert_eq!(
+            r,
+            Settled::Paused(PauseReason::Forbidden("forbidden".into())),
+            "at start {at_start}"
+        );
+        assert_eq!(w.fs.user_files(), disk, "nothing changes on disk");
+        let before = w.remote.log.len();
+        assert!(matches!(
+            e.wait_remote(&mut w.env(), 0).expect("ok"),
+            WaitOutcome::Paused(PauseReason::Forbidden(_))
+        ));
+        assert_eq!(w.remote.log.len(), before, "nothing more is sent");
+        e.resume();
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["b.txt"]).as_deref(),
+            Some(&b"new on Hearth"[..])
+        );
+    }
+}
 
 /// R32: `unauthorized` and `device_revoked` are handled alike: the root
 /// stops, nothing on disk changes, only the words differ.
@@ -2034,11 +2291,15 @@ fn regression_a_folder_made_and_removed_before_the_feed_is_read_leaves_hearth() 
     assert_converged(&w, &e);
 }
 
-/// The same refusal where something below the folder did change on
-/// Hearth: after the feed is read the new entry is known, survives, and
-/// keeps its folder, which comes back on the device.
+/// Beside the one above: a folder the person deleted here while Hearth
+/// made a file in it. Once the feed is read the new entry is known,
+/// survives, and keeps its folder, which comes back on the device; the
+/// deleted file is deleted. This passes by the child-by-child path whether
+/// or not a refused folder delete is planned again (review note 42, the
+/// mutation check), so it is named for what it shows; the replan after a
+/// refusal is the test above.
 #[test]
-fn regression_a_refused_folder_delete_is_planned_again_from_the_feed() {
+fn regression_a_folder_deleted_here_keeps_what_hearth_made_in_it_meanwhile() {
     let (mut w, mut e) = synced(361, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
     w.remote
         .client_write(&["d", "new.txt"], b"made on Hearth meanwhile");

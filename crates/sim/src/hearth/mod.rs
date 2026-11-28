@@ -157,6 +157,9 @@ pub enum Request {
         /// Seconds.
         wait_s: u32,
     },
+    /// `POST /sync/ack` (6.7): how far the device has durably applied
+    /// each mount named.
+    Ack(Vec<(MountId, Cursor)>),
     /// `GET /sync/files/{id}/content`.
     Read {
         /// The file.
@@ -329,6 +332,7 @@ impl Request {
             Request::Tree { .. } => "tree",
             Request::Entry(_) => "entry",
             Request::Wait { .. } => "wait",
+            Request::Ack(_) => "ack",
             Request::Read { .. } => "read",
             Request::CreateFile { .. } => "create",
             Request::Replace { .. } => "replace",
@@ -848,6 +852,7 @@ impl Hearth {
                 tag,
                 wait_s,
             } => self.wait(cursors, tag, *wait_s).map(Answer::Wait),
+            Request::Ack(cursors) => Ok(Hearth::ack(cursors)),
             Request::Read {
                 id,
                 etag,

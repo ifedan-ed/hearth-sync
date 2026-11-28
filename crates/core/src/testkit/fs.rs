@@ -450,10 +450,17 @@ impl FakeFs {
     /// An engine's removal of the item at `path`, durable only once its
     /// folder is flushed (`power_cut` brings it back before that). The
     /// item's inode is kept, so a cut can put it back whole.
+    /// Unlinks one file, as `unlink(2)` does: a folder is refused, never
+    /// removed with what it holds, and the folder it was in changes its
+    /// time (review note 36: the fake is no kinder than a disk).
     fn unlink(&mut self, path: &LocalPath) -> FsResult<()> {
         let (p, name) = self.parent_of(path)?;
         let (real, item) = self.lookup(p, &name).ok_or(FsError::NotFound)?;
+        if matches!(self.inodes[&item].content, Content::Dir(_)) {
+            return Err(FsError::Io("is a folder".into()));
+        }
         self.dir_mut(p).remove(&real);
+        self.touch_dir(p);
         self.unflushed.push(Unflushed::Unlink {
             item,
             dir: p,
@@ -773,6 +780,9 @@ impl Fs for FakeFs {
         if let Content::File(b) = &mut n.content {
             b.resize(usize::try_from(len).unwrap_or(0), 0);
         }
+        // A change of size is a change of content: both times move, as
+        // `ftruncate(2)` moves them (review note 36).
+        n.mtime_ns = t;
         n.ctime_ns = t;
         Ok(())
     }
@@ -853,6 +863,9 @@ impl Fs for FakeFs {
         let (br, bi) = self.lookup(bp, &bn).ok_or(FsError::NotFound)?;
         self.dir_mut(ap).insert(ar, bi);
         self.dir_mut(bp).insert(br, ai);
+        // Both folders' entries changed (review note 36).
+        self.touch_dir(ap);
+        self.touch_dir(bp);
         let t = self.now();
         for i in [ai, bi] {
             if let Some(n) = self.inodes.get_mut(&i) {

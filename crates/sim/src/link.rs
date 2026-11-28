@@ -1439,6 +1439,10 @@ impl Remote for Link {
         )
     }
 
+    fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()> {
+        self.send(&Request::Ack(cursors.to_vec())).map(|_| ())
+    }
+
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
         self.send(&Request::UploadAbort(id.to_owned())).map(|_| ())
     }

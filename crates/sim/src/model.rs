@@ -718,6 +718,8 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
     let entry = l.entry.as_deref().and_then(entry_id);
     match (l.name, &l.write) {
         ("wait", _) => vec![mt::RequestKind::Wait],
+        // `/sync/ack` (6.7): advice only, the model's own kind (R25).
+        ("ack", _) => vec![mt::RequestKind::Ack],
         ("changes", _) => vec![mt::RequestKind::Changes],
         ("tree", _) => vec![mt::RequestKind::Tree],
         ("mounts", _) => vec![mt::RequestKind::Mounts],

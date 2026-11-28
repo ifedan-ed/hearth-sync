@@ -206,11 +206,17 @@ fn an_emptied_root_under_a_running_engine_sends_no_delete() {
     w.fs.remove(&["d"]);
     e.notify(Event::WatcherOverflow);
     let before = w.remote.log.len();
+    let at_start = e.observe().expect("ok");
     let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
     assert_eq!(
         r,
         Settled::Paused(crate::engine::PauseReason::RootUnavailable)
     );
+    // The engine's own I6 check sees the emptied root as missing too
+    // (review note 38): nothing planned or stepped that removes.
+    let v =
+        guarantees::i6_no_deletion_from_missing_root(&at_start, &e.observe().expect("ok"), false);
+    assert!(v.is_empty(), "{v:?}");
     let asked = w.remote.busy_requests_since(before);
     assert!(
         !asked
@@ -3080,4 +3086,274 @@ fn finding_41_a_circle_through_a_folder_inside_the_one_it_enters_is_broken_by_an
             "{rules:?}: {asked:?}"
         );
     }
+}
+
+/// Review note 31: a `retention` listing may miss an entry that changed
+/// while its pages were read; the feed from its cursor delivers it (6.4,
+/// F6). The entry keeps its node and base: the edit is a plain download,
+/// with no deletion here, no conflict copy and nothing in the trash.
+#[test]
+fn note_31_an_entry_changed_during_a_retention_listing_keeps_its_node() {
+    let (mut w, mut e) = setup(3101, VolumeRules::LINUX);
+    w.remote.limits.page_max = 1;
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        w.remote.client_write(&[f], f.as_bytes());
+    }
+    settle(&mut w, &mut e);
+    let b = w.remote.id_at(&["b.txt"]).expect("there");
+    let node_of = |e: &Engine<MemStore>| {
+        e.observe()
+            .expect("ok")
+            .nodes
+            .iter()
+            .find(|n| n.remote.as_ref().is_some_and(|r| r.id == b))
+            .map(|n| n.node)
+    };
+    let node = node_of(&e).expect("held");
+    w.remote.client_write(&["k.txt"], b"k");
+    w.remote.expire_markers();
+    e.notify(Event::RemoteHint);
+    let before = w.remote.log.len();
+    while !w.remote.log[before..].iter().any(|r| r == "tree") {
+        assert_eq!(
+            e.step(&mut w.env()).expect("ok"),
+            crate::engine::StepOutcome::Worked
+        );
+    }
+    // `b.txt` changes after the listing's first page, which leaves it out
+    // of the pages still to come (its id is above the first page's).
+    w.remote.client_write(&["b.txt"], b"b, edited on the web");
+    w.remote
+        .listing_skips
+        .insert(b.0.parse().expect("a number"));
+    settle(&mut w, &mut e);
+    assert!(
+        w.remote.log[before..]
+            .iter()
+            .filter(|r| *r == "tree")
+            .count()
+            > 1,
+        "the listing took several pages"
+    );
+    assert_converged(&w, &e);
+    assert_eq!(node_of(&e), Some(node), "the same node");
+    assert_eq!(
+        w.fs.read_file(&["b.txt"]).as_deref(),
+        Some(&b"b, edited on the web"[..])
+    );
+    assert!(conflict_copies(&w).is_empty());
+    assert!(w.fs.trash.is_empty(), "nothing removed here");
+}
+
+/// Review note 34: the fake Hearth pages a listing by id, as 6.4 says
+/// Hearth does: an entry removed between two pages makes no unchanged one
+/// skip the listing.
+#[test]
+fn note_34_the_fake_pages_a_listing_by_id() {
+    use crate::remote::Remote;
+    let mut w = World::new(3401, VolumeRules::LINUX);
+    for f in ["a", "b", "c", "d"] {
+        w.remote.client_write(&[f], f.as_bytes());
+    }
+    let home = crate::ids::MountId("home".into());
+    let first = w.remote.tree(&home, None, None, 2).expect("a page");
+    let mut seen: Vec<String> = first.entries.iter().map(|x| x.name.clone()).collect();
+    w.remote.client_delete(&["a"]);
+    let mut page = first.page;
+    while let Some(p) = page {
+        let next = w.remote.tree(&home, None, Some(&p), 2).expect("a page");
+        seen.extend(next.entries.iter().map(|x| x.name.clone()));
+        page = next.page;
+    }
+    for f in ["b", "c", "d"] {
+        assert!(seen.iter().any(|s| s == f), "{f} listed: {seen:?}");
+    }
+    assert!(
+        w.remote.tree(&home, None, Some("p:x"), 2).is_err(),
+        "an invalid page is refused"
+    );
+}
+
+/// Review note 35: the fake Hearth refuses names by its own reading of
+/// the contract's section 13, with the section's `details.reason`, not
+/// by the engine's (`names::remote_refusal`), and accepts what section 13
+/// accepts that Windows would not.
+#[test]
+fn note_35_the_fake_refuses_names_as_section_13_says() {
+    use crate::remote::{Epochs, Remote, RemoteError};
+    let mut w = World::new(3501, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["d"]);
+    let d = w.remote.id_at(&["d"]).expect("there");
+    let long = "x".repeat(251);
+    let decomposed = "A\u{30a}ngstr\u{f6}m";
+    for (name, reason) in [
+        ("", "empty"),
+        ("..", "dot"),
+        (long.as_str(), "too_long"),
+        ("a\\b", "separator"),
+        ("a\u{7}", "control"),
+        ("   ", "blank"),
+        (".PART", "reserved"),
+        (decomposed, "not_nfc"),
+    ] {
+        match w.remote.make_folder(&d, name, &Epochs::none()) {
+            Err(RemoteError::Api(a)) => {
+                assert_eq!(a.status, 422, "{name:?}");
+                assert_eq!(a.details.reason.as_deref(), Some(reason), "{name:?}");
+            }
+            other => panic!("{name:?} accepted: {other:?}"),
+        }
+    }
+    for name in ["CON", "trailing. ", "a<b>:c", ".hearthsync", "-dash"] {
+        assert!(
+            w.remote.make_folder(&d, name, &Epochs::none()).is_ok(),
+            "{name:?} is Hearth's to accept"
+        );
+    }
+}
+
+/// Review note 36: the test kit's disk is no kinder than a real one where
+/// the scanner's change detection is concerned: a truncate moves the
+/// file's modification time, an exchange moves both folders' times, and
+/// `remove_temp` unlinks one file, refusing a folder.
+#[test]
+fn note_36_the_fake_disk_moves_times_as_a_disk_does() {
+    use crate::fs::Fs;
+    use crate::names::LocalPath;
+    let mut fs = crate::testkit::FakeFs::new(VolumeRules::LINUX);
+    fs.write(&["a", "f"], b"content");
+    fs.write(&["b", "g"], b"other");
+    let at = |fs: &mut crate::testkit::FakeFs, p: &[&str]| {
+        fs.stat(&LocalPath::from_strs(p))
+            .expect("ok")
+            .expect("there")
+            .mtime_ns
+    };
+    let f0 = at(&mut fs, &["a", "f"]);
+    fs.truncate(&LocalPath::from_strs(&["a", "f"]), 3)
+        .expect("ok");
+    assert!(at(&mut fs, &["a", "f"]) > f0, "a truncate is a change");
+    let (a0, b0) = (at(&mut fs, &["a"]), at(&mut fs, &["b"]));
+    fs.exchange(
+        &LocalPath::from_strs(&["a", "f"]),
+        &LocalPath::from_strs(&["b", "g"]),
+    )
+    .expect("ok");
+    assert!(at(&mut fs, &["a"]) > a0 && at(&mut fs, &["b"]) > b0);
+    fs.mkdir_all(&[".hearthsync", "tmp", "d"]);
+    fs.write(&[".hearthsync", "tmp", "d", "x"], b"x");
+    assert!(
+        fs.remove_temp(&LocalPath::from_strs(&[".hearthsync", "tmp", "d"]))
+            .is_err()
+    );
+    assert!(
+        fs.exists(&[".hearthsync", "tmp", "d", "x"]),
+        "nothing removed"
+    );
+}
+
+/// E38 from the simulator (seed e38-a-folder-retyped-on-the-device-whose-
+/// child-hearth-kept-is-stuck), in E10's family and by the lead's ruling:
+/// the web edits `n1.jpg/n2.jpg` while the device deletes the folder
+/// `n1.jpg` and makes a file of that name. Hearth's folder and the child it
+/// kept stay a folder, on both sides; the device's file becomes an
+/// ordinary conflict copy beside it and syncs as a file. Nothing is
+/// listed `Stuck`.
+#[test]
+fn e38_a_folder_retyped_on_the_device_whose_child_hearth_kept() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = synced(3801, rules, &[(&["n1.jpg", "n2.jpg"], b"old")]);
+        w.remote
+            .client_write(&["n1.jpg", "n2.jpg"], b"edited on the web");
+        w.fs.remove(&["n1.jpg"]);
+        w.fs.write(&["n1.jpg"], b"a file now");
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_eq!(
+            w.remote.read_path(&["n1.jpg", "n2.jpg"]).as_deref(),
+            Some(&b"edited on the web"[..]),
+            "{rules:?}"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{rules:?}: {copies:?}");
+        assert_eq!(
+            copies.values().next().map(Vec::as_slice),
+            Some(&b"a file now"[..])
+        );
+    }
+}
+
+/// E38's other seed (e38-a-folder-retyped-on-the-web-with-a-new-child-on-
+/// the-device-is-stuck): the web makes `d1`, the device makes `d1/p2` in
+/// it, and the web turns `d1` into a file. The folder, holding what the
+/// device made in it, stays a folder on both sides; Hearth's file becomes
+/// an ordinary conflict copy beside it. Nothing is listed `Stuck`.
+#[test]
+fn e38_a_folder_retyped_on_the_web_with_a_new_child_on_the_device() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = setup(3802, rules);
+        w.remote.client_mkdir(&["d1"]);
+        settle(&mut w, &mut e);
+        w.fs.write(&["d1", "p2"], b"made on the device");
+        w.remote.client_delete(&["d1"]);
+        w.remote.client_write(&["d1"], b"a file on the web");
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.remote.read_path(&["d1", "p2"]).as_deref(),
+            Some(&b"made on the device"[..]),
+            "{rules:?}"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{rules:?}: {copies:?}");
+        assert_eq!(
+            copies.values().next().map(Vec::as_slice),
+            Some(&b"a file on the web"[..])
+        );
+    }
+}
+
+/// E39 from the simulator (seed e39-a-download-the-disk-denied-is-not-
+/// tried-again-when-allowed), by the lead's ruling: a download the disk
+/// refused for its access rules is listed `denied`, and tried again when
+/// the watcher reports its folder, as a refused read is (E22). Here the
+/// system refuses the engine its look at the new file's place; once the
+/// person gives the right back and the folder is reported, the file comes
+/// down.
+#[test]
+fn e39_a_denied_download_is_tried_again_when_its_folder_is_reported() {
+    let (mut w, mut e) = synced(3901, VolumeRules::LINUX, &[(&["d", "a.txt"], b"a")]);
+    w.remote.client_write(&["d", "f.txt"], b"from the web");
+    w.fs.denied
+        .push(crate::names::LocalPath::from_strs(&["d", "f.txt"]));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let listed: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| p.kind)
+        .collect();
+    assert_eq!(listed, vec![crate::tree::ProblemKind::Denied]);
+    assert!(!w.fs.exists(&["d", "f.txt"]));
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "d",
+    ])));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_converged(&w, &e);
 }

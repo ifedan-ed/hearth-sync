@@ -54,12 +54,32 @@ pub enum StopReason {
     SignedOut(String),
     /// 403 `client_refused`.
     ClientRefused(String),
+    /// 403 `forbidden` to a request that is not about one item (hello,
+    /// the mounts, the feed, the wait, the ack): the credentials do not
+    /// open the sync API, as a guest's do not (14.1, 3.5).
+    Forbidden(String),
     /// 400 `sync_api_*`.
     ApiVersion,
     /// Another `X-Hearth-Instance`.
     InstanceChanged(String),
     /// The sync root is not there.
     RootUnavailable,
+}
+
+/// The answer for a failed request that is not about one item: hello,
+/// the mounts, a feed page or listing, the wait, the ack. As
+/// `classify_remote`, but a 403 `forbidden` stops the root and shows
+/// Hearth's message (14.1: "a bug, except for a guest: stop and show the
+/// message"; in both cases nothing can be read, and a backoff would ask
+/// for ever with nobody told). On an item's own request the same code is
+/// listed with that item (R34).
+pub fn classify_feed(e: &RemoteError) -> Failure {
+    match e {
+        RemoteError::Api(a) if a.code == ErrorCode::Forbidden => {
+            Failure::Stop(StopReason::Forbidden(a.message.clone()))
+        }
+        _ => classify_remote(e),
+    }
 }
 
 /// The answer for a failed request.
@@ -258,6 +278,17 @@ mod tests {
             classify_remote(&api(401, "unauthorized")),
             Failure::Stop(StopReason::SignedOut(_))
         ));
+        // A guest's 403 (review note 25): an item's request lists it, a
+        // request of the whole root stops it.
+        assert!(matches!(
+            classify_remote(&api(403, "forbidden")),
+            Failure::WaitForChange(ProblemKind::Refused, _)
+        ));
+        assert!(matches!(
+            classify_feed(&api(403, "forbidden")),
+            Failure::Stop(StopReason::Forbidden(_))
+        ));
+        assert_eq!(classify_feed(&api(412, "precondition")), Failure::Replan);
         // Unknown codes by status class, never success.
         assert!(matches!(
             classify_remote(&api(599, "new_thing")),

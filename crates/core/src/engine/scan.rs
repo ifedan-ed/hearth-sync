@@ -640,6 +640,26 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
+        // E39: a read of the folder is a hint, too, for a download into it
+        // that the disk refused for its access rules (listed `denied`):
+        // the person may have given the right back. It is planned again
+        // now, as a refused read is (E22). Not on the slow timer: its
+        // retry would be a download (R46); the full rescan's reading of
+        // every folder brings it on that timer instead.
+        if !self.with_problem.is_empty()
+            && let Some(folder) = self.store.node(dir)?.and_then(|r| r.remote)
+        {
+            for k in self.store.remote_children(&folder.id)? {
+                if self.with_problem.contains(&k)
+                    && self
+                        .store
+                        .problem(&Subject::Node(k))?
+                        .is_some_and(|p| p.kind == ProblemKind::Denied)
+                {
+                    batch.push(Write::MarkDirty(k));
+                }
+            }
+        }
         if ignored_here == 0 {
             self.ignored.remove(&dir);
         } else {

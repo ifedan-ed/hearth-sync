@@ -3154,6 +3154,7 @@ pub fn pause_word(p: &PauseReason) -> &'static str {
         PauseReason::MassChange(_) => "mass_change",
         PauseReason::SignedOut(_) => "signed_out",
         PauseReason::ClientRefused(_) => "client_refused",
+        PauseReason::Forbidden(_) => "forbidden",
         PauseReason::ApiVersion => "api_version",
         PauseReason::TempFolderUnreadable(_) => "temp_folder",
     }

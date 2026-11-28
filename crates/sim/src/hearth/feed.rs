@@ -22,7 +22,7 @@ use hearth_sync_core::remote::{
     WaitAnswer,
 };
 
-use super::{Hearth, Marker, refuse, refuse0, rid};
+use super::{Answer, Hearth, Marker, refuse, refuse0, rid};
 
 /// A cursor's sealed content (sync-api.md 6.8): instance, mount, storage,
 /// epoch and number. "Sealed" here is a checksum: a cursor the client
@@ -276,6 +276,16 @@ impl Hearth {
             cursor: self.cursor(&m.id, cursor_seq),
             mounts_tag: self.tag(),
         })
+    }
+
+    /// `POST /sync/ack` (6.7): advice only, answered 204 (`Answer::Unit`), and nothing a
+    /// client reads depends on it ("correctness never depends on it"). This
+    /// server keeps every marker its `goneDays` (it may drop them earlier
+    /// once every device acknowledged a later cursor; it does not), so an
+    /// ack changes nothing. The contract names no refusal of an ack, so
+    /// none is made up here.
+    pub(crate) fn ack(_cursors: &[(MountId, Cursor)]) -> Answer {
+        Answer::Unit
     }
 
     /// `POST /sync/wait` (6.7). Simulated time has no other request in

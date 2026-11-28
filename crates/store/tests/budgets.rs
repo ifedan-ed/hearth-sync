@@ -200,7 +200,10 @@ fn planner_pass(
 #[ignore = "a benchmark: run explicitly in release mode"]
 fn store_and_planner_at_a_million_entries() {
     let total = nodes_wanted();
-    let dir = std::env::temp_dir().join(format!("hearth-sync-budget-{}", std::process::id()));
+    // Under the target folder (`CARGO_TARGET_TMPDIR`), never the system's
+    // temporary folder, which is memory on the build server (note 40).
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hearth-sync-budget-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch");
     let path = dir.join("state.db");

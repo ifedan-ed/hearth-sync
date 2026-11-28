@@ -9,7 +9,9 @@
 //! documented examples below.
 //!
 //! What is supported, as gitignore documents it: blank lines and `#`
-//! comments; `\#` and `\!` at the start; `!` to re-include; a trailing `/`
+//! comments; `\` taking the character after it literally, anywhere (`\#`
+//! and `\!` at the start, `\*`, and `\ ` for a trailing space, which is
+//! otherwise dropped); `!` to re-include; a trailing `/`
 //! for folders only; a pattern with a `/` at the start or in the middle is
 //! anchored at the sync root, one without matches a name at any depth;
 //! `*`, `?`, `[a-z]`, `[!a-z]`; `**/` at the start, `/**` at the end and
@@ -122,15 +124,21 @@ impl IgnoreRules {
 
 /// Compiles one line: `Ok(None)` for blank lines and comments.
 fn compile(line: &str) -> Result<Option<Rule>, ()> {
-    let mut s = line.trim_end_matches(' ');
+    // Trailing spaces are dropped, but one a backslash quotes (review
+    // note 33): `tokenize` reads `\ ` as a space.
+    let mut s = line;
+    while s.ends_with(' ') && !s.ends_with("\\ ") {
+        s = &s[..s.len() - 1];
+    }
     if s.is_empty() || s.starts_with('#') {
         return Ok(None);
     }
+    // `\#` and `\!` are not a comment or a negation; their backslash, as
+    // any other, is read by `tokenize`, never dropped here: `\*.txt` is a
+    // name beginning with a star, not every `.txt` file (note 33).
     let mut negate = false;
     if let Some(rest) = s.strip_prefix('!') {
         negate = true;
-        s = rest;
-    } else if let Some(rest) = s.strip_prefix('\\') {
         s = rest;
     }
     let mut dir_only = false;
@@ -376,6 +384,20 @@ mod tests {
         assert!(ig(&r, "!bang", false));
         let (_, bad) = IgnoreRules::new(&["[unclosed"]);
         assert_eq!(bad, vec!["[unclosed".to_owned()]);
+    }
+
+    /// Review note 33: a backslash quotes the character after it wherever
+    /// it stands, the first included, and keeps a trailing space. `\*.txt`
+    /// once lost its backslash and ignored every `.txt` file.
+    #[test]
+    fn a_backslash_quotes_anywhere_and_keeps_a_trailing_space() {
+        let r = rules(&["\\*.txt", "foo\\ ", "bar  "]);
+        assert!(ig(&r, "*.txt", false));
+        assert!(!ig(&r, "a.txt", false), "not every .txt file");
+        assert!(ig(&r, "foo ", false));
+        assert!(!ig(&r, "foo", false));
+        assert!(ig(&r, "bar", false), "unquoted trailing spaces are dropped");
+        assert!(!ig(&r, "bar ", false));
     }
 
     #[test]

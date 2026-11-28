@@ -679,6 +679,10 @@ pub trait Remote {
         mounts_tag: &str,
         wait_s: u32,
     ) -> RemoteResult<WaitAnswer>;
+    /// `POST /sync/ack` (6.7): how far this device has durably applied
+    /// each mount named, as the cursors given. Advice for Hearth only
+    /// (dropping markers early, "last synced"); answered 204.
+    fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()>;
     /// `GET /sync/files/{id}/content` with `If-Match` and one range
     /// (`offset`, `len`; the whole file when `len` covers it).
     fn read(

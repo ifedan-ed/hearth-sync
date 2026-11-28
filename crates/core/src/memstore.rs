@@ -659,6 +659,10 @@ impl Store for MemStore {
         Ok(self.problems.values().cloned().collect())
     }
 
+    fn problem(&self, subject: &Subject) -> StoreResult<Option<ProblemRow>> {
+        Ok(self.problems.get(subject).cloned())
+    }
+
     fn recovered(&self) -> StoreResult<Vec<RecoveredRow>> {
         Ok(self.recovered.values().cloned().collect())
     }

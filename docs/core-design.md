@@ -254,7 +254,9 @@ the transaction that changes the pictures. Its durable points (planned,
 transferring, verified, swapping, swapped, finishing) are the plan's
 3.10. Recovery after a crash keeps only the operations whose restart
 would redo a transfer or leave a file between two places, and looks at
-the world before continuing them: the file ids say whether a swap
+the world before continuing them (a download's bytes so far, flushed
+only at its end, are kept when Hearth's hash will check them and read
+again from the first byte when it will not): the file ids say whether a swap
 happened; Hearth's session status says which chunks arrived; the place an
 old file was being put aside is written down before the rename. Every
 other operation is dropped and its node marked dirty: the pictures still
@@ -282,10 +284,12 @@ its held ids, as after 410 `epoch` (6.8); a circle refused so goes with
 the resync, not into its way back. A 428 whose `details.condition` is
 `"epoch"` (the store lost the flag, as with a lost database) lists the
 item and records the flag first, so its next try carries the epochs. A
-write never reads two mounts of one storage under different epochs: moves
-and copies stay inside one mount (a move into another mount is a copy
-there and a delete here), and a resync drops every operation with a node
-in the resynced mount. A confirmed new instance forgets the flag with the
+write never reads a mount under another epoch than the one it carries for
+it: a move into another mount of the primary store is one move by id
+carrying both mounts' epochs (plan 4.3 at Hearth 79c1a8ac; to or from
+external or remote storage, by the mount's kind, it is a copy there and a
+delete here, since Hearth refuses the move), and a resync drops every
+operation with a node in the resynced mount. A confirmed new instance forgets the flag with the
 rest of Hearth's history.
 
 An operation that follows Hearth (a folder made, a download, a move on
@@ -455,7 +459,8 @@ from that thread, one at a time.
 - `Idle { wake_at }`: nothing to do until an event, a change on Hearth,
   or the time `wake_at` (nanoseconds on the `Clock`; none when no timer
   runs). The host then calls `wait_remote`, the one request an idle
-  engine makes (`POST /sync/wait`), which blocks for up to the seconds
+  engine makes (`POST /sync/wait`, after a `POST /sync/ack` when a
+  mount's applied cursor has moved: 6.7), which blocks for up to the seconds
   it is given: `Config::wait_s` (the recommended value; the engine caps
   it at the server's `waitMax`), and never past `wake_at`. A wait that
   outlasted `wake_at` would hold back a retry the engine has timed (an
@@ -531,7 +536,9 @@ facts: the engine looks for itself.
 - `Paused(reason)`: nothing changes anywhere until the host calls the
   matching method: `resume()` after the cause is gone (`RootUnavailable`:
   the disk is back; `SignedOut`, also for a removed device,
-  R32: connected again; `ClientRefused`; `ApiVersion`;
+  R32: connected again; `ClientRefused`; `Forbidden`, a 403 to a
+  request of the whole root, such as a guest's credentials: connected
+  with an account of the person's own; `ApiVersion`;
   `TempFolderUnreadable(why)`: `.hearthsync/tmp` could not be read at a
   start, and what an earlier life left in it may be the person's replaced
   file, so nothing syncs until it is read, finding 10),
@@ -684,6 +691,7 @@ blocks until it has an answer or gives up. An implementation:
 | `delete_file`, `delete_folder` | The marker's `reason` from the answer. |
 | `upload_start` ... `upload_abort` | 200 or 201 to a finish is `Done(entry)`; 202 is `Finishing(Retry-After)`. An abort answered 503 is an ordinary refusal: the engine asks again (contract 10.6). |
 | `hashes_have` | Within the mount named. |
+| `ack` | `POST /sync/ack` with the cursors given; 204. The engine sends it before a wait, for the mounts whose committed cursor moved since their last ack, each at most once a minute (6.7); advice only: a failure is not sent again for that cursor, and only an answer that stops any request (401, another instance) stops the engine. |
 
 What the test kit's fake Hearth does silently and a real client must do
 itself: the headers above; the instance check; conditions in the right
@@ -711,7 +719,7 @@ rulings_r20_r41.rs, named after the ruling.
 | R29 finding a restore, R30 one answer one instant | The server's. The engine's own net is R22 parts 3 and 4. |
 | R31 a mount gone, a mount down | A mounts answer without the home mount changes nothing and is asked again after a backoff. A 503 naming a mount holds that mount's operations and reads back together, shown as `MountView::held_back`; the others go on; the mount is not read as gone. |
 | R32 `device_revoked` | One handling for both 401 codes: `Paused(SignedOut(message))`. |
-| R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` is listed as a refusal by the engine like any request it got wrong; the host that signs in sees it first. |
+| R33 typing the code, R34 guests | The host's (what it shows) and the server's. A guest's 403 `forbidden` to an item's own request is listed as a refusal like any request the engine got wrong; to a request of the whole root (hello, the mounts, the feed, the wait, the ack) it stops the root, `Paused(Forbidden(message))`, as 14.1 says (`failure::classify_feed`). The host that signs in sees it first. |
 | R35 `owner` | `MountInfo::owner` is kept on the mount row and compared for equality only: after a 507, uploads to mounts with that owner are listed as waiting without being sent, until the slow timer tries one or an upload for that owner succeeds. `owner_name` is only shown (`MountView::owner_name`). |
 | R36 events | `Event::RemoteHint` carries nothing. |
 | R37 a change of kind; the trash basis | "Hearth's trash has it" is known only from a `trashed` marker that took the entry (the base keeps that id until the entry is back): then the device's copy is removed; any other removal goes to the computer's trash (R52). A changed `type` is R22 part 3. |

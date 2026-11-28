@@ -190,8 +190,11 @@ fn is_removal(kind: OpKind) -> bool {
 /// I6 over one step of the engine, judged from its journal: a missing,
 /// empty or unmounted sync root is never read as "the person deleted
 /// everything". `before` and `after` are the engine's observations either
-/// side of the step; `root_present` is whether the root was there during
-/// it (a root that vanished before the step counts as missing).
+/// side of the step; `root_ours` is whether the root set up was there
+/// during it: the folder at its place with its marker. A root that
+/// vanished before the step, one unmounted, and one emptied with its
+/// marker gone (review finding 2's scene, note 38) all count as missing:
+/// the world passes false for each.
 ///
 /// The ruling (E25), point by point:
 ///
@@ -215,9 +218,9 @@ fn is_removal(kind: OpKind) -> bool {
 pub fn i6_no_deletion_from_missing_root(
     before: &Observation,
     after: &Observation,
-    root_present: bool,
+    root_ours: bool,
 ) -> Vec<Violation> {
-    if root_present {
+    if root_ours {
         return Vec::new();
     }
     let was: BTreeMap<_, _> = before.ops.iter().map(|o| (o.id, o)).collect();
@@ -350,6 +353,13 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
 
 /// I9: conflict copies are named as the plan says, each name once, and
 /// never made where the two contents were equal.
+///
+/// A second copy of one losing version is found when it has that name
+/// again. Two copies of the same bytes under two names are not judged
+/// here (review note 38): the same content can lose twice, in two
+/// conflicts at two times, and be two versions; only a trace with the
+/// times tells the two cases apart, and the simulator's checker, which
+/// holds one, judges them.
 pub fn i9_conflict_copies(obs: &Observation, copies: &[ConflictRow]) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut names = BTreeSet::new();

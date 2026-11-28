@@ -2,6 +2,22 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: upload session ids carry a tag of the store's own (note 22)
+
+- A session id (contract 10.1: chosen by the client, unique per account)
+  is `u<tag>-<op id>`. The tag was the root marker's first 16 letters
+  and digits; a replaced root gets a new marker, so the abort R26
+  demands for a session begun before named a session that did not
+  exist, and the old one stayed open. The tag is now `MetaKey::
+  SessionTag`, 16 random hex digits drawn at the store's first start and
+  never changed. A new store after a lost one draws its own, so its
+  operation ids, which start again at 1, never name a session of the
+  lost store (with the marker's tag they could, and a start with another
+  body is refused 409 `upload_mismatch`).
+- The state database's step to schema 10 keeps a version 9 database's
+  tag as version 9 derived it (`store::session_tag_of_marker`), so its
+  open sessions are still aborted under their ids. No table changes.
+
 ## 2026-11-28: the case folding is checked against the named file (R7, finding 19)
 
 - `names::fold_char` stays a short table of where simple folding

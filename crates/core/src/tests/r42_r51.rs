@@ -736,3 +736,49 @@ fn r51_waiting_folder_shared() {
     let asked = w.remote.busy_requests_since(from);
     assert!(!asked.iter().any(|r| r.starts_with("delete")), "{asked:?}");
 }
+
+/// E41 from the simulator (seed e41-a-name-clash-of-the-device-renames-
+/// hearths-item), by the lead's ruling (R42 and I10 win over 3.5): with no
+/// base, a folder `KK` made on a case-insensitive device and a file `kk`
+/// made on the web are two names on Hearth, which compares exactly, and
+/// one on the device. Hearth's file is never renamed to a conflict copy's
+/// name (that is for names equal on Hearth itself): it stays untouched,
+/// listed `name_clash` here; the device's folder goes up under its own
+/// name. The same for two files of different contents.
+#[test]
+fn e41_a_clash_only_under_the_volumes_rules_never_renames_hearths_item() {
+    for rules in [VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        for device_folder in [true, false] {
+            let tag = format!("{rules:?}, folder {device_folder}");
+            let (mut w, mut e) = setup(4101, rules);
+            if device_folder {
+                w.fs.write(&["KK", "in.txt"], b"inside");
+            } else {
+                w.fs.write(&["KK"], b"the device's file");
+            }
+            w.remote.client_write(&["kk"], b"the web's file");
+            let kk = w.remote.id_at(&["kk"]).expect("there");
+            e.notify(Event::WatcherOverflow);
+            e.notify(Event::RemoteHint);
+            settle(&mut w, &mut e);
+            assert_eq!(w.remote.id_at(&["kk"]), Some(kk), "{tag}: untouched");
+            assert_eq!(
+                w.remote.read_path(&["kk"]).as_deref(),
+                Some(&b"the web's file"[..]),
+                "{tag}"
+            );
+            assert!(
+                !w.remote.files().keys().any(|k| k.contains(" (conflict ")),
+                "{tag}: {:?}",
+                w.remote.files()
+            );
+            assert!(w.remote.id_at(&["KK"]).is_some(), "{tag}: KK went up");
+            assert_eq!(listed_at(&e, "kk"), vec![ProblemKind::NameClash], "{tag}");
+            assert!(
+                !kinds(&e).contains(&ProblemKind::Stuck),
+                "{tag}: {:?}",
+                kinds(&e)
+            );
+        }
+    }
+}
