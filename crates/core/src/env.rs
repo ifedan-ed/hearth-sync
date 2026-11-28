@@ -19,6 +19,22 @@ pub trait Clock {
     /// The local time zone's offset from UTC in seconds at a moment (for
     /// conflict copies' names, which use local time).
     fn utc_offset_s(&self, at_ns: i64) -> i32;
+    /// Elapsed time since this boot of the machine, in nanoseconds: a clock
+    /// that never goes back, that no person or time service sets, and that
+    /// counts time asleep (`CLOCK_BOOTTIME` on Linux, `mach_continuous_time`
+    /// on macOS, `QueryUnbiasedInterruptTimePrecise`'s biased twin on
+    /// Windows). The mass-change guard measures its quiet period on it
+    /// alone (R1, Maintainer 2026-11-28), so a clock that is skewed or jumps
+    /// never ends a count early.
+    fn monotonic_ns(&self) -> u64;
+    /// What names this boot of the machine (Linux's
+    /// `/proc/sys/kernel/random/boot_id`, or the boot time where the system
+    /// gives no id). Two readings in one boot are equal; readings of two
+    /// boots differ, and then `monotonic_ns` of one says nothing about the
+    /// other. An empty answer means the host cannot tell: the guard then
+    /// takes every reading as a new boot, which only ever lengthens a quiet
+    /// period.
+    fn boot_id(&self) -> String;
 }
 
 /// Randomness: the root marker's id and backoff jitter.

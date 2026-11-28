@@ -25,6 +25,27 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix with core-fix 9b22b91 (E36 by birth time, R1's quiet day)
+
+What ran: sim-fix with core-fix through 9b22b91 and model-fix through
+7e1afd2; the simulated disk with birth times, number reuse and an NFS
+kind, the devices with a monotonic clock and reboots.
+
+- E36: fixed for a folder moved within one mount (A/B inverted to B/A,
+  `nextcloud/moves/invert-hierarchy` passes and is off the list; quick 27,
+  45, 47, 49, 171, 193 of the old generator pass). Still open for a
+  folder moved across mounts: moved by the person from home into the
+  share Team, or out of it into home, its entry is deleted on Hearth and
+  a new folder made there (the world's I8 by the lead's rule, the model's
+  I1). `seeds/e36-a-folder-moved-into-a-share-is-made-anew`,
+  `seeds/e36-a-folder-moved-out-of-a-share-is-made-anew` (three ops each).
+- The simulator's own, fixed: a folder renamed into a name the device
+  ignores was taken for a moved folder (old quick 103); R21 makes it a
+  delete. `regressions/sim-a-rename-into-an-ignored-name-is-a-delete`.
+- The new listings are judged against the world: `denied` and `in_use`
+  by the fault that covered the item, `refused` by Hearth's refusals only,
+  `scan_unavailable`, `holds_listed`.
+
 ## On sim-fix with model-fix 7e1afd2 and contract (m)
 
 What ran: sim-fix with core-fix through 8eb20f4 and model-fix through

@@ -153,6 +153,7 @@ fn local(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> LocalRow {
         ctime_ns: i64::MAX,
         exec: false,
         hash: (kind == Kind::File).then(|| Hash::of(&[n as u8])),
+        birth_ns: (n % 2 == 0).then_some(i64::MIN + 7),
     }
 }
 
@@ -235,6 +236,7 @@ fn mass_count(mount: &str, side: Side, count: u64, total: Option<u64>) -> MassCo
         count,
         total,
         examples: Vec::new(),
+        quiet: None,
     }
 }
 
@@ -336,6 +338,12 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     )));
     b.push(Write::PutMassCount(MassCountRow {
         examples: vec![String::new(), "a/b\u{e9}.txt".into(), "x\ny".into()],
+        quiet: Some(crate::tree::QuietStamp {
+            boot_id: "9f0e-boot".into(),
+            monotonic_ns: u64::MAX >> 1,
+            quiet_ns: 86_399_999_999_999,
+            wall_ns: -5,
+        }),
         ..mass_count("home", Side::Local, u64::MAX >> 1, Some(40))
     }));
     b.push(Write::PutMassCounted(

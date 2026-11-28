@@ -17,8 +17,8 @@ use hearth_sync_core::names::{LocalName, LocalPath, NameKey};
 use hearth_sync_core::store::{StoreError, StoreResult};
 use hearth_sync_core::tree::{
     Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
-    MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
-    Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
+    MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, QuietStamp, RecoveredRow,
+    RemoteRow, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 use crate::sql_err;
@@ -314,17 +314,17 @@ pub(crate) fn read_remote(r: &Row<'_>) -> rusqlite::Result<StoreResult<RemoteRow
 // ----- local -----
 
 /// The columns read for a local picture.
-pub(crate) const LOCAL_COLS: &str =
-    "node, parent, name, name_key, is_dir, volume, file_id, size, mtime_ns, ctime_ns, exec, hash";
+pub(crate) const LOCAL_COLS: &str = "node, parent, name, name_key, is_dir, volume, file_id, size, mtime_ns, ctime_ns, exec, hash, birth_ns";
 
 /// Writes a local picture.
 pub(crate) fn put_local(tx: &Transaction<'_>, x: &LocalRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT INTO local({LOCAL_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO local({LOCAL_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(node) DO UPDATE SET parent = excluded.parent, name = excluded.name,
            name_key = excluded.name_key, is_dir = excluded.is_dir, volume = excluded.volume,
            file_id = excluded.file_id, size = excluded.size, mtime_ns = excluded.mtime_ns,
-           ctime_ns = excluded.ctime_ns, exec = excluded.exec, hash = excluded.hash"
+           ctime_ns = excluded.ctime_ns, exec = excluded.exec, hash = excluded.hash,
+           birth_ns = excluded.birth_ns"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -340,6 +340,7 @@ pub(crate) fn put_local(tx: &Transaction<'_>, x: &LocalRow) -> StoreResult<()> {
         x.ctime_ns,
         x.exec,
         hash_bytes(&x.hash),
+        x.birth_ns,
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -358,6 +359,7 @@ pub(crate) fn read_local(r: &Row<'_>) -> rusqlite::Result<StoreResult<LocalRow>>
     let ctime_ns: i64 = r.get(9)?;
     let exec: bool = r.get(10)?;
     let hash = hash_of(r.get(11)?);
+    let birth_ns: Option<i64> = r.get(12)?;
     Ok((|| {
         Ok(LocalRow {
             node: NodeId(node as u64),
@@ -371,6 +373,7 @@ pub(crate) fn read_local(r: &Row<'_>) -> rusqlite::Result<StoreResult<LocalRow>>
             ctime_ns,
             exec,
             hash: hash?,
+            birth_ns,
         })
     })())
 }
@@ -839,7 +842,8 @@ pub(crate) fn read_folder_list(r: &Row<'_>) -> rusqlite::Result<StoreResult<Fold
 // ----- mass_count -----
 
 /// The columns read for a mass-change count.
-pub(crate) const MASS_COUNT_COLS: &str = "mount, side, count, total, examples";
+pub(crate) const MASS_COUNT_COLS: &str =
+    "mount, side, count, total, examples, quiet_boot, quiet_mono, quiet_ns, quiet_wall";
 
 /// The stable code of a side.
 pub(crate) fn side_code(s: Side) -> i64 {
@@ -891,7 +895,8 @@ fn texts_of(b: &[u8]) -> StoreResult<Vec<String>> {
 /// Writes a mass-change count.
 pub(crate) fn put_mass_count(tx: &Transaction<'_>, c: &MassCountRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO mass_count({MASS_COUNT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5)"
+        "INSERT OR REPLACE INTO mass_count({MASS_COUNT_COLS}) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -900,6 +905,10 @@ pub(crate) fn put_mass_count(tx: &Transaction<'_>, c: &MassCountRow) -> StoreRes
         c.count as i64,
         c.total.map(|t| t as i64),
         texts_bytes(&c.examples),
+        c.quiet.as_ref().map(|q| q.boot_id.clone()),
+        c.quiet.as_ref().map(|q| q.monotonic_ns as i64),
+        c.quiet.as_ref().map(|q| q.quiet_ns as i64),
+        c.quiet.as_ref().map(|q| q.wall_ns),
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -912,13 +921,30 @@ pub(crate) fn read_mass_count(r: &Row<'_>) -> rusqlite::Result<StoreResult<MassC
     let count: i64 = r.get(2)?;
     let total: Option<i64> = r.get(3)?;
     let examples: Vec<u8> = r.get(4)?;
+    let boot: Option<String> = r.get(5)?;
+    let mono: Option<i64> = r.get(6)?;
+    let quiet_ns: Option<i64> = r.get(7)?;
+    let wall: Option<i64> = r.get(8)?;
     Ok((|| {
+        // All four or none: a reading in part is a corrupt row, never
+        // filled in with a guess.
+        let quiet = match (boot, mono, quiet_ns, wall) {
+            (Some(boot_id), Some(m), Some(q), Some(wall_ns)) => Some(QuietStamp {
+                boot_id,
+                monotonic_ns: m as u64,
+                quiet_ns: q as u64,
+                wall_ns,
+            }),
+            (None, None, None, None) => None,
+            _ => return Err(corrupt("quiet reading")),
+        };
         Ok(MassCountRow {
             mount: MountId(mount),
             side: side_of(side)?,
             count: count as u64,
             total: total.map(|t| t as u64),
             examples: texts_of(&examples)?,
+            quiet,
         })
     })())
 }

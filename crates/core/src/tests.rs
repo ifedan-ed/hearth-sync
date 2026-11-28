@@ -8,9 +8,12 @@
 
 mod cells;
 mod e30;
+mod e36;
 mod faults;
 mod guards;
+mod in_use;
 mod props;
+mod r1_quiet;
 mod r42_r51;
 mod r52;
 mod r53;

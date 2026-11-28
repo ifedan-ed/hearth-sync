@@ -272,6 +272,11 @@ pub struct Engine<S: Store> {
     /// an upload for that owner succeeds (sync-api.md 14.2, R35). Compared
     /// for equality only.
     quota_full: BTreeSet<String>,
+    /// Items refused for a lock whose end Hearth gave (`details.lock.
+    /// until`), with that end on the clock: each is planned once more then
+    /// (R46: "once more at a lock's until"), and forgotten. In memory: the
+    /// slow timer still tries them after a restart.
+    lock_ends: BTreeMap<NodeId, i64>,
     /// 404s for held entries that the feed has not explained yet (R22).
     unexplained: Vec<Unexplained>,
     // The disk's side.
@@ -296,6 +301,11 @@ pub struct Engine<S: Store> {
     /// read again on the slow timer or a read of their folder. Rebuilt
     /// by a start's full scan, which reads every file with no hash.
     refused_reads: BTreeSet<NodeId>,
+    /// Steps of a node in a row that the disk refused because another
+    /// program holds the item open (3.10's "in use"), for the listing at
+    /// the second (`exec::IN_USE_BEFORE_LISTING`). In memory, as the hash
+    /// mismatches are: a restart costs one more try.
+    in_use: BTreeMap<NodeId, u32>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
     /// Transfers whose bytes did not hash to what they should, per node:
@@ -311,6 +321,13 @@ pub struct Engine<S: Store> {
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
+    /// The names of the items the ignore rules leave out, per folder, by
+    /// their key under the volume's rules. An ignored item holds its name
+    /// on the disk like any other (R42: "ignored or not"), so the planner
+    /// reads these where it asks whether a name is free. In memory: a
+    /// start reads every folder before anything there is placed, and a
+    /// placement that meets one unknown fails `Exists` and reads again.
+    ignored_names: BTreeMap<NodeId, BTreeMap<crate::names::NameKey, String>>,
     // Planning and operations.
     with_problem: BTreeSet<NodeId>,
     /// Nodes listed as a name clash, by the node that holds the name: when
@@ -319,6 +336,12 @@ pub struct Engine<S: Store> {
     blocked_on: BTreeMap<NodeId, BTreeSet<NodeId>>,
     refused_moves: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
+    /// Items found under one of the engine's moving names that no node or
+    /// operation names (`names::is_moving_name`): a person's item a crash
+    /// and a lost database left between two places. Each goes to
+    /// `.hearthsync/recovered/` (`recover_stray_moving`). In memory: a
+    /// start reads every folder and finds them again.
+    stray_moving: BTreeSet<LocalPath>,
     /// When a failed adoption of orphan temps is tried again.
     orphan_retry_ns: Option<i64>,
     /// Failed adoptions of orphan temps so far, for the backoff.
@@ -385,6 +408,7 @@ impl<S: Store> Engine<S> {
             remote_attempt: 0,
             mount_holds: BTreeMap::new(),
             quota_full: BTreeSet::new(),
+            lock_ends: BTreeMap::new(),
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
@@ -395,15 +419,18 @@ impl<S: Store> Engine<S> {
             hash_queue: BTreeSet::new(),
             unread: BTreeMap::new(),
             refused_reads: BTreeSet::new(),
+            in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
             ignored: BTreeMap::new(),
+            ignored_names: BTreeMap::new(),
             with_problem: BTreeSet::new(),
             blocked_on: BTreeMap::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
+            stray_moving: BTreeSet::new(),
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
@@ -509,7 +536,7 @@ impl<S: Store> Engine<S> {
         if self.store.ops()?.iter().any(startup::is_in_window) {
             return Ok(false);
         }
-        self.fire_timers(now)?;
+        self.fire_timers(now, env.clock)?;
         if self.next_space_check_ns.is_some_and(|t| t <= now) {
             self.check_space(env, now)?;
         }
@@ -528,6 +555,10 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if self.root.is_some() && self.scan_work(env)? {
+            return Ok(true);
+        }
+        if self.root.is_some() && !self.stray_moving.is_empty() {
+            self.recover_stray_moving(env)?;
             return Ok(true);
         }
         if self.ready_to_plan()? && self.plan_pass(env)? {
@@ -782,9 +813,12 @@ impl<S: Store> Engine<S> {
         self.hash_queue.remove(&n);
         self.unread.remove(&n);
         self.refused_reads.remove(&n);
+        self.in_use.remove(&n);
         self.hash_tries.remove(&n);
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
+        self.ignored_names.remove(&n);
+        self.lock_ends.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.split_deletes.remove(&n);
@@ -1041,6 +1075,7 @@ impl<S: Store> Engine<S> {
         take(self.next_space_check_ns);
         take(self.next_missing_confirm_ns());
         take(self.remote_retry_at);
+        take(self.lock_ends.values().min().copied());
         if self.orphan_temps_pending {
             take(self.orphan_retry_ns);
         }
@@ -1061,13 +1096,33 @@ impl<S: Store> Engine<S> {
     }
 
     /// Timers that came due put their work in the queues.
-    fn fire_timers(&mut self, now: i64) -> EngineResult<()> {
+    fn fire_timers(&mut self, now: i64, clock: &dyn crate::env::Clock) -> EngineResult<()> {
         if self.next_rescan_ns.is_some_and(|t| t <= now) {
             self.next_rescan_ns = Some(now + secs(self.cfg.rescan_interval_s));
             self.queue_full_scan();
         }
+        // R46: the items whose lock was to end by now are tried once more.
+        let ended: Vec<NodeId> = self
+            .lock_ends
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(n, _)| *n)
+            .collect();
+        if !ended.is_empty() {
+            let mut b = Vec::new();
+            for n in ended {
+                self.lock_ends.remove(&n);
+                if self.store.node(n)?.is_some() {
+                    b.push(Write::MarkDirty(n));
+                }
+            }
+            self.commit(b)?;
+        }
         if self.next_problem_retry_ns.is_some_and(|t| t <= now) {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
+            // The mass-change counts' quiet periods are read and stored
+            // (R1), so a reboot loses at most one period of quiet time.
+            self.read_quiet_periods(clock)?;
             // The slow timer tries again what waits for a lock or a full
             // quota, and nothing else (R25): also an upload for owners
             // whose quota was full (14.2: "until the quota or the usage

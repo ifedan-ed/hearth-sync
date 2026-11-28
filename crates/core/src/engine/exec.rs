@@ -53,6 +53,13 @@
 //!   downloads under way have still to write; otherwise, and on any disk
 //!   call refused for lack of space, the item is listed waiting for space
 //!   and everything else goes on (I10). It is never a pause.
+//! - A file another program holds open is never written into: a download
+//!   swaps only by the disk's atomic exchange, and when the disk refuses
+//!   that because the file is in use nothing has moved, so the download
+//!   is back before its swap and waits there with its bytes (I2, 3.10).
+//!   At the second such refusal in a row the item is listed `in_use`, and
+//!   the download stays in the journal: its next try (the slow timer, or
+//!   a read of its folder) is the swap alone, with no request.
 //! - No step runs of an operation whose node, or the folder it goes into,
 //!   is an item missing but not yet confirmed gone or below one (the
 //!   scanner's "missing, not yet confirmed"), except in the replaced
@@ -130,6 +137,13 @@ struct Fail {
     /// so (a lost database). The flag is written before the item is
     /// listed, so its next try carries the epochs.
     epochs_owed: bool,
+    /// A 423's lock with a known end (`details.lock.until`, in Hearth's
+    /// microseconds): the item is tried once more then (R46).
+    lock_until_us: Option<i64>,
+    /// The disk refused the step because another program holds the item
+    /// open (`FsError::InUse`): counted, and listed `in_use` at the
+    /// second such failure in a row (`IN_USE_BEFORE_LISTING`).
+    in_use: bool,
 }
 
 impl Fail {
@@ -144,6 +158,8 @@ impl Fail {
             quota_owner: None,
             refusal: false,
             epochs_owed: false,
+            lock_until_us: None,
+            in_use: false,
         }
     }
 
@@ -166,11 +182,18 @@ impl Fail {
         {
             f.quota_owner = a.details.owner.clone();
         }
+        if let RemoteError::Api(a) = e
+            && a.code == ErrorCode::Locked
+        {
+            f.lock_until_us = a.details.lock.as_ref().and_then(|l| l.until_us);
+        }
         f
     }
 
     fn fs(e: &FsError) -> Fail {
-        Fail::new(classify_fs(e))
+        let mut f = Fail::new(classify_fs(e));
+        f.in_use = *e == FsError::InUse;
+        f
     }
 
     fn rescan(mut self, n: Option<NodeId>) -> Fail {
@@ -235,6 +258,14 @@ fn fail(f: Fail) -> EngineResult<Outcome> {
 /// and the person should see it. A listed item is tried again on the
 /// slow timer and at once when its content changes on either side.
 pub(super) const MISMATCHES_BEFORE_LISTING: u32 = 3;
+
+/// How many steps of one item in a row the disk may refuse because
+/// another program holds it open before the item is listed `in_use`
+/// (3.10, at Hearth c609e721: "after two failures in a row for that
+/// reason"). The first is retried with the backoff like any passing
+/// fault; from the second the item waits for the slow timer or a read of
+/// its folder, and nothing else waits for it.
+pub(super) const IN_USE_BEFORE_LISTING: u32 = 2;
 
 /// The content a transfer that failed its hash check was moving: the
 /// count of failures in a row starts again when it changes.
@@ -519,6 +550,7 @@ impl<S: Store> Engine<S> {
                 // a request that went through ends a refusal's hold.
                 self.mismatches.remove(&op.node);
                 self.refused.remove(&op.node);
+                self.in_use.remove(&op.node);
                 let mut b = vec![Write::DelOp(op.id)];
                 let gone = w
                     .iter()
@@ -629,6 +661,26 @@ impl<S: Store> Engine<S> {
             .map(|p| p.kind))
     }
 
+    /// 3.10's "in use": a step the disk refused because another program
+    /// holds the item open is counted per node; the first is retried with
+    /// the backoff, and the second in a row lists the item `in_use`
+    /// instead (`IN_USE_BEFORE_LISTING`). Any other outcome of a step of
+    /// the node ends the run of refusals.
+    fn count_in_use(&mut self, op: &OpRow, f: &mut Fail) {
+        if !f.in_use {
+            self.in_use.remove(&op.node);
+            return;
+        }
+        let count = self.in_use.entry(op.node).or_insert(0);
+        *count = count.saturating_add(1);
+        if *count >= IN_USE_BEFORE_LISTING {
+            f.failure = Failure::WaitForChange(
+                ProblemKind::InUse,
+                "in use by another program: tried again when it may be free".into(),
+            );
+        }
+    }
+
     /// Acts on a failed step (3.10's four classes).
     fn fail_op(&mut self, env: &mut Env<'_>, mut op: OpRow, f: Fail) -> EngineResult<()> {
         let now = env.clock.now_ns();
@@ -668,6 +720,8 @@ impl<S: Store> Engine<S> {
             )?;
             return self.commit(vec![Write::PutOp(op), w]);
         }
+        let mut f = f;
+        self.count_in_use(&op, &mut f);
         match f.failure {
             Failure::Resync => {
                 // 412 `epoch` (8.1, 6.8): Hearth was restored after this
@@ -705,9 +759,31 @@ impl<S: Store> Engine<S> {
                 if kind == ProblemKind::Quota {
                     self.note_quota_full(&op, f.quota_owner)?;
                 }
+                // R46: a lock with a known end brings one more try then,
+                // besides the slow timer's.
+                if kind == ProblemKind::Locked
+                    && let Some(until_us) = f.lock_until_us
+                {
+                    self.lock_ends
+                        .insert(op.node, until_us.saturating_mul(1_000));
+                }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
                     self.next_space_check_ns =
                         Some(now.saturating_add(super::secs(self.cfg.space_check_s)));
+                }
+                if kind == ProblemKind::InUse
+                    && op.kind == OpKind::Download
+                    && op.state == OpState::Verified
+                {
+                    // A download whose swap the disk refused for a file in
+                    // use: its verified bytes wait in the temp folder, and
+                    // its next try is the swap alone (no request: the slow
+                    // retry is never a download, R46). The slow timer's
+                    // period, or a read of its folder, brings that try.
+                    op.next_try_ns =
+                        Some(now.saturating_add(super::secs(self.cfg.problem_retry_s)));
+                    let w = self.problem_write(Subject::Node(op.node), kind, why, now)?;
+                    return self.commit(vec![Write::PutOp(op), w]);
                 }
                 self.runtime.remove(&op.id);
                 if has_session(&op) {
@@ -1330,6 +1406,7 @@ impl<S: Store> Engine<S> {
             ctime_ns: m.ctime_ns,
             exec: m.exec,
             hash: if kind == Kind::File { hash } else { None },
+            birth_ns: m.birth_ns,
         })
     }
 
@@ -1840,6 +1917,16 @@ impl<S: Store> Engine<S> {
                     self.commit(vec![Write::PutOp(op.clone())])?;
                     self.download_examine(env, op, rec)
                 }
+                Err(FsError::InUse) => {
+                    // Another program holds the file open, and the disk
+                    // refused the exchange: nothing moved (it is atomic),
+                    // so the download is back before its swap, its bytes
+                    // kept, and nothing waits under a temporary name. The
+                    // file is never written into while in use (I2).
+                    op.state = OpState::Verified;
+                    self.commit(vec![Write::PutOp(op)])?;
+                    fail(Fail::fs(&FsError::InUse))
+                }
                 Err(e) => fail(Fail::fs(&e).rescan(rec.local.as_ref().and_then(|l| l.parent))),
             }
         }
@@ -1969,6 +2056,7 @@ impl<S: Store> Engine<S> {
                     ctime_ns: om.ctime_ns,
                     exec: om.exec,
                     hash: old_hash,
+                    birth_ns: om.birth_ns,
                 }));
                 b.push(Write::MarkDirty(copy));
                 let cid = self.alloc_conflict();
@@ -3060,6 +3148,11 @@ impl<S: Store> Engine<S> {
             if let Err(e) = flush_rename(env, &from, &to) {
                 return fail(Fail::fs(&e));
             }
+            // A folder leaving a moving name was not read while it waited
+            // there (`scan_folder`): it is read through now.
+            if l.kind == Kind::Folder && l.name.as_str().is_some_and(crate::names::is_moving_name) {
+                me.scan_queue.insert(op.node, true);
+            }
             Ok(Outcome::Done(b))
         };
         if op.state == OpState::Transferring {
@@ -3082,6 +3175,21 @@ impl<S: Store> Engine<S> {
             {
                 return finish(self, env);
             }
+        }
+        // The rename was made and a crash cut it off from its record: the
+        // read after the start found the item at the target (its moving
+        // name tied it to this operation), so the record is all that is
+        // left to do. Whatever Hearth did since is the next plan's, from
+        // the place the item is really at.
+        if from == to
+            && env
+                .fs
+                .stat(&to)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.file_id == l.file_id)
+        {
+            return finish(self, env);
         }
         // A move that follows Hearth, not yet begun: Hearth must still
         // hold the entry in the folder the move takes it to (F3).
@@ -3395,6 +3503,14 @@ impl<S: Store> Engine<S> {
                 self.orphan_temps_pending = true;
                 op.state = OpState::Planned;
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+            }
+            Err(FsError::InUse) => {
+                // Another program holds the file open: the rename did not
+                // happen, nothing is under the temporary name, and the
+                // removal is back before it (3.10's "in use").
+                op.state = OpState::Planned;
+                self.commit(vec![Write::PutOp(op)])?;
+                fail(Fail::fs(&FsError::InUse))
             }
             Err(e) => fail(Fail::fs(&e).rescan(l.parent)),
         }
@@ -3736,7 +3852,7 @@ impl<S: Store> Engine<S> {
                 }
                 return fail(Fail::new(Failure::WaitForChange(
                     crate::tree::ProblemKind::KeptForIgnored,
-                    "kept: ignored files remain in it".into(),
+                    crate::plan::KEPT_FOR_IGNORED.into(),
                 )));
             }
             Err(e) => return fail(Fail::fs(&e)),

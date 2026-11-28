@@ -64,11 +64,20 @@ one confirmation than once per mount and side is found (`pause[World]`).
   sensitive, bytes as given), APFS (case insensitive, normalisation
   insensitive, preserving), HFS+ (as APFS, stores names decomposed), NTFS
   and FAT (case insensitive by an upper-case table, no normalisation,
-  Windows' refused characters, trailing dots and spaces, device names).
-  Each kind tells the engine the rules a real probe would
+  Windows' refused characters, trailing dots and spaces, device names),
+  and NFS (an ext4 server's names through an NFS mount, without birth
+  times). Each kind tells the engine the rules a real probe would
   (`VolumeKind::rules`).
-- File ids that stay with an item across renames; on ext4 a freed number
-  is given to the next new item.
+- File ids that stay with an item across renames; on ext4 and NFS a
+  freed number is given to the next new item, and `fault reuse-number`
+  gives the next new item the number removed last on any volume.
+- A birth time per item (`Meta::birth_ns`, plan 3.4 rule 3, E36): set by
+  the device's clock when the item is made, kept across renames, new for
+  a new item also on a reused number; shown on every volume but NFS
+  (`VolumeKind::has_birth_times`). The world judges a folder the person
+  moved and whose entry the engine deleted on Hearth (E36's rule) only
+  where birth times exist; the model has no volume without them, so an
+  NFS run is not judged by it.
 - Durability as a directory flush promises it and no more (the
   invariants at the top of `disk.rs`): a change of names is certain to
   survive only after `sync_dir` of a folder that gains or loses a name by
@@ -190,7 +199,15 @@ One world time that moves only when the runner moves it (a millisecond
 per engine step, on to a near retry timer when an engine waits for one,
 and by `wait <seconds>` for what waits for days: a trash's days,
 an upload session's life, a page value's age, the hourly and six-hourly
-timers); per device a skew (hours or years, either way) and a time zone.
+timers); per device a skew (hours or years, either way) and a time zone,
+and a monotonic clock (`Clock::monotonic_ns`, `boot_id`): the world's time
+since the device's present boot, which no skew moves. `fault reboot <s>`
+shuts the machine down cleanly (the disk flushed, the engine stopped
+between steps and started again on its database), keeps it off for that
+many seconds while the world goes on, and boots it again with a new boot
+id and the monotonic clock from zero. A device's time on over its boots
+(`SimClock::on_time_ns`) is what the world's R1 judge measures the quiet
+day on, and the model's `DeviceView::on_time`; time off never counts.
 People's saves sometimes carry modification times in the future, at
 zero, or equal to the previous one; `touch` sets them on purpose.
 
@@ -380,6 +397,9 @@ words, which the model does not know:
     fault "<device>" throttle|server-error|unavailable|duplicate <n>
     fault "<device>" bitrot <n>             the n-th local read
     fault "<device>" in-use <path>
+    fault "<device>" reboot <seconds>       a clean shutdown, off that long, a new boot
+    fault "<device>" reuse-number           the next item made takes the number
+                                            of the item removed last
     fault "<device>" watcher-overflow|watcher-miss
     fault "<device>" network-change         the host says the network changed
     fault "<device>" signed-out|revoked|client-refused|account-disabled|api-unsupported
@@ -661,6 +681,8 @@ should know:
   | the guard's finding of a restore by hand (at a request or a restart, when it renews the epochs) | - | `SimEvent::RestoreFound`, the model's `Event::Admin(RestoreFound)` with Hearth as the finding left it; at a request it lands inside that device's engine step, the device shown as the step found it (the lead's ruling on MQ11) |
   | `fault restore-under-write` | the same | `Event::Fault(RestoreUnderWrite)` when armed; when it takes effect `Event::Admin(Restore)`, with Hearth as the restore left it, just before the request it landed under |
   | `fault duplicate`, `watcher-overflow`, `watcher-miss` | left out | no event |
+  | `fault reboot <s>`, `fault reuse-number` | left out | no event: a reboot shows as time passing without the device's `on_time`, a reused number as the disk's own doing |
+  | a device on NFS | the model has no words (no volume without birth times) | the run is not judged by the model |
   | `run <n>`, `expect ...` | left out | no event |
   | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `share-perms`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed` | the model has no words | the run is not judged by the model and is counted so |
 

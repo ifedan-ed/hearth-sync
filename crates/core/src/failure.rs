@@ -93,6 +93,9 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
         ErrorCode::Quota => Failure::WaitForChange(ProblemKind::Quota, msg),
         ErrorCode::NoPermission => Failure::WaitForChange(ProblemKind::ReadOnly, msg),
         ErrorCode::Infected => Failure::WaitForChange(ProblemKind::Infected, msg),
+        // R46: listed `refused:scan_unavailable`, and tried again by the
+        // slow timer alone; never a backoff loop at a settled point.
+        ErrorCode::ScanUnavailable => Failure::WaitForChange(ProblemKind::ScanUnavailable, msg),
         ErrorCode::NameRefused => Failure::WaitForChange(
             ProblemKind::NameRefused,
             api.details.reason.clone().unwrap_or(msg),
@@ -161,7 +164,7 @@ pub fn classify_fs(e: &FsError) -> Failure {
             Failure::Replan
         }
         FsError::PermissionDenied => Failure::WaitForChange(
-            ProblemKind::Refused,
+            ProblemKind::Denied,
             "the system refused access to this item".into(),
         ),
         FsError::NameNotHoldable => Failure::WaitForChange(

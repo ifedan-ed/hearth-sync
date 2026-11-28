@@ -35,12 +35,15 @@ use crate::scenario::{
 };
 use crate::volume::VolumeKind;
 
-/// The volumes a generated device's root is on: every kind but FAT.
-const ROOT_VOLUMES: [VolumeKind; 4] = [
+/// The volumes a generated device's root is on: every kind but FAT (NFS,
+/// without birth times, among them: its runs are judged by the world and
+/// the engine only, as the model has no such volume yet).
+const ROOT_VOLUMES: [VolumeKind; 5] = [
     VolumeKind::Ext4,
     VolumeKind::Apfs,
     VolumeKind::HfsPlus,
     VolumeKind::Ntfs,
+    VolumeKind::Nfs,
 ];
 
 /// The corpus file every layer reads (docs/sync.md 7.7).
@@ -718,7 +721,7 @@ impl Gen {
             return;
         };
         let n = self.rng.small(1, 12);
-        let fault = match self.rng.below(33) {
+        let fault = match self.rng.below(35) {
             0 | 1 => Fault::Drop(n),
             2 => Fault::Stall(n),
             3 | 4 => Fault::LoseAnswer(n),
@@ -831,6 +834,12 @@ impl Gen {
                 };
                 Fault::Race(kind, at, order)
             }
+            // R1's quiet day on the machine's time on: a reboot whose time
+            // off is short, an hour, or more than a day.
+            33 => Fault::Reboot(*self.rng.pick(&[60u32, 3_600, 90_000]).unwrap_or(&60)),
+            // Plan 3.4 rule 3: the next item made takes the number of the
+            // one removed last, so only its birth time tells them apart.
+            34 => Fault::ReuseNumber,
             _ => return self.admin(),
         };
         self.ops.push(Op::Fault { device: d, fault });

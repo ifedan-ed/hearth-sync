@@ -452,6 +452,35 @@ pub const ENGINE_DIR: &str = ".hearthsync";
 /// The ending of a temp file made beside its target (docs/sync.md 3.7).
 pub const TEMP_SUFFIX: &str = ".hearthtmp";
 
+/// The name a node steps aside to on the disk to break a circle of waits
+/// (R15, `Planner::wait_or_break_cycle`): `.<node>.moving.hearthtmp` in
+/// its own folder. One of the engine's own names, so it is never synced;
+/// tied to its node, which the scanner follows there.
+pub fn parking_name(node: crate::ids::NodeId) -> String {
+    format!(".{}.moving{TEMP_SUFFIX}", node.0)
+}
+
+/// Whether a name is one the engine gives an item of the person's while
+/// moving it on the disk: a parking name (`parking_name`) or the middle
+/// name of a two-step rename (`.op<id>.hearthtmp`, `fs::layout::beside`).
+/// What is under such a name is a person's item between two of its
+/// places, never the engine's own data: one that no node or operation
+/// names (a crash and a lost database) is taken to
+/// `.hearthsync/recovered/`, never left hidden under the engine's name.
+/// Compared exactly: the engine writes these names itself.
+pub fn is_moving_name(name: &str) -> bool {
+    let Some(inner) = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix(TEMP_SUFFIX))
+    else {
+        return false;
+    };
+    let digits = inner
+        .strip_suffix(".moving")
+        .or_else(|| inner.strip_prefix("op"));
+    digits.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The device label inside a conflict copy's name (docs/sync.md 3.17, R3):
 /// the device's name in NFC; `< > : " / \ | ? *` and control characters
 /// removed; cut to 30 characters (scalar values); leading spaces and

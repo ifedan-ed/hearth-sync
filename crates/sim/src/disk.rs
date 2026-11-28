@@ -117,6 +117,12 @@ struct Inode {
     body: Body,
     mtime_ns: i64,
     ctime_ns: i64,
+    /// When the item was made, by the device's clock (statx `btime`, the
+    /// creation time of macOS, Windows and FAT): a rename keeps it, a new
+    /// item gets its own, also where it takes a reused number. Shown to
+    /// the engine only where the volume keeps one
+    /// (`VolumeKind::has_birth_times`; plan 3.4 rule 3, E36).
+    birth_ns: i64,
     exec: bool,
     /// Whether it has ever been at a name outside the engine's places.
     was_real: bool,
@@ -353,6 +359,9 @@ pub struct DiskFaults {
     /// The process dies at these calls (and every later call of the same
     /// step fails as if it never happened).
     pub kill_at: BTreeMap<u64, Death>,
+    /// The next item made takes the number of the item removed last
+    /// (`fault reuse-number`), once.
+    pub reuse_number: bool,
     /// The disk is full from these writes on, until cleared.
     pub full_at: BTreeSet<u64>,
     /// The disk is full now.
@@ -406,6 +415,8 @@ pub struct SimDisk {
     durable: Volume,
     log: Vec<Pending>,
     free_inos: BTreeSet<u64>,
+    /// The number of the item removed last, for `fault reuse-number`.
+    last_freed: Option<u64>,
     next_ino: u64,
     root_state: RootState,
     /// The volume while the root is replaced or missing.
@@ -426,8 +437,6 @@ pub struct SimDisk {
     replaced: BTreeSet<Hash>,
     /// Numbered faults that happened, by their word, until taken.
     fired: Vec<&'static str>,
-    /// Every path a deny or in-use fault of this run named.
-    blocked_ever: BTreeSet<Vec<Vec<u8>>>,
     /// Bytes the volume offers in all.
     pub capacity: u64,
     /// What the computer's trash took from this root, in order.
@@ -456,6 +465,7 @@ impl SimDisk {
                 body: Body::Dir(BTreeMap::new()),
                 mtime_ns: now,
                 ctime_ns: now,
+                birth_ns: now,
                 exec: false,
                 was_real: true,
                 placed_by_person: false,
@@ -470,6 +480,7 @@ impl SimDisk {
             durable: v,
             log: Vec::new(),
             free_inos: BTreeSet::new(),
+            last_freed: None,
             next_ino: 2,
             root_state: RootState::Present,
             stashed: None,
@@ -484,7 +495,6 @@ impl SimDisk {
             read_once: false,
             replaced: BTreeSet::new(),
             fired: Vec::new(),
-            blocked_ever: BTreeSet::new(),
             capacity: 1 << 40,
             trash: Vec::new(),
             no_trash: NoTrash::default(),
@@ -623,25 +633,12 @@ impl SimDisk {
     /// A path (as key components) below which every call of the engine
     /// is refused from now on.
     pub fn deny(&mut self, keys: Vec<Vec<u8>>) {
-        self.blocked_ever.insert(keys.clone());
         self.faults.denied.insert(keys);
     }
 
     /// A file (as key components) another program holds open from now on.
     pub fn hold_open(&mut self, keys: Vec<Vec<u8>>) {
-        self.blocked_ever.insert(keys.clone());
         self.faults.in_use.insert(keys);
-    }
-
-    /// Whether a fault of this run ever denied access at or above a path
-    /// given as text, or held it open.
-    #[must_use]
-    pub fn was_blocked_text(&self, path: &str) -> bool {
-        let keys: Vec<Vec<u8>> = path
-            .split('/')
-            .map(|c| self.kind.key(c.as_bytes()))
-            .collect();
-        self.blocked_ever.iter().any(|b| keys.starts_with(b))
     }
 
     /// For the tests of the judges (`run::Sabotage`): removes a file as a
@@ -767,6 +764,7 @@ impl SimDisk {
                 body: Body::Dir(BTreeMap::new()),
                 mtime_ns: now,
                 ctime_ns: now,
+                birth_ns: now,
                 exec: false,
                 was_real: true,
                 placed_by_person: false,
@@ -780,6 +778,13 @@ impl SimDisk {
         self.stashed = Some(std::mem::replace(&mut self.cur, empty.clone()));
         self.durable = empty;
         line
+    }
+
+    /// A clean shutdown: the system flushes everything, so all that a
+    /// reader sees now is what the disk holds (`fault reboot`).
+    pub fn shut_down(&mut self) {
+        self.log.clear();
+        self.durable = self.cur.clone();
     }
 
     /// A power cut: every pending change that is not durable is kept or
@@ -864,7 +869,7 @@ impl SimDisk {
         }
         // Items no name reaches any more are gone (their numbers free).
         gc(&mut v);
-        if self.kind == VolumeKind::Ext4 {
+        if self.kind.reuses_numbers() {
             self.free_inos = (2..self.next_ino)
                 .filter(|i| !v.inodes.contains_key(i))
                 .collect();
@@ -1174,8 +1179,11 @@ impl SimDisk {
             let before: BTreeSet<u64> = self.cur.inodes.keys().copied().collect();
             gc(&mut self.cur);
             for i in before {
-                if !self.cur.inodes.contains_key(&i) && self.kind == VolumeKind::Ext4 {
-                    self.free_inos.insert(i);
+                if !self.cur.inodes.contains_key(&i) {
+                    self.last_freed = Some(i);
+                    if self.kind.reuses_numbers() {
+                        self.free_inos.insert(i);
+                    }
                 }
             }
         }
@@ -1268,6 +1276,14 @@ impl SimDisk {
     }
 
     fn new_ino(&mut self) -> u64 {
+        if std::mem::take(&mut self.faults.reuse_number)
+            && let Some(i) = self.last_freed.take()
+            && !self.cur.inodes.contains_key(&i)
+        {
+            self.free_inos.remove(&i);
+            self.fired.push("reuse-number");
+            return i;
+        }
         if let Some(i) = self.free_inos.pop_first() {
             return i;
         }
@@ -1298,6 +1314,7 @@ impl SimDisk {
                 body,
                 mtime_ns: now,
                 ctime_ns: now,
+                birth_ns: now,
                 exec: false,
                 was_real: !crate::judge::engine_path(path),
                 placed_by_person: by == By::Person,
@@ -1421,6 +1438,7 @@ impl SimDisk {
             size,
             mtime_ns: n.mtime_ns,
             ctime_ns: n.ctime_ns,
+            birth_ns: self.kind.has_birth_times().then_some(n.birth_ns),
             exec: n.exec,
         })
     }
@@ -2050,6 +2068,40 @@ mod tests {
 
     fn p(s: &str) -> LocalPath {
         LocalPath::from_strs(&s.split('/').collect::<Vec<_>>())
+    }
+
+    /// Plan 3.4 rule 3 (E36): a folder keeps its birth time across a
+    /// rename and a new one gets its own, also on the number of a removed
+    /// one (`reuse-number`); a volume without birth times shows none.
+    #[test]
+    fn a_reused_number_comes_with_a_new_birth_time() {
+        let world = WorldTime::new();
+        let clock = Rc::new(SimClock::new(world.clone(), 0));
+        let mut d = SimDisk::new(VolumeKind::Ext4, 9, clock, Rc::new(Cell::new(false)));
+        d.person_mkdir(&p("A")).unwrap();
+        let a = d.stat(&p("A")).unwrap().expect("A");
+        world.advance(1_000);
+        d.person_rename(&p("A"), &p("B")).unwrap();
+        let b = d.stat(&p("B")).unwrap().expect("B");
+        assert_eq!(
+            (b.file_id, b.birth_ns),
+            (a.file_id, a.birth_ns),
+            "a rename keeps both"
+        );
+        d.person_mkdir(&p("X")).unwrap();
+        d.person_delete(&p("B")).unwrap();
+        d.faults.reuse_number = true;
+        world.advance(1_000);
+        d.person_mkdir(&p("C")).unwrap();
+        let c = d.stat(&p("C")).unwrap().expect("C");
+        assert_eq!(c.file_id, a.file_id, "the removed number again");
+        assert!(
+            c.birth_ns.is_some() && c.birth_ns != a.birth_ns,
+            "a new birth time"
+        );
+        let mut nfs = disk(VolumeKind::Nfs);
+        nfs.person_mkdir(&p("A")).unwrap();
+        assert_eq!(nfs.stat(&p("A")).unwrap().expect("A").birth_ns, None);
     }
 
     /// What every volume promises: a name is certain only after its
