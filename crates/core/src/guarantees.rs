@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{Etag, FileId, Hash, Kind, NodeId, RemoteId};
 use crate::names::{LocalPath, TEMP_SUFFIX, to_nfc};
-use crate::observe::Observation;
+use crate::observe::{NodeView, Observation};
 use crate::store::{Store, StoreResult, check_consistency};
 use crate::tree::{Condition, ConflictRow, OpKind};
 
@@ -259,7 +259,8 @@ pub fn i6_no_deletion_from_missing_root(
 
 /// I8: when idle, every node not listed as a problem and in a synced mount
 /// has its three pictures equal: content hashes, kinds and NFC names and
-/// places; or none of them.
+/// places; or none of them. A node inside a listed folder is covered by
+/// that listing.
 pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
     let selected: BTreeSet<_> = obs
         .mounts
@@ -268,9 +269,14 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
         .map(|m| m.id.clone())
         .collect();
     let problems: BTreeSet<NodeId> = obs.problems.iter().filter_map(|p| p.node).collect();
+    let inside = inside_listed(obs, &problems);
     let mut out = Vec::new();
     for n in &obs.nodes {
-        if !selected.contains(&n.mount) || problems.contains(&n.node) || n.excluded {
+        if !selected.contains(&n.mount)
+            || problems.contains(&n.node)
+            || inside.contains(&n.node)
+            || n.excluded
+        {
             continue;
         }
         match (&n.local, &n.remote, &n.synced) {
@@ -340,6 +346,53 @@ pub fn i9_conflict_copies(obs: &Observation, copies: &[ConflictRow]) -> Vec<Viol
         }
     }
     out
+}
+
+/// The nodes inside a listed folder: below it on the device or on Hearth.
+/// Such a node cannot converge while its folder cannot (Hearth refuses the
+/// folder's name, the device cannot hold it), and the folder's listing
+/// covers it: a runner need not list it again (docs/model-needs.md,
+/// `inside_listed`; E10).
+fn inside_listed(obs: &Observation, listed: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
+    let by_remote: BTreeMap<&RemoteId, NodeId> = obs
+        .nodes
+        .iter()
+        .filter_map(|n| n.remote.as_ref().map(|r| (&r.id, n.node)))
+        .collect();
+    let nodes: BTreeMap<NodeId, &NodeView> = obs.nodes.iter().map(|n| (n.node, n)).collect();
+    let mut inside = BTreeSet::new();
+    for n in &obs.nodes {
+        // Up the device's folders, then up Hearth's: each walk ends at a
+        // top, and a guard bounds it should the pictures ever hold a
+        // circle.
+        let mut up = n.local.as_ref().and_then(|l| l.parent);
+        for _ in 0..nodes.len() {
+            let Some(p) = up else { break };
+            if listed.contains(&p) {
+                inside.insert(n.node);
+                break;
+            }
+            up = nodes
+                .get(&p)
+                .and_then(|v| v.local.as_ref())
+                .and_then(|l| l.parent);
+        }
+        let mut up = n.remote.as_ref().and_then(|r| r.parent.as_ref());
+        for _ in 0..nodes.len() {
+            let Some(p) = up.and_then(|id| by_remote.get(id)).copied() else {
+                break;
+            };
+            if listed.contains(&p) {
+                inside.insert(n.node);
+                break;
+            }
+            up = nodes
+                .get(&p)
+                .and_then(|v| v.remote.as_ref())
+                .and_then(|r| r.parent.as_ref());
+        }
+    }
+    inside
 }
 
 /// I10: when idle, every node that is not converged is listed with a

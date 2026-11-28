@@ -364,8 +364,8 @@ impl<S: Store> Engine<S> {
             && self.missing.is_empty()
             && self.store.ops()?.is_empty()
             && !self.store.waiting(1)?.is_empty()
+            && self.list_stuck(now)?
         {
-            self.list_stuck(now)?;
             return Ok(true);
         }
         Ok(progressed || changed)
@@ -375,8 +375,24 @@ impl<S: Store> Engine<S> {
     /// missing, not yet confirmed, will bring: a fault in the engine's
     /// reasoning. They are listed (I10) instead of
     /// spinning, and planned again when anything about them changes.
-    fn list_stuck(&mut self, now: i64) -> EngineResult<()> {
-        let stuck = self.store.waiting(usize::MAX)?;
+    ///
+    /// A node that waits, directly or through other waiting nodes, for a
+    /// listed item (the folder it goes into cannot be made because Hearth
+    /// refuses its name, say) is not stuck: it is inside that listing
+    /// (docs/model-needs.md, `inside_listed`), which covers it, and it is
+    /// woken when the listed item changes. Listing it `Stuck` said there
+    /// was a fault where there was none (E10).
+    fn list_stuck(&mut self, now: i64) -> EngineResult<bool> {
+        let covered = self.inside_listed()?;
+        let stuck: Vec<NodeId> = self
+            .store
+            .waiting(usize::MAX)?
+            .into_iter()
+            .filter(|n| !covered.contains(n))
+            .collect();
+        if stuck.is_empty() {
+            return Ok(false);
+        }
         let mut b = Vec::new();
         for n in stuck {
             if self.store.node(n)?.is_none() {
@@ -390,7 +406,31 @@ impl<S: Store> Engine<S> {
             )?);
             b.push(Write::ClearDirty(n));
         }
-        self.commit(b)
+        self.commit(b)?;
+        Ok(true)
+    }
+
+    /// The waiting nodes covered by a listing: those that wait for a
+    /// listed node, and, through them, those that wait for those.
+    fn inside_listed(&self) -> EngineResult<BTreeSet<NodeId>> {
+        let mut todo: Vec<NodeId> = self
+            .store
+            .problems()?
+            .into_iter()
+            .filter_map(|p| match p.subject {
+                Subject::Node(n) => Some(n),
+                Subject::Path(_) => None,
+            })
+            .collect();
+        let mut covered = BTreeSet::new();
+        while let Some(n) = todo.pop() {
+            for w in self.store.waiters_on(n)? {
+                if covered.insert(w) {
+                    todo.push(w);
+                }
+            }
+        }
+        Ok(covered)
     }
 
     /// The mass-change guard (3.11, R1): the files this pass would delete

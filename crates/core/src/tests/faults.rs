@@ -1608,13 +1608,29 @@ fn e20_a_folder_made_a_file_inside_a_folder_the_web_deleted_stops_nothing() {
         w.remote.client_delete(&["n1"]);
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
-        // The person's new file stays, and reaches Hearth (3.5 F).
+        // The person's new file stays, and reaches Hearth (3.5 F). Where
+        // the engine planned before the web's delete arrived, Hearth's
+        // `n2` was still kept for the file this device ignores (R21 part
+        // 3), so it kept its name and the new file stepped aside as a
+        // conflict copy beside it (E10), which is uploaded like any file;
+        // the web's delete of `n1` then takes it with the folder if it had
+        // reached Hearth by then (to Hearth's trash), and otherwise the
+        // folder is made again for it. Either way the person's content is
+        // never lost, and never twice.
         assert_converged(&w, &e);
-        assert_eq!(
-            w.fs.read_file(&["n1", "n2"]).as_deref(),
-            Some(&b"now a file"[..]),
-            "steps {steps}"
-        );
+        let kept: Vec<String> =
+            w.fs.user_files()
+                .into_iter()
+                .filter(|(k, v)| {
+                    v == b"now a file" && (k == "n1/n2" || k.starts_with("n1/n2 (conflict "))
+                })
+                .map(|(k, _)| k)
+                .collect();
+        assert!(kept.len() <= 1, "steps {steps}: {kept:?}");
+        if steps == 0 {
+            assert_eq!(kept, ["n1/n2"], "steps 0: the delete is read first");
+        }
+        assert_nothing_lost(&w, &[b"now a file", b"t"]);
         let o = e.observe().expect("ok");
         assert!(
             o.problems
@@ -2607,4 +2623,168 @@ fn mq9_after_a_lost_database_an_empty_temp_is_removed_and_a_full_one_listed() {
             "{ranges}: listed recovered"
         );
     }
+}
+
+/// E10 (quick seeds 185, 70 and 15): the person turns a synced folder into
+/// a file while Hearth holds a child of it the device has not seen. By
+/// 3.5's folder table the change on Hearth wins for what is under the
+/// folder: Hearth's folder and its child stay and come down, and the
+/// person's new file is kept as an ordinary conflict copy beside it. The
+/// folder's delete on Hearth counted as "leaving the name" whatever the
+/// folder held, so the new file waited for the folder to leave Hearth's
+/// name, the folder (to be made again on the device) waited for the file
+/// to leave the device's, and both ended `Stuck`. Now a folder deleted on
+/// the device leaves Hearth's name only when nothing below it on Hearth
+/// survives and the mount allows the delete.
+#[test]
+fn e10_a_folder_made_a_file_over_a_child_on_hearth_keeps_both() {
+    // `told_first`: the feed brings the child before the device's change is
+    // planned (seed 185); otherwise the folder's delete goes out first and
+    // is refused for the child it has not seen (seed 70).
+    for told_first in [true, false] {
+        let (mut w, mut e) = synced(9101, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
+        w.remote.client_mkdir(&["d1"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert!(w.fs.exists(&["d1"]));
+        w.remote.client_write(&["d1", "f4.txt"], b"c3");
+        if told_first {
+            // Read and planned, not yet brought down.
+            e.notify(Event::RemoteHint);
+            step_until_op(
+                &mut w,
+                &mut e,
+                crate::tree::OpKind::Download,
+                "f4.txt",
+                Some(crate::tree::OpState::Planned),
+            );
+            assert!(!w.fs.exists(&["d1", "f4.txt"]));
+        }
+        w.fs.remove(&["d1"]);
+        w.fs.write(&["d1"], b"c16");
+        e.notify(Event::FolderChanged(
+            crate::names::LocalPath::from_strs(&[]),
+        ));
+        settle(&mut w, &mut e);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let obs = e.observe().expect("ok");
+        assert!(obs.problems.is_empty(), "{told_first}: {:#?}", obs.problems);
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["d1", "f4.txt"]).as_deref(),
+            Some(&b"c3"[..]),
+            "{told_first}: Hearth's child comes down"
+        );
+        let copies: Vec<String> = w
+            .remote
+            .files()
+            .into_iter()
+            .filter(|(k, v)| k.starts_with("d1 (conflict ") && v == b"c16")
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(
+            copies.len(),
+            1,
+            "{told_first}: {:?}",
+            w.remote.files().keys()
+        );
+    }
+}
+
+/// E10 (quick seed 171): Hearth is restored (a new epoch: the mount is
+/// resynced without its base, R22); the web renames `d3` to `D3` and makes
+/// `D3/f11.txt`. On a case-insensitive device (NTFS) the device's `d3` and
+/// Hearth's `D3` are one name, and the file inside must come down.
+#[test]
+fn e10_a_case_only_folder_rename_after_a_restore_brings_its_file() {
+    let (mut w, mut e) = synced(9102, VolumeRules::WINDOWS, &[(&["k.txt"], b"k")]);
+    w.remote.client_mkdir(&["d3"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.new_epoch("e2");
+    w.remote.client_move(&["d3"], &["D3"]);
+    w.remote.client_write(&["D3", "f11.txt"], b"c12");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert!(obs.problems.is_empty(), "{:#?}", obs.problems);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["D3", "f11.txt"]).as_deref(),
+        Some(&b"c12"[..])
+    );
+}
+
+/// E10 (quick seed 8): on NTFS, after a lost database, the person makes a
+/// folder with a name of 255 characters and a folder inside it, in a
+/// share whose rights allow creating but not deleting. Both are uploaded;
+/// nothing is listed `Stuck`.
+#[test]
+fn e10_a_long_folder_name_after_a_lost_database_is_uploaded() {
+    let (mut w, mut e) = setup(9103, VolumeRules::WINDOWS);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.mount_mut("share:1").perms = 5;
+    w.remote.mount_mut("share:1").trash = false;
+    settle(&mut w, &mut e);
+    drop(e);
+    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::WINDOWS)).expect("ok");
+    w.remote.client_mkdir(&["Team", "n1.md"]);
+    let long = "a".repeat(255);
+    w.fs.mkdir_all(&["Team", long.as_str(), "n3"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "Team",
+    ])));
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert!(
+        obs.problems
+            .iter()
+            .all(|p| p.kind != crate::tree::ProblemKind::Stuck),
+        "{:#?}",
+        obs.problems
+    );
+    // The folder inside is covered by its folder's listing (the core's
+    // own I10 judge, as the simulator runs it).
+    let unlisted = guarantees::i10_problems_listed(&obs);
+    assert!(unlisted.is_empty(), "{unlisted:#?}");
+}
+
+/// E10 (quick seed 15): the same as above on a case-insensitive device
+/// (APFS), with the web having made two files whose names are one name
+/// there inside the folder the person turns into a file. One of the pair
+/// is listed as a name clash; nothing is `Stuck`, and the synced file the
+/// folder held stays on Hearth only if the device kept it.
+#[test]
+fn e10_a_folder_made_a_file_holding_a_case_pair_stops_nothing() {
+    let (mut w, mut e) = synced(9104, VolumeRules::MACOS, &[(&["d1", "f4.txt"], b"c2")]);
+    w.remote.client_write(&["d1", "Report.pdf"], b"c10");
+    w.remote.client_write(&["d1", "report.pdf"], b"c11");
+    w.fs.remove(&["d1"]);
+    w.fs.write(&["d1"], b"c12");
+    e.notify(Event::FolderChanged(
+        crate::names::LocalPath::from_strs(&[]),
+    ));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let obs = e.observe().expect("ok");
+    assert!(
+        obs.problems
+            .iter()
+            .all(|p| p.kind == crate::tree::ProblemKind::NameClash),
+        "{:#?}",
+        obs.problems
+    );
+    assert!(w.fs.exists(&["d1"]), "Hearth's folder comes down");
+    let copies = w
+        .remote
+        .files()
+        .into_iter()
+        .filter(|(k, v)| k.starts_with("d1 (conflict ") && v == b"c12")
+        .count();
+    assert_eq!(copies, 1, "{:?}", w.remote.files().keys());
+    assert_nothing_lost(&w, &[b"c2", b"c10", b"c11", b"c12"]);
 }

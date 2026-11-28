@@ -227,7 +227,7 @@ byte-identical logs). Each returns `Vec<Violation>`; empty means it holds.
 | I5 | `i5_hashes_verified(disk, obs)` | a disk snapshot: every file the local tree records as synced has the hash recorded |
 | I6 | `i6_no_deletion_from_missing_root(before, after, root_present)` | the observations either side of one step and whether the simulated root was present during it: no removal journalled and none stepped while it is missing; one journalled before it went may wait (E25) |
 | I7 | (trace) the model counts steps and requests after faults stop |
-| I8 | `i8_converged(obs)` | the observation alone, when the engine is idle; an unknown hash on Hearth is not a difference (R19: etag and size stand in) |
+| I8 | `i8_converged(obs)` | the observation alone, when the engine is idle; an unknown hash on Hearth is not a difference (R19: etag and size stand in); a node below a listed folder, on either side, is covered by that listing (`inside_listed`, E10) |
 | I9 | `i9_conflict_copies(obs, copies)` | the conflict copy log |
 | I10 | `i10_problems_listed(obs)` | the observation: every node not converged is listed with a reason |
 | I11 | `i11_store_consistent(store)` | the store after a crash: parents exist and are folders, no cycles, unique name keys per folder, no orphan ops or transfers |

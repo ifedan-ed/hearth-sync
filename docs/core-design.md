@@ -102,6 +102,12 @@ the cell into its first step and checks that step's preconditions:
 - the target folder exists on that side, else wait for that folder;
 - the name is free on that side, or its holder leaves (wait for it), or
   Hearth keeps the name and the local item steps aside as a conflict copy;
+  a holder gone from the disk leaves Hearth's name only when its delete
+  will be sent: the mount allows deletes and, for a folder, nothing below
+  it on Hearth survives (E10); with no base on either side, a name pairs
+  with the entry of exactly that name first and with one of the same
+  name under the volume's rules only when none has it exactly, on both
+  sides alike (R42);
 - the device can hold Hearth's name, Hearth accepts the local name;
 - the mount's rights allow the write, else the read-only rows of 3.5;
 - no cycle (Hearth's move wins, the local one is undone);
@@ -137,7 +143,10 @@ yet; until it is, a refusal in the middle leaves the member under the
 transient name and the rest is planned again from the three trees.
 
 A node that cannot go yet is parked with the node it waits for (its
-folder, a name's holder). The batch that changes that node wakes it, in
+folder, a name's holder). One that waits, directly or through other
+parked nodes, for a listed item is inside that listing and is not listed
+again (`inside_listed`); only a wait that nothing listed, in flight or
+missing explains is listed `Stuck`, as a fault. The batch that changes that node wakes it, in
 the same transaction. Parked nodes are not read by later passes, so a
 first sync of a million files does not plan the waiting ones again after
 every completed download.
