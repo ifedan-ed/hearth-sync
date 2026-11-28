@@ -2980,3 +2980,37 @@ fn e33_a_folder_the_engine_made_survives_a_power_cut() {
     assert_converged(&w, &e);
     assert!(e.observe().expect("ok").problems.is_empty());
 }
+
+/// Finding 18 (review b366666, S3): I8's check compared kinds, hashes and
+/// names, never places, so a file in folder `A` on the device and in
+/// folder `B` on Hearth passed. A converged observation with the file's
+/// Hearth parent changed to `B` (or its base's parent) is reported.
+#[test]
+fn i8_sees_a_file_in_two_folders() {
+    let (_w, e) = synced(
+        1801,
+        VolumeRules::LINUX,
+        &[(&["A", "x"], b"x"), (&["B", "y"], b"y")],
+    );
+    let obs = e.observe().expect("ok");
+    assert!(guarantees::i8_converged(&obs).is_empty());
+    let at = |path: &str| {
+        obs.nodes
+            .iter()
+            .position(|n| n.local_path.as_ref().is_some_and(|p| p.display() == path))
+            .expect("a node")
+    };
+    let (x, b) = (at("A/x"), at("B"));
+    let b_id = obs.nodes[b].remote.as_ref().expect("on Hearth").id.clone();
+    let b_node = obs.nodes[b].node;
+    let mut on_hearth_in_b = obs.clone();
+    on_hearth_in_b.nodes[x]
+        .remote
+        .as_mut()
+        .expect("on Hearth")
+        .parent = Some(b_id);
+    assert_eq!(guarantees::i8_converged(&on_hearth_in_b).len(), 1);
+    let mut base_in_b = obs.clone();
+    base_in_b.nodes[x].synced.as_mut().expect("a base").parent = Some(b_node);
+    assert_eq!(guarantees::i8_converged(&base_in_b).len(), 1);
+}

@@ -2,6 +2,22 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: finding 18, I8 compares places (core-fix)
+
+- Review b366666, finding 18: `guarantees::i8_converged` compared kinds,
+  hashes and the local and remote names, never places, so a node in
+  folder A on the device and B on Hearth passed (the review's S3), and
+  the case-insensitive property, which judges by that check, could not
+  see a node left in the wrong folder. It now requires one place on all
+  three pictures: the local name in NFC equal to Hearth's and to the
+  base's, the local parent equal to the base's, and that parent's Hearth
+  id equal to the remote parent (a mount's root excepted). Test
+  `faults::i8_sees_a_file_in_two_folders` (Hearth's parent, then the
+  base's, moved to `B`: one violation each; it passes on 17b432a's check
+  only for the unchanged observation). Every core test passes on the
+  stricter check, the random-run properties at 20,000 cases with it
+  (the next proof).
+
 ## 2026-11-28, evening: contract (m) confirmed with a test (core-fix)
 
 The lead's request: contract (m) at Hearth 8cf3ad8e (the change in
