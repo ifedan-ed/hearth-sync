@@ -47,6 +47,7 @@ EXEC = "crates/core/src/engine/exec.rs"
 SCAN = "crates/core/src/engine/scan.rs"
 STARTUP = "crates/core/src/engine/startup.rs"
 OVERLAY = "crates/core/src/engine/overlay.rs"
+SWAP = "crates/core/src/engine/exec/swap.rs"
 ROOT_AS_EMPTY = (
     SCAN,
     "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.root_away_keeping(dir, recursive);\n                return Ok(());",
@@ -151,6 +152,12 @@ MUTANTS = {
         [(EXEC, "            (_, OpKind::UploadNew) => match &op.target_name {\n                Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),\n                _ => return fail(Fail::replan()),\n            },",
                 "            (_, OpKind::UploadNew) => match l {\n                Some(l) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),\n                None => return fail(Fail::replan()),\n            },")],
     ),
+    "transient-base": (
+        "every answered move of a swap of names is recorded as the member's base, the step aside to the transient name included (R53 point 3)",
+        ["R53"],
+        [(SWAP, "        if m.step == SwapStep::Make {\n            // A folder made is the person's",
+                "        if m.step == SwapStep::Make || m.step == SwapStep::Move {\n            // A folder made is the person's")],
+    ),
 }
 
 # Scenarios that must be among a mutant's catches: the one written to meet
@@ -162,6 +169,8 @@ REQUIRED = {
     # nothing lost on the way, by a plain race whose change the engine has
     # scanned before the raced step runs (the families'
     # `races/<upload|download>-<kind>-<n>-then-scan`, any one of them).
+    # R53: the scenario of the plan's swap-two-folders test.
+    "transient-base": ["rulings/r53-swap-two-folders"],
     "base-at-current-place": [
         "races/rename-before-finish-answer-lost",
         re.compile(r"races/(upload|download)-[a-z]+-\d+-then-scan"),

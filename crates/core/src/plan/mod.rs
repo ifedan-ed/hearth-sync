@@ -22,6 +22,12 @@
 //! rights allow it, no cycle would be made, and nothing is excluded by
 //! selective sync, ignore rules or end-to-end encryption.
 //!
+//! A name Hearth gives an item that this device cannot give it (R10: the
+//! volume cannot hold it; R42: another item that stays holds it under the
+//! volume's rules) is never taken on the disk: the item keeps its name
+//! here, is listed with Hearth's name (`other_name`), and syncs on by
+//! identity; no holder is ever renamed or moved to make room.
+//!
 //! What the planner's input is (R21): the three pictures, with Hearth's
 //! side left out for an entry whose name the root's rules ignore or that
 //! bears one of the engine's own names. Such an entry keeps a node of its
@@ -214,7 +220,9 @@ pub struct Planner<'a> {
     /// first sync of a million files reads each folder once, not once per
     /// file below it.
     excluded: RefCell<BTreeMap<NodeId, view::Exclusion>>,
-    notes: RefCell<BTreeMap<NodeId, String>>,
+    /// Per pass: a node that keeps its name on the device while Hearth
+    /// calls it otherwise (R10, R42), with what it is listed as.
+    notes: RefCell<BTreeMap<NodeId, (ProblemKind, String)>>,
     remote_paths: RefCell<BTreeMap<NodeId, Option<Vec<String>>>>,
     /// Names on disk that an operation in flight, or one decided in this
     /// pass, is about to take: folder and key, and the node taking it. Two
@@ -809,7 +817,12 @@ impl<'a> Planner<'a> {
     /// gives an item a name this device cannot hold, only the name stays
     /// behind (R10): the item keeps its local name in Hearth's folder, its
     /// content (and a folder's contents) go on syncing by identity, and the
-    /// name is noted so the pass lists it (`other_name`).
+    /// name is noted so the pass lists it (`other_name`). A name that
+    /// another item here holds is one this device cannot give (R42): the
+    /// same, listed `name_clash`, as long as the holder stays (an item
+    /// that is itself to take another place Hearth gave it holds the name
+    /// only until it goes, and is waited for as before); the holder's
+    /// change or departure plans the item again.
     fn remote_place(&self, rec: &NodeRecord) -> StoreResult<Option<Place>> {
         let Some(p) =
             view::remote_place(self.store, self.mounts, self.root, &self.cfg.volume, rec)?
@@ -824,9 +837,12 @@ impl<'a> Planner<'a> {
             (Some(r), Some(_)) if hold_refusal(&p.name, &self.cfg.volume, at_root).is_some() => {
                 self.notes.borrow_mut().insert(
                     rec.node,
-                    format!(
-                        "other_name: Hearth calls it {:?}, which this device cannot hold",
-                        r.name
+                    (
+                        ProblemKind::NameNotHoldable,
+                        format!(
+                            "other_name: Hearth calls it {:?}, which this device cannot hold",
+                            r.name
+                        ),
                     ),
                 );
                 Ok(Some(Place {
@@ -834,12 +850,96 @@ impl<'a> Planner<'a> {
                     name: lp.name,
                 }))
             }
+            // R42 is Hearth's rename of an item the device keeps where the
+            // base has it: the device's own moves, and Hearth's place when
+            // it is the base's, go by the ordinary rows.
+            (Some(r), Some(parent))
+                if p.name != lp.name
+                    && view::base_place(rec).as_ref() == Some(&lp)
+                    && view::base_place(rec).as_ref() != Some(&p) =>
+            {
+                match self.staying_holder(rec, parent, &p.name)? {
+                    Some((holder, holder_name)) => {
+                        self.blockers.borrow_mut().insert(rec.node, holder);
+                        self.notes.borrow_mut().insert(
+                            rec.node,
+                            (
+                                ProblemKind::NameClash,
+                                format!(
+                                    "other_name: Hearth calls it {:?}, a name {:?} holds on \
+                                     this device",
+                                    r.name, holder_name
+                                ),
+                            ),
+                        );
+                        // Moved to another folder as well: there under the
+                        // name it has here when that name is free there;
+                        // otherwise it stays where it is, listed the same.
+                        let key = key_of_str(&lp.name, &self.cfg.volume);
+                        let taken_there = p.parent != lp.parent
+                            && self
+                                .store
+                                .local_child_by_key(parent, &key)?
+                                .is_some_and(|o| o != rec.node);
+                        if taken_there {
+                            return Ok(Some(lp));
+                        }
+                        Ok(Some(Place {
+                            parent: p.parent,
+                            name: lp.name,
+                        }))
+                    }
+                    None => Ok(Some(p)),
+                }
+            }
             _ => Ok(Some(p)),
         }
     }
 
-    /// The name note R10 made for a node in this pass, if any.
-    pub fn take_note(&self, n: NodeId) -> Option<String> {
+    /// The item on the disk that holds `name` in the folder `parent` under
+    /// the volume's rules only (not exactly: two items that want exactly
+    /// one name are 3.5's) and stays there (R42): not `rec` itself (a case
+    /// or normalisation rename of its own name is an ordinary rename), and
+    /// not an item Hearth gives another place it is to take. Staying: an
+    /// item only the device has, one that is listed, or one whose place on
+    /// Hearth is its place here. Hearth's place of the holder is read as
+    /// Hearth gives it (not through this rule), so two items that want
+    /// each other's names (a swap on Hearth) are no holders of each other.
+    fn staying_holder(
+        &self,
+        rec: &NodeRecord,
+        parent: NodeId,
+        name: &str,
+    ) -> StoreResult<Option<(NodeId, String)>> {
+        let key = key_of_str(name, &self.cfg.volume);
+        let Some(o) = self.store.local_child_by_key(parent, &key)? else {
+            return Ok(None);
+        };
+        if o == rec.node {
+            return Ok(None);
+        }
+        let Some(orec) = self.store.node(o)? else {
+            return Ok(None);
+        };
+        let Some(o_place) = self.local_place(&orec) else {
+            return Ok(None);
+        };
+        if crate::names::to_nfc(&o_place.name) == crate::names::to_nfc(name) {
+            // Exactly Hearth's name: Hearth cannot hold both either, and
+            // the rows of 3.5 for a name wanted twice decide (the holder
+            // leaves, steps aside or pairs).
+            return Ok(None);
+        }
+        let stays = orec.remote.is_none()
+            || self.problems.contains_key(&o)
+            || view::remote_place(self.store, self.mounts, self.root, &self.cfg.volume, &orec)?
+                .as_ref()
+                == Some(&o_place);
+        Ok(stays.then_some((o, o_place.name)))
+    }
+
+    /// The name note R10 or R42 made for a node in this pass, if any.
+    pub fn take_note(&self, n: NodeId) -> Option<(ProblemKind, String)> {
         self.notes.borrow_mut().remove(&n)
     }
 
