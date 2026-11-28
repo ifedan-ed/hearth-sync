@@ -673,7 +673,7 @@ fn random_write(rng: &mut Rng) -> Write {
     } else {
         Kind::File
     };
-    match rng.below(17) {
+    match rng.below(19) {
         0 | 1 => Write::PutNode(
             NodeId(n),
             MountId(["home", "share"][rng.below(2) as usize].into()),
@@ -728,7 +728,75 @@ fn random_write(rng: &mut Rng) -> Write {
             2 => Write::DelRemovalApproval(NodeId(n)),
             _ => Write::PutMeta(MetaKey::NextNode, rng.below(100).to_string()),
         },
-        _ => unreachable!("below(17)"),
+        // Review note 37: the rows beside the node tables, so the two
+        // stores are compared at random on them too: a transfer (whose
+        // operation may be missing), a problem by node or by path, a
+        // conflict, a recovered file, a mount, a selection, a member of a
+        // circle.
+        17 => {
+            let subject = if rng.below(2) == 0 {
+                Subject::Node(NodeId(n))
+            } else {
+                Subject::Path(LocalPath::from_strs(&[name]))
+            };
+            match rng.below(6) {
+                0 => Write::PutTransfer(TransferRow {
+                    op: OpId(rng.below(4)),
+                    temp: Some(LocalPath::from_strs(&[".hearthsync", "tmp", name])),
+                    upload_id: [None, Some("u_r".to_owned())][rng.below(2) as usize].clone(),
+                    total: rng.below(1 << 20),
+                    chunk_size: 4,
+                    done: rng.below(1 << 20),
+                    expect_etag: None,
+                    new_file_id: None,
+                    aside: None,
+                }),
+                1 | 2 => Write::PutProblem(ProblemRow {
+                    subject,
+                    kind: [ProblemKind::Locked, ProblemKind::NameClash][rng.below(2) as usize],
+                    reason: name.into(),
+                    first_ns: 1,
+                    last_ns: i64::try_from(rng.below(100)).unwrap_or(0),
+                    count: u32::try_from(rng.below(5)).unwrap_or(0),
+                }),
+                3 => Write::DelProblem(subject),
+                4 => Write::PutConflict(ConflictRow {
+                    id: ConflictId(rng.below(3)),
+                    node: NodeId(n),
+                    copy: NodeId(p),
+                    hash: None,
+                    name: name.into(),
+                    at_ns: 1,
+                }),
+                _ => {
+                    let id = RecoveredId(rng.below(3));
+                    if rng.below(2) == 0 {
+                        Write::PutRecovered(RecoveredRow {
+                            id,
+                            original: LocalPath::from_strs(&[name]),
+                            place: LocalPath::from_strs(&[".hearthsync", "recovered", name]),
+                            hash: None,
+                            size: rng.below(10),
+                            at_ns: 1,
+                        })
+                    } else {
+                        Write::DelRecovered(id)
+                    }
+                }
+            }
+        }
+        18 => match rng.below(5) {
+            0 => Write::PutMount(mount(["home", "share"][rng.below(2) as usize], n)),
+            1 => Write::DelMount(MountId(["home", "share"][rng.below(2) as usize].into())),
+            2 => Write::Unselect(NodeId(n)),
+            3 => Write::Reselect(NodeId(n)),
+            _ => Write::PutSwapMember(swap_member(
+                rng.below(4),
+                u32::try_from(rng.below(3)).unwrap_or(0),
+                n,
+            )),
+        },
+        _ => unreachable!("below(19)"),
     }
 }
 

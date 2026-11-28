@@ -2,6 +2,17 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 37, the store's random batches (core-fix)
+
+- Review b366666, note 37: the conformance suite's random batches wrote
+  only the node tables. They now also write transfers (with and without
+  their operation), problems by node and by path, conflicts, recovered
+  files, mounts, selections and members of a circle; the SQLite store
+  and `MemStore` agree on 3,000 seeds (`STORE_SEEDS=3000`). And the
+  codec read a listing's missing `generation` as 0; such a row is now
+  corrupt. Test `a_listing_without_its_generation_is_a_corrupt_row`
+  (crates/store/tests/contract.rs). No public change.
+
 ## 2026-11-28, night: note 36, the fake disk's times (core-fix)
 
 - Review b366666, note 36: the test kit's disk did not move a file's

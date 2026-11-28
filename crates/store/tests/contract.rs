@@ -455,3 +455,31 @@ fn a_version_9_database_migrates_with_its_session_tag() {
         assert_eq!(s.meta(MetaKey::RootMarker).expect("ok").as_deref(), marker);
     }
 }
+
+/// Review note 37: a mount whose listing has no generation is not a row
+/// this engine wrote (`put_mount` writes it with every listing): it is
+/// read as corrupt, never as generation 0.
+#[test]
+fn a_listing_without_its_generation_is_a_corrupt_row() {
+    let dir = Scratch::new("listing-generation");
+    let path = dir.0.join("state.db");
+    {
+        let mut w = World::new(2, VolumeRules::LINUX);
+        w.remote.client_write(&["a.txt"], b"a");
+        let s = SqliteStore::open(&path).expect("opens");
+        let mut e = Engine::new(s, World::config(VolumeRules::LINUX)).expect("ok");
+        let r = run_to_idle(&mut e, &mut w, 10_000).expect("ok");
+        assert!(matches!(r, Settled::Idle { .. }), "{r:?}");
+    }
+    {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch("UPDATE mount SET listing_reason = 0, listing_generation = NULL;")
+            .expect("a damaged row");
+    }
+    let s = SqliteStore::open(&path).expect("opens");
+    assert!(
+        matches!(s.mounts(), Err(StoreError::Corrupt(_))),
+        "{:?}",
+        s.mounts()
+    );
+}
