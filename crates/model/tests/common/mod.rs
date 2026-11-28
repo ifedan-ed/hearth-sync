@@ -711,6 +711,13 @@ impl World {
                     _ => false,
                 };
                 self.next_id = next;
+                // The checker ends a file's use at the first step where its
+                // path holds no file; so does the stand-in, at the person's
+                // own act (seed 2561: a file in use moved away, another
+                // moved to its path offline, is not the file in use).
+                if applied && let Some(d) = self.devs.get_mut(name) {
+                    d.let_go_of_files_gone();
+                }
                 // What the person moves out of a departed share's folder is
                 // theirs again and syncs from where it is (R6: "until ...
                 // the person acts in it"; seed 12827). The folder itself,
@@ -1366,15 +1373,8 @@ impl World {
                 EngineAction::Disk("took a departed share away".into()),
             );
         }
-        // A file is in use only while the disk has it (3.10): the person
-        // may have deleted it or made it a folder.
         if let Some(d) = self.devs.get_mut(name) {
-            let disk = d.tree.to_paths();
-            d.in_use.retain(|p, _| {
-                disk.entries
-                    .iter()
-                    .any(|(q, k)| nfc(q) == *p && !k.is_folder())
-            });
+            d.let_go_of_files_gone();
         }
         self.forget_identities(name);
         self.base_at_current_place(name);
@@ -3755,6 +3755,20 @@ impl World {
 }
 
 impl Dev {
+    /// Ends the use of every file in use whose path the disk no longer
+    /// holds a file at (3.10 speaks of the file the disk reports): the
+    /// person deleted it, moved it away or made it a folder. Once ended,
+    /// a file that comes to that path later is not in use. The checker
+    /// keeps the same rule after every step (`check_in_use`).
+    fn let_go_of_files_gone(&mut self) {
+        let disk = self.tree.to_paths();
+        self.in_use.retain(|p, _| {
+            disk.entries
+                .iter()
+                .any(|(q, k)| nfc(q) == *p && !k.is_folder())
+        });
+    }
+
     /// A device of the scenario at the run's start: its disk and synced
     /// tree as Hearth's, online, with nothing pending.
     fn new(

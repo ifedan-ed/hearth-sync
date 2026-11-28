@@ -6463,3 +6463,62 @@ fn sim_e46_companion_a_renamed_out_folder_left_on_hearth_is_reported() {
         );
     }
 }
+
+/// Seed 2561 (I10, a fault of the stand-in): a file in use (3.10) that
+/// its person moved away offline, with another file moved to its path
+/// after it. The checker ends a file's use at the first step its path
+/// holds no file; the stand-in ended it only at its next round, so it
+/// listed the newcomer `in_use`. The stand-in now lets go at the act.
+const SEED_2561: &str = r#"hearth-sync-scenario 2
+seed 2561
+device "Lap" ext4 +46800
+device "Desk" ntfs +3600
+device "Phone-1" hfsplus -18000
+---
+web mkdir "d1"
+web create "d1/n2" c5
+"Desk" rename "d1/n2" "d1/n3"
+"Lap" create "d1/n4" c16
+fault "Phone-1" in-use "d1/n4"
+fault "Phone-1" offline
+"Phone-1" rename "d1/n3" "d1/n5"
+"Phone-1" rename "d1/n4" "d1/n6"
+"Phone-1" rename "d1/n5" "d1/n4"
+settle
+"#;
+
+#[test]
+fn seed_2561_a_file_moved_to_the_place_of_a_file_in_use_is_not_in_use() {
+    passes_text(SEED_2561);
+}
+
+/// Its companion: the stand-in's old outcome, the newcomer at `d1/n4`
+/// listed `in_use` at a step of Phone-1's engine, is still reported.
+#[test]
+fn seed_2561_companion_the_newcomer_listed_in_use_is_reported() {
+    use hearth_sync_model::trace::{EngineAction, ListedAt, Step};
+    let mut t = run(
+        &Scenario::parse(SEED_2561).expect("the scenario"),
+        Mutant::None,
+    );
+    let mut after = t.steps.last().expect("a step").after.clone();
+    after
+        .devices
+        .get_mut("Phone-1")
+        .expect("Phone-1")
+        .listed
+        .insert(ListedAt::Device("d1/n4".into()), "in_use".into());
+    t.steps.push(Step::new(
+        Event::Engine {
+            device: "Phone-1".into(),
+            action: EngineAction::Note("list".into()),
+        },
+        after.clone(),
+    ));
+    t.steps.push(Step::new(Event::Settled, after));
+    assert!(
+        reported(&t, Guarantee::I10, "a listing reason the documents give"),
+        "{}",
+        all_found(&t)
+    );
+}
