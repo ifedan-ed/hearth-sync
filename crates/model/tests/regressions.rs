@@ -4070,3 +4070,100 @@ fn seed_2621_companion_a_folder_holding_what_the_device_cannot_hold_stays() {
     );
 }
 
+// What the run of seeds 0 to 15999 on d2082c2 found (E33's rule, the
+// folder a device deletes on Hearth is one its person deleted), each a
+// checker fault in `check_folder_deletes`, fixed at the root.
+
+/// Seed 2136 (I1 reported wrongly: a folder deleted "that its person did
+/// not delete"). The person on a volume that folds case made `D1` a file
+/// where the disk held `d1`: the act names the folder the volume reaches
+/// by that name, and the checker compared the act's path with the synced
+/// row's exactly. Fixed: `meant_on_disk`, as `apply::apply_act` reads a
+/// path. Seeds 3187 and 4037 are the same (a case rename on the web; ß and
+/// ẞ on FAT); seed 1554 with the Kelvin sign.
+#[test]
+fn seed_2136_a_folder_made_a_file_by_another_spelling_is_the_persons() {
+    passes(
+        "device \"Desk\" hfsplus +19800",
+        "web mkdir \"d1\"\n\
+         \"Desk\" retype \"D1\" c3\n\
+         settle",
+    );
+}
+
+/// Seed 3187: see seed 2136 (the web renamed `d2` to `D2`).
+#[test]
+fn seed_3187_a_folder_deleted_by_another_spelling_is_the_persons() {
+    passes(
+        "device \"Phone-1\" ntfs +46800",
+        "web mkdir \"d2\"\n\
+         web rename \"d2\" \"D2\"\n\
+         \"Phone-1\" delete \"d2\"\n\
+         settle",
+    );
+}
+
+/// Seed 4037: see seed 2136 (`STRAẞE` names `Straße` on FAT).
+#[test]
+fn seed_4037_a_folder_deleted_by_its_capital_sharp_s_is_the_persons() {
+    passes(
+        "device \"Lap\" fat +46800\n\
+         device \"Phone-1\" ext4 -18000",
+        "web mkdir \"d1\"\n\
+         \"Phone-1\" rename \"d1\" \"D1\"\n\
+         \"Phone-1\" mkdir \"D1/Stra\\u{df}e\"\n\
+         \"Lap\" delete \"D1/STRA\\u{1e9e}E\"\n\
+         settle",
+    );
+}
+
+/// Seed 1554: see seed 2136 (`KK` names `K` and the Kelvin sign on APFS).
+#[test]
+fn seed_1554_a_folder_deleted_by_a_folded_name_is_the_persons() {
+    passes(
+        "device \"Lap\" apfs +0",
+        "web mkdir \"d1\"\n\
+         web create \"d1/K\\u{212a}\" c4\n\
+         \"Lap\" retype \"d1/KK\" c6\n\
+         \"Lap\" delete \"d1/kk\"\n\
+         settle",
+    );
+}
+
+/// Seed 3871 (I1 reported wrongly, as seed 2136). The person moved `d3`
+/// into `d2` and then deleted `d2`: `d3` went with it. The checker walked
+/// the deleted path back through the renames, which finds what was at
+/// that path before, never what was moved into it. Fixed: every synced
+/// row is followed forward through the person's renames, and one now at
+/// or below the deleted place was deleted with it.
+#[test]
+fn seed_3871_a_folder_moved_into_a_deleted_folder_goes_with_it() {
+    passes(
+        "device \"Phone-1\" apfs +0",
+        "web mkdir \"d2\"\n\
+         web mkdir \"d3\"\n\
+         fault \"Phone-1\" offline\n\
+         \"Phone-1\" rename \"d3\" \"d2/d3\"\n\
+         \"Phone-1\" delete \"d2\"\n\
+         settle",
+    );
+}
+
+/// Seed 5685 (I1 reported wrongly, as seed 2136). The person moved `d8`
+/// into a folder of a share, which then left: the folder is shut out of
+/// sync like one chosen as not synced (3.17, R6), so the move took `d8`
+/// out of sync as a rename to a name outside sync does (R21 part 2), and
+/// its delete on Hearth is the person's. Fixed: `moved_into_departed`.
+#[test]
+fn seed_5685_a_folder_moved_into_a_share_that_left_is_taken_out_of_sync() {
+    passes(
+        "device \"My:PC|with a name over thirty characters\" fat +19800\n\
+         mount \"Team\" trash=yes versions=no perms=1 at-start=yes",
+        "web mkdir \"d8\"\n\
+         \"My:PC|with a name over thirty characters\" mkdir \"Team/d10\"\n\
+         fault \"My:PC|with a name over thirty characters\" offline\n\
+         \"My:PC|with a name over thirty characters\" rename \"d8\" \"Team/d10/d8\"\n\
+         admin share-leave \"Team\"\n\
+         settle",
+    );
+}

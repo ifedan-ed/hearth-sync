@@ -1190,32 +1190,30 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
                     _ => None,
                 };
                 if let (Some(path), Some(dv)) = (gone, before.device(d)) {
-                    let mut places = vec![nfc_path(path)];
-                    for (from, to) in renames.get(d.as_str()).into_iter().flatten().rev() {
-                        let at = places.last().cloned().unwrap_or_default();
-                        if is_within(&at, to) {
-                            let below: Vec<&str> =
-                                at.split('/').skip(to.split('/').count()).collect();
-                            places.push(
-                                std::iter::once(from.as_str())
-                                    .chain(below)
-                                    .collect::<Vec<_>>()
-                                    .join("/"),
-                            );
-                        }
-                    }
+                    // Every synced row whose item, followed through the
+                    // person's renames since the settled point, is now at
+                    // or below the place the act takes away (an item
+                    // moved into the folder goes with it: seed 3871).
+                    let at = meant_on_disk(&dv.tree, volume, path);
+                    let moves = renames.get(d.as_str()).map_or(&[][..], Vec::as_slice);
                     let ids = removed.entry(d.as_str()).or_default();
                     for (row, id) in &dv.synced.ids {
-                        if places.iter().any(|p| is_within(&nfc_path(row), p)) {
+                        if current_place(&nfc_path(row), moves)
+                            .is_some_and(|now| is_within(&now, &at))
+                        {
                             ids.insert(*id);
                         }
                     }
                 }
                 if let Act::Rename { from, to } = act {
+                    let from = before.device(d).map_or_else(
+                        || nfc_path(from),
+                        |dv| meant_on_disk(&dv.tree, volume, from),
+                    );
                     renames
                         .entry(d.as_str())
                         .or_default()
-                        .push((nfc_path(from), nfc_path(to)));
+                        .push((from, nfc_path(to)));
                 }
             }
             _ => {}
@@ -1229,7 +1227,13 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
         let Some(entry) = w.entry else {
             continue;
         };
-        if !removed.get(dev).is_some_and(|ids| ids.contains(&entry)) {
+        let by_act = removed.get(dev).is_some_and(|ids| ids.contains(&entry));
+        let moved_out = moved_into_departed(
+            trace.before(i).device(dev),
+            entry,
+            renames.get(dev).map_or(&[][..], Vec::as_slice),
+        );
+        if !by_act && !moved_out {
             out.push(violation(
                 Guarantee::I1,
                 i,
@@ -1242,6 +1246,55 @@ pub fn check_folder_deletes(trace: &Trace) -> Vec<Violation> {
         }
     }
     out
+}
+
+/// Where the renames `renames`, in order, took what was at `path`: the
+/// last of [`followed`]'s places.
+fn current_place(path: &str, renames: &[(String, String)]) -> Option<String> {
+    followed(path, renames).pop()
+}
+
+/// Whether the person of device `d` moved the item of `entry` (its
+/// synced row, followed through the person's renames) into a folder the
+/// device now lists `no_longer_shared`: that folder is shut out of sync
+/// like a folder chosen as not synced (3.17, R6), so the move took the
+/// item out of sync, as a rename to a name outside sync does (R21 part
+/// 2), and its entry's delete on Hearth is the person's (seed 5685).
+fn moved_into_departed(
+    d: Option<&DeviceView>,
+    entry: EntryId,
+    renames: &[(String, String)],
+) -> bool {
+    let Some(d) = d else {
+        return false;
+    };
+    let Some(now) = d
+        .synced
+        .path_of(entry)
+        .and_then(|row| current_place(row, renames))
+    else {
+        return false;
+    };
+    d.listed.iter().any(|(at, why)| {
+        why == "no_longer_shared"
+            && matches!(at, ListedAt::Device(p) if is_within(&now, &nfc_path(p)) && now != nfc_path(p))
+    })
+}
+
+/// The path, in NFC, of the item on the disk `tree` that a person's act
+/// naming `path` reaches: the volume compares names its own way (a
+/// person on a volume that folds case reaches `d1` by `D1`, as
+/// `apply::apply_act` does; seeds 2136 and 1554). `path` itself when the
+/// disk holds nothing so named.
+fn meant_on_disk(tree: &PathTree, volume: Option<crate::name::Volume>, path: &str) -> String {
+    if tree.get(path).is_some() {
+        return nfc_path(path);
+    }
+    let want = side_key(volume, path);
+    tree.entries
+        .keys()
+        .find(|p| side_key(volume, p) == want)
+        .map_or_else(|| nfc_path(path), |p| nfc_path(p))
 }
 
 /// What a device did since the last settled point, for judging a synced
