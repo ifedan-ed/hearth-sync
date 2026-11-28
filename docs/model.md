@@ -640,6 +640,11 @@ failure stays. The shrunk scenario's text is what the archive keeps.
 
 ## What is left
 
+Not yet ready for an independent review: R1W (the mass-change window
+across settled points), E35 (a `no_trash` listing explains Hearth's
+content too), a clean proof on one head and the companions below are
+still owed (docs/progress.md, the top entry).
+
 Of the model's review (docs/reviews/2026-11-27-model.md on the branch
 review-model), every finding that blocked or had to be fixed soon is
 answered; of its notes these remain, each said here so that nobody takes

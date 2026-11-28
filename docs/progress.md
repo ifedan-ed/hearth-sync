@@ -2,6 +2,50 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28 (later): the four open seeds, contract (l), E33 (sync-model, branch model-fix, not merged, not yet ready for review)
+
+Continued from bffb321. Built against Hearth main 4f31298d (R52) and,
+for contract (l), af63b034. `CONTRACT` is not moved here.
+
+| Item | Commit | Test |
+| --- | --- | --- |
+| 15003 (I1), checker: "moved out of a leaving share" judged by the entry's synced row inside the share | 22e04ad | regressions `seed_15003_a_file_the_web_moved_into_a_leaving_share_while_the_device_renamed_it` |
+| 14958 (I10), checker: a Hearth item the device holds under another spelling is not this item's (`read_only_create` true) | 22e04ad | `seed_14958_a_new_nfd_file_beside_hearths_nfc_one_in_a_read_only_share` |
+| 15703 (I10), merge: an item kept on the device alone (R9) is not moved back by R18 | 22e04ad | `seed_15703_*`; table `r9_a_renamed_and_edited_file_hearth_deleted_stays_where_the_person_put_it` |
+| 15506 (3.11), merge: stage 8 knows the disk item made one with Hearth's in stage 7 (`on_disk_as`) | 22e04ad | `seed_15506_*`; table `r7_a_disk_item_made_one_with_hearths_keeps_its_name_against_another_spelling` |
+| Contract (l): `Write::epochs`, `MountView::epoch`, `check_i3_epochs`, refused writes change nothing (kept too), `fault <d> restore-under-write`, generator, stand-in 412 `epoch` and resync | d2082c2 | unit `l_the_epoch_on_every_write`; mutants `i3_writes_on_a_restored_past`, `i3_resends_after_an_epoch_refusal` |
+| E33 (the lead): a folder a device deletes on Hearth is one its person deleted (`check_folder_deletes`) | d2082c2 | unit `e33_a_folder_deleted_on_hearth_is_one_its_person_deleted` |
+
+The runner must now fill `Write::epochs` and `MountView::epoch`
+(docs/model-needs.md).
+
+Fixed tests on d2082c2: lib 79, decision_table 88, mutants 48,
+regressions 150, rulings 26, and the default property run; clippy
+pedantic and rustfmt clean.
+
+Not done (context ran out), in order:
+
+1. R1W (the lead): the mass-change count runs from the last
+   confirmation of that device, mount and side across settled points
+   and admin acts, reset only by a confirmation (check.rs
+   `check_mass_change`, the `Settled` and `Admin` arms clear `bursts`);
+   the stand-in's guard (tests/common `mass_change`) and the
+   generator's confirmations must count the same way; test: 60 deletes
+   in batches of 5 with settles between, the 51st unpaused a finding.
+2. E35 (the lead): a `no_trash` listing on an item explains Hearth's
+   content not held there too (I8, `check_i8`); a test both ways.
+3. The proof: seeds 0 to 15999 on one head (.scratch/runs8/spans.sh
+   runs them from the worktree .scratch/proof-wt, then the digests);
+   started on d2082c2, which predates 1 and 2, so it must be run again
+   after them.
+4. The folder cells of the generator: .scratch/generator-folder-cells.patch
+   (a quarter of concurrent edits meet on a folder, second stream) is
+   written but not proven: a 400-seed run with it did not finish in 35
+   minutes and was stopped; find why (a slow shrink, or a stuck run)
+   before taking it.
+5. Note 40 companions for seeds 286, 3852, 1439, 1363, 8005, 563, 408,
+   1137, 2621 (docs/model.md, "What is left").
+
 ## 2026-11-28: the sixteen open seeds fixed; the guard's confirmations; note 40 (sync-model, branch model-fix, not merged)
 
 Continued from 775f348. Built against the same plan and contract
