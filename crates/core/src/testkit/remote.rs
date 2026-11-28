@@ -16,14 +16,19 @@
 //! on): an id is never given out twice unless a test forces it; numbers
 //! are per storage and never cross storages (6.2); an entry belongs to
 //! the mount whose root is nearest above it; a marker's reason is the
-//! truth about that removal (6.10).
+//! truth about that removal (6.10); with `epoch-writes` (8.1, changelog
+//! (l)) every write is judged on the device's epochs first, a write naming
+//! no present epoch is 412 `epoch` and changes nothing, and once the
+//! device has sent epochs a write without them is 428. The fake judges
+//! epochs whether or not hello offers the feature, as a server built to
+//! (l) does: a device that never sent them writes as before.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use crate::names::{LocalName, remote_refusal};
 use crate::remote::{
-    ApiError, Change, ChangesPage, Details, Entry, EntryInfo, ErrorCode, FileCondition,
+    ApiError, Change, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
     FinishAnswer, GoneReason, HaveHash, Hello, Limits, MountInfo, Mounts, MoveCondition,
     MoveRequest, ReadAnswer, Remote, RemoteError, RemoteResult, TreePage, UploadSession,
     UploadStart, UploadState, UploadTarget, WaitAnswer,
@@ -46,6 +51,8 @@ struct FEntry {
 #[derive(Clone, Debug)]
 struct Session {
     start: UploadStart,
+    /// The epochs the start carried: judged again at every finish (10.5).
+    epochs: Epochs,
     chunks: BTreeMap<u64, Vec<u8>>,
     finished: Option<Entry>,
 }
@@ -169,6 +176,15 @@ pub struct FakeRemote {
     /// How many of the next finishes answer 202 before the join is done
     /// (10.5: a slow join, or a finish whose predecessor died).
     pub slow_finishes: u32,
+    /// Hello offers `epoch-writes` (8.1). On by default, as the server
+    /// offers it.
+    pub epoch_writes: bool,
+    /// The device has sent `X-Hearth-Epoch` with a write: from then on a
+    /// write without it is 428 (8.1). Hearth's record of the device, so it
+    /// outlives the engine.
+    epochs_sent: bool,
+    /// Every write's name and the epochs it carried, in order.
+    pub write_epochs: Vec<(String, Epochs)>,
 }
 
 fn api(status: u16, code: &str, details: Details) -> RemoteError {
@@ -226,6 +242,9 @@ impl FakeRemote {
             quota_full: BTreeSet::new(),
             force_next_id: None,
             slow_finishes: 0,
+            epoch_writes: true,
+            epochs_sent: false,
+            write_epochs: Vec::new(),
         };
         r.add_mount("home", "home", "home:1", "", "Maintainer");
         r
@@ -465,6 +484,37 @@ impl FakeRemote {
             Some(Fault::LostAfter) => Some(Ok(())),
             Some(Fault::Refuse(status, code)) => Some(Err(api(status, &code, Details::default()))),
         }
+    }
+
+    /// Judges a write's epochs (8.1), first among its conditions: every
+    /// storage of this fake has the one epoch `self.epoch`, so a write
+    /// holds when it names it. Recorded in `write_epochs`, with " 412" or
+    /// " 428" after the name when refused.
+    fn judge_epochs(&mut self, name: &str, epochs: &Epochs) -> RemoteResult<()> {
+        if epochs.is_empty() {
+            if self.epochs_sent {
+                self.write_epochs
+                    .push((format!("{name} 428"), epochs.clone()));
+                return Err(api(
+                    428,
+                    "precondition_required",
+                    Details {
+                        condition: Some("epoch".into()),
+                        ..Details::default()
+                    },
+                ));
+            }
+            self.write_epochs.push((name.to_owned(), epochs.clone()));
+            return Ok(());
+        }
+        self.epochs_sent = true;
+        if !epochs.contains(&self.epoch) {
+            self.write_epochs
+                .push((format!("{name} 412"), epochs.clone()));
+            return Err(api(412, "epoch", Details::default()));
+        }
+        self.write_epochs.push((name.to_owned(), epochs.clone()));
+        Ok(())
     }
 
     /// Wraps a request that changes state: faults before or after it.
@@ -1035,6 +1085,33 @@ impl FakeRemote {
         self.epoch = epoch.into();
     }
 
+    /// Hearth holds the device to `X-Hearth-Epoch` as if it had sent it
+    /// (it did, before its state database was lost).
+    pub fn hold_device_to_epochs(&mut self) {
+        self.epochs_sent = true;
+    }
+
+    /// Whether the device has ever sent `X-Hearth-Epoch` with a write.
+    pub fn device_sent_epochs(&self) -> bool {
+        self.epochs_sent
+    }
+
+    /// How many writes were refused 428 for a missing `X-Hearth-Epoch`,
+    /// and how many 412 `epoch`.
+    pub fn epoch_refusals(&self) -> (usize, usize) {
+        let missing = self
+            .write_epochs
+            .iter()
+            .filter(|(n, _)| n.ends_with(" 428"))
+            .count();
+        let stale = self
+            .write_epochs
+            .iter()
+            .filter(|(n, _)| n.ends_with(" 412"))
+            .count();
+        (missing, stale)
+    }
+
     /// Drops markers older than now, so older cursors expire (`retention`).
     pub fn expire_markers(&mut self) {
         for s in self.storages.values_mut() {
@@ -1076,6 +1153,7 @@ impl Remote for FakeRemote {
             features: ["feed", "wait", "uploads", "hashes", "copy", "exec"]
                 .iter()
                 .map(|s| (*s).to_owned())
+                .chain(self.epoch_writes.then(|| "epoch-writes".to_owned()))
                 .collect(),
             limits: self.limits.clone(),
         })
@@ -1322,8 +1400,10 @@ impl Remote for FakeRemote {
         hash: Hash,
         mtime_us: i64,
         exec: bool,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.guarded("create_file", |s| {
+            s.judge_epochs("create_file", epochs)?;
             let p = Self::parse_id(parent).ok_or_else(not_found)?;
             s.check_folder(p)?;
             if s.perms_of(p) & 4 == 0 {
@@ -1346,8 +1426,10 @@ impl Remote for FakeRemote {
         body: &[u8],
         hash: Hash,
         mtime_us: i64,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.guarded("replace_content", |s| {
+            s.judge_epochs("replace_content", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, condition)?;
             if s.perms_of(i) & 2 == 0 {
@@ -1363,8 +1445,14 @@ impl Remote for FakeRemote {
         })
     }
 
-    fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
+    fn make_folder(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         self.guarded("make_folder", |s| {
+            s.judge_epochs("make_folder", epochs)?;
             let p = Self::parse_id(parent).ok_or_else(not_found)?;
             s.check_folder(p)?;
             if s.perms_of(p) & 4 == 0 {
@@ -1374,8 +1462,14 @@ impl Remote for FakeRemote {
         })
     }
 
-    fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
+    fn move_entry(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         self.guarded("move", |s| {
+            s.judge_epochs("move", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             let e = s.entries.get(&i).cloned().ok_or_else(not_found)?;
             if e.parent.is_none() {
@@ -1449,8 +1543,10 @@ impl Remote for FakeRemote {
         parent: &RemoteId,
         name: &str,
         if_hash: Hash,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.guarded("copy", |s| {
+            s.judge_epochs("copy", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, &FileCondition::IfHash(if_hash))?;
             let src = s.entries[&i].clone();
@@ -1464,8 +1560,10 @@ impl Remote for FakeRemote {
         &mut self,
         id: &RemoteId,
         condition: &FileCondition,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         self.guarded("delete_file", |s| {
+            s.judge_epochs("delete_file", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             s.check_file_condition(i, condition)?;
             if s.perms_of(i) & 8 == 0 {
@@ -1479,8 +1577,10 @@ impl Remote for FakeRemote {
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         self.guarded("delete_folder", |s| {
+            s.judge_epochs("delete_folder", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
             let Some(m) = s.mount_of(i).filter(|_| s.alive(i)) else {
                 return Err(not_found());
@@ -1505,8 +1605,13 @@ impl Remote for FakeRemote {
         })
     }
 
-    fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession> {
+    fn upload_start(
+        &mut self,
+        start: &UploadStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<UploadSession> {
         self.guarded("upload_start", |s| {
+            s.judge_epochs("upload_start", epochs)?;
             if let Some(x) = s.uploads.get(&start.id) {
                 if x.start != *start {
                     return Err(api(409, "upload_mismatch", Details::default()));
@@ -1538,6 +1643,7 @@ impl Remote for FakeRemote {
                 start.id.clone(),
                 Session {
                     start: start.clone(),
+                    epochs: epochs.clone(),
                     chunks: BTreeMap::new(),
                     finished: None,
                 },
@@ -1599,13 +1705,21 @@ impl Remote for FakeRemote {
         })
     }
 
-    fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
+    fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
         self.guarded("upload_finish", |s| {
+            s.judge_epochs("upload_finish", epochs)?;
             let sess = s
                 .uploads
                 .get(id)
                 .cloned()
                 .ok_or_else(|| api(404, "upload_gone", Details::default()))?;
+            // The start's epochs are the session's, judged again with the
+            // finish's (10.5): both must name the present epoch.
+            if !sess.epochs.is_empty() && !sess.epochs.contains(&s.epoch) {
+                s.write_epochs
+                    .push(("upload_finish 412".to_owned(), sess.epochs.clone()));
+                return Err(api(412, "epoch", Details::default()));
+            }
             if let Some(e) = sess.finished {
                 return Ok(FinishAnswer::Done(e));
             }

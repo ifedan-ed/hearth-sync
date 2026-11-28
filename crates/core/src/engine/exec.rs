@@ -68,10 +68,10 @@ use crate::fs::{FsError, FsResult, layout};
 use crate::ids::{FileId, Hash, Kind, NodeId, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
-    Entry, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest, RemoteError,
+    Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest, RemoteError,
     UploadStart, UploadState, UploadTarget,
 };
-use crate::store::{Batch, Store, Write};
+use crate::store::{Batch, MetaKey, Store, Write};
 use crate::tree::{
     Condition, ConflictRow, LocalRow, NodeRecord, OpKind, OpRow, OpState, ProblemKind, ProblemRow,
     RemoteRow, Subject, SyncedRow, TransferRow,
@@ -125,6 +125,11 @@ struct Fail {
     /// the same request is not sent again before Hearth's present state
     /// is read (E23, `Engine::refused`).
     refusal: bool,
+    /// Hearth answered 428 with `details.condition` `"epoch"` (8.1): it
+    /// holds this device to `X-Hearth-Epoch`, and the store no longer said
+    /// so (a lost database). The flag is written before the item is
+    /// listed, so its next try carries the epochs.
+    epochs_owed: bool,
 }
 
 impl Fail {
@@ -138,6 +143,7 @@ impl Fail {
             mount_down: None,
             quota_owner: None,
             refusal: false,
+            epochs_owed: false,
         }
     }
 
@@ -151,6 +157,10 @@ impl Fail {
         f.not_found = e.code() == Some(&ErrorCode::NotFound);
         f.refusal = e.code().is_some_and(refuses_the_assumed_state);
         f.mount_down = super::remote_sync::mount_named_down(e);
+        if let RemoteError::Api(a) = e {
+            f.epochs_owed = a.code == ErrorCode::PreconditionRequired
+                && a.details.condition.as_deref() == Some("epoch");
+        }
         if let RemoteError::Api(a) = e
             && a.code == ErrorCode::Quota
         {
@@ -571,7 +581,7 @@ impl<S: Store> Engine<S> {
                 if let Some(rec) = self.rec(op.node)? {
                     mounts.insert(rec.mount);
                 }
-                self.cannot_be_true(env, &mounts)?;
+                self.resync_without_history(env, &mounts)?;
             }
         }
         Ok(())
@@ -622,6 +632,9 @@ impl<S: Store> Engine<S> {
     /// Acts on a failed step (3.10's four classes).
     fn fail_op(&mut self, env: &mut Env<'_>, mut op: OpRow, f: Fail) -> EngineResult<()> {
         let now = env.clock.now_ns();
+        if f.epochs_owed {
+            self.commit(vec![Write::PutMeta(MetaKey::EpochWrites, "sent".into())])?;
+        }
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
@@ -656,6 +669,18 @@ impl<S: Store> Engine<S> {
             return self.commit(vec![Write::PutOp(op), w]);
         }
         match f.failure {
+            Failure::Resync => {
+                // 412 `epoch` (8.1, 6.8): Hearth was restored after this
+                // was planned, and nothing changed. Every mount whose epoch
+                // the write carried is resynced without its base and its
+                // held ids; the resync drops this operation with the
+                // mount's others (an upload with a session is aborted
+                // first, R26), and nothing is planned there before the
+                // listing is whole.
+                self.runtime.remove(&op.id);
+                let mounts = self.mounts_a_write_reads(&op)?;
+                self.resync_without_history(env, &mounts)?;
+            }
             Failure::Retry { after_s } => {
                 if let Some((mount, after)) = &f.mount_down {
                     // R31: the whole mount waits, not this operation alone;
@@ -789,7 +814,7 @@ impl<S: Store> Engine<S> {
                     self.take_in_entry(env, op.node, &e)?;
                 }
                 if let Some(mount) = confirmed_twice {
-                    self.cannot_be_true(env, &[mount].into())?;
+                    self.resync_without_history(env, &[mount].into())?;
                 }
                 if list_instead {
                     let why = "Hearth refused this request again, and nothing it said explains why";
@@ -956,8 +981,9 @@ impl<S: Store> Engine<S> {
                 }
                 // Hearth refuses the abort itself and will not take it
                 // later either: nothing more can be done for the session,
-                // which ends by its own time limit (10.1).
-                Failure::Replan | Failure::WaitForChange(..) => {}
+                // which ends by its own time limit (10.1). (An abort
+                // carries no epochs: `Resync` is never its answer.)
+                Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {}
             }
         }
         self.leave_after_giving_up(env, &op)
@@ -1104,7 +1130,9 @@ impl<S: Store> Engine<S> {
         drop(ov);
         match done {
             Upserted::Applied => self.commit(w),
-            Upserted::KindChanged(holder) => self.cannot_be_true(env, &[m.id, holder].into()),
+            Upserted::KindChanged(holder) => {
+                self.resync_without_history(env, &[m.id, holder].into())
+            }
         }
     }
 
@@ -1112,6 +1140,70 @@ impl<S: Store> Engine<S> {
 
     fn rec(&self, n: NodeId) -> EngineResult<Option<NodeRecord>> {
         Ok(self.store.node(n)?)
+    }
+
+    // ----- the epochs of a write (sync-api.md 8.1, changelog (l)) -----
+
+    /// The mounts whose pictures a write of this operation was planned on:
+    /// the node's (its own mount and the one its entry came through), the
+    /// folder it goes into, and for a circle carried through on Hearth
+    /// (R53) every member's and the folders they move between. Their
+    /// epochs are what the write carries (8.1), and a 412 `epoch` resyncs
+    /// each of them (6.8).
+    fn mounts_a_write_reads(&self, op: &OpRow) -> EngineResult<BTreeSet<crate::ids::MountId>> {
+        let mut nodes = vec![op.node];
+        nodes.extend(op.target_parent);
+        if op.kind == OpKind::SwapRemote {
+            for m in self.store.swap_members(op.id)? {
+                nodes.push(m.node);
+                nodes.extend(m.from_parent);
+                nodes.extend(m.to_parent);
+            }
+        }
+        let mut mounts = BTreeSet::new();
+        for n in nodes {
+            if let Some(rec) = self.rec(n)? {
+                if let Some(r) = &rec.remote {
+                    mounts.insert(r.mount.clone());
+                }
+                mounts.insert(rec.mount);
+            }
+        }
+        Ok(mounts)
+    }
+
+    /// The epochs a write of this operation carries in `X-Hearth-Epoch`
+    /// (8.1): those of the mounts it was planned on, as the device last
+    /// applied them (the mount rows' `epoch`, which changes only together
+    /// with a resync that drops the mount's operations). None when the
+    /// write is not to be sent: the mounts it was planned on are not all
+    /// known any more (one left), so its plan is not the present one.
+    ///
+    /// Sent when hello offers `epoch-writes`, and for good once sent: the
+    /// first time, the store records it (`MetaKey::EpochWrites`) before the
+    /// request leaves, so neither a restart nor a hello that no longer
+    /// offers the feature drops the header (Hearth would answer 428). With
+    /// neither, no epochs: the write is sent as before the feature.
+    fn write_epochs(&mut self, op: &OpRow) -> EngineResult<Option<Epochs>> {
+        let offered = self.hello.as_ref().is_some_and(|h| h.has("epoch-writes"));
+        let sent_before = self.store.meta(MetaKey::EpochWrites)?.is_some();
+        if !offered && !sent_before {
+            return Ok(Some(Epochs::none()));
+        }
+        let mounts = self.mounts_a_write_reads(op)?;
+        let rows: Vec<crate::tree::MountRow> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .filter(|m| mounts.contains(&m.id))
+            .collect();
+        if rows.is_empty() || rows.len() != mounts.len() {
+            return Ok(None);
+        }
+        if !sent_before {
+            self.commit(vec![Write::PutMeta(MetaKey::EpochWrites, "sent".into())])?;
+        }
+        Ok(Some(Epochs::of(rows.into_iter().map(|m| m.epoch))))
     }
 
     fn path(&self, n: NodeId) -> EngineResult<Option<LocalPath>> {
@@ -2265,7 +2357,10 @@ impl<S: Store> Engine<S> {
                     mtime_us: l.mtime_ns.div_euclid(1000),
                     exec: l.exec,
                 };
-                match env.remote.upload_start(&start) {
+                let Some(epochs) = self.write_epochs(&op)? else {
+                    return fail(Fail::replan());
+                };
+                match env.remote.upload_start(&start, &epochs) {
                     Ok(s) => {
                         self.runtime.insert(
                             op.id,
@@ -2572,6 +2667,9 @@ impl<S: Store> Engine<S> {
             return fail(f);
         }
         let mtime_us = l.mtime_ns.div_euclid(1000);
+        let Some(epochs) = self.write_epochs(op)? else {
+            return fail(Fail::replan());
+        };
         let res = match op.kind {
             OpKind::UploadNew => {
                 let (Some(parent), Some(name)) =
@@ -2582,12 +2680,18 @@ impl<S: Store> Engine<S> {
                 // A copy that was refused falls back to the upload: the
                 // hash check is a hint, true when it was made (12), and its
                 // refusal says nothing about this file's place.
-                match self.try_copy(env, rec, &parent, &name, l.size, expect)? {
+                match self.try_copy(env, rec, &parent, &name, l, &epochs)? {
                     Some(Ok(entry)) => Ok(entry),
-                    Some(Err(e)) if matches!(classify_remote(&e), Failure::Stop(_)) => Err(e),
+                    // A stop, or 412 `epoch`: the plan's past is gone, and
+                    // an upload would be refused the same way.
+                    Some(Err(e))
+                        if matches!(classify_remote(&e), Failure::Stop(_) | Failure::Resync) =>
+                    {
+                        Err(e)
+                    }
                     Some(Err(_)) | None => env
                         .remote
-                        .create_file(&parent, &name, &body, expect, mtime_us, l.exec),
+                        .create_file(&parent, &name, &body, expect, mtime_us, l.exec, &epochs),
                 }
             }
             _ => {
@@ -2595,7 +2699,7 @@ impl<S: Store> Engine<S> {
                     return fail(Fail::replan());
                 };
                 env.remote
-                    .replace_content(&r.id, &cond, &body, expect, mtime_us)
+                    .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)
             }
         };
         match res {
@@ -2612,16 +2716,16 @@ impl<S: Store> Engine<S> {
         rec: &NodeRecord,
         parent: &RemoteId,
         name: &str,
-        size: u64,
-        hash: Hash,
+        l: &LocalRow,
+        epochs: &Epochs,
     ) -> EngineResult<Option<Result<Entry, RemoteError>>> {
         let can = self
             .hello
             .as_ref()
             .is_some_and(|h| h.has("hashes") && h.has("copy"));
-        if !can || size < self.cfg.copy_check_min {
+        let Some(hash) = l.hash.filter(|_| can && l.size >= self.cfg.copy_check_min) else {
             return Ok(None);
-        }
+        };
         let have = match env.remote.hashes_have(&rec.mount, &[hash]) {
             Ok(h) => h,
             Err(_) => return Ok(None),
@@ -2629,7 +2733,7 @@ impl<S: Store> Engine<S> {
         let Some(src) = have.into_iter().find(|h| h.hash == hash) else {
             return Ok(None);
         };
-        Ok(Some(env.remote.copy(&src.id, parent, name, hash)))
+        Ok(Some(env.remote.copy(&src.id, parent, name, hash, epochs)))
     }
 
     /// The answer to a finish, or to a repeated one (10.5).
@@ -2642,7 +2746,10 @@ impl<S: Store> Engine<S> {
         session: &str,
         expect: Hash,
     ) -> EngineResult<Outcome> {
-        match env.remote.upload_finish(session) {
+        let Some(epochs) = self.write_epochs(&op)? else {
+            return fail(Fail::replan());
+        };
+        match env.remote.upload_finish(session, &epochs) {
             // A finish may be the repeat of one that had succeeded (8.5:
             // "the first answer again"), so the feed may already have
             // brought the file it made.
@@ -2894,7 +3001,10 @@ impl<S: Store> Engine<S> {
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
         };
-        match env.remote.make_folder(&parent, &name) {
+        let Some(epochs) = self.write_epochs(op)? else {
+            return fail(Fail::replan());
+        };
+        match env.remote.make_folder(&parent, &name, &epochs) {
             Ok(entry) => {
                 if let Some(out) =
                     self.creation_cannot_be_true(&rec, &entry, Kind::Folder, false)?
@@ -3068,7 +3178,10 @@ impl<S: Store> Engine<S> {
             name,
             condition,
         };
-        match env.remote.move_entry(&r.id, &req) {
+        let Some(epochs) = self.write_epochs(op)? else {
+            return fail(Fail::replan());
+        };
+        match env.remote.move_entry(&r.id, &req, &epochs) {
             Ok(entry) => {
                 if let Some(out) = Self::answer_changed_kind(&rec, &entry) {
                     return Ok(out);
@@ -3407,7 +3520,7 @@ impl<S: Store> Engine<S> {
             Ok(have) => Ok(have.iter().any(|x| x.hash == h)),
             Err(e) => match classify_remote(&e) {
                 Failure::Retry { .. } | Failure::Stop(_) => Err(Box::new(Fail::remote(&e))),
-                Failure::WaitForChange(..) | Failure::Replan => Ok(false),
+                Failure::WaitForChange(..) | Failure::Replan | Failure::Resync => Ok(false),
             },
         }
     }
@@ -3470,7 +3583,8 @@ impl<S: Store> Engine<S> {
         match classify_fs(e) {
             Failure::Retry { .. } | Failure::Stop(_) => None,
             Failure::WaitForChange(kind, why) => Some((kind, why)),
-            Failure::Replan => Some((
+            // (The disk never answers `Resync`: that is a write's 412.)
+            Failure::Replan | Failure::Resync => Some((
                 ProblemKind::NoTrash,
                 "the computer's trash refused this file".into(),
             )),
@@ -3657,7 +3771,10 @@ impl<S: Store> Engine<S> {
         // (8.5), but it removes nothing by itself (6.6 rule 8): the feed's
         // marker does, and `fail_op` has the feed read before anything is
         // planned again.
-        if let Err(e) = env.remote.delete_file(&r.id, &cond) {
+        let Some(epochs) = self.write_epochs(op)? else {
+            return fail(Fail::replan());
+        };
+        if let Err(e) = env.remote.delete_file(&r.id, &cond, &epochs) {
             return fail(Fail::remote(&e));
         }
         let mut b = vec![Write::DelRemote(op.node), Write::DelSynced(op.node)];
@@ -3691,7 +3808,10 @@ impl<S: Store> Engine<S> {
         let Some(Condition::UnchangedSince(cursor)) = op.condition.clone() else {
             return fail(Fail::replan());
         };
-        match env.remote.delete_folder(&r.id, &cursor) {
+        let Some(epochs) = self.write_epochs(op)? else {
+            return fail(Fail::replan());
+        };
+        match env.remote.delete_folder(&r.id, &cursor, &epochs) {
             Ok(_) => {}
             Err(e) if e.code() == Some(&ErrorCode::Precondition) => {
                 // Something below changed since the cursor: child by child.
@@ -3855,7 +3975,10 @@ impl<S: Store> Engine<S> {
             name: name.clone(),
             condition: MoveCondition::File(cond),
         };
-        match env.remote.move_entry(&r.id, &req) {
+        let Some(epochs) = self.write_epochs(op)? else {
+            return fail(Fail::replan());
+        };
+        match env.remote.move_entry(&r.id, &req, &epochs) {
             Ok(entry) => {
                 if let Some(out) = Self::answer_changed_kind(&rec, &entry) {
                     return Ok(out);

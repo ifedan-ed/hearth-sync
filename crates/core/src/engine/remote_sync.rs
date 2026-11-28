@@ -184,8 +184,10 @@ impl<S: Store> Engine<S> {
                 Ok(false)
             }
             // A feed request refused for another reason: read the mounts
-            // again (a share may be gone), after a pause.
-            Failure::Replan | Failure::WaitForChange(..) => {
+            // again (a share may be gone), after a pause. (A read carries
+            // no epochs, so `Resync` is never its answer; were it given,
+            // reading the mounts again is what finds a new epoch.)
+            Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {
                 self.mounts_stale = true;
                 self.back_off(env, None);
                 Ok(false)
@@ -642,11 +644,13 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
-    /// An answer that cannot be true (sync-api.md 6.6 rule 9, R22 part 3):
-    /// the server's past is not the one this device knows, whatever the
-    /// epoch says. The answer is not applied, and each mount named is
-    /// resynced as after `cursor_expired` with reason `invalid`.
-    pub(super) fn cannot_be_true(
+    /// Resyncs each mount named as after `cursor_expired` with reason
+    /// `invalid` (6.8), in one batch: the server's past is not the one this
+    /// device holds of them. For an answer that cannot be true (6.6 rule 9,
+    /// R22 part 3), whatever the epoch says, which is then not applied; and
+    /// for a write refused 412 `epoch` (8.1), for the mounts whose epochs
+    /// it carried.
+    pub(super) fn resync_without_history(
         &mut self,
         env: &mut Env<'_>,
         mounts: &std::collections::BTreeSet<MountId>,
@@ -744,7 +748,7 @@ impl<S: Store> Engine<S> {
         if let Some(holder) = impossible {
             // Rule 9: nothing of the page is applied.
             drop(ov);
-            return self.cannot_be_true(env, &[m.id.clone(), holder].into());
+            return self.resync_without_history(env, &[m.id.clone(), holder].into());
         }
         if listing.cursor.is_none() {
             listing.cursor = Some(page.cursor.clone());
@@ -860,7 +864,7 @@ impl<S: Store> Engine<S> {
                 Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut list_folders)?
             {
                 drop(ov);
-                return self.cannot_be_true(env, &[m.id.clone(), holder].into());
+                return self.resync_without_history(env, &[m.id.clone(), holder].into());
             }
         }
         let mut writes = std::mem::take(&mut ov.writes);
@@ -967,7 +971,7 @@ impl<S: Store> Engine<S> {
                         // Rule 9: not applied, and neither is the rest of
                         // the page; the cursor stays where it was.
                         drop(ov);
-                        return self.cannot_be_true(env, &[m.id.clone(), holder].into());
+                        return self.resync_without_history(env, &[m.id.clone(), holder].into());
                     }
                 }
                 Change::Gone { id, seq, reason } => {
@@ -1354,7 +1358,7 @@ impl<S: Store> Engine<S> {
             unexplained |= !explained;
         }
         if unexplained {
-            self.cannot_be_true(env, &[mount.clone()].into())?;
+            self.resync_without_history(env, &[mount.clone()].into())?;
         }
         Ok(())
     }
@@ -1474,7 +1478,7 @@ impl<S: Store> Engine<S> {
                 Failure::Retry { after_s } => WaitOutcome::Unreachable {
                     retry_at_ns: self.back_off(env, after_s),
                 },
-                Failure::Replan | Failure::WaitForChange(..) => {
+                Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {
                     self.mounts_stale = true;
                     WaitOutcome::Unreachable {
                         retry_at_ns: self.back_off(env, None),
@@ -1507,6 +1511,10 @@ impl<S: Store> Engine<S> {
             Some(i) => w.push(Write::PutMeta(MetaKey::InstanceId, i)),
             None => w.push(Write::DelMeta(MetaKey::InstanceId)),
         }
+        // Hearth holds a device to `X-Hearth-Epoch` once it has sent it
+        // (8.1); another instance knows nothing of that, and its own hello
+        // says whether it wants the header.
+        w.push(Write::DelMeta(MetaKey::EpochWrites));
         self.commit(w)?;
         self.mounts_stale = true;
         Ok(())

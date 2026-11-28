@@ -7,6 +7,7 @@
 //! random ones print their seed and case.
 
 mod cells;
+mod e30;
 mod faults;
 mod guards;
 mod props;

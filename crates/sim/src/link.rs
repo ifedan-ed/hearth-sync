@@ -69,9 +69,10 @@ use std::rc::Rc;
 use hearth_sync_core::guarantees::{Violation, i3_condition_seen};
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    ApiError, ChangesPage, Details, Entry, EntryInfo, ErrorCode, FileCondition, FinishAnswer,
-    GoneReason, HaveHash, Hello, Mounts, MoveCondition, MoveRequest, ReadAnswer, Remote,
-    RemoteError, RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget, WaitAnswer,
+    ApiError, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
+    FinishAnswer, GoneReason, HaveHash, Hello, Mounts, MoveCondition, MoveRequest, ReadAnswer,
+    Remote, RemoteError, RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget,
+    WaitAnswer,
 };
 use hearth_sync_core::tree::Condition;
 
@@ -364,7 +365,7 @@ pub struct Link {
     instance: Option<String>,
     rng: SimRng,
     dead: Rc<Cell<bool>>,
-    replays: Vec<(u64, Request)>,
+    replays: Vec<(u64, Request, Option<String>)>,
     log: Vec<Logged>,
     /// Whether each logged request carries Hearth as it left it
     /// (`Logged::after`): set when a recorder wants it, off otherwise (a
@@ -730,6 +731,31 @@ impl Link {
         }
     }
 
+    /// Earlier requests the network replays (`fault duplicate`) that are
+    /// due by request `n` arrive at Hearth, each with the header it was
+    /// first sent with; nobody reads the second answer.
+    fn deliver_replays_due(&mut self, n: u64) {
+        let (due, later): (Vec<_>, Vec<_>) = self.replays.drain(..).partition(|(at, ..)| *at <= n);
+        self.replays = later;
+        for (_, old, header) in due {
+            let caller = Caller {
+                device: &self.device,
+                epoch: header.as_deref(),
+            };
+            let _ = self.hearth.borrow_mut().request_from(&caller, &old);
+        }
+    }
+
+    /// Sends one write with the epochs the engine gave it: the header
+    /// for this request only, as the `Remote` trait says ("keep no state
+    /// about them").
+    fn send_write(&mut self, req: &Request, epochs: &Epochs) -> RemoteResult<Answer> {
+        self.epoch_header = (!epochs.is_empty()).then(|| epochs.as_slice().join(", "));
+        let r = self.send(req);
+        self.epoch_header = None;
+        r
+    }
+
     /// Sends one request through the faults to Hearth.
     fn send(&mut self, req: &Request) -> RemoteResult<Answer> {
         if self.dead.get() {
@@ -1014,21 +1040,12 @@ impl Link {
             }
             return unreached(lost("process killed (simulated)"));
         }
-        // Earlier requests replayed by the network arrive first.
-        let due: Vec<Request> = {
-            let (now, later): (Vec<_>, Vec<_>) =
-                self.replays.drain(..).partition(|(at, _)| *at <= n);
-            self.replays = later;
-            now.into_iter().map(|(_, r)| r).collect()
-        };
-        for old in due {
-            // The network delivers it; nobody reads the second answer.
-            let _ = self.hearth.borrow_mut().request_from(&self.caller(), &old);
-        }
+        self.deliver_replays_due(n);
         if duplicate {
             self.fired.push(NetFault::Duplicate.word());
             let at = n + self.rng.range(1, 5);
-            self.replays.push((at, req.clone()));
+            self.replays
+                .push((at, req.clone(), self.epoch_header.clone()));
         }
         let answer = self.hand_over(req);
         let fate = match &answer {
@@ -1095,10 +1112,10 @@ impl Link {
         self.hearth.borrow_mut().request_from(&self.caller(), req)
     }
 
-    /// Who Hearth is told sends this device's requests. The engine's
-    /// `Remote` carries no epoch yet (core-fix's E30 adds it), so no
-    /// request of the engine carries `X-Hearth-Epoch`: it writes as a
-    /// client built before `epoch-writes` does (8.1).
+    /// Who Hearth is told sends this device's requests, with the
+    /// `X-Hearth-Epoch` header of the request being sent (8.1: the epochs
+    /// the engine handed the write, one line joined by `, `; none when
+    /// it handed none).
     fn caller(&self) -> Caller<'_> {
         Caller {
             device: &self.device,
@@ -1219,16 +1236,20 @@ impl Remote for Link {
         hash: Hash,
         mtime_us: i64,
         exec: bool,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         expect!(
-            self.send(&Request::CreateFile {
-                parent: parent.clone(),
-                name: name.to_owned(),
-                body: body.to_vec(),
-                hash,
-                mtime_us,
-                exec,
-            }),
+            self.send_write(
+                &Request::CreateFile {
+                    parent: parent.clone(),
+                    name: name.to_owned(),
+                    body: body.to_vec(),
+                    hash,
+                    mtime_us,
+                    exec,
+                },
+                epochs
+            ),
             Answer::Entry
         )
     }
@@ -1240,35 +1261,55 @@ impl Remote for Link {
         body: &[u8],
         hash: Hash,
         mtime_us: i64,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         expect!(
-            self.send(&Request::Replace {
-                id: id.clone(),
-                condition: condition.clone(),
-                body: body.to_vec(),
-                hash,
-                mtime_us,
-            }),
+            self.send_write(
+                &Request::Replace {
+                    id: id.clone(),
+                    condition: condition.clone(),
+                    body: body.to_vec(),
+                    hash,
+                    mtime_us,
+                },
+                epochs
+            ),
             Answer::Entry
         )
     }
 
-    fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
+    fn make_folder(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         expect!(
-            self.send(&Request::MakeFolder {
-                parent: parent.clone(),
-                name: name.to_owned(),
-            }),
+            self.send_write(
+                &Request::MakeFolder {
+                    parent: parent.clone(),
+                    name: name.to_owned(),
+                },
+                epochs
+            ),
             Answer::Entry
         )
     }
 
-    fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
+    fn move_entry(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         expect!(
-            self.send(&Request::Move {
-                id: id.clone(),
-                req: req.clone(),
-            }),
+            self.send_write(
+                &Request::Move {
+                    id: id.clone(),
+                    req: req.clone(),
+                },
+                epochs
+            ),
             Answer::Entry
         )
     }
@@ -1279,14 +1320,18 @@ impl Remote for Link {
         parent: &RemoteId,
         name: &str,
         if_hash: Hash,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         expect!(
-            self.send(&Request::Copy {
-                id: id.clone(),
-                parent: parent.clone(),
-                name: name.to_owned(),
-                if_hash,
-            }),
+            self.send_write(
+                &Request::Copy {
+                    id: id.clone(),
+                    parent: parent.clone(),
+                    name: name.to_owned(),
+                    if_hash,
+                },
+                epochs
+            ),
             Answer::Entry
         )
     }
@@ -1295,12 +1340,16 @@ impl Remote for Link {
         &mut self,
         id: &RemoteId,
         condition: &FileCondition,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         expect!(
-            self.send(&Request::DeleteFile {
-                id: id.clone(),
-                condition: condition.clone(),
-            }),
+            self.send_write(
+                &Request::DeleteFile {
+                    id: id.clone(),
+                    condition: condition.clone(),
+                },
+                epochs
+            ),
             Answer::Gone
         )
     }
@@ -1309,19 +1358,27 @@ impl Remote for Link {
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         expect!(
-            self.send(&Request::DeleteFolder {
-                id: id.clone(),
-                cursor: unchanged_since.clone(),
-            }),
+            self.send_write(
+                &Request::DeleteFolder {
+                    id: id.clone(),
+                    cursor: unchanged_since.clone(),
+                },
+                epochs
+            ),
             Answer::Gone
         )
     }
 
-    fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession> {
+    fn upload_start(
+        &mut self,
+        start: &UploadStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<UploadSession> {
         expect!(
-            self.send(&Request::UploadStart(start.clone())),
+            self.send_write(&Request::UploadStart(start.clone()), epochs),
             Answer::Session
         )
     }
@@ -1343,9 +1400,9 @@ impl Remote for Link {
         )
     }
 
-    fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
+    fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
         expect!(
-            self.send(&Request::UploadFinish(id.to_owned())),
+            self.send_write(&Request::UploadFinish(id.to_owned()), epochs),
             Answer::Finish
         )
     }
@@ -1378,13 +1435,61 @@ mod tests {
         let hearth = Rc::new(RefCell::new(Hearth::new(WorldTime::new(), 1, &[])));
         let root = rid(hearth.borrow().at_path("").expect("the home root"));
         let mut link = Link::new(hearth, 1, "Lap", Rc::new(Cell::new(false)));
-        let right = link.create_file(&root, "a", b"bytes", Hash::of(b"bytes"), 0, false);
+        let right = link.create_file(
+            &root,
+            "a",
+            b"bytes",
+            Hash::of(b"bytes"),
+            0,
+            false,
+            &Epochs::none(),
+        );
         assert!(right.is_ok());
         crate::testing::assert_none(&link.take_misannounced());
-        let wrong = link.create_file(&root, "b", b"other bytes", Hash::of(b"bytes"), 0, false);
+        let wrong = link.create_file(
+            &root,
+            "b",
+            b"other bytes",
+            Hash::of(b"bytes"),
+            0,
+            false,
+            &Epochs::none(),
+        );
         assert!(wrong.is_err(), "Hearth refuses it too");
         let found = link.take_misannounced();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0.as_deref(), Some("b"));
+    }
+
+    /// Contract (l): the epochs the engine hands a write go to Hearth as
+    /// that request's header and are logged as sent; the next request
+    /// carries none of its own; a device that sent them once is 428 with
+    /// `details.condition` "epoch" without them (8.1, 14.2).
+    #[test]
+    fn a_writes_epochs_are_its_own_header_and_logged_as_sent() {
+        let hearth = Rc::new(RefCell::new(Hearth::new(WorldTime::new(), 1, &[])));
+        let root = rid(hearth.borrow().at_path("").expect("the home root"));
+        let present = hearth
+            .borrow()
+            .picture()
+            .epochs
+            .values()
+            .next()
+            .cloned()
+            .expect("a storage");
+        let mut link = Link::new(hearth.clone(), 1, "Lap", Rc::new(Cell::new(false)));
+        let with = Epochs::of([present.clone()]);
+        assert!(link.make_folder(&root, "a", &with).is_ok());
+        let Err(RemoteError::Api(e)) = link.make_folder(&root, "b", &Epochs::none()) else {
+            panic!("held to the header once sent")
+        };
+        assert_eq!(
+            (e.status, e.details.condition.as_deref()),
+            (428, Some("epoch"))
+        );
+        let log = link.take_log();
+        let sent: Vec<Option<BTreeSet<String>>> = log.iter().map(|l| l.epochs.clone()).collect();
+        assert_eq!(sent, [Some(BTreeSet::from([present])), None]);
+        assert!(hearth.borrow().at_path("b").is_none());
     }
 }

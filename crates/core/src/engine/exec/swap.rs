@@ -36,7 +36,9 @@ use crate::env::Env;
 use crate::failure::{Failure, classify_remote};
 use crate::ids::{Kind, NodeId, RemoteId};
 use crate::names::to_nfc;
-use crate::remote::{Entry, ErrorCode, FileCondition, MoveCondition, MoveRequest, RemoteError};
+use crate::remote::{
+    Entry, Epochs, ErrorCode, FileCondition, MoveCondition, MoveRequest, RemoteError,
+};
 use crate::store::{Batch, Store, Write};
 use crate::tree::{
     Condition, OpRow, OpState, ProblemKind, Subject, SwapAt, SwapMemberRow, SwapStep,
@@ -162,7 +164,10 @@ impl<S: Store> Engine<S> {
         if m.verify {
             return self.swap_verify(env, &op, m);
         }
-        match self.swap_send(env, &m, &dest)? {
+        let Some(epochs) = self.write_epochs(&op)? else {
+            return fail(Fail::replan());
+        };
+        match self.swap_send(env, &m, &dest, &epochs)? {
             Ok(updated) => {
                 if updated.ord == 0 && updated.at == SwapAt::To {
                     let mut all = members;
@@ -246,7 +251,10 @@ impl<S: Store> Engine<S> {
         let Some(dest) = Self::swap_from(&m) else {
             return self.swap_drop(env, &op, &members);
         };
-        match self.swap_send(env, &m, &dest)? {
+        let Some(epochs) = self.write_epochs(&op)? else {
+            return fail(Fail::replan());
+        };
+        match self.swap_send(env, &m, &dest, &epochs)? {
             Ok(updated) => Ok(Outcome::Continue(vec![Write::PutSwapMember(updated)])),
             Err(Sent::Fail(f)) => Ok(Outcome::Fail(f)),
             Err(Sent::Refused(_)) => self.swap_drop(env, &op, &members),
@@ -308,6 +316,7 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         m: &SwapMemberRow,
         dest: &Dest,
+        epochs: &Epochs,
     ) -> EngineResult<Result<SwapMemberRow, Sent>> {
         let Some(rec) = self.rec(m.node)? else {
             return Ok(Err(Sent::Fail(Box::new(Fail::replan()))));
@@ -317,7 +326,7 @@ impl<S: Store> Engine<S> {
         };
         let answer = match (m.step, &rec.remote) {
             (SwapStep::Make, None) if dest.at == SwapAt::To => {
-                match env.remote.make_folder(&parent, &dest.name) {
+                match env.remote.make_folder(&parent, &dest.name, epochs) {
                     // A folder of that name made meanwhile, or by this very
                     // request whose answer was lost: the two new folders are
                     // one (3.5, "folder and folder").
@@ -342,7 +351,7 @@ impl<S: Store> Engine<S> {
                     name: dest.name.clone(),
                     condition,
                 };
-                env.remote.move_entry(&r.id, &req)
+                env.remote.move_entry(&r.id, &req, epochs)
             }
             _ => return Ok(Err(Sent::Fail(Box::new(Fail::replan())))),
         };
@@ -358,7 +367,11 @@ impl<S: Store> Engine<S> {
             }
             Err(e) => {
                 return Ok(Err(match classify_remote(&e) {
-                    Failure::Retry { .. } | Failure::Stop(_) => {
+                    // 412 `epoch` is no refusal of this step: the whole
+                    // operation was planned in a past a restore took away,
+                    // and it goes with the resync of its mounts (8.1, 6.8),
+                    // not into its way back.
+                    Failure::Retry { .. } | Failure::Stop(_) | Failure::Resync => {
                         Sent::Fail(Box::new(Fail::remote(&e)))
                     }
                     Failure::WaitForChange(..) | Failure::Replan => Sent::Refused(e),
@@ -412,8 +425,9 @@ impl<S: Store> Engine<S> {
             Err(e) => match classify_remote(&e) {
                 Failure::Retry { .. } | Failure::Stop(_) => return fail(Fail::remote(&e)),
                 // Gone (a 404 removes nothing from the pictures: R22 part
-                // 4), or refused: not where the operation left it.
-                Failure::WaitForChange(..) | Failure::Replan => None,
+                // 4), or refused: not where the operation left it. (A read
+                // carries no epochs: `Resync` is never its answer.)
+                Failure::WaitForChange(..) | Failure::Replan | Failure::Resync => None,
             },
         };
         let mut places = vec![Self::swap_to(&m)];
@@ -610,7 +624,10 @@ impl<S: Store> Engine<S> {
             name: place.name.clone(),
             condition,
         };
-        match env.remote.move_entry(&r.id, &req) {
+        let Some(epochs) = self.write_epochs(&op)? else {
+            return fail(Fail::replan());
+        };
+        match env.remote.move_entry(&r.id, &req, &epochs) {
             Ok(entry) => {
                 let mut b = Vec::new();
                 if !self.remote_answer_writes(&rec, &entry, &mut b)? {
@@ -627,7 +644,11 @@ impl<S: Store> Engine<S> {
                 Ok(Outcome::Done(b))
             }
             Err(e) => match (classify_remote(&e), e.code()) {
-                (Failure::Retry { .. } | Failure::Stop(_), _) => fail(Fail::remote(&e)),
+                // A stop, a retry, or 412 `epoch`, whose resync drops the
+                // operation (8.1, 6.8).
+                (Failure::Retry { .. } | Failure::Stop(_) | Failure::Resync, _) => {
+                    fail(Fail::remote(&e))
+                }
                 // Taken again meanwhile, or locked: it waits on.
                 (_, Some(ErrorCode::Exists | ErrorCode::Locked)) => {
                     fail(Fail::new(Failure::Retry { after_s: None }))
@@ -663,7 +684,8 @@ impl<S: Store> Engine<S> {
 
 /// What a step that did not go through comes to.
 enum Sent {
-    /// Retry in place with the backoff (3.10's soon), or stop.
+    /// Retry in place with the backoff (3.10's soon), stop, or resync the
+    /// mounts the operation was planned on (412 `epoch`).
     Fail(Box<Fail>),
     /// Hearth refused it (R53 point 4).
     Refused(RemoteError),

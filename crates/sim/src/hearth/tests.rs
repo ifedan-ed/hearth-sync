@@ -1692,8 +1692,8 @@ fn a_device_that_sent_the_header_once_must_always_send_it() {
         panic!("held to the header")
     };
     assert_eq!(
-        (e.status, e.code.clone(), e.message.as_str()),
-        (428, ErrorCode::PreconditionRequired, "condition: epoch")
+        (e.status, e.code.clone(), e.details.condition.as_deref()),
+        (428, ErrorCode::PreconditionRequired, Some("epoch"))
     );
     assert!(h.at_path("without").is_none());
     // Reads take no epoch; another device and the web are not held.

@@ -2,6 +2,36 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-28: every write carries the device's epochs (E30, contract (l))
+
+- The epochs are an explicit last argument of every write of the
+  `Remote` trait (`Epochs`), not state kept in the remote: the core
+  decides what a write carries, the HTTP client only formats it, and the
+  simulator sees exactly what the engine meant. Empty means no header.
+- They are the epochs of the mount rows the write's plan read, at the
+  moment of sending. A row's epoch changes only with a resync that drops
+  the mount's operations, so this is the epoch the plan was made under.
+- Sent when hello offers `epoch-writes`, and for good once sent: a meta
+  flag (`epoch_writes`, no schema change) is committed before the first
+  write that carries it. A confirmed new instance clears it.
+- 412 `epoch` is its own class (`Failure::Resync`): drop the operation,
+  resync the mounts whose epochs it carried without base and ids.
+- 428 with `details.condition` `"epoch"` (the lead, 2026-11-28: decide on
+  the field, never the message): listed `refused`, not sent again as it
+  was. Rather than stopping the mount for good, the engine records the
+  flag before listing, so the next try (a change of the item, or the slow
+  timer) carries the epochs: the only way the engine meets this 428 is a
+  store that lost the flag (a lost database while Hearth still holds the
+  device to the header), and the flag is what the store lacked. The lead
+  accepted this (2026-11-28) on one condition, which holds by
+  construction: the epochs a next try sends are always ones this device
+  applied after its own resync. They are read from the mount rows at the
+  moment of sending, never remembered apart from them; after a lost
+  database the rows come from a new mounts answer and every mount is
+  listed before anything is planned (I12), and a row's epoch changes only
+  with a resync. Test: `e30_after_a_lost_database_only_epochs_applied_
+  since_are_sent` (Hearth also restored while the device was away).
+
 ## 2026-11-28: the mass-change count runs between confirmations (R1W)
 
 - R1: "between two confirmations, an engine that is not paused never
