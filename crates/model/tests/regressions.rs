@@ -4909,3 +4909,56 @@ settle
 "#,
     );
 }
+
+/// Seed 8044's scenario, shrunk: Hearth moves a file into a folder this
+/// NTFS device keeps under its old name (`Nul.tar.gz` is reserved there),
+/// at the very place the disk denies.
+const SEED_8044: &str = r#"hearth-sync-scenario 1
+seed 8044
+device "Lap" ntfs +19800
+device "Desk" fat +0
+---
+web mkdir "d1"
+web mkdir "d3"
+web create "d1/n3" c2
+fault "Desk" offline
+"Desk" rename "d1/n3" "d3/n3"
+fault "Lap" deny "d3/n3"
+"Desk" retype "d1" c8
+web rename "d3" "Nul.tar.gz"
+settle
+"#;
+
+/// Seed 8044 (I8 and I10: a kept-back file unlisted). Faults of the
+/// stand-in and of a checker. The stand-in kept the file back at
+/// `d1/n3` because Hearth's `Nul.tar.gz/n3` lands, through the pair
+/// `d3` / `Nul.tar.gz`, at the denied `d3/n3`, but listed nothing: it
+/// compared Hearth's path with the device's denied place as text. And
+/// `listing::hearth_listing_is_true` judged a Hearth item's `denied` by
+/// its own spelling. Fixed: the stand-in lists Hearth's item `denied`
+/// and the device's `other_name`, and the rule reads the place through
+/// the pair of the folder above (`Listings::to_device`).
+#[test]
+fn seed_8044_a_file_moved_into_a_denied_place_through_a_pair_is_listed() {
+    passes_text(SEED_8044);
+}
+
+/// Seed 8044's companion: without those two listings the file kept back
+/// is reported (I8, through the pair).
+#[test]
+fn seed_8044_companion_the_kept_back_file_unlisted_is_reported() {
+    let sc = Scenario::parse(SEED_8044).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        let d = s.devices.get_mut("Lap").expect("device");
+        d.listed.remove(&hearth_sync_model::trace::ListedAt::Hearth(
+            "Nul.tar.gz/n3".into(),
+        ));
+        d.listed
+            .remove(&hearth_sync_model::trace::ListedAt::Device("d1/n3".into()));
+    });
+    assert!(
+        reported(&wrong, Guarantee::I8, "or the item listed"),
+        "{}",
+        all_found(&wrong)
+    );
+}

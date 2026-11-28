@@ -2134,6 +2134,13 @@ impl World {
                     listed.insert(ListedAt::Hearth(h.clone()), format!("other_name:{d}"));
                 } else if hearth_in && !device_in {
                     listed.insert(ListedAt::Device(d.clone()), format!("other_name:{h}"));
+                } else if !device_in && !hearth_in && reason == "denied" {
+                    // Kept back for where the round meant to put it: Hearth
+                    // moved it to a place that stands, through a pair, for
+                    // one the disk denies (seed 8044). Hearth's item cannot
+                    // come here; the device's keeps its place.
+                    listed.insert(ListedAt::Hearth(h.clone()), reason.clone());
+                    listed.insert(ListedAt::Device(d.clone()), format!("other_name:{h}"));
                 }
             }
         }

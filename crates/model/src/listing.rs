@@ -409,6 +409,23 @@ impl<'a> Listings<'a> {
         }
     }
 
+    /// The place on the device a Hearth path lands at: through the pair
+    /// of a folder above it, which the device holds under another path,
+    /// else the same path. The item's own pair is left out: it says where
+    /// the device keeps the item now, not where Hearth's place is.
+    #[must_use]
+    pub fn to_device(&self, hearth_path: &str) -> String {
+        let pair = self
+            .pairs
+            .iter()
+            .filter(|(_, hearth)| *hearth != hearth_path && is_within(hearth_path, hearth))
+            .max_by_key(|(_, hearth)| hearth.len());
+        match pair {
+            Some((device, hearth)) => format!("{device}{}", &hearth_path[hearth.len()..]),
+            None => hearth_path.to_string(),
+        }
+    }
+
     /// Whether the device item at `device` stays as it is for a reason
     /// of its own: its own listing says so, or it lies in a folder the
     /// device keeps because Hearth refuses that folder's name (a synced
@@ -853,7 +870,13 @@ fn hearth_listing_is_true(
                         && (all.explains_hearth(q) || all.hearth_end_of_pair(q))
                 })
         }
-        Reason::Denied => facts.history.denies(facts.device_name, path),
+        // The disk denies the place on the device this Hearth path stands
+        // for: through a pair, another place than its own spelling (seed
+        // 8044: Hearth moved a file into a folder this device keeps under
+        // its old name, at a path the disk denies).
+        Reason::Denied => facts
+            .history
+            .denies(facts.device_name, &all.to_device(path)),
         Reason::Refused(code) => facts.history.refuses(path, code),
         // Hearth's end of a pair whose reason is on the device's side
         // (its own listing, or a folder above it whose name Hearth
