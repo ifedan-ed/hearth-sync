@@ -2041,6 +2041,10 @@ impl<'a> Planner<'a> {
         let Some(parent) = rp.parent else {
             return Ok(None);
         };
+        // The wait `move_local` itself answers for such a node. Another
+        // member's pass follows the circle through it only by this step;
+        // when that member is the one to step aside, nothing else breaks
+        // the circle (finding 41, `faults::finding_41_...`).
         if rec.local.is_some() && self.local_cycle(n, Some(parent))? {
             return Ok(Some((parent, Blocked::Inside)));
         }

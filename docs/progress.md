@@ -2,6 +2,22 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: finding 41, the containment step is needed (core-fix)
+
+- Review b366666, finding 41, as the lead ruled (a hand-written case
+  first): `local_blocker`'s containment step is kept. A circle through
+  it is broken by its lowest member that holds a wanted name, and only
+  that member's own pass can make the step; when that member is not the
+  node whose Hearth folder sits inside it on disk, its pass sees the
+  circle only by following that node's wait into the folder, which is
+  the step. Test `faults::finding_41_a_circle_through_a_folder_inside_
+  the_one_it_enters_is_broken_by_another_member` (the device holds `a`
+  and `b/p`; Hearth takes `p` out as `a`, puts `b` into it as `z`, and
+  renames the first `a` to `b`): with the step removed nothing moves and
+  the two sides differ at the end; with it, both volumes end as Hearth
+  is, with no request but reads. The random runs had not met the shape (8656fc4's
+  entry). Nothing for the owner now.
+
 ## 2026-11-28, night: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Built against the plan
