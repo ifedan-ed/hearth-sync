@@ -2,6 +2,46 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E38 in the device's order; E41's seed ruled (core-fix)
+
+Both from the lead, replayed on sim-fix 3bf969e (its core is 9bb3836's).
+
+- E38, the device's order (seed e38-a-folder-retyped-on-the-device-
+  whose-child-hearth-kept-is-stuck): the read of `n1.jpg` found
+  `n2.jpg` missing, not yet confirmed; then the device turned the folder
+  into a file, while the web edited `n2.jpg`. The child waited, while
+  missing, on itself (`Planner::unconfirmed_on_the_way` reaches the node
+  itself). Its local picture went with the retyped folder, so its
+  confirmation removed nothing, and `remove_local_subtree` marks a node
+  dirty only when it removes a picture: nothing woke it, and it was
+  listed `Stuck`. Now every way out of `missing` (found, moved, confirmed
+  gone) marks the node dirty (`scan::leave_missing`), and the module's
+  invariant says so. Test `faults::e38_a_child_missing_when_its_folder_
+  is_retyped_on_the_device_comes_down` (ext4 and NTFS rules; fails
+  without the mark): Hearth's folder and the child it kept stay, the
+  edit comes down, the device's file is an ordinary conflict copy,
+  nothing listed. Not replayed on the simulator: sim-fix runs its own
+  copy of the core, to be replayed there after the merge.
+- E41's seed (e41-a-name-clash-of-the-device-renames-hearths-item): by the
+  lead's ruling (a) the engine was right. A `name_clash` lasts only while
+  its reason holds: once the person deleted their Kelvin-sign file and
+  made a folder `kk`, the clash under the volume's rules had ended, and a
+  folder here against Hearth's file at one exact name with no base is
+  3.5's creation conflict (the file steps aside on Hearth, R11). The
+  model's I10 keeping the listing past its reason goes to the model's
+  author. Test `r42_r51::e41_a_clash_under_the_volumes_rules_ends_when_
+  the_devices_item_goes`: no code change.
+
+No public change.
+
+Queued from the simulator author (abfb3ff22d263fd21) and the lead, next
+after these: E43 (a copy refused 409 `exists` is planned again from the
+entry it carries, never a create in its place), E44 (nothing listed at a
+path before its folder is read: the root's "" for a mount gone after a
+lost database), E45 (ruled an engine fault: a file renamed or moved
+within a folder the other side deleted is deleted with it, its content
+in Hearth's trash; R8's moved-out case kept).
+
 ## 2026-11-28, late night: E40, two spellings of one name in a read-only share (core-fix)
 
 The lead's ruling on E40 (seed e40-two-spellings-of-one-name-in-a-read-

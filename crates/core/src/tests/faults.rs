@@ -3450,3 +3450,44 @@ fn e39_a_denied_place_is_looked_at_again_on_the_slow_timer() {
     assert!(e.observe().expect("ok").problems.is_empty());
     assert_converged(&w, &e);
 }
+
+/// E38 in the device's order (seed e38-a-folder-retyped-on-the-device-
+/// whose-child-hearth-kept-is-stuck), by the E10 and E38 ruling: the device
+/// deletes `n1.jpg/n2.jpg`, and the read of its folder finds it missing,
+/// not yet confirmed; then the device turns the folder `n1.jpg` into a
+/// file, while the web edits `n2.jpg`. The folder's delete is refused for
+/// the edit; Hearth's folder and the child it kept stay, the device's file
+/// becomes an ordinary conflict copy beside them, and the edit comes down.
+/// Nothing is `Stuck`. It was: the child waited, while missing, on itself
+/// (`Planner::unconfirmed_on_the_way`), its local picture went with the
+/// retyped folder, and its confirmation then woke nothing.
+#[test]
+fn e38_a_child_missing_when_its_folder_is_retyped_on_the_device_comes_down() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = synced(3804, rules, &[(&["n1.jpg", "n2.jpg"], b"c1")]);
+        w.remote.client_write(&["n1.jpg", "n2.jpg"], b"c4");
+        w.fs.remove(&["n1.jpg", "n2.jpg"]);
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "n1.jpg",
+        ])));
+        for _ in 0..3 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.fs.remove(&["n1.jpg"]);
+        w.fs.write(&["n1.jpg"], b"c5");
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        settle(&mut w, &mut e);
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.fs.read_file(&["n1.jpg", "n2.jpg"]).as_deref(),
+            Some(&b"c4"[..]),
+            "{rules:?}: the edit came down into Hearth's folder"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{rules:?}: {copies:?}");
+        assert_eq!(copies.values().next().map(Vec::as_slice), Some(&b"c5"[..]));
+        assert_nothing_lost(&w, &[b"c4", b"c5"]);
+    }
+}

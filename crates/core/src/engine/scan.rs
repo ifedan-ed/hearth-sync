@@ -24,6 +24,9 @@
 //!
 //! When the index shows such a node (a pairing that the reads missed),
 //! the quiet rule does not decide: a full scan is queued and decides.
+//! Whichever way an item stops being missing (found, moved, confirmed
+//! gone), it is marked dirty, which wakes what the planner left waiting
+//! for it, the item itself included (E38).
 //! "Missing" lasts only until a read finds the node again: a node that
 //! any later read matches, by whichever rule below, is no longer missing
 //! (and is marked dirty, which wakes what waited for it), so a folder
@@ -529,7 +532,7 @@ impl<S: Store> Engine<S> {
             if let Some(c) = self.find_moved(env, dir, &e.meta, *kind, &seen)? {
                 claimed[i] = Some(c);
                 seen.insert(c);
-                self.missing.remove(&c);
+                self.leave_missing(c, &mut batch)?;
             }
         }
         for (i, (_, key, _)) in cands.iter().enumerate() {
@@ -551,9 +554,7 @@ impl<S: Store> Engine<S> {
         // Its dirty mark wakes whatever the planner left waiting for it
         // while it was missing, also when the read finds nothing changed.
         for n in claimed.iter().flatten() {
-            if self.missing.remove(n).is_some() {
-                batch.push(Write::MarkDirty(*n));
-            }
+            self.leave_missing(*n, &mut batch)?;
         }
         // A name here now held by an item that moved in: the node that held
         // it is gone from this place, and lets go of the name in this batch
@@ -568,7 +569,7 @@ impl<S: Store> Engine<S> {
                 && self.remove_local_subtree(x, &mut batch, &mut freed)?
             {
                 seen.insert(x);
-                self.missing.remove(&x);
+                self.leave_missing(x, &mut batch)?;
             }
         }
         // Rows: nodes that move or are new take their names after every
@@ -950,11 +951,25 @@ impl<S: Store> Engine<S> {
         let mut batch = Vec::new();
         let mut removed = BTreeSet::new();
         for n in gone {
-            self.missing.remove(&n);
+            self.leave_missing(n, &mut batch)?;
             self.remove_local_subtree(n, &mut batch, &mut removed)?;
         }
         self.commit(batch)?;
         Ok(true)
+    }
+
+    /// An item stops being missing, not yet confirmed: whatever the
+    /// planner left waiting for it meanwhile, the item itself included
+    /// (`Planner::unconfirmed_on_the_way`), is planned again by its dirty
+    /// mark. Also when its local picture went before by another path (a
+    /// folder above it retyped, E38's device order): the removal of the
+    /// picture wakes it only when there is one to remove, and without this
+    /// mark it waited on itself for good, listed `Stuck`.
+    fn leave_missing(&mut self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+        if self.missing.remove(&n).is_some() && self.store.node(n)?.is_some() {
+            batch.push(Write::MarkDirty(n));
+        }
+        Ok(())
     }
 
     /// Whether another node's local picture holds a missing node's file

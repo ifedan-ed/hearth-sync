@@ -782,3 +782,70 @@ fn e41_a_clash_only_under_the_volumes_rules_never_renames_hearths_item() {
         }
     }
 }
+
+/// E41's seed (e41-a-name-clash-of-the-device-renames-hearths-item), by
+/// the lead's ruling (a): a `name_clash` lasts only while its reason holds.
+/// On macOS's rules the device's `K\u{212a}` (the Kelvin sign) and the
+/// web's `kk` are one name only there: the device's file goes up as `KK`,
+/// a new entry, and Hearth's `kk` stays untouched, listed. Then the person
+/// deletes their file and makes a folder `kk`: the clash ended, and what
+/// is left is an ordinary creation conflict at one exact name, a folder
+/// here against a file on Hearth with no base. By 3.5 and R11 the file
+/// steps aside on Hearth as a conflict copy, the folder goes up as `kk`,
+/// and `KK` is deleted on Hearth as its person deleted it. Nothing of the
+/// device's file is ever written into Hearth's `kk`.
+#[test]
+fn e41_a_clash_under_the_volumes_rules_ends_when_the_devices_item_goes() {
+    let (mut w, mut e) = setup(4102, VolumeRules::MACOS);
+    settle(&mut w, &mut e);
+    w.fs.write(&["K\u{212a}"], b"the device's file");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["kk"], b"the web's file");
+    let kk = w.remote.id_at(&["kk"]).expect("there");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "kk"), vec![ProblemKind::NameClash]);
+    assert_eq!(
+        w.remote.read_path(&["KK"]).as_deref(),
+        Some(&b"the device's file"[..]),
+        "a new entry under its own name"
+    );
+    assert_eq!(
+        w.remote.read_path(&["kk"]).as_deref(),
+        Some(&b"the web's file"[..]),
+        "untouched while listed"
+    );
+
+    w.fs.remove(&["kk"]);
+    w.fs.mkdir_all(&["kk"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(kinds(&e).is_empty(), "{:?}", kinds(&e));
+    assert_converged(&w, &e);
+    assert!(
+        w.remote.id_at(&["kk"]).is_some_and(|id| id != kk) && w.remote.read_path(&["kk"]).is_none(),
+        "the device's folder went up as kk, a new entry"
+    );
+    assert_eq!(
+        w.remote.read_path(&["KK"]),
+        None,
+        "deleted as its person did"
+    );
+    let copies: Vec<_> = w
+        .remote
+        .files()
+        .into_iter()
+        .filter(|(k, _)| k.contains(" (conflict "))
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(
+        copies[0].1, b"the web's file",
+        "Hearth's file stepped aside whole"
+    );
+    assert_eq!(
+        w.remote.id_at(&[copies[0].0.as_str()]),
+        Some(kk),
+        "by a rename of its own entry (R11)"
+    );
+}
