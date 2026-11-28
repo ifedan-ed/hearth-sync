@@ -113,8 +113,11 @@ and the protocol alone.
 - The expected outcome is worked out from what people and the server
   did, never from the engine's own record of what it synced.
 - Every failure a random run found is kept as a named test with its
-  shrunk script (`crates/model/tests/regressions.rs`); the few still
-  open are kept the same way, marked ignored (`cargo test -- --ignored`).
+  shrunk script (`crates/model/tests/regressions.rs`).
+- Scenarios name each mount's kind (`kind=`, from the server's mounts
+  answer) and can make a file "in use" by another program; the nightly
+  run plays a new span of 2,000 random scenarios each night with the
+  decision table's coverage gate on (`MODEL_REQUIRE_CELLS=1`).
 - The scenarios the plan's rulings name as their tests are played with
   the outcome each ruling states (`crates/model/tests/rulings.rs`).
 
