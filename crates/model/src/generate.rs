@@ -14,8 +14,14 @@
 //!   for ever: the only randomness is [`Rng`], and no map with a random
 //!   order is walked.
 //! - Every scenario ends in `settle`, and every `settle` that follows a
-//!   pattern that pauses a device (a mass delete, a replaced root) is
-//!   preceded by every device's confirmation.
+//!   pattern that may pause a device (a mass delete or overwrite, a
+//!   folder deleted or made a file, a restore, a replaced root) is
+//!   preceded by every device's confirmation, as many times over as there
+//!   are devices (one device's confirmed burst may pause the next). A
+//!   confirmation answers only a pause the device shows, so one too many
+//!   lets nothing through (the mass-change check holds a runner to that);
+//!   every device is online before those confirmations (a device shows
+//!   its pause only online).
 //! - A root that vanished is back before the round's `settle`.
 
 use crate::apply::{Namespace, apply_act};
@@ -136,6 +142,9 @@ const DEVICE_NAMES: &[&str] = &[
 // the first device's.)
 const OFFSETS: &[i64] = &[0, 3600, -18_000, 19_800, 46_800];
 const MOUNT: &str = "Team";
+/// The second share (the review's note 36): R1's count per mount across
+/// two shares, and moves between two mounts.
+const SECOND_MOUNT: &str = "Club";
 
 /// The generator's working state.
 struct Gen {
@@ -147,8 +156,13 @@ struct Gen {
     names: u64,
     ops: Vec<Op>,
     devices: Vec<String>,
-    mount_present: bool,
-    has_mount: bool,
+    /// The scenario's mounts by path, each with whether it is the
+    /// person's now.
+    mounts: Vec<(String, bool)>,
+    /// A stream of its own for the second mount's choices, so that adding
+    /// it left every scenario without one as it was (the seed archive's
+    /// numbers keep their scenarios).
+    second: Rng,
     /// A pause is waiting for the person (a mass change, a replaced
     /// root): every `settle` is preceded by the confirmations.
     pending_confirm: bool,
@@ -156,6 +170,9 @@ struct Gen {
     /// `settle` (seed 2552: a mass pattern's own settle came while a root
     /// was away, and its confirmation answered nothing).
     away: Vec<String>,
+    /// Devices a fault op took offline and none brought back yet (in name
+    /// order): brought back before a round's confirmations.
+    offline_now: std::collections::BTreeSet<String>,
     /// The picture as of the last `settle`: what `admin restore` brings
     /// Hearth back to (seed 6756: a folder made a file, then restored,
     /// held its sixty files again, and their delete went unconfirmed).
@@ -174,10 +191,11 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         names: 0,
         ops: Vec::new(),
         devices: Vec::new(),
-        mount_present: false,
-        has_mount: false,
+        mounts: Vec::new(),
+        second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
         pending_confirm: false,
         away: Vec::new(),
+        offline_now: std::collections::BTreeSet::new(),
         at_settle: IdTree::new(),
     };
     let n_devices = 1 + g.rng.below(cfg.max_devices.max(1));
@@ -213,10 +231,23 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
             perms: *g.rng.pick(&[31u8, 31, 1, 5]).unwrap_or(&31),
             at_start,
         });
-        g.has_mount = true;
-        g.mount_present = at_start;
+        g.mounts.push((MOUNT.into(), at_start));
         if at_start {
-            g.track_mount();
+            g.track_mount(MOUNT);
+        }
+    }
+    if g.second.chance(20) {
+        let at_start = g.second.chance(70);
+        mounts.push(MountSpec {
+            path: SECOND_MOUNT.into(),
+            trash: g.second.chance(70),
+            versions: g.second.chance(70),
+            perms: *g.second.pick(&[31u8, 31, 1, 5]).unwrap_or(&31),
+            at_start,
+        });
+        g.mounts.push((SECOND_MOUNT.into(), at_start));
+        if at_start {
+            g.track_mount(SECOND_MOUNT);
         }
     }
     g.setup();
@@ -233,12 +264,12 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
 }
 
 impl Gen {
-    fn track_mount(&mut self) {
+    fn track_mount(&mut self, path: &str) {
         let mut next = self.next_id;
         apply_act(
             &mut self.world,
             Namespace::Hearth,
-            &Act::Mkdir { path: MOUNT.into() },
+            &Act::Mkdir { path: path.into() },
             0,
             &mut next,
         );
@@ -306,15 +337,18 @@ impl Gen {
             .iter()
             .filter(|(_, n)| n.kind.is_folder() == folders)
             .filter_map(|(id, _)| self.world.path(*id).map(|p| p.join("/")))
-            .filter(|p| p != MOUNT)
+            .filter(|p| !self.mounts.iter().any(|(m, _)| m == p))
             .collect()
     }
 
     fn folder(&mut self) -> String {
         let mut folders = self.paths(true);
-        if self.mount_present {
-            folders.push(MOUNT.into());
-        }
+        folders.extend(
+            self.mounts
+                .iter()
+                .filter(|(_, present)| *present)
+                .map(|(m, _)| m.clone()),
+        );
         folders.push(String::new());
         self.rng.pick(&folders).cloned().unwrap_or_default()
     }
@@ -341,6 +375,15 @@ impl Gen {
     }
 
     fn fault(&mut self, device: &str, fault: FaultOp) {
+        match fault {
+            FaultOp::Offline => {
+                self.offline_now.insert(device.to_string());
+            }
+            FaultOp::Online => {
+                self.offline_now.remove(device);
+            }
+            _ => {}
+        }
         self.ops.push(Op::Fault {
             device: device.to_string(),
             fault,
@@ -410,9 +453,24 @@ impl Gen {
         for d in std::mem::take(&mut self.away) {
             self.fault(&d, FaultOp::RootBack);
         }
+        // A person answers the pause a device shows, and a confirmation
+        // where nothing waits does nothing (docs/model.md, the guard).
+        // One device's confirmed burst may pause another (the deletes it
+        // sends are news to the others), so the person looks at every
+        // device once more for each device there is: a chain of pauses
+        // as long as the devices are many is answered before `settle`.
         if self.pending_confirm {
-            for d in self.devices.clone() {
-                self.ops.push(Op::Confirm { device: d });
+            // A device shows its pause only once it is online: the person
+            // confirms after bringing every device back (seed 7784: a
+            // device offline from a pattern came back only at the
+            // `settle`, paused, with its confirmation given before).
+            for d in std::mem::take(&mut self.offline_now) {
+                self.fault(&d, FaultOp::Online);
+            }
+            for _ in 0..self.devices.len() {
+                for d in self.devices.clone() {
+                    self.ops.push(Op::Confirm { device: d });
+                }
             }
             self.pending_confirm = false;
         }
@@ -715,19 +773,28 @@ impl Gen {
                         },
                         None => AdminOp::Restart,
                     },
-                    _ if self.has_mount && self.mount_present => {
-                        self.mount_present = false;
-                        if let Some(id) = self.world.child_named(ROOT, MOUNT) {
-                            for gone in self.world.subtree(id) {
-                                self.world.nodes.remove(&gone);
+                    _ if !self.mounts.is_empty() => {
+                        // One of the mounts (the second stream chooses
+                        // between two): it leaves if it is the person's,
+                        // else it arrives.
+                        let which = if self.mounts.len() > 1 {
+                            self.second.below(self.mounts.len())
+                        } else {
+                            0
+                        };
+                        let (path, present) = self.mounts[which].clone();
+                        self.mounts[which].1 = !present;
+                        if present {
+                            if let Some(id) = self.world.child_named(ROOT, &path) {
+                                for gone in self.world.subtree(id) {
+                                    self.world.nodes.remove(&gone);
+                                }
                             }
+                            AdminOp::ShareLeave { path }
+                        } else {
+                            self.track_mount(&path);
+                            AdminOp::ShareArrive { path }
                         }
-                        AdminOp::ShareLeave { path: MOUNT.into() }
-                    }
-                    _ if self.has_mount => {
-                        self.mount_present = true;
-                        self.track_mount();
-                        AdminOp::ShareArrive { path: MOUNT.into() }
                     }
                     _ => AdminOp::Restart,
                 };
@@ -824,6 +891,7 @@ impl Gen {
                                 path: path.clone(),
                                 content: content.clone(),
                             };
+                            self.note_mass_change(&act);
                             apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
                             self.next_id = next;
                             AdminOp::BackendRetype { path, content }
@@ -880,27 +948,22 @@ impl Gen {
     }
 
     /// Whether `act` may take away more files at once than the mass-change
-    /// guard lets go unasked (sync.md 3.11: 50): a folder deleted, replaced
-    /// by a file, or renamed to a name outside sync, by any pattern (seed
-    /// 239: an ordinary delete of a folder that a mass pattern had filled
-    /// paused the device, and nobody confirmed). Then every device
-    /// confirms before the round's `settle`.
+    /// guard lets go unasked (sync.md 3.11: 50): any delete, type change,
+    /// or rename to a name outside sync, by any pattern (seed 239: an
+    /// ordinary delete of a folder that a mass pattern had filled paused
+    /// the device, and nobody confirmed). Then every device confirms
+    /// before the round's `settle`. Whatever the target is in the
+    /// generator's picture: the picture follows its own acts, not the
+    /// merge's outcome, and what it holds for a file or a small folder
+    /// may be a full folder on Hearth or a disk (seeds 4050, 8424). A
+    /// confirmation where no pause waits does nothing, and a pause that
+    /// was not due is itself a finding, so confirming more often than a
+    /// pause comes hides nothing.
     fn note_mass_change(&mut self, act: &Act) {
-        let path = match act {
-            Act::Delete { path } | Act::Retype { path, .. } => path,
-            Act::Rename { from, to } if has_ignored_path(to) => from,
-            _ => return,
-        };
-        let Some(id) = crate::apply::lookup(&self.world, Namespace::Hearth, path) else {
-            return;
-        };
-        // Any folder: the generator's picture follows its own acts, not
-        // the merge's outcome, and a folder it counts small may hold more
-        // on Hearth (seed 4050: a folder another device's edit kept alive
-        // was in it). A confirmation with no pause to answer changes
-        // nothing.
-        if self.world.get(id).is_some_and(|n| n.kind.is_folder()) {
-            self.pending_confirm = true;
+        match act {
+            Act::Delete { .. } | Act::Retype { .. } => self.pending_confirm = true,
+            Act::Rename { to, .. } if has_ignored_path(to) => self.pending_confirm = true,
+            _ => {}
         }
     }
 
@@ -1096,6 +1159,69 @@ mod tests {
                     }
                     Op::Confirm { .. } | Op::Settle => {
                         assert!(away.is_empty(), "seed {seed}: {away:?} away at {op:?}");
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Seed 7784: a device a pattern took offline is back before the
+    /// confirmations, so that the pause it meets is one they answer.
+    #[test]
+    fn seed_7784_every_device_is_online_at_a_confirmation() {
+        for seed in 0..3000 {
+            let s = generate(seed, &GenConfig::small());
+            let mut offline: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for op in &s.ops {
+                match op {
+                    Op::Fault {
+                        device,
+                        fault: FaultOp::Offline,
+                    } => {
+                        offline.insert(device);
+                    }
+                    Op::Fault {
+                        device,
+                        fault: FaultOp::Online,
+                    } => {
+                        offline.remove(device.as_str());
+                    }
+                    Op::Confirm { .. } => {
+                        assert!(
+                            offline.is_empty(),
+                            "seed {seed}: {offline:?} offline at {op:?}"
+                        );
+                    }
+                    Op::Settle => offline.clear(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Seed 8424: every delete or type change, whatever the picture
+    /// holds at its path, is followed by every device's confirmation
+    /// before the round's `settle`.
+    #[test]
+    fn seed_8424_a_delete_of_anything_is_confirmed() {
+        for seed in 0..3000 {
+            let s = generate(seed, &GenConfig::small());
+            let mut waiting: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for op in &s.ops {
+                match op {
+                    Op::Person {
+                        act: Act::Delete { .. } | Act::Retype { .. },
+                        ..
+                    }
+                    | Op::Admin(AdminOp::BackendDelete { .. } | AdminOp::BackendRetype { .. }) => {
+                        waiting = s.devices.iter().map(|d| d.name.as_str()).collect();
+                    }
+                    Op::Confirm { device } => {
+                        waiting.remove(device.as_str());
+                    }
+                    Op::Settle => {
+                        assert!(waiting.is_empty(), "seed {seed}: {waiting:?} not confirmed");
                     }
                     _ => {}
                 }

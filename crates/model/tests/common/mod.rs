@@ -90,6 +90,12 @@ pub(crate) enum Mutant {
     NondeterministicLog,
     /// 3.11: deletes many files without pausing.
     NoMassGuard,
+    /// 3.11: takes a confirmation given where no pause waits as an
+    /// answer to the next pause, and so deletes many files unasked.
+    TakesConfirmationAhead,
+    /// 3.11: pauses before any round that deletes or overwrites a file,
+    /// however few: a pause not due.
+    PausesWithoutCause,
     /// Decides conflicts by modification time: the newer wins, no copy.
     TrustMtimes,
     /// I10 (a listing must be true): does not send a local edit and
@@ -569,7 +575,12 @@ impl World {
                 self.sync_all();
             }
             Op::Confirm { device } => {
-                if let Some(d) = self.devs.get_mut(device) {
+                // A confirmation answers the pause the device shows, and
+                // only that: given where nothing waits, it lets nothing
+                // through later (a person answers the question asked).
+                if let Some(d) = self.devs.get_mut(device)
+                    && (d.paused.is_some() || self.mutant == Mutant::TakesConfirmationAhead)
+                {
                     d.mass_confirmed = true;
                     if d.root == RootState::Replaced {
                         // "Go on" with a replaced root: a new, empty root;
@@ -906,7 +917,13 @@ impl World {
                 }
             }
         }
-        d.listed.retain(|_, r| r != "no_longer_shared");
+        // Only this mount's listing ends: another share that left stays
+        // listed while it is gone (seed 11385: the second share's return
+        // took the first's listing with it).
+        let back = nfc(path);
+        d.listed.retain(|at, r| {
+            r != "no_longer_shared" || !matches!(at, ListedAt::Device(p) if nfc(p) == back)
+        });
     }
 
     /// Without its history a device cannot know that a file on its disk
@@ -1301,16 +1318,28 @@ impl World {
                 .and_then(|p| dev.tree.at_path(p))
                 .is_some_and(|there| there != *id);
             let hearth_path = s.server.path(*id).map(|p| p.join("/"));
+            let mut of_item: BTreeMap<ListedAt, String> = BTreeMap::new();
             list_item(
-                if other_there {
-                    &mut listed_later
-                } else {
-                    &mut listed
-                },
+                &mut of_item,
                 why,
                 device_path.map(|p| p.join("/")),
                 hearth_path,
             );
+            for (at, code) in of_item {
+                // An item kept back keeps the listing its block gave it:
+                // the merge's reason was for a round that is not made
+                // (seed 15595: a denied file that Hearth renamed to a
+                // name the device cannot hold is listed `denied`, not as
+                // a name left behind whose content goes on syncing).
+                if kept_back.contains(id) && listed.contains_key(&at) {
+                    continue;
+                }
+                if other_there {
+                    listed_later.insert(at, code);
+                } else {
+                    listed.insert(at, code);
+                }
+            }
         }
         for (p, why) in &dev.listed {
             if why == "no_longer_shared" {
@@ -2313,6 +2342,9 @@ impl World {
         };
         count(self.server.to_paths(), s.server.to_paths(), true);
         count(dev.tree.to_paths(), s.device.to_paths(), false);
+        if self.mutant == Mutant::PausesWithoutCause {
+            return changed.values().any(|n| *n > 0);
+        }
         let synced = dev.base.to_paths();
         changed.iter().any(|((_, m), n)| {
             let total = synced
@@ -2687,6 +2719,8 @@ impl World {
         listed: &mut BTreeMap<ListedAt, String>,
     ) -> Vec<NodeId> {
         let mut kept = Vec::new();
+        let mut held_folders = Vec::new();
+        let mut kept_items: Vec<(NodeId, String)> = Vec::new();
         if !dev.no_trash || self.mutant == Mutant::UnlinksWhereHearthKeepsNothing {
             return kept;
         }
@@ -2732,7 +2766,13 @@ impl World {
                 (Some(b), None) => s.base.nodes.insert(*id, b.clone()),
                 (None, _) => s.base.nodes.remove(id),
             };
-            listed.insert(ListedAt::Device(path), "no_trash".into());
+            // Listed at the place the item has when the round is done: a
+            // folder above it that Hearth moved carries it along, as it
+            // carries a kept-back item (seed 43), and a listing is about
+            // the item at the path it names (seeds 11245, 12923, 14321:
+            // listed at its old path, the item was gone from there).
+            // (After its folders are back: the loop below.)
+            kept_items.push((*id, path));
             if replace && let Some(h) = s.server.path(*id) {
                 listed.insert(ListedAt::Hearth(h.join("/")), "no_trash".into());
             }
@@ -2748,13 +2788,22 @@ impl World {
                     if let Some(b) = dev.base.get(at) {
                         s.base.nodes.insert(at, b.clone());
                     }
-                    if let Some(p) = dev.tree.path(at) {
-                        listed.insert(ListedAt::Device(p.join("/")), "holds_listed".into());
-                    }
+                    held_folders.push(at);
                     kept.push(at);
                 }
                 at = folder.parent;
             }
+        }
+        // Each folder kept is listed at its place once all are back (an
+        // inner one has no path before the one above it is in).
+        for at in held_folders {
+            if let Some(p) = s.device.path(at) {
+                listed.insert(ListedAt::Device(p.join("/")), "holds_listed".into());
+            }
+        }
+        for (id, was_at) in kept_items {
+            let now_at = s.device.path(id).map_or(was_at, |p| p.join("/"));
+            listed.insert(ListedAt::Device(now_at), "no_trash".into());
         }
         kept
     }

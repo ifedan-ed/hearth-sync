@@ -68,6 +68,15 @@ keeps in `.hearthsync/` outside its temporary places and `recovered/`.
 - The quick set on this tree: 13 of 200 (was 44): R51 2, E30 3 (149,
   166, 171), E32 1 (43), and seven not yet classed (`U-`, below in
   progress). The named corpus: 19 of 396 failing, all listed.
+- With model-fix 6df8de2 merged (its generator changed, so the odd seeds
+  are new scenarios): quick 24 of 200. R1W 13 (a question for the lead):
+  the model wants a pause before more than 50 files of a mount are
+  deleted or overwritten on one side between two settled points; the
+  engine takes deletes that reach it a few at a time as they come and
+  never pauses (`rulings/r52-mass-delete-from-web` passes only with the
+  device offline while the web deletes). R51 2, E30 2, and `U-` 7
+  (settled outcome 3, names 1, content back on Hearth 1, engine not
+  converged 1, a folder on the device only 1), to be classed.
 
 ## On sim-fix with core-fix 2c4572a and model-fix 3945bdd
 

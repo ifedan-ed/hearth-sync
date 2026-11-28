@@ -318,6 +318,42 @@ fn mass_change_without_pause() {
     );
 }
 
+/// 3.11: a confirmation answers the pause the device shows. Device B is
+/// confirmed before it has anything to ask about; when A's confirmed
+/// delete reaches it, B must pause and be confirmed again.
+#[test]
+fn a_confirmation_given_ahead_answers_nothing() {
+    let mut ops = String::from("web mkdir \"m\"\n");
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"m/f{i}.txt\" c{i}");
+    }
+    ops.push_str("settle\n\"A\" delete \"m\"\nconfirm \"B\"\nconfirm \"A\"\nconfirm \"B\"\nsettle");
+    let sc = scenario("device \"A\" ext4 +0\ndevice \"B\" ext4 +0", "", &ops);
+    bites(
+        Mutant::TakesConfirmationAhead,
+        Guarantee::MassChange,
+        "a pause before",
+        &sc,
+    );
+}
+
+/// 3.11: the guard pauses before a change past both thresholds and for
+/// nothing else; a pause before one delete is not due.
+#[test]
+fn a_pause_not_due_is_reported() {
+    let sc = scenario(
+        ONE,
+        "",
+        "web create \"f.txt\" c1\nsettle\n\"A\" delete \"f.txt\"\nconfirm \"A\"\nsettle",
+    );
+    bites(
+        Mutant::PausesWithoutCause,
+        Guarantee::MassChange,
+        "a pause only before",
+        &sc,
+    );
+}
+
 #[test]
 fn trusting_mtimes_loses_a_version() {
     let sc = scenario(

@@ -1374,6 +1374,14 @@ fn deletes_on_hearth(home: usize, team: usize, same: bool, confirm_after: Option
     let mut now = start.clone();
     for (n, (path, h, id)) in entries.iter().take(home).enumerate() {
         if confirm_after == Some(n) {
+            // The engine pauses, and the person answers that pause.
+            steps.push((
+                engine(EngineAction::Note("paused: mass change".into())),
+                World {
+                    paused: Some("mass_change"),
+                    ..now.clone()
+                },
+            ));
             steps.push((
                 Event::Confirm {
                     device: DEVICE.into(),
@@ -1417,6 +1425,41 @@ fn r1_the_mass_change_guard_counts_by_mount_by_file_and_by_burst() {
     );
     // A confirmation answers the burst it was asked about; 60 more
     // deletes after the next outside event are a new burst.
+    clean(
+        &deletes_on_hearth(60, 0, false, Some(0)),
+        Guarantee::MassChange,
+    );
+}
+
+/// 3.11: a confirmation given where nothing waits lets nothing
+/// through. The generator confirms after every folder delete (seed
+/// 4050); were such a confirmation counted, an engine that never paused
+/// would pass.
+#[test]
+fn r1_a_confirmation_where_no_pause_waits_lets_nothing_through() {
+    let mut t = deletes_on_hearth(60, 0, false, None);
+    t.steps.insert(
+        0,
+        Step::new(
+            Event::Confirm {
+                device: DEVICE.into(),
+            },
+            t.start.clone(),
+        ),
+    );
+    assert_eq!(found(&t, Guarantee::MassChange).len(), 1);
+}
+
+/// 3.11: the guard pauses before a change past both thresholds, and for
+/// nothing else: a pause confirmed and followed by three deletes was not
+/// due.
+#[test]
+fn r1_a_pause_not_due_is_a_finding() {
+    let mut t = deletes_on_hearth(3, 0, false, Some(0));
+    let end = t.steps.last().map_or_default(|s| s.after.clone());
+    t.steps.push(Step::new(Event::Settled, end));
+    one(&t, Guarantee::MassChange, "a pause only before");
+    // Due, it is no finding (the burst after it passes the thresholds).
     clean(
         &deletes_on_hearth(60, 0, false, Some(0)),
         Guarantee::MassChange,
@@ -1743,4 +1786,215 @@ fn mr27_a_row_takes_what_the_item_held_from_the_read_to_the_record() {
         Guarantee::I3,
         "both had it",
     );
+}
+
+/// The lead's ruling MQ9 (the simulator's quick 23): after a lost
+/// database, a non-empty orphan of the engine's temporary place goes to
+/// `recovered/` and is listed, even when its bytes were never saved (a
+/// download in progress). Without a lost database such a listing is
+/// still untrue (E29's case).
+fn stub_recovered(lost: bool) -> Trace {
+    let start = synced_f();
+    let kept = World {
+        recovered: vec!["c9"],
+        listed: vec![(ListedAt::Recovered("c9".into()), "recovered")],
+        ..synced_f()
+    };
+    let mut steps = Vec::new();
+    if lost {
+        steps.push((fault(FaultOp::DbDeleted), start.clone()));
+    }
+    steps.push((disk_step("recovered"), kept.clone()));
+    steps.push((Event::Settled, kept));
+    trace(&start, steps)
+}
+
+#[test]
+fn mq9_after_a_lost_database_any_orphan_may_be_listed_recovered() {
+    clean(&stub_recovered(true), Guarantee::I10);
+    assert!(
+        !found(&stub_recovered(false), Guarantee::I10).is_empty(),
+        "a recovered listing without a lost database must be reported"
+    );
+}
+
+/// The lead's ruling MQ10 (the simulator's E32): after a restore a
+/// device compares without a base and sends every content of its disk
+/// that differs from Hearth's as a conflict copy. Here the person
+/// replaced c9 by c10 before the restore; after it the device's disk
+/// holds c9 again (a download put in place late) and sends it up as a
+/// conflict copy: allowed. `holds_c9` false: the device sends a c9 it
+/// no longer holds, which stays a finding.
+fn restored_then_copied(holds_c9: bool) -> Trace {
+    const COPY: &str = "f (conflict A, 2026-11-25 15.03.38)";
+    let start = World {
+        hearth: vec![("f", "c9", 1)],
+        disk: vec![("f", "c9")],
+        synced: vec![("f", "c9", 1)],
+        ..World::default()
+    };
+    let edited = World {
+        disk: vec![("f", "c10")],
+        ..start.clone()
+    };
+    let restored = World {
+        hearth: vec![("f", "c4", 1)],
+        ..edited.clone()
+    };
+    let landed = World {
+        disk: if holds_c9 {
+            vec![("f", "c10"), ("g", "c9")]
+        } else {
+            vec![("f", "c10")]
+        },
+        ..restored.clone()
+    };
+    let copied = World {
+        hearth: vec![("f", "c4", 1), (COPY, "c9", 2)],
+        ..landed.clone()
+    };
+    trace(
+        &start,
+        vec![
+            (device_edit("f", "c10"), edited),
+            (Event::Admin(AdminOp::Restore), restored),
+            (disk_step("put in place"), landed),
+            (
+                sends(write(WriteOp::CreateFile, COPY, None, None, None)),
+                copied.clone(),
+            ),
+            (Event::Settled, copied),
+        ],
+    )
+}
+
+#[test]
+fn mq10_after_a_restore_a_content_the_disk_holds_goes_up_as_a_conflict_copy() {
+    let about_c9 = |t: &Trace| {
+        found(t, Guarantee::I7)
+            .into_iter()
+            .filter(|v| v.expected.contains("content c9 gone"))
+            .count()
+    };
+    assert_eq!(about_c9(&restored_then_copied(true)), 0);
+    assert_eq!(about_c9(&restored_then_copied(false)), 1);
+}
+
+/// The review's finding 17: a restore while a root is away still counts
+/// what that disk holds. The person edits `f` to c2 offline, the root
+/// vanishes, Hearth is restored, the root comes back; a run that then
+/// loses c2 is reported by I1 at the settled point (before the fix, the
+/// restore counted the absent root's empty tree, and c2 was live
+/// nowhere; the per-step rule alone saw the loss).
+#[test]
+fn finding_17_a_restore_while_a_root_is_away_counts_what_that_disk_holds() {
+    let start = synced_f();
+    let edited = World {
+        disk: vec![("f", "c2")],
+        ..synced_f()
+    };
+    let away = World {
+        disk: Vec::new(),
+        root: RootState::Missing,
+        ..edited.clone()
+    };
+    let lost = synced_f();
+    let t = trace(
+        &start,
+        vec![
+            (device_edit("f", "c2"), edited.clone()),
+            (
+                Event::Fault {
+                    device: DEVICE.into(),
+                    fault: FaultOp::RootVanish,
+                },
+                away.clone(),
+            ),
+            (Event::Admin(AdminOp::Restore), away),
+            (
+                Event::Fault {
+                    device: DEVICE.into(),
+                    fault: FaultOp::RootBack,
+                },
+                edited,
+            ),
+            (disk_step("put Hearth's f in place"), lost.clone()),
+            (Event::Settled, lost),
+        ],
+    );
+    assert!(
+        found(&t, Guarantee::I1)
+            .iter()
+            .any(|v| v.expected.contains("content c2, which no person")),
+        "{:#?}",
+        found(&t, Guarantee::I1)
+    );
+}
+
+/// The lead's ruling on seed 14383 (R8 by what the engine observed): the
+/// person deletes `d/f` and then `d` while Hearth moves `f` out of `d`.
+/// With no observation of the engine between the two deletes, the engine
+/// sees the file gone with its folder, and R8 keeps it at Hearth's new
+/// place: no finding. With one between them, it saw the folder there
+/// without the file, so the file's delete is its own (cell D), and the
+/// file staying on Hearth is a finding.
+fn deleted_alone_then_with_folder(observed_between: bool) -> Trace {
+    let device_delete = |path: &str| Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act: Act::Delete { path: path.into() },
+        applied: true,
+    };
+    let start = World {
+        hearth: vec![("d", "", 2), ("d/f", "c1", 1)],
+        disk: vec![("d", ""), ("d/f", "c1")],
+        synced: vec![("d", "", 2), ("d/f", "c1", 1)],
+        ..World::default()
+    };
+    let file_gone = World {
+        disk: vec![("d", "")],
+        ..start.clone()
+    };
+    let folder_gone = World {
+        disk: Vec::new(),
+        ..start.clone()
+    };
+    let moved = World {
+        hearth: vec![("d", "", 2), ("g", "c1", 1)],
+        ..folder_gone.clone()
+    };
+    let end = World {
+        hearth: vec![("g", "c1", 1)],
+        disk: vec![("g", "c1")],
+        synced: vec![("g", "c1", 1)],
+        ..World::default()
+    };
+    let mut steps = vec![(device_delete("d/f"), file_gone.clone())];
+    if observed_between {
+        steps.push((commit(), file_gone));
+    }
+    steps.extend([
+        (device_delete("d"), folder_gone),
+        (
+            web(Act::Rename {
+                from: "d/f".into(),
+                to: "g".into(),
+            }),
+            moved,
+        ),
+        (disk_step("synced"), end.clone()),
+        (Event::Settled, end),
+    ]);
+    trace(&start, steps)
+}
+
+#[test]
+fn r8_is_judged_by_what_the_engine_observed() {
+    let about_c1 = |t: &Trace| {
+        found(t, Guarantee::I7)
+            .into_iter()
+            .filter(|v| v.expected.contains("content c1 gone"))
+            .count()
+    };
+    assert_eq!(about_c1(&deleted_alone_then_with_folder(false)), 0);
+    assert_eq!(about_c1(&deleted_alone_then_with_folder(true)), 1);
 }

@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 
 use crate::name::{Volume, device_refuses, hearth_refuses_local, name_key};
 use crate::reconcile::perms;
-use crate::scenario::{AdminOp, FaultOp};
+use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{DeviceView, Event, ListedAt, ServerView};
 use crate::tree::{PathTree, base_name, is_within, nfc_path, parent_path};
 
@@ -185,13 +185,18 @@ pub struct History {
     denied: BTreeSet<(String, String)>,
     /// The paths of mounts that left at some point.
     left: BTreeSet<String>,
-    /// The devices that crashed at some point, and those that lost
-    /// their database.
-    crashed: BTreeSet<String>,
+    /// The devices that lost their database at some point.
     lost_database: BTreeSet<String>,
     /// The devices whose computer has no trash for the root's volume
     /// (`fault <device> no-trash`; it lasts to the end of the run).
     no_trash: BTreeSet<String>,
+    /// (device, from, to) of every rename or move a person carried out on
+    /// a device, in the run's order, paths in NFC: the way back from an
+    /// item's present place on the disk to the places it had before, for
+    /// a rule that needs the synced row of that very item (R52's
+    /// `no_trash`, seed 7525). A disk knows no ids, so this is the one
+    /// link a judge has between a moved item and its row.
+    renames: Vec<(String, String, String)>,
 }
 
 impl History {
@@ -219,12 +224,6 @@ impl History {
             }
             Event::Fault {
                 device,
-                fault: FaultOp::Crash(_),
-            } => {
-                self.crashed.insert(device.clone());
-            }
-            Event::Fault {
-                device,
                 fault: FaultOp::DbDeleted,
             } => {
                 self.lost_database.insert(device.clone());
@@ -235,8 +234,35 @@ impl History {
             } => {
                 self.no_trash.insert(device.clone());
             }
+            Event::Person {
+                side: Side::Device(device),
+                act: Act::Rename { from, to },
+                applied: true,
+            } => {
+                self.renames
+                    .push((device.clone(), nfc_path(from), nfc_path(to)));
+            }
             _ => {}
         }
+    }
+
+    /// The places the device item now at `path` had on `device`'s disk:
+    /// `path` itself (in NFC) first, then each earlier place, walking the
+    /// person's renames back from the latest. Every place returned is one
+    /// this very item had at some moment of the run (an engine's own move
+    /// between two renames may put the item's row at any of them, so a
+    /// rule looks at all), never a place of another item.
+    #[must_use]
+    pub fn earlier_places(&self, device: &str, path: &str) -> Vec<String> {
+        let mut at = nfc_path(path);
+        let mut out = vec![at.clone()];
+        for (d, from, to) in self.renames.iter().rev() {
+            if d == device && is_within(&at, to) {
+                at = format!("{from}{}", &at[to.len()..]);
+                out.push(at.clone());
+            }
+        }
+        out
     }
 
     /// Whether a mount at `path` (NFC) left at some point of the run.
@@ -468,9 +494,12 @@ pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
         // and the database lost before recovery; the content is in
         // `.hearthsync/recovered/` (R17, R52).
         ListedAt::Recovered(hash) => {
+            // After a lost database the engine cannot tell its own
+            // download stub from a person's file: any non-empty orphan of
+            // its temporary place is kept and listed, saved content or not
+            // (the lead's ruling MQ9). Never without a lost database.
             reason == Reason::Recovered
                 && facts.device.recovered.contains(hash)
-                && facts.history.crashed.contains(facts.device_name)
                 && facts.history.lost_database.contains(facts.device_name)
         }
     }
@@ -502,9 +531,20 @@ fn device_listing_is_true(
     // (Or Hearth's item there is one the device holds at another path, the
     // pointer says so: seed 377, a move R18 could not undo whose old name
     // the device's new file took.)
+    // (Or the device holds Hearth's item there as another of its own
+    // items, under another spelling that is one name in NFC: R4, two
+    // device items of one name; the second may also be new where the
+    // person may not create, and either reason is true of it: seed 14958.)
+    let held_elsewhere = facts
+        .server
+        .tree
+        .id_at(&hearth_path)
+        .and_then(|id| facts.device.synced.path_of(id))
+        .is_some_and(|row| row != path && facts.device.tree.get(row).is_some());
     let not_hearths = facts.server.tree.get(&hearth_path).is_none()
         || matches!(all.hearth_reason(&hearth_path), Some(Reason::NameClash))
-        || matches!(all.hearth_reason(&hearth_path), Some(Reason::OtherName(d)) if d != path);
+        || matches!(all.hearth_reason(&hearth_path), Some(Reason::OtherName(d)) if d != path)
+        || held_elsewhere;
     match reason {
         Reason::NameRefused(code) => hearth_refuses_local(name).is_some_and(|r| r.code() == code),
         Reason::NameClash => device_item_clashes(path, all, facts),
@@ -624,7 +664,10 @@ fn device_listing_is_true(
 /// place ..., the item is not removed: it stays where it is, listed
 /// `no_trash`". True of the device's file at `path` (`here`) when the
 /// device has no trash; the file holds the synced content of its entry
-/// (by the synced row its path stands for, with that row's id); and
+/// (by the synced row its path stands for, with that row's id, or the
+/// row of a place the person's renames took it from: the item stays
+/// where it is, and its row may be where the move left it unsent, seed
+/// 7525); and
 /// Hearth no longer has that entry with that content and kept nothing of
 /// it (a delete on a mount without trash, a replace without versions, a
 /// removal Hearth reports as `deleted`: nothing of it is in what Hearth's
@@ -638,13 +681,20 @@ fn no_trash_on_device(
     let Some(hash) = here.hash() else {
         return false;
     };
-    let row = all.to_hearth(path);
-    let Some(id) = facts.device.synced.id_at(&row) else {
-        return false;
-    };
     facts.history.no_trash.contains(facts.device_name)
-        && facts.device.synced.hash_at(&row) == Some(hash)
-        && hearth_lets_it_go(id, hash, facts)
+        && facts
+            .history
+            .earlier_places(facts.device_name, path)
+            .iter()
+            .any(|place| {
+                let row = all.to_hearth(place);
+                facts.device.synced.hash_at(&row) == Some(hash)
+                    && facts
+                        .device
+                        .synced
+                        .id_at(&row)
+                        .is_some_and(|id| hearth_lets_it_go(id, hash, facts))
+            })
 }
 
 /// Whether Hearth no longer has entry `id` with `hash` and kept nothing
@@ -725,8 +775,9 @@ fn hearth_listing_is_true(
         // R52: a replace waits where the device keeps its old content
         // for want of a trash ("A replace there: the old content stays,
         // the new one waits, both listed"). Hearth's file is another
-        // content than the device's at the path standing for it, which is
-        // the synced content of this very entry.
+        // content than the device's at the path standing for it (at its
+        // row's place, or moved from there by the person: seed 7525),
+        // which is the synced content of this very entry.
         Reason::NoTrash => {
             let Some(id) = facts.server.tree.id_at(path) else {
                 return false;
@@ -739,12 +790,14 @@ fn hearth_listing_is_true(
             };
             facts.history.no_trash.contains(facts.device_name)
                 && there.hash().is_some_and(|h| h != old)
-                && facts
-                    .device
-                    .tree
-                    .entries
-                    .iter()
-                    .any(|(q, k)| all.to_hearth(q) == *row && k.hash() == Some(old))
+                && facts.device.tree.entries.iter().any(|(q, k)| {
+                    k.hash() == Some(old)
+                        && facts
+                            .history
+                            .earlier_places(facts.device_name, q)
+                            .iter()
+                            .any(|place| all.to_hearth(place) == *row)
+                })
                 && hearth_lets_it_go(id, old, facts)
         }
         // R53, point 6: Hearth has the item under a transient name of
