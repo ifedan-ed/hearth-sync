@@ -519,6 +519,15 @@ impl<'a> Listings<'a> {
             .map(|(_, reason)| *reason)
     }
 
+    /// The reason of the device item listed at exactly `path`, if any.
+    #[must_use]
+    pub fn device_reason(&self, path: &str) -> Option<Reason<'a>> {
+        self.device
+            .iter()
+            .find(|(listed, _)| *listed == path)
+            .map(|(_, reason)| *reason)
+    }
+
     /// Whether the device item at exactly `listed` is covered alone (see
     /// [`Listings::explains_device`]) rather than with what is in it.
     #[must_use]

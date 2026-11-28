@@ -3746,7 +3746,17 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
                             && written
                             && !write.is_some_and(|w| steps_aside(w, path, dev, &run_end.server))
                     }
-                    Reason::OtherName(_) => written,
+                    // Where the device's end waits for the name its person
+                    // gave (`name_clash` there), only the name waits: the
+                    // content syncs both ways through the pair (the lead's
+                    // ruling on seed 3861), so the device's edit goes up
+                    // to this entry (seeds 10724, 11696). Its name stays.
+                    Reason::OtherName(device) => {
+                        let content_only = listings.device_reason(device)
+                            == Some(Reason::NameClash)
+                            && write.is_some_and(|w| w.op == WriteOp::Replace);
+                        written && !content_only
+                    }
                     _ => false,
                 };
                 if covered {

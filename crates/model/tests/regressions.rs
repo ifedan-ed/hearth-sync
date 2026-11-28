@@ -4774,3 +4774,110 @@ settle
 "#,
     );
 }
+
+/// Seed 10724 (I10 reported wrongly: a listed Hearth item written). A
+/// checker fault, in `check_i10`'s held listings: three names rotated
+/// where the disk denies one place; the item waiting for the name its
+/// person gave (`name_clash` on the device, `other_name` on Hearth) was
+/// edited on the device, and its edit went up to its entry. By the
+/// lead's ruling on seed 3861 only the name waits and the content syncs
+/// both ways; a content write to the Hearth end of such a pair is right.
+#[test]
+fn seed_10724_an_edit_of_an_item_waiting_for_its_name_goes_up() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 10724
+device "Lap" ntfs +0
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d1/n4" c1
+"Lap" rename "d3" "d2/d3"
+fault "Lap" deny "d1/n4"
+web create "d2/d3/n5" c7
+web rename "d2/d3/n5" "d1/n5"
+"Lap" rename "d1/n4" "d1/n6"
+"Lap" rename "d1/n5" "d1/n4"
+"Lap" rename "d1/n6" "d1/n5"
+"Lap" edit "d1/n5" c82
+settle
+"#,
+    );
+}
+
+/// Seed 11696 (I10, the same fault as seed 10724): a folder made a file
+/// on the device, its place denied, and names swapped offline; the edit
+/// of the file waiting for its name goes up to its entry.
+#[test]
+fn seed_11696_an_edit_of_a_retyped_item_waiting_for_its_name_goes_up() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 11696
+device "Lap" ext4 +46800
+---
+web mkdir "d1"
+web create "n2" c3
+"Lap" retype "d1" c6
+fault "Lap" deny "d1"
+fault "Lap" offline
+"Lap" rename "n2" "n3"
+"Lap" rename "d1" "n2"
+"Lap" rename "n3" "d1"
+"Lap" edit "n2" c10
+settle
+"#,
+    );
+}
+
+/// Seed 10724's companion: only the content goes through the pair. The
+/// same run with that write made a rename of the Hearth item (its name
+/// is what waits) is reported.
+#[test]
+fn seed_10724_companion_a_rename_of_the_waiting_hearth_item_is_reported() {
+    let sc = Scenario::parse(
+        r#"hearth-sync-scenario 1
+seed 10724
+device "Lap" ntfs +0
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "d1/n4" c1
+"Lap" rename "d3" "d2/d3"
+fault "Lap" deny "d1/n4"
+web create "d2/d3/n5" c7
+web rename "d2/d3/n5" "d1/n5"
+"Lap" rename "d1/n4" "d1/n6"
+"Lap" rename "d1/n5" "d1/n4"
+"Lap" rename "d1/n6" "d1/n5"
+"Lap" edit "d1/n5" c82
+settle
+"#,
+    )
+    .expect("the scenario");
+    let mut t = run(&sc, Mutant::None);
+    let mut renamed = false;
+    for step in &mut t.steps {
+        if let Event::Engine {
+            action:
+                hearth_sync_model::trace::EngineAction::Request(hearth_sync_model::trace::Request {
+                    kind: hearth_sync_model::trace::RequestKind::Write(w),
+                    ..
+                }),
+            ..
+        } = &mut step.event
+            && w.op == hearth_sync_model::trace::WriteOp::Replace
+            && w.path == "d1/n6"
+        {
+            w.op = hearth_sync_model::trace::WriteOp::Move("d1/n7".into());
+            renamed = true;
+        }
+    }
+    assert!(renamed, "the run sends the edit to d1/n6");
+    assert!(
+        reported(&t, Guarantee::I10, "not written by this device"),
+        "{}",
+        all_found(&t)
+    );
+}
