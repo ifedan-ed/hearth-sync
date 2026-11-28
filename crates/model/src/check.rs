@@ -3759,6 +3759,10 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
     None
 }
 
+/// The files deleted or overwritten, by side (`device`, `hearth`) and
+/// mount: the unit R1 counts in.
+type Counted = BTreeMap<(&'static str, String), usize>;
+
 /// The mass-change guard (sync.md 3.11 and 3.17, R1): "a plan that would
 /// delete or overwrite more than 50 files and more than a quarter of a
 /// mount ... pauses and asks"; "Counted per mount and per side, against
@@ -3768,43 +3772,51 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
 /// confirmations, an engine that is not paused never removes or replaces
 /// more than that in one mount on one side."
 ///
-/// A plan is not observable, so the checker counts what one run of a
-/// device's engine does between two outside events that concern that
-/// device (its person's act, a web act, an admin act, a fault on it, its
-/// confirmation), per mount (the one each path is in, [`ServerView::mount_of`])
-/// and per side. A file counts when a content leaves a path and no new
-/// path of that side takes it in the same step: so a move and a conflict
-/// copy (the old content at a new name) do not count, and sixty deletes
-/// of one content count sixty (the review's finding 15). Past both
-/// thresholds without the person's confirmation of that very burst is a
-/// violation: a confirmation answers the burst it was asked about, and
-/// the next outside event ends it.
+/// The window (the lead's ruling R1W): each device counts per mount and
+/// side from the run's start, and a confirmation restarts only the counts
+/// of the mounts and sides its pause named (the lead, answering the
+/// model's question). Nothing else ends a count: not a settled point, not
+/// an operator's act, not a web act, a person's act or a fault. So deletes
+/// that reach a device a few at a time, settled in between, add up, and
+/// the one that takes a count past both thresholds must come after a
+/// pause. A file counts when a content leaves a path and no new path of
+/// that side takes it in the same step: a move and a conflict copy (the
+/// old content at a new name) do not count, and sixty deletes of one
+/// content count sixty (the review's finding 15). The denominator is the
+/// mount's files in the device's synced tree at the start of the present
+/// run of its engine (the last outside event concerning it): the plan
+/// that crosses is made within that run, and the synced tree only shrinks
+/// in it by what the run removes, so this is the largest number the
+/// engine may have counted against, and the check never asks more than
+/// the plan does.
 ///
 /// A confirmation counts only where the device shows a pause when it is
 /// given: one given ahead, where nothing waits, lets nothing through (a
 /// runner that confirms more often than a person would cannot so hide an
-/// unguarded burst). And the guard pauses for nothing else: a mass-change
-/// pause confirmed with no outside event between the pause and the
-/// confirmation must be followed, in the burst the confirmation lets go,
-/// by a change past both thresholds; a pause not due is a finding. (Not
-/// judged where another device's write changed Hearth between the pause
-/// and the burst's end: the plan the device paused on is then gone.)
+/// unguarded burst). What it lets through is the plan it approved: the
+/// device's engine steps up to the next outside event concerning that
+/// device (or the settled point), not counted against the new window.
+/// A trace names no pause's mounts yet (docs/model-needs.md asks for
+/// them), so which mounts and sides the pause named is read from the
+/// counts: those that the count before the confirmation and the approved
+/// plan together take past both thresholds. Those restart from nothing;
+/// every other count runs on, with the approved plan's files in it.
+///
+/// And the guard pauses for nothing else: a mass-change pause confirmed
+/// with no outside event between the pause and the confirmation must name
+/// at least one mount and side so read; a pause not due is a finding.
+/// (Not judged where another device's write changed Hearth between the
+/// pause and the approval's end: the plan the device paused on is then
+/// gone.)
 #[must_use]
 pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
-    /// The files one run of an engine deleted or overwrote, by side
-    /// (`device`, `hearth`) and mount.
-    type Counted = BTreeMap<(&'static str, String), usize>;
     let mut out = Vec::new();
-    // device -> (snapshot index at burst start, what it changed)
-    let mut bursts: BTreeMap<String, (usize, Counted)> = BTreeMap::new();
-    let mut confirmed: BTreeSet<String> = BTreeSet::new();
-    let mut flagged: BTreeSet<(String, usize)> = BTreeSet::new();
-    // device -> the step of the confirmation whose burst must still pass
-    // the thresholds for the pause it answered to have been due.
-    let mut owed: BTreeMap<String, usize> = BTreeMap::new();
-    // device -> the step at which it paused for a mass change, while no
-    // outside event has changed what it was asked about since.
-    let mut paused_at: BTreeMap<String, usize> = BTreeMap::new();
+    let mut guards: BTreeMap<String, Guard> = trace
+        .scenario
+        .devices
+        .iter()
+        .map(|d| (d.name.clone(), Guard::default()))
+        .collect();
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
             Event::Engine { device, .. } => {
@@ -3814,35 +3826,39 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 // sent its files up again, and the confirmed delete had
                 // less left to do): its pause is not judged.
                 if *before.server.tree != *step.after.server.tree {
-                    paused_at.retain(|d, _| d == device);
-                    owed.retain(|d, _| d == device);
+                    for (name, g) in &mut guards {
+                        if name != device {
+                            g.overtaken();
+                        }
+                    }
                 }
+                let g = guards.entry(device.clone()).or_default();
                 let was_paused = before.device(device).is_some_and(|d| d.paused.is_some());
                 if !was_paused
                     && step.after.device(device).and_then(|d| d.paused.as_deref())
                         == Some("mass_change")
                 {
-                    paused_at.insert(device.clone(), i);
+                    g.paused_at = Some(i);
                 }
-                let entry = bursts
-                    .entry(device.clone())
-                    .or_insert_with(|| (i, BTreeMap::new()));
-                let start = entry.0;
-                for (side, mount, n) in changed_files(before, &step.after, device) {
-                    *entry.1.entry((side, mount)).or_insert(0) += n;
-                }
-                let past = past_thresholds(trace.before(start), device, &entry.1, cfg);
-                if !past.is_empty() {
-                    owed.remove(device);
-                }
-                if confirmed.contains(device) {
+                let start = *g.run_start.get_or_insert(i);
+                let changed = changed_files(before, &step.after, device);
+                if let Some(approval) = &mut g.approval {
+                    add(&mut approval.counted, changed);
                     continue;
                 }
-                for (side, mount, n, total) in past {
-                    if flagged.insert((device.clone(), start)) {
-                        out.push(unasked(i, device, &mount, side, n, total, cfg));
+                add(&mut g.counted, changed);
+                // One finding for the step that crosses, however many
+                // mounts and sides it takes past the line (a delete sent
+                // to Hearth leaves both sides at once).
+                let mut first = None;
+                for (side, mount, n, total) in
+                    past_thresholds(trace.before(start), device, &g.counted, cfg)
+                {
+                    if g.flagged.insert((side, mount.clone())) && first.is_none() {
+                        first = Some(unasked(i, device, &mount, side, n, total, cfg));
                     }
                 }
+                out.extend(first);
             }
             // A confirmation answers a pause the device shows, and only
             // that: pressed where nothing waits, it lets nothing through
@@ -3856,20 +3872,23 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 if paused.is_none() {
                     continue;
                 }
-                end_burst(&mut out, &mut owed, device);
-                if paused == Some("mass_change") && paused_at.remove(device).is_some() {
-                    owed.insert(device.clone(), i);
-                }
-                confirmed.insert(device.clone());
-                bursts.remove(device);
+                let g = guards.entry(device.clone()).or_default();
+                g.end_approval(trace, device, cfg, &mut out);
+                let owed = paused == Some("mass_change") && g.paused_at.take().is_some();
+                g.approval = Some(Approval {
+                    at: i,
+                    owed,
+                    counted: Counted::new(),
+                });
+                g.run_start = None;
             }
+            // A settled point ends the approved plan (the engines are at
+            // rest), and no count.
             Event::Settled => {
-                for device in trace.scenario.devices.iter().map(|d| &d.name) {
-                    end_burst(&mut out, &mut owed, device);
+                for (device, g) in &mut guards {
+                    g.end_approval(trace, device, cfg, &mut out);
+                    g.paused_at = None;
                 }
-                confirmed.clear();
-                bursts.clear();
-                paused_at.clear();
             }
             Event::Fault { device, .. }
             | Event::Remove { device, .. }
@@ -3877,33 +3896,136 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                 side: Side::Device(device),
                 ..
             } => {
-                end_burst(&mut out, &mut owed, device);
-                bursts.remove(device);
-                confirmed.remove(device);
-                paused_at.remove(device);
+                let g = guards.entry(device.clone()).or_default();
+                g.outside_event(trace, device, cfg, &mut out);
             }
             Event::Person {
                 side: Side::Web, ..
             }
             | Event::Admin(_) => {
-                for device in trace.scenario.devices.iter().map(|d| &d.name) {
-                    end_burst(&mut out, &mut owed, device);
+                for (device, g) in &mut guards {
+                    g.outside_event(trace, device, cfg, &mut out);
                 }
-                bursts.clear();
-                confirmed.clear();
-                paused_at.clear();
             }
             // The run ends here; nothing is left to count.
             Event::Stuck { .. } => {}
         }
     }
-    // A burst still open when the run ends is not judged: a run ends
-    // after a `Settled` (which ends every burst) or at `Event::Stuck`,
-    // which I7 reports, and a cut burst says nothing of its plan.
+    // An approval still open when the run ends is not judged: a run ends
+    // after a `Settled` (which ends every approval) or at `Event::Stuck`,
+    // which I7 reports, and a cut plan says nothing of its pause.
     out
 }
 
-/// The finding of a burst past both thresholds without the person's
+/// What the mass-change check holds for one device (3.11, R1, R1W).
+#[derive(Default)]
+struct Guard {
+    /// Files deleted or overwritten per side and mount since the last
+    /// confirmation that named that mount and side, or since the run's
+    /// start.
+    counted: Counted,
+    /// The mounts and sides already reported in their present window: one
+    /// finding per window, not one per step past the line.
+    flagged: BTreeSet<(&'static str, String)>,
+    /// The step at which the present run of the device's engine began
+    /// (after the last outside event concerning it): the synced tree
+    /// before it is the denominator. `None` until the run's first step.
+    run_start: Option<usize>,
+    /// The step at which the device paused for a mass change, while no
+    /// outside event has changed what it was asked about since.
+    paused_at: Option<usize>,
+    /// The plan a confirmation approved, while it runs.
+    approval: Option<Approval>,
+}
+
+/// A confirmation's approved plan, while it runs.
+struct Approval {
+    /// The step of the confirmation; the synced tree before it is the
+    /// denominator the pause was judged against.
+    at: usize,
+    /// Whether the pause it answered must be shown due: a mass-change
+    /// pause with no outside event between it and the confirmation, and
+    /// no other device's write since.
+    owed: bool,
+    /// What the approved plan deleted or overwrote.
+    counted: Counted,
+}
+
+impl Guard {
+    /// An outside event concerning the device: the approved plan ends,
+    /// a new run begins, and a pause shown before it answered a plan that
+    /// is gone. The counts run on (R1W).
+    fn outside_event(
+        &mut self,
+        trace: &Trace,
+        device: &str,
+        cfg: &CheckConfig,
+        out: &mut Vec<Violation>,
+    ) {
+        self.end_approval(trace, device, cfg, out);
+        self.run_start = None;
+        self.paused_at = None;
+    }
+
+    /// Another device's write changed Hearth: a pause of this device, and
+    /// the approval that answered it, are no longer judged as due or not.
+    fn overtaken(&mut self) {
+        self.paused_at = None;
+        if let Some(a) = &mut self.approval {
+            a.owed = false;
+        }
+    }
+
+    /// Ends the approved plan, if one runs: the mounts and sides that the
+    /// count before the confirmation and the plan together take past both
+    /// thresholds are the ones the pause named, and restart from nothing;
+    /// every other count runs on with the plan's files in it. A pause
+    /// owed its due that named none is a finding.
+    fn end_approval(
+        &mut self,
+        trace: &Trace,
+        device: &str,
+        cfg: &CheckConfig,
+        out: &mut Vec<Violation>,
+    ) {
+        let Some(approval) = self.approval.take() else {
+            return;
+        };
+        let mut total = self.counted.clone();
+        add(
+            &mut total,
+            approval
+                .counted
+                .into_iter()
+                .map(|((side, mount), n)| (side, mount, n)),
+        );
+        let named = past_thresholds(trace.before(approval.at), device, &total, cfg);
+        if named.is_empty() && approval.owed {
+            out.push(violation(
+                Guarantee::MassChange,
+                approval.at,
+                Some(device),
+                None,
+                "a pause only before deleting or overwriting more than the guard lets go unasked (3.11)".into(),
+                "paused, and the count with what the confirmation let go stayed under that".into(),
+            ));
+        }
+        for (side, mount, _, _) in named {
+            total.remove(&(side, mount.clone()));
+            self.flagged.remove(&(side, mount));
+        }
+        self.counted = total;
+    }
+}
+
+/// Adds `changed` (side, mount, files) to `counted`.
+fn add(counted: &mut Counted, changed: impl IntoIterator<Item = (&'static str, String, usize)>) {
+    for (side, mount, n) in changed {
+        *counted.entry((side, mount)).or_insert(0) += n;
+    }
+}
+
+/// The finding of a count past both thresholds without the person's
 /// confirmation (3.11, R1).
 fn unasked(
     step: usize,
@@ -3923,20 +4045,20 @@ fn unasked(
             "a pause before deleting or overwriting more than {} files and a quarter of the mount ({total} synced files) on {side}",
             cfg.mass_files
         ),
-        format!("{n} files deleted or overwritten without confirmation"),
+        format!("{n} files deleted or overwritten since the last confirmation, without one"),
     )
 }
 
-/// The (side, mount, files changed, synced files of the mount) of a
-/// burst's counts that pass both of the guard's thresholds (3.11, R1),
-/// against the device's synced tree at the burst's start.
+/// The (side, mount, files changed, synced files of the mount) of the
+/// counts that pass both of the guard's thresholds (3.11, R1), against
+/// the device's synced tree in `at`.
 fn past_thresholds(
-    at_start: &Snapshot,
+    at: &Snapshot,
     device: &str,
-    counted: &BTreeMap<(&'static str, String), usize>,
+    counted: &Counted,
     cfg: &CheckConfig,
 ) -> Vec<(&'static str, String, usize, usize)> {
-    let synced = at_start.device(device).map(|d| &d.synced);
+    let synced = at.device(device).map(|d| &d.synced);
     counted
         .iter()
         .filter_map(|((side, mount), n)| {
@@ -3946,7 +4068,7 @@ fn past_thresholds(
                         .iter()
                         .filter(|(p, k)| {
                             !k.is_folder()
-                                && at_start.server.mount_of(p).map(|(m, _)| m.as_str())
+                                && at.server.mount_of(p).map(|(m, _)| m.as_str())
                                     == Some(mount.as_str())
                         })
                         .count()
@@ -3956,25 +4078,6 @@ fn past_thresholds(
                 .then(|| (*side, mount.clone(), *n, total))
         })
         .collect()
-}
-
-/// The end of the burst that followed a confirmed mass-change pause: if
-/// it never passed the guard's thresholds, the pause was not due (3.11:
-/// the guard pauses "a plan that would delete or overwrite more than 50
-/// files and more than a quarter of a mount", and nothing else). Judged
-/// only where no outside event came between the pause and its
-/// confirmation, so that the burst is the plan the device paused on.
-fn end_burst(out: &mut Vec<Violation>, owed: &mut BTreeMap<String, usize>, device: &str) {
-    if let Some(at) = owed.remove(device) {
-        out.push(violation(
-            Guarantee::MassChange,
-            at,
-            Some(device),
-            None,
-            "a pause only before deleting or overwriting more than the guard lets go unasked (3.11)".into(),
-            "paused, and after the confirmation changed less than that".into(),
-        ));
-    }
 }
 
 /// The files an engine step of `device` deleted or overwrote, as (side,

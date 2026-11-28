@@ -13,15 +13,17 @@
 //! - A seed and a configuration give one scenario, on every machine and
 //!   for ever: the only randomness is [`Rng`], and no map with a random
 //!   order is walked.
-//! - Every scenario ends in `settle`, and every `settle` that follows a
-//!   pattern that may pause a device (a mass delete or overwrite, a
-//!   folder deleted or made a file, a restore, a replaced root) is
-//!   preceded by every device's confirmation, as many times over as there
-//!   are devices (one device's confirmed burst may pause the next). A
-//!   confirmation answers only a pause the device shows, so one too many
-//!   lets nothing through (the mass-change check holds a runner to that);
-//!   every device is online before those confirmations (a device shows
-//!   its pause only online).
+//! - Every scenario ends in `settle`, and every `settle` is preceded by
+//!   every device's confirmation, as many times over as there are devices
+//!   (one device's confirmed plan may pause the next). The mass-change
+//!   count runs across settled points until a confirmation (the lead's
+//!   ruling R1W), so any round may bring the pause: a few deletes or
+//!   edits added to what earlier rounds counted, beside the mass
+//!   patterns, a folder deleted or made a file, a restore and a replaced
+//!   root. A confirmation answers only a pause the device shows, so one
+//!   too many lets nothing through (the mass-change check holds a runner
+//!   to that); every device is online before those confirmations (a
+//!   device shows its pause only online).
 //! - A root that vanished is back before the round's `settle`.
 
 use crate::apply::{Namespace, apply_act};
@@ -163,9 +165,6 @@ struct Gen {
     /// it left every scenario without one as it was (the seed archive's
     /// numbers keep their scenarios).
     second: Rng,
-    /// A pause is waiting for the person (a mass change, a replaced
-    /// root): every `settle` is preceded by the confirmations.
-    pending_confirm: bool,
     /// Roots made to vanish in this round, to come back before the next
     /// `settle` (seed 2552: a mass pattern's own settle came while a root
     /// was away, and its confirmation answered nothing).
@@ -193,7 +192,6 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         devices: Vec::new(),
         mounts: Vec::new(),
         second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
-        pending_confirm: false,
         away: Vec::new(),
         offline_now: std::collections::BTreeSet::new(),
         at_settle: IdTree::new(),
@@ -360,7 +358,6 @@ impl Gen {
     }
 
     fn push(&mut self, side: Side, act: Act) {
-        self.note_mass_change(&act);
         let mut next = self.next_id;
         apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
         self.next_id = next;
@@ -429,7 +426,6 @@ impl Gen {
             let pattern = WEIGHTS[i].0;
             match self.pattern(pattern) {
                 After::Nothing => {}
-                After::Confirm => self.pending_confirm = true,
                 After::RootBack(d) => self.away.push(d),
             }
         }
@@ -455,24 +451,27 @@ impl Gen {
         }
         // A person answers the pause a device shows, and a confirmation
         // where nothing waits does nothing (docs/model.md, the guard).
-        // One device's confirmed burst may pause another (the deletes it
-        // sends are news to the others), so the person looks at every
-        // device once more for each device there is: a chain of pauses
-        // as long as the devices are many is answered before `settle`.
-        if self.pending_confirm {
-            // A device shows its pause only once it is online: the person
-            // confirms after bringing every device back (seed 7784: a
-            // device offline from a pattern came back only at the
-            // `settle`, paused, with its confirmation given before).
-            for d in std::mem::take(&mut self.offline_now) {
-                self.fault(&d, FaultOp::Online);
+        // Any round may bring a pause (R1W: the count runs across settled
+        // points, so a few deletes may be the ones that cross; and the
+        // generator's picture cannot tell what a delete takes away, seeds
+        // 4050 and 8424), so every `settle` is preceded by the
+        // confirmations. One device's confirmed plan may pause another
+        // (the deletes it sends are news to the others), so the person
+        // looks at every device once more for each device there is: a
+        // chain of pauses as long as the devices are many is answered
+        // before `settle`.
+        //
+        // A device shows its pause only once it is online: the person
+        // confirms after bringing every device back (seed 7784: a device
+        // offline from a pattern came back only at the `settle`, paused,
+        // with its confirmation given before).
+        for d in std::mem::take(&mut self.offline_now) {
+            self.fault(&d, FaultOp::Online);
+        }
+        for _ in 0..self.devices.len() {
+            for d in self.devices.clone() {
+                self.ops.push(Op::Confirm { device: d });
             }
-            for _ in 0..self.devices.len() {
-                for d in self.devices.clone() {
-                    self.ops.push(Op::Confirm { device: d });
-                }
-            }
-            self.pending_confirm = false;
         }
         self.ops.push(Op::Settle);
     }
@@ -726,10 +725,7 @@ impl Gen {
                         self.fault(&d, FaultOp::RootVanish);
                         return After::RootBack(d);
                     }
-                    1 => {
-                        self.fault(&d, FaultOp::RootReplaced);
-                        return After::Confirm;
-                    }
+                    1 => self.fault(&d, FaultOp::RootReplaced),
                     2 => self.fault(&d, FaultOp::DbDeleted),
                     3 => {
                         if let Some(p) = self.existing(false) {
@@ -824,9 +820,6 @@ impl Gen {
                 } else {
                     self.ops.push(Op::Admin(op));
                 }
-                if restored {
-                    return After::Confirm;
-                }
             }
             Pattern::MassDelete => {
                 let side = Side::Web;
@@ -850,7 +843,6 @@ impl Gen {
                 self.settle();
                 let deleter = self.side();
                 self.push(deleter, Act::Delete { path: folder });
-                return After::Confirm;
             }
             Pattern::MassOverwrite => {
                 let folder = self.plain_name(true);
@@ -886,7 +878,6 @@ impl Gen {
                     );
                 }
                 self.fault(&away, FaultOp::Online);
-                return After::Confirm;
             }
             Pattern::Backend => {
                 if let Some(path) = self.existing(false) {
@@ -896,7 +887,6 @@ impl Gen {
                             content: self.content(),
                         },
                         1 => {
-                            self.note_mass_change(&Act::Delete { path: path.clone() });
                             self.forget(&path);
                             AdminOp::BackendDelete { path }
                         }
@@ -908,7 +898,6 @@ impl Gen {
                                 path: path.clone(),
                                 content: content.clone(),
                             };
-                            self.note_mass_change(&act);
                             apply_act(&mut self.world, Namespace::Hearth, &act, 0, &mut next);
                             self.next_id = next;
                             AdminOp::BackendRetype { path, content }
@@ -964,26 +953,6 @@ impl Gen {
         After::Nothing
     }
 
-    /// Whether `act` may take away more files at once than the mass-change
-    /// guard lets go unasked (sync.md 3.11: 50): any delete, type change,
-    /// or rename to a name outside sync, by any pattern (seed 239: an
-    /// ordinary delete of a folder that a mass pattern had filled paused
-    /// the device, and nobody confirmed). Then every device confirms
-    /// before the round's `settle`. Whatever the target is in the
-    /// generator's picture: the picture follows its own acts, not the
-    /// merge's outcome, and what it holds for a file or a small folder
-    /// may be a full folder on Hearth or a disk (seeds 4050, 8424). A
-    /// confirmation where no pause waits does nothing, and a pause that
-    /// was not due is itself a finding, so confirming more often than a
-    /// pause comes hides nothing.
-    fn note_mass_change(&mut self, act: &Act) {
-        match act {
-            Act::Delete { .. } | Act::Retype { .. } => self.pending_confirm = true,
-            Act::Rename { to, .. } if has_ignored_path(to) => self.pending_confirm = true,
-            _ => {}
-        }
-    }
-
     /// Takes `path` out of the generator's picture (an act the picture
     /// does not follow by itself).
     fn forget(&mut self, path: &str) {
@@ -998,19 +967,8 @@ impl Gen {
 /// What a round must do after a pattern, before it settles.
 enum After {
     Nothing,
-    /// Every device confirms (a mass change or a replaced root pauses).
-    Confirm,
     /// The device's root comes back.
     RootBack(String),
-}
-
-/// Whether any name on `path` might be one the default rules ignore,
-/// as a folder's or a file's (sync.md 3.14): what a rename into it takes
-/// out of sync.
-fn has_ignored_path(path: &str) -> bool {
-    path.split('/').enumerate().any(|(i, name)| {
-        crate::name::is_ignored(name, i == 0, true) || crate::name::is_ignored(name, i == 0, false)
-    })
 }
 
 /// Whether any name on `path` is one the default rules ignore (sync.md

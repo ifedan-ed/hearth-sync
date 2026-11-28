@@ -1471,6 +1471,48 @@ fn r1_a_pause_not_due_is_a_finding() {
     );
 }
 
+/// `trace` with a settled point after every `every`-th delete it sends.
+fn settled_every(trace: &Trace, every: usize) -> Trace {
+    let mut t = trace.clone();
+    t.steps.clear();
+    let mut deletes = 0;
+    for step in &trace.steps {
+        t.steps.push(step.clone());
+        if carried_write(&step.event).is_some() {
+            deletes += 1;
+            if deletes % every == 0 {
+                t.steps.push(Step::new(Event::Settled, step.after.clone()));
+            }
+        }
+    }
+    t
+}
+
+/// The lead's ruling R1W: R1 counts between two confirmations, or from
+/// the first start; a settled point does not end the count. Sixty
+/// deletes in batches of five with settled points between them: the
+/// 51st without a pause is a finding; with a pause and its confirmation
+/// before the 51st, none.
+#[test]
+fn r1w_sixty_deletes_in_batches_of_five_count_across_settled_points() {
+    let unasked = settled_every(&deletes_on_hearth(60, 0, false, None), 5);
+    assert!(
+        unasked
+            .steps
+            .iter()
+            .filter(|s| matches!(s.event, Event::Settled))
+            .count()
+            >= 10
+    );
+    let v = found(&unasked, Guarantee::MassChange);
+    assert_eq!(v.len(), 1, "{v:#?}");
+    assert!(v[0].found.starts_with("51 files"), "{v:#?}");
+    clean(
+        &settled_every(&deletes_on_hearth(60, 0, false, Some(50)), 5),
+        Guarantee::MassChange,
+    );
+}
+
 /// The review's finding 21: the names a share brings when it arrives
 /// are the owner's, not invented.
 #[test]

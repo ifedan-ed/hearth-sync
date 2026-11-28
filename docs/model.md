@@ -255,7 +255,7 @@ step, device, path, what was expected and what was found.
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place. | `check_i11` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13, R48). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs; the property run writes per-seed digests of the scenario, every step and the findings (`MODEL_DIGESTS`) for two processes to be compared. | `check_i13`, tests/properties.rs |
-| 3.11, R1 | No engine run deletes or overwrites more than 50 files and a quarter of a mount's synced files (the mount each path is in) on one side without the person's confirmation of that very burst; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. And no pause where none is due: a mass-change pause confirmed with no outside event between must be followed, in the burst it lets go, by a change past both thresholds (not judged where another device's write changed Hearth in between: seed 7728). | `check_mass_change` |
+| 3.11, R1, R1W | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W): a settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is the plan it approved, the device's engine steps up to the next outside event concerning it or the settled point, not counted against the new window. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds restart from nothing, and every other count runs on with the plan's files in it (the lead, answering the model's question). And no pause where none is due: a mass-change pause confirmed with no outside event between must name at least one mount and side so read (not judged where another device's write changed Hearth before the plan's end: seed 7728). | `check_mass_change` |
 
 What a listing explains, and when it is true, is one module
 (`listing`), used by I8, I10 and the version check alike. A reason
@@ -548,13 +548,14 @@ scenario without it as it was; each possibly read-only, possibly
 without trash or versions, possibly arriving later; the review's note
 36: R1's count per mount across two shares, moves between them), a few web
 folders and files, then one to four rounds, each ending in `settle`.
-Wherever a pattern may take away more than fifty files at once (a mass
-delete or overwrite, any delete or type change by anyone, on the web,
-a device or the backend, whatever the generator's picture holds there,
-a rename to a name outside sync, a restore, a replaced root), every
-device confirms before the round's `settle` (seeds 239, 4050, 8424;
-MG1), as many times over as there are
-devices, since one device's confirmed burst may pause the next, and
+Every device confirms before every `settle`: since R1W the count runs
+across settled points, so a few deletes or edits in any round may be
+the ones that cross, beside the patterns that take away more than fifty
+files at once (a mass delete or overwrite, a delete or type change
+whatever the generator's picture holds there, a rename to a name
+outside sync, a restore, a replaced root: seeds 239, 4050, 8424; MG1).
+It does so as many times over as there are
+devices, since one device's confirmed plan may pause the next, and
 after bringing every device back online (a pause shows only online:
 seed 7784). A
 confirmation answers only a pause the device shows, as a person answers

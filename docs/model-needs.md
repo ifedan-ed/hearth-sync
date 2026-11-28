@@ -125,6 +125,7 @@ world per step.
 | `devices[name].root` | `Present`, `Missing` (gone), `Replaced` (a folder without the marker). |
 | `devices[name].online` | Whether the device has network. |
 | `devices[name].paused` | `None`, or why the engine waits for the person (`mass_change`, `root`, `instance`). |
+| (wanted) the pause's crossings | For a `mass_change` pause, the crossings it names: each a mount, a side and a count (the lead's ruling R1W: a confirmation answers only the mounts and sides its pause named, restarts those counts, and every other count of the device runs on). Not in a trace yet; the simulator is to supply it from the engine's observation. Until it is there, the model reads the crossings from its own counts: the mounts and sides that the count before the confirmation and the plan it approved together take past both thresholds. |
 
 ## Requests
 
