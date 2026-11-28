@@ -682,11 +682,15 @@ pub enum ProblemKind {
     /// waits for a change the disk reports. Never Hearth's refusal, which
     /// is `Refused`.
     Denied,
+    /// Hearth's virus scanner is down and it takes no upload (503
+    /// `scan_unavailable`): the upload waits, listed, and the slow timer
+    /// tries it again (R46); downloads go on.
+    ScanUnavailable,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 25] = [
+    pub const ALL: [ProblemKind; 26] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -713,6 +717,7 @@ impl ProblemKind {
         ProblemKind::SwapInterrupted,
         ProblemKind::HoldsListed,
         ProblemKind::Denied,
+        ProblemKind::ScanUnavailable,
     ];
 
     /// A stable small number for storage.
@@ -730,7 +735,8 @@ impl ProblemKind {
 
     /// Whether the slow timer tries such an item again (3.10, R25): only
     /// one that waits for something Hearth alone can end and no change on
-    /// the device announces, a lock or a full quota, and a transfer whose
+    /// the device announces, a lock, a full quota or a scanner that is
+    /// down (R46), and a transfer whose
     /// bytes failed their hash check again and again (E13: the fault may
     /// be on the way and pass, with no change to tell). Every other listed
     /// item is planned again when it, or what it waits for, changes; an
@@ -739,7 +745,10 @@ impl ProblemKind {
     pub fn retried_by_slow_timer(self) -> bool {
         matches!(
             self,
-            ProblemKind::Locked | ProblemKind::Quota | ProblemKind::HashMismatch
+            ProblemKind::Locked
+                | ProblemKind::Quota
+                | ProblemKind::ScanUnavailable
+                | ProblemKind::HashMismatch
         )
     }
 }

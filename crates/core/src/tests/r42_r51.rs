@@ -5,7 +5,10 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::env::Clock;
 use crate::names::LocalPath;
+use crate::remote::{Details, Lock};
+use crate::testkit::Fault;
 use crate::tree::ProblemKind;
 
 fn kinds(e: &Engine<MemStore>) -> Vec<ProblemKind> {
@@ -472,4 +475,131 @@ fn r42_a_new_file_onto_an_ignored_name_waits() {
         "{:?}",
         &w.remote.log[from..]
     );
+}
+
+/// Queues `n` refusals of the next uploads of a new file.
+fn refuse_creates(w: &mut World, n: usize, status: u16, code: &str, details: Details) {
+    for _ in 0..n {
+        w.remote.faults.push_back(Fault::RefuseWith(
+            "create_file".into(),
+            status,
+            code.into(),
+            Box::new(details.clone()),
+        ));
+    }
+}
+
+/// The requests since `from`, waits left out, after the slow period has
+/// passed once more and the engine settled.
+fn after_a_slow_period(w: &mut World, e: &mut Engine<MemStore>) -> Vec<String> {
+    let from = w.remote.log.len();
+    let period = i64::try_from(e.config().problem_retry_s).expect("small");
+    w.clock.advance(period * 1_000_000_000 + 1);
+    settle(w, e);
+    w.remote.busy_requests_since(from)
+}
+
+/// R46 slow-retry: a file listed `refused:locked` with no `until`. At the
+/// settled point three slow periods pass: three attempts, each the one
+/// upload, refused 423, and nothing between them but waits. Once the lock
+/// is gone the next period's attempt succeeds.
+#[test]
+fn r46_slow_retry() {
+    let (mut w, mut e) = synced(4601, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    refuse_creates(&mut w, 4, 423, "locked", Details::default());
+    w.fs.write(&["n.txt"], b"new");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    for period in 0..3 {
+        let asked = after_a_slow_period(&mut w, &mut e);
+        assert_eq!(asked, vec!["create_file".to_owned()], "period {period}");
+        assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    }
+    // The attempt that succeeds is the start of ordinary work (the feed
+    // brings its echo).
+    let asked = after_a_slow_period(&mut w, &mut e);
+    assert_eq!(asked.first().map(String::as_str), Some("create_file"));
+    assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+}
+
+/// R46: a lock's `until` brings one more attempt at that time, before the
+/// slow period; the attempt there is the one upload.
+#[test]
+fn r46_a_lock_is_tried_again_at_its_until() {
+    let (mut w, mut e) = synced(4602, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    let until_us = w.clock.now_ns() / 1_000 + 600_000_000;
+    let details = Details {
+        lock: Some(Lock {
+            kind: "office".into(),
+            by: "ada".into(),
+            until_us: Some(until_us),
+        }),
+        ..Details::default()
+    };
+    refuse_creates(&mut w, 1, 423, "locked", details);
+    w.fs.write(&["n.txt"], b"new");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    // Stepped in place: the runner's settle would jump to the lock's end.
+    for _ in 0..BOUND {
+        if listed_at(&e, "n.txt") == vec![ProblemKind::Locked] {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    // Ten minutes on, well inside the slow period (an hour): the engine
+    // wakes for the lock's end by itself, and tries the upload then.
+    let mut woke_at = None;
+    for _ in 0..BOUND {
+        if let crate::engine::StepOutcome::Idle { wake_at } = e.step(&mut w.env()).expect("ok") {
+            woke_at = wake_at;
+            break;
+        }
+    }
+    assert_eq!(
+        woke_at,
+        Some(until_us * 1_000),
+        "the engine wakes at the lock's end"
+    );
+    let from = w.remote.log.len();
+    w.clock.set(until_us * 1_000);
+    settle(&mut w, &mut e);
+    let asked = w.remote.busy_requests_since(from);
+    assert_eq!(
+        asked.first().map(String::as_str),
+        Some("create_file"),
+        "{asked:?}"
+    );
+    assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+}
+
+/// R46: an upload refused 503 `scan_unavailable` is listed with that
+/// reason and tried again by the slow timer alone, once per period, never
+/// in a backoff loop; a download goes on meanwhile.
+#[test]
+fn r46_scan_unavailable_is_a_slow_retry() {
+    let (mut w, mut e) = synced(4603, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    refuse_creates(&mut w, 2, 503, "scan_unavailable", Details::default());
+    w.fs.write(&["n.txt"], b"new");
+    w.remote.client_write(&["down.txt"], b"from the web");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::ScanUnavailable]);
+    assert_eq!(
+        w.fs.read_file(&["down.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    let creates = w.remote.log.iter().filter(|r| *r == "create_file").count();
+    assert_eq!(creates, 1, "no backoff loop: {:?}", w.remote.log);
+    assert_eq!(
+        after_a_slow_period(&mut w, &mut e),
+        vec!["create_file".to_owned()]
+    );
+    let asked = after_a_slow_period(&mut w, &mut e);
+    assert_eq!(asked.first().map(String::as_str), Some("create_file"));
+    assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+    assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
 }

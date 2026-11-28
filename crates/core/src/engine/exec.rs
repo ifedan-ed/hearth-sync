@@ -130,6 +130,9 @@ struct Fail {
     /// so (a lost database). The flag is written before the item is
     /// listed, so its next try carries the epochs.
     epochs_owed: bool,
+    /// A 423's lock with a known end (`details.lock.until`, in Hearth's
+    /// microseconds): the item is tried once more then (R46).
+    lock_until_us: Option<i64>,
 }
 
 impl Fail {
@@ -144,6 +147,7 @@ impl Fail {
             quota_owner: None,
             refusal: false,
             epochs_owed: false,
+            lock_until_us: None,
         }
     }
 
@@ -165,6 +169,11 @@ impl Fail {
             && a.code == ErrorCode::Quota
         {
             f.quota_owner = a.details.owner.clone();
+        }
+        if let RemoteError::Api(a) = e
+            && a.code == ErrorCode::Locked
+        {
+            f.lock_until_us = a.details.lock.as_ref().and_then(|l| l.until_us);
         }
         f
     }
@@ -704,6 +713,14 @@ impl<S: Store> Engine<S> {
             Failure::WaitForChange(kind, why) => {
                 if kind == ProblemKind::Quota {
                     self.note_quota_full(&op, f.quota_owner)?;
+                }
+                // R46: a lock with a known end brings one more try then,
+                // besides the slow timer's.
+                if kind == ProblemKind::Locked
+                    && let Some(until_us) = f.lock_until_us
+                {
+                    self.lock_ends
+                        .insert(op.node, until_us.saturating_mul(1_000));
                 }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
                     self.next_space_check_ns =

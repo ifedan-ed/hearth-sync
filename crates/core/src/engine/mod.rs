@@ -272,6 +272,11 @@ pub struct Engine<S: Store> {
     /// an upload for that owner succeeds (sync-api.md 14.2, R35). Compared
     /// for equality only.
     quota_full: BTreeSet<String>,
+    /// Items refused for a lock whose end Hearth gave (`details.lock.
+    /// until`), with that end on the clock: each is planned once more then
+    /// (R46: "once more at a lock's until"), and forgotten. In memory: the
+    /// slow timer still tries them after a restart.
+    lock_ends: BTreeMap<NodeId, i64>,
     /// 404s for held entries that the feed has not explained yet (R22).
     unexplained: Vec<Unexplained>,
     // The disk's side.
@@ -392,6 +397,7 @@ impl<S: Store> Engine<S> {
             remote_attempt: 0,
             mount_holds: BTreeMap::new(),
             quota_full: BTreeSet::new(),
+            lock_ends: BTreeMap::new(),
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
@@ -794,6 +800,7 @@ impl<S: Store> Engine<S> {
         self.absent_roots.remove(&n);
         self.ignored.remove(&n);
         self.ignored_names.remove(&n);
+        self.lock_ends.remove(&n);
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.split_deletes.remove(&n);
@@ -1050,6 +1057,7 @@ impl<S: Store> Engine<S> {
         take(self.next_space_check_ns);
         take(self.next_missing_confirm_ns());
         take(self.remote_retry_at);
+        take(self.lock_ends.values().min().copied());
         if self.orphan_temps_pending {
             take(self.orphan_retry_ns);
         }
@@ -1074,6 +1082,23 @@ impl<S: Store> Engine<S> {
         if self.next_rescan_ns.is_some_and(|t| t <= now) {
             self.next_rescan_ns = Some(now + secs(self.cfg.rescan_interval_s));
             self.queue_full_scan();
+        }
+        // R46: the items whose lock was to end by now are tried once more.
+        let ended: Vec<NodeId> = self
+            .lock_ends
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(n, _)| *n)
+            .collect();
+        if !ended.is_empty() {
+            let mut b = Vec::new();
+            for n in ended {
+                self.lock_ends.remove(&n);
+                if self.store.node(n)?.is_some() {
+                    b.push(Write::MarkDirty(n));
+                }
+            }
+            self.commit(b)?;
         }
         if self.next_problem_retry_ns.is_some_and(|t| t <= now) {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));

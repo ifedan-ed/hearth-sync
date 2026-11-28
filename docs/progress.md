@@ -2,6 +2,41 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: R46, the slow retry (core-fix)
+
+- Checked against the code: the slow timer already tried only locks,
+  full quotas and hash mismatches, once per period, and a retry refused
+  again sent nothing more (`r46_slow_retry`, the plan's slow-retry: three
+  periods, three uploads refused 423, nothing between but waits; it held
+  before this commit and stands as the ruling's test). The mounts are
+  not read for the quota at a settled point (no code path does).
+- Two gaps, now closed: 503 `scan_unavailable` was a server away (retry
+  soon with backoff, never listed, the device never settled); it is now
+  `ErrorCode::ScanUnavailable`, listed `ProblemKind::ScanUnavailable`
+  (stored code 25) and tried by the slow timer alone, downloads going on
+  (`r46_scan_unavailable_is_a_slow_retry`). A 423 with `lock.until` now
+  brings one more try at that time (`Engine::lock_ends`, in memory; the
+  slow timer covers a restart): `r46_a_lock_is_tried_again_at_its_until`.
+  Both fail on 82cae94.
+
+- Open, found by this commit's 20,000-case run (not yet known whether
+  it predates it; R46 touches no planner, scanner or feed code):
+  `random_changes_with_an_ignored_name_and_a_share` fails with seed 0,
+  locals `[DeleteFolder(1), MoveFolder(0, 2)]`, remotes
+  `[MoveFolder(0, 1), MoveFolder(1, 2), Write(1, 0, 0)]`, crash
+  `Some(13)`: at the end the device holds
+  `Team/.3.moving.hearthtmp/f.txt` (initial 0), a folder under the
+  engine's parking name (a circle of folder waits broken by stepping
+  aside, `wait_or_break_cycle`) that the crash left and nothing brought
+  back. To fix at the root and keep as a props regression before any
+  more cases (AGENTS.md). Log: the failing run's output is not kept in
+  the repository.
+
+For the owners of crates/fs, crates/remote and crates/sim (public
+changes): `ErrorCode::ScanUnavailable` (parsed from `scan_unavailable`;
+`Unavailable` no longer covers it); `ProblemKind::ScanUnavailable`
+(`ALL` has 26), mapped to `refused:scan_unavailable`.
+
 ## 2026-11-28, night: R1's quiet day, Maintainer's option (b) (core-fix)
 
 - Maintainer chose (b), "fewer questions": the mass-change count of a mount
