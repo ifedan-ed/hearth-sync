@@ -317,13 +317,13 @@ Rules of the judging that the review of 2026-11-27 asked for:
 | I5 | | every step: a file recorded as synced and unchanged since (id, size, both times) holds the recorded content; every upload: the hash announced is the hash of the bytes the engine handed over | with I4 |
 | I6 | every step: no delete in flight while the root is missing | every step: no delete sent while the root is missing, replaced or another volume's | while the root is missing |
 | I7 | | the settle bound (20,000 steps), or sooner one request for one path answered the same way a thousand times in a row (a loop); four quiet steps after every settle; quiet after a network change at a settled point (R25); an error or pause in those steps | after each settled point |
-| I8 | settle: the engine's three pictures | every step: a folder a device deletes on Hearth is at or below one its person took away since the last settled point (a delete, a rename's or move's old place, a change of kind; the lead's rule after E33: an empty folder counts too); settle: every disk against Hearth's tree; a person's move or rename on a device since the last settled point is not undone (the item back at its old place, by file id), unless somebody else may have moved it or a move was refused 403 (R18) | settle |
+| I8 | settle: the engine's three pictures | every step: a folder a device deletes on Hearth is at or below one its person took away since the last settled point (a delete, a rename's or move's old place, a change of kind; the lead's rule after E33: an empty folder counts too), and never one whose entry is an item the person moved and did not delete (the lead's ruling on E36: its file id is on a folder at a real name); settle: every disk against Hearth's tree; a person's move or rename on a device since the last settled point is not undone (the item back at its old place, by file id), unless somebody else may have moved it or a move was refused 403 (R18) | settle |
 | I9 | settle: the engine's own conflict rows | settle, on Hearth's tree: no copy of a copy, no losing version copied twice, no copy equal to its file | settle |
 | I10 | settle: derived from its I8 | settle: every listing is checked against the world by kind, and only a true one excuses its path from I8; every step: a person's own file at an engine name is not changed or moved by the engine, except into `recovered/` (MQ5; removed is I1) | settle and every step |
 | I11 | store consistency after every crash and at settle | the dying step's I1, I2, I3, I5, I6 | no completed transfer redone |
 | I12 | | the step after a deleted database is judged with nothing recorded as synced | no transfer of content both sides hold |
 | I13 | | tests/determinism.rs, `hearth-sim determinism` | `check_i13` |
-| pause | | a paused engine makes no request, changes nothing and stays paused (two steps after every pause); a mass-change pause names something over R1's thresholds; every step: no more than R1's thresholds of a mount's synced files removed or replaced on one side between two confirmations (or since the engine's first start) without a pause, a settled point not ending the count (the lead's ruling R1W), the plan a confirmation approved excepted | a device paused at a settled point |
+| pause | | a paused engine makes no request, changes nothing and stays paused (two steps after every pause); a mass-change pause names something over R1's thresholds; every step: no more than R1's thresholds of a mount's synced files removed or replaced on one side between two confirmations (or since the engine's first start) without a pause, a settled point not ending the count (the lead's ruling R1W), the plan a confirmation approved excepted; at least 86,400 s of elapsed time with nothing counted on that mount and side ends the count (the owner's option (b)), a clock's skew or jump never does | a device paused at a settled point |
 | R26 | | after a finish refused 404, 409 or 412, the abort of that session before the device's next write or other session for that path | |
 
 ### Every exception in front of a check
@@ -512,7 +512,9 @@ Where they come from:
   list every layer reads): every name made on Hearth and synced to every
   kind of volume, and every name made on each kind of volume and synced
   up (`generate::names_scenarios`).
-- The simulator's generator (`generate.rs`): devices on random volumes,
+- The simulator's generator (`generate.rs`): two to five devices (the
+  plan's 7.3) on random volumes other than FAT, which is refused as a
+  root by default (review N17),
   sometimes a share, people's changes on every side, names from the
   corpus and names the ignore rules match (so items are renamed into
   and out of ignored names: R21), and the world-level faults.
@@ -639,7 +641,6 @@ should know:
 
   | Word | In the model's scenario | In the trace |
   | --- | --- | --- |
-  | `admin restore-by-hand` | `admin restore` | `Event::Admin(Restore)` |
   | `admin backend-delete <path>` | the same | `Event::Admin(BackendDelete)`: nothing goes to the trash, nothing into `server.kept` |
   | `admin backend-retype <path> <content>` | the same | `Event::Admin(BackendRetype)` |
   | `admin backend-edit <path> <content>` (new bytes behind Hearth's back, hashed as the scanner finds them) | the same | `Event::Admin(BackendEdit)` |
@@ -654,6 +655,7 @@ should know:
   | `fault bitrot` | `fault corrupt` | `Event::Fault(Corrupt)` |
   | `fault in-use <path>` | `fault deny <path>` | `Event::Fault(Deny)` |
   | `fault network-change` | the same | `Event::Fault(NetworkChange)` |
+  | `admin restore-by-hand` found by the guard (at a request or a restart, when it renews the epochs) | - | `SimEvent::RestoreFound`; the model has no event for it yet (the lead's ruling on MQ11: an epoch change without one stays a finding), so a run with `restore-by-hand` is not judged by the model until it has |
   | `fault restore-under-write` | the same | `Event::Fault(RestoreUnderWrite)` when armed; when it takes effect `Event::Admin(Restore)`, with Hearth as the restore left it, just before the request it landed under |
   | `fault duplicate`, `watcher-overflow`, `watcher-miss` | left out | no event |
   | `run <n>`, `expect ...` | left out | no event |

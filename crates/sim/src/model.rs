@@ -125,6 +125,11 @@ fn no_words(op: &Op) -> Option<&'static str> {
             // The model's `restore` makes new epochs; a restore the guard
             // never finds has no word there.
             Admin::RestoreUnseen => Some("a restore the guard never finds"),
+            // Its epochs change later, where the guard finds it, which the
+            // trace records as its own event (`SimEvent::RestoreFound`,
+            // the lead's ruling on MQ11); the model has no event for that
+            // yet, and an epoch change without one is a finding there.
+            Admin::RestoreByHand => Some("a restore by hand, found later by the guard (MQ11)"),
             Admin::Unrefuse(_) => Some("a refusal lifted"),
             Admin::Quota(_) => Some("a quota"),
             // A file's bytes changed on the backend, its hash unknown
@@ -550,6 +555,9 @@ impl Recorder for TraceRecorder {
                     None,
                 );
             }
+            // No run with a restore by hand reaches the model (`no_words`)
+            // until it has an event for the guard's finding (MQ11).
+            SimEvent::RestoreFound { .. } => {}
             SimEvent::Settled => self.push(mt::Event::Settled, world),
             SimEvent::Stuck { reason } => self.push(mt::Event::Stuck { reason }, world),
             SimEvent::Note { device, what } => self.push(

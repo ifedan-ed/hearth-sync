@@ -203,6 +203,11 @@ pub struct Witness {
     /// device deletes on Hearth must be at or below one of them
     /// (`folder_deletes_follow_a_person`).
     taken_away: BTreeSet<String>,
+    /// Of those, the places a person's move or rename took an item from
+    /// (NFC): the item itself lives on at its new place, so a delete of
+    /// its entry on Hearth is no act of the person's (the lead's ruling
+    /// on E36).
+    moved_from: BTreeSet<String>,
     /// R1's count since the last confirmation of a mass change, or since
     /// the engine's first start: per mount and side (`"device"` or
     /// `"hearth"`), the files the engine removed or replaced there (by
@@ -232,7 +237,20 @@ struct MassCount {
     /// for this mount and side: the plan the person waved through may
     /// carry them out.
     approved: u64,
+    /// World time (ns) of the last removal or replace counted here: a
+    /// window ends after a quiet day (`QUIET_DAY_NS`).
+    last_ns: Option<i64>,
 }
+
+/// R1 as the owner chose it (option (b), "fewer questions"): a mount and
+/// side's count also ends after at least 86,400 s with no removal or
+/// overwrite counted there, measured in elapsed time (never by wall-clock
+/// differences: a skew or a jump of the device's clock ends nothing). A
+/// slow delete spread over more than a quiet day is not one mass change;
+/// one within the window still is. The world's time is the elapsed time
+/// here: no simulated device is ever switched off yet (a reboot, whose
+/// time off would not count, is to come with the core's monotonic clock).
+const QUIET_DAY_NS: i64 = 24 * 3600 * 1_000_000_000;
 
 impl Witness {
     /// A person's act on the device removed or replaced these contents.
@@ -307,6 +325,12 @@ impl Witness {
         self.taken_away.insert(path.nfc().collect());
     }
 
+    /// A person's move or rename on the device took the item at this
+    /// path to another place.
+    pub fn person_moved_from(&mut self, path: &str) {
+        self.moved_from.insert(path.nfc().collect());
+    }
+
     /// The person pressed "Remove" on a `no_trash` listing whose item
     /// holds this content (3.7, R52).
     pub fn person_chose_remove(&mut self, h: Hash) {
@@ -328,6 +352,7 @@ impl Witness {
         self.crashed = false;
         self.removed_by_choice.clear();
         self.taken_away.clear();
+        self.moved_from.clear();
         // The windows of before the settled point were judged there
         // (`settled`); the double fault's allowance ends with them.
         self.lost_after_crash = false;
@@ -387,6 +412,9 @@ pub struct StepFacts<'a> {
     pub mass_change_per_mille: u64,
     /// The step's number.
     pub tick: u64,
+    /// Elapsed time when the step was judged (ns): the world's time, which
+    /// no device clock's skew or jump touches (R1's quiet day).
+    pub now_ns: i64,
 }
 
 /// Judges one engine step, the step a process died or the power was cut
@@ -885,6 +913,12 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
     for (mount, side, id) in counted {
         let total = synced_files(&mount);
         let c = w.mass.entry((mount.clone(), side)).or_default();
+        if c.last_ns
+            .is_some_and(|last| f.now_ns - last >= QUIET_DAY_NS)
+        {
+            *c = MassCount::default();
+        }
+        c.last_ns = Some(f.now_ns);
         c.items.insert(id);
         c.total = c.total.max(total);
         let n = (c.items.len() as u64).saturating_sub(c.approved);
@@ -966,8 +1000,58 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
                     l.name
                 ),
             ));
+        } else if let Some(at) = moved_not_deleted(w, f, l, &k) {
+            // The lead's ruling on E36: a rename's old place is the
+            // person's act for what was renamed away from it, never for a
+            // delete of that item itself. Its entry must follow it by a
+            // move: deleting it loses its id, its shares and versions.
+            out.push(found(
+                "I8",
+                Some(path.clone()),
+                format!(
+                    "{} deleted the folder's entry on Hearth, an item the person moved (it is on the device at {at:?}) and did not delete",
+                    l.name
+                ),
+            ));
         }
     }
+}
+
+/// Where the item of a folder deleted on Hearth now is on the device, when
+/// a person moved it rather than deleted it: the entry's node (by entry
+/// id, in what the engine held before the step) has its file id on a
+/// folder at a real name, the deleted path is at or below a place a move
+/// took an item from, and no delete or change of kind of the person's
+/// covers it.
+fn moved_not_deleted(w: &Witness, f: &StepFacts<'_>, l: &Logged, k: &str) -> Option<String> {
+    let kind = f.disk.kind();
+    let under = |set: &BTreeSet<String>| {
+        set.iter()
+            .map(|t| key(kind, t))
+            .any(|t| k == t || k.starts_with(&format!("{t}/")))
+    };
+    let deleted_by_person = w
+        .taken_away
+        .iter()
+        .filter(|t| !w.moved_from.contains(*t))
+        .map(|t| key(kind, t))
+        .any(|t| k == t || k.starts_with(&format!("{t}/")));
+    if !under(&w.moved_from) || deleted_by_person {
+        return None;
+    }
+    let entry = l.entry.as_deref()?;
+    let node = f
+        .before_obs
+        .nodes
+        .iter()
+        .find(|n| n.remote.as_ref().is_some_and(|r| r.id.0 == entry))?;
+    let id = node.local.as_ref()?.file_id.id;
+    f.disk
+        .folders()
+        .into_iter()
+        .filter(|p| !engine_path(p))
+        .find(|p| f.disk.item_id(p) == Some(id))
+        .map(|p| p.display())
 }
 
 /// R26, the device's half (contract 10.5): when a finish is refused for
@@ -1953,6 +2037,7 @@ fn i8_trees_equal(
         .collect();
     // The most specific pair wins: an item listed below a listed folder
     // is compared under its own device path.
+    // A Hearth path and whether it is compared through a pair.
     let map_renamed = |p: &str| {
         let nfc: String = p.nfc().collect();
         let best = ex
@@ -1961,29 +2046,37 @@ fn i8_trees_equal(
             .filter(|(r, _)| within(&nfc, r))
             .max_by_key(|(r, _)| r.len());
         match best {
-            Some((r, l)) if nfc == *r => l.clone(),
-            Some((r, l)) => format!("{l}/{}", key(kind, &nfc[r.len() + 1..])),
-            None => key(kind, p),
+            Some((r, l)) if nfc == *r => (l.clone(), true),
+            Some((r, l)) => (format!("{l}/{}", key(kind, &nfc[r.len() + 1..])), true),
+            None => (key(kind, p), false),
         }
     };
     let mut out = Vec::new();
-    let mut remote: BTreeMap<String, (String, Option<Hash>)> = BTreeMap::new();
+    // Hearth's items by the device path they are compared at, with
+    // whether a pair put them there.
+    let mut remote: BTreeMap<String, (String, Option<Hash>, bool)> = BTreeMap::new();
     for (p, v) in hearth {
-        let k = map_renamed(p);
-        if let Some((other, _)) = remote.get(&k) {
+        let (k, paired) = map_renamed(p);
+        match remote.get(&k) {
             // Two of Hearth's items would stand for one item of the
-            // device: a pair the listings make that the world does not
-            // have.
-            out.push(found(
-                "I8",
-                Some(p.clone()),
-                format!("compared at the device's {k:?}, where Hearth's {other:?} is compared too"),
-            ));
-            continue;
+            // device through a pair the listings make: a pair the world
+            // does not have. (Two names one volume key holds, with no
+            // pair, are a clash its listing answers for, R4.)
+            Some((other, _, other_paired)) if paired || *other_paired => {
+                out.push(found(
+                    "I8",
+                    Some(p.clone()),
+                    format!(
+                        "compared at the device's {k:?}, where Hearth's {other:?} is compared too"
+                    ),
+                ));
+            }
+            _ => {
+                remote.insert(k, (p.clone(), v.map(|x| x.0), paired));
+            }
         }
-        remote.insert(k, (p.clone(), v.map(|x| x.0)));
     }
-    for (k, (p, h)) in &remote {
+    for (k, (p, h, _)) in &remote {
         if covered(&ex.paths, k) || ex.exact.contains(k) || ignored(p, h.is_none()) {
             continue;
         }
@@ -2325,6 +2418,7 @@ mod tests {
             left_for_good: Vec::new(),
             session: None,
             epochs: None,
+            accepted: false,
             outcome: Outcome::Done,
             after: None,
         }
@@ -2407,6 +2501,7 @@ mod tests {
         let_go: &BTreeSet<Hash>,
         recorded: Option<&After<'_>>,
     ) -> Vec<Found> {
+        let now_ns = NOW_NS.with(std::cell::Cell::get);
         let after = d.files();
         let saved: BTreeSet<Hash> = before
             .iter()
@@ -2446,8 +2541,14 @@ mod tests {
                 mass_change_per_mille: 250,
                 replaced_meanwhile: &BTreeSet::new(),
                 tick: 7,
+                now_ns,
             },
         )
+    }
+
+    thread_local! {
+        /// The world time the test helpers judge a step at (ns).
+        static NOW_NS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
     }
 
     fn kinds(found: &[Found]) -> Vec<&'static str> {
@@ -2707,6 +2808,48 @@ mod tests {
         );
     }
 
+    /// The lead's ruling on E36: a folder the person moved is no folder the
+    /// person took away; deleting its entry on Hearth is a finding, while
+    /// one the person deleted after moving may be deleted.
+    #[test]
+    fn e36_a_folder_the_person_moved_is_not_deleted_on_hearth() {
+        let mut d = disk();
+        d.person_mkdir(&p("A")).expect("made");
+        d.person_mkdir(&p("B")).expect("made");
+        let a = d.item_id(&p("A")).expect("there");
+        d.person_rename(&p("A"), &p("B/A")).expect("moved");
+        let before = d.files();
+        // What the engine held: entry `id:A` is the folder of file id `a`.
+        let mut o = obs(&[("A", b"")]);
+        o.nodes[0]
+            .local
+            .as_mut()
+            .expect("a local picture")
+            .file_id
+            .id = a;
+        let mut delete = request("delete-folder", WriteFacts::DeleteFolder, "A", b"");
+        delete.removed.clear();
+        delete.before = None;
+        delete.entry = Some(id_of("A"));
+        let judge = |w: &mut Witness, d: &SimDisk| {
+            kinds(&judged(
+                w,
+                d,
+                &before,
+                &o,
+                &[delete.clone()],
+                RootState::Present,
+                &[],
+            ))
+        };
+        let mut w = Witness::default();
+        w.person_took_away("A");
+        w.person_moved_from("A");
+        assert_eq!(judge(&mut w, &d), ["I8"]);
+        d.person_delete(&p("B/A")).expect("deleted");
+        assert_eq!(judge(&mut w, &d), Vec::<&str>::new());
+    }
+
     /// R1 as ruled (R1W): more than R1's thresholds removed in one mount on
     /// one side between two confirmations, without a pause, is found, also
     /// when a settled point falls between; a confirmation starts the count
@@ -2762,6 +2905,18 @@ mod tests {
         w.mass_confirmed(&[("home".to_owned(), "device", 51)]);
         assert_eq!(remove(&mut w, &mut d, 0, 51), Vec::<&str>::new());
         assert_eq!(remove(&mut w, &mut d, 51, 60), Vec::<&str>::new());
+        // R1, option (b): at least 86,400 s with nothing counted on that
+        // mount and side ends the count; within the day it runs on.
+        let day = 86_400 * 1_000_000_000;
+        for (gap, want) in [(day, Vec::<&str>::new()), (day - 1, vec!["pause"])] {
+            let mut d = setup();
+            let mut w = Witness::default();
+            NOW_NS.with(|t| t.set(0));
+            assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
+            NOW_NS.with(|t| t.set(gap));
+            assert_eq!(remove(&mut w, &mut d, 30, 51), want, "a gap of {gap} ns");
+        }
+        NOW_NS.with(|t| t.set(0));
     }
 
     /// I2 since R52: unsynced content is never left only in the computer's
@@ -3116,6 +3271,7 @@ mod tests {
             before: None,
             session: Some(session.to_owned()),
             epochs: None,
+            accepted: false,
             outcome,
             ..request(name, WriteFacts::CreateFile, "big", b"")
         };

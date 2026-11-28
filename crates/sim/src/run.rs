@@ -67,7 +67,7 @@ use crate::disk::{Death, RootState, SimDisk};
 pub use crate::finding::{Finding, Judge, Outcome};
 use crate::hearth::{Hearth, Refusal, Service};
 use crate::judge::{self, Found, Witness};
-use crate::link::{Link, Logged, NetFault, RESTORE_UNDER_WRITE, Standing};
+use crate::link::{Link, Logged, NetFault, RESTORE_FOUND, RESTORE_UNDER_WRITE, Standing};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
 use crate::scenario::{
@@ -902,6 +902,13 @@ impl<'r> World<'r> {
         let mut logged = Vec::new();
         let mut sequence = Vec::new();
         for l in sent {
+            if l.name == RESTORE_FOUND {
+                self.log(format!(
+                    "  Hearth's guard found the restore by hand at {name}'s request"
+                ));
+                sequence.push((d, l));
+                continue;
+            }
             if l.name == RESTORE_UNDER_WRITE {
                 self.log(format!(
                     "  Hearth restored under {name}'s write (restore-under-write)"
@@ -940,8 +947,11 @@ impl<'r> World<'r> {
         self.log(format!("t{tick} {name}: {line}"));
         for l in &logged {
             self.log(format!(
-                "t{tick} {name} -> {} {:?} {:?}",
-                l.name, l.path, l.outcome
+                "t{tick} {name} -> {} {:?} {:?}{}",
+                l.name,
+                l.path,
+                l.outcome,
+                if l.accepted { " (202, joining)" } else { "" }
             ));
         }
         self.report.requests += logged.len() as u64;
@@ -988,6 +998,12 @@ impl<'r> World<'r> {
         // (docs/model-needs.md, "One step").
         let count = sequence.len();
         for (i, (owner, l)) in sequence.into_iter().enumerate() {
+            if l.name == RESTORE_FOUND
+                && let Some(after) = l.after.clone()
+            {
+                self.record(SimEvent::RestoreFound { after });
+                continue;
+            }
             if l.name == RESTORE_UNDER_WRITE
                 && let Some(after) = l.after
             {
@@ -1434,6 +1450,7 @@ impl<'r> World<'r> {
             requests: &seen.requests,
             replaced_meanwhile: &seen.replaced,
             tick,
+            now_ns: self.time.now_ns(),
         };
         let all = judge::step(&mut dev.witness, &facts);
         let i4 = guarantees::i4_nothing_half_written(after, &self.saved);
@@ -2155,6 +2172,9 @@ impl<'r> World<'r> {
         {
             dev.witness.person_took_away(gone);
         }
+        if let Act::Rename { from, .. } = act {
+            dev.witness.person_moved_from(from);
+        }
         match act {
             Act::Rename { from, to } => {
                 let (from, to) = (lp(from), lp(to));
@@ -2402,12 +2422,25 @@ impl<'r> World<'r> {
                 true
             }
         };
-        // What the operator or a person removed for good is their doing.
-        // What a backend act replaced on a mount with versions is R52's
-        // accepted risk.
-        let _ = h.take_gone_for_good();
-        let outside = h.take_outside_changed();
         drop(h);
+        self.after_admin(a, applied);
+        applied
+    }
+
+    /// What follows an operator's act, whatever it was: what it removed
+    /// for good is the operator's doing, what a backend act replaced on a
+    /// mount with versions is R52's accepted risk, a restart's guard may
+    /// find a restore by hand (6.8), a backend's new content is saved
+    /// content, and a restore loses every device's history.
+    fn after_admin(&mut self, a: &Admin, applied: bool) {
+        let (outside, found) = {
+            let mut h = self.hearth.borrow_mut();
+            let _ = h.take_gone_for_good();
+            (h.take_outside_changed(), h.take_restore_found())
+        };
+        if let Some(at) = found {
+            self.record(SimEvent::RestoreFound { after: Rc::new(at) });
+        }
         self.outside_changed.extend(outside);
         if let Admin::BackendChange(_, c) | Admin::BackendEdit(_, c) | Admin::BackendRetype(_, c) =
             a
@@ -2418,7 +2451,6 @@ impl<'r> World<'r> {
             self.history_lost_by(a);
         }
         self.wake_all();
-        applied
     }
 
     /// Arms or lifts a fault on a device. `text` is the scenario's line,

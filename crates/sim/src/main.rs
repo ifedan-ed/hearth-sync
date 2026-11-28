@@ -358,16 +358,13 @@ fn seeds(args: &[String], model: bool) -> Result<(), Failed> {
             failed += 1;
             println!("{}", sc.to_text());
             // The last lines of the log that say something: what led to
-            // the first finding (a run stops there).
-            let telling: Vec<&String> = r
-                .log
-                .iter()
-                .filter(|l| {
-                    !(l.ends_with(": worked")
-                        || l.ends_with(": quiet")
-                        || l.ends_with("idle, waited"))
-                })
-                .collect();
+            // the first finding (a run stops there). A line repeated
+            // (the same but for its tick, as a loop repeats a request) is
+            // shown once with its count, so a loop's thousand lines do
+            // not hide what came before it (review N24).
+            let telling = collapse_repeats(r.log.iter().filter(|l| {
+                !(l.ends_with(": worked") || l.ends_with(": quiet") || l.ends_with("idle, waited"))
+            }));
             for l in telling.iter().skip(telling.len().saturating_sub(tail)) {
                 println!("  | {l}");
             }
@@ -431,6 +428,42 @@ fn set(
     });
     print_stats(label, first, &st);
     conclude(args, label, &st.results)
+}
+
+/// Log lines with each run of lines equal but for their tick (`t123 `)
+/// written once, followed by how many times it came.
+fn collapse_repeats<'a>(lines: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let body = |l: &str| -> String {
+        match l.split_once(' ') {
+            Some((t, rest)) if t.starts_with('t') && t[1..].chars().all(|c| c.is_ascii_digit()) => {
+                rest.to_owned()
+            }
+            _ => l.to_owned(),
+        }
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut last: Option<(String, usize)> = None;
+    for l in lines {
+        let b = body(l);
+        match &mut last {
+            Some((prev, n)) if *prev == b => *n += 1,
+            _ => {
+                if let Some((_, n)) = last.take()
+                    && n > 1
+                {
+                    out.push(format!("    (the line above {n} times in a row)"));
+                }
+                out.push(l.clone());
+                last = Some((b, 1));
+            }
+        }
+    }
+    if let Some((_, n)) = last
+        && n > 1
+    {
+        out.push(format!("    (the line above {n} times in a row)"));
+    }
+    out
 }
 
 fn command(args: &[String]) -> Result<(), Failed> {
