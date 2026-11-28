@@ -2,6 +2,40 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late: the quick set classed, E38 to E41, the mutation check rerun, notes N22 and N26 (sim-fix)
+
+On 7b2a348 (core-fix f7e8e99, model-fix ca3f9b8): named 6 of 430 failing
+(all listed), quick 18 of 200 (was 32), determinism 30 seeds, none
+differed; the three sets took 675 s (docs/performance.md, N22).
+
+- Classed and sent to engine author 13 (copies to the lead): E36 across
+  mounts (quick 71, 103, 121, 195; the lead ruled a move between home and
+  a share one move by id, copy and delete only for `external` and
+  `remote` kinds), E38 (a file and a folder at one name after a retype,
+  `Stuck`: 120, 67), E39 (a denied download not tried again once allowed:
+  137), E40 (two spellings of one name in a read-only share: 61), E41 (a
+  clash of the device's volume rules renames Hearth's item: 43, 1; the
+  lead ruled R42 and I10 win). Seeds archived for each.
+- The simulator's own: a permission given back at a settle is reported to
+  the watcher as a folder change.
+- `fault <d> root-vanish-at <n>`: the root goes at the device's n-th disk
+  call, inside a step after its root check; `world/root-vanishes-during-a-scan`,
+  written for the mutant `missing-root-as-empty` (NOT CAUGHT in both runs:
+  the step's root guard hid the scanner's path from every scenario).
+- N26: the shrinker keeps a mount an op names below its folder, and a
+  name made plain is made plain in the paths below it
+  (`shrink::tests::a_named_mount_stays_and_plain_names_reach_below`).
+- Still `U-` (shrunk, replay next): 15 and 165 (content back on Hearth
+  after its folder was deleted), 131 (an upload redone), 73 and 85 (a
+  mount root listed `no_longer_shared` at ""), 113 (two forms of one
+  name), 111 and 172 (as E39 and E40 by their listings, not replayed).
+- The external storage kind (the lead's item after the mutation run) is
+  not built: docs/sim.md lists the gap.
+- Next: merge model-fix 0322205 (`DeviceView::trash` a list; a folder's
+  birth time shown in the trace), the mutation table, the single run of
+  `missing-root-as-empty` with the new scenario, the external kind, notes
+  N6, N12, N13, N15, N18, N19, N29, N32.
+
 ## 2026-11-28, night: core-fix 9b22b91 merged; the device's monotonic clock, reboots, birth times, NFS (sim-fix)
 
 Merged core-fix through 9b22b91 (R44, R42's ignored names, R1's quiet day

@@ -6,6 +6,24 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-28: the simulator's three sets (review N22)
+
+How: `./runall.sh <tag>` in the simulator's output folder: the named
+corpus with both judges (`named --model`), the quick set (`quick --model
+--count 200 --shrink 0`) and determinism (`determinism --count 30
+--model`), release build, the capped container (4 CPUs), on the shared
+build server (load 36 to 48 on 64 cores during the runs). Wall time from
+start to end, waits of the load guard included. No budget of 7.9 covers
+the simulator; these are for planning runs and spotting a slowdown.
+
+| Tree | Named (430 scenarios) | Quick (200 seeds) | Determinism (30 seeds twice) | All three |
+| --- | --- | --- | --- | --- |
+| sim-fix 7bcae51 (the previous entry's run, a busier machine) | | | | 1,868 s |
+| sim-fix 7b2a348 | about 60 s (47,700 engine steps) | 543 s | 67 s | 675 s |
+
+The review measured on 6a7efbc: the corpus test 12 s in release, the
+whole hunt (408 runs, both judges) 158 s on one thread.
+
 ## 2026-11-27: missing, not yet confirmed
 
 How: crates/store/tests/budgets.rs (release, a million entries, the

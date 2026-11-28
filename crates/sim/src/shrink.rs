@@ -13,7 +13,9 @@
 //!   true: shrinking never returns something that does not fail.
 //! - `fails` is called at most `budget` times.
 //! - Every candidate is a well-formed scenario: ops are only removed or
-//!   simplified, devices and mounts only dropped when no op names them.
+//!   simplified, devices and mounts only dropped when no op names them (a
+//!   mount by its folder or any path below it), and a name made plain is
+//!   made plain in every path below it too.
 
 use crate::scenario::{Act, Expect, Fault, Op, Scenario, Side};
 
@@ -63,8 +65,12 @@ pub fn shrink(sc: &Scenario, mut fails: impl FnMut(&Scenario) -> bool, budget: u
             try_it(cand, &mut best, &mut spent);
         }
     }
-    // Mounts.
+    // Mounts no op names (review N26: a scenario that still acts on a
+    // share it no longer has would act on nothing and prove nothing).
     for i in (0..best.mounts.len()).rev() {
+        if names_path_under(&best, &best.mounts[i].path) {
+            continue;
+        }
         let mut cand = best.clone();
         cand.mounts.remove(i);
         try_it(cand, &mut best, &mut spent);
@@ -146,9 +152,60 @@ fn plain_names(sc: &Scenario, i: usize) -> Option<Scenario> {
         return None;
     }
     let plain = format!("p{i}");
-    let text = sc.to_text().replace(
-        &crate::scenario::quote(&path),
-        &crate::scenario::quote(&path.replace(&name, &plain)),
+    let new_path = match path.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{plain}"),
+        None => plain,
+    };
+    // The path itself and every path below it (review N26): `"a/b"` and
+    // `"a/b/...`, as the quoted text writes them.
+    let (old_q, new_q) = (
+        crate::scenario::quote(&path),
+        crate::scenario::quote(&new_path),
     );
+    let below = |q: &str| format!("{}/", &q[..q.len() - 1]);
+    let text = sc
+        .to_text()
+        .replace(&old_q, &new_q)
+        .replace(&below(&old_q), &below(&new_q));
     Scenario::parse(&text).ok()
+}
+
+/// Whether an op of `sc` names `top` or a path below it (as its quoted
+/// text does: the scenario format quotes every path).
+fn names_path_under(sc: &Scenario, top: &str) -> bool {
+    let q = crate::scenario::quote(top);
+    let below = format!("{}/", &q[..q.len() - 1]);
+    let text = sc.to_text();
+    let ops = text.split_once("\n---\n").map_or(text.as_str(), |(_, o)| o);
+    ops.contains(&q) || ops.contains(&below)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sc(text: &str) -> Scenario {
+        Scenario::parse(&format!("{}\n{text}", crate::scenario::HEADER)).expect("parses")
+    }
+
+    /// Review N26: a mount an op still names below its folder is kept,
+    /// and a name made plain is made plain in the paths below it too.
+    #[test]
+    fn a_named_mount_stays_and_plain_names_reach_below() {
+        let s = sc(
+            "seed 0\ndevice \"Lap\" ext4 +0\nmount \"Team\" trash=yes versions=no perms=31 at-start=yes\n---\n\
+             web mkdir \"Team/d\u{e9}\"\nweb create \"Team/d\u{e9}/f\" c1\nsettle\n",
+        );
+        // Every candidate that keeps all the ops "fails": the mount would be
+        // dropped if the shrinker did not see that an op names it.
+        let small = shrink(&s, |c| c.ops.len() == s.ops.len(), 50);
+        assert_eq!(small.mounts.len(), 1, "Team is named by the ops");
+        let plain = plain_names(&s, 0).expect("a name to make plain");
+        let text = plain.to_text();
+        assert!(
+            text.contains("\"Team/p0\"") && text.contains("\"Team/p0/f\""),
+            "{text}"
+        );
+        assert!(!text.contains('\u{e9}'), "{text}");
+    }
 }

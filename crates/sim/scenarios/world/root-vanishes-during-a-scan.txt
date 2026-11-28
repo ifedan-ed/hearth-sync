@@ -1,0 +1,26 @@
+# I6 (a missing root is never "the person deleted everything"): the root
+# goes in the middle of an engine step, after the step's own check of the
+# root, while the engine reads the tree (the watcher overflowed, so the
+# step scans). The scan meets a root that is not there and must take it
+# for a root away, never for folders whose contents were deleted: nothing
+# leaves Hearth, and when the root comes back everything syncs as before.
+# Written for the mutant `missing-root-as-empty`, which the root guard of
+# a step's start hid from every other scenario.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "d1"
+web create "d1/a.txt" c1
+web create "d1/b.txt" c2
+web create "c.txt" c3
+settle
+fault "Lap" root-vanish-at 3
+fault "Lap" watcher-overflow
+run 40
+fault "Lap" root-back
+settle
+expect hearth "d1/a.txt" file c1
+expect hearth "d1/b.txt" file c2
+expect hearth "c.txt" file c3
+expect device "Lap" "d1/a.txt" file c1

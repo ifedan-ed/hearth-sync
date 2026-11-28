@@ -288,6 +288,10 @@ pub enum Fault {
     Corrupt(u32),
     /// The root disappears.
     RootVanish,
+    /// The root disappears at the device's n-th disk call from now: in
+    /// the middle of an engine step, after the step's own check of the
+    /// root (a disk pulled while the engine reads it).
+    RootVanishAt(u32),
     /// It comes back.
     RootBack,
     /// An empty folder without the marker takes its place.
@@ -460,6 +464,7 @@ impl Fault {
             Fault::LoseAnswer(_) => "lose-answer",
             Fault::Crash(_) | Fault::CrashDbLost(_) => "crash",
             Fault::DiskFull(_) => "disk-full",
+            Fault::RootVanishAt(_) => "root-vanish-at",
             Fault::Corrupt(_) => "corrupt",
             Fault::PowerCut(_) => "power-cut",
             Fault::StoreCut(_) => "store-cut",
@@ -964,6 +969,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["reuse-number"] => Fault::ReuseNumber,
                 ["corrupt", n] => Fault::Corrupt(num(n)?),
                 ["root-vanish"] => Fault::RootVanish,
+                ["root-vanish-at", n] => Fault::RootVanishAt(num(n)?),
                 ["root-back"] => Fault::RootBack,
                 ["root-replaced"] => Fault::RootReplaced,
                 ["db-deleted"] => Fault::DbDeleted,
@@ -1121,6 +1127,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::ReuseNumber => format!("fault {d} reuse-number"),
                 Fault::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 Fault::RootVanish => format!("fault {d} root-vanish"),
+                Fault::RootVanishAt(n) => format!("fault {d} root-vanish-at {n}"),
                 Fault::RootBack => format!("fault {d} root-back"),
                 Fault::RootReplaced => format!("fault {d} root-replaced"),
                 Fault::DbDeleted => format!("fault {d} db-deleted"),

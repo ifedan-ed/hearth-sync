@@ -359,6 +359,9 @@ pub struct DiskFaults {
     /// The process dies at these calls (and every later call of the same
     /// step fails as if it never happened).
     pub kill_at: BTreeMap<u64, Death>,
+    /// The root vanishes at these calls (with the seed of the cut it is
+    /// for this disk): `fault root-vanish-at`.
+    pub vanish_at: BTreeMap<u64, u64>,
     /// The next item made takes the number of the item removed last
     /// (`fault reuse-number`), once.
     pub reuse_number: bool,
@@ -1392,6 +1395,10 @@ impl SimDisk {
                 Death::PowerCut => "power-cut",
             });
             return Err(FsError::Io(KILLED.into()));
+        }
+        if let Some(seed) = self.faults.vanish_at.remove(&self.calls) {
+            let _ = self.root_vanish(&mut SimRng::new(seed));
+            self.fired.push("root-vanish-at");
         }
         if self.root_state == RootState::Missing {
             return Err(FsError::RootUnavailable);

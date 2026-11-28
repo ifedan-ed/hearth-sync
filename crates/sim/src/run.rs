@@ -357,6 +357,10 @@ struct Device {
     /// The next death of its process takes the database with it
     /// (`fault crash-db-lost`).
     lose_database_at_death: bool,
+    /// The paths a standing `deny` covers (as the scenario gave them): when
+    /// a settle lifts it, the watcher reports the change of permissions
+    /// there, as inotify's `IN_ATTRIB` and its kin do.
+    denied_paths: Vec<String>,
     /// Joins Hearth carried out for this device while it was away, to be
     /// judged with its next step.
     joined: Vec<Logged>,
@@ -623,6 +627,7 @@ impl<'r> World<'r> {
                     quiet_watch: 0,
                     lost_database: false,
                     lose_database_at_death: false,
+                    denied_paths: Vec::new(),
                     joined: Vec::new(),
                     witness: Witness::default(),
                     armed: Vec::new(),
@@ -2545,6 +2550,7 @@ impl<'r> World<'r> {
                 dev.witness
                     .blocked(p, files_below(&dev.disk, p), judge::Blocked::Denied);
                 dev.disk.deny(keys);
+                dev.denied_paths.push(p.clone());
             }
             Fault::InUse(p) => {
                 let keys = path_keys(&dev.disk, p);
@@ -2587,6 +2593,12 @@ impl<'r> World<'r> {
                 self.observe(d);
             }
             Fault::ReuseNumber => dev.disk.faults.reuse_number = true,
+            Fault::RootVanishAt(n) => {
+                // The cut is this disk's power cut whenever it comes.
+                dev.witness.disk_cut();
+                let seed = dev.random.draw();
+                dev.disk.faults.vanish_at.insert(disk_at(*n), seed);
+            }
             Fault::RootVanish => {
                 dev.witness.disk_cut();
                 let line = dev.disk.root_vanish(&mut dev.random);
@@ -2722,6 +2734,38 @@ impl<'r> World<'r> {
 
     // ----- settling ---------------------------------------------------------
 
+    /// What a settle lifts on every device: the disk's denials and files
+    /// held open, Hearth's refusals of the device, the lack of network.
+    fn lift_device_conditions(&mut self) {
+        for dev in &mut self.devices {
+            dev.disk.faults.denied.clear();
+            dev.disk.faults.in_use.clear();
+            // Permissions given back are a change the disk reports (the
+            // item's attributes changed); a file another program closes
+            // is not, and waits for the engine's own slow retry.
+            let lifted = std::mem::take(&mut dev.denied_paths);
+            if let Some(e) = dev.engine.as_mut() {
+                for p in lifted {
+                    e.notify(Event::FolderChanged(
+                        lp(&p).parent().unwrap_or_else(LocalPath::root),
+                    ));
+                }
+            }
+            dev.link.faults.refused = None;
+            // The network returns: the one case in which settling tells an
+            // engine that the network changed. An engine whose network
+            // never left is told nothing (R25: no event the trace does
+            // not record; finding 17b of the review).
+            if std::mem::take(&mut dev.link.faults.offline)
+                && let Some(e) = dev.engine.as_mut()
+            {
+                e.notify(Event::NetworkChanged);
+            }
+            dev.quiet = false;
+            dev.waited = false;
+        }
+    }
+
     /// Standing conditions are lifted, everything settles; then
     /// convergence and quiet are judged. Numbered faults stay armed: one
     /// that has not happened yet happens while settling, or is reported.
@@ -2739,22 +2783,7 @@ impl<'r> World<'r> {
                 self.time.advance_to(due.saturating_mul(1000));
             }
         }
-        for dev in &mut self.devices {
-            dev.disk.faults.denied.clear();
-            dev.disk.faults.in_use.clear();
-            dev.link.faults.refused = None;
-            // The network returns: the one case in which settling tells an
-            // engine that the network changed. An engine whose network
-            // never left is told nothing (R25: no event the trace does
-            // not record; finding 17b of the review).
-            if std::mem::take(&mut dev.link.faults.offline)
-                && let Some(e) = dev.engine.as_mut()
-            {
-                e.notify(Event::NetworkChanged);
-            }
-            dev.quiet = false;
-            dev.waited = false;
-        }
+        self.lift_device_conditions();
         let start = self.tick;
         self.settle_tally.clear();
         for dev in &mut self.devices {
