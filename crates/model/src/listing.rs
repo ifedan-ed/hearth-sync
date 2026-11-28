@@ -245,6 +245,15 @@ impl History {
                 .filter(|mount| !after.server.mounts.contains_key(*mount))
                 .map(|mount| nfc_path(mount)),
         );
+        // A file is in use only while the disk has a file at that path
+        // (the person may delete it or make it a folder; 3.10 speaks of
+        // the file the disk reports).
+        self.in_use.retain(|(device, path), _| {
+            after
+                .devices
+                .get(device)
+                .is_some_and(|d| has_file(&d.tree, path))
+        });
         match event {
             Event::Admin(AdminOp::Refuse { path, code }) => {
                 self.refused.insert((nfc_path(path), code.clone()));
@@ -274,13 +283,11 @@ impl History {
                 fault: FaultOp::InUse(path),
             } => {
                 let path = nfc_path(path);
-                let a_file = before.devices.get(device).is_some_and(|d| {
-                    d.tree
-                        .entries
-                        .iter()
-                        .any(|(p, k)| nfc_path(p) == path && !k.is_folder())
-                });
-                if a_file {
+                if before
+                    .devices
+                    .get(device)
+                    .is_some_and(|d| has_file(&d.tree, &path))
+                {
                     self.in_use.insert((device.clone(), path), 0);
                 }
             }
@@ -425,6 +432,15 @@ impl History {
             .iter()
             .any(|(d, p)| d == device && is_within(path, p))
     }
+}
+
+/// Whether `disk` has a file at `path` (NFC): what a fault "in use" can
+/// be about (sync.md 3.10).
+#[must_use]
+pub fn has_file(disk: &PathTree, path: &str) -> bool {
+    disk.entries
+        .iter()
+        .any(|(p, k)| nfc_path(p) == path && !k.is_folder())
 }
 
 /// The listings of one device at one moment, read once.

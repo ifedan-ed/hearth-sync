@@ -5664,6 +5664,7 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
             versions: true,
             perms: perms::ALL,
             epoch: String::new(),
+            kind: "share".into(),
         };
         let mounts = BTreeMap::from([(String::new(), mv.clone()), ("Team".to_string(), mv)]);
         let dev = |(tree, synced, paused): (&[(String, Kind)], &Rows, bool)| DeviceView {
@@ -6184,6 +6185,54 @@ web create "Club/n2" c5
 fault "Phone-1" offline
 "Desk" rename "Club/n2" "Club/n3"
 fault "Phone-1" in-use "Club/n3"
+settle
+"#,
+    );
+}
+
+/// Seeds 2175 and 2774 of the run with files in use (checker and
+/// stand-in, found with the review's finding 11). 2175: the web renamed
+/// `d3` to `D3` while Lap was away; `D3/n2` was made in use on Lap,
+/// whose ext4 disk has `d3/n2`, no file at that path; the checker still
+/// watched the path, and called the download into `D3/n2` after the
+/// folder's move a write into a file in use. 2774: Lap's person made the
+/// file in use a folder; the stand-in still held the path back and the
+/// listing outlived the file. A file is in use only while the disk has a
+/// file at that path, in the checker and the stand-in alike
+/// (`listing::has_file`).
+#[test]
+fn seed_2175_a_path_without_a_file_on_the_disk_is_not_in_use() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 2175
+device "Lap" ext4 +3600
+device "Desk" fat +46800
+---
+web mkdir "d3"
+web create "d3/n2" c5
+fault "Lap" offline
+web rename "d3" "D3"
+fault "Lap" in-use "D3/n2"
+"Desk" edit "D3/n2" c12
+settle
+"#,
+    );
+}
+
+#[test]
+fn seed_2774_a_file_in_use_its_person_made_a_folder_is_in_use_no_more() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 2774
+device "Lap" ext4 +19800
+device "Desk" ntfs +46800
+---
+web mkdir "d2"
+web create "d2/n2" c2
+fault "Lap" in-use "d2/n2"
+"Desk" delete "d2/n2"
+"Desk" create "d2/n2" c5
+"Lap" retype "d2/n2" c6
 settle
 "#,
     );

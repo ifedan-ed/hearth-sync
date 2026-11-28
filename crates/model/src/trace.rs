@@ -144,6 +144,11 @@ pub struct MountView {
     pub versions: bool,
     /// Rights bits.
     pub perms: u8,
+    /// The storage's kind, as the contract's mounts answer gives it
+    /// (sync-api 4: `home`, `share`, `team`, `library`, `external`,
+    /// `remote`). Plan 4.3 judges a move between mounts by it (Hearth main
+    /// 79c1a8ac); never read from `trash` or `versions` (the lead).
+    pub kind: String,
     /// The present epoch of the mount's storage (sync-api 4 and 6.8): a
     /// value that names the storage and its past together. In a trace
     /// each mount is one storage; a restore gives every storage a new

@@ -213,7 +213,133 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_mass_change(trace, cfg));
     out.extend(check_one_disk_change_per_step(trace));
     out.extend(check_in_use(trace));
+    out.extend(check_moves_between_mounts(trace));
     out.extend(crate::outcome::check_outcomes(trace));
+    out
+}
+
+/// Plan 4.3 (Hearth main 79c1a8ac): "Inside the primary store (home, team
+/// folders, shares) a move across a mount boundary is one move by id,
+/// carrying both mounts' epochs, so the item keeps its id, shares and
+/// versions (3.4; the contract's 9.5). Only to or from external storage
+/// is it a copy and a delete, by hash." A mount is external storage only
+/// by its contract kind, `external` or `remote` (`MountView::kind`),
+/// never by its `trash` or `versions` (the lead's ruling). Checked at
+/// every write Hearth carried out:
+/// - a move whose source and target are in two mounts of the primary
+///   store names both mounts' epochs, where the device sends epochs at
+///   all (contract (l));
+/// - a move by id to or from external storage is reported: there it is a
+///   copy and a delete;
+/// - an entry the device's person moved across two mounts of the primary
+///   store since the last settled point (the synced rows at and below the
+///   item's old place) is not deleted on Hearth by that device while that
+///   mount is there: the move by id was due. (A later delete or change of
+///   kind by that person ends this for the device.)
+#[must_use]
+pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // Per device, the entries its person moved across primary mounts,
+    // each with the mount it went to.
+    let mut moved: BTreeMap<String, BTreeMap<EntryId, String>> = BTreeMap::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let before = trace.before(i);
+        let mount = |p: &str| {
+            before
+                .server
+                .mount_of(&nfc_path(p))
+                .map(|(m, v)| (m.clone(), v.clone()))
+        };
+        match &step.event {
+            Event::Settled => moved.clear(),
+            Event::Person {
+                side: Side::Device(d),
+                act: Act::Rename { from, to },
+                applied: true,
+            } => {
+                if let (Some((a, va)), Some((b, vb))) = (mount(from), mount(to))
+                    && a != b
+                    && !crate::scenario::is_external_kind(&va.kind)
+                    && !crate::scenario::is_external_kind(&vb.kind)
+                    && let Some(dv) = before.device(d)
+                {
+                    let from = nfc_path(from);
+                    let ids = dv
+                        .synced
+                        .ids
+                        .iter()
+                        .filter(|(p, _)| is_within(p, &from))
+                        .map(|(_, id)| (*id, b.clone()));
+                    moved.entry(d.clone()).or_default().extend(ids);
+                }
+            }
+            Event::Person {
+                side: Side::Device(d),
+                act: Act::Delete { .. } | Act::Retype { .. },
+                applied: true,
+            } => {
+                moved.remove(d);
+            }
+            _ => {}
+        }
+        let Some((device, w)) = carried_write(&step.event) else {
+            continue;
+        };
+        match &w.op {
+            WriteOp::Move(dest) => {
+                let (Some((a, va)), Some((b, vb))) = (mount(&w.path), mount(dest)) else {
+                    continue;
+                };
+                // (Moving a mount's own folder renames the mount, R30.)
+                if a == b || nfc_path(&w.path) == a {
+                    continue;
+                }
+                if crate::scenario::is_external_kind(&va.kind)
+                    || crate::scenario::is_external_kind(&vb.kind)
+                {
+                    out.push(violation(
+                        Guarantee::I3,
+                        i,
+                        Some(device),
+                        Some(&w.path),
+                        "a move to or from external storage is a copy and a delete, by hash (plan 4.3)".into(),
+                        format!("a move by id from mount {a:?} ({}) to {b:?} ({})", va.kind, vb.kind),
+                    ));
+                } else if let Some(epochs) = &w.epochs
+                    && !(epochs.contains(&va.epoch) && epochs.contains(&vb.epoch))
+                {
+                    out.push(violation(
+                        Guarantee::I3,
+                        i,
+                        Some(device),
+                        Some(&w.path),
+                        "a move between two mounts of the primary store carries both mounts' epochs (plan 4.3)".into(),
+                        format!("epochs {epochs:?}, the mounts' {:?} and {:?}", va.epoch, vb.epoch),
+                    ));
+                }
+            }
+            WriteOp::DeleteFile | WriteOp::DeleteFolder => {
+                // (Not where the mount it went to has left since: the item
+                // is then out of sync, and its delete on Hearth is R6's.)
+                if let Some(id) = w.entry
+                    && moved
+                        .get(device)
+                        .and_then(|m| m.get(&id))
+                        .is_some_and(|to| before.server.mounts.contains_key(to))
+                {
+                    out.push(violation(
+                        Guarantee::I3,
+                        i,
+                        Some(device),
+                        Some(&w.path),
+                        "a move between two mounts of the primary store is one move by id, so the item keeps its id, shares and versions (plan 4.3)".into(),
+                        format!("entry {id}, which its person moved to another mount, deleted on Hearth"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
     out
 }
 
@@ -230,11 +356,20 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
     let mut in_use: BTreeSet<(String, String)> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
+            // Only a file the disk has can be in use, and only while it
+            // has it ([`crate::listing::has_file`]).
             Event::Fault {
                 device,
                 fault: FaultOp::InUse(path),
             } => {
-                in_use.insert((device.clone(), nfc_path(path)));
+                let path = nfc_path(path);
+                if trace
+                    .before(i)
+                    .device(device)
+                    .is_some_and(|d| crate::listing::has_file(&d.tree, &path))
+                {
+                    in_use.insert((device.clone(), path));
+                }
             }
             Event::Fault {
                 device,
@@ -273,6 +408,11 @@ pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
             }
             _ => {}
         }
+        in_use.retain(|(device, path)| {
+            step.after
+                .device(device)
+                .is_some_and(|d| crate::listing::has_file(&d.tree, path))
+        });
     }
     out
 }

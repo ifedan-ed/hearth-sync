@@ -264,6 +264,8 @@ struct Dev {
 #[derive(Debug, Clone)]
 struct Mount {
     path: String,
+    /// The contract's kind (sync-api 4).
+    kind: String,
     trash: bool,
     versions: bool,
     perms: u8,
@@ -342,6 +344,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
             .iter()
             .map(|m| Mount {
                 path: m.path.clone(),
+                kind: m.kind.clone(),
                 trash: m.trash,
                 versions: m.versions,
                 perms: m.perms,
@@ -463,6 +466,7 @@ impl World {
                 versions: true,
                 perms: perms::ALL,
                 epoch: self.epoch_of(""),
+                kind: "home".into(),
             },
         );
         for m in self.mounts.iter().filter(|m| m.present) {
@@ -473,6 +477,7 @@ impl World {
                     versions: m.versions,
                     perms: m.perms,
                     epoch: self.epoch_of(&m.path),
+                    kind: m.kind.clone(),
                 },
             );
         }
@@ -1360,6 +1365,16 @@ impl World {
                 name,
                 EngineAction::Disk("took a departed share away".into()),
             );
+        }
+        // A file is in use only while the disk has it (3.10): the person
+        // may have deleted it or made it a folder.
+        if let Some(d) = self.devs.get_mut(name) {
+            let disk = d.tree.to_paths();
+            d.in_use.retain(|p, _| {
+                disk.entries
+                    .iter()
+                    .any(|(q, k)| nfc(q) == *p && !k.is_folder())
+            });
         }
         self.forget_identities(name);
         self.base_at_current_place(name);

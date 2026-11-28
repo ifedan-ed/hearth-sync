@@ -1005,7 +1005,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             Event::Fault {
                 device,
                 fault: FaultOp::InUse(path),
-            } => {
+            } if before
+                .device(device)
+                .is_some_and(|d| crate::listing::has_file(&d.tree, &nfc_path(path))) =>
+            {
                 in_use
                     .entry(device.clone())
                     .or_default()
@@ -1399,7 +1402,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             if let Some(paths) = denied.get(device) {
                 pending.extend(changes.under(paths));
             }
-            if let Some(paths) = in_use.get(device) {
+            if let Some(paths) = in_use.get_mut(device) {
+                // (Only while the disk has the file: 3.10.)
+                if let Some(d) = step.after.device(device) {
+                    paths.retain(|p| crate::listing::has_file(&d.tree, p));
+                }
                 pending.extend(changes.under(paths));
             }
             waiting.extend(pending.values().map(|h| (*h).clone()));
@@ -2013,6 +2020,7 @@ mod tests {
                 versions: true,
                 perms: perms::ALL,
                 epoch: "e0".into(),
+                kind: "home".into(),
             },
         );
         Snapshot {

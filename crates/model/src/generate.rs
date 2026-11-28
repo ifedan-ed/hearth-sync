@@ -165,11 +165,12 @@ struct Gen {
     /// it left every scenario without one as it was (the seed archive's
     /// numbers keep their scenarios).
     second: Rng,
-    /// A stream of its own for the files in use (sync.md 3.10), so that
-    /// adding them left every other scenario as it was.
-    in_use: Rng,
+    /// A stream of its own for what came after the second mount (the
+    /// mounts' kinds, plan 4.3; files in use, sync.md 3.10), so that
+    /// adding them left every other choice of a scenario as it was.
+    third: Rng,
     /// Files made in use in this round, (device, path): each ends before
-    /// the round's `settle` or lasts on, by a draw of `in_use`.
+    /// the round's `settle` or lasts on, by a draw of `third`.
     in_use_now: Vec<(String, String)>,
     /// Roots made to vanish in this round, to come back before the next
     /// `settle` (seed 2552: a mass pattern's own settle came while a root
@@ -198,7 +199,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         devices: Vec::new(),
         mounts: Vec::new(),
         second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
-        in_use: Rng::new(seed ^ 0x0001_15e0_f11e),
+        third: Rng::new(seed ^ 0x0001_15e0_f11e),
         in_use_now: Vec::new(),
         away: Vec::new(),
         offline_now: std::collections::BTreeSet::new(),
@@ -236,6 +237,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
             versions: g.rng.chance(70),
             perms: *g.rng.pick(&[31u8, 31, 1, 5]).unwrap_or(&31),
             at_start,
+            kind: g.kind(),
         });
         g.mounts.push((MOUNT.into(), at_start));
         if at_start {
@@ -250,6 +252,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
             versions: g.second.chance(70),
             perms: *g.second.pick(&[31u8, 31, 1, 5]).unwrap_or(&31),
             at_start,
+            kind: g.kind(),
         });
         g.mounts.push((SECOND_MOUNT.into(), at_start));
         if at_start {
@@ -360,6 +363,19 @@ impl Gen {
     }
 
     /// An existing item to act on.
+    /// A mount's kind, from a stream of its own: a share or a team
+    /// folder of the primary store. External and remote storage are not
+    /// generated: the stand-in does not play their copy and delete (plan
+    /// 4.3), which the checker's unit tests show on traces by hand.
+    fn kind(&mut self) -> String {
+        if self.third.chance(50) {
+            "share"
+        } else {
+            "team"
+        }
+        .to_string()
+    }
+
     fn existing(&mut self, folders: bool) -> Option<String> {
         let all = self.paths(folders);
         self.rng.pick(&all).cloned()
@@ -472,7 +488,7 @@ impl Gen {
         // other half it stays in use to the end of the run, and the
         // settle finds it listed.
         for (d, path) in std::mem::take(&mut self.in_use_now) {
-            if self.in_use.chance(50) {
+            if self.third.chance(50) {
                 self.fault(&d, FaultOp::InUseEnd(path));
             }
         }
@@ -796,9 +812,9 @@ impl Gen {
                 // Now and then a file of the device is in use by another
                 // program (3.10; 7.3: "a file locked by another program"),
                 // from a stream of its own.
-                if self.in_use.chance(15) {
+                if self.third.chance(15) {
                     let files = self.paths(false);
-                    if let Some(path) = self.in_use.pick(&files).cloned() {
+                    if let Some(path) = self.third.pick(&files).cloned() {
                         self.fault(&d, FaultOp::InUse(path.clone()));
                         self.in_use_now.push((d, path));
                     }
