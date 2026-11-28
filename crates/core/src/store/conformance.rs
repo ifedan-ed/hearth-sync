@@ -404,6 +404,12 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
     assert_eq!(s.ops().unwrap(), vec![op(10, 3), op(11, 4)]);
     assert_eq!(s.transfer(OpId(10)).unwrap().unwrap().total, u64::MAX >> 1);
     assert_eq!(s.problems().unwrap().len(), 2);
+    // One by its key, each as the whole list holds it; another subject
+    // has none.
+    for p in s.problems().unwrap() {
+        assert_eq!(s.problem(&p.subject).unwrap(), Some(p));
+    }
+    assert_eq!(s.problem(&Subject::Node(NodeId(999))).unwrap(), None);
     assert_eq!(s.recovered().unwrap().len(), 1);
     assert_eq!(s.conflicts().unwrap().len(), 1);
     assert_eq!(s.dirty(None, 10).unwrap(), vec![NodeId(2), NodeId(4)]);
@@ -592,6 +598,7 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
     assert!(s.node_by_remote(&RemoteId("r4".into())).unwrap().is_none());
     assert!(s.dirty(None, 10).unwrap().is_empty());
     assert!(s.problems().unwrap().is_empty());
+    assert_eq!(s.problem(&Subject::Node(NodeId(4))).unwrap(), None);
     assert_eq!(s.local_children(NodeId(2)).unwrap(), vec![NodeId(3)]);
     assert!(check_consistency(&s).unwrap().is_empty());
 }

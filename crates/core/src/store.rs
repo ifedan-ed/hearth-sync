@@ -293,6 +293,9 @@ pub trait Store {
     fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>>;
     /// Every problem.
     fn problems(&self) -> StoreResult<Vec<ProblemRow>>;
+    /// The problem of one subject, by its key (review note 30: listing an
+    /// item reads one row, not every one).
+    fn problem(&self, subject: &Subject) -> StoreResult<Option<ProblemRow>>;
     /// Every recovered file's record.
     fn recovered(&self) -> StoreResult<Vec<RecoveredRow>>;
     /// Every recorded conflict copy.

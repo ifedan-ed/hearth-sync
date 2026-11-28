@@ -1037,11 +1037,7 @@ impl<S: Store> Engine<S> {
         reason: String,
         now: i64,
     ) -> EngineResult<Write> {
-        let old = self
-            .store
-            .problems()?
-            .into_iter()
-            .find(|p| p.subject == subject);
+        let old = self.store.problem(&subject)?;
         if let Subject::Node(n) = &subject {
             self.with_problem.insert(*n);
         }

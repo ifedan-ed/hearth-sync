@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 30, a problem read by its key (core-fix)
+
+- Review b366666, note 30 (speed), its second half: `problem_write` read
+  every problem row to find the one of its subject, once per item
+  listed. It now reads that one by its key (`Store::problem`, a lookup in
+  both stores). The conformance suite checks it against `problems()`.
+  The first half (the first sync of a million entries over its budget,
+  `step` reading the journal several times) is measured with the final
+  proof (docs/performance.md).
+
+For the owners of crates/sim (and anyone wrapping a `Store`): the
+`Store` trait gains `problem(&Subject) -> StoreResult<Option<ProblemRow>>`;
+a wrapper such as `SimStore` delegates it.
+
 ## 2026-11-28, night: note 26, an unchecked download after a power cut (core-fix)
 
 - Review b366666, note 26: a download records its progress after each
