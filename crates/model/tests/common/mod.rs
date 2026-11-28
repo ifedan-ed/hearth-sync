@@ -2444,6 +2444,12 @@ impl World {
         holders: &BTreeSet<NodeId>,
     ) {
         let volume = dev.ctx.volume;
+        // An item made to keep its name here holds that name in turn:
+        // what the round meant to put there waits too (seed 16134: a
+        // rotation of three names seen from a device that denies one of
+        // them; Hearth's newcomer at the name the second item keeps was
+        // put on top of it).
+        let mut holders = holders.clone();
         // Each pass makes one more item wait or stay; the bound guards
         // against a fault of this stand-in.
         for _ in 0..=s.device.nodes.len() {
@@ -2460,6 +2466,7 @@ impl World {
                 .then_some(*id)
             });
             let Some(id) = clash else { return };
+            holders.insert(id);
             let hearth = s.server.path(id).map(|p| p.join("/"));
             let Some(here) = dev.tree.get(id).cloned() else {
                 // Not here yet: it stays on Hearth, with all it holds.

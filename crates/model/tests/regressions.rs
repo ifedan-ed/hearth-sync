@@ -5033,3 +5033,51 @@ fn seed_13984_companion_the_second_spelling_on_hearth_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// Seed 16134 (the stand-in panicked: two items at one name on a FAT
+/// disk; the review of 2026-11-28, finding 1). A stand-in fault. Lap
+/// rotated three names offline (R53), through `d1/n4`, a place Desk's
+/// disk denies. On Desk the file Hearth moved to `n4` stays where it is
+/// (`denied`), so the file Hearth moved onto that one's name keeps its
+/// own name here, `n2` (R10, R42); and Hearth's file now at `n2` was put
+/// on top of it. An item made to keep its name holds that name in turn
+/// (`keep_places_of_holders`), as on Hearth's side since seed 2844:
+/// Hearth's newcomer waits there, listed `name_clash`.
+const SEED_16134: &str = r#"hearth-sync-scenario 1
+seed 16134
+device "Lap" apfs +0
+device "Desk" fat +0
+---
+web mkdir "d1"
+web create "d1/n2" c4
+web create "d1/n3" c5
+fault "Desk" offline
+web create "d1/n4" c6
+fault "Desk" deny "d1/n4"
+web rename "d1/n3" "d1/n5"
+fault "Lap" offline
+"Lap" rename "d1/n5" "d1/n6"
+"Lap" rename "d1/n2" "d1/n5"
+"Lap" rename "d1/n4" "d1/n2"
+"Lap" rename "d1/n6" "d1/n4"
+settle
+"#;
+
+#[test]
+fn seed_16134_a_rotation_through_a_denied_place_keeps_one_item_per_name() {
+    passes_text(SEED_16134);
+    let sc = Scenario::parse(SEED_16134).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    let desk = last.device("Desk").expect("Desk");
+    // Desk keeps both its files where its disk has them, and Hearth's
+    // file at `n2` waits on Hearth for the name.
+    assert_eq!(desk.tree.hash_at("d1/n2").map(String::as_str), Some("c4"));
+    assert_eq!(desk.tree.hash_at("d1/n5").map(String::as_str), Some("c5"));
+    assert_eq!(
+        desk.listed
+            .get(&hearth_sync_model::trace::ListedAt::Hearth("d1/n2".into()))
+            .map(String::as_str),
+        Some("name_clash")
+    );
+}
