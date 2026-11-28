@@ -273,6 +273,11 @@ pub struct Logged {
     /// Hearth as this request left it, when the link takes pictures
     /// (`Link::pictures`, for a recorder).
     pub after: Option<Rc<Picture>>,
+    /// The device's sync root was not there when the request was sent
+    /// (`Link::root_away`): within one engine step, the requests sent
+    /// after the root went (`fault root-vanish-at`). False for the
+    /// records of Hearth's own acts.
+    pub root_away: bool,
 }
 
 /// One file content a write takes out of Hearth's current files.
@@ -321,6 +326,7 @@ impl Logged {
             accepted: false,
             outcome: Outcome::Done,
             after: Some(Rc::new(after)),
+            root_away: false,
         }
     }
 
@@ -362,6 +368,7 @@ impl Logged {
             accepted: false,
             outcome: Outcome::AnswerLost,
             after: Some(Rc::new(j.after.clone())),
+            root_away: false,
         }
     }
 }
@@ -388,6 +395,11 @@ pub struct Link {
     /// (`Logged::after`): set when a recorder wants it, off otherwise (a
     /// picture per request costs a walk of Hearth's tree).
     pub pictures: bool,
+    /// Whether the device's sync root is away, as its disk keeps it
+    /// (`SimDisk::root_away_flag`; the runner hands it over): read into
+    /// each request's record as it is sent. A link of its own (a test)
+    /// has a root that never goes.
+    pub root_away: Rc<Cell<bool>>,
     fired: Vec<&'static str>,
     sessions: BTreeSet<String>,
     seen_etags: BTreeSet<(RemoteId, Etag)>,
@@ -452,6 +464,7 @@ impl Link {
             i3: Vec::new(),
             misannounced: Vec::new(),
             pictures: false,
+            root_away: Rc::new(Cell::new(false)),
         }
     }
 
@@ -844,6 +857,7 @@ impl Link {
             accepted: false,
             outcome: Outcome::Failed,
             after: None,
+            root_away: self.root_away.get(),
         };
         // What left Hearth for good before this request is not its doing.
         let _ = self.hearth.borrow_mut().take_gone_for_good();

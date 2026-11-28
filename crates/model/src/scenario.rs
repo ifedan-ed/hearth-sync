@@ -256,6 +256,14 @@ pub enum FaultOp {
     Corrupt(u32),
     /// The sync root disappears (unplugged disk, unmounted share).
     RootVanish,
+    /// The sync root disappears inside one of the device's engine steps,
+    /// after that step found it present: during the scanner's read (the
+    /// simulator's `root-vanish-at`, which counts disk calls; the model's
+    /// stand-in counts its engine steps from here, and the root goes in
+    /// the n-th). The trace shows it as an engine step that begins with
+    /// the root present and ends with it missing. I6: nothing the engine
+    /// read before is dropped from its local picture for it.
+    RootVanishAt(u32),
     /// It comes back as it was.
     RootBack,
     /// An empty folder without the root marker takes its place.
@@ -267,6 +275,15 @@ pub enum FaultOp {
     /// a phone's app storage; sync.md 3.7). It lasts to the end of the
     /// run: a `settle` does not bring a trash back.
     NoTrash,
+    /// Right after the engine's n-th move of a file of this device to its
+    /// temporary name (to take it away or replace it, sync.md 3.7 steps 4
+    /// and 5), a program that holds the file open writes this content
+    /// into it there, before the engine's compare (the simulator's
+    /// `edit-after-rename`). The content is the person's from the moment
+    /// the fault is set: I1 and I2 judge it as a saved file of this
+    /// device. The compare must find it and keep it (3.7: back to its
+    /// name, or a conflict copy).
+    EditAfterRename(u32, String),
     /// Hearth is restored from its backup (as `admin restore`) after the
     /// device's next round is planned and before its first write of that
     /// round arrives: the write was planned in a past the restore took
@@ -516,6 +533,8 @@ pub fn op_text(op: &Op) -> String {
                 FaultOp::Skew(s) => format!("fault {d} skew {s:+}"),
                 FaultOp::Corrupt(n) => format!("fault {d} corrupt {n}"),
                 FaultOp::RootVanish => format!("fault {d} root-vanish"),
+                FaultOp::RootVanishAt(n) => format!("fault {d} root-vanish-at {n}"),
+                FaultOp::EditAfterRename(n, c) => format!("fault {d} edit-after-rename {n} {c}"),
                 FaultOp::RootBack => format!("fault {d} root-back"),
                 FaultOp::RootReplaced => format!("fault {d} root-replaced"),
                 FaultOp::DbDeleted => format!("fault {d} db-deleted"),
@@ -655,6 +674,8 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
                 ["skew", s] => FaultOp::Skew(s.parse().map_err(|_| format!("bad skew {s:?}"))?),
                 ["corrupt", n] => FaultOp::Corrupt(num(n)?),
                 ["root-vanish"] => FaultOp::RootVanish,
+                ["root-vanish-at", n] => FaultOp::RootVanishAt(num(n)?),
+                ["edit-after-rename", n, c] => FaultOp::EditAfterRename(num(n)?, (*c).to_string()),
                 ["root-back"] => FaultOp::RootBack,
                 ["root-replaced"] => FaultOp::RootReplaced,
                 ["db-deleted"] => FaultOp::DbDeleted,

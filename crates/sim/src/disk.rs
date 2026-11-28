@@ -32,6 +32,11 @@
 //!   kept later one leaves zeros in the file).
 //! - The root vanishing or being replaced is a power cut for this disk
 //!   first: pulling a disk flushes nothing.
+//! - `root_away` holds whether the root is anything but present, at every
+//!   moment: every change of `root_state` goes through `set_root`. The
+//!   device's link reads it as each request is sent, so a request made
+//!   after the root went inside one engine step (`fault root-vanish-at`)
+//!   is known as one (`link::Logged::root_away`).
 //! - Every item has a number that stays with it across renames; on ext4 a
 //!   freed number is given again to the next new item (inode reuse), so
 //!   an engine that trusts a file id alone is caught (docs/sync.md 3.4).
@@ -375,7 +380,8 @@ pub struct DiskFaults {
     /// these bytes between two reads of it by the engine.
     pub change_during_read: Option<(Vec<Vec<u8>>, Vec<u8>)>,
     /// `fault edit-after-rename <n> <content>`: right after the engine's
-    /// n-th rename of a file from now, a program that holds the file open
+    /// n-th move of a file from a real name to one of its own places (by
+    /// rename or exchange) from now, a program that holds the file open
     /// writes these bytes into it, at its new name (the engine's temporary
     /// name, between the move and the compare: I2, R52). The count left.
     pub edit_after_rename: Option<(u32, Vec<u8>)>,
@@ -432,6 +438,9 @@ pub struct SimDisk {
     last_freed: Option<u64>,
     next_ino: u64,
     root_state: RootState,
+    /// Whether the root is anything but present now, shared with the
+    /// device's link (`root_away_flag`); kept by `set_root`.
+    root_away: Rc<Cell<bool>>,
     /// The volume while the root is replaced or missing.
     stashed: Option<Volume>,
     clock: Rc<SimClock>,
@@ -505,6 +514,7 @@ impl SimDisk {
             last_freed: None,
             next_ino: 2,
             root_state: RootState::Present,
+            root_away: Rc::new(Cell::new(false)),
             stashed: None,
             clock,
             faults: DiskFaults::default(),
@@ -535,6 +545,22 @@ impl SimDisk {
     #[must_use]
     pub fn root_state(&self) -> RootState {
         self.root_state
+    }
+
+    /// Whether the root is anything but present, as a flag that follows
+    /// every change of it: the device's link reads it as each request is
+    /// sent (`link::Link::root_away`), which tells the requests an engine
+    /// step made before its root went from those made after.
+    #[must_use]
+    pub fn root_away_flag(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.root_away)
+    }
+
+    /// The one place the root's state changes, so that the shared flag
+    /// always says the same.
+    fn set_root(&mut self, state: RootState) {
+        self.root_state = state;
+        self.root_away.set(state != RootState::Present);
     }
 
     /// The engine's calls so far (fault positions count these).
@@ -765,7 +791,7 @@ impl SimDisk {
     /// disk, then nothing answers. Returns the cut's line for the log.
     pub fn root_vanish(&mut self, rng: &mut SimRng) -> String {
         let line = self.leave(rng);
-        self.root_state = RootState::Missing;
+        self.set_root(RootState::Missing);
         line
     }
 
@@ -774,14 +800,14 @@ impl SimDisk {
     /// the volume that was there.
     pub fn root_replace(&mut self, rng: &mut SimRng) -> String {
         let line = self.leave(rng);
-        self.root_state = RootState::Replaced;
+        self.set_root(RootState::Replaced);
         line
     }
 
     /// Another volume with the same files answers at the root's path.
     pub fn volume_change(&mut self) {
         if self.root_state == RootState::Present {
-            self.root_state = RootState::OtherVolume;
+            self.set_root(RootState::OtherVolume);
         }
     }
 
@@ -792,7 +818,7 @@ impl SimDisk {
             self.durable = v;
             self.log.clear();
         }
-        self.root_state = RootState::Present;
+        self.set_root(RootState::Present);
     }
 
     /// The person accepts the folder found in the root's place as the
@@ -800,7 +826,7 @@ impl SimDisk {
     /// from this device.
     pub fn root_accept(&mut self) {
         self.stashed = None;
-        self.root_state = RootState::Present;
+        self.set_root(RootState::Present);
     }
 
     /// Cuts the present volume off and leaves an empty folder in its
@@ -1743,7 +1769,12 @@ impl Fs for SimDisk {
         self.enter(Some(from), Access::Change)?;
         self.enter_path_only(to)?;
         self.do_rename(from, to, By::Engine)?;
-        self.edit_after_a_rename(to);
+        // A file moved from a real name to one of the engine's places (to
+        // take it away or replace it, sync.md 3.7 steps 4 and 5) is what
+        // `edit-after-rename` writes into.
+        if !crate::judge::engine_path(from) && crate::judge::engine_path(to) {
+            self.edit_after_a_rename(to);
+        }
         Ok(())
     }
 
@@ -1770,6 +1801,14 @@ impl Fs for SimDisk {
             b_real: !crate::judge::engine_path(b),
             ctime_ns: self.clock.now_ns(),
         }));
+        // The file that was at a real name is now at the engine's place
+        // (a replace by exchange, sync.md 3.7 step 4): what
+        // `edit-after-rename` writes into.
+        match (crate::judge::engine_path(a), crate::judge::engine_path(b)) {
+            (false, true) => self.edit_after_a_rename(b),
+            (true, false) => self.edit_after_a_rename(a),
+            _ => {}
+        }
         Ok(())
     }
 
@@ -1937,9 +1976,11 @@ impl SimDisk {
         }
     }
 
-    /// The armed "edit after a rename" fault: counts the engine's renames
-    /// of files and, at the one it was armed for, writes into the file at
-    /// its new name as a program that held it open does (durably).
+    /// The armed "edit after a rename" fault: counts the engine's moves of
+    /// a file from a real name to one of its own places (a rename or an
+    /// exchange; the caller knows which) and, at the one it was armed for,
+    /// writes into the file at its new place as a program that held it
+    /// open does (durably), before the engine's compare.
     fn edit_after_a_rename(&mut self, to: &LocalPath) {
         if self.faults.edit_after_rename.is_none() || !self.is_file(to) {
             return;

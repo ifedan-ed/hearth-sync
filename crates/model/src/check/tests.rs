@@ -120,6 +120,7 @@ impl World {
                 .collect(),
             synced: with_ids(&self.synced),
             remote_view: with_ids(&self.hearth),
+            local_view: disk(&self.disk),
             root: self.root,
             online: true,
             paused: self.paused.map(str::to_string),

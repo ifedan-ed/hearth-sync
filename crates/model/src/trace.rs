@@ -217,6 +217,13 @@ pub struct DeviceView {
     /// The engine's view of Hearth (its remote tree, sync.md 1), by path,
     /// with Hearth's entry ids (R50).
     pub remote_view: Shared,
+    /// The engine's local tree (sync.md 1: "what it last saw on disk"),
+    /// by path as on disk, without ids. It changes only at that device's
+    /// engine steps. I6 reads it: a step that begins or ends with the
+    /// root not there must not drop from it what the disk still held
+    /// when the step began (a root that vanished during a scan is not
+    /// "the person deleted everything").
+    pub local_view: Shared,
     /// The root's state.
     pub root: RootState,
     /// The device has network.

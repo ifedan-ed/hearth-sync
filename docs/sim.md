@@ -454,9 +454,11 @@ words, which the model does not know:
     fault "<device>" root-vanish-at <n>     the root goes at the n-th disk call,
                                             inside a step after its root check
     fault "<device>" edit-after-rename <n> <content>
-                                            right after the engine's n-th rename
-                                            of a file, a program holding it open
-                                            writes into it at its new name
+                                            right after the engine's n-th move
+                                            of a file from a real name to one of
+                                            its own places (rename or exchange),
+                                            a program holding it open writes
+                                            into it there
     fault "<device>" watcher-overflow|watcher-miss
     fault "<device>" network-change         the host says the network changed
     fault "<device>" signed-out|revoked|client-refused|account-disabled|api-unsupported
@@ -741,7 +743,9 @@ should know:
   | `fault throttle`, `unavailable`, `draining` | `fault drop` | `Event::Fault(Drop)` |
   | `fault server-error` | `fault lose-answer` | `Event::Fault(LoseAnswer)` |
   | `fault bitrot` | `fault corrupt` | `Event::Fault(Corrupt)` |
-  | `fault in-use <path>` | `fault deny <path>` | `Event::Fault(Deny)` |
+  | `fault in-use <path>`, `in-use-end <path>` | the same | `Event::Fault(InUse)`, `Event::Fault(InUseEnd)` (a settle records an `in-use-end` for every file it closes); each refusal of the disk for that file is `EngineAction::DiskRefused` |
+  | `fault root-vanish-at <n>` | the same | `Event::Fault(RootVanishAt)` when armed; where the root goes, an engine step of its own that sends no request (`SimEvent::RootWent`, `EngineAction::Note("the sync root went")`): the device as the step found it, but for its disk, now out of sight, and the engine's local picture as the step left it (I6 judges that picture across this step); placed after the step's requests sent while the root was there and before those sent after it (each request's record says which: `Logged::root_away`) |
+  | `fault edit-after-rename <n> <content>` | the same | `Event::Fault(EditAfterRename)` when armed; the content in the device's `temporary` at the records of the engine step the program wrote it in, though that step put the file back at its name before it ended |
   | `fault network-change` | the same | `Event::Fault(NetworkChange)` |
   | `admin restore-by-hand` | `admin restore` | `Event::Admin(Restore)` where it is made, the epochs unchanged |
   | the guard's finding of a restore by hand (at a request or a restart, when it renews the epochs) | - | `SimEvent::RestoreFound`, the model's `Event::Admin(RestoreFound)` with Hearth as the finding left it; at a request it lands inside that device's engine step, the device shown as the step found it (the lead's ruling on MQ11) |
@@ -750,7 +754,7 @@ should know:
   | `fault reboot <s>`, `fault reuse-number` | left out | no event: a reboot shows as time passing without the device's `on_time`, a reused number as the disk's own doing |
   | a device on NFS | the model has no words (no volume without birth times) | the run is not judged by the model |
   | `run <n>`, `expect ...` | left out | no event |
-  | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `share-perms`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed` | the model has no words | the run is not judged by the model and is counted so |
+  | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `share-perms`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed`, `read-only` | the model has no words | the run is not judged by the model and is counted so |
 
 - Two of these could be first-class in the model if its author wants
   them judged: `admin backend-change` with `hash-all` (a file's bytes
@@ -774,6 +778,11 @@ should know:
   `EngineAction::Died`, after what the life that ended did in its last
   step and before a database lost with it (`crash-db-lost`). A run that
   passes a bound ends with `Event::Stuck`.
+- The engine's local picture (`DeviceView::local_view`, model-fix
+  396aae3): every node of the observation with a local picture whose
+  parents reach the root, by its path under the sync root
+  (`NodeView::local_path`), with the hash the engine recorded; read from
+  the observation, never from the disk.
 - Epochs (contract (l)). Every `Write` carries `epochs`, the
   `X-Hearth-Epoch` header the request carried as sent (`Logged::epochs`;
   a join after a 202 carries its finish's), never the engine's state; and

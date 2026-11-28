@@ -179,6 +179,14 @@ pub(crate) enum Mutant {
     /// I3 (R27, R50): replaces a file on Hearth with an upload alone,
     /// recording no write (an upload commits nothing).
     ReplacesByUploadAlone,
+    /// I6: a root that vanished during its scan is read as empty, and the
+    /// engine's local picture loses everything (the simulator's
+    /// `missing-root-as-empty`).
+    MissingRootAsEmpty,
+    /// I1, I2 (3.7 step 5): removes a file moved to its temporary name
+    /// without the compare, so a program's write into it there is lost
+    /// (the simulator's `local-delete-unchecked`).
+    RemovesTemporaryUnchecked,
 }
 
 /// A counter that survives between runs: what [`Mutant::NondeterministicLog`]
@@ -235,6 +243,17 @@ struct Dev {
     saved_tree: Option<IdTree>,
     skew: i64,
     remote_view: PathTree,
+    /// The engine's local tree as the trace shows it (sync.md 1: what it
+    /// last saw on disk): the disk at the end of each of its steps while
+    /// the root is there, unchanged while it is not.
+    local_view: PathTree,
+    /// `fault root-vanish-at <n>`: the engine steps of this device still
+    /// to go before the root goes inside a round's first step.
+    root_vanish_in: Option<u32>,
+    /// `fault edit-after-rename <n> <content>`: the moves of a file to its
+    /// temporary name still to go before the program's write, and what
+    /// it writes.
+    edit_after_rename: Option<(u32, String)>,
     /// Nodes kept on the device only ("<name> (no longer shared)").
     local_only: BTreeSet<NodeId>,
     /// Paths the device may not touch (a denied path).
@@ -501,6 +520,7 @@ impl World {
                         listed: d.listed.clone(),
                         synced: shared(prev.map(|p| &p.synced), d.synced_with_ids()),
                         remote_view: shared(prev.map(|p| &p.remote_view), d.remote_view.clone()),
+                        local_view: shared(prev.map(|p| &p.local_view), d.local_view.clone()),
                         root: d.root,
                         online: d.online,
                         paused: d.paused.clone(),
@@ -539,6 +559,15 @@ impl World {
     }
 
     fn engine(&mut self, device: &str, action: EngineAction) {
+        if let Some(d) = self.devs.get_mut(device) {
+            // What the engine sees of its disk at the end of its step.
+            if d.root == RootState::Present {
+                d.local_view = d.tree.to_paths();
+            }
+            if let Some(n) = d.root_vanish_in.as_mut() {
+                *n = n.saturating_sub(1);
+            }
+        }
         self.record(Event::Engine {
             device: device.to_string(),
             action,
@@ -711,6 +740,13 @@ impl World {
                     _ => false,
                 };
                 self.next_id = next;
+                // The checker ends a file's use at the first step where its
+                // path holds no file; so does the stand-in, at the person's
+                // own act (seed 2561: a file in use moved away, another
+                // moved to its path offline, is not the file in use).
+                if applied && let Some(d) = self.devs.get_mut(name) {
+                    d.let_go_of_files_gone();
+                }
                 // What the person moves out of a departed share's folder is
                 // theirs again and syncs from where it is (R6: "until ...
                 // the person acts in it"; seed 12827). The folder itself,
@@ -1129,7 +1165,14 @@ impl World {
                         d.saved_tree = Some(std::mem::take(&mut d.tree));
                     }
                 }
+                FaultOp::RootVanishAt(n) => d.root_vanish_in = Some(n.saturating_sub(1)),
+                FaultOp::EditAfterRename(n, c) => {
+                    d.edit_after_rename = Some((*n, c.clone()));
+                }
                 FaultOp::RootBack => {
+                    // A root still to vanish inside a step ends unused: it
+                    // was to be away only until it came back.
+                    d.root_vanish_in = None;
                     if d.root == RootState::Missing {
                         d.root = RootState::Present;
                         d.tree = d.saved_tree.take().unwrap_or_default();
@@ -1215,6 +1258,10 @@ impl World {
             d.crash_next_round = false;
             d.disk_full_next = false;
             d.restore_under_write = false;
+            // (A root still to vanish, or a program's write still to
+            // come, ends unused at a settle.)
+            d.root_vanish_in = None;
+            d.edit_after_rename = None;
         }
         // A root still away comes back, as its own step: an engine must
         // never be seen acting on a root that the trace shows missing
@@ -1347,6 +1394,22 @@ impl World {
         {
             return false;
         }
+        // `fault root-vanish-at`: the root goes inside this round's first
+        // step, its scan, after the round found it there. The engine
+        // keeps what it saw before (I6); the round ends.
+        if dev.root == RootState::Present && dev.root_vanish_in == Some(0) {
+            let mutant = self.mutant;
+            if let Some(d) = self.devs.get_mut(name) {
+                d.root_vanish_in = None;
+                d.root = RootState::Missing;
+                d.saved_tree = Some(std::mem::take(&mut d.tree));
+                if mutant == Mutant::MissingRootAsEmpty {
+                    d.local_view = PathTree::new();
+                }
+            }
+            self.engine(name, EngineAction::Note("scan: the root went".into()));
+            return true;
+        }
         // (Before identities are forgotten: the nodes are named by the
         // ids they had when the share left.)
         if self
@@ -1366,15 +1429,8 @@ impl World {
                 EngineAction::Disk("took a departed share away".into()),
             );
         }
-        // A file is in use only while the disk has it (3.10): the person
-        // may have deleted it or made it a folder.
         if let Some(d) = self.devs.get_mut(name) {
-            let disk = d.tree.to_paths();
-            d.in_use.retain(|p, _| {
-                disk.entries
-                    .iter()
-                    .any(|(q, k)| nfc(q) == *p && !k.is_folder())
-            });
+            d.let_go_of_files_gone();
         }
         self.forget_identities(name);
         self.base_at_current_place(name);
@@ -1594,6 +1650,12 @@ impl World {
             self.engine(name, EngineAction::Note("disk full".into()));
             return true;
         }
+        // (The guard counts the race's steps as the checker does.)
+        let race_start = self.trace.steps.len();
+        if self.edit_after_rename(name, &dev, &s) {
+            self.count_round(name, race_start);
+            return true;
+        }
         // Only now that the round goes ahead (seed 924: a round stopped
         // by a full disk left the folder renumbered for the next one).
         self.give_new_entries_new_ids(name, &mut dev, &mut s);
@@ -1648,6 +1710,103 @@ impl World {
                     );
                 }
             }
+        }
+        true
+    }
+
+    /// `fault edit-after-rename <n> <content>` (3.7 steps 4 and 5): each
+    /// file this round takes off its name or replaces is first moved to
+    /// its temporary name. At the n-th such move a program writes the
+    /// fault's content into the file there; the stand-in shows the move,
+    /// the write and the compare as two steps of its own, and the compare
+    /// finds the new content and puts the file back at its name. The
+    /// round then ends unfinished, so the next one meets the person's
+    /// edit (row B, an edit beats a delete; a conflict copy against a
+    /// download). Only a file whose content Hearth holds or kept is
+    /// taken: the program's write overwrites it, and the stand-in loses
+    /// nothing of its own that way. Whether the fault fired.
+    fn edit_after_rename(&mut self, name: &str, dev: &Dev, s: &Settled) -> bool {
+        let Some((n, content)) = dev.edit_after_rename.clone() else {
+            return false;
+        };
+        let safe = |h: &Hash| {
+            self.server.nodes.values().any(|n| n.kind.hash() == Some(h))
+                || self.kept.values().any(|k| k.contains(h))
+        };
+        // The round's moves to a temporary name, in the order of ids.
+        let moved: Vec<(NodeId, Node)> = dev
+            .tree
+            .nodes
+            .iter()
+            .filter(|(id, node)| {
+                node.kind.hash().is_some_and(&safe)
+                    && s.device
+                        .get(**id)
+                        .is_none_or(|out| !out.kind.same_content(&node.kind))
+            })
+            .map(|(id, node)| (*id, node.clone()))
+            .collect();
+        let Some((id, node)) = usize::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|k| moved.get(k))
+            .cloned()
+        else {
+            if let Some(d) = self.devs.get_mut(name) {
+                d.edit_after_rename = Some((
+                    n.saturating_sub(u32::try_from(moved.len()).unwrap_or(u32::MAX)),
+                    content,
+                ));
+            }
+            return false;
+        };
+        let mutant = self.mutant;
+        let Some(d) = self.devs.get_mut(name) else {
+            return false;
+        };
+        d.edit_after_rename = None;
+        d.tree.nodes.remove(&id);
+        d.temporary.insert(content.clone());
+        self.engine(
+            name,
+            EngineAction::Disk("moved to its temporary name; a program wrote into it".into()),
+        );
+        let time = self.time;
+        let Some(d) = self.devs.get_mut(name) else {
+            return true;
+        };
+        d.temporary.remove(&content);
+        if mutant == Mutant::RemovesTemporaryUnchecked {
+            self.engine(
+                name,
+                EngineAction::Disk("removed its temporary file".into()),
+            );
+            return true;
+        }
+        if node.kind.hash() == Some(&content) {
+            // The same bytes: no edit (MQ6); the removal goes on in the
+            // next round.
+            d.tree
+                .insert(id, node.parent, &node.name, node.kind.clone());
+            self.engine(
+                name,
+                EngineAction::Disk("the compare found it unchanged".into()),
+            );
+        } else {
+            let mtime = time + d.skew * 1_000_000;
+            d.tree.insert(
+                id,
+                node.parent,
+                &node.name,
+                Kind::File {
+                    hash: content,
+                    mtime,
+                },
+            );
+            self.engine(
+                name,
+                EngineAction::Disk("the compare found it changed: put back at its name".into()),
+            );
         }
         true
     }
@@ -3755,6 +3914,20 @@ impl World {
 }
 
 impl Dev {
+    /// Ends the use of every file in use whose path the disk no longer
+    /// holds a file at (3.10 speaks of the file the disk reports): the
+    /// person deleted it, moved it away or made it a folder. Once ended,
+    /// a file that comes to that path later is not in use. The checker
+    /// keeps the same rule after every step (`check_in_use`).
+    fn let_go_of_files_gone(&mut self) {
+        let disk = self.tree.to_paths();
+        self.in_use.retain(|p, _| {
+            disk.entries
+                .iter()
+                .any(|(q, k)| nfc(q) == *p && !k.is_folder())
+        });
+    }
+
     /// A device of the scenario at the run's start: its disk and synced
     /// tree as Hearth's, online, with nothing pending.
     fn new(
@@ -3788,6 +3961,9 @@ impl Dev {
             saved_tree: None,
             skew: 0,
             remote_view: server.to_paths_with_ids(),
+            local_view: server.to_paths(),
+            root_vanish_in: None,
+            edit_after_rename: None,
             local_only: BTreeSet::new(),
             denied: BTreeSet::new(),
             in_use: BTreeMap::new(),

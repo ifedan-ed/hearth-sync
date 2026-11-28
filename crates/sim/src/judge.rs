@@ -1554,24 +1554,25 @@ fn i5(obs: &Observation, f: &StepFacts<'_>, out: &mut Vec<Found>) {
 /// I6 from the requests themselves: while the sync root is missing or
 /// replaced, no delete is sent to Hearth, whether or not it is still "in
 /// flight" when the step ends (plan 3.11: "nothing is deleted anywhere").
+/// That holds from the moment the root goes, also inside a step
+/// (`root-vanish-at`): a request is known to come after it by its own
+/// record (`Logged::root_away`).
 fn i6(f: &StepFacts<'_>, out: &mut Vec<Found>) {
     i6_nothing_taken_for_gone(f, out);
-    if f.root_before == RootState::Present {
-        return;
-    }
     for l in f.requests {
-        if matches!(
-            l.write,
-            Some(WriteFacts::DeleteFile | WriteFacts::DeleteFolder)
-        ) {
-            out.push(found(
-                "I6",
-                l.path.clone(),
-                format!(
-                    "{} sent while the sync root was {:?}",
-                    l.name, f.root_before
-                ),
-            ));
+        let away = f.root_before != RootState::Present || l.root_away;
+        if away
+            && matches!(
+                l.write,
+                Some(WriteFacts::DeleteFile | WriteFacts::DeleteFolder)
+            )
+        {
+            let when = if f.root_before == RootState::Present {
+                "after the sync root went in this step".to_owned()
+            } else {
+                format!("while the sync root was {:?}", f.root_before)
+            };
+            out.push(found("I6", l.path.clone(), format!("{} sent {when}", l.name)));
         }
     }
 }
@@ -2959,6 +2960,7 @@ mod tests {
             accepted: false,
             outcome: Outcome::Done,
             after: None,
+            root_away: false,
         }
     }
 
@@ -3798,6 +3800,33 @@ mod tests {
             RootState::Present,
             &[b"x"],
         ));
+    }
+
+    /// I6 from the moment the root goes, also inside a step
+    /// (`root-vanish-at`): a delete the step sent after its root went is
+    /// found by the request's own record, though the step began with the
+    /// root there; one sent before it is not.
+    #[test]
+    fn no_delete_is_sent_after_the_root_went_inside_the_step() {
+        let d = disk();
+        let before = d.files();
+        let base = obs(&[("f", b"x")]);
+        let after_it = Logged {
+            root_away: true,
+            ..request("delete-file", WriteFacts::DeleteFile, "f", b"x")
+        };
+        let mut w = Witness::default();
+        let found = judged(
+            &mut w,
+            &d,
+            &before,
+            &base,
+            &[after_it],
+            RootState::Present,
+            &[b"x"],
+        );
+        assert_eq!(kinds(&found), ["I6"]);
+        assert!(found[0].detail.contains("after the sync root went"), "{found:?}");
     }
 
     /// R26: after a finish refused for the target, the abort comes before

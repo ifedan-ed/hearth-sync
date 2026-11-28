@@ -54,6 +54,12 @@ runner records a step for:
   file the disk has at that path can be (at a path with none the fault
   does nothing). While it is in use no engine step may change that
   file's content ("A retry never writes a download into a file in use");
+- a program's write into a file under its temporary name (`fault
+  <device> edit-after-rename <n> <content>`): the scenario's fault is
+  the trace's `Event::Fault` where it is set; the write shows in the
+  device's `temporary` (in place of the moved file's content) at the
+  engine step it happened in. From the fault on the content is the
+  person's: I1, I2, I4, I5 and the settled outcome judge it so;
 - anything else an engine does that changes what a snapshot shows of
   it (`EngineAction::Note`): a commit that changes its synced tree or
   its listings shows at a step of that engine, never at somebody else's
@@ -139,6 +145,7 @@ world per step.
 | `devices[name].listed` | What the device lists as not syncable: the item (`ListedAt::Device(path as on disk)`, `ListedAt::Hearth(Hearth's path)` or `ListedAt::Recovered(hash)`) to its reason code (below). The side is always given: a device may hold another item at the very path of the Hearth item it lists. |
 | `devices[name].synced` | The engine's synced tree (its base), by Hearth path, each row with the id of Hearth's entry it stands for (R50; `NodeView.synced` with the remote id the node holds). |
 | `devices[name].remote_view` | The engine's remote tree: what Hearth last told it, by Hearth path, with ids. |
+| `devices[name].local_view` | The engine's local tree (sync.md 1: what it last saw on disk), by path as on disk, without ids. It changes only at that device's engine steps. I6 reads it: in a step that begins or ends with the root missing, nothing may leave it but what the disk no longer held when the step began with the root there. A root that goes inside a step (`fault root-vanish-at`) shows as an engine step whose `before` has the root `Present` and whose `after` has it `Missing`; that step's disk going out of sight is not counted as the engine's change. |
 | `devices[name].root` | `Present`, `Missing` (gone), `Replaced` (a folder without the marker). |
 | `devices[name].online` | Whether the device has network. |
 | `devices[name].paused` | `None`, or why the engine waits for the person (`mass_change`, `root`, `instance`). |
@@ -313,6 +320,7 @@ each field of the trace maps to it, for the simulator:
 | `devices[d].listed` | `Observation::problems`: item to code, by `ProblemKind`, each on its side as the table above says: `NameNotHoldable` to `device_refused:<reason>` on Hearth's item and `other_name:<Hearth path>` on the device's item when the device keeps it (R10), `NameRefused` to `name_refused:<reason>` (and `other_name:<device path>` on Hearth's item when Hearth still has it under its old name), `NameClash` to `name_clash` on the item that stepped aside, `ReadOnly` to `read_only_edit`, `read_only_create` or `read_only_move`, `Locked` to `refused:locked`, `Quota` to `refused:quota`, `Infected` to `refused:virus`, `KeptForIgnored` to `kept_for_ignored` on the device's folder, `Recovered` to `recovered` on `ListedAt::Recovered(<the content's hash>)`, and (when the core has them, R52, R53) its `no_trash` and `swap_interrupted` kinds to those codes. An ignored item (`Ignored`, or the count `Observation::ignored`) is never a listing (R16). Problems that pass on their own (`HashMismatch`, `StillChanging`) as `transient:<kind>`: accepted at any step, but a device still listing one at `Settled` has not converged (I8). Kinds no scenario provokes yet (`NotSelected`, `Symlink`, `Special`, `E2eeUnsupported`) are reported as unknown codes until the model learns them. |
 | `devices[d].synced` | `NodeView.synced`, by path (the synced parents and NFC names), each row with the remote id of its node (R50). |
 | `devices[d].remote_view` | `NodeView.remote` with `NodeView.remote_path`, with `RemoteView`'s id. |
+| `devices[d].local_view` | The core's local tree, by path as on disk, as its state database holds it at the end of the step. |
 | `devices[d].paused` | `Phase::Paused(reason)`. |
 | `devices[d].root` | The simulator's own root state (the fault it injected). |
 | Requests | The simulated Hearth's own log of what it received and answered, translating etags to the content hash of the version they name, each with the entry id it names. |
