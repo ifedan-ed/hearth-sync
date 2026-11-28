@@ -57,11 +57,17 @@ pub enum MetaKey {
     IgnoreRules,
     /// The node of the sync root, kept across a forgotten instance.
     RootNode,
+    /// Present once this device has sent `X-Hearth-Epoch` with a write to
+    /// this instance (sync-api.md 8.1): from then on every write carries
+    /// it, whatever hello offers, since Hearth answers 428 to a write
+    /// without it. Written before the first such write is sent; removed
+    /// only with the instance (a new instance the person confirmed).
+    EpochWrites,
 }
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 13] = [
+    pub const ALL: [MetaKey; 14] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::Volume,
@@ -75,6 +81,7 @@ impl MetaKey {
         MetaKey::NextGeneration,
         MetaKey::IgnoreRules,
         MetaKey::RootNode,
+        MetaKey::EpochWrites,
     ];
 
     /// The key's name in the table.
@@ -93,6 +100,7 @@ impl MetaKey {
             MetaKey::NextGeneration => "next_generation",
             MetaKey::IgnoreRules => "ignore_rules",
             MetaKey::RootNode => "root_node",
+            MetaKey::EpochWrites => "epoch_writes",
         }
     }
 }

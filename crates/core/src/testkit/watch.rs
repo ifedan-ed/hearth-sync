@@ -14,9 +14,9 @@ use std::ops::{Deref, DerefMut};
 
 use crate::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use crate::remote::{
-    ChangesPage, Entry, EntryInfo, ErrorCode, FileCondition, FinishAnswer, GoneReason, HaveHash,
-    Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteResult, TreePage, UploadSession,
-    UploadStart, WaitAnswer,
+    ChangesPage, Entry, EntryInfo, Epochs, ErrorCode, FileCondition, FinishAnswer, GoneReason,
+    HaveHash, Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteResult, TreePage,
+    UploadSession, UploadStart, WaitAnswer,
 };
 
 /// A remote whose conditioned requests are watched for repeats.
@@ -167,9 +167,10 @@ impl<R: Remote> Remote for Watched<R> {
         hash: Hash,
         mtime_us: i64,
         exec: bool,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.sent(format!("create_file {parent:?} {name:?} {hash:?}"), |r| {
-            r.create_file(parent, name, body, hash, mtime_us, exec)
+            r.create_file(parent, name, body, hash, mtime_us, exec, epochs)
         })
     }
 
@@ -180,22 +181,33 @@ impl<R: Remote> Remote for Watched<R> {
         body: &[u8],
         hash: Hash,
         mtime_us: i64,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.sent(
             format!("replace_content {id:?} {condition:?} {hash:?}"),
-            |r| r.replace_content(id, condition, body, hash, mtime_us),
+            |r| r.replace_content(id, condition, body, hash, mtime_us, epochs),
         )
     }
 
-    fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
+    fn make_folder(
+        &mut self,
+        parent: &RemoteId,
+        name: &str,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         self.sent(format!("make_folder {parent:?} {name:?}"), |r| {
-            r.make_folder(parent, name)
+            r.make_folder(parent, name, epochs)
         })
     }
 
-    fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
+    fn move_entry(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        epochs: &Epochs,
+    ) -> RemoteResult<Entry> {
         self.sent(format!("move_entry {id:?} {req:?}"), |r| {
-            r.move_entry(id, req)
+            r.move_entry(id, req, epochs)
         })
     }
 
@@ -205,10 +217,11 @@ impl<R: Remote> Remote for Watched<R> {
         parent: &RemoteId,
         name: &str,
         if_hash: Hash,
+        epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.sent(
             format!("copy {id:?} {parent:?} {name:?} {if_hash:?}"),
-            |r| r.copy(id, parent, name, if_hash),
+            |r| r.copy(id, parent, name, if_hash, epochs),
         )
     }
 
@@ -216,9 +229,10 @@ impl<R: Remote> Remote for Watched<R> {
         &mut self,
         id: &RemoteId,
         condition: &FileCondition,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         self.sent(format!("delete_file {id:?} {condition:?}"), |r| {
-            r.delete_file(id, condition)
+            r.delete_file(id, condition, epochs)
         })
     }
 
@@ -226,14 +240,21 @@ impl<R: Remote> Remote for Watched<R> {
         &mut self,
         id: &RemoteId,
         unchanged_since: &Cursor,
+        epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
         self.sent(format!("delete_folder {id:?} {unchanged_since:?}"), |r| {
-            r.delete_folder(id, unchanged_since)
+            r.delete_folder(id, unchanged_since, epochs)
         })
     }
 
-    fn upload_start(&mut self, start: &UploadStart) -> RemoteResult<UploadSession> {
-        self.sent(format!("upload_start {start:?}"), |r| r.upload_start(start))
+    fn upload_start(
+        &mut self,
+        start: &UploadStart,
+        epochs: &Epochs,
+    ) -> RemoteResult<UploadSession> {
+        self.sent(format!("upload_start {start:?}"), |r| {
+            r.upload_start(start, epochs)
+        })
     }
 
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
@@ -244,8 +265,8 @@ impl<R: Remote> Remote for Watched<R> {
         self.inner.upload_status(id)
     }
 
-    fn upload_finish(&mut self, id: &str) -> RemoteResult<FinishAnswer> {
-        self.inner.upload_finish(id)
+    fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        self.inner.upload_finish(id, epochs)
     }
 
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {

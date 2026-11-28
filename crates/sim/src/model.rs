@@ -537,12 +537,16 @@ impl Recorder for TraceRecorder {
             }
             // The model's runner records it as the operator's restore at
             // that moment (docs/model.md, `restore-under-write`).
-            SimEvent::RestoreUnderWrite { after, .. } => {
+            // It lands inside the device's engine step, before the
+            // request: the device is shown as the step found it (MI3),
+            // never with what the step wrote after the request.
+            SimEvent::RestoreUnderWrite { device, after } => {
+                let stand_in = self.begun.clone().filter(|(on, _)| *on == device);
                 self.push_at(
                     mt::Event::Admin(ms::AdminOp::Restore),
                     world,
                     Some(&after),
-                    None,
+                    stand_in,
                     None,
                 );
             }
@@ -1331,6 +1335,34 @@ mod tests {
             matches!(&s.event, mt::Event::Engine { device, action: mt::EngineAction::Died } if device == "Lap")
         });
         assert_eq!(died.count(), 1);
+    }
+
+    /// `fault restore-under-write` (contract (l)): the operator's restore
+    /// is recorded just before the write it landed under, with the new
+    /// epoch in that snapshot's mounts, and the request it landed under
+    /// is refused 412 `epoch` (E30).
+    #[test]
+    fn a_restore_under_a_write_comes_just_before_that_write() {
+        let trace = recorded(
+            "web create \"f.txt\" c1\nsettle\nfault \"Lap\" restore-under-write\n\"Lap\" edit \"f.txt\" c2\nconfirm \"Lap\"\nsettle\n",
+        );
+        let at = trace
+            .steps
+            .iter()
+            .position(|s| matches!(s.event, mt::Event::Admin(ms::AdminOp::Restore)))
+            .expect("the restore is recorded");
+        let next = &trace.steps[at + 1];
+        // The request it landed under: a write, or here an upload
+        // session's start (the content is larger than one request),
+        // refused for its epochs either way.
+        assert!(
+            matches!(&next.event, mt::Event::Engine { device, action: mt::EngineAction::Request(r) }
+                if device == "Lap" && r.outcome == mt::Outcome::Refused(412, "epoch".into())),
+            "{:?}",
+            next.event
+        );
+        let epoch = |i: usize| trace.steps[i].after.server.mounts[""].epoch.clone();
+        assert_ne!(epoch(at), epoch(at - 1), "a restore gives a new epoch");
     }
 
     /// Hearth's tree carries every entry's id, and at the settled point a

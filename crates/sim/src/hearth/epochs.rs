@@ -113,8 +113,13 @@ impl Hearth {
                 return Err(RemoteError::Api(Box::new(ApiError {
                     status: 428,
                     code: ErrorCode::parse("precondition_required", 428),
-                    message: "condition: epoch".to_owned(),
-                    details: Details::default(),
+                    message: "the epoch header is missing".to_owned(),
+                    // 14.2: the condition a 428 found missing is in
+                    // `details.condition`, which a client decides on.
+                    details: Details {
+                        condition: Some("epoch".to_owned()),
+                        ..Details::default()
+                    },
                     retry_after_s: None,
                 })));
             }
