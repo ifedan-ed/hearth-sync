@@ -2,6 +2,52 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: where core-fix stands, and the queue (core-fix)
+
+Head after this entry: the commit that adds it. Built against the plan at
+Hearth main 517c4d97 (R1's quiet day at 6ed0732a, E36's 3.4 at 517c4d97);
+`CONTRACT` not moved.
+
+Done tonight, each with its named tests, the core and store suites,
+20,000 cases of the random-run properties, fmt and clippy as CI runs
+them (R46's 20,000-case run excepted, below): R44 (95ecf3a); R42's gap,
+ignored holders, with R44's kept-for-ignored follow-up (67b4579); R1's
+quiet day, Maintainer's option (b) (82cae94); R46 (the commit before this).
+
+Next, in order:
+
+1. The open props failure under R46's entry (seed 0, crash 13, a
+   parking folder `.3.moving.hearthtmp` left on the device): fix at the
+   root, keep as a props regression, then run the 20,000 cases again.
+2. E36 as the lead ruled (option 2, no fallback) and as plan 3.4 rule 3
+   says at 517c4d97: `fs::Meta` gains a birth time (`Option`, none where
+   the system has none); a folder at a new place with the same file id
+   is the same folder when its birth time is unchanged; with no birth
+   time only the known-child test; a moved-out child is never evidence.
+   The test kit's disk models birth times (and a reused inode with a new
+   one). Tests: `e36_a_hierarchy_inverted_on_the_device_moves_both_
+   entries` (drafted, both volumes: B keeps its id, B/A keeps A's, no
+   delete, no make_folder) and a reuse test (a folder deleted and a new
+   one with the same inode and a new birth time is delete plus create).
+   Cause found: crates/core/src/engine/scan.rs `find_moved` and
+   `folder_still_holds_a_child`. A public change for crates/fs and
+   crates/sim.
+3. R47 to R51, one commit each, checked against the code first. Drafted
+   but not in the tree: R47 window-busy (a multi-range download in
+   flight while another's check is refused once: no wait, no request in
+   the window) and R51's three tests (seed 562, waiting-near-miss,
+   waiting-folder-shared); R48 restore-then-news; R49 (kept-listed-restart
+   is in `r44_holds_denied`; R21 (d) continued is still to write); R50
+   nothing for the engine.
+4. Findings 18, 19, 41 and the open notes of the review (b366666); then
+   15, clippy pedantic for crates/core and crates/store, its own commit.
+5. The final proof, the million-entry first sync measured again
+   (docs/performance.md), and the ready-for-review entry.
+
+Found, for the lead: the plan's 3.10 puts "file in use" among the waits
+for a change; the engine retries `FsError::InUse` with backoff (see
+R44's entry).
+
 ## 2026-11-28, night: R46, the slow retry (core-fix)
 
 - Checked against the code: the slow timer already tried only locks,
