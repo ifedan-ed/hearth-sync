@@ -2402,8 +2402,17 @@ impl<S: Store> Engine<S> {
         };
         let s = Self::base_from(&l, None);
         let mut b = vec![Write::PutLocal(l)];
-        if rec.remote.is_some() {
+        if let Some(r) = &rec.remote {
             b.push(Write::PutSynced(s));
+            // What Hearth holds in the folder is planned again now that the
+            // folder is on the disk (E46): a child the planner left out
+            // while the folder bore an ignored name (R21), and that Hearth's
+            // rename of the folder alone never told of, would otherwise
+            // never come down. The others were waiting for the folder and
+            // are woken anyway.
+            for c in self.store.remote_children(&r.id)? {
+                b.push(Write::MarkDirty(c));
+            }
         }
         Ok(Outcome::Done(b))
     }

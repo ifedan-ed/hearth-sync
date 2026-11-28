@@ -2,6 +2,22 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E46, a folder renamed on Hearth out of an ignored name (core-fix)
+
+From the simulator (quick 172; sim-fix target/u/e46.txt): Hearth's folder
+`Thumbs.db` (an ignored name) with `Report.pdf` in it, then renamed on
+Hearth to `Shown`. The folder came down; what it held did not, unlisted
+(the engine's own I8). Its children had been planned `Clean` while their
+folder's name was ignored (R21 leaves them out of the planner's input),
+and the rename of the folder alone tells nothing of them. Now a folder
+made on the disk from Hearth (`MkdirLocal`) plans again everything Hearth
+holds in it; what waited for the folder was woken anyway, and nested
+folders carry it down. Test `rulings_r20_r41::e46_a_folder_renamed_on_
+hearth_out_of_an_ignored_name_comes_down_with_its_contents` (a file and a
+nested one; fails before).
+
+No public change.
+
 ## 2026-11-28, late night: E45, a file renamed inside a deleted folder (core-fix)
 
 From the simulator (quick 15, 165; sim-fix target/u/s15-plain.txt), the

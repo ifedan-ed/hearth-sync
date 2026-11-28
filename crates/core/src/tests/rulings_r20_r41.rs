@@ -2537,3 +2537,32 @@ fn e44_a_share_that_leaves_before_its_folder_is_read_is_listed_at_its_folder() {
         Some(&b"shared"[..])
     );
 }
+
+/// E46 from the simulator (quick 172): Hearth renames a folder from an
+/// ignored name (`Thumbs.db`) to an ordinary one. Out of the ignore rules
+/// it is an ordinary folder (R21), and so is what it holds: both come
+/// down. They did not: the folder's children, left out of the planner
+/// while under the ignored name, were never planned again.
+#[test]
+fn e46_a_folder_renamed_on_hearth_out_of_an_ignored_name_comes_down_with_its_contents() {
+    let (mut w, mut e) = setup(4601, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["Thumbs.db"]);
+    w.remote.client_write(&["Thumbs.db", "Report.pdf"], b"c1");
+    w.remote
+        .client_write(&["Thumbs.db", "inner", "deep.txt"], b"c2");
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["Thumbs.db"]), "ignored, never downloaded");
+    w.remote.client_move(&["Thumbs.db"], &["Shown"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Shown", "Report.pdf"]).as_deref(),
+        Some(&b"c1"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Shown", "inner", "deep.txt"]).as_deref(),
+        Some(&b"c2"[..])
+    );
+    assert!(kinds(&e).is_empty(), "{:?}", kinds(&e));
+    assert_converged(&w, &e);
+}
