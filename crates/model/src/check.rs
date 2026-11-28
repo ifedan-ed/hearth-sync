@@ -4025,6 +4025,10 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         == Some("mass_change")
                 {
                     g.paused_at = Some(i);
+                    // The plan it asks about was made now: the counts it
+                    // was judged against are those after any quiet day
+                    // up to this moment, and they stay while it asks.
+                    g.quiet_days_end_all(elapsed(&step.after, device));
                 }
                 let start = *g.run_start.get_or_insert(i);
                 let changed = changed_files(before, &step.after, device);
@@ -4146,16 +4150,37 @@ impl Guard {
     /// mount and side they change whose last counted change is a quiet
     /// day or more before `now`, on the same clock, starts again from
     /// nothing (option (b) of R1). Then `now` is the last change there.
+    ///
+    /// Not while a confirmation's plan runs: a pause already asking never
+    /// runs out (sync.md 3.17, R1, the quiet day), so the counts its plan
+    /// was judged against stay until the plan is done.
     fn quiet_days_end(&mut self, changed: &[(&'static str, String, usize)], now: (bool, i64)) {
         for (side, mount, _) in changed {
             let key = (*side, mount.clone());
             if let Some((own, then)) = self.last_change.insert(key.clone(), now)
+                && self.approval.is_none()
                 && own == now.0
                 && now.1 - then >= QUIET_DAY_US
             {
                 self.counted.remove(&key);
                 self.flagged.remove(&key);
             }
+        }
+    }
+
+    /// At a pause: every mount and side whose last counted change is a
+    /// quiet day or more before `now`, on the same clock, starts again
+    /// from nothing, as the plan the pause asks about counted it.
+    fn quiet_days_end_all(&mut self, now: (bool, i64)) {
+        let quiet: Vec<(&'static str, String)> = self
+            .last_change
+            .iter()
+            .filter(|(_, (own, then))| *own == now.0 && now.1 - then >= QUIET_DAY_US)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in quiet {
+            self.counted.remove(&key);
+            self.flagged.remove(&key);
         }
     }
 

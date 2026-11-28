@@ -646,9 +646,11 @@ failure stays. The shrunk scenario's text is what the archive keeps.
 
 ## What is left
 
-Ready for an independent review (docs/progress.md, the top entry, has
-the proof on one head). What it does not cover is said here, so that
-nobody takes the gap for strength.
+Not yet ready for an independent review: four seeds of the proof on
+8273ed0 (3861, 1491, 927, 1343), the plan's new 3.4 rule 3 (a folder's
+birth time) and a clean proof on one head are still owed
+(docs/progress.md, the top entry). What the model does not cover is
+said here, so that nobody takes the gap for strength.
 
 Of the model's review (docs/reviews/2026-11-27-model.md on the branch
 review-model), every finding that blocked or had to be fixed soon is

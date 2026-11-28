@@ -2,6 +2,92 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28 (evening): R1W, R1 (b), E35, MQ11, the folder cells, note 40 (sync-model, branch model-fix, not merged, not yet ready for review)
+
+Continued from 8f66e0e. Built against Hearth main 1427fa43 (the plan:
+docs/sync.md, unchanged in sync since af63b034 but for a pointer) and
+the contract with changelog (l). `CONTRACT` is not moved here. Rulings
+taken in: the lead's R1W (with the answer that a confirmation restarts
+only the counts its pause named), E35, MQ11, and Maintainer's option (b) for
+R1 as the lead ruled it.
+
+| Item | Commit | Test |
+| --- | --- | --- |
+| R1W: the mass-change count runs per device, mount and side between confirmations (a settled point, an admin act and every other event end nothing; a confirmation restarts what its pause named, read from the counts; the approved plan is not counted); the stand-in and the generator (confirms before every settle) count the same | 3d1affc | unit `r1w_sixty_deletes_in_batches_of_five_count_across_settled_points`; mutant `r1w_a_count_that_ends_at_a_settled_point` |
+| R1 (b): a quiet day (at least 86,400 s of the device's elapsed time, `DeviceView::on_time`, else Hearth's clock) ends a count; `wait <seconds>`; the generator passes an hour or two days | 8273ed0 | unit `r1b_a_quiet_day_ends_the_count_and_a_second_less_does_not`, `r1b_a_skew_inside_the_gap_changes_nothing`, `r1b_a_reboot_inside_the_gap_leaves_out_the_time_the_device_was_off`; mutant `r1b_a_count_that_ignores_a_quiet_day` |
+| E35: a `no_trash` listing on the device's item explains Hearth's new content of that entry (I8), at its place or one its person moved it from; the stand-in lists the device's item only | d8d38a2 | unit `e35_a_no_trash_listing_explains_hearths_new_content_of_its_item` (both ways); rulings `e35_r52_no_trash_one_listing_per_item` (the simulator's `rulings/r52-no-trash`) |
+| Found with E35: a computer without a trash keeps nothing there (I1 took the stand-in's trash on such a device as a place) | d8d38a2 | unit `r52_a_computer_without_a_trash_keeps_nothing_there` |
+| Note 40: companions for seeds 286, 3852, 1439, 1363, 8005, 563, 408, 1137, 2621 | 7d43cc7 | regressions `seed_*_companion_*` |
+| E33's check (`check_folder_deletes`): an act's path as the volume reads it; items moved into a deleted folder go with it; a folder moved into a share that left is taken out of sync (seeds 2136, 3187, 4037, 1554, 3871, 5685, 6057, 6539, 6612, 6875, 8250, 8395, 13143, 13268, 14836 of the run on d2082c2) | 45f3ced, cdcb477, e751521 | regressions named after each seed |
+| Seed 12827 (I7): an edit in a departed share's folder retired a copy made out of it (`outcome::check_versions`) | e751521 | `seed_12827_*`, `seed_49_*` |
+| MQ11: an epoch changes only at `admin restore` or `admin restore-found` (new event; docs/model-needs.md) | 4ea9251 | unit `mq11_an_epoch_changes_only_at_a_restore_or_where_hearth_found_one`; rulings `mq11_a_restore_found_later_renews_the_epochs_there` (the simulator's `r29-restore-without-new-epochs`) |
+| The folder cells of moves: a quarter of concurrent edits meet on a folder (move/move, move/delete) | c0fe3c9 | unit `folders_are_moved_against_moves_and_deletes`; every span below reaches 40 of 40 |
+| A seed over 20 s is named with where its time went | ae17767 | (the reading below) |
+| R1 (b) as now in the plan (Hearth main 6ed0732a): "A pause already asking never runs out": no quiet day ends a count while a confirmation's plan runs, and the counts a pause was judged on are those at the pause | HEAD | unit `r1b_a_pause_already_asking_never_runs_out` |
+
+The runner must now fill `DeviceView::on_time` (or leave it `None`) and
+record `admin restore-found` where Hearth renews epochs for a restore it
+found (docs/model-needs.md); the pause's crossings are wanted there too.
+
+Why the 400-seed check with the folder patch did not finish (item 3 of
+the brief): a slow shrink, not a stuck run. On d2082c2 with the patch,
+seed 85 runs in under a second to 2,273 steps and fails the old guard
+(61 files deleted unconfirmed, the generator's confirmations of that
+day); shrinking that long scenario took the rest of the time. On the
+fixed head the same 400 seeds run clean in about two minutes.
+
+The old run on d2082c2 (seeds 0 to 15999; before R1W and E35) finished:
+its failures are the E33 seeds and seed 12827 above, all fixed at the
+root; its worktree and volume are removed.
+
+Checked against the plan's text of R1's quiet day (Hearth main
+6ed0732a): it matches the lead's ruling; the one point added there, a
+pause already asking never runs out, is in HEAD. "The setting cannot be
+lowered below a day" concerns the engine's setting; the model's
+`QUIET_DAY_US` is that day.
+
+The proof on 8273ed0 (stopped after spans 0 and 2000, superseded): 4000
+scenarios, every cell reached in both spans (40 of 40), the quiet-day
+rule reached; four seeds failed, not yet fixed:
+
+- 3861 (I10): two names swapped offline where the disk denies one place;
+  the item waiting under its new name (`name_clash` on the device's
+  end, `other_name` on Hearth's) takes Hearth's edit. The lead ruled it
+  a name obstacle only: content syncs both ways through the pair, I2
+  still holds. Half done, in .scratch/wip-after-8273ed0.patch (not
+  committed): the checker part (`touched_device_item`: name only for
+  that shape; `Listings::explains_device`: content compared through the
+  pair), the regression and its companion, and the new row of
+  docs/model-needs.md's table. Still failing there: the stand-in keeps
+  the item's old synced row after the download (I8 "the synced tree to
+  record c19"); `hold_back`/`settled_base` must record the agreed
+  content for that shape too.
+- 1491 (I1): `restore-under-write` and web edits on a mount without
+  versions; c2 taken off the device in no place of that entry.
+- 927 (I10): a `no_trash` listing on an item the person moved deep into
+  a renamed folder after the web retyped it, listed untrue.
+- 1343 (3.11): 51 overwrites counted on a device that was offline from
+  the start, without a pause, against 49 synced files: likely the
+  stand-in's per-round count against the checker's per-step count, to
+  be read from the trace.
+
+The shrunk scenarios of all four are in the span logs of that run
+(.scratch/runs9/span-0.log and span-2000.log, in the worktree, not in
+git), and seed 3861's in .scratch/s3861/.
+
+Owed after those, in order: the plan's 3.4 rule 3 change (Hearth main
+517c4d97: a folder found under the same file id with an unchanged birth
+time is the same folder; where the system gives none, at least one
+known child must still be inside): check whether the merge or the
+checkers lean on the old rule, and say in docs/model-needs.md what the
+runner must show (a folder's birth time); then the clean proof (seeds
+0 to 15999 on one head, .scratch/runs9/spans.sh, and the digests), and
+the review note in this file and docs/model.md.
+
+Fixed tests on HEAD: lib 88, decision_table 88, mutants 50,
+regressions 176, rulings 28, and the default property run; clippy
+pedantic and rustfmt clean.
+
 ## 2026-11-28 (later): the four open seeds, contract (l), E33 (sync-model, branch model-fix, not merged, not yet ready for review)
 
 Continued from bffb321. Built against Hearth main 4f31298d (R52) and,

@@ -2478,3 +2478,24 @@ fn r1b_a_reboot_inside_the_gap_leaves_out_the_time_the_device_was_off() {
         Guarantee::MassChange,
     );
 }
+
+/// R1, the quiet day (sync.md 3.17): "A pause already asking never runs
+/// out, even across a restart." Fifty deletes, a pause before the 51st,
+/// and the person confirms two days later: the five deletes it lets go
+/// answer a pause that was due, and the quiet while it asked ends no
+/// count.
+#[test]
+fn r1b_a_pause_already_asking_never_runs_out() {
+    let mut t = deletes_on_hearth(55, 0, false, Some(50));
+    let confirm = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Confirm { .. }))
+        .expect("a confirmation");
+    for step in &mut t.steps[confirm..] {
+        step.after.time += 2 * QUIET_DAY_US;
+    }
+    let end = t.steps.last().map_or_default(|s| s.after.clone());
+    t.steps.push(Step::new(Event::Settled, end));
+    clean(&t, Guarantee::MassChange);
+}

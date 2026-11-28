@@ -1516,7 +1516,19 @@ impl World {
         }
         let planned = self.mass_counts(&dev.tree, &s.device, &self.server, &s.server);
         if self.mass_change(&dev, &planned) {
+            // The plan was judged on the counts after any quiet day; they
+            // stay so while the pause asks.
+            let quiet: Vec<(bool, String)> = dev
+                .mass
+                .last_change
+                .keys()
+                .filter(|key| self.quiet_day_since(&dev, key))
+                .cloned()
+                .collect();
             if let Some(d) = self.devs.get_mut(name) {
+                for key in &quiet {
+                    d.mass.counted.remove(key);
+                }
                 d.paused = Some("mass_change".into());
             }
             self.engine(name, EngineAction::Note("paused: mass change".into()));
@@ -2563,9 +2575,13 @@ impl World {
         let changed = self.mass_counts(tree_before, &dev.tree, server_before, &self.server);
         // A quiet day since the last counted change of a side and mount
         // ends its count before this round's is added (R1, option (b)).
+        // Not while a confirmation's plan runs: a pause already asking
+        // never runs out (R1, the quiet day).
         let quiet: Vec<(bool, String)> = changed
             .iter()
-            .filter(|(key, n)| **n > 0 && self.quiet_day_since(dev, key))
+            .filter(|(key, n)| {
+                **n > 0 && dev.mass.approval.is_none() && self.quiet_day_since(dev, key)
+            })
             .map(|(key, _)| key.clone())
             .collect();
         if quiet
