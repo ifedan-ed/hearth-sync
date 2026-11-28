@@ -67,7 +67,7 @@ use crate::disk::{Death, RootState, SimDisk};
 pub use crate::finding::{Finding, Judge, Outcome};
 use crate::hearth::{Hearth, Refusal, Service};
 use crate::judge::{self, Found, Witness};
-use crate::link::{Link, Logged, NetFault, Standing};
+use crate::link::{Link, Logged, NetFault, RESTORE_UNDER_WRITE, Standing};
 use crate::record::{DeviceView, Recorder, SimEvent, WorldView};
 use crate::rng::SimRng;
 use crate::scenario::{
@@ -902,6 +902,14 @@ impl<'r> World<'r> {
         let mut logged = Vec::new();
         let mut sequence = Vec::new();
         for l in sent {
+            if l.name == RESTORE_UNDER_WRITE {
+                self.log(format!(
+                    "  Hearth restored under {name}'s write (restore-under-write)"
+                ));
+                self.history_lost_by(&Admin::Restore);
+                sequence.push((d, l));
+                continue;
+            }
             if l.name != "upload-join" {
                 logged.push(l.clone());
                 sequence.push((d, l));
@@ -980,6 +988,15 @@ impl<'r> World<'r> {
         // (docs/model-needs.md, "One step").
         let count = sequence.len();
         for (i, (owner, l)) in sequence.into_iter().enumerate() {
+            if l.name == RESTORE_UNDER_WRITE
+                && let Some(after) = l.after
+            {
+                self.record(SimEvent::RestoreUnderWrite {
+                    device: self.devices[owner].spec.name.clone(),
+                    after,
+                });
+                continue;
+            }
             self.record(SimEvent::Request {
                 device: self.devices[owner].spec.name.clone(),
                 logged: l,
@@ -1624,6 +1641,11 @@ impl<'r> World<'r> {
                 self.settle();
                 for dev in &mut self.devices {
                     dev.sent_at_settle = dev.sent.clone();
+                    // A restore under a write that no write met in the
+                    // round and its settle ends unused (the model's word;
+                    // here the write of the round may come while settling,
+                    // the engine being slower than the model's rounds).
+                    dev.link.faults.restore_under_write = false;
                 }
             }
             Op::Run(n) => self.run_steps(u64::from(*n)),
@@ -2522,6 +2544,7 @@ impl<'r> World<'r> {
             Fault::AccountDisabled => dev.link.faults.refused = Some(Standing::AccountDisabled),
             Fault::ApiUnsupported => dev.link.faults.refused = Some(Standing::ApiUnsupported),
             Fault::Served => dev.link.faults.refused = None,
+            Fault::RestoreUnderWrite => dev.link.faults.restore_under_write = true,
             Fault::DbDeleted => self.lose_database(d),
             // No trash for the root's volume, or for a place, from now on
             // (R52; `settle` does not bring it back).

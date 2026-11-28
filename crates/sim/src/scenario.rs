@@ -312,6 +312,14 @@ pub enum Fault {
     /// sim: the host reports that the network changed, and nothing else
     /// did.
     NetworkChange,
+    /// Hearth is restored from its last backup, as by `admin restore`,
+    /// between the device's plan of a write and that write's arrival: at
+    /// the device's next request that carries the epoch header (a write,
+    /// or an upload session's start, whose epochs its finish is judged
+    /// by), which was built before the restore (contract (l), 8.1; the
+    /// simulator's E30). Armed until that request or the end of the next
+    /// `settle`, which ends it unused (the model's word).
+    RestoreUnderWrite,
     /// sim: Hearth answers every request of this device 401
     /// `unauthorized` (signed out), until `served`.
     SignedOut,
@@ -943,6 +951,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["watcher-overflow"] => Fault::WatcherOverflow,
                 ["watcher-miss"] => Fault::WatcherMiss,
                 ["network-change"] => Fault::NetworkChange,
+                ["restore-under-write"] => Fault::RestoreUnderWrite,
                 ["signed-out"] => Fault::SignedOut,
                 ["revoked"] => Fault::Revoked,
                 ["client-refused"] => Fault::ClientRefused,
@@ -1097,6 +1106,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::WatcherOverflow => format!("fault {d} watcher-overflow"),
                 Fault::WatcherMiss => format!("fault {d} watcher-miss"),
                 Fault::NetworkChange => format!("fault {d} network-change"),
+                Fault::RestoreUnderWrite => format!("fault {d} restore-under-write"),
                 Fault::SignedOut => format!("fault {d} signed-out"),
                 Fault::Revoked => format!("fault {d} revoked"),
                 Fault::ClientRefused => format!("fault {d} client-refused"),

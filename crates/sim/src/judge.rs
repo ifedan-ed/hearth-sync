@@ -2322,6 +2322,7 @@ mod tests {
             removed: vec![gone(path, removed)],
             left_for_good: Vec::new(),
             session: None,
+            epochs: None,
             outcome: Outcome::Done,
             after: None,
         }
@@ -3112,6 +3113,7 @@ mod tests {
             removed: Vec::new(),
             before: None,
             session: Some(session.to_owned()),
+            epochs: None,
             outcome,
             ..request(name, WriteFacts::CreateFile, "big", b"")
         };

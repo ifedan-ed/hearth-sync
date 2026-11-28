@@ -114,7 +114,7 @@ world per step.
 | `time` | Hearth's simulated clock, microseconds since 1970 UTC. The slow timer's period is judged against it (R46). |
 | `server.tree` | The person's tree on Hearth: home with every present mount at its path, by path, names as stored (NFC). Files with content hash and mtime, folders. Every entry with its id (`PathTree::ids`, R50). |
 | `server.kept` | Per entry id, every content Hearth's own writes put into that entry's versions or its trash: a replace on a mount with `versions`, a delete on a mount with `trash` (sync-api 8.3), the versions of a trashed file going with it. Retention does not take a content out of this record (R52: "whatever its retention did afterwards"): an emptied trash and thinned versions are still in it. A restore puts back the record of the backup's day. A backend act behind Hearth's back puts nothing in it (R37). I1 is judged by this record for the entry the device held, never by a mount's flag. What the simulated server must do to fill it, and nothing more: key it by the entry id the trace uses (R50); count every write Hearth carries out, a web person's as much as any engine's; take the mount's flags at the entry's place just before the write; a content that leaves its entry while the entry stays (a replace, or a file made a folder) goes in on a mount with `versions`, an entry that leaves (a delete, a move onto it that replaces it) on a mount with `trash`, and a folder's delete puts in every file inside it, each under its own id; a move alone, an unchanged content and a mount that leaves put nothing in and take nothing out. |
-| `server.mounts` | Present mounts by path (`""` is home): `trash`, `versions`, `perms`. |
+| `server.mounts` | Present mounts by path (`""` is home): `trash`, `versions`, `perms`, and `epoch`, the present epoch of the mount's storage (sync-api 4, 6.8; new with changelog (l)). A runner whose mounts share one storage gives them one epoch; a restore gives every storage a new one, and nothing else changes it. |
 | `devices[name].tree` | The synced folder as a person sees it, names exactly as on disk (never merged by NFC: two local spellings of one name are two entries, sync.md 3.17 R4), without `.hearthsync/` at the root and without the engine's own `*.hearthtmp` files (those a journal operation names: they are `temporary`). A person's own file at an engine name that no journal operation names stays in the tree (the lead's ruling MQ5): it follows R21 (outside sync, never sent, never listed), and I1 holds for it: it stays on the device or, an orphan in the engine's temporary place, goes to `recovered/`. Ignored names (3.14) are included: the checkers leave them out of every comparison (R16). No ids: a disk knows none of Hearth's. Empty while the root is missing or replaced. |
 | `devices[name].temporary` | Every content under a temporary name that an operation in the journal names: `.hearthsync/tmp/<op id>`, or `.<name>.<op id>.hearthtmp` beside a target (a download being written; a file being replaced or deleted between its swap and its check, 3.7 steps 4 and 5). A replaced file waiting there is still on the device (R17); I2 lets an unsynced file wait only here, and not at `Settled` (R24). A content there that the disk never held at a real name is a download, not a saved file (the review's finding 10). |
 | `devices[name].recovered` | Every content under `.hearthsync/recovered/`: what a crash and a lost database left in the temporary places that Hearth does not have (R17, R24 (e)). Each is listed `recovered` and never removed by the engine (R52: the one place of the engine's own that keeps a content). |
@@ -151,7 +151,7 @@ for every request that names an entry, that entry's id"):
   (start, chunks, status, abort); `entry` is the entry it will replace,
   if any. An upload commits nothing: Hearth's tree never changes at an
   `Upload` step (the review's finding 11);
-- `Write { op, path, entry, condition, before }`: every write of
+- `Write { op, path, entry, condition, before, epochs }`: every write of
   sync-api 9, the commit of a create or a replace (a one-request create
   or replace, or a session's finish) included. Hearth's tree changes at
   an engine's step only at a carried-out `Write`. `path` is the entry's
@@ -160,10 +160,19 @@ for every request that names an entry, that entry's id"):
   file's hash, `None` for a folder), checked against Hearth's tree;
   `condition` is what the request carried, with a file condition given
   as the content hash of the version it names (etags map one to one to
-  versions; the runner translates).
+  versions; the runner translates); `epochs` is the `X-Hearth-Epoch`
+  header the request carried, as a set of the epochs named, or `None`
+  when it carried none (sync-api 8.1, changelog (l)). New with (l): a
+  runner must fill it from the request as sent, never from the engine's
+  state. An engine built to (l) sends it on every write; one built before
+  it sends `None`, and is then judged only where the contract judges a
+  client without the feature (a write without the header after one with
+  it must be refused 428).
 
 `Outcome`: `Done`, `Refused(status, code)`, `AnswerLost` (Hearth acted,
-the answer never arrived), `Failed` (nothing happened on Hearth).
+the answer never arrived), `Failed` (nothing happened on Hearth). A
+write refused for its epochs is `Refused(412, "epoch")`, and like every
+refusal it changes nothing: not Hearth's tree, not `server.kept`.
 
 ## Listing reason codes
 

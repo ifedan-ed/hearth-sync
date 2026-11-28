@@ -898,7 +898,27 @@ impl Gen {
                 }
                 None => Admin::CursorExpire,
             },
-            7 => Admin::Restore,
+            // A restore, or (contract (l), E30) one that lands between a
+            // device's plan of a write and its arrival: the device's
+            // epochs are then stale, and the write must be refused.
+            7 => {
+                if let Some(d) = self.rng.pick(&self.devices.clone()).cloned()
+                    && self.rng.chance(50)
+                {
+                    self.ops.push(Op::Fault {
+                        device: d,
+                        fault: Fault::RestoreUnderWrite,
+                    });
+                    // The restore comes with the device's next write: the
+                    // person's "go on" to the mass change it may bring,
+                    // as after any restore.
+                    for d in self.devices.clone() {
+                        self.ops.push(Op::Confirm { device: d });
+                    }
+                    return;
+                }
+                Admin::Restore
+            }
             // A database put back by hand: found by the guard within its
             // minute, or (review N10) in a way it never finds.
             8 => {

@@ -457,6 +457,9 @@ pub struct Picture {
     pub kept: BTreeMap<u64, BTreeSet<Hash>>,
     /// The mounts present, as the person has them.
     pub mounts: Vec<MountDef>,
+    /// Every storage's present epoch, by storage (4, 6.8): each mount's
+    /// storage is among them.
+    pub epochs: BTreeMap<String, String>,
     /// Hearth's clock, µs.
     pub time_us: i64,
 }
@@ -1233,6 +1236,12 @@ impl Hearth {
                 .iter()
                 .filter(|m| m.present)
                 .cloned()
+                .collect(),
+            epochs: self
+                .state
+                .storages
+                .iter()
+                .map(|(k, s)| (k.clone(), s.epoch.clone()))
                 .collect(),
             time_us: self.time.now_us(),
         }

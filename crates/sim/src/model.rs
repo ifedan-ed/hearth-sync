@@ -369,6 +369,44 @@ impl TraceRecorder {
         self.push_at(event, world, Some(&hearth), None, held);
     }
 
+    /// One request of an engine step, as the model's records of it (a
+    /// write that sends content is two: the upload, then the write).
+    fn request_event(&mut self, device: &str, logged: &Logged, last: bool, world: &WorldView<'_>) {
+        // Hearth as this request left it; the link takes the
+        // picture for every request when a recorder wants it.
+        let hearth = logged.after.as_deref().cloned();
+        let hearth = hearth.unwrap_or_else(|| world.hearth.borrow().picture());
+        let kinds = request_kinds(logged, &self.names);
+        let count = kinds.len();
+        for (i, kind) in kinds.into_iter().enumerate() {
+            // What the engine step did to its own device shows
+            // from the step's last record on; before it, the
+            // device is shown as the step found it, so no request
+            // is shown a synced row the step wrote after it (R27)
+            // and none is judged against one (MI3).
+            let closing = last && i + 1 == count;
+            let stand_in = if closing {
+                None
+            } else {
+                self.begun.clone().filter(|(on, _)| on == device)
+            };
+            let held = if closing { self.held_for(device) } else { None };
+            // An upload commits nothing (docs/model-needs.md): its
+            // record shows Hearth as before the request.
+            let commits = !matches!(kind, mt::RequestKind::Upload { .. });
+            let r = mt::Request {
+                kind,
+                outcome: outcome(&logged.outcome),
+            };
+            let event = mt::Event::Engine {
+                device: device.to_owned(),
+                action: mt::EngineAction::Request(r),
+            };
+            let shown = commits.then_some(&hearth);
+            self.push_at(event, world, shown, stand_in, held);
+        }
+    }
+
     /// A step whose Hearth is `hearth` (a request's: Hearth as that
     /// request left it, `Logged::after`), or Hearth as in the snapshot
     /// before when None (an upload commits nothing); with `stand_in` in
@@ -497,6 +535,17 @@ impl Recorder for TraceRecorder {
             SimEvent::Remove { device, path } => {
                 self.push(mt::Event::Remove { device, path }, world);
             }
+            // The model's runner records it as the operator's restore at
+            // that moment (docs/model.md, `restore-under-write`).
+            SimEvent::RestoreUnderWrite { after, .. } => {
+                self.push_at(
+                    mt::Event::Admin(ms::AdminOp::Restore),
+                    world,
+                    Some(&after),
+                    None,
+                    None,
+                );
+            }
             SimEvent::Settled => self.push(mt::Event::Settled, world),
             SimEvent::Stuck { reason } => self.push(mt::Event::Stuck { reason }, world),
             SimEvent::Note { device, what } => self.push(
@@ -527,45 +576,7 @@ impl Recorder for TraceRecorder {
                 device,
                 logged,
                 last,
-            } => {
-                // Hearth as this request left it; the link takes the
-                // picture for every request when a recorder wants it.
-                let hearth = logged.after.as_deref().cloned();
-                let hearth = hearth.unwrap_or_else(|| world.hearth.borrow().picture());
-                let kinds = request_kinds(&logged, &self.names);
-                let count = kinds.len();
-                for (i, kind) in kinds.into_iter().enumerate() {
-                    // What the engine step did to its own device shows
-                    // from the step's last record on; before it, the
-                    // device is shown as the step found it, so no request
-                    // is shown a synced row the step wrote after it (R27)
-                    // and none is judged against one (MI3).
-                    let closing = last && i + 1 == count;
-                    let stand_in = if closing {
-                        None
-                    } else {
-                        self.begun.clone().filter(|(on, _)| *on == device)
-                    };
-                    let held = if closing {
-                        self.held_for(&device)
-                    } else {
-                        None
-                    };
-                    // An upload commits nothing (docs/model-needs.md): its
-                    // record shows Hearth as before the request.
-                    let commits = !matches!(kind, mt::RequestKind::Upload { .. });
-                    let r = mt::Request {
-                        kind,
-                        outcome: outcome(&logged.outcome),
-                    };
-                    let event = mt::Event::Engine {
-                        device: device.clone(),
-                        action: mt::EngineAction::Request(r),
-                    };
-                    let shown = commits.then_some(&hearth);
-                    self.push_at(event, world, shown, stand_in, held);
-                }
-            }
+            } => self.request_event(&device, &logged, last, world),
         }
     }
 }
@@ -627,6 +638,7 @@ fn model_fault_op(f: &Fault) -> Option<ms::FaultOp> {
         Fault::RootReplaced => ms::FaultOp::RootReplaced,
         Fault::DbDeleted => ms::FaultOp::DbDeleted,
         Fault::NoTrash => ms::FaultOp::NoTrash,
+        Fault::RestoreUnderWrite => ms::FaultOp::RestoreUnderWrite,
         _ => return None,
     })
 }
@@ -708,6 +720,7 @@ fn request_kinds(l: &Logged, names: &Names) -> Vec<mt::RequestKind> {
                 entry,
                 condition,
                 before: l.before.map(|h| names.name(&h)),
+                epochs: l.epochs.clone(),
             }));
             out
         }
@@ -771,6 +784,10 @@ fn snapshot(
                 versions: m.versions,
                 // The five rights bits of sync-api.md 5.2.
                 perms: u8::try_from(m.perms & 0x1f).unwrap_or(0x1f),
+                // Every mount's storage has an epoch (the server's
+                // invariant); one per storage, and one storage per mount
+                // here.
+                epoch: h.epochs[&m.storage].clone(),
             },
         );
     }
