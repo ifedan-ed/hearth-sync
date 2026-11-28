@@ -2,6 +2,29 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, late night: E45, a file renamed inside a deleted folder (core-fix)
+
+From the simulator (quick 15, 165; sim-fix target/u/s15-plain.txt), the
+lead's ruling (an engine fault): the device deleted the folder `d2` while
+the web renamed `d2/f5.txt` to `d2/other.txt`; the engine downloaded
+`other.txt` again and made `d2` anew, undoing the person's delete. R8's
+check (`Planner::moved_out_of_deleted`) took any change of place for a
+move out of the deleted folder. By 3.5 row F only what the other side
+edited or created there survives (rows B and E), and R8 only an item
+moved out of the folder. Now a move counts only when the item's folder on
+the other side changed and is not inside the deleted folder
+(`Planner::below_on`): a rename within it, or a move into a folder below
+it, goes with the folder, its content in Hearth's trash. Both sides
+alike. Tests `faults::e45_a_file_renamed_inside_a_folder_the_device_
+deleted_goes_with_it` (ext4 and NTFS rules, both orders of reading) and
+`faults::e45_a_file_moved_within_a_folder_hearth_deleted_goes_with_it`
+(renamed, and moved into a subfolder); both fail on the old reading; R8's
+`rulings::r8_moved_out_of_a_deleted_folder_survives` passes. Quick 103
+(a folder renamed into an ignored name, R21's delete, against a rename
+inside it) is the same fault, by the simulator author.
+
+No public change.
+
 ## 2026-11-28, late night: E43, a copy refused for a taken name (core-fix)
 
 From the simulator (quick 131; sim-fix target/u/e43-1.txt), the lead's

@@ -3526,3 +3526,75 @@ fn e43_a_copy_refused_for_a_taken_name_is_never_sent_again_as_a_create() {
     }
 }
 
+/// E45 from the simulator (quick 15, 165), by the lead's ruling: the
+/// device deletes the folder `d2` while the web renames `d2/f5.txt` to
+/// `d2/other.txt`, an unchanged file renamed inside the folder. Plan 3.5's
+/// row F keeps a child only if the other side edited or created it (rows B
+/// and E), and R8 keeps only an item moved out of the deleted folder: a
+/// rename within it is neither. So the file goes with its folder, its
+/// content in Hearth's trash, and the folder's delete is never undone for
+/// it. In both orders of reading the two sides.
+#[test]
+fn e45_a_file_renamed_inside_a_folder_the_device_deleted_goes_with_it() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        for local_first in [true, false] {
+            let tag = format!("{rules:?}, local first {local_first}");
+            let (mut w, mut e) = synced(4501, rules, &[(&["d2", "f5.txt"], b"c3")]);
+            w.remote
+                .client_move(&["d2", "f5.txt"], &["d2", "other.txt"]);
+            w.fs.remove(&["d2"]);
+            if local_first {
+                e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+                settle(&mut w, &mut e);
+                e.notify(Event::RemoteHint);
+            } else {
+                e.notify(Event::RemoteHint);
+                settle(&mut w, &mut e);
+                e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+            }
+            settle(&mut w, &mut e);
+            assert!(!w.fs.exists(&["d2"]), "{tag}: the person's delete stands");
+            assert!(w.remote.files().is_empty(), "{tag}: {:?}", w.remote.files());
+            assert_converged(&w, &e);
+            assert!(e.observe().expect("ok").problems.is_empty(), "{tag}");
+            assert_nothing_lost(&w, &[b"c3"]);
+        }
+    }
+}
+
+/// E45's mirror and its deeper form, by the same ruling: the web deletes
+/// the folder `d2` while the device renames `d2/f5.txt` inside it, or moves
+/// it into `d2/sub` (also deleted): the file goes with the folder on the
+/// device too (its content is in Hearth's trash), and the delete on Hearth
+/// is not undone. A move out of `d2` still survives (R8,
+/// `rulings::r8_moved_out_of_a_deleted_folder_survives`).
+#[test]
+fn e45_a_file_moved_within_a_folder_hearth_deleted_goes_with_it() {
+    for into_sub in [false, true] {
+        let tag = format!("into the subfolder {into_sub}");
+        let (mut w, mut e) = synced(
+            4502,
+            VolumeRules::LINUX,
+            &[(&["d2", "f5.txt"], b"c3"), (&["d2", "sub", "s.txt"], b"s")],
+        );
+        if into_sub {
+            w.fs.rename(&["d2", "f5.txt"], &["d2", "sub", "other.txt"]);
+        } else {
+            w.fs.rename(&["d2", "f5.txt"], &["d2", "other.txt"]);
+        }
+        w.remote.client_delete(&["d2"]);
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "d2",
+        ])));
+        e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+            "d2", "sub",
+        ])));
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert!(!w.fs.exists(&["d2"]), "{tag}: {:?}", w.fs.user_files());
+        assert!(w.remote.files().is_empty(), "{tag}: {:?}", w.remote.files());
+        assert_converged(&w, &e);
+        assert!(e.observe().expect("ok").problems.is_empty(), "{tag}");
+        assert_nothing_lost(&w, &[b"c3", b"s"]);
+    }
+}

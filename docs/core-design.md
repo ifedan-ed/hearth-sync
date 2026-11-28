@@ -132,6 +132,13 @@ the cell into its first step and checks that step's preconditions:
 - no cycle (Hearth's move wins, the local one is undone);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
+A folder deleted on one side (3.5, row F) takes with it everything in it
+that the other side did not edit or create (rows B and E): a file the
+other side only renamed, or moved within the folder (into a folder below
+it too), goes with it, its content in Hearth's trash. Only an item the
+other side moved out of the folder survives (R8,
+`Planner::moved_out_of_deleted`; E45).
+
 A server copy (9.6) refused for its source (gone, no longer holding the
 bytes, a folder, other storage, an encryption boundary) is followed by
 the upload; any other refusal is the upload's own, so a 409 `exists` is

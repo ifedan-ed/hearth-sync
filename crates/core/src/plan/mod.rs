@@ -1275,6 +1275,12 @@ impl<'a> Planner<'a> {
     /// have had, in the base, a folder that is itself gone on that side.
     /// A node deleted by itself (its folder still there) is not covered:
     /// cell D stands.
+    ///
+    /// "Moved out" is a move into another folder that is not inside the
+    /// deleted one (E45, the lead's ruling): a rename within the folder,
+    /// or a move into a folder below it, keeps the item in what was
+    /// deleted, and it goes with it (3.5 row F keeps only what the other
+    /// side edited or created there, rows B and E).
     fn moved_out_of_deleted(&self, rec: &NodeRecord, gone: Side) -> StoreResult<bool> {
         let mut cur = rec.clone();
         for _ in 0..10_000 {
@@ -1286,12 +1292,25 @@ impl<'a> Planner<'a> {
                 return Ok(false);
             }
             let base = view::base_place(&cur);
-            let moved = match gone {
-                Side::Remote => cur.local.is_some() && self.local_place(&cur) != base,
-                Side::Local => cur.remote.is_some() && self.remote_place(&cur)? != base,
-            };
-            let Some(p) = base.and_then(|b| b.parent) else {
+            let Some(p) = base.as_ref().and_then(|b| b.parent) else {
                 return Ok(false);
+            };
+            // The folder the other side holds it in now, if it has it.
+            let there = match gone {
+                Side::Remote => cur.local.is_some().then(|| self.local_place(&cur)),
+                Side::Local => match cur.remote {
+                    Some(_) => Some(self.remote_place(&cur)?),
+                    None => None,
+                },
+            };
+            let moved = match there {
+                Some(Some(place)) => {
+                    place.parent != Some(p) && !self.below_on(place.parent, p, gone)?
+                }
+                // On the other side at a place this device cannot follow:
+                // moved, as before (the planner's other rules decide it).
+                Some(None) => true,
+                None => false,
             };
             let Some(prec) = self.store.node(p)? else {
                 return Ok(moved);
@@ -1307,6 +1326,32 @@ impl<'a> Planner<'a> {
                 return Ok(false);
             }
             cur = prec;
+        }
+        Ok(false)
+    }
+
+    /// Whether the folder `start` is `folder` or below it in the tree of
+    /// the side other than `gone` (where the item still is): for R8, a
+    /// move that stays inside a deleted folder is no move out of it.
+    fn below_on(&self, start: Option<NodeId>, folder: NodeId, gone: Side) -> StoreResult<bool> {
+        let mut cur = start;
+        for _ in 0..10_000 {
+            let Some(n) = cur else {
+                return Ok(false);
+            };
+            if n == folder {
+                return Ok(true);
+            }
+            let Some(r) = self.store.node(n)? else {
+                return Ok(false);
+            };
+            cur = match gone {
+                Side::Remote => r.local.and_then(|l| l.parent),
+                Side::Local => match r.remote.and_then(|x| x.parent) {
+                    Some(id) => self.store.node_by_remote(&id)?,
+                    None => None,
+                },
+            };
         }
         Ok(false)
     }
