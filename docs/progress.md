@@ -2,6 +2,18 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 39, a folder learnt from a refusal is listed (core-fix)
+
+- Review b366666, note 39: `take_in_entry` threw away the folders the
+  upsert asked to list, so a folder that crossed mounts of one storage,
+  learnt first from a refusal's entry, was never listed; the feed's own
+  upsert of it was then no newer, and its contents were taken for gone.
+  They are now queued in the same batch. Test `e30::note_39_a_folder_
+  learnt_from_a_refusal_across_mounts_is_listed` (a share on home's own
+  storage; the device makes `x` while the web moves the share's `x`
+  there; before the fix the device ended without `x/y.txt`). No public
+  change.
+
 ## 2026-11-28, night: note 38, the I6 and I9 checks (core-fix)
 
 - Review b366666, note 38. I6: `guarantees::i6_no_deletion_from_

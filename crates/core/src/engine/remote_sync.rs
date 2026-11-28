@@ -909,7 +909,7 @@ impl<S: Store> Engine<S> {
 
     /// Adds the rows of folders to list (contract 6.3) to a batch, leaving
     /// a listing already under way where it is.
-    fn queue_folder_lists(
+    pub(super) fn queue_folder_lists(
         &self,
         mount: &MountId,
         folders: Vec<RemoteId>,

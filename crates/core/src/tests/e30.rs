@@ -554,3 +554,40 @@ fn e30_a_move_whose_entry_went_to_another_storage_is_planned_again_not_resynced(
     );
     assert_eq!(w.remote.files().len(), 1, "{:?}", w.remote.files());
 }
+
+/// Review note 39: a folder that crossed mounts of one storage, learnt
+/// first from a refusal's entry, is listed, as the feed's upsert of it
+/// would have it listed (6.6 rule 4: what is inside keeps numbers the new
+/// mount's feed never sends). The device makes a folder `x` at home while
+/// the web moves the folder `x` of a share on home's own storage there;
+/// the creation is refused 409 `exists` with that folder, whose file then
+/// comes to the device at its new place and is never taken for deleted.
+#[test]
+fn note_39_a_folder_learnt_from_a_refusal_across_mounts_is_listed() {
+    let (mut w, mut e) = setup(3901, VolumeRules::LINUX);
+    w.remote
+        .add_mount("share:2", "share", "home:1", "Mine", "Maintainer");
+    w.remote.client_write(&["Mine", "x", "y.txt"], b"inside");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.mkdir_all(&["x"]);
+    changed_root(&mut e);
+    step_until_planned(&mut w, &mut e, OpKind::MkdirRemote);
+    w.remote.client_move(&["Mine", "x"], &["x"]);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(
+        w.remote.log[from..].iter().any(|r| r == "make_folder"),
+        "the creation was sent and refused"
+    );
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["x", "y.txt"]).as_deref(),
+        Some(&b"inside"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["x", "y.txt"]).as_deref(),
+        Some(&b"inside"[..])
+    );
+    assert!(w.fs.trash.is_empty(), "nothing taken for deleted");
+}
