@@ -4962,3 +4962,74 @@ fn seed_8044_companion_the_kept_back_file_unlisted_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// Seed 13984's scenario, shrunk: on FAT, two spellings of one name in
+/// NFC; Hearth's entry of the first is deleted behind its back while the
+/// computer has no trash.
+const SEED_13984: &str = r#"hearth-sync-scenario 1
+seed 13984
+device "Desk" fat -18000
+---
+fault "Desk" no-trash
+"Desk" create "Caf\u{e9}.txt" c12
+"Desk" create "Cafe\u{301}.txt" c13
+admin backend-delete "Caf\u{e9}.txt"
+settle
+"#;
+
+/// Seed 13984 (I10: a `no_trash` listing read as untrue). A fault of the
+/// stand-in, by the lead's ruling: the file Hearth deleted stays on the
+/// device, listed `no_trash`, and still holds its name there, so the
+/// second spelling keeps waiting (`name_clash`) until the person's Remove;
+/// "blocks nothing else" (3.7) does not free a name it occupies. The
+/// stand-in sent the second spelling up to that very Hearth name. Fixed:
+/// what stays for want of a trash holds the Hearth name it stands for,
+/// as kept-back items do (`World::newcomers_wait_on_hearth`).
+#[test]
+fn seed_13984_a_no_trash_file_keeps_its_name_from_another_spelling() {
+    passes_text(SEED_13984);
+}
+
+/// Seed 13984's companion: the run as the faulty stand-in left it, the
+/// second spelling on Hearth under the name the `no_trash` file holds and
+/// in its synced row, is reported.
+#[test]
+fn seed_13984_companion_the_second_spelling_on_hearth_is_reported() {
+    let sc = Scenario::parse(SEED_13984).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "Caf\u{e9}.txt".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c13".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("Caf\u{e9}.txt".into(), 99);
+        });
+        let d = s.devices.get_mut("Desk").expect("device");
+        d.synced = edited(&d.synced, |t| {
+            t.entries.insert(
+                "Caf\u{e9}.txt".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c13".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("Caf\u{e9}.txt".into(), 99);
+        });
+        d.listed.insert(
+            hearth_sync_model::trace::ListedAt::Device("Cafe\u{301}.txt".into()),
+            "other_name:Caf\u{e9}.txt".into(),
+        );
+        d.listed.insert(
+            hearth_sync_model::trace::ListedAt::Hearth("Caf\u{e9}.txt".into()),
+            "name_clash".into(),
+        );
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}

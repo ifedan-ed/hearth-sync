@@ -1503,7 +1503,12 @@ impl World {
             }
         }
         // (After the shut-out items are back in the outcome: seed 1685.)
-        kept_back.extend(self.keep_without_trash(&dev, &mut s, &mut listed));
+        let without_trash = self.keep_without_trash(&dev, &mut s, &mut listed);
+        // What stays for want of a trash holds its name too: on Hearth, a
+        // newcomer at the name it stands for waits (seed 13984, the lead's
+        // ruling: one device item per Hearth path, until the Remove).
+        self.newcomers_wait_on_hearth(&dev, &mut s, &mut listed, &without_trash);
+        kept_back.extend(without_trash);
         let holders: BTreeSet<NodeId> = kept_back.iter().chain(&shut_out).copied().collect();
         Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders);
 
@@ -2244,13 +2249,17 @@ impl World {
         // rotation of three names around a denied path).
         let mut holders: Vec<NodeId> = kept_back.to_vec();
         for _ in 0..=s.server.nodes.len() {
+            // A holder's name on Hearth; where Hearth no longer has it (a
+            // file Hearth deleted that stays here for want of a trash), the
+            // name it has here, in NFC: the Hearth name it stands for (seed
+            // 13984).
             let held: BTreeSet<(NodeId, String)> = holders
                 .iter()
-                .filter_map(|id| s.server.get(*id))
-                .map(|n| (n.parent, n.name.clone()))
+                .filter_map(|id| s.server.get(*id).or_else(|| s.device.get(*id)))
+                .map(|n| (n.parent, nfc(&n.name)))
                 .collect();
             let newcomer = s.server.nodes.iter().find_map(|(id, n)| {
-                (!holders.contains(id) && held.contains(&(n.parent, n.name.clone()))).then_some(*id)
+                (!holders.contains(id) && held.contains(&(n.parent, nfc(&n.name)))).then_some(*id)
             });
             let Some(id) = newcomer else { return };
             holders.push(id);
