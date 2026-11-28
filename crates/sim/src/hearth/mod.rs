@@ -1,11 +1,13 @@
 //! The simulated Hearth: the sync API of docs/sync-api.md (version 1; the
-//! text with its changelog entries 2026-11-25 (f) and 2026-11-26 (g)),
-//! built from that document alone.
+//! text with its changelog entries 2026-11-25 (f), 2026-11-26 (g) and
+//! 2026-11-27 (l)), built from that document alone.
 //!
 //! One `Hearth` serves every device of a run and the "web user" who acts on
-//! it directly. Requests arrive as `Request` values (`request`), one at a
-//! time, and are answered as the contract says, section by section; each
-//! section is named where it is implemented.
+//! it directly. Requests arrive as `Request` values with the device that
+//! sends them and its `X-Hearth-Epoch` header (`request_from`; `request`
+//! for a client that never sends the header), one at a time, and are
+//! answered as the contract says, section by section; each section is
+//! named where it is implemented.
 //!
 //! Invariants:
 //!
@@ -55,6 +57,7 @@
 //!   does, item by item, is the table in docs/sim.md; what it does not
 //!   build is listed there too.
 
+mod epochs;
 mod feed;
 #[cfg(test)]
 mod tests;
@@ -72,6 +75,7 @@ use hearth_sync_core::remote::{
 use crate::clock::WorldTime;
 use crate::rng::SimRng;
 
+pub use epochs::Caller;
 pub use uploads::{JoinDone, Upload};
 pub use write::name_refusal;
 
@@ -567,6 +571,10 @@ pub struct Hearth {
     etag_hashes: BTreeMap<String, Hash>,
     /// Joins carried out while their clients were away, until taken.
     joins_done: Vec<JoinDone>,
+    /// The devices that have sent `X-Hearth-Epoch` with a write: each is
+    /// held to it from then on (8.1). Outside `state`: a restore does not
+    /// put it back.
+    epoch_senders: BTreeSet<String>,
     /// A database was put back by hand at this world time (µs) and the
     /// guard of 6.8 has not found it yet (R29). None: the lineage value
     /// outside the database equals the one in it.
@@ -719,6 +727,7 @@ impl Hearth {
             outside_changed: Vec::new(),
             etag_hashes: BTreeMap::new(),
             joins_done: Vec::new(),
+            epoch_senders: BTreeSet::new(),
             put_back_us: None,
             down: BTreeSet::new(),
             ids_given: state_next_id,
@@ -727,12 +736,30 @@ impl Hearth {
         }
     }
 
-    /// Answers one request (the dispatcher of the whole contract).
+    /// Answers one request of a client that never sends `X-Hearth-Epoch`
+    /// (one built before the feature, 8.1: it writes exactly as before),
+    /// with no device to hold to it.
     ///
     /// # Errors
     ///
     /// The refusal the contract gives for the request, with its body.
     pub fn request(&mut self, req: &Request) -> RemoteResult<Answer> {
+        self.request_from(
+            &Caller {
+                device: "",
+                epoch: None,
+            },
+            req,
+        )
+    }
+
+    /// Answers one request from a device, with the epoch header it
+    /// carries (8.1): the dispatcher of the whole contract.
+    ///
+    /// # Errors
+    ///
+    /// The refusal the contract gives for the request, with its body.
+    pub fn request_from(&mut self, caller: &Caller<'_>, req: &Request) -> RemoteResult<Answer> {
         if self.service == Service::Maintenance {
             return Err(RemoteError::Api(Box::new(ApiError {
                 status: 503,
@@ -762,6 +789,33 @@ impl Hearth {
             _ => None,
         };
         self.joins_go_on(aborting);
+        // 8.1 and 8.2: the epochs before anything else of a write, then,
+        // first among its conditions, every storage it touches in one of
+        // them.
+        let named = self.epochs_at_once(caller, req)?;
+        if let Some(named) = &named {
+            self.epochs_hold(named, &self.touched_storages(req))?;
+        }
+        let new_session = match req {
+            Request::UploadStart(s) => self.session_start(&s.id).is_none(),
+            Request::UploadFinish(id) => {
+                self.finish_carries(id, named.clone());
+                false
+            }
+            _ => false,
+        };
+        let answer = self.dispatch(req);
+        if new_session
+            && answer.is_ok()
+            && let Request::UploadStart(s) = req
+        {
+            self.start_carried(&s.id, named);
+        }
+        answer
+    }
+
+    /// The request itself, once the epochs held.
+    fn dispatch(&mut self, req: &Request) -> RemoteResult<Answer> {
         match req {
             Request::Hello => Ok(Answer::Hello(self.hello())),
             Request::Mounts => Ok(Answer::Mounts(self.mounts())),
@@ -845,10 +899,18 @@ impl Hearth {
             instance_id: self.instance.clone(),
             api_min: 1,
             api_max: 1,
-            features: ["feed", "wait", "uploads", "hashes", "copy", "exec"]
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
+            features: [
+                "feed",
+                "wait",
+                "uploads",
+                "hashes",
+                "copy",
+                "exec",
+                epochs::FEATURE,
+            ]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
             limits: Limits {
                 page_max: self.page_max,
                 ..sim_limits()
@@ -1533,6 +1595,8 @@ impl Hearth {
     /// holds the same files under the same ids.
     pub fn new_instance(&mut self) {
         self.instance = format!("inst-{:016x}", self.rng.draw());
+        // A rebuilt server knows nothing of which devices sent epochs.
+        self.epoch_senders.clear();
     }
 
     /// The instance is replaced by a new, empty one: the same person and
@@ -1540,6 +1604,7 @@ impl Hearth {
     /// I6 is about: a device full of files meets a server that has none.
     pub fn new_empty_instance(&mut self) {
         self.instance = format!("inst-{:016x}", self.rng.draw());
+        self.epoch_senders.clear();
         let roots: Vec<u64> = self.state.mounts.iter().map(|m| m.root).collect();
         let now = self.time.now_us();
         let mut next = self.state.next_id;

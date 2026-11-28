@@ -65,6 +65,11 @@ pub struct Upload {
     chunks: BTreeMap<u64, Vec<u8>>,
     pub(crate) stage: Stage,
     last_us: i64,
+    /// The epochs its first start carried (8.1, 10.1), kept for its life.
+    start_epochs: Option<Vec<String>>,
+    /// The epochs its latest finish carried, judged with the start's at
+    /// that finish and at the commit of a join it began (10.5).
+    finish_epochs: Option<Vec<String>>,
 }
 
 /// A join the server carried out while its client was away (after a
@@ -183,6 +188,8 @@ impl Hearth {
             chunks: BTreeMap::new(),
             stage: Stage::Open,
             last_us: now,
+            start_epochs: None,
+            finish_epochs: None,
         };
         let view = u.view();
         self.state.uploads.insert(s.id.clone(), u);
@@ -245,11 +252,12 @@ impl Hearth {
             Stage::Finishing(_) | Stage::Dead(_) => return Ok(FinishAnswer::Finishing(1)),
             Stage::Open => {}
         }
-        // The target and the conditions are checked before the join, as
-        // at the start, so a finish bound to be refused is refused now and
-        // the session stays open (10.5, changelog (g)). They are checked
-        // again, for good, in `join`.
+        // The epochs, the target and the conditions are checked before the
+        // join, as at the start, so a finish bound to be refused is refused
+        // now and the session stays open (10.5, changelog (g)). They are
+        // checked again, for good, in `join`.
         let start = u.start.clone();
+        self.session_epochs_hold(id)?;
         self.target_checks(&start)?;
         if slow {
             if let Some(u) = self.state.uploads.get_mut(id) {
@@ -349,7 +357,11 @@ impl Hearth {
         }
         let bytes: Vec<u8> = u.chunks.values().flatten().copied().collect();
         let start = u.start.clone();
-        let refusal = if Hash::of(&bytes) == start.hash {
+        // 10.5 and 8.2: the epochs first, then the whole hash and the
+        // conditions for good, all at the commit.
+        let refusal = if let Err(e) = self.session_epochs_hold(id) {
+            Some(e)
+        } else if Hash::of(&bytes) == start.hash {
             self.target_checks(&start).err()
         } else {
             Some(refuse0(422, "hash_mismatch"))
@@ -405,6 +417,36 @@ impl Hearth {
             _ => {
                 self.state.uploads.remove(id);
             }
+        }
+        Ok(())
+    }
+
+    /// The epochs a new session's start carried (8.1, 10.1): kept for its
+    /// life, also when the same start is repeated.
+    pub(crate) fn start_carried(&mut self, id: &str, epochs: Option<Vec<String>>) {
+        if let Some(u) = self.state.uploads.get_mut(id) {
+            u.start_epochs = epochs;
+        }
+    }
+
+    /// The epochs a finish carries (none: a client that sends no header),
+    /// judged with the start's at this finish and at its join's commit.
+    pub(crate) fn finish_carries(&mut self, id: &str, epochs: Option<Vec<String>>) {
+        if let Some(u) = self.state.uploads.get_mut(id) {
+            u.finish_epochs = epochs;
+        }
+    }
+
+    /// 10.5: each storage the finish touches has a present epoch that the
+    /// start's epochs and the finish's both name (those a request did not
+    /// carry name everything: a client without the feature).
+    fn session_epochs_hold(&self, id: &str) -> RemoteResult<()> {
+        let Some(u) = self.state.uploads.get(id) else {
+            return Ok(());
+        };
+        let touched = self.touched_storages(&super::Request::UploadFinish(id.to_owned()));
+        for named in [&u.start_epochs, &u.finish_epochs].into_iter().flatten() {
+            self.epochs_hold(named, &touched)?;
         }
         Ok(())
     }

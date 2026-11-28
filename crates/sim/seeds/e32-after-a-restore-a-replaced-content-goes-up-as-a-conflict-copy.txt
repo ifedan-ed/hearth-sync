@@ -1,8 +1,8 @@
 # found: on sim-fix with core-fix 01fb35d and model-fix 3945bdd (quick set, seed 43, shrunk 52 -> 15 ops), as E32 in docs/sim-findings.md:
 # Desk's person edits d1/f5.txt to c9, its upload's answer is lost, then edits it to c10; Hearth is restored from its backup; Desk then sends c9 up as a conflict copy, a content its own person had replaced (the model's I7).
-# outcome: I7 convergence and quiescence[Model] @"d1/f5 (conflict Lap, 2026-11-25 09.03.22).txt"
-# detail: expected content c9 gone: a person replaced or deleted it after seeing it; found it is on Hearth again
-# status: open
+# fixed: passes every judge with model-fix 6df8de2 merged (the lead ruled E32 a model finding; sim-fix 4e90335).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 1
 seed 43
 device "Lap" apfs -18000
