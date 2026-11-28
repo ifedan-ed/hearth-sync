@@ -128,14 +128,14 @@ MUTANTS = {
     "unlink-instead-of-trash": (
         "a delete where Hearth keeps nothing unlinks the file instead of moving it to the computer's trash (R52)",
         ["I1"],
-        [(EXEC, "        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {",
-                "        if true || self.hearth_keeps_what_a_delete_takes(&op, rec, content) {")],
+        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(env, &temp) {",
+                "        if true || kept {\n            if let Err(e) = remove_temp_durably(env, &temp) {")],
     ),
     "keep-a-copy": (
         "a delete keeps what it takes away in the engine's folder (the retired holding area) instead of removing it (R52)",
         ["R52"],
-        [(EXEC, "        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {\n            if let Err(e) = remove_temp_durably(env, &temp) {",
-                "        if self.hearth_keeps_what_a_delete_takes(&op, rec, content) {\n            let _ = env.fs.mkdir(&crate::fs::layout::old_held_dir());\n            let kept = crate::fs::layout::old_held_dir().join(&crate::names::LocalName(op.id.0.to_string().into_bytes()));\n            if let Err(e) = env.fs.rename_noreplace(&temp, &kept) {")],
+        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(env, &temp) {",
+                "        if kept {\n            let _ = env.fs.mkdir(&crate::fs::layout::old_held_dir());\n            let kept = crate::fs::layout::old_held_dir().join(&crate::names::LocalName(op.id.0.to_string().into_bytes()));\n            if let Err(e) = env.fs.rename_noreplace(&temp, &kept) {")],
     ),
     "base-at-current-place": (
         "a new file's base after its upload is the local row's present place, not the place sent"

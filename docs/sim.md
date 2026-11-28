@@ -76,7 +76,10 @@ one confirmation than once per mount and side is found (`pause[World]`).
   a new item also on a reused number; shown on every volume but NFS
   (`VolumeKind::has_birth_times`). The world judges a folder the person
   moved and whose entry the engine deleted on Hearth (E36's rule) only
-  where birth times exist; the model has no volume without them, so an
+  where birth times exist, across mounts too: the simulated Hearth has no
+  external storage, so every mount is in the primary store, where a
+  person's move between home and a share is one move by id with both
+  epochs (the lead's ruling; copy-and-delete only for external storage); the model has no volume without them, so an
   NFS run is not judged by it.
 - Durability as a directory flush promises it and no more (the
   invariants at the top of `disk.rs`): a change of names is certain to
@@ -224,8 +227,12 @@ is the core's `fail_writes_after`.
   So of R30 the owner's rename or move of a shared top is simulated (the
   root entry changes, the mount does not), and an entry passing from one
   mount to another because a folder above a shared top moved is not.
-- External and remote storage (`prompt: ask`, `cross_storage`), a mount
-  whose root is a file, end-to-end encrypted folders, Photos' resumable
+- External and remote storage (`prompt: ask`, `cross_storage`): every
+  mount is in the primary store, so a move across mounts is always
+  expected as one move by id, and nothing checks that a move into or out
+  of an external storage is a copy and a delete by hash, nor R52's
+  computer trash for a delete there (the lead's note; to be built from
+  docs/sync-api.md after the mutation run). A mount whose root is a file, end-to-end encrypted folders, Photos' resumable
   door.
 - Waiting for the engine's types (its `MountInfo` and `Details`):
   `owner` and `ownerName` of a mount, and `details.owner` of a 507

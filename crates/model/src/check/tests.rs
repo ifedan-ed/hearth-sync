@@ -36,6 +36,8 @@ struct World {
     time: i64,
     /// Every mount's present epoch ("" in a test that does not look).
     epoch: &'static str,
+    /// `Team`'s present epoch, where it is another storage than home's.
+    team_epoch: Option<&'static str>,
     /// The device's elapsed time (`DeviceView::on_time`), if given.
     on_time: Option<i64>,
 }
@@ -90,7 +92,7 @@ impl World {
                     trash,
                     versions,
                     perms: perms::ALL,
-                    epoch: self.epoch.into(),
+                    epoch: self.team_epoch.unwrap_or(self.epoch).into(),
                 },
             );
         }
@@ -2230,7 +2232,7 @@ fn l_the_epoch_on_every_write() {
             )],
         ),
         Guarantee::I3,
-        "412 `epoch` only for a write that misses",
+        "412 `epoch` only for a write that names an epoch that is not",
     );
     // Broken: the refused write changed what Hearth kept.
     let kept_anyway = World {
@@ -2498,4 +2500,250 @@ fn r1b_a_pause_already_asking_never_runs_out() {
     let end = t.steps.last().map_or_default(|s| s.after.clone());
     t.steps.push(Step::new(Event::Settled, end));
     clean(&t, Guarantee::MassChange);
+}
+
+/// A person's act on the test device, carried out.
+fn person(act: Act) -> Event {
+    Event::Person {
+        side: Side::Device(DEVICE.into()),
+        act,
+        applied: true,
+    }
+}
+
+/// Sync.md 3.4 rule 3 as changed for E36 (Hearth main 517c4d97): where
+/// the system gives a folder's birth time, the same file id with an
+/// unchanged birth time is the same folder wherever its children went.
+/// The person turns `A/B` into `B/A`: `A` keeps its identity, so its
+/// device moves it on Hearth. Kept: both folders moved by id. Broken: `A`
+/// deleted on Hearth and made again inside `B`, as the old known-child
+/// test would have it (no child of `A` is still inside it); its person
+/// deleted nothing.
+#[test]
+fn e36_a_b_into_b_a_keeps_a_where_birth_times_exist() {
+    let start = World {
+        hearth: vec![("A", "", 5), ("A/B", "", 6)],
+        disk: vec![("A", ""), ("A/B", "")],
+        synced: vec![("A", "", 5), ("A/B", "", 6)],
+        ..World::default()
+    };
+    let b_out = World {
+        disk: vec![("A", ""), ("B", "")],
+        ..start.clone()
+    };
+    let turned = World {
+        disk: vec![("B", ""), ("B/A", "")],
+        ..start.clone()
+    };
+    let rename = |from: &str, to: &str| {
+        person(Act::Rename {
+            from: from.into(),
+            to: to.into(),
+        })
+    };
+    let acts = vec![
+        (rename("A/B", "B"), b_out),
+        (rename("A", "B/A"), turned.clone()),
+    ];
+    let b_out_on_hearth = World {
+        hearth: vec![("A", "", 5), ("B", "", 6)],
+        ..turned.clone()
+    };
+    let both_moved = World {
+        hearth: vec![("B", "", 6), ("B/A", "", 5)],
+        ..turned.clone()
+    };
+    let send_b_out = sends(write(
+        WriteOp::Move("B".into()),
+        "A/B",
+        Some(6),
+        Some(Condition::Seq),
+        None,
+    ));
+    let mut kept = acts.clone();
+    kept.push((send_b_out.clone(), b_out_on_hearth.clone()));
+    kept.push((
+        sends(write(
+            WriteOp::Move("B/A".into()),
+            "A",
+            Some(5),
+            Some(Condition::Seq),
+            None,
+        )),
+        both_moved,
+    ));
+    clean(&trace(&start, kept), Guarantee::I1);
+    let mut broken = acts;
+    broken.push((send_b_out, b_out_on_hearth));
+    broken.push((
+        sends(write(
+            WriteOp::DeleteFolder,
+            "A",
+            Some(5),
+            Some(Condition::UnchangedSince),
+            None,
+        )),
+        World {
+            hearth: vec![("B", "", 6)],
+            ..turned.clone()
+        },
+    ));
+    broken.push((
+        sends(write(
+            WriteOp::Mkdir,
+            "B/A",
+            None,
+            Some(Condition::Absent),
+            None,
+        )),
+        World {
+            hearth: vec![("B", "", 6), ("B/A", "", 7)],
+            ..turned
+        },
+    ));
+    one(
+        &trace(&start, broken),
+        Guarantee::I1,
+        "one its person deleted",
+    );
+}
+
+/// Sync.md 3.4 rule 3 (E36): "A reused inode has a new birth time and
+/// stays delete plus create." The person deletes folder `A` and makes
+/// `C`, which the system may give `A`'s old file id. Kept: `A` deleted on
+/// Hearth and `C` made there. Broken: `A`'s entry moved to `C`, which
+/// would hand the deleted folder's shares to a folder nobody shared.
+#[test]
+fn e36_a_reused_file_id_with_a_new_birth_time_is_a_delete_plus_create() {
+    let start = World {
+        hearth: vec![("A", "", 5)],
+        disk: vec![("A", "")],
+        synced: vec![("A", "", 5)],
+        ..World::default()
+    };
+    let deleted = World {
+        disk: vec![],
+        ..start.clone()
+    };
+    let made = World {
+        disk: vec![("C", "")],
+        ..start.clone()
+    };
+    let acts = vec![
+        (person(Act::Delete { path: "A".into() }), deleted),
+        (person(Act::Mkdir { path: "C".into() }), made.clone()),
+    ];
+    let mut kept = acts.clone();
+    kept.push((
+        sends(write(
+            WriteOp::DeleteFolder,
+            "A",
+            Some(5),
+            Some(Condition::UnchangedSince),
+            None,
+        )),
+        World {
+            hearth: vec![],
+            synced: vec![],
+            ..made.clone()
+        },
+    ));
+    kept.push((
+        sends(write(
+            WriteOp::Mkdir,
+            "C",
+            None,
+            Some(Condition::Absent),
+            None,
+        )),
+        World {
+            hearth: vec![("C", "", 8)],
+            synced: vec![],
+            ..made.clone()
+        },
+    ));
+    clean(&trace(&start, kept), Guarantee::I1);
+    let mut broken = acts;
+    broken.push((
+        sends(write(
+            WriteOp::Move("C".into()),
+            "A",
+            Some(5),
+            Some(Condition::Seq),
+            None,
+        )),
+        World {
+            hearth: vec![("C", "", 5)],
+            ..made
+        },
+    ));
+    one(
+        &trace(&start, broken),
+        Guarantee::I1,
+        "stays deleted on Hearth",
+    );
+}
+
+/// Contract (m), sync-api 8.1 and 18.7's C1-unnamed (the simulator's E37):
+/// "412 `epoch` is answered only when an epoch the request named is not
+/// that storage's present epoch. A storage the write touches whose epoch
+/// it did not name ... is judged by the write's ordinary conditions
+/// only." A move from home into `Team`, another storage, naming home's
+/// present epoch alone: carried out is kept, refused 412 `epoch` is a
+/// finding. Naming a stale epoch beside home's: refused 412 `epoch` is
+/// kept, carried out is a finding.
+#[test]
+fn m_412_epoch_only_for_a_stale_epoch_the_write_named() {
+    let start = World {
+        hearth: vec![("Team", "", 9), ("f", "c1", 1)],
+        disk: vec![("Team", ""), ("f", "c1")],
+        synced: vec![("Team", "", 9), ("f", "c1", 1)],
+        team: Some((true, true)),
+        epoch: "e1",
+        team_epoch: Some("t1"),
+        ..World::default()
+    };
+    let moved = World {
+        hearth: vec![("Team", "", 9), ("Team/f", "c1", 1)],
+        disk: vec![("Team", ""), ("Team/f", "c1")],
+        synced: vec![("Team", "", 9), ("Team/f", "c1", 1)],
+        ..start.clone()
+    };
+    let move_naming = |epochs: &[&str]| {
+        RequestKind::Write(Write {
+            op: WriteOp::Move("Team/f".into()),
+            path: "f".into(),
+            entry: Some(1),
+            condition: Some(version("c1")),
+            before: Some("c1".into()),
+            epochs: Some(epochs.iter().map(|e| (*e).to_string()).collect()),
+        })
+    };
+    let refused = || Outcome::Refused(412, "epoch".into());
+    let only_home = || move_naming(&["e1"]);
+    let with_stale = || move_naming(&["e1", "t0"]);
+    clean(
+        &trace(&start, vec![(sends(only_home()), moved.clone())]),
+        Guarantee::I3,
+    );
+    clean(
+        &trace(
+            &start,
+            vec![(sends_with(with_stale(), refused()), start.clone())],
+        ),
+        Guarantee::I3,
+    );
+    one(
+        &trace(
+            &start,
+            vec![(sends_with(only_home(), refused()), start.clone())],
+        ),
+        Guarantee::I3,
+        "a storage touched but not named",
+    );
+    one(
+        &trace(&start, vec![(sends(with_stale()), moved)]),
+        Guarantee::I3,
+        "a write planned in a past a restore took away",
+    );
 }

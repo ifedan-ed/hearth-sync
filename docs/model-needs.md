@@ -170,7 +170,9 @@ for every request that names an entry, that entry's id"):
   as the content hash of the version it names (etags map one to one to
   versions; the runner translates); `epochs` is the `X-Hearth-Epoch`
   header the request carried, as a set of the epochs named, or `None`
-  when it carried none (sync-api 8.1, changelog (l)). New with (l): a
+  when it carried none (sync-api 8.1, changelogs (l) and (m): only a
+  named epoch that is stale earns 412 `epoch`; a storage touched but not
+  named gets the ordinary 412 `precondition`). New with (l): a
   runner must fill it from the request as sent, never from the engine's
   state. An engine built to (l) sends it on every write; one built before
   it sends `None`, and is then judged only where the contract judges a
@@ -270,6 +272,20 @@ and `backend-retype` act on Hearth's backend behind its back (R37,
 R52). `fault <device> root-replaced` puts another, empty folder at the root's place and leaves the original disk untouched; `fault <device> root-back` then brings the original disk back with everything it held (the lead's ruling MQ7), and a `confirm` instead makes the new, empty root the root. `fault <device> no-trash` takes the computer's trash away for the
 rest of the run (`settle` does not bring it back), and `remove <device>
 <path>` is the person's "Remove" on a `no_trash` listing.
+
+A folder's identity follows the person's acts (sync.md 3.4 rule 3, as
+changed at Hearth main 517c4d97 for E36): a `rename` keeps the folder,
+wherever its children went (turning `A/B` into `B/A` moves `A` on
+Hearth), and a `delete` ends it, so a folder made afterwards is a new
+one, even where the disk hands it the old file id. The engine can tell
+the two apart only by the folder's birth time, so the runner's disk must
+show a folder's birth time wherever its volume has one, which is every
+volume the model knows (statx `btime` on Linux; the creation time on
+macOS, Windows and FAT): a rename keeps it, a new folder gets a new one,
+also when its file id is a reused one. A simulated disk that reuses file
+ids should do so, to exercise the rule. A volume with no birth time
+(where only the known-child test applies) is not in the model's
+`Volume` list; a runner must not play one until it is.
 
 ## Filling it from the engine (docs/observation.md)
 

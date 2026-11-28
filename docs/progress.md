@@ -139,6 +139,7 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+
 ## 2026-11-28, night: finding 41, the containment step is needed (core-fix)
 
 - Review b366666, finding 41, as the lead ruled (a hand-written case
