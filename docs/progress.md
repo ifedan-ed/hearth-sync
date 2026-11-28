@@ -2,6 +2,37 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: R42, a name another item here holds (core-fix)
+
+- R42 as ruled: when Hearth renames an item the device keeps at its
+  base's place to a name that another item here holds under the volume's
+  rules (not exactly) and keeps, the item keeps its name on the device,
+  is listed `name_clash` with `other_name: Hearth calls it ...`, and syncs
+  on by identity, as R10's (`Planner::remote_place`, `staying_holder`).
+  The holder is never renamed, moved or held; a holder that is itself to
+  take another place Hearth gave it is still waited for; the holder's
+  change or departure plans the item again (it is registered as the
+  item's blocker). Moved by Hearth into another folder too: there under
+  its own name when free there, otherwise it stays, listed the same.
+  Planner notes now carry their kind (`take_note` gives `(ProblemKind,
+  String)`).
+- Tests (crates/core/src/tests/r42_r51.rs): `r42_clash_rename` fails on
+  698a3bf (the item was listed and its edit never reached Hearth's
+  `REPORT.TXT`); `r42_clash_rename_freed` and `r42_clash_rename_lost_db`
+  already held on 698a3bf (the pairing by exact name first was built with
+  E10, the freed name by the clash's blocker) and stand as the ruling's
+  tests. Found on the way, kept as `props::regression_a_new_file_where_
+  hearth_moves_one_is_not_r42`: exactly one name wanted twice is 3.5's,
+  not R42's.
+- R43 already held before this commit: `r43_kept_folder_returns` and
+  `r43_kept_folder_file` (the plan's kept-folder-returns and
+  kept-folder-file) pass on it; built earlier with the kept folder's
+  merge in `check_local_target` (props regression `a_folder_kept_for_
+  ignored_files_meets_a_new_folder_of_its_name`).
+- Proof: the whole core suite (300), clippy as CI runs it, fmt;
+  PROPTEST_CASES=20000 of the random-run properties (23 passed, 190 s,
+  release).
+
 ## 2026-11-28, evening: E30, every write carries the device's epochs (core-fix)
 
 Built against contract changelog (l) (Hearth 278e3228, read at af63b034
@@ -47,9 +78,9 @@ on sim-fix (a167b29) and the pin moves with the merge of both.
   not read, the restart and the 428 tests fail; with the 428 ignored, the
   428 test fails. `failure::tests::the_four_classes` covers the two new
   classifications.
-- Proof: the whole core and store suites, clippy as CI runs it (the
-  workspace), fmt; PROPTEST_CASES=20000 of the random-run properties
-  (the figure in the next line of this entry).
+- Proof on 698a3bf's code: the whole core and store suites, clippy as CI
+  runs it (the workspace), fmt; PROPTEST_CASES=20000 of the random-run
+  properties (22 passed, 108 s, release).
 
 For the owners of crates/remote and crates/sim (public changes):
 

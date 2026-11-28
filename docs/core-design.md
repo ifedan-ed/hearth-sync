@@ -108,7 +108,15 @@ the cell into its first step and checks that step's preconditions:
   with the entry of exactly that name first and with one of the same
   name under the volume's rules only when none has it exactly, on both
   sides alike (R42);
-- the device can hold Hearth's name, Hearth accepts the local name;
+- the device can hold Hearth's name, Hearth accepts the local name; a
+  name Hearth gives an item the device keeps at its base's place, that
+  another item here holds under the volume's rules (not exactly) and
+  keeps, is one the device cannot give (R42): the item keeps its name
+  here, listed `name_clash` with `other_name`, and its content, contents,
+  renames and deletes sync by identity, as R10's; moved by Hearth to
+  another folder too, it goes there under its own name when that is free
+  there, and otherwise stays, listed the same; the holder's change or
+  departure plans it again (`Planner::staying_holder`);
 - the mount's rights allow the write, else the read-only rows of 3.5;
 - no cycle (Hearth's move wins, the local one is undone);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
