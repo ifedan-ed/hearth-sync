@@ -658,6 +658,52 @@ happened. Determinism: 30 seeds twice, 0 differed. By cause
 
 ## The mutation check
 
+### On sim-fix 7bcae51 and 7b2a348 (core-fix f7e8e99)
+
+`tools/mutants.py` with 100 generated seeds, both judges. On 7bcae51
+(the previous author's run): baseline 523 scenarios (22 failing there);
+it stopped at its fifth mutant, `blind-retry-after-412`, whose patch no
+longer applied (E30 gave `replace_content` its epochs; updated). On
+7b2a348: baseline 530 (14 failing).
+
+| Mutant | Meant for | 7bcae51 | 7b2a348 |
+| --- | --- | --- | --- |
+| the unmutated engine | | NOT CAUGHT, as it must be | NOT CAUGHT, as it must be |
+| skip-download-hash | I5, I4 | CAUGHT AS MEANT | CAUGHT AS MEANT |
+| drop-conflict-copy | I2, I9 | CAUGHT AS MEANT | CAUGHT AS MEANT |
+| missing-root-as-empty | I6 | NOT CAUGHT | NOT CAUGHT |
+| no-root-guard | I6 | CAUGHT AS MEANT | CAUGHT AS MEANT |
+| blind-retry-after-412 | I3 | the patch no longer applied | CAUGHT AS MEANT |
+| synced-from-the-feed | I3, I5 | not run | CAUGHT AS MEANT |
+| ignore-precondition | I1, I2, I3, I8 | not run | CAUGHT AS MEANT |
+| no-fsync-before-swap | I4, I1, I8 | not run | CAUGHT AS MEANT |
+| skip-upload-rehash | I5 | not run | CAUGHT AS MEANT |
+| folder-delete-ignores-412 | I8, I1, I3 | not run | CAUGHT AS MEANT |
+| local-delete-unchecked | I1, I2 | not run | NOT CAUGHT |
+| unlink-instead-of-trash | I1 | not run | FAILED TO RUN (patch updated for the delete's `kept`) |
+| keep-a-copy | R52 | not run | FAILED TO RUN (as above) |
+| base-at-current-place | I8, I7, expect | not run | FAILED TO RUN |
+| transient-base | R53 | not run | FAILED TO RUN |
+
+A hole in the tool itself, found on the rerun of six mutants on 3aad5bf:
+its copies kept the commit's file times (`git archive`), so cargo took the
+previous copy's build in the shared target directory as up to date. That
+rerun's baseline ran the last mutant of the run before (transient-base:
+the whole R53 family failed there), and the four FAILED TO RUN rows above
+are suspect for the same reason. Each copy is now stamped at extraction
+(`tar -m`), and the whole check is run again (see docs/progress.md).
+
+Not caught, and what is done about each:
+
+- missing-root-as-empty: the step's own check of the root runs before
+  the scan, so no scenario let the scanner meet a missing root.
+  `fault <d> root-vanish-at <n>` takes the root away inside a step, and
+  `world/root-vanishes-during-a-scan` is written for this mutant.
+- local-delete-unchecked: `races/edit-before-local-delete` is written
+  for it and its outcome does not change under the mutant; why (another
+  check keeping the edit, or the race no longer reaching that step) is
+  not yet replayed. Sent to the lead as a hole.
+
 `MUTANT_SEEDS=30 tools/mutants.py` on this branch (the engine of main):
 every named scenario (208) and 30 seeds, both judges, each mutant's
 outcomes compared with a baseline taken on the unmutated tree (238
