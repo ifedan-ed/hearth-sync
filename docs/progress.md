@@ -2,6 +2,48 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: core-fix 8eb20f4 and model-fix c0fe3c9 merged; R53's and E30's judges; the lists rewritten (sim-fix)
+
+Merged core-fix 96cf87d (R53's SwapRemote, E33 to E35, R1W), 698a3bf
+(E30) and 8eb20f4 (R42), and model-fix 8f66e0e and c0fe3c9. Built against
+the contract at Hearth af63b034 ((l)); `CONTRACT` not moved.
+
+- R53 (525b71c): SimStore delegates `removal_approval` and
+  `swap_members`; the world judges no base at this device's transient
+  name (R53), `SwapInterrupted` true only under that name with the place
+  held, every such name listed at a settled point (R15), a circle's
+  members waiting with any member's refusal; races pick every member of
+  a swap; `rulings/r53-*` and the families `r53-swap-killed-<n>`,
+  `r53-swap-cut-<n>`; mutant `transient-base`.
+- Model needs (50c1fd0): `Write::epochs` as sent, `MountView::epoch`,
+  `fault restore-under-write`. The crossings of a pause: the model's
+  trace has no field yet (model-needs "wanted"); the world already
+  restarts only the crossings a confirmation answered.
+- E30 (42f4c0a): the header per request (`Link::send_write`), replays
+  keep theirs, the 428's `details.condition`; E30's seeds pass.
+- The lead's rulings (5545c8f and the commit of this entry): E36's world
+  rule; MQ11's `SimEvent::RestoreFound` (restore-by-hand runs not judged
+  by the model until it has the event); R1 option (b), 86,400 s of
+  elapsed time ends a count.
+- Review notes done: N11, N17 (two to five devices, no FAT root), N24,
+  N27, N28 (invariant corrected), N30.
+
+Figures (named, quick, determinism; 1868 s for the three on a loaded
+machine): before, named 10 of 397 and quick 27 of 200; now named 7 of 423
+(MR16 4, R21, MQ3, E36), quick 32 of 200 (E36 10, R1W 8, U- 14; the
+generator changed, so the seed numbers are new scenarios), determinism
+30 seeds, none differed.
+
+Next, waiting on others: core-fix's `Clock::monotonic_ns`/`boot_id`
+(then a device monotonic clock, the `reboot` fault, `DeviceView::on_time`
+of model-fix 8273ed0, and the world's quiet day on device time with time
+off left out); core-fix's birth time in `Meta` (then a birth time per
+folder in the simulated disk, a volume kind without one, a reused-inode
+fault, and E36's inverted pair judged to keep A's id); the model's event
+for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
+the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
+N22, N26, N29, N32.
+
 ## 2026-11-28, evening: where core-fix stands, and the queue (core-fix)
 
 Head after this entry: the commit that adds it. Done this evening: E30

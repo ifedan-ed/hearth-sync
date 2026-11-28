@@ -25,6 +25,59 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix with core-fix 8eb20f4 (R53, E30, R42) and model-fix c0fe3c9
+
+What ran: sim-fix with core-fix through 8eb20f4 (R53's swap as one
+operation, E33, E34, E35, R1W, E30, R42) and model-fix through c0fe3c9.
+The generator changed (two to five devices, no FAT root, restores under
+a write), so a quick seed's number is not the scenario it was before;
+the even seeds are the simulator's, the odd ones the model's.
+
+- Fixed and off the lists: E33 (`world/folders-the-engine-made-last-a-power-cut`),
+  E34 (`rulings/r21b-web-renames-into-an-ignored-name`), E35
+  (`rulings/r52-no-trash`), E30 (both archived seeds and
+  `world/restore-under-a-write`), R1W on the engine's side
+  (`rulings/r52-mass-delete-arriving-a-few-at-a-time`, whose expectations
+  named files R1 lets go before the pause; corrected).
+- E36 (new, engine, no content lost): a folder the person moved is made
+  anew on Hearth and its entry deleted, instead of moved (its id, shares
+  and versions lost): A/B inverted to B/A, a folder moved into a share,
+  a folder renamed while its parent moves. Ruled by the lead: the move
+  must reach Hearth as moves of the same entries (through R53 where
+  names cross). `nextcloud/moves/invert-hierarchy`; quick 27, 45, 47, 49, 72,
+  71, 103, 113, 171, 193 (the world's I8 since the ruling, and the
+  model's E33 rule).
+- E37 (new, not yet replayed to its cause): the archived E26 seed, fixed
+  since core-fix 14d1f06, fails again: one losing version gets two
+  conflict copies (the model's I9; the world's I9 does not see it).
+  `seeds/e26-a-move-refused-412-sent-for-ever`.
+- E25's and E29's archived seeds (both showing E33 on the last tree) and
+  E30's two pass and are marked fixed.
+- MQ11 (adapter, ruled): a restore by hand renews the epochs where the
+  guard finds it; that moment is `SimEvent::RestoreFound`. The model has
+  no event for it yet, so runs with `admin restore-by-hand` are judged by
+  the world and the engine only (`rulings/r29-restore-without-new-epochs`
+  passes there).
+- R1W, the model's side (open with the model's author): quick 9, 81,
+  119, 125, 127, 163, 165 (the model's 3.11 count), 111 (the world's).
+- Not yet classed (`U-`, the quick set), each by what it shows:
+  content back on Hearth after a person replaced it (15); a name's
+  listing (16, 43, 167: R42's `name_clash`, to be read against the
+  model's R42); not converged by the engine's own account (61, 102,
+  172); a delete from Hearth after a restore without history (67); a
+  write after a 412 `epoch` naming the epoch refused (73, 85; E30's
+  follow-up or the adapter's epochs of a session, to be replayed); a
+  completed upload sent again (131); `Refused` listed where nothing
+  refused (137); a folder deleted on Hearth by the model's E33 rule only
+  (155); the settled outcome (195).
+- The simulator's own, fixed: the comparison of trees took two Hearth
+  names one volume key holds for a pair (it now pairs a listed item by
+  Hearth's spelling, and a clash stays a clash); the restore under a
+  write showed the device after its step (the model read the dropped
+  base as taken up again); the folder-delete rule read the deleted
+  entry's Hearth path only, so a folder the web renamed and the person
+  deleted under its old name was a false finding (quick 3, 99).
+
 ## On sim-fix with core-fix 07600c4 (R52) and model-fix 3945bdd (latest)
 
 What ran: sim-fix with core-fix through 07600c4 (R52 in three commits,

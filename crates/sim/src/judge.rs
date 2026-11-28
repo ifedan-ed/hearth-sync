@@ -327,8 +327,8 @@ impl Witness {
 
     /// A person's move or rename on the device took the item at this
     /// path to another place.
-    pub fn person_moved_from(&mut self, path: &str) {
-        self.moved_from.insert(path.nfc().collect());
+    pub fn person_moved_from(&mut self, from: &str) {
+        self.moved_from.insert(from.nfc().collect());
     }
 
     /// The person pressed "Remove" on a `no_trash` listing whose item
@@ -988,9 +988,19 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
         }
         let Some(path) = &l.path else { continue };
         let k = key(kind, path);
-        let by_a_person = taken
-            .iter()
-            .any(|t| k == *t || k.starts_with(&format!("{t}/")));
+        // By the item, not by its Hearth path alone: Hearth may have
+        // renamed the folder since the person took it away under the name
+        // it has on the device (seed 3 of the quick set on sim-fix
+        // 5545c8f: the web renamed `d1` to `d8`, the person deleted `d1`).
+        let device_path = entry_device_path(f.before_obs, l).map(|p| key(kind, &p));
+        let by_a_person = [Some(&k), device_path.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|k| {
+                taken
+                    .iter()
+                    .any(|t| *k == *t || k.starts_with(&format!("{t}/")))
+            });
         if !by_a_person {
             out.push(found(
                 "I8",
@@ -1017,9 +1027,40 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
     }
 }
 
+/// The device path the engine held for the entry a request names: its
+/// node's local path, or the path of its base (the synced parents' names
+/// up to its mount's root, under the mount's place), when the item has
+/// left the disk.
+fn entry_device_path(obs: &Observation, l: &Logged) -> Option<String> {
+    let entry = l.entry.as_deref()?;
+    let node = obs
+        .nodes
+        .iter()
+        .find(|n| n.remote.as_ref().is_some_and(|r| r.id.0 == entry))?;
+    if let Some(p) = &node.local_path {
+        return Some(p.display());
+    }
+    // Up the synced parents to the mount's root node, whose place under
+    // the sync root the mount names.
+    let mut parts = Vec::new();
+    let mut cur = node;
+    for _ in 0..obs.nodes.len() {
+        if let Some(m) = obs.mounts.iter().find(|m| m.root_node == cur.node) {
+            parts.extend(m.local_path.iter().rev().cloned());
+            parts.reverse();
+            return Some(parts.join("/"));
+        }
+        let s = cur.synced.as_ref()?;
+        parts.push(s.name.clone());
+        cur = obs.node(s.parent?)?;
+    }
+    None
+}
+
 /// Where the item of a folder deleted on Hearth now is on the device, when
 /// a person moved it rather than deleted it: the entry's node (by entry
-/// id, in what the engine held before the step) has its file id on a
+/// id, in what the engine held before the step; its local picture's file
+/// id, or else its base's) has its file id on a
 /// folder at a real name, the deleted path is at or below a place a move
 /// took an item from, and no delete or change of kind of the person's
 /// covers it.
@@ -1045,7 +1086,14 @@ fn moved_not_deleted(w: &Witness, f: &StepFacts<'_>, l: &Logged, k: &str) -> Opt
         .nodes
         .iter()
         .find(|n| n.remote.as_ref().is_some_and(|r| r.id.0 == entry))?;
-    let id = node.local.as_ref()?.file_id.id;
+    // The item the entry stood for on the device: its present local
+    // picture, or the file id its base was recorded with (the engine may
+    // have parted the entry from the item it moved, which is the fault).
+    let id = node
+        .local
+        .as_ref()
+        .map(|l| l.file_id.id)
+        .or_else(|| node.synced.as_ref().map(|s| s.local_file_id.id))?;
     f.disk
         .folders()
         .into_iter()
