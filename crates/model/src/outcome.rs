@@ -778,6 +778,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // base (R22), and every device content that differs from Hearth's
     // goes up as a conflict copy (the lead's ruling MQ10).
     let mut restored = false;
+    // Of those copies, how many each device made of each content since
+    // the restore: one per losing version, so at most as many as files of
+    // that content on its disk (I9; the review of 2026-11-28, finding 6).
+    let mut restore_copies: BTreeMap<(String, Hash), usize> = BTreeMap::new();
     // Each device's disk as last seen with its root present: what a
     // replaced root takes away, and what an absent root brings back.
     let mut last_disk: BTreeMap<String, Shared> = trace
@@ -1328,25 +1332,33 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // person edited again; another device had downloaded it): no
         // device sent a content it did not hold. Allowed: a new conflict
         // copy on Hearth, made by an engine step of a device whose disk
-        // held that content when the step began. A copy of a content the
-        // sending device no longer holds stays a finding.
+        // held that content when the step began, one per losing version
+        // (I9): each device at most as many copies of a content in the
+        // window as its disk held files of it when the step began. A copy
+        // of a content the sending device no longer holds stays a finding,
+        // and so does a second copy of one file.
         if restored
             && let Some(dev) = crate::check::engine_device(&step.event)
             && let Some(disk) = before.device(dev).map(|d| &d.tree)
         {
+            let held = disk.hash_counts();
             for (p, k) in &step.after.server.tree.entries {
                 if let Some(h) = k.hash()
                     && before.server.tree.get(p).is_none()
                     && crate::name::parse_conflict_name(crate::tree::base_name(p)).is_some()
-                    && disk.holds(h)
                 {
-                    let n = may.get(h).copied().unwrap_or(0) + 1;
-                    may.insert(h.clone(), n);
+                    let made = restore_copies.entry((dev.to_string(), h.clone())).or_insert(0);
+                    if *made < held.get(h).copied().unwrap_or(0) {
+                        *made += 1;
+                        let n = may.get(h).copied().unwrap_or(0) + 1;
+                        may.insert(h.clone(), n);
+                    }
                 }
             }
         }
         if matches!(step.event, Event::Settled) {
             restored = false;
+            restore_copies.clear();
         }
         // A change that sits under a refused or denied path, or a name
         // Hearth refuses, is not sent, whichever came first, the change or

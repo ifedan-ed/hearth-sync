@@ -5527,3 +5527,78 @@ fn review2_finding_5_r8_lets_the_moved_item_stay_once() {
         all_found(&wrong)
     );
 }
+
+/// The review of 2026-11-28, finding 6 (a checker fault, wider than
+/// MQ10 and I9): after a restore every new conflict-named path holding a
+/// content the sending disk held added one to the allowance, so one
+/// differing file could go up as any number of copies. The lead's ruling
+/// MQ10 ends "One copy per losing version (I9)". Here Lap's `c3` differs
+/// from the restored Hearth and goes up once as a copy; three more copies
+/// of it added at that very step are reported now.
+#[test]
+fn review2_finding_6_mq10_one_copy_per_losing_version() {
+    let header = "device \"Lap\" apfs +0";
+    let ops = "web create \"n1\" c1\nsettle\n\"Lap\" edit \"n1\" c2\nsettle\nfault \"Lap\" offline\n\"Lap\" edit \"n1\" c3\nadmin restore\nfault \"Lap\" online\nsettle";
+    let sc = scenario(header, ops);
+    assert!(violations(&sc).is_empty());
+    let mut t = run(&sc, Mutant::None);
+    let restore = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                s.event,
+                Event::Admin(hearth_sync_model::scenario::AdminOp::Restore)
+            )
+        })
+        .expect("the restore");
+    // The step where the copy appears on Hearth.
+    let (at, path, hash) = (restore + 1..t.steps.len())
+        .find_map(|i| {
+            let before = t.before(i).server.tree.clone();
+            t.steps[i]
+                .after
+                .server
+                .tree
+                .entries
+                .iter()
+                .find(|(p, k)| before.get(p).is_none() && p.contains("(conflict") && k.hash().is_some())
+                .map(|(p, k)| (i, p.clone(), k.hash().cloned().unwrap_or_default()))
+        })
+        .expect("a conflict copy after the restore");
+    for step in &mut t.steps[at..] {
+        step.after.server.tree = edited(&step.after.server.tree, |tree| {
+            for n in 2..=4 {
+                let extra = path.replace(')', &format!(" {n})"));
+                tree.entries.insert(
+                    extra.clone(),
+                    hearth_sync_model::tree::Kind::File {
+                        hash: hash.clone(),
+                        mtime: 0,
+                    },
+                );
+                tree.ids.insert(extra, 5000 + n);
+            }
+        });
+        for d in step.after.devices.values_mut() {
+            d.tree = edited(&d.tree, |tree| {
+                for n in 2..=4 {
+                    tree.entries.insert(
+                        path.replace(')', &format!(" {n})")),
+                        hearth_sync_model::tree::Kind::File {
+                            hash: hash.clone(),
+                            mtime: 0,
+                        },
+                    );
+                }
+            });
+        }
+    }
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I9 && v.expected.contains(&format!("content {hash}"))),
+        "{}",
+        all_found(&t)
+    );
+}
