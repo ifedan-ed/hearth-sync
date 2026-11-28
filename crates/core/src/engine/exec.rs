@@ -2944,7 +2944,12 @@ impl<S: Store> Engine<S> {
     /// succeeded (a session's finish, 8.5): the id is then held, by a node
     /// with nothing but Hearth's picture, because the feed brought this
     /// very creation first; that is true, and the planner makes the two
-    /// nodes one.
+    /// nodes one. It is this creation only when that picture is the entry
+    /// the answer gives: of its kind, under its name in its folder, with
+    /// its content. Any other entry held from the feed alone (one not yet
+    /// downloaded, or ignored here) under that id is the answer that
+    /// cannot be true (review note 24): taken for an echo, it would pair
+    /// this file with an entry it never was.
     fn creation_cannot_be_true(
         &self,
         rec: &NodeRecord,
@@ -2964,7 +2969,12 @@ impl<S: Store> Engine<S> {
         let Some(hrec) = self.store.node(holder)? else {
             return Ok(None);
         };
-        let echo = may_be_repeat && hrec.local.is_none() && hrec.synced.is_none();
+        let echo = may_be_repeat
+            && hrec.local.is_none()
+            && hrec.synced.is_none()
+            && hrec.remote.as_ref().is_some_and(|r| {
+                r.kind == e.kind && r.name == e.name && r.parent == e.parent && r.hash == e.hash
+            });
         if echo {
             return Ok(None);
         }

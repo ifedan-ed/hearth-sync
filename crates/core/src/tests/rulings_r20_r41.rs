@@ -476,6 +476,98 @@ fn r22_a_creation_answered_with_a_held_id_is_not_applied_e9() {
     assert_eq!(kinds(&e), vec![]);
 }
 
+/// R22 part 3 (review note 24): a session's finish answered with the id
+/// of an entry the device holds only from the feed, but another entry
+/// than the one this upload made (another name, another content), is no
+/// echo of this creation. It is not applied, the mount is resynced, the
+/// finish is not asked again in a loop, and the upload ends on Hearth.
+/// (The other file has an ignored name, so it is held from the feed and
+/// never downloaded, whatever the order of the steps.)
+#[test]
+fn r22_a_finish_answered_with_the_id_of_another_entry_held_from_the_feed_is_not_applied() {
+    let mut w = World::new(265, VolumeRules::LINUX);
+    w.remote.limits.chunk_min = 1;
+    let mut c = World::config(VolumeRules::LINUX);
+    c.small_file_max = 8;
+    c.chunk_size = 4;
+    c.range_size = 4;
+    c.ignore.push("*.log".into());
+    let mut e = Engine::new(MemStore::new(), c).expect("ok");
+    w.remote.client_write(&["other.log"], b"another file");
+    settle(&mut w, &mut e);
+    let other = w.remote.id_at(&["other.log"]).expect("there");
+    let held = e.observe().expect("ok").nodes.iter().any(|n| {
+        n.remote.as_ref().is_some_and(|r| r.id == other) && n.local.is_none() && n.synced.is_none()
+    });
+    assert!(held, "held from the feed only");
+    w.fs.write(&["big.bin"], b"a file sent in chunks");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    w.remote.force_next_id = Some(other.0.parse().expect("a number"));
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(count(&w, before, "tree") >= 1, "the mount is resynced");
+    assert!(
+        count(&w, before, "upload_finish") <= 2,
+        "no loop: {:?}",
+        &w.remote.log[before..]
+    );
+    // The fake gave the id out again and so no longer has the other file
+    // (a server whose past is not the device's); the upload is there.
+    assert_eq!(
+        w.remote.read_path(&["big.bin"]).as_deref(),
+        Some(&b"a file sent in chunks"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["big.bin"]).as_deref(),
+        Some(&b"a file sent in chunks"[..])
+    );
+    assert_eq!(kinds(&e), vec![]);
+}
+
+/// The other half of note 24: a finish whose answer was lost, whose file
+/// the feed brought before the finish was asked again, is this upload's
+/// own creation (8.5). The repeated finish's answer names the entry the
+/// device holds from the feed, as it is: the two nodes become one, with
+/// no resync and no second upload.
+#[test]
+fn r22_a_repeated_finish_whose_file_the_feed_brought_first_is_its_echo() {
+    let (mut w, mut e) = sessions(266);
+    w.fs.write(&["big.bin"], b"a file sent in chunks");
+    for _ in 0..BOUND {
+        if count(&w, 0, "upload_chunk") == 6 {
+            break;
+        }
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    // The next request is the finish: it is done, its answer lost.
+    w.remote.faults.push_back(Fault::LostAfter);
+    let before = w.remote.log.len();
+    while count(&w, before, "upload_finish") == 0 {
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    assert!(
+        w.remote.read_path(&["big.bin"]).is_some(),
+        "the finish made it"
+    );
+    e.notify(Event::RemoteHint);
+    let fed =
+        |e: &Engine<MemStore>| {
+            e.observe().expect("ok").nodes.iter().any(|n| {
+                n.local.is_none() && n.remote.as_ref().is_some_and(|r| r.name == "big.bin")
+            })
+        };
+    while !fed(&e) {
+        assert_eq!(count(&w, before, "upload_finish"), 1, "the feed first");
+        assert_eq!(e.step(&mut w.env()).expect("ok"), StepOutcome::Worked);
+    }
+    settle(&mut w, &mut e);
+    assert_eq!(count(&w, before, "upload_finish"), 2, "asked again once");
+    assert_eq!(count(&w, before, "tree"), 0, "no resync");
+    assert_eq!(count(&w, 0, "upload_start"), 1);
+    assert_eq!(remote_names(&w), vec!["big.bin".to_owned()]);
+    assert_converged(&w, &e);
+}
+
 /// R22 part 3: an entry whose `type` is not the one held for its id is
 /// not applied; the mount is resynced and nothing is deleted or held.
 #[test]

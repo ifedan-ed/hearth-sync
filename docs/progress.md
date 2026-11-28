@@ -2,6 +2,18 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: note 24, a creation's echo is that entry (core-fix)
+
+- Review b366666, note 24: a session's finish answered with an id held
+  by a node with only Hearth's picture was taken for the echo of this
+  creation, whatever entry that node held. It is the echo now only when
+  that picture is the entry the answer gives (kind, name, folder,
+  content); otherwise R22 part 3: not applied, the mount resynced. Tests
+  `rulings_r20_r41::r22_a_finish_answered_with_the_id_of_another_entry_
+  held_from_the_feed_is_not_applied` (fails on 1daca57: no resync) and
+  `r22_a_repeated_finish_whose_file_the_feed_brought_first_is_its_echo`
+  (the true echo still pairs: no resync, one upload). No public change.
+
 ## 2026-11-28, night: note 20, `/sync/ack` (core-fix)
 
 - Review b366666, note 20: the engine never sent `/sync/ack`, which 6.7
