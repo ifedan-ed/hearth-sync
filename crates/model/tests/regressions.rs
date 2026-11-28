@@ -5697,6 +5697,7 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
             listed: BTreeMap::new(),
             synced: with_ids(synced),
             remote_view: with_ids(hearth),
+            local_view: disk(tree),
             root: RootState::Present,
             online: true,
             paused: paused.then(|| "mass_change".to_string()),
@@ -6520,5 +6521,121 @@ fn seed_2561_companion_the_newcomer_listed_in_use_is_reported() {
         reported(&t, Guarantee::I10, "a listing reason the documents give"),
         "{}",
         all_found(&t)
+    );
+}
+
+/// The simulator's world/root-vanishes-during-a-scan (the lead, for the
+/// model's I6): the root goes inside an engine step, after the step found
+/// it there; nothing leaves Hearth, and when it comes back everything is
+/// as before.
+#[test]
+fn sim_root_vanishes_during_a_scan() {
+    let text = "hearth-sync-scenario 1\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb mkdir \"d1\"\nweb create \"d1/a.txt\" c1\nweb create \"d1/b.txt\" c2\nweb create \"c.txt\" c3\nsettle\nfault \"Lap\" root-vanish-at 1\nfault \"Lap\" root-back\nsettle\n";
+    passes_text(text);
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    assert!(
+        t.steps.iter().enumerate().any(|(i, s)| {
+            matches!(s.event, Event::Engine { .. })
+                && t.before(i)
+                    .device("Lap")
+                    .is_some_and(|d| d.root == hearth_sync_model::trace::RootState::Present)
+                && s.after
+                    .device("Lap")
+                    .is_some_and(|d| d.root == hearth_sync_model::trace::RootState::Missing)
+        }),
+        "the root goes inside an engine step"
+    );
+    let last = &t.steps.last().expect("a step").after;
+    for (p, c) in [("d1/a.txt", "c1"), ("d1/b.txt", "c2"), ("c.txt", "c3")] {
+        assert_eq!(last.server.tree.hash_at(p), Some(&c.to_string()));
+        assert_eq!(
+            last.device("Lap").expect("Lap").tree.hash_at(p),
+            Some(&c.to_string())
+        );
+    }
+}
+
+/// The simulator's races/edit-after-the-move-to-the-temporary-name (the
+/// lead, for the model's I1 and I2): the compare under the temporary name
+/// finds the program's write, the file goes back to its name and the edit
+/// wins (row B), uploaded again.
+#[test]
+fn sim_edit_after_the_move_to_the_temporary_name() {
+    let text = "hearth-sync-scenario 1\nseed 0\ndevice \"Lap\" ext4 +0\n---\nweb create \"f.txt\" c1\nsettle\nfault \"Lap\" edit-after-rename 1 c2\nweb delete \"f.txt\"\nsettle\n";
+    passes_text(text);
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        last.device("Lap").expect("Lap").tree.hash_at("f.txt"),
+        Some(&"c2".to_string())
+    );
+    assert_eq!(last.server.tree.hash_at("f.txt"), Some(&"c2".to_string()));
+}
+
+/// Found by the first random runs with the simulator's two words (on the
+/// work before its commit; each a fault of the new checks or of the
+/// stand-in, fixed before the words were committed).
+///
+/// Seed 2 (I1): a program's write that never came about (no file was
+/// moved to its temporary name) made its content live from the fault
+/// on. It is the person's only from the step that shows it under the
+/// device's temporary names.
+#[test]
+fn words_seed_2_a_write_under_a_temporary_name_that_never_came_makes_nothing() {
+    passes_text(
+        "hearth-sync-scenario 2\nseed 2\ndevice \"Desk\" fat +46800\n---\nfault \"Desk\" edit-after-rename 2 c9\nsettle\n",
+    );
+}
+
+/// Seeds 6, 23, 390 and 692 (I2, I10, I6, I12): the disk of a root that
+/// went inside an engine step left sight in that step, and the checks of
+/// an engine's work read that as the engine removing an unsynced edit,
+/// files under ignored names, files during a resync without history. Such
+/// a step is now read as the root's going (`check::root_goes_as_fault`);
+/// the engine's local picture is judged on its own.
+#[test]
+fn words_seeds_6_23_390_692_a_root_that_goes_inside_a_step_removes_nothing() {
+    for (header, ops) in [
+        (
+            "device \"Phone-1\" ext4 -18000",
+            "web mkdir \"d2\"\nweb create \"d2/n2\" c3\nfault \"Phone-1\" offline\nfault \"Phone-1\" root-vanish-at 1\n\"Phone-1\" edit \"d2/n2\" c7\nfault \"Phone-1\" online\nsettle",
+        ),
+        (
+            "device \"Desk\" ntfs +46800",
+            "web mkdir \"d2\"\nweb mkdir \"d8\"\nweb create \"d8/n3\" c55\n\"Desk\" rename \"d8/n3\" \"d2/cache.tmp\"\nfault \"Desk\" root-vanish-at 1\nsettle",
+        ),
+        (
+            "device \"Lap\" ntfs +46800\ndevice \"Desk\" ext4 +19800",
+            "web mkdir \"d1\"\nweb mkdir \"d2\"\nweb create \"d1/n3\" c3\n\"Desk\" create \"d2/cache.tmp\" c5\nfault \"Lap\" restore-under-write\n\"Lap\" edit \"d1/n3\" c6\nfault \"Desk\" root-vanish-at 1\nsettle",
+        ),
+        (
+            "device \"Pad\" fat -18000",
+            "fault \"Pad\" offline\nfault \"Pad\" root-vanish-at 1\n\"Pad\" create \"n1\" c11\nfault \"Pad\" db-deleted\nfault \"Pad\" online\nsettle",
+        ),
+    ] {
+        passes(header, ops);
+    }
+}
+
+/// Seed 67 (the runner's rule, I8): a root set to go inside a step while
+/// its engine was paused went only in the round its confirmation let
+/// run, and the settle found the device paused again. A `root-back`
+/// ends a pending `root-vanish-at` unused: the root was to be away only
+/// until it came back. Here the pause comes first, so the root never
+/// goes.
+#[test]
+fn words_seed_67_a_root_back_ends_a_pending_vanish() {
+    let mut ops = String::from("web mkdir \"d\"\n");
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"d/f{i}\" c{i}");
+    }
+    ops.push_str("settle\nfault \"A\" offline\nweb delete \"d\"\nfault \"A\" online\nfault \"A\" root-vanish-at 1\nfault \"A\" root-back\nconfirm \"A\"\nsettle");
+    passes("device \"A\" ext4 +0", &ops);
+    let t = run(&scenario("device \"A\" ext4 +0", &ops), Mutant::None);
+    assert!(
+        t.steps.iter().all(|s| !matches!(&s.event, Event::Engine {
+            action: hearth_sync_model::trace::EngineAction::Note(n), ..
+        } if n.contains("the root went"))),
+        "the root went after its root-back"
     );
 }

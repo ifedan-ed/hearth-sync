@@ -866,3 +866,56 @@ fn i3_resends_after_an_epoch_refusal() {
         &restore_under_a_write(),
     );
 }
+
+/// The simulator's world/root-vanishes-during-a-scan in the model's words:
+/// the root goes inside the round's first step, after the round found it
+/// there, and comes back as it was.
+fn root_vanishes_during_a_scan() -> Scenario {
+    scenario(
+        ONE,
+        "",
+        "web mkdir \"d1\"\nweb create \"d1/a.txt\" c1\nweb create \"d1/b.txt\" c2\nweb create \"c.txt\" c3\nsettle\nfault \"A\" root-vanish-at 1\nfault \"A\" root-back\nsettle",
+    )
+}
+
+#[test]
+fn i6_reads_a_root_that_vanished_during_a_scan_as_empty() {
+    bites(
+        Mutant::MissingRootAsEmpty,
+        Guarantee::I6,
+        "dropped from its local picture",
+        &root_vanishes_during_a_scan(),
+    );
+}
+
+/// The simulator's races/edit-after-the-move-to-the-temporary-name in the
+/// model's words: Hearth's file is deleted on the web; right after the
+/// device moves its file to the temporary name to take it away, a
+/// program writes `c2` into it.
+fn edit_after_the_move_to_the_temporary_name() -> Scenario {
+    scenario(
+        ONE,
+        "",
+        "web create \"f.txt\" c1\nsettle\nfault \"A\" edit-after-rename 1 c2\nweb delete \"f.txt\"\nsettle",
+    )
+}
+
+#[test]
+fn i1_removes_a_temporary_file_unchecked() {
+    bites(
+        Mutant::RemovesTemporaryUnchecked,
+        Guarantee::I1,
+        "taken off the device",
+        &edit_after_the_move_to_the_temporary_name(),
+    );
+}
+
+#[test]
+fn i2_removes_a_temporary_file_unchecked() {
+    bites(
+        Mutant::RemovesTemporaryUnchecked,
+        Guarantee::I2,
+        "found by the compare and kept at a real name",
+        &edit_after_the_move_to_the_temporary_name(),
+    );
+}

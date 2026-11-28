@@ -169,6 +169,10 @@ struct Gen {
     /// mounts' kinds, plan 4.3; files in use, sync.md 3.10), so that
     /// adding them left every other choice of a scenario as it was.
     third: Rng,
+    /// A stream of its own for the simulator's two words taken in after
+    /// that (`root-vanish-at`, `edit-after-rename`), so that adding them
+    /// left every other choice of a scenario as it was.
+    fourth: Rng,
     /// Files made in use in this round, (device, path): each ends before
     /// the round's `settle` or lasts on, by a draw of `third`.
     in_use_now: Vec<(String, String)>,
@@ -200,6 +204,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         mounts: Vec::new(),
         second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
         third: Rng::new(seed ^ 0x0001_15e0_f11e),
+        fourth: Rng::new(seed ^ 0x00f0_0e7e_d1a7),
         in_use_now: Vec::new(),
         away: Vec::new(),
         offline_now: std::collections::BTreeSet::new(),
@@ -816,8 +821,21 @@ impl Gen {
                     let files = self.paths(false);
                     if let Some(path) = self.third.pick(&files).cloned() {
                         self.fault(&d, FaultOp::InUse(path.clone()));
-                        self.in_use_now.push((d, path));
+                        self.in_use_now.push((d.clone(), path));
                     }
+                }
+                // Now and then the root goes inside the device's next
+                // step (to come back before the round's settle), or a
+                // program writes into a file the engine has just moved to
+                // its temporary name; from a stream of its own.
+                if self.fourth.chance(10) {
+                    self.fault(&d, FaultOp::RootVanishAt(1));
+                    self.away.push(d.clone());
+                }
+                if self.fourth.chance(10) {
+                    let n = 1 + u32::try_from(self.fourth.below(2)).unwrap_or(0);
+                    let content = self.content();
+                    self.fault(&d, FaultOp::EditAfterRename(n, content));
                 }
             }
             Pattern::HeavyFault => {
@@ -1179,6 +1197,46 @@ mod tests {
             }
         }
         assert!(used > ended && ended > 0, "in use {used}, let go {ended}");
+    }
+
+    /// The simulator's two words (a root that goes inside a step, a
+    /// program's write under the temporary name) are generated, and every
+    /// root set to go is brought back before the round's settle.
+    #[test]
+    fn roots_that_vanish_in_a_step_and_writes_under_temporary_names_are_generated() {
+        let (mut vanish, mut written) = (0, 0);
+        for seed in 0..500 {
+            let ops = generate(seed, &GenConfig::small()).ops;
+            for (i, op) in ops.iter().enumerate() {
+                match op {
+                    Op::Fault {
+                        device,
+                        fault: FaultOp::RootVanishAt(_),
+                    } => {
+                        vanish += 1;
+                        let back = ops[i..].iter().take_while(|o| **o != Op::Settle).any(|o| {
+                            *o == Op::Fault {
+                                device: device.clone(),
+                                fault: FaultOp::RootBack,
+                            }
+                        });
+                        assert!(
+                            back,
+                            "seed {seed}: the root of {device} is not brought back"
+                        );
+                    }
+                    Op::Fault {
+                        fault: FaultOp::EditAfterRename(..),
+                        ..
+                    } => written += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            vanish > 0 && written > 0,
+            "vanish {vanish}, written {written}"
+        );
     }
 
     #[test]
