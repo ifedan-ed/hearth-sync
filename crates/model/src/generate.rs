@@ -19,7 +19,9 @@
 //!   preceded by every device's confirmation, as many times over as there
 //!   are devices (one device's confirmed burst may pause the next). A
 //!   confirmation answers only a pause the device shows, so one too many
-//!   lets nothing through (the mass-change check holds a runner to that).
+//!   lets nothing through (the mass-change check holds a runner to that);
+//!   every device is online before those confirmations (a device shows
+//!   its pause only online).
 //! - A root that vanished is back before the round's `settle`.
 
 use crate::apply::{Namespace, apply_act};
@@ -168,6 +170,9 @@ struct Gen {
     /// `settle` (seed 2552: a mass pattern's own settle came while a root
     /// was away, and its confirmation answered nothing).
     away: Vec<String>,
+    /// Devices a fault op took offline and none brought back yet (in name
+    /// order): brought back before a round's confirmations.
+    offline_now: std::collections::BTreeSet<String>,
     /// The picture as of the last `settle`: what `admin restore` brings
     /// Hearth back to (seed 6756: a folder made a file, then restored,
     /// held its sixty files again, and their delete went unconfirmed).
@@ -190,6 +195,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
         pending_confirm: false,
         away: Vec::new(),
+        offline_now: std::collections::BTreeSet::new(),
         at_settle: IdTree::new(),
     };
     let n_devices = 1 + g.rng.below(cfg.max_devices.max(1));
@@ -369,6 +375,15 @@ impl Gen {
     }
 
     fn fault(&mut self, device: &str, fault: FaultOp) {
+        match fault {
+            FaultOp::Offline => {
+                self.offline_now.insert(device.to_string());
+            }
+            FaultOp::Online => {
+                self.offline_now.remove(device);
+            }
+            _ => {}
+        }
         self.ops.push(Op::Fault {
             device: device.to_string(),
             fault,
@@ -445,6 +460,13 @@ impl Gen {
         // device once more for each device there is: a chain of pauses
         // as long as the devices are many is answered before `settle`.
         if self.pending_confirm {
+            // A device shows its pause only once it is online: the person
+            // confirms after bringing every device back (seed 7784: a
+            // device offline from a pattern came back only at the
+            // `settle`, paused, with its confirmation given before).
+            for d in std::mem::take(&mut self.offline_now) {
+                self.fault(&d, FaultOp::Online);
+            }
             for _ in 0..self.devices.len() {
                 for d in self.devices.clone() {
                     self.ops.push(Op::Confirm { device: d });
@@ -1142,6 +1164,40 @@ mod tests {
                     Op::Confirm { .. } | Op::Settle => {
                         assert!(away.is_empty(), "seed {seed}: {away:?} away at {op:?}");
                     }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Seed 7784: a device a pattern took offline is back before the
+    /// confirmations, so that the pause it meets is one they answer.
+    #[test]
+    fn seed_7784_every_device_is_online_at_a_confirmation() {
+        for seed in 0..3000 {
+            let s = generate(seed, &GenConfig::small());
+            let mut offline: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for op in &s.ops {
+                match op {
+                    Op::Fault {
+                        device,
+                        fault: FaultOp::Offline,
+                    } => {
+                        offline.insert(device);
+                    }
+                    Op::Fault {
+                        device,
+                        fault: FaultOp::Online,
+                    } => {
+                        offline.remove(device.as_str());
+                    }
+                    Op::Confirm { .. } => {
+                        assert!(
+                            offline.is_empty(),
+                            "seed {seed}: {offline:?} offline at {op:?}"
+                        );
+                    }
+                    Op::Settle => offline.clear(),
                     _ => {}
                 }
             }

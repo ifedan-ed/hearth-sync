@@ -3361,3 +3361,168 @@ fn seed_8451_companion_a_second_copy_is_reported() {
         "c4",
     );
 }
+
+// What the run of seeds 0 to 15999 on 5817a66 found (the generator then
+// had a second share, and confirmed only where a pause answers).
+
+/// Seed 547 (I8 reported wrongly). A checker fault, in
+/// `synced_rows_unexplained`: the device's person moved a synced file of
+/// the second share to a path Hearth refuses, while the web moved it to
+/// an ignored name. For this device the entry was deleted on Hearth (R21
+/// part 2) and is outside sync, so its old row can delete nothing; the
+/// rule took it for a row of an entry Hearth still has. An entry under a
+/// name outside sync is as gone.
+#[test]
+fn seed_547_a_row_of_an_entry_moved_out_of_sync_is_harmless() {
+    passes(
+        r#"device "My:PC|with a name over thirty characters" ext4 +19800
+mount "Team" trash=yes versions=yes perms=5 at-start=yes
+mount "Club" trash=no versions=yes perms=5 at-start=yes"#,
+        r#"web create "Club/n2" c2
+fault "My:PC|with a name over thirty characters" offline
+"My:PC|with a name over thirty characters" rename "Club/n2" "Club/n4"
+"My:PC|with a name over thirty characters" rename "Club/n4" "Club/n3"
+web mkdir "Team/n6"
+admin refuse "Club/n3" forbidden
+web rename "Club/n2" "Team/n6/cache.tmp"
+settle"#,
+    );
+}
+
+/// Seed 7728 (3.11 reported wrongly). A checker fault made by this work
+/// (the pause not due): a device paused for the web's delete of a folder of
+/// sixty files, another device lost its database and sent them up again,
+/// and the confirmed burst had little left to do. The pause was due when
+/// made; another device's write changed Hearth in between, and such a pause
+/// is not judged.
+#[test]
+fn seed_7728_a_pause_overtaken_by_another_devices_write_is_not_judged() {
+    passes(
+        r#"device "Lap" ext4 +0
+device "Desk" ext4 +46800"#,
+        r#"web mkdir "d5"
+web create "d5/n2" c4
+web create "d5/n3" c14
+web create "d5/n4" c15
+web create "d5/n5" c16
+web create "d5/n6" c17
+web create "d5/n7" c18
+web create "d5/n8" c19
+web create "d5/n9" c20
+web create "d5/n10" c21
+web create "d5/n11" c22
+web create "d5/n12" c23
+web create "d5/n13" c24
+web create "d5/n14" c25
+web create "d5/n15" c26
+web create "d5/n16" c27
+web create "d5/n17" c28
+web create "d5/n18" c29
+web create "d5/n19" c30
+web create "d5/n20" c31
+web create "d5/n21" c32
+web create "d5/n22" c33
+web create "d5/n23" c34
+web create "d5/n24" c35
+web create "d5/n25" c36
+web create "d5/n26" c37
+web create "d5/n27" c38
+web create "d5/n28" c39
+web create "d5/n29" c40
+web create "d5/n30" c41
+web create "d5/n31" c42
+web create "d5/n32" c43
+web create "d5/n33" c44
+web create "d5/n34" c45
+web create "d5/n35" c46
+web create "d5/n36" c47
+web create "d5/n37" c48
+web create "d5/n38" c49
+web create "d5/n39" c50
+web create "d5/n40" c51
+web create "d5/n41" c52
+web create "d5/n42" c53
+web create "d5/n43" c54
+web create "d5/n44" c55
+web create "d5/n45" c56
+web create "d5/n46" c57
+web create "d5/n47" c58
+web create "d5/n48" c59
+web create "d5/n49" c60
+web create "d5/n50" c61
+web create "d5/n51" c62
+web create "d5/n52" c63
+web delete "d5"
+fault "Lap" db-deleted
+confirm "Lap"
+confirm "Desk"
+settle"#,
+    );
+}
+
+/// Seed 7264 (3.11 reported wrongly): seed 7728's fault, the other device's
+/// confirmed retype of the folder reaching Hearth first.
+#[test]
+fn seed_7264_a_pause_overtaken_by_another_confirmed_burst_is_not_judged() {
+    passes(
+        r#"device "Lap" ntfs +0
+device "Desk" ntfs +46800"#,
+        r#"web mkdir "d11"
+web create "d11/n2" c10
+web create "d11/n3" c11
+web create "d11/n4" c17
+web create "d11/n5" c18
+web create "d11/n6" c19
+web create "d11/n7" c20
+web create "d11/n8" c21
+web create "d11/n9" c22
+web create "d11/n10" c23
+web create "d11/n11" c24
+web create "d11/n12" c25
+web create "d11/n13" c26
+web create "d11/n14" c27
+web create "d11/n15" c28
+web create "d11/n16" c29
+web create "d11/n17" c30
+web create "d11/n18" c31
+web create "d11/n19" c32
+web create "d11/n20" c33
+web create "d11/n21" c34
+web create "d11/n22" c35
+web create "d11/n23" c36
+web create "d11/n24" c37
+web create "d11/n25" c38
+web create "d11/n26" c39
+web create "d11/n27" c40
+web create "d11/n28" c41
+web create "d11/n29" c42
+web create "d11/n30" c43
+web create "d11/n31" c44
+web create "d11/n32" c45
+web create "d11/n33" c46
+web create "d11/n34" c47
+web create "d11/n35" c48
+web create "d11/n36" c49
+web create "d11/n37" c50
+web create "d11/n38" c51
+web create "d11/n39" c52
+web create "d11/n40" c53
+web create "d11/n41" c54
+web create "d11/n42" c55
+web create "d11/n43" c56
+web create "d11/n44" c57
+web create "d11/n45" c58
+web create "d11/n46" c59
+web create "d11/n47" c60
+web create "d11/n48" c61
+web create "d11/n49" c62
+web create "d11/n50" c63
+web create "d11/n51" c64
+web create "d11/n52" c65
+"Lap" retype "d11" c133
+"Desk" delete "d11"
+confirm "Lap"
+confirm "Desk"
+settle"#,
+    );
+}

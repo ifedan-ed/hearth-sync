@@ -252,7 +252,7 @@ step, device, path, what was expected and what was found.
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place. | `check_i11` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13, R48). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs; the property run writes per-seed digests of the scenario, every step and the findings (`MODEL_DIGESTS`) for two processes to be compared. | `check_i13`, tests/properties.rs |
-| 3.11, R1 | No engine run deletes or overwrites more than 50 files and a quarter of a mount's synced files (the mount each path is in) on one side without the person's confirmation of that very burst; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. And no pause where none is due: a mass-change pause confirmed with no outside event between must be followed, in the burst it lets go, by a change past both thresholds. | `check_mass_change` |
+| 3.11, R1 | No engine run deletes or overwrites more than 50 files and a quarter of a mount's synced files (the mount each path is in) on one side without the person's confirmation of that very burst; a file counts when its content leaves a path and no new path of that side takes it in (a move and a conflict copy do not count; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. And no pause where none is due: a mass-change pause confirmed with no outside event between must be followed, in the burst it lets go, by a change past both thresholds (not judged where another device's write changed Hearth in between: seed 7728). | `check_mass_change` |
 
 What a listing explains, and when it is true, is one module
 (`listing`), used by I8, I10 and the version check alike. A reason
@@ -545,7 +545,9 @@ Wherever a pattern may take away more than fifty files at once (a mass
 delete or overwrite, a folder deleted or made a file by anyone, a
 restore, a replaced root), every device confirms before the round's
 `settle` (seeds 239, 4050; MG1), as many times over as there are
-devices, since one device's confirmed burst may pause the next. A
+devices, since one device's confirmed burst may pause the next, and
+after bringing every device back online (a pause shows only online:
+seed 7784). A
 confirmation answers only a pause the device shows, as a person answers
 only a question asked: in the stand-in and in the checker one given
 where nothing waits does nothing, so confirming where no pause is due
