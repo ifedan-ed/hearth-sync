@@ -25,6 +25,21 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix 3bf969e (core-fix 9bb3836, model-fix 0322205)
+
+The three sets: named 6 of 432 failing, all listed (MR16 4, R21, MQ3);
+quick 12 of 200 (was 18); determinism 30 seeds, none differed.
+
+- Fixed by the engine and off the lists: E36 across mounts (quick 71, 121,
+  195 and the three seeds), E38 when the web retypes (67), E39 (137), E41
+  in quick 1. Still open: E40 (61), E41 (43, the model's I10: by the
+  lead, in a clash under the volume's rules alone the device's item and
+  Hearth's are two items, and no content goes into Hearth's), E38 when the
+  device retypes (its seed; quick 120 no longer fails).
+- New and not yet classed: quick 23 (`U-not-quiet`, the world's I7) and
+  103 (`U-move-across-mounts`: after E36's fix, the model's I7 at `d1`).
+  The other `U-` lines are as below.
+
 ## On sim-fix 7b2a348 and after (core-fix f7e8e99, model-fix ca3f9b8): the quick set classed
 
 What ran: the three sets on 7b2a348 (named 6 of 430 failing, all
