@@ -8,6 +8,7 @@
 
 mod cells;
 mod e30;
+mod e36;
 mod faults;
 mod guards;
 mod in_use;

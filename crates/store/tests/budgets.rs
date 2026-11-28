@@ -117,6 +117,7 @@ fn rows(n: u64, folders: u64, synced: bool) -> Vec<Write> {
             ctime_ns: 1,
             exec: false,
             hash,
+            birth_ns: Some(1),
         }));
         w.push(Write::PutSynced(SyncedRow {
             node: id,

@@ -39,6 +39,7 @@ fn batch(i: u64) -> Vec<Write> {
             ctime_ns: 0,
             exec: false,
             hash: None,
+            birth_ns: None,
         }),
         Write::MarkDirty(n),
         Write::PutMeta(MetaKey::NextNode, i.to_string()),

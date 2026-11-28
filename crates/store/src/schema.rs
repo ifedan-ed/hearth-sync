@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 8;
+pub(crate) const CURRENT: i64 = 9;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -329,6 +329,15 @@ ALTER TABLE mass_count ADD COLUMN quiet_ns INTEGER;
 ALTER TABLE mass_count ADD COLUMN quiet_wall INTEGER;
 ";
 
+/// Version 9 (E36, plan 3.4 rule 3 at Hearth 517c4d97): each local
+/// picture's birth time, where the disk keeps one, by which the scanner
+/// tells a folder moved from a reused inode. A picture of version 8 has
+/// none until its next read, and is matched by the known-child rule
+/// meanwhile, as on a system without birth times.
+const V9: &str = "
+ALTER TABLE local ADD COLUMN birth_ns INTEGER;
+";
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -384,6 +393,12 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 8 {
         conn.execute_batch(&format!(
             "BEGIN IMMEDIATE; {V8} PRAGMA user_version = 8; COMMIT;"
+        ))
+        .map_err(sql_err)?;
+    }
+    if version < 9 {
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {V9} PRAGMA user_version = 9; COMMIT;"
         ))
         .map_err(sql_err)?;
     }

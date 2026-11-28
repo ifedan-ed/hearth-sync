@@ -227,6 +227,11 @@ pub struct LocalRow {
     pub exec: bool,
     /// The content hash, once hashed at rest; none until then.
     pub hash: Option<Hash>,
+    /// When the item was made, as the disk reported it (`fs::Meta::
+    /// birth_ns`); none where the system keeps no such time, or before it
+    /// was first read with it. Not compared as a change: it is how the
+    /// scanner tells the same folder from a reused inode (3.4 rule 3).
+    pub birth_ns: Option<i64>,
 }
 
 impl LocalRow {

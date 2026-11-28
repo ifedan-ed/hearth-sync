@@ -82,7 +82,8 @@ The condition. An item is confirmed gone when either holds:
    hinted until then has been read (the scan queue is empty), and no
    other node's local picture holds its file id as rule 3 of 3.4 would
    pair them (of its kind; a file with its size and mtime; a folder
-   holding one of its known children), asked of the store's (volume,
+   with its birth time, or, where either has none, holding one of its
+   known children), asked of the store's (volume,
    file id) index. If one does, the quiet rule does not decide: a full
    scan is queued and decides.
 2. A full scan, begun after it went missing, has read every folder.
@@ -602,7 +603,10 @@ links, never through them).
 `Meta`: `file_id` is the volume's own identity of the item (volume and
 inode, NTFS file id), the same before and after a rename; `size`,
 `mtime_ns` and `ctime_ns` as the system reports them (`ctime_ns` 0 where
-there is none); `exec` false where there is no such bit.
+there is none); `exec` false where there is no such bit; `birth_ns` the
+item's birth time where the system keeps one (statx `btime` on Linux,
+the creation time on macOS, Windows and FAT), and none, never a guess,
+where it does not (a Linux file system or kernel without `btime`).
 
 Errors by class, which is what the engine acts on:
 
@@ -624,9 +628,12 @@ answer `RootUnavailable`, not `NotFound`, whenever the root is gone;
 report links and special files as such; compare names as the volume
 does in `rename_noreplace`, `create` and `mkdir`; keep identities across
 `exchange`; refuse `remove_temp` and `move_to_system_trash` outside the
-temporary places. The fake's file ids are never reused; a real volume reuses
-inode numbers after a delete, which the engine's move detection already
-allows for (it also compares size and time, or a folder's known child).
+temporary places. The fake's file ids are reused only when a test asks
+(`FakeFs::mkdir_reusing_id`, with a new birth time); a real volume reuses
+inode numbers after a delete, which the engine's move detection allows
+for: a file also compares size and time; a folder its birth time, or,
+where either reading has none, a known child still inside (3.4 rule 3,
+E36). The fake reports birth times unless `FakeFs::birth_times` is off.
 
 ### `Remote`: Hearth's sync API
 

@@ -1406,6 +1406,7 @@ impl<S: Store> Engine<S> {
             ctime_ns: m.ctime_ns,
             exec: m.exec,
             hash: if kind == Kind::File { hash } else { None },
+            birth_ns: m.birth_ns,
         })
     }
 
@@ -2055,6 +2056,7 @@ impl<S: Store> Engine<S> {
                     ctime_ns: om.ctime_ns,
                     exec: om.exec,
                     hash: old_hash,
+                    birth_ns: om.birth_ns,
                 }));
                 b.push(Write::MarkDirty(copy));
                 let cid = self.alloc_conflict();

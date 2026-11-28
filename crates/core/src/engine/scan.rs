@@ -52,8 +52,10 @@
 //! Matching, in the plan's order: same folder and name key is the same
 //! node, whatever its file id (rule 1 and 2: editors save by rename); a
 //! known file id elsewhere whose old place is empty, with equal size and
-//! mtime for a file or a known child still inside for a folder, is a move
-//! (rule 3); anything else is new, and a node not found is deleted (4).
+//! mtime for a file, and for a folder the birth time it was known by (or,
+//! where either reading has none, a known child still inside: E36), is a
+//! move (rule 3); anything else is new, and a node not found is deleted
+//! (4).
 //!
 //! The engine's moving names (`names::is_moving_name`: R15's parking name,
 //! a two-step rename's middle name) hold a person's item on its way. A
@@ -230,6 +232,7 @@ impl<S: Store> Engine<S> {
                         ctime_ns: m.ctime_ns,
                         exec: false,
                         hash: None,
+                        birth_ns: m.birth_ns,
                     };
                     if dir_rec.local.as_ref() != Some(&row) {
                         batch.push(Write::PutLocal(row));
@@ -689,6 +692,7 @@ impl<S: Store> Engine<S> {
                 ctime_ns: e.meta.ctime_ns,
                 exec: e.meta.exec,
                 hash: None,
+                birth_ns: e.meta.birth_ns,
             };
             batch.push(Write::PutLocal(fresh));
             batch.push(Write::MarkDirty(n));
@@ -748,8 +752,9 @@ impl<S: Store> Engine<S> {
     }
 
     /// Rule 3: a node known by this file id elsewhere, whose old place is
-    /// now empty, with the same size and mtime (a file) or a known child
-    /// still inside (a folder).
+    /// now empty, with the same size and mtime (a file); a folder with the
+    /// birth time it was known by, or, where either reading has no birth
+    /// time, a known child still inside (`same_folder`).
     fn find_moved(
         &mut self,
         env: &mut Env<'_>,
@@ -802,13 +807,36 @@ impl<S: Store> Engine<S> {
             }
             let same = match kind {
                 Kind::File => l.size == meta.size && l.mtime_ns == meta.mtime_ns,
-                Kind::Folder => self.folder_still_holds_a_child(env, c, dir, meta)?,
+                Kind::Folder => self.same_folder(env, &l, dir, meta)?,
             };
             if same {
                 return Ok(Some(c));
             }
         }
         Ok(None)
+    }
+
+    /// Whether a folder found at a new place under the file id of node
+    /// `l.node` is that folder (3.4 rule 3, E36, as the plan has it at
+    /// Hearth 517c4d97). With a birth time on both readings, the birth
+    /// time decides alone: the same one is the same folder wherever its
+    /// children went (turning `A/B` into `B/A` moves `A` and keeps its
+    /// id, shares and versions); another is a reused inode, a delete and
+    /// a creation. With none on either side (a system that keeps none, or
+    /// a picture from before birth times were stored), a known child must
+    /// still be inside. A child that moved out is never evidence: after a
+    /// reuse it would hand a deleted folder's shares to a new one.
+    fn same_folder(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        dir: NodeId,
+        meta: &Meta,
+    ) -> EngineResult<bool> {
+        match (l.birth_ns, meta.birth_ns) {
+            (Some(known), Some(found)) => Ok(known == found),
+            _ => self.folder_still_holds_a_child(env, l.node, dir, meta),
+        }
     }
 
     /// A known child of folder `c` is inside the folder found at a new
@@ -903,7 +931,8 @@ impl<S: Store> Engine<S> {
 
     /// Whether another node's local picture holds a missing node's file
     /// id as rule 3 would pair them: of its kind, and for a file with its
-    /// size and mtime, for a folder holding one of its known children.
+    /// size and mtime, for a folder with its birth time where both have
+    /// one (`same_folder`), else holding one of its known children.
     /// The reads pair such a node when they find it; this asks the
     /// store's (volume, file id) index, without the disk, whether one was
     /// missed. A number merely reused (ext4) does not count.
@@ -920,6 +949,9 @@ impl<S: Store> Engine<S> {
             };
             let pairs = match (l.kind, cl.kind) {
                 (Kind::File, Kind::File) => cl.size == l.size && cl.mtime_ns == l.mtime_ns,
+                (Kind::Folder, Kind::Folder) if l.birth_ns.is_some() && cl.birth_ns.is_some() => {
+                    cl.birth_ns == l.birth_ns
+                }
                 (Kind::Folder, Kind::Folder) => {
                     let mut known = BTreeSet::new();
                     for k in self.store.local_children(n)? {
@@ -1176,6 +1208,7 @@ fn local_row(
         } else {
             None
         },
+        birth_ns: meta.birth_ns,
     }
 }
 

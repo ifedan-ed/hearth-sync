@@ -2,6 +2,45 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, evening: E36, a folder known by its birth time (core-fix)
+
+Built against the plan's 3.4 rule 3 at Hearth 517c4d97 (the lead's
+option 2, no fallback); `CONTRACT` not moved.
+
+- `fs::Meta::birth_ns` (`Option<i64>`): the item's birth time where the
+  system keeps one, none where it does not. The local picture keeps it
+  (`LocalRow::birth_ns`, the state database's schema 9: a column of the
+  `local` table; a picture of schema 8 has none until its next read and
+  is matched by the known-child rule meanwhile). It is not compared as a
+  change (`same_metadata` leaves it out).
+- The scanner (`find_moved` through `same_folder`, and the quiet rule's
+  `held_elsewhere`): a folder found at a new place under a known file id
+  is that folder when both readings have a birth time and they are
+  equal, and is not when they differ (a reused inode: a delete and a
+  creation, even with a known child inside). Where either has none, the
+  known-child test stands as before (`folder_still_holds_a_child`); a
+  child that moved out is never evidence.
+- The test kit's disk gives every inode a birth time at creation,
+  reports it unless `FakeFs::birth_times` is off, and reuses a removed
+  inode's number on request (`FakeFs::mkdir_reusing_id`, a new birth
+  time; `FakeFs::file_id_at`).
+- Tests (crates/core/src/tests/e36.rs): `e36_a_hierarchy_inverted_on_
+  the_device_moves_both_entries` (the drafted test, both volumes),
+  `e36_a_reused_inode_with_a_new_birth_time_is_a_delete_and_a_creation`
+  (the known-child test alone handed `A`'s entry to the new folder `C`),
+  `e36_without_birth_times_only_the_known_child_test_applies`. With the
+  birth time ignored (the old rule) the first two fail. Store:
+  `a_version_8_database_migrates_with_its_birth_times_unread`; the
+  conformance suite writes pictures with and without a birth time.
+
+For the owners of crates/fs, crates/remote, crates/sim and crates/cli
+(public changes): `fs::Meta` gains `birth_ns: Option<i64>`; a host's
+`Fs` fills it from statx `STATX_BTIME` on Linux (none when the mask
+lacks it), `st_birthtime` on macOS, the creation time on Windows
+(`FILE_BASIC_INFO::CreationTime`), never a substitute. `tree::LocalRow`
+gains `birth_ns`. The state database is schema 9. The simulator's disk
+should model birth times and inode reuse as the test kit does.
+
 ## 2026-11-28, evening: a file in use, as ruled (core-fix)
 
 Built against the plan's 3.10 at Hearth c609e721 (the lead's ruling:

@@ -580,6 +580,7 @@ fn one_file_share_decision(
         ctime_ns: 1,
         exec: false,
         hash,
+        birth_ns: None,
     };
     let home = mount("home", MountKind::Home, 1, vec![]);
     let share = mount("share", MountKind::Share, 2, vec!["shared.txt".into()]);

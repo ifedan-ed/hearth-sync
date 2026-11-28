@@ -314,17 +314,17 @@ pub(crate) fn read_remote(r: &Row<'_>) -> rusqlite::Result<StoreResult<RemoteRow
 // ----- local -----
 
 /// The columns read for a local picture.
-pub(crate) const LOCAL_COLS: &str =
-    "node, parent, name, name_key, is_dir, volume, file_id, size, mtime_ns, ctime_ns, exec, hash";
+pub(crate) const LOCAL_COLS: &str = "node, parent, name, name_key, is_dir, volume, file_id, size, mtime_ns, ctime_ns, exec, hash, birth_ns";
 
 /// Writes a local picture.
 pub(crate) fn put_local(tx: &Transaction<'_>, x: &LocalRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT INTO local({LOCAL_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO local({LOCAL_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT(node) DO UPDATE SET parent = excluded.parent, name = excluded.name,
            name_key = excluded.name_key, is_dir = excluded.is_dir, volume = excluded.volume,
            file_id = excluded.file_id, size = excluded.size, mtime_ns = excluded.mtime_ns,
-           ctime_ns = excluded.ctime_ns, exec = excluded.exec, hash = excluded.hash"
+           ctime_ns = excluded.ctime_ns, exec = excluded.exec, hash = excluded.hash,
+           birth_ns = excluded.birth_ns"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -340,6 +340,7 @@ pub(crate) fn put_local(tx: &Transaction<'_>, x: &LocalRow) -> StoreResult<()> {
         x.ctime_ns,
         x.exec,
         hash_bytes(&x.hash),
+        x.birth_ns,
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -358,6 +359,7 @@ pub(crate) fn read_local(r: &Row<'_>) -> rusqlite::Result<StoreResult<LocalRow>>
     let ctime_ns: i64 = r.get(9)?;
     let exec: bool = r.get(10)?;
     let hash = hash_of(r.get(11)?);
+    let birth_ns: Option<i64> = r.get(12)?;
     Ok((|| {
         Ok(LocalRow {
             node: NodeId(node as u64),
@@ -371,6 +373,7 @@ pub(crate) fn read_local(r: &Row<'_>) -> rusqlite::Result<StoreResult<LocalRow>>
             ctime_ns,
             exec,
             hash: hash?,
+            birth_ns,
         })
     })())
 }

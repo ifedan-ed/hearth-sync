@@ -153,6 +153,7 @@ fn local(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> LocalRow {
         ctime_ns: i64::MAX,
         exec: false,
         hash: (kind == Kind::File).then(|| Hash::of(&[n as u8])),
+        birth_ns: (n % 2 == 0).then_some(i64::MIN + 7),
     }
 }
 
