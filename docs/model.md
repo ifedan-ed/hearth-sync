@@ -585,6 +585,19 @@ The plan the person approved is not counted against the new window, up
 to the next outside event concerning that device." And: "A pause
 already asking never runs out."
 
+MQ12 (2026-11-29; the simulator's quick seeds 23, 61, 85, 99, 119, 163,
+165) refines "up to the next outside event": "A confirmation approves
+exactly the plan that was shown: those items, with the contents they
+had then. The approval stays valid for those removals or overwrites,
+whatever unrelated writes happen meanwhile, including another device's
+upload of a new file. The approval does not cover: any removal or
+overwrite outside that set: it counts afresh in a new window; an
+approved item whose content or place Hearth or a person changed since:
+that is a new decision, and it counts afresh." And: "'Unchanged' is
+decided per approved item: its entry, with the same content hash and
+the same place as when the pause showed it. An item stays approved
+while all three hold." Not yet in the model (see "What is left").
+
 ### R1's quiet day (Maintainer, 2026-11-28; the plan at Hearth main 6ed0732a)
 
 The plan's text: "R1, the quiet day (Maintainer, 2026-11-28: 'fewer
@@ -900,6 +913,13 @@ there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
 
 Of that review's notes these remain:
+
+- MQ12 (above, under R1W) is ruled and not yet built: `check_mass_change`
+  and the stand-in still end an approval at another device's write that
+  changes Hearth (finding 7's rule). The tests it asks for: the approved
+  plan's removals pass after an unrelated write (the simulator's seed
+  61); a burst outside the plan pauses; an approved item edited before
+  its removal counts afresh.
 
 - Note 15: R4's truth reads by `name_key`, the engine's estimate of
   what a volume holds as one (R7). The lead's ruling that a clash only
