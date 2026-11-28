@@ -4,7 +4,7 @@
 # scan; then the old copy goes to the computer's trash (R52: reported
 # `deleted`) and the new entry arrives, its hash unknown (18.2: no hashing
 # job there), verified by size and etag.
-hearth-sync-scenario 1
+hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
 mount "Ext" kind=external trash=no versions=no perms=31 at-start=yes

@@ -38,6 +38,8 @@ struct World {
     epoch: &'static str,
     /// `Team`'s present epoch, where it is another storage than home's.
     team_epoch: Option<&'static str>,
+    /// The Team mount's contract kind; a share when `None`.
+    team_kind: Option<&'static str>,
     /// The device's elapsed time (`DeviceView::on_time`), if given.
     on_time: Option<i64>,
 }
@@ -83,6 +85,7 @@ impl World {
             versions: true,
             perms: perms::ALL,
             epoch: self.epoch.into(),
+            kind: "home".into(),
         };
         let mut mounts = BTreeMap::from([(String::new(), all.clone())]);
         if let Some((trash, versions)) = self.team {
@@ -93,6 +96,7 @@ impl World {
                     versions,
                     perms: perms::ALL,
                     epoch: self.team_epoch.unwrap_or(self.epoch).into(),
+                    kind: self.team_kind.unwrap_or("share").into(),
                 },
             );
         }
@@ -2689,7 +2693,8 @@ fn e36_a_reused_file_id_with_a_new_birth_time_is_a_delete_plus_create() {
 /// that storage's present epoch. A storage the write touches whose epoch
 /// it did not name ... is judged by the write's ordinary conditions
 /// only." A move from home into `Team`, another storage, naming home's
-/// present epoch alone: carried out is kept, refused 412 `epoch` is a
+/// present epoch alone: carried out breaks only plan 4.3's "carrying
+/// both mounts' epochs", refused 412 `epoch` is a
 /// finding. Naming a stale epoch beside home's: refused 412 `epoch` is
 /// kept, carried out is a finding.
 #[test]
@@ -2721,10 +2726,16 @@ fn m_412_epoch_only_for_a_stale_epoch_the_write_named() {
     };
     let refused = || Outcome::Refused(412, "epoch".into());
     let only_home = || move_naming(&["e1"]);
-    let with_stale = || move_naming(&["e1", "t0"]);
-    clean(
+    // (With Team's present epoch too, so that plan 4.3's "both mounts'
+    // epochs" holds and only the stale one is judged.)
+    let with_stale = || move_naming(&["e1", "t1", "t0"]);
+    // Carried out, it breaks no rule of the contract's (m); but plan 4.3
+    // (Hearth main 79c1a8ac) asks the engine to name both mounts' epochs,
+    // and that is its one finding.
+    one(
         &trace(&start, vec![(sends(only_home()), moved.clone())]),
         Guarantee::I3,
+        "carries both mounts' epochs",
     );
     clean(
         &trace(
@@ -2746,4 +2757,175 @@ fn m_412_epoch_only_for_a_stale_epoch_the_write_named() {
         Guarantee::I3,
         "a write planned in a past a restore took away",
     );
+}
+
+/// The review of 2026-11-28, finding 8: only the answer to a mass-change
+/// pause approves a plan of deletes and overwrites. The same sixty
+/// deletes after a confirmed root pause (R5) are unasked.
+#[test]
+fn r1_a_confirmed_root_pause_approves_no_mass_change() {
+    let mut t = deletes_on_hearth(60, 0, false, Some(0));
+    for step in &mut t.steps {
+        if let Some(d) = step.after.devices.get_mut(DEVICE)
+            && d.paused.as_deref() == Some("mass_change")
+        {
+            d.paused = Some("root".into());
+        }
+    }
+    one(&t, Guarantee::MassChange, "a pause before");
+}
+
+/// Plan 4.3 (Hearth main 79c1a8ac), the review of 2026-11-28, finding 13:
+/// inside the primary store a move between mounts is one move by id with
+/// both mounts' epochs; to or from external storage (by the contract's
+/// kind alone) it is a copy and a delete.
+// Four short traces of one rule, each beside the case it shows.
+#[allow(clippy::too_many_lines)]
+#[test]
+fn plan_4_3_a_move_between_mounts() {
+    let start = World {
+        hearth: vec![("Team", "", 9), ("f", "c1", 1)],
+        disk: vec![("Team", ""), ("f", "c1")],
+        synced: vec![("Team", "", 9), ("f", "c1", 1)],
+        team: Some((true, true)),
+        epoch: "e1",
+        team_epoch: Some("t1"),
+        ..World::default()
+    };
+    let moved = World {
+        hearth: vec![("Team", "", 9), ("Team/f", "c1", 1)],
+        disk: vec![("Team", ""), ("Team/f", "c1")],
+        synced: vec![("Team", "", 9), ("Team/f", "c1", 1)],
+        ..start.clone()
+    };
+    let move_by_id = RequestKind::Write(Write {
+        op: WriteOp::Move("Team/f".into()),
+        path: "f".into(),
+        entry: Some(1),
+        condition: Some(version("c1")),
+        before: Some("c1".into()),
+        epochs: Some(["e1".to_string(), "t1".to_string()].into()),
+    });
+    // Both epochs, between two mounts of the primary store: right.
+    clean(
+        &trace(&start, vec![(sends(move_by_id.clone()), moved.clone())]),
+        Guarantee::I3,
+    );
+    // The person's move made a copy and a delete instead: the new file
+    // goes up in Team, and the entry is deleted at home. A finding.
+    let person_moved = World {
+        disk: vec![("Team", ""), ("Team/f", "c1")],
+        ..start.clone()
+    };
+    let uploaded = World {
+        hearth: vec![("Team", "", 9), ("f", "c1", 1), ("Team/f", "c1", 2)],
+        synced: vec![("Team", "", 9), ("f", "c1", 1), ("Team/f", "c1", 2)],
+        ..person_moved.clone()
+    };
+    let deleted = World {
+        hearth: vec![("Team", "", 9), ("Team/f", "c1", 2)],
+        synced: vec![("Team", "", 9), ("Team/f", "c1", 2)],
+        ..person_moved.clone()
+    };
+    one(
+        &trace(
+            &start,
+            vec![
+                (
+                    Event::Person {
+                        side: Side::Device(DEVICE.into()),
+                        act: Act::Rename {
+                            from: "f".into(),
+                            to: "Team/f".into(),
+                        },
+                        applied: true,
+                    },
+                    person_moved,
+                ),
+                (
+                    sends(RequestKind::Write(Write {
+                        op: WriteOp::CreateFile,
+                        path: "Team/f".into(),
+                        entry: None,
+                        condition: Some(Condition::Absent),
+                        before: None,
+                        epochs: Some(["t1".to_string()].into()),
+                    })),
+                    uploaded,
+                ),
+                (
+                    sends(RequestKind::Write(Write {
+                        op: WriteOp::DeleteFile,
+                        path: "f".into(),
+                        entry: Some(1),
+                        condition: Some(version("c1")),
+                        before: Some("c1".into()),
+                        epochs: Some(["e1".to_string()].into()),
+                    })),
+                    deleted,
+                ),
+            ],
+        ),
+        Guarantee::I3,
+        "keeps its id, shares and versions",
+    );
+    // The same move by id into a mount of kind `external`: a finding.
+    let external = |w: &World| World {
+        team_kind: Some("external"),
+        ..w.clone()
+    };
+    one(
+        &trace(
+            &external(&start),
+            vec![(sends(move_by_id), external(&moved))],
+        ),
+        Guarantee::I3,
+        "a copy and a delete",
+    );
+    // A mount without trash and versions is no external storage by that
+    // (the lead: only the contract's kind says so): the move by id with
+    // both epochs stays right.
+    let bare = |w: &World| World {
+        team: Some((false, false)),
+        ..w.clone()
+    };
+    clean(
+        &trace(
+            &bare(&start),
+            vec![(
+                sends(RequestKind::Write(Write {
+                    op: WriteOp::Move("Team/f".into()),
+                    path: "f".into(),
+                    entry: Some(1),
+                    condition: Some(version("c1")),
+                    before: Some("c1".into()),
+                    epochs: Some(["e1".to_string(), "t1".to_string()].into()),
+                })),
+                bare(&moved),
+            )],
+        ),
+        Guarantee::I3,
+    );
+}
+
+/// The simulator's quick seed 131: I11's record of an answered upload
+/// ended at a restore. Lap's upload of `c1` to `f` was answered; Hearth is
+/// restored, and another device put `c1` at `f` again; Lap, resyncing
+/// without history (R22), sends it once more. That is no transfer redone;
+/// without the restore between, it is.
+#[test]
+fn i11_a_restore_ends_the_record_of_answered_transfers() {
+    let w = synced_f();
+    let put = || sends(upload("f", "c1"));
+    let restored = trace(
+        &w,
+        vec![
+            (put(), w.clone()),
+            (Event::Admin(AdminOp::Restore), w.clone()),
+            (put(), w.clone()),
+        ],
+    );
+    clean(&restored, Guarantee::I11);
+    let t = trace(&w, vec![(put(), w.clone()), (put(), w.clone())]);
+    one(&t, Guarantee::I11, "second upload");
 }

@@ -223,6 +223,10 @@ pub struct Witness {
     /// refused 409 `exists` for, with no read of Hearth since
     /// (`planned_again_after_exists`).
     exists_refused: BTreeSet<String>,
+    /// Paths (NFC) whose item a person, on this device or on the web,
+    /// changed in content or place since this device's last confirmation
+    /// of a mass change (`mass_change_window`, MQ12).
+    changed_since_confirmed: BTreeSet<String>,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
     /// rename's target, a retype.
@@ -252,6 +256,10 @@ pub struct Witness {
 struct MassCount {
     /// The files removed or replaced so far.
     items: BTreeSet<String>,
+    /// Of those, the ones whose content or place another side changed
+    /// after the confirmation that opened the window: a new decision,
+    /// never covered by what it approved (the lead's ruling on MQ12).
+    fresh: BTreeSet<String>,
     /// The most synced files the mount had in the window.
     total: u64,
     /// The crossing was reported.
@@ -347,6 +355,7 @@ impl Witness {
     /// again, with the files it approved, and no other count does (the
     /// lead's ruling R1W: a settled point ends nothing either).
     pub fn mass_confirmed(&mut self, approved: &[(String, &'static str, u64)]) {
+        self.changed_since_confirmed.clear();
         for (mount, side, n) in approved {
             self.mass.insert(
                 (mount.clone(), *side),
@@ -369,6 +378,12 @@ impl Witness {
     /// which every count of R1 starts.
     pub fn mass_first_start(&mut self) {
         self.mass.clear();
+    }
+
+    /// A person (on this device, or on the web) changed the content or
+    /// the place of the item at this path.
+    pub fn item_changed(&mut self, path: &str) {
+        self.changed_since_confirmed.insert(path.nfc().collect());
     }
 
     /// A person's act on the device took the item at this path away
@@ -948,7 +963,9 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
         .filter(|x| !engine_path(&x.path))
         .map(|x| (x.file_id.id, (&x.path, x.hash)))
         .collect();
-    let mut counted: Vec<(String, &'static str, String)> = Vec::new();
+    // (mount, side, the item's id, its path): what this step removed or
+    // replaced.
+    let mut counted: Vec<(String, &'static str, String, String)> = Vec::new();
     for n in &f.before_obs.nodes {
         let (Some(p), Some(s)) = (&n.local_path, &n.synced) else {
             continue;
@@ -962,7 +979,12 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
         let kept = after.get(&x.file_id.id).is_some_and(|(_, h)| *h == x.hash);
         if !kept && f.root_before == RootState::Present && f.disk.root_state() == RootState::Present
         {
-            counted.push((n.mount.0.clone(), "device", x.file_id.id.to_string()));
+            counted.push((
+                n.mount.0.clone(),
+                "device",
+                x.file_id.id.to_string(),
+                x.path.display(),
+            ));
         }
     }
     for l in f.requests {
@@ -980,11 +1002,16 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
                 .find(|n| n.remote.as_ref().is_some_and(|x| x.id.0 == r.id))
                 .map(|n| n.mount.0.clone());
             if let Some(m) = mount {
-                counted.push((m, "hearth", r.id.clone()));
+                counted.push((m, "hearth", r.id.clone(), r.path.clone()));
             }
         }
     }
-    for (mount, side, id) in counted {
+    for (mount, side, id, path) in counted {
+        let nfc: String = path.nfc().collect();
+        let changed = w
+            .changed_since_confirmed
+            .iter()
+            .any(|c| within(&nfc, c) || within(c, &nfc));
         let total = synced_files(&mount);
         let c = w.mass.entry((mount.clone(), side)).or_default();
         if c.last_ns
@@ -993,9 +1020,15 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
             *c = MassCount::default();
         }
         c.last_ns = Some(f.now_ns);
+        if changed {
+            c.fresh.insert(id.clone());
+        }
         c.items.insert(id);
         c.total = c.total.max(total);
-        let n = (c.items.len() as u64).saturating_sub(c.approved);
+        // What the confirmation approved covers only the items unchanged
+        // since it; a changed one counts afresh (the lead on MQ12).
+        let fresh = c.fresh.len() as u64;
+        let n = (c.items.len() as u64 - fresh).saturating_sub(c.approved) + fresh;
         if !c.found
             && n > f.mass_change_count
             && n.saturating_mul(1000) > c.total.saturating_mul(f.mass_change_per_mille)

@@ -448,6 +448,10 @@ pub struct SimDisk {
     read_once: bool,
     /// Contents another program replaced during the engine's calls.
     replaced: BTreeSet<Hash>,
+    /// Paths of the engine's calls the disk refused because another
+    /// program holds the file open, since the last call of
+    /// `take_refused_in_use` (the model's `DiskRefused`).
+    refused_in_use: Vec<LocalPath>,
     /// Files another program wrote into during the engine's calls, as each
     /// stood right after the write: saved content that may be born and
     /// lost inside one engine step, which the step's judge must see
@@ -513,6 +517,7 @@ impl SimDisk {
             read_once: false,
             replaced: BTreeSet::new(),
             written: Vec::new(),
+            refused_in_use: Vec::new(),
             fired: Vec::new(),
             capacity: 1 << 40,
             trash: Vec::new(),
@@ -677,6 +682,17 @@ impl SimDisk {
     /// A file (as key components) another program holds open from now on.
     pub fn hold_open(&mut self, keys: Vec<Vec<u8>>) {
         self.faults.in_use.insert(keys);
+    }
+
+    /// The other program closes that file.
+    pub fn close(&mut self, keys: &[Vec<u8>]) {
+        self.faults.in_use.remove(keys);
+    }
+
+    /// The paths the disk refused to the engine as in use since the last
+    /// call (`refused_in_use`).
+    pub fn take_refused_in_use(&mut self) -> Vec<LocalPath> {
+        std::mem::take(&mut self.refused_in_use)
     }
 
     /// For the tests of the judges (`run::Sabotage`): removes a file as a
@@ -1454,6 +1470,7 @@ impl SimDisk {
                 return Err(FsError::PermissionDenied);
             }
             if writes && self.faults.in_use.iter().any(|d| keys == *d) {
+                self.refused_in_use.push(p.clone());
                 return Err(FsError::InUse);
             }
         }
@@ -1602,7 +1619,10 @@ impl Fs for SimDisk {
         let Some(ino) = self.lookup(dir) else {
             return Err(FsError::NotFound);
         };
-        if !matches!(self.cur.inodes.get(&ino).map(|n| &n.body), Some(Body::Dir(_))) {
+        if !matches!(
+            self.cur.inodes.get(&ino).map(|n| &n.body),
+            Some(Body::Dir(_))
+        ) {
             return Err(FsError::NotAFolder);
         }
         let keys: Vec<Vec<u8>> = dir.0.iter().map(|c| self.kind.key(&c.0)).collect();
@@ -1887,6 +1907,7 @@ impl SimDisk {
             return Err(FsError::PermissionDenied);
         }
         if self.faults.in_use.iter().any(|d| keys == *d) {
+            self.refused_in_use.push(path.clone());
             return Err(FsError::InUse);
         }
         Ok(())

@@ -1327,6 +1327,9 @@ fn r4_two_local_items_of_one_name_whatever_their_kinds() {
     assert_eq!(entries(&s.server), want(&[("Caf\u{E9}", "")]));
     assert_eq!(entries(&s.device), entries(&local));
     assert_eq!(s.copies, Vec::new());
+    // The file, not already NFC on disk, is the one that stays, listed
+    // (the review of 2026-11-28, note 17).
+    assert_eq!(s.listed.get(&30), Some(&Listing::SecondSpelling));
     // A synced file and a new folder: "the one already synced".
     let mut b = IdTree::new();
     b.insert(30, ROOT, "Caf\u{E9}", file("c5"));

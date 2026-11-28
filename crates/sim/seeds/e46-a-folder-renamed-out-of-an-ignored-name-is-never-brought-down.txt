@@ -1,9 +1,9 @@
 # found: on sim-fix bcdeee8 (core-fix 9bb3836), from quick seed 172, written by hand, as E46 in docs/sim-findings.md:
 # Hearth renames the folder Thumbs.db (an ignored name) to Shown: the file in it never comes down to the device and nothing is listed.
-# fixed for the engine on core-fix 95c2e73: the file comes down; the model expects nothing at Shown (MR-E46, with the model's author).
-# outcome: I7 convergence and quiescence[Model] @"Shown"
+# fixed: passes every judge with core-fix 95c2e73 (the engine) and model-fix 0211a43 (MR-E46) merged into sim-fix.
+# outcome: pass
 # detail: expected the model's settled outcome: nothing; found a folder
-# status: open
+# status: fixed
 hearth-sync-scenario 1
 seed 172
 device "Work" ext4 +19800

@@ -21,13 +21,14 @@
 #[allow(dead_code)]
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use common::{Mutant, run};
 use hearth_sync_model::check::{CheckConfig, Guarantee, Violation, check_trace};
 use hearth_sync_model::scenario::Scenario;
 use hearth_sync_model::trace::{Event, Shared, Snapshot, Trace};
-use hearth_sync_model::tree::PathTree;
+use hearth_sync_model::tree::{Kind, PathTree};
 
 /// The scenario of a regression: `header` holds its device and mount
 /// lines, `ops` what happens.
@@ -1240,6 +1241,14 @@ fn seed_219_a_stale_copy_elsewhere_does_not_keep_a_lost_file_alive() {
 /// person renamed their folder to an ignored name, which deletes them
 /// on Hearth, R21 part 2) and then went with the replaced root, while
 /// another device, paused for a mass change, still held its copies.
+///
+/// The last `confirm "Lap"` was added with the review of 2026-11-28
+/// (findings 7 and 8): Lap's confirmation of its replaced root approves
+/// no mass change, and Desk's confirmed delete of 51 files is new input
+/// for Lap, so Lap's mirror of it is a burst of its own that pauses and
+/// waits for its person, who answers it. Without that answer the run
+/// ends with Lap paused, which the runner rule reports; the checks of
+/// the run are otherwise as before.
 #[test]
 fn seed_3588_files_renamed_out_of_sync_and_then_lost_with_their_root() {
     let mut ops = String::from(
@@ -1258,6 +1267,7 @@ fn seed_3588_files_renamed_out_of_sync_and_then_lost_with_their_root() {
          fault \"Lap\" root-replaced\n\
          confirm \"Lap\"\n\
          confirm \"Desk\"\n\
+         confirm \"Lap\"\n\
          settle",
     );
     passes(
@@ -1728,6 +1738,28 @@ fn seed_10717_an_edit_under_a_name_hearth_refuses_is_not_sent() {
         hearth_sync_model::check::Guarantee::I10,
         "true of this item"
     ));
+    // And the narrowed version rule itself (the review of 2026-11-28,
+    // note 22): renamed to a name Hearth takes, the edit goes up, and
+    // Hearth's old content back at the old name is reported.
+    let sent = ops.replace("back\\\\slash", "ok");
+    assert_ne!(sent, ops);
+    let wrong = last_settled_changed(&scenario(header, &sent), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "n1".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c1".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("n1".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I7, "content c1 gone"),
+        "{}",
+        all_found(&wrong)
+    );
 }
 
 /// The review's finding 7 (a fault of the merge, its scenario failing
@@ -5032,4 +5064,1402 @@ fn seed_13984_companion_the_second_spelling_on_hearth_is_reported() {
         "{}",
         all_found(&wrong)
     );
+}
+
+/// Seed 16134 (the stand-in panicked: two items at one name on a FAT
+/// disk; the review of 2026-11-28, finding 1). A stand-in fault. Lap
+/// rotated three names offline (R53), through `d1/n4`, a place Desk's
+/// disk denies. On Desk the file Hearth moved to `n4` stays where it is
+/// (`denied`), so the file Hearth moved onto that one's name keeps its
+/// own name here, `n2` (R10, R42); and Hearth's file now at `n2` was put
+/// on top of it. An item made to keep its name holds that name in turn
+/// (`keep_places_of_holders`), as on Hearth's side since seed 2844:
+/// Hearth's newcomer waits there, listed `name_clash`.
+const SEED_16134: &str = r#"hearth-sync-scenario 1
+seed 16134
+device "Lap" apfs +0
+device "Desk" fat +0
+---
+web mkdir "d1"
+web create "d1/n2" c4
+web create "d1/n3" c5
+fault "Desk" offline
+web create "d1/n4" c6
+fault "Desk" deny "d1/n4"
+web rename "d1/n3" "d1/n5"
+fault "Lap" offline
+"Lap" rename "d1/n5" "d1/n6"
+"Lap" rename "d1/n2" "d1/n5"
+"Lap" rename "d1/n4" "d1/n2"
+"Lap" rename "d1/n6" "d1/n4"
+settle
+"#;
+
+#[test]
+fn seed_16134_a_rotation_through_a_denied_place_keeps_one_item_per_name() {
+    passes_text(SEED_16134);
+    let sc = Scenario::parse(SEED_16134).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    let desk = last.device("Desk").expect("Desk");
+    // Desk keeps both its files where its disk has them, and Hearth's
+    // file at `n2` waits on Hearth for the name.
+    assert_eq!(desk.tree.hash_at("d1/n2").map(String::as_str), Some("c4"));
+    assert_eq!(desk.tree.hash_at("d1/n5").map(String::as_str), Some("c5"));
+    assert_eq!(
+        desk.listed
+            .get(&hearth_sync_model::trace::ListedAt::Hearth("d1/n2".into()))
+            .map(String::as_str),
+        Some("name_clash")
+    );
+}
+
+/// Seed 16281 (I9 reported wrongly; the review of 2026-11-28, finding
+/// 2). A checker fault, stricter than I12. Both devices lost their
+/// databases offline, Phone-1's person having renamed `Café.txt` in case
+/// before; then Lap's person renamed the file `n4`. Without history a
+/// rename is a delete and a create (I12: "files a person deleted on the
+/// device whose deletes had not reached Hearth yet come back"), so Lap
+/// uploads `n4` and takes `Café.txt` back, and Phone-1 uploads its
+/// `cAFÉ.TXT`: three files of `c7`, which the version check let stay only
+/// twice. `LostDisk` counted only files still at their path as at the
+/// loss; a file moved away from there before the engine acted again now
+/// lets Hearth's file at the old name stay beside it
+/// (`outcome::moved_after_loss`).
+const SEED_16281: &str = r#"hearth-sync-scenario 1
+seed 16281
+device "Lap" fat +0
+device "Phone-1" ext4 +0
+---
+web create "Cafe\u{301}.txt" c7
+fault "Lap" offline
+fault "Phone-1" offline
+"Phone-1" rename "Caf\u{e9}.txt" "cAF\u{c9}.TXT"
+fault "Phone-1" db-deleted
+fault "Lap" db-deleted
+"Lap" rename "cAF\u{c9}.TXT" "n4"
+settle
+"#;
+
+#[test]
+fn seed_16281_a_rename_after_a_lost_database_brings_the_old_name_back() {
+    passes_text(SEED_16281);
+    let sc = Scenario::parse(SEED_16281).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        last.server.tree.hash_counts().get("c7").copied(),
+        Some(3),
+        "the shape the ruling is about: three files of c7 on Hearth"
+    );
+}
+
+/// Seed 16281's companion: without the rename after the loss, Hearth
+/// holds `c7` twice; a third file of it is still reported (I9).
+#[test]
+fn seed_16281_companion_without_the_rename_a_third_copy_is_reported() {
+    let text = SEED_16281.replace("\"Lap\" rename \"cAF\\u{c9}.TXT\" \"n4\"\n", "");
+    assert_ne!(text, SEED_16281);
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "n9".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c7".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("n9".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "at most"),
+        "{}",
+        all_found(&wrong)
+    );
+    // With the rename, a fourth file of it is reported: the move lets
+    // one more stay, no more.
+    let sc = Scenario::parse(SEED_16281).expect("the scenario");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "n9".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c7".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("n9".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "at most 3"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 16714 (I10 reported rightly; the review of 2026-11-28, finding
+/// 3; seed 16900 of that span failed the same way and its unshrunk run
+/// passes now too). A stand-in fault. The web edited 51 files of `d11`
+/// (Lap paused for the mass change), Lap lost its trash, and the web
+/// renamed `d11` to `x.hearthtmp`, a name outside sync: for Lap the folder
+/// and its files are deleted (R21 part 2). Hearth's versions kept the old
+/// content of each entry, so Lap may unlink them (R52: `no_trash` only
+/// where "Hearth keeps nothing of what leaves"). The stand-in asked what
+/// Hearth kept by the id the merge gives the device's item under an
+/// ignored name, not by the entry it stands for, found nothing, and
+/// listed `d11/n5` `no_trash`. It asks by the entry now (`Dev::entry_of`).
+const SEED_16714: &str = r#"
+hearth-sync-scenario 1
+seed 16714
+device "Lap" ext4 -18000
+---
+web mkdir "d11"
+web create "d11/n2" c10
+web create "d11/n3" c11
+web create "d11/n4" c12
+web create "d11/n5" c13
+web create "d11/n6" c22
+web create "d11/n7" c23
+web create "d11/n8" c24
+web create "d11/n9" c25
+web create "d11/n10" c26
+web create "d11/n11" c27
+web create "d11/n12" c28
+web create "d11/n13" c29
+web create "d11/n14" c30
+web create "d11/n15" c31
+web create "d11/n16" c32
+web create "d11/n17" c33
+web create "d11/n18" c34
+web create "d11/n19" c35
+web create "d11/n20" c36
+web create "d11/n21" c37
+web create "d11/n22" c38
+web create "d11/n23" c39
+web create "d11/n24" c40
+web create "d11/n25" c41
+web create "d11/n26" c42
+web create "d11/n27" c43
+web create "d11/n28" c44
+web create "d11/n29" c45
+web create "d11/n30" c46
+web create "d11/n31" c47
+web create "d11/n32" c48
+web create "d11/n33" c49
+web create "d11/n34" c50
+web create "d11/n35" c51
+web create "d11/n36" c52
+web create "d11/n37" c53
+web create "d11/n38" c54
+web create "d11/n39" c55
+web create "d11/n40" c56
+web create "d11/n41" c57
+web create "d11/n42" c58
+web create "d11/n43" c59
+web create "d11/n44" c60
+web create "d11/n45" c61
+web create "d11/n46" c62
+web create "d11/n47" c63
+web create "d11/n48" c64
+web create "d11/n49" c65
+web create "d11/n50" c66
+web create "d11/n51" c67
+web edit "d11/n2" c70
+web edit "d11/n3" c71
+web edit "d11/n4" c72
+web edit "d11/n5" c73
+web edit "d11/n6" c82
+web edit "d11/n7" c83
+web edit "d11/n8" c84
+web edit "d11/n9" c85
+web edit "d11/n10" c86
+web edit "d11/n11" c87
+web edit "d11/n12" c88
+web edit "d11/n13" c89
+web edit "d11/n14" c90
+web edit "d11/n15" c91
+web edit "d11/n16" c92
+web edit "d11/n17" c93
+web edit "d11/n18" c94
+web edit "d11/n19" c95
+web edit "d11/n20" c96
+web edit "d11/n21" c97
+web edit "d11/n22" c98
+web edit "d11/n23" c99
+web edit "d11/n24" c100
+web edit "d11/n25" c101
+web edit "d11/n26" c102
+web edit "d11/n27" c103
+web edit "d11/n28" c104
+web edit "d11/n29" c105
+web edit "d11/n30" c106
+web edit "d11/n31" c107
+web edit "d11/n32" c108
+web edit "d11/n33" c109
+web edit "d11/n34" c110
+web edit "d11/n35" c111
+web edit "d11/n36" c112
+web edit "d11/n37" c113
+web edit "d11/n38" c114
+web edit "d11/n39" c115
+web edit "d11/n40" c116
+web edit "d11/n41" c117
+web edit "d11/n42" c118
+web edit "d11/n43" c119
+web edit "d11/n44" c120
+web edit "d11/n45" c121
+web edit "d11/n46" c122
+web edit "d11/n47" c123
+web edit "d11/n48" c124
+web edit "d11/n49" c125
+web edit "d11/n50" c126
+web edit "d11/n51" c127
+web edit "d11/n5" c129
+fault "Lap" no-trash
+web rename "d11" "x.hearthtmp"
+confirm "Lap"
+settle
+"#;
+
+#[test]
+fn seed_16714_what_hearths_versions_kept_is_not_listed_no_trash() {
+    passes_text(SEED_16714.trim_start());
+    let sc = Scenario::parse(SEED_16714.trim_start()).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    let lap = last.device("Lap").expect("Lap");
+    assert!(
+        !lap.listed.values().any(|code| code == "no_trash"),
+        "{:?}",
+        lap.listed
+    );
+}
+
+/// Seed 16900 (I10 reported wrongly; found beside the review's finding
+/// 3). A checker fault. Hearth made `d1/f5.txt` a folder behind its back
+/// (R37: Hearth keeps nothing of the file); offline, Lap's person renamed
+/// the file to `d1/\u{200f}rtl`, lost the trash, and renamed `d1` to `d8`,
+/// while the web renamed `d1` to `d9`. Lap follows Hearth's rename (row
+/// C) and keeps the file, listed `no_trash` (3.7, R52). `History` knew
+/// only the person's renames, so from `d9/\u{200f}rtl` no way led back to
+/// the file's row: the engine's own move of `d8` was missing. It takes
+/// note of the engine's moves of synced items now, read from the synced
+/// tree's ids (`History::note_engine_moves`).
+const SEED_16900: &str = r#"hearth-sync-scenario 1
+seed 16900
+device "Lap" ext4 +46800
+---
+web mkdir "d1"
+web create "d1/f4.txt" c2
+web create "d1/f5.txt" c3
+settle
+fault "Lap" offline
+admin backend-retype "d1/f5.txt" c6
+"Lap" rename "d1/f5.txt" "d1/\u{200f}rtl"
+fault "Lap" no-trash
+"Lap" rename "d1" "d8"
+web rename "d1" "d9"
+fault "Lap" online
+confirm "Lap"
+settle
+"#;
+
+#[test]
+fn seed_16900_a_no_trash_file_is_followed_through_the_engines_move_of_its_folder() {
+    passes_text(SEED_16900);
+    let sc = Scenario::parse(SEED_16900).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    let lap = last.device("Lap").expect("Lap");
+    assert_eq!(
+        lap.listed
+            .get(&hearth_sync_model::trace::ListedAt::Device(
+                "d9/\u{200f}rtl".into()
+            ))
+            .map(String::as_str),
+        Some("no_trash")
+    );
+}
+
+/// Seed 16900's companion: the same run, but Hearth's writes kept the
+/// file's content for its entry; the `no_trash` listing is then untrue,
+/// followed through the engine's move as well.
+#[test]
+fn seed_16900_companion_a_no_trash_listing_hearth_kept_is_reported() {
+    let sc = Scenario::parse(SEED_16900).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let entry = t.start.devices["Lap"]
+        .synced
+        .id_at("d1/f5.txt")
+        .or_else(|| {
+            t.steps
+                .iter()
+                .find_map(|s| s.after.devices["Lap"].synced.id_at("d1/f5.txt"))
+        })
+        .expect("the file's entry");
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.kept.entry(entry).or_default().insert("c3".into());
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// The review of 2026-11-28, finding 4 (a checker fault, wider than
+/// R52): "Remove" is the person's answer to a `no_trash` listing, its
+/// one control (3.7: "the engine never chooses that itself"), but the
+/// checker let any `remove <device> <path>` pass the next removal there.
+/// Here Lap has a trash and Team keeps nothing (`trash=no
+/// versions=no`); the web deletes `Team/f`, and an engine that unlinks
+/// `c1` instead of trashing it loses the content. A Remove pressed on
+/// the file, which was never listed, must not excuse that: I1 reports
+/// it with the Remove as without it. Now a Remove answers only an item
+/// listed `no_trash` on a device without a trash when it is pressed,
+/// with the content it held then (`check::removable_items`).
+fn remove_on_an_unlisted_item(press_remove: bool) -> Vec<Violation> {
+    let header = "device \"Lap\" ext4 +0\nmount \"Team\" trash=no versions=no perms=1 at-start=yes";
+    let ops = format!(
+        "web create \"Team/f\" c1\nsettle\n{}web delete \"Team/f\"\nsettle",
+        if press_remove {
+            "remove \"Lap\" \"Team/f\"\n"
+        } else {
+            ""
+        }
+    );
+    let sc = scenario(header, &ops);
+    let mut t = run(&sc, Mutant::None);
+    assert_eq!(check_trace(&t, &CheckConfig::plan_defaults()).len(), 0);
+    // The engine unlinks instead of trashing: `c1` never enters the trash.
+    let in_trash = |s: &Snapshot| {
+        s.device("Lap")
+            .is_some_and(|d| d.trash.iter().any(|(_, h)| h == "c1"))
+    };
+    let at = (0..t.steps.len())
+        .find(|i| in_trash(&t.steps[*i].after) && !in_trash(t.before(*i)))
+        .expect("c1 entered the trash");
+    for step in &mut t.steps[at..] {
+        if let Some(d) = step.after.devices.get_mut("Lap") {
+            d.trash.retain(|(_, h)| h != "c1");
+        }
+    }
+    check_trace(&t, &CheckConfig::plan_defaults())
+}
+
+#[test]
+fn review2_finding_4_a_remove_on_an_unlisted_item_excuses_no_unlink() {
+    for press in [false, true] {
+        let found = remove_on_an_unlisted_item(press);
+        assert!(
+            found.iter().any(|v| v.guarantee == Guarantee::I1),
+            "Remove pressed: {press}\n{}",
+            found
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
+
+/// The review of 2026-11-28, finding 5 (a checker fault, wider than R8):
+/// R8 lets survive "an item that one side moved out of a folder which
+/// the other side deleted ..., at the place it was moved to"; the
+/// version check let a file deleted with its folder stay on Hearth
+/// whenever any file of its content was outside the folder. Here Lap
+/// deletes `d1` with `d1/n2` (`c2`), Desk makes `x` so that the window
+/// is not exact, and the run is changed to put `d1/n2` back on Hearth.
+/// With no other `c2` that is reported (I7: a deleted content is back);
+/// with an unrelated `n5` holding `c2` from the start it must be
+/// reported too (I9: a second file of it), since nothing was moved out.
+fn folder_delete_undone(copy_outside: bool) -> Vec<Violation> {
+    let header = "device \"Lap\" apfs +0\ndevice \"Desk\" apfs +0";
+    let ops = format!(
+        "web mkdir \"d1\"\nweb create \"d1/n2\" c2\n{}settle\n\"Lap\" delete \"d1\"\n\"Desk\" create \"x\" c7\nsettle",
+        if copy_outside {
+            "web create \"n5\" c2\n"
+        } else {
+            ""
+        }
+    );
+    let sc = scenario(header, &ops);
+    assert_eq!(violations(&sc).len(), 0);
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries
+                .insert("d1".into(), hearth_sync_model::tree::Kind::Folder);
+            t.ids.insert("d1".into(), 1000);
+            t.entries.insert(
+                "d1/n2".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c2".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("d1/n2".into(), 1001);
+        });
+    });
+    check_trace(&wrong, &CheckConfig::plan_defaults())
+}
+
+#[test]
+fn review2_finding_5_r8_needs_a_move_out_of_the_folder() {
+    for copy in [false, true] {
+        let found = folder_delete_undone(copy);
+        assert!(
+            found.iter().any(|v| {
+                (v.guarantee == Guarantee::I7 && v.expected.contains("content c2 gone"))
+                    || (v.guarantee == Guarantee::I9 && v.expected.contains("content c2"))
+            }),
+            "unrelated copy outside: {copy}\n{}",
+            found
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
+
+/// R8 itself, the other way round: Lap deletes `d1` while the web moves
+/// `d1/n2` out of it to `n2`. The moved file survives at its new place
+/// on Hearth, and nothing is reported; a second file of its content put
+/// back inside `d1` on Hearth is still reported (one survivor per move).
+#[test]
+fn review2_finding_5_r8_lets_the_moved_item_stay_once() {
+    let header = "device \"Lap\" apfs +0";
+    let ops = "web mkdir \"d1\"\nweb create \"d1/n2\" c2\nsettle\nfault \"Lap\" offline\n\"Lap\" delete \"d1\"\nweb rename \"d1/n2\" \"n2\"\nfault \"Lap\" online\nsettle";
+    let sc = scenario(header, ops);
+    let t = run(&sc, Mutant::None);
+    let last = &t.steps.last().expect("a step").after;
+    assert_eq!(
+        last.server.tree.hash_at("n2").map(String::as_str),
+        Some("c2")
+    );
+    assert_eq!(violations(&sc).len(), 0);
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries
+                .insert("d1".into(), hearth_sync_model::tree::Kind::Folder);
+            t.ids.insert("d1".into(), 1000);
+            t.entries.insert(
+                "d1/n2".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c2".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("d1/n2".into(), 1001);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "at most 1"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// The review of 2026-11-28, finding 6 (a checker fault, wider than
+/// MQ10 and I9): after a restore every new conflict-named path holding a
+/// content the sending disk held added one to the allowance, so one
+/// differing file could go up as any number of copies. The lead's ruling
+/// MQ10 ends "One copy per losing version (I9)". Here Lap's `c3` differs
+/// from the restored Hearth and goes up once as a copy; three more copies
+/// of it added at that very step are reported now.
+#[test]
+fn review2_finding_6_mq10_one_copy_per_losing_version() {
+    let header = "device \"Lap\" apfs +0";
+    let ops = "web create \"n1\" c1\nsettle\n\"Lap\" edit \"n1\" c2\nsettle\nfault \"Lap\" offline\n\"Lap\" edit \"n1\" c3\nadmin restore\nfault \"Lap\" online\nsettle";
+    let sc = scenario(header, ops);
+    assert_eq!(violations(&sc).len(), 0);
+    let mut t = run(&sc, Mutant::None);
+    let restore = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                s.event,
+                Event::Admin(hearth_sync_model::scenario::AdminOp::Restore)
+            )
+        })
+        .expect("the restore");
+    // The step where the copy appears on Hearth.
+    let (at, path, hash) = (restore + 1..t.steps.len())
+        .find_map(|i| {
+            let before = t.before(i).server.tree.clone();
+            t.steps[i]
+                .after
+                .server
+                .tree
+                .entries
+                .iter()
+                .find(|(p, k)| {
+                    before.get(p).is_none() && p.contains("(conflict") && k.hash().is_some()
+                })
+                .map(|(p, k)| (i, p.clone(), k.hash().cloned().unwrap_or_default()))
+        })
+        .expect("a conflict copy after the restore");
+    for step in &mut t.steps[at..] {
+        step.after.server.tree = edited(&step.after.server.tree, |tree| {
+            for n in 2..=4 {
+                let extra = path.replace(')', &format!(" {n})"));
+                tree.entries.insert(
+                    extra.clone(),
+                    hearth_sync_model::tree::Kind::File {
+                        hash: hash.clone(),
+                        mtime: 0,
+                    },
+                );
+                tree.ids.insert(extra, 5000 + n);
+            }
+        });
+        for d in step.after.devices.values_mut() {
+            d.tree = edited(&d.tree, |tree| {
+                for n in 2..=4 {
+                    tree.entries.insert(
+                        path.replace(')', &format!(" {n})")),
+                        hearth_sync_model::tree::Kind::File {
+                            hash: hash.clone(),
+                            mtime: 0,
+                        },
+                    );
+                }
+            });
+        }
+    }
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults()).iter().any(
+            |v| v.guarantee == Guarantee::I9 && v.expected.contains(&format!("content {hash}"))
+        ),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The review of 2026-11-28, finding 7 (a checker fault, wider than R1):
+/// an approval outlived another device's write and swallowed the burst
+/// that write caused. A and B pause and are confirmed; A deletes its 60
+/// home files on Hearth, B its 60 Team files; A then takes B's 60 Team
+/// deletes off its disk without a pause. That is a burst the person was
+/// never shown: reported now as it is after a settled point.
+// A hand-made trace of two devices and some 190 steps, written out once
+// in the order it happens; split, it would only be harder to follow.
+#[allow(clippy::too_many_lines)]
+fn approval_and_another_devices_write(settle_between: bool) -> Trace {
+    use hearth_sync_model::name::Volume;
+    use hearth_sync_model::reconcile::perms;
+    use hearth_sync_model::scenario::DeviceSpec;
+    use hearth_sync_model::trace::{
+        Condition, DeviceView, EngineAction, MountView, Outcome, Request, RequestKind, RootState,
+        ServerView, Step, Write, WriteOp,
+    };
+    use hearth_sync_model::tree::Kind;
+    type Rows = Vec<(String, Kind, u64)>;
+    let file = |h: &str| Kind::File {
+        hash: h.into(),
+        mtime: 0,
+    };
+    let with_ids = |e: &Rows| {
+        let mut t = PathTree::new();
+        for (p, k, id) in e {
+            t.entries.insert(p.clone(), k.clone());
+            t.ids.insert(p.clone(), *id);
+        }
+        Shared::new(t)
+    };
+    let disk = |e: &[(String, Kind)]| {
+        let mut t = PathTree::new();
+        for (p, k) in e {
+            t.entries.insert(p.clone(), k.clone());
+        }
+        Shared::new(t)
+    };
+    let snap = |hearth: &Rows,
+                a: (&[(String, Kind)], &Rows, bool),
+                b: (&[(String, Kind)], &Rows, bool)| {
+        let mv = MountView {
+            trash: true,
+            versions: true,
+            perms: perms::ALL,
+            epoch: String::new(),
+            kind: "share".into(),
+        };
+        let mounts = BTreeMap::from([(String::new(), mv.clone()), ("Team".to_string(), mv)]);
+        let dev = |(tree, synced, paused): (&[(String, Kind)], &Rows, bool)| DeviceView {
+            tree: disk(tree),
+            temporary: BTreeSet::new(),
+            recovered: BTreeSet::new(),
+            trash: Vec::new(),
+            listed: BTreeMap::new(),
+            synced: with_ids(synced),
+            remote_view: with_ids(hearth),
+            root: RootState::Present,
+            online: true,
+            paused: paused.then(|| "mass_change".to_string()),
+            on_time: None,
+        };
+        Snapshot {
+            time: 0,
+            server: ServerView {
+                tree: with_ids(hearth),
+                kept: BTreeMap::new(),
+                mounts,
+            },
+            devices: BTreeMap::from([("A".to_string(), dev(a)), ("B".to_string(), dev(b))]),
+        }
+    };
+    let mut hearth: Rows = vec![("Team".into(), Kind::Folder, 10)];
+    for i in 0..60 {
+        hearth.push((format!("h{i}"), file(&format!("ch{i}")), 100 + i));
+        hearth.push((format!("Team/t{i}"), file(&format!("ct{i}")), 1000 + i));
+    }
+    let files = |e: &Rows| {
+        e.iter()
+            .map(|(p, k, _)| (p.clone(), k.clone()))
+            .collect::<Vec<_>>()
+    };
+    let (mut a_synced, mut b_synced) = (hearth.clone(), hearth.clone());
+    // A's person deleted the home files before; B's person the Team files.
+    let mut a_disk: Vec<(String, Kind)> = files(&hearth)
+        .into_iter()
+        .filter(|(p, _)| !p.starts_with('h'))
+        .collect();
+    let b_disk: Vec<(String, Kind)> = files(&hearth)
+        .into_iter()
+        .filter(|(p, _)| !p.starts_with("Team/"))
+        .collect();
+    let engine = |d: &str, a: EngineAction| Event::Engine {
+        device: d.into(),
+        action: a,
+    };
+    let delete = |p: &str, id: u64, h: &str| {
+        EngineAction::Request(Request {
+            kind: RequestKind::Write(Write {
+                op: WriteOp::DeleteFile,
+                path: p.into(),
+                entry: Some(id),
+                condition: Some(Condition::Version(h.into())),
+                before: Some(h.into()),
+                epochs: None,
+            }),
+            outcome: Outcome::Done,
+        })
+    };
+    let start = snap(
+        &hearth,
+        (&a_disk, &a_synced, false),
+        (&b_disk, &b_synced, false),
+    );
+    let mut steps = vec![
+        Step::new(
+            engine("A", EngineAction::Note("paused".into())),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, true),
+                (&b_disk, &b_synced, false),
+            ),
+        ),
+        Step::new(
+            engine("B", EngineAction::Note("paused".into())),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, true),
+                (&b_disk, &b_synced, true),
+            ),
+        ),
+        Step::new(
+            Event::Confirm { device: "A".into() },
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, true),
+            ),
+        ),
+        Step::new(
+            Event::Confirm { device: "B".into() },
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
+        ),
+    ];
+    for i in 0..60u64 {
+        let p = format!("h{i}");
+        hearth.retain(|(q, _, _)| *q != p);
+        a_synced.retain(|(q, _, _)| *q != p);
+        steps.push(Step::new(
+            engine("A", delete(&p, 100 + i, &format!("ch{i}"))),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
+        ));
+    }
+    for i in 0..60u64 {
+        let p = format!("Team/t{i}");
+        hearth.retain(|(q, _, _)| *q != p);
+        b_synced.retain(|(q, _, _)| *q != p);
+        steps.push(Step::new(
+            engine("B", delete(&p, 1000 + i, &format!("ct{i}"))),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
+        ));
+    }
+    if settle_between {
+        let now = snap(
+            &hearth,
+            (&a_disk, &a_synced, false),
+            (&b_disk, &b_synced, false),
+        );
+        steps.push(Step::new(Event::Settled, now.clone()));
+        steps.push(Step::new(
+            engine("A", EngineAction::Note("feed".into())),
+            now,
+        ));
+    }
+    for i in 0..60u64 {
+        let p = format!("Team/t{i}");
+        a_disk.retain(|(q, _)| *q != p);
+        a_synced.retain(|(q, _, _)| *q != p);
+        steps.push(Step::new(
+            engine("A", EngineAction::Disk(format!("delete {p}"))),
+            snap(
+                &hearth,
+                (&a_disk, &a_synced, false),
+                (&b_disk, &b_synced, false),
+            ),
+        ));
+    }
+    let end = snap(
+        &hearth,
+        (&a_disk, &a_synced, false),
+        (&b_disk, &b_synced, false),
+    );
+    steps.push(Step::new(Event::Settled, end));
+    let spec = |name: &str| DeviceSpec {
+        name: name.into(),
+        volume: Volume::Ext4,
+        utc_offset_secs: 0,
+    };
+    Trace {
+        scenario: Scenario {
+            seed: 0,
+            devices: vec![spec("A"), spec("B")],
+            mounts: Vec::new(),
+            ops: Vec::new(),
+        },
+        start,
+        steps,
+        log: Vec::new(),
+    }
+}
+
+#[test]
+fn review2_finding_7_an_approval_ends_at_another_devices_write() {
+    let cfg = CheckConfig::plan_defaults();
+    for settle_between in [false, true] {
+        let found: Vec<Violation> = hearth_sync_model::check::check_mass_change(
+            &approval_and_another_devices_write(settle_between),
+            &cfg,
+        )
+        .into_iter()
+        .filter(|v| v.device.as_deref() == Some("A"))
+        .collect();
+        assert!(
+            found.iter().any(|v| v.expected.contains("a pause before")),
+            "settled between: {settle_between}\n{}",
+            found
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
+
+/// The review of 2026-11-28, finding 9 (the checker and the stand-in,
+/// wider than R1): sixty files settled, then, while Lap is away, the web
+/// copies each `n<i>` to `m<i>` and edits `n<i>`. Lap's downloads over
+/// its sixty synced files are sixty overwrites (3.11: "a plain download
+/// over a synced file" counts). The stand-in put the whole round in one
+/// step, and the checker cancelled each overwrite against its old
+/// content arriving at `m<i>` in that step: Lap never paused and nothing
+/// was reported. Now a loss is counted per path (`check::disk_losses`),
+/// a step holds one visible change (`check_one_disk_change_per_step`),
+/// and the stand-in makes its round step by step: Lap pauses, and its
+/// person's confirmation lets the plan go.
+fn copies_then_edits(confirm: bool) -> Scenario {
+    let mut ops = String::new();
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"n{i}\" a{i}");
+    }
+    ops.push_str("settle\nfault \"Lap\" offline\n");
+    for i in 0..60 {
+        let _ = writeln!(ops, "web copy \"n{i}\" \"m{i}\"\nweb edit \"n{i}\" b{i}");
+    }
+    ops.push_str("fault \"Lap\" online\n");
+    if confirm {
+        ops.push_str("confirm \"Lap\"\n");
+    }
+    ops.push_str("settle");
+    scenario("device \"Lap\" ext4 +0", &ops)
+}
+
+#[test]
+fn review2_finding_9_sixty_overwrites_beside_sixty_copies_pause() {
+    let sc = copies_then_edits(true);
+    assert!(
+        violations(&sc).is_empty(),
+        "{}",
+        all_found(&run(&sc, Mutant::None))
+    );
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .any(|s| s.after.device("Lap").and_then(|d| d.paused.as_deref()) == Some("mass_change")),
+        "Lap pauses for the sixty overwrites"
+    );
+    // The same round put on Lap's disk in one step: reported as the
+    // runner's slip, and its sixty overwrites as unasked.
+    let mut wrong = run(&copies_then_edits(false), Mutant::NoMassGuard);
+    let online = wrong
+        .steps
+        .iter()
+        .rposition(|s| matches!(s.event, Event::Fault { .. }))
+        .expect("Lap comes online");
+    let disk_steps: Vec<usize> = (online..wrong.steps.len())
+        .filter(|i| {
+            matches!(&wrong.steps[*i].event, Event::Engine { device, action: hearth_sync_model::trace::EngineAction::Disk(_) } if device == "Lap")
+                && wrong.before(*i).device("Lap").map(|d| d.tree.clone())
+                    != wrong.steps[*i].after.device("Lap").map(|d| d.tree.clone())
+        })
+        .collect();
+    let (first, last) = (disk_steps[0], *disk_steps.last().expect("disk steps"));
+    let end = wrong.steps[last]
+        .after
+        .device("Lap")
+        .expect("Lap")
+        .tree
+        .clone();
+    // (Lap's disk as it was before the round, up to the one step that
+    // does all of it.)
+    let before_round = wrong.before(first).device("Lap").expect("Lap").tree.clone();
+    for step in &mut wrong.steps[first..last] {
+        if let Some(d) = step.after.devices.get_mut("Lap") {
+            d.tree = before_round.clone();
+        }
+    }
+    wrong.steps[last]
+        .after
+        .devices
+        .get_mut("Lap")
+        .expect("Lap")
+        .tree = end;
+    let found = check_trace(&wrong, &CheckConfig::plan_defaults());
+    assert!(
+        found
+            .iter()
+            .any(|v| v.guarantee == Guarantee::Runner && v.expected.contains("one visible change")),
+        "{}",
+        all_found(&wrong)
+    );
+    assert!(
+        found
+            .iter()
+            .any(|v| v.guarantee == Guarantee::MassChange && v.expected.contains("a pause before")),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// The review of 2026-11-28, finding 11: plan 3.10's file in use (Hearth
+/// main c609e721). Lap's `d/f.txt` is in use by another program while
+/// the web edits it: Lap is refused twice, lists it `in_use`, keeps its
+/// content, and takes Hearth's once the program lets it go.
+const IN_USE: &str = "web mkdir \"d\"\nweb create \"d/f.txt\" c1\nsettle\nfault \"Lap\" in-use \"d/f.txt\"\nweb edit \"d/f.txt\" c2\nsettle\nfault \"Lap\" in-use-end \"d/f.txt\"\nsettle";
+
+fn in_use_run() -> Trace {
+    run(&scenario("device \"Lap\" ext4 +0", IN_USE), Mutant::None)
+}
+
+/// The settled points of `t`, by step.
+fn settled_steps(t: &Trace) -> Vec<usize> {
+    (0..t.steps.len())
+        .filter(|i| matches!(t.steps[*i].event, Event::Settled))
+        .collect()
+}
+
+#[test]
+fn review2_finding_11_a_file_in_use_is_listed_after_two_refusals_and_waits() {
+    let sc = scenario("device \"Lap\" ext4 +0", IN_USE);
+    assert_eq!(violations(&sc).len(), 0, "{}", all_found(&in_use_run()));
+    let t = in_use_run();
+    let settled = settled_steps(&t);
+    let lap = |i: usize| t.steps[i].after.device("Lap").expect("Lap").clone();
+    let during = lap(settled[1]);
+    assert_eq!(
+        during.tree.hash_at("d/f.txt").map(String::as_str),
+        Some("c1")
+    );
+    assert_eq!(
+        during
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Device(
+                "d/f.txt".into()
+            ))
+            .map(String::as_str),
+        Some("in_use")
+    );
+    let after = lap(settled[2]);
+    assert_eq!(
+        after.tree.hash_at("d/f.txt").map(String::as_str),
+        Some("c2")
+    );
+    assert!(!after.listed.values().any(|c| c == "in_use"));
+}
+
+/// Listed after one refusal only: untrue (3.10, "after two failures in a
+/// row"; before that it is retried like a transient error).
+#[test]
+fn review2_finding_11_listed_in_use_after_one_refusal_is_untrue() {
+    let mut t = in_use_run();
+    let first = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Engine {
+                    action: hearth_sync_model::trace::EngineAction::DiskRefused { .. },
+                    ..
+                }
+            )
+        })
+        .expect("a refusal");
+    t.steps[first].event = Event::Engine {
+        device: "Lap".into(),
+        action: hearth_sync_model::trace::EngineAction::Note("tried".into()),
+    };
+    assert!(
+        reported(&t, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// A download written into the file while it is in use is reported (3.10:
+/// "A retry never writes a download into a file in use (I2)").
+#[test]
+fn review2_finding_11_a_download_into_a_file_in_use_is_reported() {
+    let mut t = in_use_run();
+    let edit = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(
+                &s.event,
+                Event::Person {
+                    act: hearth_sync_model::scenario::Act::Edit { .. },
+                    ..
+                }
+            )
+        })
+        .expect("the web's edit");
+    let at = (edit..t.steps.len())
+        .find(|i| matches!(&t.steps[*i].event, Event::Engine { device, .. } if device == "Lap"))
+        .expect("Lap's next step");
+    let d = t.steps[at].after.devices.get_mut("Lap").expect("Lap");
+    d.tree = edited(&d.tree, |tree| {
+        tree.entries.insert(
+            "d/f.txt".into(),
+            hearth_sync_model::tree::Kind::File {
+                hash: "c2".into(),
+                mtime: 0,
+            },
+        );
+    });
+    assert!(
+        reported(&t, Guarantee::I2, "file in use"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The slow retry of a file listed in use, once settled, is allowed once
+/// per period of the slow timer (a download and the disk's refusal are
+/// one attempt); a second attempt within the period is I7's.
+#[test]
+fn review2_finding_11_the_slow_retry_of_a_file_in_use() {
+    use hearth_sync_model::trace::{EngineAction, Outcome, Request, RequestKind, Step};
+    let t = in_use_run();
+    let settled = settled_steps(&t)[1];
+    let cfg = CheckConfig::plan_defaults();
+    let retry = |t: &mut Trace, at: usize, time: i64| {
+        let mut snap = t.steps[at - 1].after.clone();
+        snap.time = time;
+        let entry = snap.server.tree.id_at("d/f.txt");
+        let steps = [
+            EngineAction::Request(Request {
+                kind: RequestKind::Download {
+                    path: "d/f.txt".into(),
+                    entry,
+                    hash: "c2".into(),
+                },
+                outcome: Outcome::Done,
+            }),
+            EngineAction::DiskRefused {
+                path: "d/f.txt".into(),
+                reason: "in_use".into(),
+            },
+            EngineAction::Request(Request {
+                kind: RequestKind::Wait,
+                outcome: Outcome::Done,
+            }),
+        ];
+        for (k, action) in steps.into_iter().enumerate() {
+            t.steps.insert(
+                at + k,
+                Step::new(
+                    Event::Engine {
+                        device: "Lap".into(),
+                        action,
+                    },
+                    snap.clone(),
+                ),
+            );
+        }
+    };
+    let quiet = |t: &Trace| {
+        hearth_sync_model::check::check_i7_quiescence(t, &cfg)
+            .into_iter()
+            .filter(|v| v.device.as_deref() == Some("Lap"))
+            .collect::<Vec<_>>()
+    };
+    let base = t.steps[settled].after.time;
+    let mut once = t.clone();
+    retry(&mut once, settled + 2, base + 1_000_000);
+    assert_eq!(quiet(&once).len(), 0, "{:?}", quiet(&once));
+    let mut twice = once.clone();
+    retry(&mut twice, settled + 5, base + 2_000_000);
+    assert!(
+        quiet(&twice)
+            .iter()
+            .any(|v| v.expected.contains("once per period")),
+        "{:?}",
+        quiet(&twice)
+    );
+}
+
+/// R44 with a file in use: the web deletes `d` while `d/f.txt` is in use
+/// on Lap; Lap keeps the folder, listed `holds_listed`, and the file,
+/// listed `in_use`.
+#[test]
+fn review2_finding_11_r44_a_folder_holding_a_file_in_use_stays() {
+    let ops = "web mkdir \"d\"\nweb create \"d/f.txt\" c1\nsettle\nfault \"Lap\" in-use \"d/f.txt\"\nweb delete \"d\"\nsettle";
+    let sc = scenario("device \"Lap\" ext4 +0", ops);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(violations(&sc).len(), 0, "{}", all_found(&t));
+    let lap = t
+        .steps
+        .last()
+        .expect("a step")
+        .after
+        .device("Lap")
+        .expect("Lap")
+        .clone();
+    let code = |p: &str| {
+        lap.listed
+            .get(&hearth_sync_model::trace::ListedAt::Device(p.into()))
+            .cloned()
+    };
+    assert_eq!(code("d").as_deref(), Some("holds_listed"));
+    assert_eq!(code("d/f.txt").as_deref(), Some("in_use"));
+}
+
+/// Seed 82 of the run with files in use (I10 reported rightly; a fault
+/// of the stand-in, found with the review's finding 11). Phone-1 was
+/// away while Desk renamed `Club/n2` to `Club/n3`, and `n3` was made "in
+/// use" on Phone-1, whose disk has no file there. The stand-in held back
+/// the rename into that place and listed Hearth's `n3` `in_use`, which no
+/// refusal made true. Only a file the disk has can be in use: at a path
+/// with none the fault does nothing, in the stand-in and the checker
+/// alike.
+#[test]
+fn seed_82_only_a_file_on_the_disk_is_in_use() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 82
+device "Desk" apfs +46800
+device "Phone-1" hfsplus +19800
+mount "Club" trash=no versions=yes perms=31 at-start=yes
+---
+web create "Club/n2" c5
+fault "Phone-1" offline
+"Desk" rename "Club/n2" "Club/n3"
+fault "Phone-1" in-use "Club/n3"
+settle
+"#,
+    );
+}
+
+/// Seeds 2175 and 2774 of the run with files in use (checker and
+/// stand-in, found with the review's finding 11). 2175: the web renamed
+/// `d3` to `D3` while Lap was away; `D3/n2` was made in use on Lap,
+/// whose ext4 disk has `d3/n2`, no file at that path; the checker still
+/// watched the path, and called the download into `D3/n2` after the
+/// folder's move a write into a file in use. 2774: Lap's person made the
+/// file in use a folder; the stand-in still held the path back and the
+/// listing outlived the file. A file is in use only while the disk has a
+/// file at that path, in the checker and the stand-in alike
+/// (`listing::has_file`).
+#[test]
+fn seed_2175_a_path_without_a_file_on_the_disk_is_not_in_use() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 2175
+device "Lap" ext4 +3600
+device "Desk" fat +46800
+---
+web mkdir "d3"
+web create "d3/n2" c5
+fault "Lap" offline
+web rename "d3" "D3"
+fault "Lap" in-use "D3/n2"
+"Desk" edit "D3/n2" c12
+settle
+"#,
+    );
+}
+
+#[test]
+fn seed_2774_a_file_in_use_its_person_made_a_folder_is_in_use_no_more() {
+    passes_text(
+        r#"hearth-sync-scenario 1
+seed 2774
+device "Lap" ext4 +19800
+device "Desk" ntfs +46800
+---
+web mkdir "d2"
+web create "d2/n2" c2
+fault "Lap" in-use "d2/n2"
+"Desk" delete "d2/n2"
+"Desk" create "d2/n2" c5
+"Lap" retype "d2/n2" c6
+settle
+"#,
+    );
+}
+
+/// The simulator's seed 43 (E41), the lead's ruling (I10 reported
+/// wrongly; a checker fault): a `name_clash` listing lasts only while its
+/// reason holds, as on seed 9779. Desk's `K\u{212a}` (the Kelvin sign) is
+/// one name with Hearth's `kk` on APFS only, so Hearth's `kk` waits,
+/// listed `name_clash`. Offline, Desk's person deletes their file and
+/// makes a folder named exactly `kk`: the clash is gone, and 3.5's
+/// creation row applies at the exact name. Hearth's file steps aside as a
+/// conflict copy and the folder goes up. I10 held the waiting item for
+/// ever; it holds it now only while the listing is true.
+const SEED_E41: &str = r#"hearth-sync-scenario 1
+seed 43
+device "Desk" apfs +3600
+---
+"Desk" create "K\u{212a}" c12
+web create "kk" c13
+settle
+fault "Desk" offline
+"Desk" delete "kk"
+"Desk" mkdir "kk"
+fault "Desk" online
+settle
+"#;
+
+#[test]
+fn sim_seed_43_a_name_clash_ends_with_its_reason() {
+    passes_text(SEED_E41);
+    let t = run(
+        &Scenario::parse(SEED_E41).expect("the scenario"),
+        Mutant::None,
+    );
+    let last = &t.steps.last().expect("a step").after;
+    assert!(last.server.tree.get("kk").is_some_and(Kind::is_folder));
+}
+
+/// Its companion: while Desk still holds `K\u{212a}`, Hearth's `kk` waits,
+/// and Desk's rename of it to a conflict copy's name is reported (R42:
+/// it stays listed and untouched).
+#[test]
+fn sim_seed_43_companion_while_the_clash_holds_the_item_waits() {
+    use hearth_sync_model::trace::{
+        Condition, EngineAction, Outcome, Request, RequestKind, Step, Write, WriteOp,
+    };
+    let text = SEED_E41
+        .replace("fault \"Desk\" offline\n\"Desk\" delete \"kk\"\n\"Desk\" mkdir \"kk\"\nfault \"Desk\" online\nsettle\n", "");
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let mut after = t.steps.last().expect("a step").after.clone();
+    let id = after.server.tree.id_at("kk").expect("Hearth's kk");
+    let aside = "kk (conflict Desk, 2026-11-25 15.03.26)";
+    after.server.tree = edited(&after.server.tree, |tree| {
+        let k = tree.entries.remove("kk").expect("kk");
+        tree.ids.remove("kk");
+        tree.entries.insert(aside.into(), k);
+        tree.ids.insert(aside.into(), id);
+    });
+    t.steps.push(Step::new(
+        Event::Engine {
+            device: "Desk".into(),
+            action: EngineAction::Request(Request {
+                kind: RequestKind::Write(Write {
+                    op: WriteOp::Move(aside.into()),
+                    path: "kk".into(),
+                    entry: Some(id),
+                    condition: Some(Condition::Version("c13".into())),
+                    before: Some("c13".into()),
+                    epochs: None,
+                }),
+                outcome: Outcome::Done,
+            }),
+        },
+        after,
+    ));
+    assert!(
+        reported(&t, Guarantee::I10, "not written by this device"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Seed 3430 (I3 reported wrongly; a checker fault of plan 4.3's rule).
+/// Hearth refuses writes at `d1/n2`; Lap's person moves it into Team and
+/// deletes it there, and then moves `d1` into Team too. The rows moved
+/// with `d1` were taken from the synced tree, `d1/n2`'s among them,
+/// whose item its person had already deleted; its delete, sent later, is
+/// the person's. Only the rows of what the disk holds there move.
+#[test]
+fn seed_3430_a_row_whose_item_is_deleted_does_not_move_with_its_folder() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 3430
+device "Lap" ntfs +3600
+mount "Team" trash=no versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "d1/n2" c2
+admin refuse "d1/n2" locked
+"Lap" rename "d1/n2" "Team/n2"
+"Lap" delete "Team/n2"
+"Lap" rename "d1" "Team/d9"
+web rename "d1" "d10"
+settle
+"#,
+    );
+}
+
+/// Seed 2222 (I10 reported wrongly; a checker fault found with the
+/// review's finding 11): a file in use on a disk whose root then went
+/// away was taken for gone, its listing for untrue. A root that is away
+/// hides its disk; the file is in use still.
+#[test]
+fn seed_2222_a_file_in_use_stays_in_use_while_its_root_is_away() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 2222
+device "Lap" ntfs +0
+---
+web mkdir "d3"
+"Lap" create "d3/n2" c6
+fault "Lap" in-use "d3/n2"
+fault "Lap" root-vanish
+web edit "d3/n2" c9
+settle
+"#,
+    );
+}
+
+/// The simulator's E46 (its quick seed 172), the lead's ruling MR-E46
+/// (I7 reported wrongly; a checker fault, in `outcome::Window::from`).
+/// Hearth renames the folder `Thumbs.db`, an ignored name, to `Shown`,
+/// with `Report.pdf` in it. By R21 an item renamed out of an ignored name
+/// is from then on an ordinary item: for the merge a creation on Hearth,
+/// so both come down. The exact outcome's synced tree held Hearth's
+/// ignored entries, so the rename read as a move on Hearth against a
+/// delete on the device, and the model expected nothing at `Shown`. The
+/// synced tree of a window is now Hearth's without its ignored names.
+const SIM_E46: &str = r#"hearth-sync-scenario 1
+seed 172
+device "Work" ext4 +19800
+---
+web mkdir "Thumbs.db"
+web create "Thumbs.db/Report.pdf" c1
+settle
+web rename "Thumbs.db" "Shown"
+settle
+"#;
+
+#[test]
+fn sim_e46_a_folder_renamed_out_of_an_ignored_name_comes_down() {
+    passes_text(SIM_E46);
+    let t = run(
+        &Scenario::parse(SIM_E46).expect("the scenario"),
+        Mutant::None,
+    );
+    let last = &t.steps.last().expect("a step").after;
+    let work = last.device("Work").expect("Work");
+    assert!(work.tree.get("Shown").is_some_and(Kind::is_folder));
+    assert_eq!(
+        work.tree.get("Shown/Report.pdf").and_then(Kind::hash),
+        Some(&"c1".to_string())
+    );
+}
+
+/// Its companion: an engine that leaves `Shown` on Hearth alone and
+/// settles without bringing it down is reported against the exact
+/// outcome, for the folder and for the file in it.
+#[test]
+fn sim_e46_companion_a_renamed_out_folder_left_on_hearth_is_reported() {
+    use hearth_sync_model::trace::Step;
+    let mut t = run(
+        &Scenario::parse(SIM_E46).expect("the scenario"),
+        Mutant::None,
+    );
+    let renamed = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Person { act, .. }
+                if matches!(act, hearth_sync_model::scenario::Act::Rename { .. }))
+        })
+        .expect("the web's rename");
+    // Keep the rename and the engine's look at Hearth after it, then
+    // settle there: nothing comes down.
+    t.steps.truncate(renamed + 2);
+    let still = t.steps.last().expect("a step").after.clone();
+    assert!(
+        still
+            .device("Work")
+            .expect("Work")
+            .tree
+            .get("Shown")
+            .is_none()
+    );
+    t.steps.push(Step::new(Event::Settled, still));
+    let found = check_trace(&t, &CheckConfig::plan_defaults());
+    for path in ["Shown", "Shown/Report.pdf"] {
+        assert!(
+            found.iter().any(|v| v.guarantee == Guarantee::I7
+                && v.path.as_deref() == Some(path)
+                && v.expected.contains("the model's settled outcome")),
+            "{path}\n{}",
+            all_found(&t)
+        );
+    }
 }

@@ -62,6 +62,16 @@ pub enum SimEvent {
         /// Which device.
         device: String,
     },
+    /// The disk refused an engine's call on a file another program holds
+    /// open (the model's `DiskRefused`; sync.md 3.10): nothing changed.
+    DiskRefused {
+        /// Which device.
+        device: String,
+        /// The file's path, as on the disk.
+        path: String,
+        /// Why: `in_use`.
+        reason: String,
+    },
     /// The person pressed "Remove" on a `no_trash` listing (R52).
     Remove {
         /// Which device.

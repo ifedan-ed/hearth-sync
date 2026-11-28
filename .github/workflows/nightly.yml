@@ -1,9 +1,10 @@
 # Nightly: the property tests with many more cases, the store compared with
-# the in-memory store on many more random batches, the budgets of
-# docs/sync.md 7.9 at a million entries, and the whole-engine simulation
-# (docs/sim.md) on fresh seeds. A failing case prints its seed and its
-# shrunk input in the log; the simulator's failures are also kept as an
-# artifact (crates/sim/seeds), each with the commit it failed on.
+# the in-memory store on many more random batches, the reference model's
+# random runs with the coverage gate on, the budgets of docs/sync.md 7.9
+# at a million entries, and the whole-engine simulation (docs/sim.md) on
+# fresh seeds. A failing case prints its seed and its shrunk input in the
+# log; the simulator's failures are also kept as an artifact
+# (crates/sim/seeds), each with the commit it failed on.
 name: nightly
 
 on:
@@ -27,6 +28,25 @@ jobs:
         run: |
           ulimit -c 0
           cargo test --release --workspace --locked
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      # The reference model against its own stand-in on 2,000 random
+      # scenarios, with the coverage gate of sync.md 3.5 and 7.2 on: a
+      # cell of the decision table no merge reached fails the night. The
+      # span moves on each night (by the day's number, over 100 spans), so
+      # the nights cover seeds 0 to 199,999 in turn; the log names it.
+      - name: Model properties with the coverage gate
+        env:
+          MODEL_SEEDS: "2000"
+          MODEL_REQUIRE_CELLS: "1"
+        run: |
+          ulimit -c 0
+          export MODEL_FIRST_SEED=$(( $(date -u +%s) / 86400 % 100 * 2000 ))
+          echo "seeds $MODEL_FIRST_SEED to $(( MODEL_FIRST_SEED + 1999 ))"
+          cargo test --release -p hearth-sync-model --test properties --locked -- --nocapture
   budgets:
     runs-on: ubuntu-latest
     timeout-minutes: 120

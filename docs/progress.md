@@ -2,6 +2,66 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29, early: the U- seeds classed, outside storage, core-fix 95c2e73 and model-fix 0211a43 merged, the mutation check whole (sim-fix)
+
+Built against contract (m) at Hearth 8cf3ad8e and the plan at Hearth
+main 79c1a8ac; `CONTRACT` not moved.
+
+The three sets on this commit: named 3 of 438 failing, all listed (MR16
+1, R21, MQ3); quick 9 of 200 (E47; MR-E41; MQ12 seven), was 12 on
+bcdeee8; determinism 30 seeds, none differed. The named corpus takes
+48,495 engine steps (N15's figure, this tree). The model judges 120 of
+the quick set's 200 runs; the judges disagree 8 times; CI pins both
+(N12).
+
+- The mutation check (3bf969e, then the two not caught as meant rerun on
+  f6def25): every mutant CAUGHT AS MEANT, the unmutated engine NOT
+  CAUGHT. missing-root-as-empty needed the root to go at the scan's
+  listing (`root-vanish-at 6`) and a world I6 that sees the decision
+  (N19); local-delete-unchecked needed I1 and I2 to see what another
+  program wrote within a step. REQUIRED catches count only as meant by
+  the world's or the engine's judge. Table in docs/sim-findings.md.
+- The U- seeds classed and sent: E43 to E47 to engine author 14 (E43 to
+  E46 fixed on core-fix 95c2e73, their seeds marked fixed; E47 open: a
+  removal the disk denied is never tried again once allowed); MR-I11,
+  MR-E46 to the model (fixed on model-fix); MR-E41 still fails here with
+  c10c4c6 merged (sent back); MQ12 ruled by the lead (an approval covers
+  exactly its items; a changed item counts afresh), with the model's
+  author. The simulator's own four, fixed with tests: deny by the
+  volume's keys, a node-less listing is the device's, R25's ack per
+  mount, a settle's root return recorded.
+- Outside storage from the contract: `kind=external|remote`, `prompt:
+  ask` and `allow-mount`, 409 `cross_storage` for moves and copies across
+  the edge, the web's move as copy and removal, far-side changes seen only
+  at Hearth's scan, no hashing there; judges `edge` (copy before delete,
+  by hash) and R52 outside (to the computer's trash, by the item's own
+  content), with a sabotage test; scenarios `world/outside-*`.
+- New world rules: F with R8 (the lead's rule after E45), `exists` (14:
+  plan again after 409 exists), R1's count with MQ12's changed items.
+- The merges: core-fix 95c2e73 (`Fs::may_write_in` answered from the
+  disk's denials and a new `fault <d> read-only <path>`); model-fix
+  0211a43 (`MountView::kind`, the in-use fault and `DiskRefused`, the
+  settle's `in-use-end` and its wait for the slow retry, scenario format
+  2, kinds `team` and `library`).
+- Notes: N6 (every failing seed classed), N12 (pins), N13 (I1's Hearth is
+  the person's mounts), N15 (figure above), N18 (a duplicate counted on
+  arrival; the model has no word for it), N19 (I6 at the decision), N29
+  (lint with the model in both CIs; the merge set prints its failures;
+  nightly seeds from 1,000,000,000, apart from the merge set's), N32
+  (answered: no shared request scripts exist; docs/sim.md says the server
+  is checked by its tests and by reading).
+- Not done, next: merge model-fix 688d25e (it reads `root-vanish-at`
+  and `edit-after-rename`; the trace needs `DeviceView::local_view`, the
+  engine's local tree, and two runner rules: a step in which the root
+  goes sends no request, and the person's write under the temporary
+  name shows in `temporary` at its step); then E47 from core-fix and
+  MQ12 from model-fix, and the lists again. The generator makes no
+  outside mounts or read-only places yet; the `edge` judge has no
+  sabotage test (it fires on no run of the real engine).
+
+Not ready for review yet: E47, MR-E41 and MQ12 are open with their
+authors, and model-fix 688d25e is not merged.
+
 ## 2026-11-28, late night: core-fix 9bb3836 merged; /sync/ack; edit-after-rename (sim-fix)
 
 - core-fix 9bb3836 (E36 across mounts by mount kind, E38, E39, E41, E42,

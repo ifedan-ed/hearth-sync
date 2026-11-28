@@ -4,7 +4,7 @@
 # a file the web replaces, and a file removed on the storage's far side,
 # which Hearth sees only when it scans (4, `prompt`). The world's judge
 # R52 holds every such removal to the trash, item by item.
-hearth-sync-scenario 1
+hearth-sync-scenario 2
 seed 0
 device "Lap" ext4 +0
 mount "Ext" kind=external trash=no versions=no perms=31 at-start=yes

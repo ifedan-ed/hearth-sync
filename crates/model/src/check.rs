@@ -45,8 +45,11 @@ use crate::trace::{
 };
 use crate::tree::{EntryId, Hash, Kind, PathTree, base_name, is_within, nfc_path, parent_path};
 
+mod disk;
 #[cfg(test)]
 mod tests;
+
+pub use disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 
 /// Which guarantee a violation breaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -208,7 +211,245 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_i11(trace));
     out.extend(check_i12(trace));
     out.extend(check_mass_change(trace, cfg));
+    out.extend(check_one_disk_change_per_step(trace));
+    out.extend(check_in_use(trace));
+    out.extend(check_moves_between_mounts(trace));
     out.extend(crate::outcome::check_outcomes(trace));
+    out
+}
+
+/// Plan 4.3 (Hearth main 79c1a8ac): "Inside the primary store (home, team
+/// folders, shares) a move across a mount boundary is one move by id,
+/// carrying both mounts' epochs, so the item keeps its id, shares and
+/// versions (3.4; the contract's 9.5). Only to or from external storage
+/// is it a copy and a delete, by hash." A mount is external storage only
+/// by its contract kind, `external` or `remote` (`MountView::kind`),
+/// never by its `trash` or `versions` (the lead's ruling). Checked at
+/// every write Hearth carried out:
+/// - a move whose source and target are in two mounts of the primary
+///   store names both mounts' epochs, where the device sends epochs at
+///   all (contract (l));
+/// - a move by id to or from external storage is reported: there it is a
+///   copy and a delete;
+/// - an entry the device's person moved across two mounts of the primary
+///   store since the last settled point (the synced rows at and below the
+///   item's old place) is not deleted on Hearth by that device while that
+///   mount is there: the move by id was due. (A later delete or change of
+///   kind by that person ends this for the device.)
+#[must_use]
+pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // Per device, the entries its person moved across primary mounts,
+    // each with the mount it went to.
+    let mut moved: BTreeMap<String, BTreeMap<EntryId, String>> = BTreeMap::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let before = trace.before(i);
+        let mount = |p: &str| {
+            before
+                .server
+                .mount_of(&nfc_path(p))
+                .map(|(m, v)| (m.clone(), v.clone()))
+        };
+        match &step.event {
+            Event::Settled => moved.clear(),
+            Event::Person {
+                side: Side::Device(d),
+                act: Act::Rename { from, to },
+                applied: true,
+            } => {
+                if let (Some((a, va)), Some((b, vb))) = (mount(from), mount(to))
+                    && a != b
+                    && !crate::scenario::is_external_kind(&va.kind)
+                    && !crate::scenario::is_external_kind(&vb.kind)
+                    && let Some(dv) = before.device(d)
+                {
+                    // The rows of what the disk holds there: a row whose
+                    // item its person already deleted (its delete still
+                    // to be sent) moved nowhere (seed 3430).
+                    let from = nfc_path(from);
+                    let on_disk: BTreeSet<String> =
+                        dv.tree.entries.keys().map(|p| nfc_path(p)).collect();
+                    let ids = dv
+                        .synced
+                        .ids
+                        .iter()
+                        .filter(|(p, _)| is_within(p, &from) && on_disk.contains(*p))
+                        .map(|(_, id)| (*id, b.clone()));
+                    moved.entry(d.clone()).or_default().extend(ids);
+                }
+            }
+            Event::Person {
+                side: Side::Device(d),
+                act: Act::Delete { .. } | Act::Retype { .. },
+                applied: true,
+            } => {
+                moved.remove(d);
+            }
+            _ => {}
+        }
+        let Some((device, w)) = carried_write(&step.event) else {
+            continue;
+        };
+        match &w.op {
+            WriteOp::Move(dest) => {
+                let (Some((a, va)), Some((b, vb))) = (mount(&w.path), mount(dest)) else {
+                    continue;
+                };
+                // (Moving a mount's own folder renames the mount, R30.)
+                if a == b || nfc_path(&w.path) == a {
+                    continue;
+                }
+                if crate::scenario::is_external_kind(&va.kind)
+                    || crate::scenario::is_external_kind(&vb.kind)
+                {
+                    out.push(violation(
+                        Guarantee::I3,
+                        i,
+                        Some(device),
+                        Some(&w.path),
+                        "a move to or from external storage is a copy and a delete, by hash (plan 4.3)".into(),
+                        format!("a move by id from mount {a:?} ({}) to {b:?} ({})", va.kind, vb.kind),
+                    ));
+                } else if let Some(epochs) = &w.epochs
+                    && !(epochs.contains(&va.epoch) && epochs.contains(&vb.epoch))
+                {
+                    out.push(violation(
+                        Guarantee::I3,
+                        i,
+                        Some(device),
+                        Some(&w.path),
+                        "a move between two mounts of the primary store carries both mounts' epochs (plan 4.3)".into(),
+                        format!("epochs {epochs:?}, the mounts' {:?} and {:?}", va.epoch, vb.epoch),
+                    ));
+                }
+            }
+            WriteOp::DeleteFile | WriteOp::DeleteFolder => {
+                // (Not where the mount it went to has left since: the item
+                // is then out of sync, and its delete on Hearth is R6's.)
+                if let Some(id) = w.entry
+                    && moved
+                        .get(device)
+                        .and_then(|m| m.get(&id))
+                        .is_some_and(|to| before.server.mounts.contains_key(to))
+                {
+                    out.push(violation(
+                        Guarantee::I3,
+                        i,
+                        Some(device),
+                        Some(&w.path),
+                        "a move between two mounts of the primary store is one move by id, so the item keeps its id, shares and versions (plan 4.3)".into(),
+                        format!("entry {id}, which its person moved to another mount, deleted on Hearth"),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// sync.md 3.10, "File in use" (Hearth main c609e721): "A retry never
+/// writes a download into a file in use (I2)." Checked at every engine
+/// step: a file the disk reports in use (`fault <device> in-use`, until
+/// `in-use-end`) keeps its content at its path; what its engine puts
+/// there instead is reported. (The listing "in use", after two failures
+/// in a row, is judged with the other listings: [`crate::listing`].)
+#[must_use]
+pub fn check_in_use(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    // (device, the file's path in NFC) while the disk reports it in use.
+    let mut in_use: BTreeSet<(String, String)> = BTreeSet::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        match &step.event {
+            // Only a file the disk has can be in use, and only while it
+            // has it ([`crate::listing::has_file`]).
+            Event::Fault {
+                device,
+                fault: FaultOp::InUse(path),
+            } => {
+                let path = nfc_path(path);
+                if trace
+                    .before(i)
+                    .device(device)
+                    .is_some_and(|d| crate::listing::has_file(&d.tree, &path))
+                {
+                    in_use.insert((device.clone(), path));
+                }
+            }
+            Event::Fault {
+                device,
+                fault: FaultOp::InUseEnd(path),
+            } => {
+                in_use.remove(&(device.clone(), nfc_path(path)));
+            }
+            Event::Engine { device, .. } => {
+                let (Some(b), Some(a)) =
+                    (trace.before(i).device(device), step.after.device(device))
+                else {
+                    continue;
+                };
+                for (d, path) in &in_use {
+                    if d != device {
+                        continue;
+                    }
+                    let at = |t: &PathTree| {
+                        t.entries
+                            .iter()
+                            .find(|(p, _)| nfc_path(p) == *path)
+                            .and_then(|(_, k)| k.hash().cloned())
+                    };
+                    let (was, now) = (at(&b.tree), at(&a.tree));
+                    if was.is_some() && now.is_some() && was != now {
+                        out.push(violation(
+                            Guarantee::I2,
+                            i,
+                            Some(device),
+                            Some(path),
+                            "a retry never writes a download into a file in use (3.10, I2)".into(),
+                            format!("its content went from {was:?} to {now:?}"),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+        // (A root that is away hides its disk; the file is not gone.)
+        in_use.retain(|(device, path)| {
+            step.after.device(device).is_some_and(|d| {
+                d.root != RootState::Present || crate::listing::has_file(&d.tree, path)
+            })
+        });
+    }
+    out
+}
+
+/// The runner's rule of docs/model-needs.md: "at least one step per
+/// change that a reader of the disk could see ... two visible changes
+/// must not" share one. The guard counts a step's losses by its shape
+/// ([`disk_change`]), and I4 is checked between steps, so a runner that
+/// puts a round's changes in one step could hide what they are (the
+/// review of 2026-11-28, finding 9). Reported as the runner's slip.
+#[must_use]
+pub fn check_one_disk_change_per_step(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let Some(device) = engine_device(&step.event) else {
+            continue;
+        };
+        let (Some(b), Some(a)) = (trace.before(i).device(device), step.after.device(device)) else {
+            continue;
+        };
+        if disk_change(&b.tree, &a.tree) == DiskChange::Several {
+            out.push(violation(
+                Guarantee::Runner,
+                i,
+                Some(device),
+                None,
+                "one visible change of the disk per engine step (docs/model-needs.md)".into(),
+                "several changes in one step".into(),
+            ));
+        }
+    }
     out
 }
 
@@ -404,9 +645,13 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     // Per entry, the backend acts that changed its content behind
     // Hearth's back: (the content replaced, the content written).
     let mut backend: BTreeMap<EntryId, Vec<(Hash, Hash)>> = BTreeMap::new();
-    // (device, path in NFC) the person pressed "Remove" on, until the next
-    // settled point.
-    let mut removable: BTreeSet<(String, String)> = BTreeSet::new();
+    // (device, path in NFC, content) of each item the person pressed
+    // "Remove" on while it was listed `no_trash` on a device without a
+    // trash, with the content it held then, until the next settled point.
+    // "Remove" is that listing's one control (3.7, R52): pressed on
+    // anything else it answers nothing (the review of 2026-11-28,
+    // finding 4).
+    let mut removable: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     // Devices whose computer has no trash (`fault <device> no-trash`, for
     // the rest of the run): what a runner shows entering their trash is
     // in no trash at all, and keeps nothing.
@@ -438,7 +683,9 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
                 }
             }
             Event::Remove { device, path } => {
-                removable.insert((device.clone(), nfc_path(path)));
+                if without_trash.contains(device) {
+                    removable.extend(removable_items(before, device, path));
+                }
             }
             Event::Settled => removable.clear(),
             _ => {}
@@ -479,6 +726,27 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     (out, accepted)
 }
 
+/// What the person's "Remove" on `path` answers, judged on the device's
+/// state as the person pressed it (`before`): the file listed `no_trash`
+/// at that path, with the content it held, or nothing. The caller asks
+/// only for a device without a trash, where alone the listing is true.
+fn removable_items(before: &Snapshot, device: &str, path: &str) -> Vec<(String, String, Hash)> {
+    let Some(d) = before.device(device) else {
+        return Vec::new();
+    };
+    let path = nfc_path(path);
+    d.listed
+        .iter()
+        .filter_map(|(at, code)| match at {
+            ListedAt::Device(p) if code == "no_trash" && nfc_path(p) == path => d
+                .tree
+                .hash_at(p)
+                .map(|h| (device.to_string(), path.clone(), h.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// What one engine step took off one device, judged.
 #[derive(Debug, Default)]
 struct Judged {
@@ -499,7 +767,7 @@ struct Removal<'a> {
     device: &'a str,
     ever: &'a EverHeld<'a>,
     backend: &'a BTreeMap<EntryId, Vec<(Hash, Hash)>>,
-    removable: &'a BTreeSet<(String, String)>,
+    removable: &'a BTreeSet<(String, String, Hash)>,
     /// Whether the device's computer has a trash (no `no-trash` fault).
     has_trash: bool,
 }
@@ -552,7 +820,7 @@ impl Removal<'_> {
             }
             if paths.iter().any(|p| {
                 self.removable
-                    .contains(&(self.device.to_string(), nfc_path(p)))
+                    .contains(&(self.device.to_string(), nfc_path(p), h.clone()))
             }) {
                 judged.removed_by_person.insert(h.clone());
                 continue;
@@ -2224,10 +2492,13 @@ fn resync_without_history<'a>(
 /// slow timer (3.17, R25: "an item it lists as waiting for a lock, quota
 /// or the scanner"; R46). Not `refused:virus` ("do not retry until its
 /// content changes", sync-api 14.2) and not `refused:forbidden`.
-const SLOW_RETRY_CODES: [&str; 3] = [
+const SLOW_RETRY_CODES: [&str; 4] = [
     "refused:locked",
     "refused:quota",
     "refused:scan_unavailable",
+    // A file the disk reports in use: "then retried on the slow timer and
+    // on any hint (R46)" (sync.md 3.10, Hearth main c609e721).
+    "in_use",
 ];
 
 /// The listed item a settled device's request is a slow retry of (3.17,
@@ -2238,15 +2509,18 @@ const SLOW_RETRY_CODES: [&str; 3] = [
 /// (the feed, a tree, the mounts, the hello, the hash check), a write
 /// elsewhere.
 fn slow_retry_of(kind: &RequestKind, device: Option<&DeviceView>) -> Option<(String, String)> {
-    let path = match kind {
-        RequestKind::Upload { path, .. } => path,
-        RequestKind::Write(w) => &w.path,
+    // A download is the retry only of an item in use: it is the download
+    // that could not be put in place (3.10).
+    let (path, download) = match kind {
+        RequestKind::Upload { path, .. } => (path, false),
+        RequestKind::Write(w) => (&w.path, false),
+        RequestKind::Download { path, .. } => (path, true),
         _ => return None,
     };
     let d = device?;
     let listings = Listings::of(d);
     d.listed.iter().find_map(|(at, code)| {
-        if !SLOW_RETRY_CODES.contains(&code.as_str()) {
+        if !SLOW_RETRY_CODES.contains(&code.as_str()) || (download && code != "in_use") {
             return None;
         }
         let listed = match at {
@@ -2334,10 +2608,73 @@ impl Quiet {
                 "only the wait, an ack per mount, the token's rotation and the slow retry of a listed item once settled (3.17, R25, R46)",
             );
         };
+        self.attempt(
+            device,
+            previous.flatten().as_deref(),
+            &item,
+            &code,
+            time,
+            cfg,
+        )
+    }
+
+    /// A settled device's disk operation that the disk refused (3.10): a
+    /// retry of the file it lists `in_use` at that path, held to the slow
+    /// timer like any retry, and itself a retry refused again.
+    fn disk_refused(
+        &mut self,
+        device: &str,
+        path: &str,
+        view: Option<&DeviceView>,
+        time: i64,
+        cfg: &CheckConfig,
+    ) -> Option<&'static str> {
+        let item = view.and_then(|d| {
+            let listings = Listings::of(d);
+            d.listed.iter().find_map(|(at, code)| match at {
+                ListedAt::Device(listed) if code == "in_use" && is_within(path, listed) => {
+                    Some(listings.to_hearth(listed))
+                }
+                _ => None,
+            })
+        });
+        let Some(item) = item else {
+            return Some(
+                "no disk operation once settled but the slow retry of an item listed in use (3.10, R46)",
+            );
+        };
+        let previous = self
+            .attempting
+            .insert(device.to_string(), Some(item.clone()));
+        let found = self.attempt(
+            device,
+            previous.flatten().as_deref(),
+            &item,
+            "in_use",
+            time,
+            cfg,
+        );
+        self.refused_again.insert(device.to_string(), Some(item));
+        found
+    }
+
+    /// One more request or disk operation of a slow retry of `item`
+    /// (listed with `code`), after `previous`, the item of the device's
+    /// last one: "a retry refused again ... followed by no other request
+    /// for it until a wait", and at most once per period (R46).
+    fn attempt(
+        &mut self,
+        device: &str,
+        previous: Option<&str>,
+        item: &str,
+        code: &str,
+        time: i64,
+        cfg: &CheckConfig,
+    ) -> Option<&'static str> {
         if self
             .refused_again
             .get(device)
-            .is_some_and(|r| r.as_deref() == Some(item.as_str()))
+            .is_some_and(|r| r.as_deref() == Some(item))
         {
             return Some(
                 "a retry refused again to be followed by no other request for its item (3.17, R46)",
@@ -2345,8 +2682,11 @@ impl Quiet {
         }
         // A new attempt: the period since the last ones (one more at a
         // lock's `until`, which a trace does not show, R46).
-        if previous.flatten().as_deref() != Some(item.as_str()) {
-            let starts = self.attempts.entry((device.to_string(), item)).or_default();
+        if previous != Some(item) {
+            let starts = self
+                .attempts
+                .entry((device.to_string(), item.to_string()))
+                .or_default();
             let recent = starts
                 .iter()
                 .filter(|t| time - **t < cfg.slow_period_us)
@@ -2461,6 +2801,13 @@ pub fn check_i7_quiescence(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                         found
                     }
                     EngineAction::Disk(_) => Some("no change on disk once settled"),
+                    EngineAction::DiskRefused { path, .. } => quiet.disk_refused(
+                        device,
+                        path,
+                        before.device(device),
+                        step.after.time,
+                        cfg,
+                    ),
                     // (A death is handled above: a dead engine is not
                     // quiet.)
                     EngineAction::Note(_) | EngineAction::Died => None,
@@ -3012,7 +3359,7 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
             deleted.settled(&step.after);
         }
         if let Some(dev) = engine_device(&step.event) {
-            out.extend(touched_listed_items(trace, i, dev));
+            out.extend(touched_listed_items(trace, i, dev, &history));
             out.extend(outside_sync_touched(trace, i, dev));
             out.extend(listed_gone_while_present(trace, i, dev, &history));
             out.extend(departed.touched(trace, i, dev));
@@ -3155,24 +3502,22 @@ impl DepartedShares {
             }
         }
         match &trace.steps[i].event {
+            // The watch ends when the person deletes the folder, moves it
+            // away or makes it a file (R6: "The person then deletes it,
+            // moves it out ..."), the act on the folder itself or on one
+            // above it. An act inside it ends nothing: the rest of the
+            // folder stays as it is (the review of 2026-11-28, finding 10:
+            // deleting one file in it let the engine take every other
+            // away). What the person moves out is outside the folder, and
+            // no longer watched as part of it.
             Event::Person {
                 side: Side::Device(device),
-                act,
-                ..
+                act:
+                    Act::Delete { path } | Act::Retype { path, .. } | Act::Rename { from: path, .. },
+                applied: true,
             } => {
-                let touched: Vec<&String> = match act {
-                    Act::Create { path, .. }
-                    | Act::Edit { path, .. }
-                    | Act::Mkdir { path }
-                    | Act::Delete { path }
-                    | Act::Retype { path, .. } => vec![path],
-                    Act::Rename { from, to } | Act::Copy { from, to } => vec![from, to],
-                };
                 self.watched.retain(|(d, folder)| {
-                    d != device
-                        || !touched
-                            .iter()
-                            .any(|p| is_within(&nfc_path(p), &nfc_path(folder)))
+                    d != device || !is_within(&nfc_path(folder), &nfc_path(path))
                 });
             }
             Event::Fault {
@@ -3670,7 +4015,7 @@ fn moved_back(b: &DeviceView, a: &DeviceView, listed: &str, p: &str, kind: &Kind
 ///   other end of an item kept back on the device, is not written by
 ///   this device. (One listed for an engine name is outside sync, which
 ///   [`outside_sync_touched`] holds every device to.)
-fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
+fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -> Vec<Violation> {
     let mut out = Vec::new();
     let step = &trace.steps[i];
     let (Some(was), Some(now)) = (trace.before(i).device(dev), step.after.device(dev)) else {
@@ -3698,10 +4043,30 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
         // it: the device has nothing of it to send, and a rename that
         // makes it fit is what 3.8 forbids. Everything else is held only
         // while it stays listed through this run.
+        // But only while its reason holds (the lead's ruling on the
+        // simulator's seed 43, as on seed 9779): once the clash is gone
+        // (the person deleted the other spelling), 3.5's creation row
+        // applies at the exact name, and the item may step aside on
+        // Hearth like any other.
         let always = match (at, reason) {
             // (Unless the device holds the waiting item under another
             // name: then its content goes on syncing, R10.)
-            (ListedAt::Hearth(path), Reason::NameClash) => !listings.hearth_end_of_pair(path),
+            (ListedAt::Hearth(path), Reason::NameClash) => {
+                !listings.hearth_end_of_pair(path)
+                    && trace.scenario.device(dev).is_some_and(|spec| {
+                        crate::listing::is_true(
+                            at,
+                            code,
+                            &Facts {
+                                device_name: dev,
+                                volume: spec.volume,
+                                device: was,
+                                server: &trace.before(i).server,
+                                history,
+                            },
+                        )
+                    })
+            }
             _ => false,
         };
         if !always && !still.contains_key(at) {
@@ -3862,14 +4227,28 @@ fn steps_aside(write: &Write, path: &str, dev: &str, run_end: &ServerView) -> bo
 /// Checked here: a device never uploads again a content to a path where
 /// an earlier upload of it was answered and Hearth still holds it, and
 /// never downloads again a content to a path where an earlier download
-/// of it was put in place and is still there. (An upload whose answer
-/// was lost may be repeated: the device cannot know, sync-api 8.5.)
+/// of it was put in place and is still there, both since the last
+/// restore (a restore takes away the past they were answered in, R22).
+/// (An upload whose answer was lost may be repeated: the device cannot
+/// know, sync-api 8.5.)
 #[must_use]
 pub fn check_i11(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut uploaded: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     let mut downloaded: BTreeSet<(String, String, Hash)> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
+        // A restore takes the past those transfers were answered in away:
+        // the devices resync without history (R22: nothing held of the
+        // mount is used again), and a content Hearth holds again at that
+        // path was put there by the restore or by another device, never by
+        // the first upload (the simulator's quick seed 131).
+        if matches!(
+            step.event,
+            Event::Admin(AdminOp::Restore | AdminOp::RestoreFound)
+        ) {
+            uploaded.clear();
+            downloaded.clear();
+        }
         let Some((dev, r)) = request(&step.event) else {
             continue;
         };
@@ -4012,6 +4391,9 @@ pub fn check_i13(first: &[String], second: &[String]) -> Option<Violation> {
 /// mount: the unit R1 counts in.
 type Counted = BTreeMap<(&'static str, String), usize>;
 
+/// What one step changed for the guard: (side, mount, files).
+type Changes = Vec<(&'static str, String, usize)>;
+
 /// The quiet that ends a mass-change count (Maintainer's option (b) of R1;
 /// the lead: "at least 86,400 s with no counted removal or overwrite in
 /// that mount and side"), in microseconds of the device's elapsed time.
@@ -4092,14 +4474,22 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
         match &step.event {
             Event::Engine { device, .. } => {
                 let before = trace.before(i);
-                // Another device's write changes what a paused device was
-                // asked about (seed 7728: a device that lost its database
-                // sent its files up again, and the confirmed delete had
-                // less left to do): its pause is not judged.
+                // Another device's write changes Hearth: for every other
+                // device that is new input, an outside event concerning
+                // it. What a paused device was asked about has changed
+                // (seed 7728: a device that lost its database sent its
+                // files up again, and the confirmed delete had less left
+                // to do), so its pause is not judged; and an approval
+                // answers the plan it was shown, so it ends here, and
+                // what the device does next is counted afresh (the review
+                // of 2026-11-28, finding 7: an approval of home's deletes
+                // let through, unasked, sixty Team deletes another device
+                // made meanwhile).
                 if *before.server.tree != *step.after.server.tree {
                     for (name, g) in &mut guards {
                         if name != device {
                             g.overtaken();
+                            g.outside_event(trace, name, cfg, &mut out);
                         }
                     }
                 }
@@ -4116,7 +4506,9 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     g.quiet_days_end_all(elapsed(&step.after, device));
                 }
                 let start = *g.run_start.get_or_insert(i);
-                let changed = changed_files(before, &step.after, device);
+                let (mut changed, waiting) = changed_files(before, &step.after, device);
+                changed.extend(released(&mut g.waiting, before, &step.after, device));
+                g.waiting.extend(waiting);
                 g.quiet_days_end(&changed, elapsed(&step.after, device));
                 if let Some(approval) = &mut g.approval {
                     add(&mut approval.counted, changed);
@@ -4149,8 +4541,17 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     continue;
                 }
                 let g = guards.entry(device.clone()).or_default();
+                // Only the mass-change pause's confirmation approves a
+                // plan of deletes and overwrites (3.11, R1). Confirming a
+                // root or instance pause (R5, 3.11) approved no mass
+                // change: it is an outside event concerning the device,
+                // and ends no count (the review of 2026-11-28, finding 8).
+                if paused != Some("mass_change") {
+                    g.outside_event(trace, device, cfg, &mut out);
+                    continue;
+                }
                 g.end_approval(trace, device, cfg, &mut out);
-                let owed = paused == Some("mass_change") && g.paused_at.take().is_some();
+                let owed = g.paused_at.take().is_some();
                 g.approval = Some(Approval {
                     at: i,
                     owed,
@@ -4215,6 +4616,9 @@ struct Guard {
     /// Per mount and side, the device's elapsed time ([`elapsed`]) at its
     /// last counted change there.
     last_change: BTreeMap<(&'static str, String), (bool, i64)>,
+    /// Contents the device's disk lost into its temporary place, by
+    /// mount, until they leave it ([`released`]).
+    waiting: Vec<(Hash, String)>,
 }
 
 /// A confirmation's approved plan, while it runs.
@@ -4398,54 +4802,89 @@ fn past_thresholds(
 }
 
 /// The files an engine step of `device` deleted or overwrote, as (side,
-/// mount, count): per content, the paths of that side that lost it
-/// beyond those that newly hold it (a move and a conflict copy keep the
-/// old content at a new name; sixty files of one content deleted are
-/// sixty). Mounts by Hearth's tree before the step; a device's paths are
-/// read in NFC, as they stand for Hearth's.
-fn changed_files(
+/// mount, count), counted per path on the disk ([`disk_losses`]) and per
+/// entry on Hearth ([`hearth_losses`]): a move and a conflict copy keep
+/// the old content, sixty files of one content deleted are sixty, and an
+/// equal content arriving at another path cancels nothing (the review of
+/// 2026-11-28, finding 9). Mounts by Hearth's tree before the step; a
+/// device's paths are read in NFC, as they stand for Hearth's. Shared
+/// with the stand-in, which counts its own steps by it, so that the two
+/// judges cannot part (the review's note 19).
+#[must_use]
+pub fn files_changed_at(
     before: &Snapshot,
     after: &Snapshot,
     device: &str,
 ) -> Vec<(&'static str, String, usize)> {
-    let mut out = Vec::new();
-    let mut count = |side: &'static str, b: &PathTree, a: &PathTree| {
-        // content -> (mount -> paths that lost it), and how many paths
-        // newly hold it.
-        let mut lost: BTreeMap<&Hash, BTreeMap<String, usize>> = BTreeMap::new();
-        let mut gained: BTreeMap<&Hash, usize> = BTreeMap::new();
-        for (p, k) in &b.entries {
-            if let Some(h) = k.hash()
-                && a.hash_at(p) != Some(h)
-            {
-                let mount = before
-                    .server
-                    .mount_of(&nfc_path(p))
-                    .map_or_default(|(m, _)| m.clone());
-                *lost.entry(h).or_default().entry(mount).or_insert(0) += 1;
-            }
-        }
-        for (p, k) in &a.entries {
-            if let Some(h) = k.hash()
-                && b.hash_at(p) != Some(h)
-            {
-                *gained.entry(h).or_insert(0) += 1;
-            }
-        }
-        for (h, by_mount) in lost {
-            let mut spare = gained.get(h).copied().unwrap_or(0);
-            for (mount, n) in by_mount {
-                let kept = n.min(spare);
-                spare -= kept;
-                if n > kept {
-                    out.push((side, mount, n - kept));
-                }
-            }
-        }
+    changed_files(before, after, device).0
+}
+
+/// [`files_changed_at`], and apart from it the disk's losses whose
+/// content went to the engine's temporary name at this step (3.7: the
+/// old file waits there for its check, R24), by (content, mount): not
+/// counted until it leaves the temporary place other than back to a
+/// real name (a conflict copy, or a delete's way back).
+fn changed_files(
+    before: &Snapshot,
+    after: &Snapshot,
+    device: &str,
+) -> (Changes, Vec<(Hash, String)>) {
+    let mount = |p: &str| {
+        before
+            .server
+            .mount_of(&nfc_path(p))
+            .map_or_default(|(m, _)| m.clone())
     };
+    let mut counted: Counted = Counted::new();
+    let mut waiting = Vec::new();
     if let (Some(b), Some(a)) = (before.device(device), after.device(device)) {
-        count("device", &b.tree, &a.tree);
+        for (p, h) in disk_losses(&b.tree, &a.tree) {
+            if a.temporary.contains(&h) && !b.temporary.contains(&h) {
+                waiting.push((h, mount(&p)));
+            } else {
+                *counted.entry(("device", mount(&p))).or_insert(0) += 1;
+            }
+        }
     }
-    count("hearth", &before.server.tree, &after.server.tree);
+    for (p, _) in hearth_losses(&before.server.tree, &after.server.tree) {
+        *counted.entry(("hearth", mount(&p))).or_insert(0) += 1;
+    }
+    let out = counted
+        .into_iter()
+        .map(|((side, mount), n)| (side, mount, n))
+        .collect();
+    (out, waiting)
+}
+
+/// Of the contents waiting under a temporary name (`waiting`, by content
+/// and mount), those that left it at this step without coming back to a
+/// real name on the disk: taken away after their check, so counted now
+/// (3.7 step 5). Those kept come back at a path that did not hold them
+/// before the step (a conflict copy beside the target, or the delete's
+/// way back) and count nothing.
+fn released(
+    waiting: &mut Vec<(Hash, String)>,
+    before: &Snapshot,
+    after: &Snapshot,
+    device: &str,
+) -> Vec<(&'static str, String, usize)> {
+    let (Some(b), Some(a)) = (before.device(device), after.device(device)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for h in b.temporary.difference(&a.temporary) {
+        let Some(at) = waiting.iter().position(|(w, _)| w == h) else {
+            continue;
+        };
+        let (_, mount) = waiting.remove(at);
+        let back = a
+            .tree
+            .entries
+            .iter()
+            .any(|(p, k)| k.hash() == Some(h) && b.tree.hash_at(p) != Some(h));
+        if !back {
+            out.push(("device", mount, 1));
+        }
+    }
     out
 }

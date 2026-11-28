@@ -1123,7 +1123,7 @@ pub fn reconcile(
         let Some(c) = copies.get(&copy.id).cloned() else {
             continue;
         };
-        let stamp = Stamp::local(mtime(&c.server.kind), ctx.utc_offset_secs);
+        let stamp = Stamp::local(c.server.kind.mtime(), ctx.utc_offset_secs);
         let mut all = decided.clone();
         all.extend(copies.clone());
         let name = free_conflict_name(&all, c.server.parent, &copy.original_name, ctx, stamp);
@@ -1623,13 +1623,6 @@ fn find_cycle(decided: &BTreeMap<NodeId, Decided>) -> Option<Vec<NodeId>> {
     None
 }
 
-fn mtime(kind: &Kind) -> i64 {
-    match kind {
-        Kind::File { mtime, .. } => *mtime,
-        Kind::Folder => 0,
-    }
-}
-
 /// The first conflict copy name for `original` in `parent` that no live
 /// node holds there, on Hearth exactly or on the device by key ("If the
 /// name is taken, ` 2`, ` 3` and so on go before the closing bracket").
@@ -1871,7 +1864,7 @@ fn rename_to_copy(
     out: &mut Settled,
 ) {
     let Some(d) = decided.get(&id) else { return };
-    let stamp = Stamp::local(mtime(&d.server.kind), ctx.utc_offset_secs);
+    let stamp = Stamp::local(d.server.kind.mtime(), ctx.utc_offset_secs);
     let parent = d.server.parent;
     let name = free_conflict_name(decided, parent, wanted, ctx, stamp);
     // An item the device keeps under a place of its own (a name Hearth

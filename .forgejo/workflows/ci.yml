@@ -67,4 +67,4 @@ jobs:
         # (Hearth repository, docs/todo.md, "the simulator's quick set").
         run: |
           ulimit -c 0
-          cargo run --release -p hearth-sync-sim --features model --locked -- quick --model --count 200 --first 0 --shrink 0 --expect crates/sim/quick-expected.txt
+          cargo run --release -p hearth-sync-sim --features model --locked -- quick --model --count 200 --first 0 --shrink 0 --expect crates/sim/quick-expected.txt --model-judged-at-least 120 --disagreements-at-most 8

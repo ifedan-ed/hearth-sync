@@ -1,7 +1,7 @@
 //! Scenarios: what happens in one simulated run, as data and as text.
 //!
 //! The text is the reference model's format (docs/model.md, "The scenario
-//! format": `hearth-sync-scenario 1`, a header of devices and mounts, `---`,
+//! format": `hearth-sync-scenario 2` (version 1 still read), a header of devices and mounts, `---`,
 //! one op per line), read and written here independently of the model's
 //! own reader, so a scenario the model generates runs here and a scenario
 //! saved here can be read by the model. On top of the model's ops the
@@ -25,7 +25,12 @@ use std::fmt::Write as _;
 use crate::volume::VolumeKind;
 
 /// The first line of every scenario.
-pub const HEADER: &str = "hearth-sync-scenario 1";
+pub const HEADER: &str = "hearth-sync-scenario 2";
+
+/// The first line of version 1, still read: its mounts carry no `kind=`
+/// and are all shares of the primary store (the model's format, which
+/// moved to version 2 to name each mount's kind).
+pub const HEADER_V1: &str = "hearth-sync-scenario 1";
 
 /// One device taking part.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +55,10 @@ pub enum StorageKind {
     /// versions, moves into or out of it refused `cross_storage`, changes
     /// on its far side seen only when Hearth scans it.
     External,
+    /// A team folder (`team`): the primary store, as a share.
+    Team,
+    /// A site library (`library`): the primary store, as a share.
+    Library,
     /// Another server's storage (`remote`): the contract treats it as
     /// `external` in every rule (4, 6.10, 9.5, 18.2), and so does this
     /// Hearth.
@@ -62,6 +71,8 @@ impl StorageKind {
     pub fn word(self) -> &'static str {
         match self {
             StorageKind::Share => "share",
+            StorageKind::Team => "team",
+            StorageKind::Library => "library",
             StorageKind::External => "external",
             StorageKind::Remote => "remote",
         }
@@ -70,12 +81,14 @@ impl StorageKind {
     /// Outside the primary store (`external` or `remote`).
     #[must_use]
     pub fn is_outside(self) -> bool {
-        !matches!(self, StorageKind::Share)
+        matches!(self, StorageKind::External | StorageKind::Remote)
     }
 
     fn from_word(w: &str) -> Option<StorageKind> {
         [
             StorageKind::Share,
+            StorageKind::Team,
+            StorageKind::Library,
             StorageKind::External,
             StorageKind::Remote,
         ]
@@ -397,6 +410,8 @@ pub enum Fault {
     Bitrot(u32),
     /// sim: another program holds a file open (Windows).
     InUse(String),
+    /// The other program closes the file (a settle closes every one).
+    InUseEnd(String),
     /// sim: the watcher overflows (the engine must rescan everything).
     WatcherOverflow,
     /// sim: the watcher misses the next change (found by the next scan).
@@ -809,21 +824,15 @@ impl Scenario {
             );
         }
         for m in &self.mounts {
-            // `kind=` only when it is not a share: the reference model's
-            // format has no such key, and a share's line stays its own.
-            let kind = if m.kind == StorageKind::Share {
-                String::new()
-            } else {
-                format!(" kind={}", m.kind.word())
-            };
             let _ = writeln!(
                 out,
-                "mount {}{kind} trash={} versions={} perms={} at-start={}",
+                "mount {} trash={} versions={} perms={} at-start={} kind={}",
                 quote(&m.path),
                 yes(m.trash),
                 yes(m.versions),
                 m.perms,
-                yes(m.at_start)
+                yes(m.at_start),
+                m.kind.word()
             );
         }
         let _ = writeln!(out, "---");
@@ -852,10 +861,11 @@ impl Scenario {
             .lines()
             .enumerate()
             .filter(|(_, l)| !l.trim().is_empty() && !l.trim().starts_with('#'));
-        match lines.next() {
-            Some((_, l)) if l.trim() == HEADER => {}
-            _ => return Err(format!("line 1: expected {HEADER:?}")),
-        }
+        let version = match lines.next() {
+            Some((_, l)) if l.trim() == HEADER => 2,
+            Some((_, l)) if l.trim() == HEADER_V1 => 1,
+            _ => return Err(format!("line 1: expected {HEADER:?} or {HEADER_V1:?}")),
+        };
         let mut body = false;
         for (n, line) in lines {
             let at = |e: String| format!("line {}: {e}", n + 1);
@@ -883,7 +893,8 @@ impl Scenario {
                         utc_offset: utc_offset(off).map_err(at)?,
                     }),
                     ["mount", path, rest @ ..] => {
-                        sc.mounts.push(parse_mount(path, rest).map_err(at)?);
+                        sc.mounts
+                            .push(parse_mount(path, rest, version).map_err(at)?);
                     }
                     _ => return Err(at(format!("unexpected {line:?} before ---"))),
                 }
@@ -915,7 +926,7 @@ fn utc_offset(text: &str) -> Result<i64, String> {
     }
 }
 
-fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
+fn parse_mount(path: &str, rest: &[&str], version: u8) -> Result<MountSpec, String> {
     let mut m = MountSpec {
         path: path.to_owned(),
         kind: StorageKind::Share,
@@ -939,16 +950,24 @@ fn parse_mount(path: &str, rest: &[&str]) -> Result<MountSpec, String> {
             "versions" => m.versions = flag()?,
             "perms" => m.perms = v.parse().map_err(|_| format!("bad perms {v:?}"))?,
             "at-start" => m.at_start = flag()?,
-            "kind" => {
-                m.kind = StorageKind::from_word(v)
-                    .ok_or(format!("kind must be share, external or remote, not {v:?}"))?;
+            "kind" if version >= 2 => {
+                m.kind = StorageKind::from_word(v).ok_or(format!(
+                    "kind must be share, team, library, external or remote, not {v:?}"
+                ))?;
             }
             _ => return Err(format!("unknown mount key {k:?}")),
         }
         seen.push(k);
     }
-    for k in ["trash", "versions", "perms", "at-start"] {
-        if !seen.contains(&k) {
+    // One explicit setting per thing: every key is written, the kind too
+    // from version 2.
+    let keys: &[&str] = if version >= 2 {
+        &["trash", "versions", "perms", "at-start", "kind"]
+    } else {
+        &["trash", "versions", "perms", "at-start"]
+    };
+    for k in keys {
+        if !seen.contains(k) {
             return Err(format!("mount needs {k}="));
         }
     }
@@ -1101,6 +1120,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["duplicate", n] => Fault::Duplicate(num(n)?),
                 ["bitrot", n] => Fault::Bitrot(num(n)?),
                 ["in-use", p] => Fault::InUse((*p).to_owned()),
+                ["in-use-end", p] => Fault::InUseEnd((*p).to_owned()),
                 ["watcher-overflow"] => Fault::WatcherOverflow,
                 ["watcher-miss"] => Fault::WatcherMiss,
                 ["network-change"] => Fault::NetworkChange,
@@ -1265,6 +1285,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::Duplicate(n) => format!("fault {d} duplicate {n}"),
                 Fault::Bitrot(n) => format!("fault {d} bitrot {n}"),
                 Fault::InUse(p) => format!("fault {d} in-use {}", quote(p)),
+                Fault::InUseEnd(p) => format!("fault {d} in-use-end {}", quote(p)),
                 Fault::WatcherOverflow => format!("fault {d} watcher-overflow"),
                 Fault::WatcherMiss => format!("fault {d} watcher-miss"),
                 Fault::NetworkChange => format!("fault {d} network-change"),
@@ -1389,7 +1410,7 @@ mod tests {
     #[test]
     fn text_round_trips_with_nasty_names() {
         let text = format!(
-            "{HEADER}\nseed 9\ndevice \"Lap\" ntfs +3600\nmount \"Team\" trash=no versions=yes perms=1 at-start=yes\n---\n\
+            "{HEADER_V1}\nseed 9\ndevice \"Lap\" ntfs +3600\nmount \"Team\" trash=no versions=yes perms=1 at-start=yes\n---\n\
              \"Lap\" create {} c1\nweb rename \"a\" \"b\"\nfault \"Lap\" power-cut 3\nadmin quota 100\nrun 4\n\
              web restore \"a\"\nadmin refuse \"Team/x\" forbidden\nadmin new-instance empty\nadmin restore-by-hand\n\
              admin share-move \"Team\" \"Crew\"\nadmin share-perms \"Crew\" 1\nadmin maintenance on\nwait 604800\n\
