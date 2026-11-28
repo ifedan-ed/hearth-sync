@@ -2,6 +2,39 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-28, night: E36 across mounts, a move by id (core-fix)
+
+From the simulator (seeds e36-a-folder-moved-into-a-share-is-made-anew,
+e36-a-folder-moved-out-of-a-share-is-made-anew, e36-a-file-moved-into-
+a-share-while-the-web-edits-it-goes-up-old), with the lead's ruling and
+plan 4.3 at Hearth 79c1a8ac: a synced item the person moved across a
+mount boundary reached Hearth as a delete and a new item (a folder lost
+its id, shares and versions; a file went up with its old content).
+
+- The planner's split of such a move (`split_local`) now applies only to
+  or from external or remote storage, by the mount's `kind` alone, never
+  by trash or versions being off. Inside the primary store the move is
+  planned by the ordinary rows as the person's move, by id, and carries
+  both mounts' epochs (`Engine::write_epochs` already takes the target
+  folder's mount). R18 still undoes it where the rights refuse.
+- The test kit's Hearth moved entries between storages only for the web
+  (`client_move`) and refused the API's move 409 `cross_storage`; both
+  now go through one routine (`FakeRemote::relocate`, contract 9.5 and
+  6.2), and the API refuses only to or from external or remote storage.
+  (That test kit change went out by mistake in 6c798b5, with notes 40
+  and 42: that commit's `git add -A` ran while it was being written. It
+  compiled there and is described here.)
+- Tests (crates/core/src/tests/e36.rs): `e36_a_folder_moved_into_a_
+  share_and_out_again_keeps_its_id` (one move each way, epochs carried,
+  no delete, creation or upload), `e36_a_file_moved_into_a_share_while_
+  the_web_edits_it_keeps_the_edit`, `e36_a_file_moved_into_external_
+  storage_is_a_copy_and_a_delete`. With the split always taken the first
+  two fail. docs/core-design.md's line on moves between mounts follows
+  4.3.
+
+No public change. The simulated Hearth must accept a move between two
+storages of the primary store (9.5) as the test kit now does.
+
 ## 2026-11-28, night: notes 40 and 42 (core-fix)
 
 - Note 40: crates/store's tests wrote their databases under the system's

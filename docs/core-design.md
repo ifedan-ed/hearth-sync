@@ -284,10 +284,12 @@ its held ids, as after 410 `epoch` (6.8); a circle refused so goes with
 the resync, not into its way back. A 428 whose `details.condition` is
 `"epoch"` (the store lost the flag, as with a lost database) lists the
 item and records the flag first, so its next try carries the epochs. A
-write never reads two mounts of one storage under different epochs: moves
-and copies stay inside one mount (a move into another mount is a copy
-there and a delete here), and a resync drops every operation with a node
-in the resynced mount. A confirmed new instance forgets the flag with the
+write never reads a mount under another epoch than the one it carries for
+it: a move into another mount of the primary store is one move by id
+carrying both mounts' epochs (plan 4.3 at Hearth 79c1a8ac; to or from
+external or remote storage, by the mount's kind, it is a copy there and a
+delete here, since Hearth refuses the move), and a resync drops every
+operation with a node in the resynced mount. A confirmed new instance forgets the flag with the
 rest of Hearth's history.
 
 An operation that follows Hearth (a folder made, a download, a move on

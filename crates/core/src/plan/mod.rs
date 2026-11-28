@@ -546,8 +546,15 @@ impl<'a> Planner<'a> {
                 Write::MarkDirty(n),
             ]));
         }
-        // A local move into another mount's folder: that is a copy there and
-        // a delete here (4.3), so the local picture becomes a new node.
+        // A local move into another mount's folder (4.3 at Hearth 79c1a8ac).
+        // Inside the primary store it is one move by id, carrying both
+        // mounts' epochs (`Engine::write_epochs`): the entry keeps its id,
+        // shares and versions (contract 9.5), and the ordinary rows plan it
+        // as any move the person made. To or from external or remote
+        // storage, by the mount's `kind` alone (never its trash or
+        // versions), Hearth refuses such a move: it is a copy there and a
+        // delete here, so the local picture becomes a new node (E36 across
+        // mounts, the lead's ruling).
         //
         // Only when the device moved it: its place on disk is not the
         // base's, and Hearth still has it in the base's mount. An entry
@@ -571,7 +578,10 @@ impl<'a> Planner<'a> {
             {
                 return self.undo_move(&rec);
             }
-            return self.split_local(&rec);
+            let outside = |m: &MountRow| matches!(m.kind, MountKind::External | MountKind::Remote);
+            if outside(mount) || into.is_some_and(outside) {
+                return self.split_local(&rec);
+            }
         }
         match &rec.synced {
             Some(s) => self.plan_with_base(&rec, s, mount),
