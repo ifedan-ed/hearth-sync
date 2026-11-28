@@ -675,12 +675,60 @@ fn r52_no_trash() {
             .map(String::as_str),
         Some("no_trash")
     );
+    // One listing per item (the lead's ruling E35): the device's explains
+    // the new content waiting on Hearth as well.
+    assert_eq!(listed.get(&ListedAt::Hearth("Team/b".into())), None);
+}
+
+/// The lead's ruling E35 on the simulator's scenario
+/// `rulings/r52-no-trash` (crates/sim/scenarios, branch sim-fix): a
+/// delete and a replace arrive on an outside mount of a device without a
+/// trash. Each old file stays, listed `no_trash` once, on the device's
+/// item; the replace's new content waits on Hearth unlisted there; the
+/// other files sync. The person's Remove on each then lets both go, and
+/// nothing is listed. Every checker passes at both settled points.
+#[test]
+fn e35_r52_no_trash_one_listing_per_item() {
+    let header = "device \"Lap\" ext4 +0\nmount \"Ext\" trash=no versions=no perms=31 at-start=yes";
+    let first = "fault \"Lap\" no-trash\nweb create \"Ext/a.txt\" c1\nweb create \"Ext/b.txt\" c2\n\
+                 web create \"Ext/c.txt\" c5\nsettle\nweb delete \"Ext/a.txt\"\n\
+                 web edit \"Ext/b.txt\" c3\nweb create \"Ext/d.txt\" c7\nsettle";
+    let t = play_with(header, first);
+    let s = end(&t);
+    let lap = &s.devices["Lap"];
+    let on_disk = |p: &str| lap.tree.hash_at(p).cloned();
+    assert_eq!(on_disk("Ext/a.txt"), Some("c1".into()));
+    assert_eq!(on_disk("Ext/b.txt"), Some("c2".into()));
+    assert_eq!(on_disk("Ext/c.txt"), Some("c5".into()));
+    assert_eq!(on_disk("Ext/d.txt"), Some("c7".into()));
+    assert_eq!(hearth(s, "Ext/b.txt"), Some("c3".into()));
+    let no_trash: Vec<&ListedAt> = lap
+        .listed
+        .iter()
+        .filter(|(_, why)| *why == "no_trash")
+        .map(|(at, _)| at)
+        .collect();
     assert_eq!(
-        listed
-            .get(&ListedAt::Hearth("Team/b".into()))
-            .map(String::as_str),
-        Some("no_trash")
+        no_trash,
+        vec![
+            &ListedAt::Device("Ext/a.txt".into()),
+            &ListedAt::Device("Ext/b.txt".into())
+        ]
     );
+    assert!(lap.trash.iter().all(|(_, h)| h != "c1"));
+    let t = play_with(
+        header,
+        &format!("{first}\nremove \"Lap\" \"Ext/a.txt\"\nremove \"Lap\" \"Ext/b.txt\"\nsettle"),
+    );
+    let lap = &end(&t).devices["Lap"];
+    assert_eq!(lap.tree.hash_at("Ext/a.txt"), None);
+    assert_eq!(lap.tree.hash_at("Ext/b.txt"), Some(&"c3".to_string()));
+    assert!(
+        lap.trash.iter().all(|(_, h)| h != "c1" && h != "c2"),
+        "{:?}",
+        lap.trash
+    );
+    assert!(lap.listed.is_empty(), "{:?}", lap.listed);
 }
 
 /// R52, mass-delete-from-web: "the web deletes 60 of a mount's 100

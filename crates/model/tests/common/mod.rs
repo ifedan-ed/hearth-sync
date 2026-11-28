@@ -3024,10 +3024,9 @@ impl World {
             // the item at the path it names (seeds 11245, 12923, 14321:
             // listed at its old path, the item was gone from there).
             // (After its folders are back: the loop below.)
+            // One listing per item (the lead's ruling E35): the device's
+            // explains a replace's new content on Hearth as well.
             kept_items.push((*id, path));
-            if replace && let Some(h) = s.server.path(*id) {
-                listed.insert(ListedAt::Hearth(h.join("/")), "no_trash".into());
-            }
             kept.push(*id);
             // Its folders stay on the disk with it.
             let mut at = now.parent;
@@ -3110,10 +3109,14 @@ impl World {
             .values()
             .filter_map(|n| n.kind.hash().cloned())
             .collect();
+        // Without a trash (`fault no-trash`) nothing goes there: what
+        // leaves then is what the person's Remove lets go for good (3.7).
+        let has_trash = !dev.no_trash;
         let trash_of = |this: &World, at: &IdTree, gone: &[(NodeId, Hash)], replace: bool| {
             gone.iter()
                 .filter(|(id, h)| {
-                    !stays.contains(h)
+                    has_trash
+                        && !stays.contains(h)
                         && this.mutant != Mutant::UnlinksWhereHearthKeepsNothing
                         && this.hearth_keeps_nothing(*id, h, replace)
                 })

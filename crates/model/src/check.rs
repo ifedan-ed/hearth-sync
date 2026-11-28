@@ -407,9 +407,19 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     // (device, path in NFC) the person pressed "Remove" on, until the next
     // settled point.
     let mut removable: BTreeSet<(String, String)> = BTreeSet::new();
+    // Devices whose computer has no trash (`fault <device> no-trash`, for
+    // the rest of the run): what a runner shows entering their trash is
+    // in no trash at all, and keeps nothing.
+    let mut without_trash: BTreeSet<String> = BTreeSet::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
         match &step.event {
+            Event::Fault {
+                device,
+                fault: FaultOp::NoTrash,
+            } => {
+                without_trash.insert(device.clone());
+            }
             Event::Admin(AdminOp::BackendEdit { path, .. }) => {
                 let path = nfc_path(path);
                 if let Some(id) = before.server.tree.id_at(&path)
@@ -441,6 +451,7 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
                 ever: &ever,
                 backend: &backend,
                 removable: &removable,
+                has_trash: !without_trash.contains(dev),
             };
             let judged = judged.left_the_device();
             out.extend(judged.violations);
@@ -489,6 +500,8 @@ struct Removal<'a> {
     ever: &'a EverHeld<'a>,
     backend: &'a BTreeMap<EntryId, Vec<(Hash, Hash)>>,
     removable: &'a BTreeSet<(String, String)>,
+    /// Whether the device's computer has a trash (no `no-trash` fault).
+    has_trash: bool,
 }
 
 impl Removal<'_> {
@@ -534,7 +547,7 @@ impl Removal<'_> {
                 .filter(|(_, k)| k.hash() == Some(h))
                 .map(|(p, _)| p)
                 .collect();
-            if in_the_trash(a, b, h, &paths, &entries, volume) {
+            if self.has_trash && in_the_trash(a, b, h, &paths, &entries, volume) {
                 continue;
             }
             if paths.iter().any(|p| {
@@ -2442,7 +2455,11 @@ fn synced_as_held(
 #[must_use]
 pub fn check_i8(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
+    // The person's renames, for the items a `no_trash` listing is on
+    // (E35; seed 7525: the person moved the item after its row).
+    let mut history = History::default();
     for (i, step) in trace.steps.iter().enumerate() {
+        history.note(&step.event, &trace.before(i).server, &step.after.server);
         if !matches!(step.event, Event::Settled) {
             continue;
         }
@@ -2527,6 +2544,7 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                 if matched.contains(path)
                     || outside_sync(server, path, volume)
                     || listings.explains_hearth(path)
+                    || waits_for_remove(name, d, &listings, &history, server, path)
                 {
                     continue;
                 }
@@ -2540,11 +2558,57 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                 ));
             }
             out.extend(synced_rows_unexplained(
-                i, name, d, server, &listings, volume,
+                i, name, d, server, &listings, &history, volume,
             ));
         }
     }
     out
+}
+
+/// The lead's ruling E35: one listing per item names the item and its
+/// reason. A `no_trash` listing on a device item explains both sides of
+/// a replace that waits (sync.md 3.7, R52: "A replace there: the old
+/// content stays, the new one waits"): the device's old content staying,
+/// and Hearth's new content of that same entry not yet held, both until
+/// the person's Remove. The item is Hearth's entry (R50): Hearth's item
+/// at `path` is explained when its entry's synced row stands where a
+/// device item listed `no_trash` stands for (`Listings::to_hearth`), at
+/// its present place or at one its person moved it from
+/// (`History::earlier_places`, as the listing's own rule reads it: seed
+/// 7525). A listing on another item explains nothing here, also not one
+/// on a device item at the same path that stands for an entry Hearth no
+/// longer has (a delete that waits; a new entry of that name is another
+/// item).
+fn waits_for_remove(
+    device: &str,
+    d: &DeviceView,
+    listings: &Listings<'_>,
+    history: &History,
+    server: &PathTree,
+    path: &str,
+) -> bool {
+    server
+        .id_at(path)
+        .and_then(|id| d.synced.path_of(id))
+        .is_some_and(|row| no_trash_item_of_row(device, listings, history, row))
+}
+
+/// Whether a device item listed `no_trash` is the item of the synced row
+/// at `row`: it stands for that row at its present place or at one its
+/// person moved it from (E35, seed 7525). Such a row keeps the old
+/// content while its entry on Hearth has moved on, until the Remove.
+fn no_trash_item_of_row(
+    device: &str,
+    listings: &Listings<'_>,
+    history: &History,
+    row: &str,
+) -> bool {
+    listings.no_trash_on_device().any(|q| {
+        history
+            .earlier_places(device, q)
+            .iter()
+            .any(|place| listings.to_hearth(place) == row)
+    })
 }
 
 /// The review's finding 18: the file rows of `d`'s synced tree that are
@@ -2558,6 +2622,7 @@ fn synced_rows_unexplained(
     d: &DeviceView,
     server: &PathTree,
     listings: &Listings<'_>,
+    history: &History,
     volume: crate::name::Volume,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -2594,7 +2659,8 @@ fn synced_rows_unexplained(
         let explained = harmless
             || here.iter().any(|q| listings.explains_device(q))
             || listings.explains_hearth(row)
-            || hearth_path.is_some_and(|p| listings.explains_hearth(p));
+            || hearth_path.is_some_and(|p| listings.explains_hearth(p))
+            || no_trash_item_of_row(device, listings, history, row);
         if !explained {
             out.push(violation(
                 Guarantee::I8,
