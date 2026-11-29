@@ -384,6 +384,9 @@ pub struct Engine<S: Store> {
     /// mass-change guard in this counting period (`plan_pass`). In memory:
     /// a start counts ahead once more, which counts nothing twice.
     mass_counted_ahead: bool,
+    /// How many dirty marks the engine's batches have written, for telling
+    /// news that marked nodes dirty (`news_counts_ahead_again`).
+    dirty_marks: usize,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
@@ -459,6 +462,7 @@ impl<S: Store> Engine<S> {
             awaiting_echo: BTreeMap::new(),
             mass_approved: None,
             mass_counted_ahead: false,
+            dirty_marks: 0,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
             next_space_check_ns: None,
@@ -544,6 +548,19 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// R1 with R52 ("the pause comes before the plan's first removal"),
+    /// for every burst of a counting period: news from either side (a feed
+    /// or listing page, a folder read, a hash) that marked nodes dirty may
+    /// bring a new mass change, so the next pass cut at the budget counts
+    /// ahead again. Before, only a settled engine counted ahead again, and
+    /// one item waiting for ever let a later burst be counted pass by pass
+    /// with its removals under way (review 2026-11-29, finding 4).
+    fn news_counts_ahead_again(&mut self, marked_before: usize) {
+        if self.dirty_marks != marked_before {
+            self.mass_counted_ahead = false;
+        }
+    }
+
     /// One step of the running engine: the first kind of work found.
     fn run(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let now = env.clock.now_ns();
@@ -564,7 +581,9 @@ impl<S: Store> Engine<S> {
             self.check_space(env, now)?;
         }
         let remote_ready = self.remote_retry_at.is_none_or(|t| t <= now);
+        let marked = self.dirty_marks;
         if remote_ready && self.remote_work(env)? {
+            self.news_counts_ahead_again(marked);
             return Ok(true);
         }
         if self.resolve_departed()? {
@@ -578,6 +597,7 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if self.root.is_some() && self.scan_work(env)? {
+            self.news_counts_ahead_again(marked);
             return Ok(true);
         }
         if self.root.is_some() && !self.stray_moving.is_empty() {
@@ -1002,8 +1022,13 @@ impl<S: Store> Engine<S> {
         // for a new item beside its own node (review 2026-11-29, finding 1:
         // a file put back at its name while a read had missed it).
         let placed = placed_nodes(&batch);
+        let marks = batch
+            .iter()
+            .filter(|w| matches!(w, Write::MarkDirty(_)))
+            .count();
         self.store.apply(batch)?;
         self.ids.changed = false;
+        self.dirty_marks = self.dirty_marks.wrapping_add(marks);
         for n in placed {
             self.missing.remove(&n);
         }

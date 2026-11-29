@@ -25,6 +25,42 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix with model-fix 2bbce53 and core-fix d17e1ee merged
+
+The three sets: named 3 of 439 failing, all listed (MR16 1, R21, MQ3);
+quick 2 of 200 (was 9 listed and 5 new: below); determinism 30 seeds,
+none differed. The model judged 120 of the quick set's 200 runs.
+
+- Fixed and off the lists: E47 (quick 111 and its seed, core-fix
+  32ebcf1), MR-E41 (quick 43 and `seeds/e41-*`, model-fix 2bbce53), MQ12
+  (quick 23, 61, 85, 99, 119, 163, 165: the lead's ruling built on
+  model-fix 2bbce53).
+- The model's words `root-vanish-at` and `edit-after-rename` (model-fix
+  396aae3) reach its trace: the engine's local picture
+  (`DeviceView::local_view`), a root that goes inside a step recorded as
+  an engine step of its own that sends no request (each request's
+  record says whether the root was there when it was sent), and a
+  program's write under the temporary name in the device's temporary
+  places at its step.
+- The simulator's own, fixed, found once the model's generator drew
+  `root-vanish-at` (quick 23, 67, 113): the world's I1 and I2 read the
+  empty folder left in the root's place as the person's unsynced edit
+  lost, and an armed `root-vanish-at` outlived its `root-back` and fired
+  rounds later. The step in which the root goes is now judged against
+  the unplugged volume as its going left it, and both words end unused
+  at a settle (`root-vanish-at` at a `root-back` too), as the model's
+  docs say. `regressions/sim-a-root-that-goes-in-a-step-keeps-what-the-person-saved`.
+  `edit-after-rename` writes only after a move from a real name to one
+  of the engine's places, by rename or exchange, as both words say.
+- The simulated disk keeps a rename or an exchange undoable by a power
+  cut until both its folders are flushed (core-fix df554ef asked it, the
+  strictest reading, as the core's test disk); the named corpus and the
+  quick set pass under it.
+- Not yet classed on this commit: quick 45 (the model's I1 alone, a
+  run with `edit-after-rename` and `root-vanish-at`) and 185 (a folder
+  the web retyped while a device renamed it, listed `Stuck`; the world's
+  I10 and the model's I8, I10, I1). Being shrunk.
+
 ## On sim-fix with model-fix 0211a43 merged
 
 The three sets: named 3 of 438 failing, all listed; quick 9 of 200 (E47,

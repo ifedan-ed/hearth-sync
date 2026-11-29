@@ -315,6 +315,38 @@ as dc8b88e; `CONTRACT` not moved.
      temporary name (`startup::may_hold_under_temp`: R24's window and
      R52's `Trashing`, `Restoring`). Test
      `r52::finding_7_a_failed_look_in_the_trash_step_keeps_the_operation`.
+4. Review 2026-11-29, findings 4 and 8.
+   - 4: news that marks nodes dirty (a feed or listing page, a folder
+     read, a hash: `Engine::news_counts_ahead_again`, counted by
+     `Engine::dirty_marks` in `commit`) lets the next cut pass count ahead
+     again, so every burst of a counting period is asked about before its
+     first removal, also while an item waits for ever. Test
+     `r52::finding_4_a_later_mass_change_pauses_before_its_first_removal_while_an_item_waits`.
+   - 8: a 428 for missing epochs, when the store had no record of sending
+     them, records the flag and plans the item again at once (`fail_op`);
+     a 428 to a write that carried them stays listed. Test renamed
+     `e30::e30_a_428_for_missing_epochs_sends_the_item_again_with_them`
+     (it no longer writes the file a third time).
+
+Not done yet (next, in this order), each with the review's text:
+
+- Finding 5, diagnosed, not fixed. The trace (the review's seed, step by
+  step) shows no new node: node 7 (`Team/f.txt`, entry 106) is moved by
+  the device to `a/g.txt` and folder `a` into `Team/moved`. The folder
+  listing of `a` in the share (`tree`) delivers 106 at seq 7; the share's
+  feed read after it (from the older cursor) then applies the departure
+  marker of the first move, also seq 7, because `gone` skips a marker only
+  when the held seq is greater (`r.seq > seq`), and rule 7 drops the
+  remote picture. The planner then sees "deleted on Hearth", E34's
+  `hashes_have` finds 106's own content, the copy is unlinked, and 106,
+  held by no node, never comes down. The root to fix: a marker older than
+  what a listing showed must not be applied (the seq tie cannot order a
+  marker against a folder listing, since moving a folder does not
+  renumber its children, and the move's answer left the row's mount at
+  the share). To be decided with care: the row's mount after a move's
+  answer, and the tie in `gone`.
+- Findings 9 to 15 and the notes, then change 2 of the speed brief
+  (fewer durable commits), then the full proof and the figures.
 
 ## 2026-11-28, late night: core-fix is ready for review (core-fix)
 
