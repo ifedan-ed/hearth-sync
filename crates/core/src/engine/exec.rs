@@ -445,7 +445,7 @@ impl<S: Store> Engine<S> {
     /// through the step, so its calls may go ahead of batches about other
     /// items (`durable`, the boundary's rule).
     pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
-        self.begin_step(&op)?;
+        self.begin_step(&op);
         let done = self.run_op_step(env, op);
         self.end_step();
         done

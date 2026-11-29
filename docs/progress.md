@@ -508,8 +508,10 @@ Built against the plan and contract at Hearth f6fb4f35 (through (o));
    25,117 for the benchmark's 5,000 files before and after); only where
    the flushes fall moved.
    - A step of a file's transfer (download, upload; the node a file in
-     every picture) carries its footprint, read at its start
-     (`Engine::begin_step`, `end_step` around `run_op`): its node, the
+     every picture) carries its footprint (`Engine::begin_step`,
+     `end_step` around `run_op`), read when its first call meets batches
+     pending; folders' chains up are kept until a batch writes a node in
+     them: its node, the
      folder it goes into, every folder above either (disk, Hearth, base),
      and the places it names (its own name and the one it goes to, on the
      disk and on Hearth). Its calls go ahead without a flush when every
@@ -552,6 +554,29 @@ Built against the plan and contract at Hearth f6fb4f35 (through (o));
      benchmark prints it); `memstore::{DiskCall, HearthCall}`,
      `DurabilityWitness::allows_disk` and `allows_hearth` (`allows` is
      gone); the test kit's `FakeFs` and `FakeRemote` ask per call.
+
+5. The rule's own cost, measured and cut (the first form, 8be9cba, was
+   slower in memory than before it: 2.58 against 2.28 ms a file, and
+   4.20 against 3.17 in a second pair at a higher load). The footprint
+   is now read only when a transfer's call meets batches pending that
+   are not its own and not wide, once a step; folders' chains up (with
+   their entries on Hearth) are kept in memory until a batch writes a
+   node in one (`chains`, `chain_entries`, `chained`, emptied together);
+   a node's earlier places are read once between two flushes (`noted`),
+   and the step's own from its footprint. Test
+   `engine::durable::tests::a_chain_is_read_again_after_a_folder_moves`.
+6. The test kit's Hearth, for the million-file benchmark: `below` (every
+   listing page, every move into another storage, every removal) scanned
+   all entries once per folder under the top, 10^10 entry visits a page
+   for a million files in 10,000 folders; and the benchmark's set-up
+   (`client_write` per file) searched every entry for each name, 10^12
+   visits for a million. Neither is the engine's cost, and together they
+   are where the stopped run's hours went. `below` now groups children
+   in one pass; `FakeRemote::client_write_new_files` writes a tree
+   through its own folder index (`create`'s last step, `insert_entry`,
+   shared), and the benchmark uses it. The world it builds is the same
+   (the same ids and numbers in the same order: the step counts are
+   equal). Both columns of docs/performance.md's new figures run with it.
 
 ## 2026-11-29 (night, last): ready for the delta review (core-fix)
 

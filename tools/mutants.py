@@ -167,15 +167,18 @@ MUTANTS = {
         # is judged at every call since 802008a (`BoundaryWatch`, I11).
         ["I11", "I1", "I2", "I3", "I5"],
         [("crates/core/src/engine/durable.rs",
-          "        if self.durability.unsynced && !self.durability.step_goes_ahead() {\n            self.make_durable()?;\n        }\n        Ok(env)",
+          "        if self.durability.unsynced && !self.step_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
           "        Ok(env)")],
     ),
     "transfer-ahead-of-everything": (
         "a file's transfer goes ahead of every pending batch, its footprint and the wide batches ignored (the grouping of core-fix 8be9cba without its condition)",
         ["I11", "I1", "I2", "I3", "I5"],
         [("crates/core/src/engine/durable.rs",
-          "            !self.pending_wide\n                && self.pending_nodes.is_disjoint(&f.nodes)\n                && self.pending_places.is_disjoint(&f.places)",
-          "            f.nodes.len() < usize::MAX")],
+          "        if d.pending_wide || d.pending_nodes.contains(&op.node) {",
+          "        if false && (d.pending_wide || d.pending_nodes.contains(&op.node)) {"),
+         ("crates/core/src/engine/durable.rs",
+          "        Ok(d.footprint.as_ref().is_some_and(|f| {\n            d.pending_nodes.is_disjoint(&f.nodes) && d.pending_places.is_disjoint(&f.places)\n        }))",
+          "        Ok(d.footprint.is_some() || d.footprint.is_none())")],
     ),
     "transient-base": (
         "every answered move of a swap of names is recorded as the member's base, the step aside to the transient name included (R53 point 3)",

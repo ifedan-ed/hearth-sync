@@ -522,8 +522,10 @@ recovery reads, durable. In practice:
    call go ahead.
 2. A file's transfer goes ahead of batches about other items. A step of
    a download or an upload (`Engine::run_op`), whose node is a file in
-   every picture, carries its footprint, read at the step's start
-   (`Engine::begin_step`): the node, the folder it goes into, and every
+   every picture, carries its footprint (`Engine::begin_step`), read
+   when its first call meets batches pending, from the pictures as they
+   are then (a folder's chain up is kept in memory until a batch writes
+   a node in it): the node, the folder it goes into, and every
    folder above either, by the disk's, Hearth's and the base's pictures.
    Its calls are made without a flush when every batch pending wrote rows
    of single items only (`Write::about`: no meta value, mount, selection,
