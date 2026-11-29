@@ -783,3 +783,42 @@ fn finding_7_a_failed_look_in_the_trash_step_keeps_the_operation() {
         assert_converged(&w, &e);
     }
 }
+
+/// Review 2026-11-29 finding 4: after a first burst of deletes on the web
+/// (under the thresholds, so no question), an item that waits for ever (a
+/// file in a folder whose name Hearth refuses) keeps the engine from ever
+/// settling. A second burst larger than one pass must still be asked
+/// about before its first removal, as the first burst of a period is.
+#[test]
+fn finding_4_a_later_mass_change_pauses_before_its_first_removal_while_an_item_waits() {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.max_ops_in_flight = 10;
+    let (mut w, mut e) = many(5240, 400, cfg);
+    w.fs.write(&[".part", "w.txt"], b"waits");
+    e.notify(crate::engine::Event::WatcherOverflow);
+    for i in 0..20 {
+        w.remote.client_delete(&[format!("f{i}.txt").as_str()]);
+    }
+    settle(&mut w, &mut e);
+    let kept = w.fs.user_files().len();
+    assert_eq!(
+        kept, 381,
+        "the first burst went: 380 files and the waiting one"
+    );
+    for i in 20..170 {
+        w.remote.client_delete(&[format!("f{i}.txt").as_str()]);
+    }
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+    assert!(
+        matches!(
+            r,
+            Settled::Paused(crate::engine::PauseReason::MassChange(_))
+        ),
+        "R1: no pause: {r:?}"
+    );
+    assert_eq!(
+        w.fs.user_files().len(),
+        kept,
+        "R1: nothing of the second burst removed before the question"
+    );
+}

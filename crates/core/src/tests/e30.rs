@@ -428,12 +428,12 @@ fn e30_without_the_feature_no_epochs_are_sent() {
 /// Hearth holds the device to the header but the store no longer says so
 /// (its database was lost) and hello does not offer the feature: the
 /// write goes without epochs and is answered 428 with `details.condition`
-/// `"epoch"`. The item is listed, not sent again as it was; the flag is
-/// recorded, so its next try carries the epochs and succeeds. Before the
-/// field was read, the engine listed it as a faulty request for good and
-/// sent the same request on every try.
+/// `"epoch"`. The flag is recorded and the item planned again at once, so
+/// its next try carries the epochs and succeeds. Before the field was
+/// read, the engine listed it as a faulty request for good and sent the
+/// same request on every try; then it listed it and never tried again.
 #[test]
-fn e30_a_428_for_missing_epochs_lists_the_item_and_the_next_try_sends_them() {
+fn e30_a_428_for_missing_epochs_sends_the_item_again_with_them() {
     let (mut w, e) = synced(3011, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
     w.remote.epoch_writes = false;
     w.remote.hold_device_to_epochs();
@@ -443,31 +443,18 @@ fn e30_a_428_for_missing_epochs_lists_the_item_and_the_next_try_sends_them() {
     settle(&mut w, &mut e);
     w.fs.write(&["a.txt"], b"a2");
     changed_root(&mut e);
+    // One refusal for the missing epochs; the flag is recorded and the
+    // edit goes up again at once, with them, and nothing else is needed
+    // (review 2026-11-29, finding 8: it waited for the next edit before).
     settle(&mut w, &mut e);
     assert_eq!(
         w.remote.epoch_refusals(),
         (1, 0),
         "{:?}",
         w.remote.write_epochs
-    );
-    let problems = e.observe().expect("ok").problems;
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.kind == crate::tree::ProblemKind::Refused && p.reason.contains("epochs")),
-        "{problems:#?}"
     );
     assert!(e.store().meta(MetaKey::EpochWrites).expect("ok").is_some());
-    w.fs.write(&["a.txt"], b"a3");
-    changed_root(&mut e);
-    settle(&mut w, &mut e);
-    assert_eq!(
-        w.remote.epoch_refusals(),
-        (1, 0),
-        "{:?}",
-        w.remote.write_epochs
-    );
-    assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"a3"[..]));
+    assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"a2"[..]));
     assert_empty(&e.observe().expect("ok").problems);
     assert_converged(&w, &e);
 }

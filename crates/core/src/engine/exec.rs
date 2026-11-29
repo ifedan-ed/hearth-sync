@@ -623,8 +623,19 @@ impl<S: Store> Engine<S> {
     #[allow(clippy::too_many_lines)]
     fn fail_op(&mut self, env: &mut Env<'_>, mut op: OpRow, f: Fail) -> EngineResult<()> {
         let now = env.clock.now_ns();
+        let mut f = f;
         if f.epochs_owed {
+            // 8.1: the write went without the epochs because this store had
+            // lost its record of sending them. Once recorded, the item is
+            // planned again at once, and its next write carries them
+            // (review 2026-11-29, finding 8: a listing alone was never
+            // tried again). A 428 to a write that carried them is Hearth's
+            // to explain, and stays listed.
+            let owed_now = self.store.meta(MetaKey::EpochWrites)?.is_none();
             self.commit(vec![Write::PutMeta(MetaKey::EpochWrites, "sent".into())])?;
+            if owed_now {
+                f.failure = Failure::Replan;
+            }
         }
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
@@ -661,7 +672,6 @@ impl<S: Store> Engine<S> {
             )?;
             return self.commit(vec![Write::PutOp(op), w]);
         }
-        let mut f = f;
         self.count_in_use(&op, &mut f);
         match f.failure {
             Failure::Resync => {
