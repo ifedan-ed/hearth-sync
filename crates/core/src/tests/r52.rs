@@ -418,6 +418,98 @@ fn r52_a_stop_at_any_call_of_a_replace_to_the_computers_trash_loses_nothing() {
     crash_at_every_call(false, true);
 }
 
+/// Review 2026-11-29 finding 15 (mutants 8 and 21): the trash step is
+/// journalled (`OpState::Trashing`, which the observation shows) before
+/// the call to the computer's trash, so a stop inside that call, after the
+/// system finished it, is found finished at the next start: the file is in
+/// the trash, nothing is under the temporary name, and the operation ends
+/// there. The start reads the disk no more than the start of a settled
+/// engine does (no second read of the file's folder), and its first idle
+/// step already finds the device converged (no wait for a missing item to
+/// be confirmed gone). Without the journalled state the operation is still
+/// `Swapped`, finds its temporary name empty, has the folder read again
+/// and the item waits as missing.
+fn a_stop_inside_the_trash_call(replace: bool) {
+    let files: &[(&[&str], &[u8])] = &[(&["a.txt"], b"old")];
+    let fresh = || {
+        let (mut w, e) = outside(5215, files);
+        if replace {
+            w.remote.client_write(&["a.txt"], b"new");
+        } else {
+            w.remote.client_delete(&["a.txt"]);
+        }
+        (w, e)
+    };
+    // Steps until the first idle answer, the clock left where it is.
+    let to_first_idle = |w: &mut World, e: &mut Engine<MemStore>| {
+        for _ in 0..BOUND {
+            if e.step(&mut w.env()).expect("ok") != crate::engine::StepOutcome::Worked {
+                return;
+            }
+        }
+        panic!("never idle");
+    };
+    let reads = |w: &World, from: usize| {
+        w.fs.calls[from..]
+            .iter()
+            .filter(|c| **c == "list_dir")
+            .count()
+    };
+    // What a start of the settled engine reads.
+    let (mut w, mut e) = fresh();
+    settle(&mut w, &mut e);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    let from = w.fs.calls.len();
+    to_first_idle(&mut w, &mut e);
+    let settled_reads = reads(&w, from);
+    // The stop: inside the trash call, once the system has done it.
+    let (mut w, mut e) = fresh();
+    w.fs.trash_answer_lost = Some(FsError::Io("the device stopped here".into()));
+    for _ in 0..BOUND {
+        if w.fs.trash_answer_lost.is_none() {
+            break;
+        }
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    assert!(
+        w.fs.trash_answer_lost.is_none(),
+        "the trash was never called"
+    );
+    assert_eq!(trashed(&w).len(), 1, "the trash call was made");
+    // The journal says what the step was doing when it stopped.
+    let states: Vec<String> = e
+        .observe()
+        .expect("ok")
+        .ops
+        .into_iter()
+        .map(|o| o.state)
+        .collect();
+    assert_eq!(states, vec!["Trashing".to_owned()]);
+    let store = e.into_store();
+    w.fs.power_cut();
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    let from = w.fs.calls.len();
+    to_first_idle(&mut w, &mut e);
+    assert_eq!(reads(&w, from), settled_reads, "{:?}", &w.fs.calls[from..]);
+    assert_converged(&w, &e);
+    let left = e.observe().expect("ok").ops;
+    assert!(left.is_empty(), "{left:?}");
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    assert_nothing_lost(&w, &[b"old"]);
+}
+
+#[test]
+fn finding_15_a_stop_inside_a_deletes_trash_call_is_finished_at_the_start() {
+    a_stop_inside_the_trash_call(false);
+}
+
+#[test]
+fn finding_15_a_stop_inside_a_replaces_trash_call_is_finished_at_the_start() {
+    a_stop_inside_the_trash_call(true);
+}
+
 /// held-migrated (engine): a root with an old `.hearthsync/held/` from a
 /// test build starts; its contents are in `recovered/`, each listed once,
 /// and nothing is removed.

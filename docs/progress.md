@@ -2,6 +2,64 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
+
+Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
+`CONTRACT` not moved. One commit per item, each pushed.
+
+1. Finding 5 (the 20,000-case seed 6090435533843523561 of
+   `random_changes_with_an_ignored_name_and_a_share`). The predecessor's
+   reading was close but not the trace: a step-by-step run shows the
+   device's first move (`Team/f.txt` to `a/g.txt`, share to home) answered
+   with a home number, and the row kept the share as its mount; the second
+   move (`a` into the share) left `a`'s row at home. The home marker of
+   that move then departed `a` and, through it, `g.txt`'s row (held in the
+   share, so another mount's row), the share's upserts at the lower share
+   number were ignored as stale, rule 7 resolved the departure as a
+   removal, and E34 unlinked the copy. Fixed at the root, by contract 6.6
+   alone (docs/core-design.md, "Which reading set a remote row"):
+   - an answer's row (and a refusal's entry) names the mount its parent is
+     in (`Engine::mount_of_answer`); a move's answer into another mount is
+     rule 4 for an answer: the node moves, and a folder is listed there in
+     the same batch;
+   - each remote row keeps which reading set it (`RemoteRow::source`:
+     `RowSource::Feed`, `Listing`, `Answer`; schema 12, test
+     `a_version_11_database_migrates_with_its_remote_pictures_from_the_feed`);
+   - a marker judges only rows of its own mount, and their subtree in that
+     mount; at the same number a row a listing set is newer (rule 6);
+     rows an answer set are never "kept aside" (rule 3).
+   - Test `props::regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it`.
+   - Note 25 with it: the migration's nine copied blocks are one loop.
+   - For crates/sim and anyone writing `RemoteRow`s: the new field `source`.
+2. Finding 9: a removal from the disk is unlinked on the pictures' word
+   only for a `trashed` marker; that a current file holds the content is
+   asked of Hearth at that moment (`hashes_have`), the unselect case
+   included. Test `guards::finding_9_unselecting_asks_hearth_before_it_unlinks`.
+3. Finding 10: the test kit's E23 watch clears a refusal only on news about
+   an entry it names (a feed or tree page naming it or its folder, a read
+   of it), never on another mount's feed or the mounts list; it watches
+   412 `epoch`, 423 and `upload_finish`, and its keys carry the epochs.
+   The property runs pass with it.
+4. Finding 11: the test kit's Hearth has an epoch per storage (cursors,
+   the mounts answer, pages), judges a write's every named epoch against
+   the present ones, and can restore one storage alone
+   (`FakeRemote::new_storage_epoch`). Test
+   `e30::e30_a_move_into_a_share_restored_alone_is_refused_for_its_epoch`.
+5. Finding 12: an interrupted member whose condition fails while it is
+   still under the transient name (edited on the web) takes the entry's
+   present state and condition and stays the operation's, listed. Test
+   `r53::r53_an_interrupted_member_edited_on_the_web_stays_the_operations`.
+6. Finding 13: the circle's answers are held to rule 9 (`Sent::Cannot`:
+   another kind, a folder made under a held id, a move answered at another
+   place; `swap_verify` checks the kind too), and a `Fail::replan` of a
+   circle's step goes through `swap_drop`. Test
+   `r53::r53_a_circles_answer_of_another_kind_is_not_applied`.
+7. Finding 15: the test kit's disk can lose the answer of a trash call that
+   took effect (`FakeFs::trash_answer_lost`). Tests
+   `r52::finding_15_a_stop_inside_a_deletes_trash_call_is_finished_at_the_start`
+   and the replace's twin: the journal shows `Trashing`, and the restart
+   neither reads the folder again nor waits on a missing item.
+
 ## 2026-11-29: after dc8b88e, for the delta review (core-fix)
 
 Everything below is new after dc8b88e (the head the second review read),
