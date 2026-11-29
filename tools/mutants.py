@@ -250,7 +250,9 @@ def hunt(work, count, *args):
         [os.path.join(work, "ci", "cargo.sh"), "run", "-q", "--release", "-p", "hearth-sync-sim",
          "--features", "model", "--", "hunt", "--model", "--count", count, *args],
         capture_output=True, text=True, env=env)
-    return out.stdout, out.stderr
+    # The exit status goes with stderr: a run the container's memory cap
+    # killed (137) prints nothing else, and FAILED TO RUN must say why.
+    return out.stdout, out.stderr + f"\n(exit status {out.returncode})"
 
 
 def guarantees(outcome):
