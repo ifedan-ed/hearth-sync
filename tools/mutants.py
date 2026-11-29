@@ -43,6 +43,9 @@ volume is MUTANT_TARGET (default hearth-sync-target-mutants).
 import os, re, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The commit every copy is made from, fixed when the run starts.
+RUN_COMMIT = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"],
+                            capture_output=True, text=True, check=True).stdout.strip()
 EXEC = "crates/core/src/engine/exec.rs"
 SCAN = "crates/core/src/engine/scan.rs"
 STARTUP = "crates/core/src/engine/startup.rs"
@@ -240,7 +243,10 @@ def missed_requirements(name, caught_by):
 
 
 def copy_of_head(work):
-    """A scratch copy of the committed tree only, every file stamped now.
+    """A scratch copy of the committed tree at the run's commit (`RUN_COMMIT`,
+    resolved once at the start: a commit made while the run goes on, with
+    scenarios the baseline never ran, once made every later mutant fail to
+    run against it), every file stamped now.
 
     `git archive` gives the files the commit's time, older than the build
     of the copy before it in the shared target directory; cargo then took
@@ -249,7 +255,7 @@ def copy_of_head(work):
     file makes each copy build from its own sources."""
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
-    subprocess.run(f"git -C {ROOT} archive HEAD | tar -x -m -C {work}", shell=True, check=True)
+    subprocess.run(f"git -C {ROOT} archive {RUN_COMMIT} | tar -x -m -C {work}", shell=True, check=True)
 
 
 def hunt(work, count, *args):
@@ -304,6 +310,7 @@ def verdict(stdout, meant):
 
 def main():
     names = sys.argv[1:] or list(MUTANTS)
+    print(f"the mutation check on {RUN_COMMIT[:7]}", flush=True)
     unknown = [n for n in names if n not in MUTANTS]
     if unknown:
         sys.exit(f"no such mutant: {unknown}; there are {list(MUTANTS)}")
@@ -353,7 +360,7 @@ def main():
         ok = ok and v == "CAUGHT AS MEANT"
         shown = "".join("\n    " + l for l in lines[:5])
         if v == "FAILED TO RUN":
-            shown = "\n" + stderr[-2000:]
+            shown = "\n" + stdout[-1500:] + stderr[-1500:]
         more = f"\n    ({len(lines) - 5} more)" if len(lines) > 5 else ""
         results.append(f"{name}: {what}\n  meant to be caught by: {', '.join(meant)}\n  {v}{shown}{more}")
         print(results[-1], flush=True)
