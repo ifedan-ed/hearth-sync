@@ -38,6 +38,21 @@ operation rows. The first form of the rule (8be9cba) read every
 footprint whole at every step and was slower in memory (2.58 against
 2.28 ms a file): docs/progress.md, 2026-11-29 (afternoon), item 5.
 
+A first sync of a million files (the database in memory, 1,000 in
+flight; the test kit's disk and Hearth of the commit after 83a65b1, which
+no longer search the whole tree per rename, listing page or name; started
+18:04 at load 20 to 30): 3,674.8 s, 5,021,022 steps, 3.67 ms a file, 732
+us a step, 1,022,900 flushes. Its progress lines: the first 39,096 files
+in 507 s (Hearth's listing of the million is in it), then about 105 s
+for every 40,000 files up to 400,000 (2.6 ms a file) and 150 s near the
+end (3.7 ms; the load rose). The run before that fix (652b564's test
+kit, stopped by hand at 119,006 files) went 10 then 16 ms a file over
+its second and third 40,000: the test kit's disk searched every inode for
+each folder above a rename's target. So the engine's cost a file grows
+little with the tree: 2.1 to 2.3 ms at 5,000 files, 2.6 at 100,000 to
+400,000 and 3.7 at a million, on a shared server. The one before both
+fixes (04239cb, 3.9 h, no figure) is the paragraph below.
+
 Against plan 7.9's "10,000 files of 10 KB, upload on a LAN: 60 s" (6 ms a
 file, network included): the engine's own cost on disk is now 4.95 ms a
 file at 1,000 in flight and 3.18 ms at 50 on this loaded server, inside
@@ -97,8 +112,9 @@ kit's Hearth, not the engine: its set-up searched every entry for each
 name written (10^12 visits for a million files) and each listing page
 walked every entry once per folder (10^10 a page). Both are fixed
 (docs/progress.md, 2026-11-29 (afternoon), item 6), the benchmark prints
-its progress every 200,000 steps, and the run on the fixed test kit is
-the entry above's.
+its progress every 200,000 steps, and the run on the fixed test kit (a
+third search, the disk's, found on the way) is the entry above's: 3.67
+ms a file, 3,675 s.
 
 ## 2026-11-29: the journal read by index, not whole (core-fix, after dc8b88e)
 

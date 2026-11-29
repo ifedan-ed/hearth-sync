@@ -554,6 +554,10 @@ recovery reads, durable. In practice:
    again and checks its hash before it is visible (I4, I5), and the
    download's own row being durable keeps the file from being found as an
    orphan (`recovered`).
+   A step whose write Hearth refused for the state it assumed (the codes
+   of E23) ends with everything durable (`engine::noting`): the refusal's
+   handling must not be lost to a cut, or the next start sends the same
+   request again with no news between.
 5. A call of the person or the host that commits (select, unselect,
    approve, confirm a new instance or a replaced root, keep in my files,
    remove without trash) is durable before it returns, and so is

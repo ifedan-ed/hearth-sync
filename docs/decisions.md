@@ -2,6 +2,27 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-29: a refused write's handling is durable at once (E23 across a power cut)
+
+- Since batches commit unsynced (speed change 2), a cut could take away
+  what the engine made of Hearth's refusal; the next start then sent the
+  same request again before reading anything about it (the power-cut
+  property found it: `props::regression_a_refused_create_sent_again_after_power_cuts`).
+- A step whose write was refused for the state it assumed (412, 404, 409
+  for a place or kind, `hash_unknown`) now ends with a flush. Hearth is
+  passed through `engine::noting` for each operation's step, which notes
+  such answers; refusals are rare, so the flush costs nothing measurable.
+- Not done instead: forgetting the refusal at a restart in the test kit's
+  watch, which would have loosened the check.
+
+## 2026-11-29: 403 `e2ee_required` (contract (p))
+
+- A plain folder Hearth refuses in home's root for an organisation's
+  policy is listed `refused` with Hearth's words, kept on the disk, and
+  holds nothing else; it is tried again when it changes. No new listing
+  kind: the person's remedy is the same as for any refusal (move it, or
+  ask for the policy), and the reason says which.
+
 ## 2026-11-29: one flush for many transfers (the lead's ruling on grouping)
 
 - The lead's ruling: flushes may be grouped, one durable sync covering a

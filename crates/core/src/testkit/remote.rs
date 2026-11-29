@@ -132,6 +132,9 @@ pub enum Fault {
 }
 
 /// The fake Hearth.
+// Each flag is one independent way a test makes Hearth behave (a fault, an
+// offer, a policy), set and read on its own.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub struct FakeRemote {
     /// The instance id it answers with.
@@ -178,6 +181,10 @@ pub struct FakeRemote {
     pub corrupt_writes: u32,
     /// The limits it announces.
     pub limits: Limits,
+    /// An organisation's policy requires new folders in home's root to be
+    /// end to end encrypted (changelog (p)): a plain folder made there is
+    /// refused 403 `e2ee_required`.
+    pub e2ee_required: bool,
     /// The mounts answer leaves the home mount out (a faulty server:
     /// section 4 says a client does not act on such an answer).
     pub omit_home: bool,
@@ -260,6 +267,7 @@ impl FakeRemote {
                 hashes_max: 1000,
                 gone_days: 90,
             },
+            e2ee_required: false,
             omit_home: false,
             quota_full: BTreeSet::new(),
             force_next_id: None,
@@ -1804,6 +1812,17 @@ impl Remote for FakeRemote {
             s.check_folder(p)?;
             if s.perms_of(p) & 4 == 0 {
                 return Err(api(403, "no_permission", Details::default()));
+            }
+            if s.e2ee_required && p == s.mounts[0].root {
+                return Err(RemoteError::Api(Box::new(ApiError {
+                    status: 403,
+                    code: ErrorCode::parse("e2ee_required", 403),
+                    message: "Your organisation requires new folders here to be end-to-end \
+                              encrypted"
+                        .into(),
+                    details: Details::default(),
+                    retry_after_s: None,
+                })));
             }
             s.create(p, name, Kind::Folder, &[], 1, false)
         })

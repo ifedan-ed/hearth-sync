@@ -1162,3 +1162,34 @@ fn regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// Regression, shrunk from
+/// `random_changes_during_a_sync_converge_and_lose_nothing` (2026-11-29,
+/// evening): the disk's `stat` of `b/g.txt` was made with a batch pending
+/// that the witness says it depends on.
+#[test]
+fn regression_a_stat_with_a_batch_pending_on_its_path() {
+    let r = midway_case(
+        VolumeRules::LINUX,
+        2_857_233_353_786_908_482,
+        &[],
+        &[Change::Write(1, 1, 0)],
+        &[Change::Write(1, 1, 0), Change::Write(2, 1, 0)],
+        9,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}
+
+/// Regression, shrunk from `random_changes_with_power_cuts_lose_nothing`
+/// (2026-11-29, evening): after power cuts, a `create_file` Hearth had
+/// refused went out again unchanged before Hearth's state was read (E23).
+#[test]
+fn regression_a_refused_create_sent_again_after_power_cuts() {
+    let r = power_cut_case(
+        2_138_198_678_663_444_483,
+        &[Change::Write(0, 1, 0)],
+        &[Change::DeleteFolder(2), Change::DeleteFolder(1)],
+        &[(34, 0), (16, 0), (1, 0)],
+    );
+    assert!(r.is_ok(), "{r:?}");
+}

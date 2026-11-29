@@ -434,6 +434,11 @@ pub enum ErrorCode {
     NoPermission,
     /// 403 `mount_root`.
     MountRoot,
+    /// 403 `e2ee_required` (changelog (p)): an organisation's policy
+    /// requires new folders directly in the person's home root to be end
+    /// to end encrypted, and this one would be plain. Retrying does not
+    /// help until the policy changes.
+    E2eeRequired,
     /// 404 `not_found`.
     NotFound,
     /// 404 `upload_gone`.
@@ -521,6 +526,7 @@ impl ErrorCode {
             "account_disabled" => ErrorCode::AccountDisabled,
             "no_permission" => ErrorCode::NoPermission,
             "mount_root" => ErrorCode::MountRoot,
+            "e2ee_required" => ErrorCode::E2eeRequired,
             "not_found" => ErrorCode::NotFound,
             "upload_gone" => ErrorCode::UploadGone,
             "exists" => ErrorCode::Exists,

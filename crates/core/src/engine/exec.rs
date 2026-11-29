@@ -231,7 +231,7 @@ fn copy_refused_for_its_source(e: &RemoteError) -> bool {
     )
 }
 
-fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
+pub(super) fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
     matches!(
         code,
         ErrorCode::Precondition
@@ -444,11 +444,29 @@ impl<S: Store> Engine<S> {
     /// journal and the pictures. A file's transfer carries its footprint
     /// through the step, so its calls may go ahead of batches about other
     /// items (`durable`, the boundary's rule).
+    ///
+    /// A step whose write Hearth refused for the state it assumed ends
+    /// with what it made of that durable (`noting`): a power cut must not
+    /// make the next start send the refused request again unchanged (E23).
     pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         self.begin_step(&op);
-        let done = self.run_op_step(env, op);
+        let mut hearth = super::noting::Noting::new(&mut *env.remote);
+        let done = {
+            let mut step_env = Env {
+                fs: &mut *env.fs,
+                remote: &mut hearth,
+                clock: env.clock,
+                random: &mut *env.random,
+                scheduler: &mut *env.scheduler,
+            };
+            self.run_op_step(&mut step_env, op)
+        };
         self.end_step();
-        done
+        done?;
+        if hearth.refused {
+            self.make_durable()?;
+        }
+        Ok(())
     }
 
     /// `run_op`'s step itself.

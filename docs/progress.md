@@ -465,8 +465,8 @@ the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
 ## 2026-11-29 (evening): ready for the delta review (core-fix)
 
-Built against the plan and contract at Hearth f6fb4f35 (through (o));
-`CONTRACT` not moved (it moves to f6fb4f35 at the merge).
+Built against the plan and contract at Hearth 4a7f1208 (through (p));
+`CONTRACT` not moved (it moves to 4a7f1208 at the merge).
 
 What changed after dc8b88e, by commit (each item is in the entries
 below with its test):
@@ -486,8 +486,10 @@ below with its test):
   progress lines, the first million-file run recorded; 8be9cba speed
   change 3, one flush for many transfers, and the witness by paths,
   entries and places; 652b564 the rule's own cost cut and the test kit's
-  Hearth made fit for a million files; then this entry and the figures
-  (entry "(afternoon)", 1 to 6).
+  Hearth made fit for a million files; 83a65b1 this entry and the
+  figures; then the test kit's disk made fit for a million files and the
+  million-file figure, the two property failures, and contract (p)
+  (entry "(afternoon)", 7 to 9).
 
 Every public change, for crates/fs, crates/remote, crates/sim, crates/cli
 and anyone implementing `Store`:
@@ -499,6 +501,9 @@ and anyone implementing `Store`:
   `MemStore::lose_unsynced`, `unsynced_batches`, `witness`
   (`DurabilityWitness`). Nothing new is required of a `Store` after
   04239cb.
+- `ErrorCode::E2eeRequired` (contract (p)): an exhaustive match on
+  `ErrorCode` needs an arm; crates/remote parses codes through
+  `ErrorCode::parse`.
 - `Write::about` and `WriteAbout` (8be9cba): what a write is about, one
   exhaustive match; `WriteAbout::Counter` for the id counters.
 - `Engine::flushes` (8be9cba): how many flushes the engine asked for.
@@ -509,7 +514,9 @@ and anyone implementing `Store`:
   witness itself must move to them (the test kit's disk and Hearth do).
 - The test kit (feature `testkit`): `FakeRemote::legacy_home_folder`,
   `move_mounts_off_taken_names` (0a9dc8f), `client_write_new_files`
-  (652b564); the fake Hearth refuses a write onto a mount's name with 409
+  (652b564), `FakeRemote::e2ee_required` (contract (p));
+  `FakeFs::rename_noreplace` checks "into itself" by the
+  target's path (no change of behaviour); the fake Hearth refuses a write onto a mount's name with 409
   `exists` naming the mount's root (0a9dc8f); `FakeFs::durability`,
   `FakeRemote::durability`, `FakeFs::trash_answer_lost`,
   `FakeFs::used_bytes_walked`, `FakeMount::prompt`,
@@ -527,7 +534,8 @@ and anyone implementing `Store`:
 - The durability boundary (docs/core-design.md): batches commit unsynced;
   a call to the outside flushes first unless it is a file transfer's off
   the pending batches' items and places, the root check's reads, or a
-  download's step on its own temporary file.
+  download's step on its own temporary file; a step whose write Hearth
+  refused for the state it assumed ends durable.
 - Nothing in crates/remote's or crates/fs's traits changed shape.
 
 Decisions left to the owner:
@@ -547,23 +555,30 @@ Decisions left to the owner:
   at 1,000 in flight and 3.18 ms at 50 on the loaded server, before the
   network, for a download; the upload and the network are for the
   release runners.
+- Contract (p): nothing tells a device that the encryption policy was
+  lifted, and the slow timer does not try a `refused` item again (R25),
+  so a refused top folder waits for the person to change it (a rename,
+  a move). Whether the slow timer should try `e2ee_required` again, as
+  it does a lock or a full quota, is for the owner or a contract note.
 - The planning pass still reads the journal whole (it needs all of it).
 
-The proof on 652b564 (the commits after it are documents only): the
-core's 409 tests (kill-and-restart tests among them, the witness on every
-call), the store's suite with the crash test (19 and 1), fmt and clippy as
-CI runs them (the workspace, pedantic in core and store): all pass. The
-28 properties and their regressions at PROPTEST_CASES=20000 (release, the
-power-cut property among them): all pass, 133 s.
+The proof on the head: the core's 413 tests (kill-and-restart tests
+among them, the witness on every call), the store's suite with the crash
+test (19 and 1), fmt and clippy as CI runs them (the workspace, pedantic
+in core and store): all pass. The 30 properties and regressions at
+PROPTEST_CASES=20000 (release, the power-cut property among them): all
+pass, 134.5 s. The first sync of a million files: 3.67 ms a file in
+memory (docs/performance.md).
 
-Next: the delta review; `CONTRACT` to f6fb4f35 at the merge; sim-fix to
+Next: the delta review; `CONTRACT` to 4a7f1208 at the merge; sim-fix to
 build against `Store`'s methods of 04239cb and the witness's new calls,
 and to replay E50's scenario on the merge.
 
 ## 2026-11-29 (afternoon): contract (o), E50, the million-file run (core-fix, after 279fb1b)
 
-Built against the plan and contract at Hearth f6fb4f35 (through (o));
-`CONTRACT` not moved (it moves at the merge).
+Built against the plan and contract at Hearth f6fb4f35 (through (o)),
+and from item 9 on at 4a7f1208 (through (p)); `CONTRACT` not moved (it
+moves at the merge).
 
 1. The million-file first sync started on 279fb1b (in memory, 1,000 in
    flight) was stopped by its time limit, 14,000 s, without a result:
@@ -695,6 +710,54 @@ Built against the plan and contract at Hearth f6fb4f35 (through (o));
    shared), and the benchmark uses it. The world it builds is the same
    (the same ids and numbers in the same order: the step counts are
    equal). Both columns of docs/performance.md's new figures run with it.
+7. The test kit's disk, found by the million-file run on 652b564 (10 ms a
+   file at 80,000 files, 16 at 120,000): `rename_noreplace`'s check that a
+   folder does not go into itself found each folder's parent by searching
+   every inode, so every download's rename cost the whole disk. It now
+   resolves the target path's own folders. Test
+   `testkit::fs::tests::a_rename_into_itself_is_refused`. The million-file
+   first sync then ran in 3,674.8 s, 3.67 ms a file
+   (docs/performance.md, 2026-11-29 (afternoon)).
+8. Two failures of the properties at PROPTEST_CASES=20000 on the head
+   with item 7 (the run before, on 652b564, passed; the cases are drawn
+   at random each run):
+   - `random_changes_during_a_sync_converge_and_lose_nothing`: the
+     witness failed a download's `stat` of `b/g.txt` while a batch was
+     pending that only parked the person's new `b/g.txt` (`Wait`). The
+     engine's rule was right (that file's pictures were durable, nothing
+     gave or took the place); the witness counted the planner's
+     bookkeeping (dirty marks, waits, listings), which no call reads, as
+     touching the node's path. It no longer does. Regression
+     `props::regression_a_stat_with_a_batch_pending_on_its_path`.
+   - `random_changes_with_power_cuts_lose_nothing`: a `create_file` went
+     out three times, the third with no news since Hearth's 409 `exists`
+     to the second (E23). Traced: the first succeeded and a cut took its
+     record; the start sent it again (8.5's repeat), answered 409 with its
+     own bytes and settled; a second cut took that settling, and the next
+     start sent it a third time. It fails on 0a9dc8f too (before speed
+     change 3), so it came with speed change 2 (04239cb), which let a
+     refusal's handling stay unsynced. Now a step whose write Hearth
+     refused for the state it assumed ends durable (`engine::noting`, a
+     pass-through of Hearth for the step that notes such refusals; one
+     flush after a rare answer). Regression
+     `props::regression_a_refused_create_sent_again_after_power_cuts`.
+   Both shrunk cases fail on the code before their fixes (shown).
+9. Contract (p) (Hearth 4a7f1208, the organisation's encryption policy):
+   a plain folder made directly in home's root is refused 403
+   `e2ee_required`. `ErrorCode::E2eeRequired` (new) is classified as a
+   wait for a change, listed `refused` with Hearth's own words as the
+   reason; nothing else waits for it. Before it the code was unknown and
+   acted on by its class (1.8), which listed it already, but with the code
+   before the words. The test kit's Hearth refuses so while
+   `FakeRemote::e2ee_required` is set. Test
+   `p_e2ee_required::p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing`
+   (the folder listed with the reason, `make_folder` not sent again, a
+   folder inside a folder, a top file and a file in a synced folder go
+   up, the local folder kept; after the policy is lifted, a rename of the
+   folder makes it). It fails with the code's parse removed (the reason
+   reads `e2ee_required: ...`). Nothing tells a device that the policy
+   changed, and the slow timer does not try a `refused` item again (R25):
+   a question for the owner, below.
 
 ## 2026-11-29 (night): E48, E49, the checks left open, speed change 2 (core-fix, after 8bb7177)
 

@@ -1064,16 +1064,17 @@ impl Fs for FakeFs {
         {
             return Err(FsError::Exists);
         }
-        // Never into itself.
-        let mut cur = Some(tp);
-        while let Some(c) = cur {
-            if c == i {
+        // Never into itself: the item is neither the folder it goes into
+        // nor any folder above that, found through the target path's own
+        // folders. (A search of every inode for each folder's parent made
+        // every rename cost the whole disk: the million-file benchmark's
+        // downloads grew slower with every file.)
+        let folders = to.0.len().saturating_sub(1);
+        for k in (0..=folders).rev() {
+            let above = LocalPath(to.0[..k].to_vec());
+            if self.resolve(&above).ok().flatten() == Some(i) {
                 return Err(FsError::Io("into itself".into()));
             }
-            cur = self.inodes.iter().find_map(|(k, n)| match &n.content {
-                Content::Dir(m) if m.values().any(|v| *v == c) => Some(*k),
-                _ => None,
-            });
         }
         self.unlink_name(fp, &real);
         self.link(tp, tname.clone(), i);
@@ -1233,6 +1234,29 @@ mod tests {
     use super::FakeFs;
     use crate::fs::Fs;
     use crate::names::{LocalPath, VolumeRules};
+
+    /// A folder never goes into itself, nor into a folder below it, at
+    /// any depth; next to itself or above, it goes.
+    #[test]
+    fn a_rename_into_itself_is_refused() {
+        let mut fs = FakeFs::new(VolumeRules::LINUX);
+        let p = |s: &[&str]| LocalPath::from_strs(s);
+        fs.mkdir_all(&["a", "b", "c"]);
+        assert!(fs.rename_noreplace(&p(&["a"]), &p(&["a", "x"])).is_err());
+        assert!(
+            fs.rename_noreplace(&p(&["a"]), &p(&["a", "b", "c", "x"]))
+                .is_err()
+        );
+        assert!(
+            fs.rename_noreplace(&p(&["a", "b"]), &p(&["a", "b", "c", "x"]))
+                .is_err()
+        );
+        fs.rename_noreplace(&p(&["a", "b", "c"]), &p(&["c"]))
+            .expect("up");
+        fs.rename_noreplace(&p(&["a", "b"]), &p(&["c", "b"]))
+            .expect("aside");
+        assert!(fs.exists(&["c", "b"]));
+    }
 
     /// The running count of used bytes is the walk's after every kind of
     /// change: the person's writes and removals, the engine's creations,

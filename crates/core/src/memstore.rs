@@ -165,6 +165,19 @@ impl MemStore {
         let mut t = Touched::default();
         let mut nodes = BTreeSet::new();
         for w in batch {
+            if matches!(
+                w,
+                Write::MarkDirty(_)
+                    | Write::Wait(..)
+                    | Write::ClearDirty(_)
+                    | Write::PutProblem(_)
+                    | Write::DelProblem(_)
+            ) {
+                // The planner's own bookkeeping (what to plan again, what
+                // waits for what, what is listed): no call to the outside
+                // reads it, and a cut that loses it only plans again.
+                continue;
+            }
             match w.about() {
                 WriteAbout::Node(n) => {
                     nodes.insert(n);
