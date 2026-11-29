@@ -25,11 +25,14 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
-## On sim-fix with model-fix 2bbce53 and core-fix d17e1ee merged
+## On sim-fix 6f4a063 (model-fix 735ee60, core-fix c95ad0a, contract (o) in the simulated Hearth)
 
-The three sets: named 3 of 439 failing, all listed (MR16 1, R21, MQ3);
-quick 2 of 200 (was 9 listed and 5 new: below); determinism 30 seeds,
-none differed. The model judged 120 of the quick set's 200 runs.
+The three sets on 6f4a063 (the generator makes outside mounts and
+read-only places): named 4 of 443 failing, all listed (MR16 1, R21,
+MQ3, E50); quick 0 of 200; determinism 30 seeds, none differed. The
+model judged 406 of the named and 118 of the quick set's runs. On the
+way (c2c3da5): quick 2 of 200 with 9 listed and 5 new, all classed
+below.
 
 - Fixed on core-fix 91a7aaf and b8e0308 (merged with c95ad0a) and off
   the lists: E48 (quick 185) and E49 (quick 62), their seeds marked so.
@@ -86,6 +89,13 @@ none differed. The model judged 120 of the quick set's 200 runs.
   docs say. `regressions/sim-a-root-that-goes-in-a-step-keeps-what-the-person-saved`.
   `edit-after-rename` writes only after a move from a real name to one
   of the engine's places, by rename or exchange, as both words say.
+- The generator makes outside mounts (15 runs in 100, `external` or
+  `remote`, allowed by most devices' people, their far side renamed and
+  scanned) and read-only places (10 rounds in 100), from a stream of its
+  own, so a seed that draws neither is the scenario it was. The judge
+  `edge` reads Hearth as each delete found it (a step that sent the
+  delete before the copy passed it before) and has its sabotage test
+  (`a_delete_across_the_edge_before_the_copy_is_found`).
 - The simulated disk keeps a rename or an exchange undoable by a power
   cut until both its folders are flushed (core-fix df554ef asked it, the
   strictest reading, as the core's test disk); the named corpus and the

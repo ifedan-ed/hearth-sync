@@ -5,55 +5,77 @@ Newest first. What was done, what is half done, what is next.
 ## 2026-11-29, morning: sim-fix is ready for review (sim-fix)
 
 Head: the commit that adds this entry. Built against contract (m) at
-Hearth 8cf3ad8e and the plan at Hearth main 79c1a8ac; `CONTRACT` not
-moved. Engine: core-fix 8bb7177. Model: model-fix a13afc2.
+Hearth 8cf3ad8e, with changelog (o) (Hearth f6fb4f35, a mount's name)
+built into the simulated Hearth for C2; `CONTRACT` not moved (the
+engine has not built (o)'s client side; the lead moves it at the
+merge). The plan at Hearth main 79c1a8ac. Engine: core-fix c95ad0a.
+Model: model-fix 735ee60.
 
-The three sets on this tree (22291db): named 3 of 440 failing, all
-listed (MR16 1, R21, MQ3: unchanged, with their authors); quick 2 of 200,
-both listed (E48 at 185, E49 at 62, both the engine's, sent); determinism
-30 seeds, none differed. The model judged 118 of the quick set's runs and
-404 of the named. Was, on bccbdd8: named 3 of 438, quick 9 of 200.
+The three sets on 6f4a063: named 4 of 443 failing, all listed (MR16,
+R21, MQ3, E50); quick 0 of 200; determinism 30 seeds, none differed.
+The model judged 406 of the named runs and 118 of the quick set's. Was, on bccbdd8: named 3 of
+438, quick 9 of 200.
 
-The mutation check, run in full on 22291db: the unmutated engine NOT
-CAUGHT; 15 of 16 mutants CAUGHT AS MEANT; missing-root-as-empty was
-caught by nothing (its scan half alone harms nothing since core-fix
-5a5cc69's root check before the settle of missing items: two guards of
-one fault), so the mutant is now both halves (01ff its rerun below).
+The mutation check, in full on 22291db (runs/mutants-22291db.log in the
+simulator's output folder): the unmutated engine NOT CAUGHT; 15 of 16
+mutants CAUGHT AS MEANT; missing-root-as-empty caught by nothing, since
+core-fix 5a5cc69 put a look at the root before the settle of missing
+items (finding 3): the scan's half alone harms nothing, every judge
+passing on it. The mutant is now both halves (0b39ae0, tools/mutants.py,
+the scan's reading and the settle's look at the root together),
+and was run again alone on 6f4a063: the unmutated engine NOT CAUGHT,
+missing-root-as-empty CAUGHT AS MEANT by its scenario
+`world/root-vanishes-during-a-scan` (the world's I6 and the model's).
+Every mutant is now caught as meant.
 
 Done since bccbdd8, each with its tests:
 
-1. model-fix 688d25e merged (2474fe8): the engine's local picture in the
-   trace (`DeviceView::local_view`); a root that goes inside a step is a
-   step of its own that sends no request (each request records whether
-   the root was there: `Logged::root_away`; the world's I6 sees a delete
-   sent after the root went); a program's write under the temporary name
-   shows in `temporary` at its step; `edit-after-rename` fires only on a
-   move from a real name to one of the engine's places (rename or
-   exchange). model-fix 2bbce53 and a13afc2 merged later: MR-E41 (seed
-   43), MQ12's seven and MR-EAR pass and are off the lists.
-2. core-fix merged up to 8bb7177 (6b48fe5, 0ff73a3, c2c3da5, 490bc28):
-   E47 passes and is marked fixed; `SimStore` passes through the six new
-   journal reads; the simulated disk keeps a rename or an exchange
-   undoable until both folders are flushed (the core's df554ef asked).
-3. Outside storage (built on f6def25): the generator makes outside
-   mounts and read-only places from a stream of its own (0649fec); the
-   judge `edge` reads Hearth as each delete found it and names only the
-   person's moves, with its sabotage test
-   (`a_delete_across_the_edge_before_the_copy_is_found`).
-4. The simulator's own, fixed with regressions: a root that goes inside a
-   step judged as files lost, and the word outliving its root-back
+1. model-fix merged to 735ee60 (688d25e first): the engine's local
+   picture in the trace (`DeviceView::local_view`); a root that goes
+   inside a step is a step of its own that sends no request (each
+   request records whether the root was there, `Logged::root_away`; the
+   world's I6 sees a delete sent after the root went); a program's write
+   under the temporary name shows in `temporary` at its step;
+   `edit-after-rename` fires only on a move from a real name to one of
+   the engine's places. MR-E41 (seed 43), MQ12's seven, MR-EAR and
+   MR-MPT pass and are off the lists.
+2. core-fix merged to c95ad0a: E47, E48 and E49 pass and are marked
+   fixed; `SimStore` passes through the six indexed journal reads; the
+   simulated disk keeps a rename or an exchange undoable until both its
+   folders are flushed (core-fix df554ef asked); the world's listing
+   judge knows `MountPlaceTaken`.
+3. Outside storage: the generator makes outside mounts and read-only
+   places from a stream of its own (0649fec); the judge `edge` reads
+   Hearth as each delete found it and names only the person's moves,
+   with its sabotage test (`a_delete_across_the_edge_before_the_copy_is_found`).
+4. Contract (o), C2: the simulated Hearth refuses a write onto a name a
+   mount holds (409 `exists`, the mount's root), places an arriving
+   share at the first free numbered name and moves a mount off a home
+   name at its start (`admin legacy-name` makes such data); server
+   tests `hearth::tests::c2_*`; scenarios
+   `rulings/e49-a-private-folder-at-a-shares-place-is-listed-and-sends-nothing`
+   (passes), `world/c2-an-arriving-share-takes-a-numbered-name` (passes),
+   `world/c2-a-mount-on-a-home-name-is-moved-off-it` (E50).
+5. The simulator's own, fixed with regressions: a root that goes inside
+   a step judged as files lost, and the word outliving its root-back
    (`regressions/sim-a-root-that-goes-in-a-step-keeps-what-the-person-saved`);
    the shrinker dropping a device named only by `allow-mount`
    (`shrink::tests::a_device_named_by_allow_mount_alone_stays`); `edge`
    taking a reused NFS number for a move
-   (`regressions/sim-a-reused-number-is-not-a-move-across-the-edge`).
-5. New findings, classed and sent: E48 (a folder the web retyped holding
-   a kept edit is Stuck; engine author 16, then 17), E49 (an allowed
-   outside mount not synced after a rebuilt instance; ruled by the lead;
-   engine author 17), MR-EAR (fixed on model-fix a13afc2).
+   (`regressions/sim-a-reused-number-is-not-a-move-across-the-edge`);
+   the stale mutant blind-retry-after-412 (it applied nowhere).
+6. Findings classed and sent this sitting: E48, E49 (fixed), MR-EAR,
+   MR-MPT (fixed), E50 (open, engine author 17), C2 (answered by (o)).
 
-Open with their authors, listed: E48, E49 (engine); MR16, R21, MQ3 in
-the named corpus as before.
+Open, listed: E50 (engine); MR16, R21, MQ3 in the named corpus as
+before, with their authors. sim-fix is ready for review: every failure
+is classed and with its author.
+
+Not merged: core-fix 04239cb (speed change 2: `Store::apply_unsynced`,
+`sync`, `ops_of_node`, `swaps_holding`, `earliest_retry_after`, and
+`MemStore::lose_unsynced` for a power cut on the database). `SimStore`
+must pass them through and the store's power cut should use
+`lose_unsynced`; next sitting.
 
 For the merge (the lead's): the independent review of the whole diff;
 the Hearth repository's docs/todo.md and roadmap state line (not changed
