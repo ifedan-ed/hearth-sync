@@ -222,7 +222,59 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_in_use(trace));
     out.extend(check_edit_under_temporary(trace));
     out.extend(check_moves_between_mounts(trace));
+    out.extend(check_mount_place_taken(trace));
     out.extend(crate::outcome::check_outcomes(trace));
+    out
+}
+
+/// I3, the lead's ruling of 2026-11-29 (`mount_place_taken`): a folder
+/// the person made, with content of their own, at the place where a mount
+/// arrived "is listed and left untouched, and nothing in it is uploaded"
+/// into the mount. Checked at every request Hearth carried out (an upload
+/// or a write): none comes from a device while it lists such a folder
+/// and the request's path is inside it. (What Hearth may lose by such a
+/// write is I1's, judged as for any write.)
+#[must_use]
+pub fn check_mount_place_taken(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (i, step) in trace.steps.iter().enumerate() {
+        let Some((dev, r)) = request(&step.event) else {
+            continue;
+        };
+        if !matches!(r.outcome, Outcome::Done | Outcome::AnswerLost) {
+            continue;
+        }
+        let sent: Vec<&str> = match &r.kind {
+            RequestKind::Upload { path, .. } => vec![path],
+            RequestKind::Write(w) => match &w.op {
+                WriteOp::Move(to) => vec![&w.path, to],
+                _ => vec![&w.path],
+            },
+            _ => Vec::new(),
+        };
+        let Some(held) = trace.held(i, dev) else {
+            continue;
+        };
+        for (at, code) in &held.listed {
+            let ListedAt::Device(folder) = at else {
+                continue;
+            };
+            if Reason::parse(code) != Reason::MountPlaceTaken {
+                continue;
+            }
+            let folder = nfc_path(folder);
+            if let Some(p) = sent.iter().find(|p| is_within(&nfc_path(p), &folder)) {
+                out.push(violation(
+                    Guarantee::I3,
+                    i,
+                    Some(dev),
+                    Some(p),
+                    "nothing in a folder listed mount_place_taken uploaded into the mount (the lead's ruling, 2026-11-29)".into(),
+                    format!("{:?}", r.kind),
+                ));
+            }
+        }
+    }
     out
 }
 
@@ -3794,10 +3846,27 @@ impl DeletedFolders {
             // A restore resyncs every mount without history; a share that
             // leaves or comes back, its own folder.
             Event::Admin(AdminOp::Restore) => self.by_device.clear(),
+            // (At the place the mount has or had, which contract (o) may
+            // have numbered; the scenario's name besides.)
             Event::Admin(AdminOp::ShareLeave { path } | AdminOp::ShareArrive { path }) => {
-                let mount = nfc_path(path);
+                let (before, after) = (trace.before(i), &trace.steps[i].after);
+                let changed: Vec<String> = before
+                    .server
+                    .mounts
+                    .keys()
+                    .filter(|m| !after.server.mounts.contains_key(*m))
+                    .chain(
+                        after
+                            .server
+                            .mounts
+                            .keys()
+                            .filter(|m| !before.server.mounts.contains_key(*m)),
+                    )
+                    .map(|m| nfc_path(m))
+                    .chain(std::iter::once(nfc_path(path)))
+                    .collect();
                 for folders in self.by_device.values_mut() {
-                    folders.retain(|folder, _| !is_within(folder, &mount));
+                    folders.retain(|folder, _| !changed.iter().any(|m| is_within(folder, m)));
                 }
             }
             Event::Fault {

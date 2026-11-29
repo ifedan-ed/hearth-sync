@@ -700,6 +700,18 @@ fn moved_out_older(
     out
 }
 
+/// The path of the mount `after` has and `before` has not (NFC): where an
+/// arriving mount was placed, or, with the two swapped, the place of one
+/// that left.
+fn mount_placed(before: &Snapshot, after: &Snapshot) -> Option<String> {
+    after
+        .server
+        .mounts
+        .keys()
+        .find(|m| !m.is_empty() && !before.server.mounts.contains_key(*m))
+        .map(|m| nfc_path(m))
+}
+
 /// The files a resync without history leaves undecided at settled point
 /// `after`: each a file a device lists `in_use` there, when this window
 /// had a restore (`restored`) or the file was undecided at the settled
@@ -1222,12 +1234,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 excuse_all(&mut may, step.after.server.tree.hash_counts());
             }
             Event::Admin(AdminOp::ShareArrive { path })
-                if !before.server.mounts.contains_key(path) =>
+                if mount_placed(before, &step.after).is_some() =>
             {
                 // Back as it was live when it left; a first arrival brings
-                // what the share holds.
-                let mount = nfc_path(path);
-                match away.remove(path) {
+                // what the share holds. Where Hearth placed it (contract
+                // (o): under a numbered name where home holds its own).
+                let mount = mount_placed(before, &step.after).unwrap_or_default();
+                match away.remove(&mount) {
                     Some(kept) => {
                         // The folder that stayed (R6) is synced with the
                         // returning mount without history (R5): what it
@@ -1270,12 +1283,14 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 }
             }
             Event::Admin(AdminOp::ShareLeave { path })
-                if before.server.mounts.contains_key(path) =>
+                if mount_placed(&step.after, before).is_some() =>
             {
                 // Its files left the person's view; they are the owner's
-                // and still on the owner's Hearth (sync-api 4).
+                // and still on the owner's Hearth (sync-api 4). (Kept by
+                // the scenario's name of the mount, `path`; judged at the
+                // place it had, which contract (o) may have numbered.)
                 let mut kept: Live = Live::new();
-                let folder = nfc_path(path);
+                let folder = mount_placed(&step.after, before).unwrap_or_default();
                 // A file a person had moved out of the share on a device,
                 // not yet sent, is theirs and goes up from where it is
                 // (seed 7525): its content stays live. Known by the entry:
@@ -1332,7 +1347,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         }
                     }
                 }
-                away.insert(path.clone(), kept);
+                away.insert(folder.clone(), kept);
             }
             Event::Admin(AdminOp::Restore) => {
                 restored = true;

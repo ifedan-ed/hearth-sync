@@ -8164,3 +8164,225 @@ fn seed_30787_companion_without_the_programs_write_i2_reports_the_step() {
         all_found(&t)
     );
 }
+
+/// The lead's ruling of 2026-11-29 (`mount_place_taken`, the engine's
+/// "a folder of yours stands where <mount> would go"): a folder at a new
+/// mount's place becomes that mount's root only if the device knew it as
+/// that mount's folder, or it is empty or holds only ignored or engine
+/// names. A folder the person made, with content of their own, is listed
+/// and left untouched, nothing in it is uploaded, and the mount waits on
+/// Hearth. A mount that left takes the folder (R6, `no_longer_shared`).
+const MOUNT_PLACE_TAKEN: &str = r#"hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no kind=team
+---
+fault "Lap" offline
+"Lap" mkdir "Team"
+"Lap" create "Team/n1" c3
+admin share-arrive "Team"
+web create "Team/m1" c4
+fault "Lap" online
+settle
+"#;
+
+#[test]
+fn ruling_mount_place_taken_a_folder_with_content_of_its_own_is_listed() {
+    passes_text(MOUNT_PLACE_TAKEN);
+    let t = run(
+        &Scenario::parse(MOUNT_PLACE_TAKEN).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("steps").after;
+    let lap = &end.devices["Lap"];
+    assert_eq!(
+        lap.listed
+            .get(&hearth_sync_model::trace::ListedAt::Device("Team".into()))
+            .map(String::as_str),
+        Some("mount_place_taken"),
+        "{:?}",
+        lap.listed
+    );
+    assert!(
+        end.server.tree.get("Team/n1").is_none(),
+        "nothing in it uploaded"
+    );
+    assert!(
+        lap.tree.get("Team/m1").is_none(),
+        "the mount waits on Hearth"
+    );
+    assert_eq!(lap.tree.hash_at("Team/n1").map(String::as_str), Some("c3"));
+}
+
+#[test]
+fn ruling_mount_place_taken_an_upload_from_the_folder_is_reported() {
+    use hearth_sync_model::trace::{EngineAction, Outcome, Request, RequestKind, Step};
+    let mut t = run(
+        &Scenario::parse(MOUNT_PLACE_TAKEN).expect("the scenario"),
+        Mutant::None,
+    );
+    let after = t.steps.last().expect("steps").after.clone();
+    t.steps.push(Step::new(
+        Event::Engine {
+            device: "Lap".into(),
+            action: EngineAction::Request(Request {
+                kind: RequestKind::Upload {
+                    path: "Team/n1".into(),
+                    entry: None,
+                    hash: "c3".into(),
+                },
+                outcome: Outcome::Done,
+            }),
+        },
+        after,
+    ));
+    assert!(
+        reported(&t, Guarantee::I3, "mount_place_taken"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The other way: an empty folder, or one holding only ignored names,
+/// becomes the mount's root, and the listing is untrue there.
+#[test]
+fn ruling_mount_place_taken_an_empty_or_ignored_only_folder_becomes_the_root() {
+    for made in ["", "\"Lap\" create \"Team/Thumbs.db\" c3\n"] {
+        let text = MOUNT_PLACE_TAKEN.replace("\"Lap\" create \"Team/n1\" c3\n", made);
+        passes_text(&text);
+        let sc = Scenario::parse(&text).expect("the scenario");
+        let t = run(&sc, Mutant::None);
+        let end = &t.steps.last().expect("steps").after;
+        assert_eq!(
+            end.devices["Lap"]
+                .tree
+                .hash_at("Team/m1")
+                .map(String::as_str),
+            Some("c4"),
+            "the mount came down"
+        );
+        let wrong = last_settled_changed(&sc, |s| {
+            s.devices.get_mut("Lap").expect("device").listed.insert(
+                hearth_sync_model::trace::ListedAt::Device("Team".into()),
+                "mount_place_taken".into(),
+            );
+        });
+        assert!(
+            reported(&wrong, Guarantee::I10, "true of this item"),
+            "{}",
+            all_found(&wrong)
+        );
+    }
+}
+
+/// The person moves the folder away: it is theirs again and goes up, and
+/// the mount comes down at its place.
+#[test]
+fn ruling_mount_place_taken_the_folder_moved_away_frees_the_place() {
+    let text = format!("{MOUNT_PLACE_TAKEN}\"Lap\" rename \"Team\" \"Mine\"\nsettle\n");
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_at("Mine/n1").map(String::as_str),
+        Some("c3")
+    );
+    assert_eq!(
+        end.devices["Lap"]
+            .tree
+            .hash_at("Team/m1")
+            .map(String::as_str),
+        Some("c4")
+    );
+    assert!(
+        end.devices["Lap"].listed.is_empty(),
+        "{:?}",
+        end.devices["Lap"].listed
+    );
+}
+
+/// R6's exception: a mount that left and comes back takes its folder (the
+/// one it left behind); `mount_place_taken` is untrue there.
+#[test]
+fn ruling_mount_place_taken_a_mount_that_left_takes_its_folder() {
+    let sc = Scenario::parse(
+        r#"hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web create "Team/m1" c4
+settle
+admin share-leave "Team"
+"Lap" create "Team/n1" c3
+admin share-arrive "Team"
+settle
+"#,
+    )
+    .expect("the scenario");
+    passes_text(&sc.to_text());
+    let wrong = last_settled_changed(&sc, |s| {
+        s.devices.get_mut("Lap").expect("device").listed.insert(
+            hearth_sync_model::trace::ListedAt::Device("Team".into()),
+            "mount_place_taken".into(),
+        );
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Contract (o), sync-api 4, "A mount's name" (Hearth main f6fb4f35): a
+/// mount never arrives at a name a home entry holds; it is placed under
+/// the first free numbered name. Here the web made `Team` in home first:
+/// the team folder arrives as `Team (2)`, and both sync.
+#[test]
+fn contract_o_a_mount_arrives_under_the_first_free_numbered_name() {
+    let text = r#"hearth-sync-scenario 2
+seed 0
+device "Lap" ntfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no kind=team
+---
+web mkdir "Team"
+web create "Team/h1" c1
+web mkdir "Team (2)"
+admin share-arrive "Team"
+settle
+admin share-leave "Team"
+settle
+admin share-arrive "Team"
+settle
+"#;
+    passes_text(text);
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let arrived = t
+        .steps
+        .iter()
+        .find(|s| {
+            matches!(
+                s.event,
+                Event::Admin(hearth_sync_model::scenario::AdminOp::ShareArrive { .. })
+            )
+        })
+        .expect("the arrival");
+    assert!(
+        arrived.after.server.mounts.contains_key("Team (3)"),
+        "{:?}",
+        arrived.after.server.mounts.keys().collect::<Vec<_>>()
+    );
+    let end = &t.steps.last().expect("steps").after;
+    assert!(
+        end.server.mounts.contains_key("Team (3)"),
+        "back at its place"
+    );
+    assert_eq!(
+        end.devices["Lap"]
+            .tree
+            .hash_at("Team/h1")
+            .map(String::as_str),
+        Some("c1")
+    );
+    assert!(end.devices["Lap"].tree.get("Team (3)").is_some());
+}

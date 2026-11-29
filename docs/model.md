@@ -769,6 +769,33 @@ ways; decision table
 `creations_one_name_on_the_volume_and_equal_content_adopt_as_one` both
 ways.
 
+### A folder at a new mount's place, `mount_place_taken` (2026-11-29)
+
+The lead: the engine lists `mount_place_taken`, "a folder of yours
+stands where <mount> would go". "A folder at a new mount's place
+becomes that mount's root only if the device knew it as that mount's
+folder before, or if it is empty, or holds only ignored or engine
+names. A folder the person made, with content of their own, is listed
+and left untouched, and nothing in it is uploaded. The exception is a
+mount that left (R6), which takes the folder, listed no_longer_shared."
+And: an upload from such a folder into the mount is I3's ("a write the
+device must not make"); any loss on Hearth stays I1's. Built in
+`listing` (the reason, true in exactly those cases; it keeps the folder
+and the mount back on both sides), `check::check_mount_place_taken`
+(I3), and the stand-in (`take_mount_places` lists and shuts the folder
+out when the device meets the mount; the person's move of it away frees
+the place). Regressions `ruling_mount_place_taken_*` both ways.
+
+With it, contract (o) (Hearth main f6fb4f35, sync-api 4, "A mount's
+name"): a mount's path is a name in its folder; a write onto it is 409
+`exists`; an arriving mount never takes a name a home entry holds and
+is placed under the first free numbered name ("Team (2)"). The
+stand-in's Hearth places it so (`free_mount_place`; a returning mount
+keeps its place where it is free), and its one tree never holds a home
+entry beside a mount of that name. The checkers read a mount's place
+from the snapshots (`outcome::mount_placed`), never from the act's
+name. Regression `contract_o_a_mount_arrives_under_the_first_free_numbered_name`.
+
 ### Two more (2026-11-28)
 
 "A mount is external storage only by its contract `kind` (`external`

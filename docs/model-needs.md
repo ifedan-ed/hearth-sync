@@ -220,6 +220,7 @@ point; crates/model/src/listing.rs is the rule):
 | `refused:<code>` | either | Hearth refuses writes at the item's path (`locked`, `quota`, `virus`, `forbidden`, `scan_unavailable`: the scanner is down, sync-api 14.2). |
 | `denied` | either | The device's file system denies access at the item's path. |
 | `no_longer_shared` | device | The folder of a mount that left (R6), at the mount's path, while that mount is gone. Judged at the step it is first listed too: no mount has left that path, and the listing is untrue then and there (R31: a mount is never missing because something failed). |
+| `mount_place_taken` | device | A folder of the person's, with content of their own (anything but names outside sync), at the place of a mount that is there and never left, which the device did not know as that mount's folder (its synced row there is not the mount's root): "a folder of yours stands where <mount> would go" (the lead, 2026-11-29). The folder and the mount are kept back on both sides; nothing in the folder is uploaded (I3). |
 | `kept_for_ignored` | device | A folder kept for what sync leaves alone in it (3.14; R21 part 3), listed once. Either the device alone has it, holding something outside sync (an ignored name, an engine name); or the device deleted it and Hearth still holds in it something this device does not sync (an ignored name, an engine name, a name it cannot hold, the second of a name clash), so it stayed on Hearth and was made again on the device. |
 | `holds_listed` | either | A folder that stays on this side only because an item kept back (denied, refused, a name Hearth refuses, the second of R4, a `no_trash` file, or one end of a pair) remains in it, while the other side does not have the folder at that place (R44; contract-questions M18 (c)). Not uploaded, not made again on Hearth; once empty it goes. |
 | `other_name:<path>` | either | A pointer, not a reason: the same item is at `<path>` on the other side (below). |
@@ -227,6 +228,12 @@ point; crates/model/src/listing.rs is the rule):
 | `no_trash` | either | Sync would take the item away where Hearth keeps nothing of it (its entry is gone or holds another content, and nothing of the device's content is in what Hearth's writes kept of that entry), the item holds the entry's synced content, and the computer has no trash for the root (`fault <device> no-trash`): it stays, with "Remove" (sync.md 3.7, R52). One listing per item (the lead's ruling E35): the listing on the device's item explains both sides of a replace that waits ("A replace there: the old content stays, the new one waits"), the old content staying and Hearth's new content of that entry not yet held, until the person's Remove. A runner reports it on the device's item; a listing of Hearth's item is accepted when true, but not needed. |
 | `swap_interrupted` | Hearth | An item of this device's swap of names that Hearth still has under the swap's transient name (`<stem> (swap <device>, <time>)<.ext>`), because going back was itself refused (R53, point 6). At a settled point a transient name on Hearth is allowed only so listed. |
 | `transient:<kind>` | either | A problem that passes on its own (a hash mismatch being retried); accepted at any step, explains nothing at `Settled`. |
+
+No change of the scenario format for contract (o): `admin share-arrive`
+and `share-leave` name a mount by its scenario name; the place Hearth
+gives it (a numbered name where home holds that name) is what the
+trace's `ServerView::mounts` shows, keyed by that place, and every
+checker reads it there.
 
 Names outside sync are never listed (R16, R21): ignored names on
 either side, and the engine's own names on a device. The folder that
