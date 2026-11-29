@@ -40,11 +40,8 @@ Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
    (with a restart between the confirmation and the mounts answer) and
    `guards::e49_a_shares_folder_is_its_root_again_after_a_confirmed_new_instance`;
    each fails with its half undone. The seed passes with the model. The
-   test kit's mounts carry a `prompt` (`FakeMount::prompt`).
-   - For the owner: a folder the person made at the place where a new
-     mount then arrives becomes that mount's root, its contents synced
-     into the mount by content (3.5's folder pairing), as the scanner
-     already did when it found the folder after the mount.
+   test kit's mounts carry a `prompt` (`FakeMount::prompt`). (The key and
+   the root's choice were reshaped by item 4.)
 3. What the entry before left unverified, now run:
    - Finding 5's regression
      (`props::regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it`)
@@ -56,6 +53,37 @@ Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
      fails ("a transient base") and
      `r53::r53_a_circles_answer_of_another_kind_is_not_applied` fails ("an
      answer that cannot be true was applied"). Both pass with the fix.
+4. The lead's ruling on the decision item 2 raised (which folder becomes
+   a mount's root; docs/decisions.md, 2026-11-29). Only (a) the folder the
+   store knew as that same mount's, or (b) one holding nothing the person
+   made. A folder of the person's own with content is never taken: it and
+   the mount's root are listed `mount_place_taken`, nothing is sent, the
+   folder is untouched, and the mount is made once it is moved away.
+   - `MetaKey::AllowedMounts` became `MetaKey::ForgottenMounts` (stored as
+     `forgotten_mounts`): each mount's id, its folder's node and the ask
+     mount's yes. The mounts answer takes the node as the root only when
+     its folder is still at the mount's place (`Engine::known_folder_of`,
+     replacing `folder_at_new_mount`).
+   - The scanner took a new folder at a pending mount's place as its root
+     before reading it, so a person's folder made where a share then
+     arrived sent its files into the share. Shown: the new test below,
+     run on 99ac203, ends with `Team/mine.txt` uploaded into the share.
+     The scanner now makes an ordinary node; the planner decides
+     (`Planner::mount_place_taken`, in `pair` and for a new item at a
+     pending mount's place in `check_remote_target`, which otherwise sent
+     it into the mount around it under the mount's name).
+   - New `ProblemKind::MountPlaceTaken` (`mount_place_taken`, stored code
+     27; docs/observation.md). For crates/sim, crates/model and crates/cli:
+     a new listing kind and its reason, "a folder of yours stands where
+     <mount> would go".
+   - Tests `guards::a_private_folder_where_a_share_arrives_is_listed_and_nothing_is_uploaded`
+     (listed, nothing on Hearth, the folder as it was; then moved away and
+     the share made), `guards::an_empty_folder_where_a_share_arrives_is_its_root`,
+     and E49's two above (its own folder adopted).
+   - For the owner: after a lost database the store knows no mount's
+     folder, so a share's folder still holding files is listed rather than
+     resynced by content until the person moves it away (nothing is
+     lost).
 
 ## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
 

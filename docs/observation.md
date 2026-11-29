@@ -194,6 +194,12 @@ Which listing means what, since the rulings of 2026-11-25:
   refuses or that clashes here, an item kept under its own name by R10 or
   R42, a folder itself kept so. The item keeps its own listing; the
   folder is never made again on Hearth, and goes once it is empty.
+- `mount_place_taken` (kind `MountPlaceTaken`): a folder of the person's
+  own, holding what they made, stands where a mount the device does not
+  hold yet would go. It is never the mount's root: nothing of it is sent
+  anywhere, it is left untouched, and the mount is not made. Both the
+  folder and the mount's root are listed, by the folder's path. Ends when
+  the person moves or renames the folder away.
 
 ### RecoveredView
 

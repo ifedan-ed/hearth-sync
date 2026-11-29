@@ -134,7 +134,8 @@ fn e49_an_allowed_ask_mount_stays_allowed_across_a_confirmed_new_instance() {
     add_ask_mount(&mut w.remote, b"old instance");
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&["Ext", "on-hearth.txt"]), "asked first");
-    e.select_mount(&crate::ids::MountId("ext:1".into()), true).expect("ok");
+    e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+        .expect("ok");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(w.fs.exists(&["Ext", "on-hearth.txt"]));
@@ -436,4 +437,88 @@ fn e49_a_shares_folder_is_its_root_again_after_a_confirmed_new_instance() {
     );
     assert_eq!(conflict_copies(&w).len(), 1);
     assert_nothing_lost(&w, &[b"old instance", b"new instance"]);
+}
+
+/// A share's place on the device, `Team`, under the lead's ruling on E49:
+/// a folder there becomes the share's root only when the device's store
+/// knew it as that share's folder, or when it holds nothing the person
+/// made. Hearth adds the share while the device holds `Team` as given.
+fn share_arrives_at_a_folder_of_the_device(
+    seed: u64,
+    mine: &[(&[&str], &[u8])],
+) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    settle(&mut w, &mut e);
+    w.fs.mkdir_all(&["Team"]);
+    for (p, b) in mine {
+        w.fs.write(p, b);
+    }
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote
+        .client_write(&["Team", "shared.txt"], b"shared by ada");
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    (w, e)
+}
+
+/// The ruling's first case: a folder of the person's, with their files in
+/// it, where a share arrives. It is never the share's root: nothing of it
+/// is uploaded (into the share, where others see it, nor anywhere), it is
+/// left untouched, and the share is listed. Once the person moves the
+/// folder away, the share is made at its place.
+#[test]
+fn a_private_folder_where_a_share_arrives_is_listed_and_nothing_is_uploaded() {
+    let (mut w, mut e) =
+        share_arrives_at_a_folder_of_the_device(4903, &[(&["Team", "mine.txt"], b"private")]);
+    let kinds: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert!(
+        kinds.contains(&(crate::tree::ProblemKind::MountPlaceTaken, "Team".into())),
+        "{kinds:?}"
+    );
+    assert!(
+        !w.remote.all_hashes().contains(&Hash::of(b"private")),
+        "nothing of the folder went to Hearth: {:?}",
+        w.remote.files()
+    );
+    assert_eq!(
+        w.fs.user_files().into_iter().collect::<Vec<_>>(),
+        vec![("Team/mine.txt".to_owned(), b"private".to_vec())],
+        "the folder is left as it was"
+    );
+    w.fs.rename(&["Team"], &["Mine"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "shared.txt"]).as_deref(),
+        Some(&b"shared by ada"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Mine", "mine.txt"]).as_deref(),
+        Some(&b"private"[..]),
+        "in the person's own files, not the share"
+    );
+}
+
+/// The ruling's second case: an empty folder where a share arrives is the
+/// share's root, and the share's files come down into it.
+#[test]
+fn an_empty_folder_where_a_share_arrives_is_its_root() {
+    let (w, e) = share_arrives_at_a_folder_of_the_device(4904, &[]);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "shared.txt"]).as_deref(),
+        Some(&b"shared by ada"[..])
+    );
+    assert_eq!(w.remote.files().len(), 1, "{:?}", w.remote.files());
 }

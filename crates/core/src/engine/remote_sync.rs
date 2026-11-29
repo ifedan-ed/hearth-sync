@@ -43,11 +43,11 @@ use crate::failure::{Failure, StopReason, backoff_ms, classify_feed};
 use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
-use crate::view;
 use crate::tree::{
     Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
     RemoteRow, RowSource, Subject,
 };
+use crate::view;
 
 /// The mount a refusal names as down, with its `Retry-After`, when it is
 /// that refusal: 503 `unavailable` with `details.mount` (R31).
@@ -317,12 +317,12 @@ impl<S: Store> Engine<S> {
         let now = env.clock.now_ns();
         let held: Vec<MountRow> = self.store.mounts()?;
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
-        // E49: the ask mounts the person allowed before a new instance they
-        // confirmed. This answer uses them and they are dropped with it.
-        let allowed = match self.store.meta(MetaKey::AllowedMounts)? {
+        // E49: the mounts of the instance the person replaced by confirming
+        // a new one. This answer uses them and they are dropped with it.
+        let forgotten = match self.store.meta(MetaKey::ForgottenMounts)? {
             Some(v) => {
-                batch.push(Write::DelMeta(MetaKey::AllowedMounts));
-                decode_mount_ids(&v)
+                batch.push(Write::DelMeta(MetaKey::ForgottenMounts));
+                ForgottenMount::decode(&v)
             }
             None => Vec::new(),
         };
@@ -367,12 +367,13 @@ impl<S: Store> Engine<S> {
                     // into another (R22).
                     changed_storages.insert(m.storage.clone());
                     self.mount_left(env, &m, Some(&home.id), now, &mut batch)?;
-                    self.new_mount(info, kind, &path, false, &mut batch)?
+                    self.new_mount(info, kind, &path, false, None, &mut batch)?
                 }
                 None => {
                     changed_storages.insert(info.storage.clone());
-                    let mut m = self.new_mount(info, kind, &path, is_home, &mut batch)?;
-                    m.selected |= allowed.contains(&m.id);
+                    let before = forgotten.iter().find(|f| f.id == info.id);
+                    let mut m = self.new_mount(info, kind, &path, is_home, before, &mut batch)?;
+                    m.selected |= before.is_some_and(|f| f.allowed);
                     m
                 }
             };
@@ -469,17 +470,21 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
-    /// The node of a folder already on the disk at a new mount's place
-    /// that holds nothing of Hearth's: the mount's root. After a new
-    /// instance the person confirmed (E49), every mount is read as new
-    /// while its folder is still on the disk with its local picture. The
-    /// scanner makes a folder it finds there the root only when the folder
-    /// is new to it, so without this the folder kept a node of its own: it
-    /// was planned as a new folder of the mount around it, made at the
-    /// mount's place in the person's own files, and the root waited for
-    /// its name for good. A folder held as another mount's root, or with a
-    /// picture from Hearth, is not taken.
-    fn folder_at_new_mount(&self, path: &[String]) -> EngineResult<Option<NodeId>> {
+    /// The root node a mount of a replaced instance had, when its folder is
+    /// still at the new mount's place on the disk: the device's store knew
+    /// that folder as this mount's (the lead's ruling on E49, case (a)),
+    /// so it is the new mount's root and is synced by content, as after a
+    /// restore without a base (R22). Without it the folder kept a node of
+    /// its own, was planned as a new folder of the mount around it and
+    /// made at the mount's place in the person's own files, and the new
+    /// root waited for its name for good. Any other folder at the place is
+    /// not taken here: the planner decides it by the ruling's case (b)
+    /// (`Planner::mount_place_taken`).
+    fn known_folder_of(
+        &self,
+        before: &ForgottenMount,
+        path: &[String],
+    ) -> EngineResult<Option<NodeId>> {
         let root = match self.root {
             Some(r) => r,
             None => match self.store.meta(MetaKey::RootNode)? {
@@ -487,18 +492,17 @@ impl<S: Store> Engine<S> {
                 None => return Ok(None),
             },
         };
-        if path.is_empty() {
+        if path.is_empty()
+            || view::local_node_at(&self.store, root, path, &self.cfg.volume)? != Some(before.root)
+        {
             return Ok(None);
         }
-        let Some(n) = view::local_node_at(&self.store, root, path, &self.cfg.volume)? else {
-            return Ok(None);
-        };
-        let Some(rec) = self.store.node(n)? else {
-            return Ok(None);
-        };
-        let is_folder = rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
-        let a_root = self.store.mounts()?.iter().any(|m| m.root_node == n);
-        Ok((is_folder && rec.remote.is_none() && rec.synced.is_none() && !a_root).then_some(n))
+        let is_folder = self
+            .store
+            .node(before.root)?
+            .and_then(|r| r.local)
+            .is_some_and(|l| l.kind == Kind::Folder);
+        Ok(is_folder.then_some(before.root))
     }
 
     /// The row of a mount the engine did not hold: listed from the start.
@@ -508,6 +512,7 @@ impl<S: Store> Engine<S> {
         kind: MountKind,
         path: &[String],
         is_home: bool,
+        before: Option<&ForgottenMount>,
         batch: &mut Vec<Write>,
     ) -> EngineResult<MountRow> {
         let root_node = if is_home {
@@ -523,7 +528,11 @@ impl<S: Store> Engine<S> {
             // around it (overlapping shares, section 4): the same node.
             match self.store.node_by_remote(&info.root)? {
                 Some(n) => n,
-                None => match self.folder_at_new_mount(path)? {
+                None => match before
+                    .map(|b| self.known_folder_of(b, path))
+                    .transpose()?
+                    .flatten()
+                {
                     Some(n) => n,
                     None => self.alloc_node(),
                 },
@@ -1713,21 +1722,29 @@ impl<S: Store> Engine<S> {
             w.push(Write::DelSynced(n));
             w.push(Write::MarkDirty(n));
         }
-        // The person's yes to an ask mount stands across a new instance they
-        // confirmed (E49): it is kept, by mount id, until the new
-        // instance's first mounts answer is applied. Nothing else of the
-        // old mount rows is: the new instance's mounts are read as new.
-        let mut allowed = Vec::new();
+        // Two facts of the old mount rows outlive a new instance the person
+        // confirmed (E49), by mount id, until the new instance's first
+        // mounts answer is applied: the folder each mount had on the device,
+        // and the person's yes to an ask mount. Nothing else of them does:
+        // the new instance's mounts are read as new.
+        let mut forgotten = Vec::new();
         for m in self.store.mounts()? {
-            if m.prompt_ask && m.selected && !m.has_left() {
-                allowed.push(m.id.clone());
+            if !m.has_left() && !m.local_path.is_empty() {
+                forgotten.push(ForgottenMount {
+                    id: m.id.clone(),
+                    root: m.root_node,
+                    allowed: m.prompt_ask && m.selected,
+                });
             }
             w.push(Write::DelMount(m.id));
         }
-        if allowed.is_empty() || new_instance.is_none() {
-            w.push(Write::DelMeta(MetaKey::AllowedMounts));
+        if forgotten.is_empty() || new_instance.is_none() {
+            w.push(Write::DelMeta(MetaKey::ForgottenMounts));
         } else {
-            w.push(Write::PutMeta(MetaKey::AllowedMounts, encode_mount_ids(&allowed)));
+            w.push(Write::PutMeta(
+                MetaKey::ForgottenMounts,
+                ForgottenMount::encode(&forgotten),
+            ));
         }
         for f in self.store.folder_lists()? {
             w.push(Write::DelFolderList(f.mount, f.folder));
@@ -1746,51 +1763,89 @@ impl<S: Store> Engine<S> {
     }
 }
 
-/// The ids of `MetaKey::AllowedMounts`: each id's bytes in hex, one per
-/// line, since a mount id is an opaque string (contract 1.4) that could hold
-/// any separator.
-fn encode_mount_ids(ids: &[MountId]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    for (i, id) in ids.iter().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        for b in id.0.as_bytes() {
-            let _ = write!(out, "{b:02x}");
-        }
-    }
-    out
+/// A mount of an instance the person replaced by confirming a new one, as
+/// `MetaKey::ForgottenMounts` keeps it (E49).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ForgottenMount {
+    /// Its id, under which the new instance may list it again.
+    id: MountId,
+    /// The node of its folder on the device.
+    root: NodeId,
+    /// An ask mount the person allowed.
+    allowed: bool,
 }
 
-/// The ids `encode_mount_ids` wrote. A line that is not its hex form (a
-/// database another build wrote) names no mount and is skipped: the mount
-/// is then asked about again, the cautious side.
-fn decode_mount_ids(v: &str) -> Vec<MountId> {
-    v.lines()
-        .filter_map(|line| {
-            let bytes: Option<Vec<u8>> = (0..line.len())
-                .step_by(2)
-                .map(|i| line.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
-                .collect();
-            String::from_utf8(bytes?).ok().map(MountId)
-        })
-        .collect()
+impl ForgottenMount {
+    /// One line each: the id's bytes in hex (a mount id is an opaque string,
+    /// contract 1.4, that could hold any separator), the root node, and `1`
+    /// for an allowed ask mount or `0`.
+    fn encode(all: &[ForgottenMount]) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for f in all {
+            for b in f.id.0.as_bytes() {
+                let _ = write!(out, "{b:02x}");
+            }
+            let _ = writeln!(out, " {} {}", f.root.0, u8::from(f.allowed));
+        }
+        out
+    }
+
+    /// The mounts `encode` wrote. A line that is not in its form (a
+    /// database another build wrote) names no mount and is skipped: that
+    /// mount is then new on both counts, its folder decided by the planner
+    /// and an ask mount asked about again, the cautious side.
+    fn decode(v: &str) -> Vec<ForgottenMount> {
+        v.lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ');
+                let (hex, root, allowed) = (parts.next()?, parts.next()?, parts.next()?);
+                if parts.next().is_some() || hex.len() % 2 != 0 {
+                    return None;
+                }
+                let bytes: Option<Vec<u8>> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| {
+                        hex.get(i..i + 2)
+                            .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    })
+                    .collect();
+                Some(ForgottenMount {
+                    id: MountId(String::from_utf8(bytes?).ok()?),
+                    root: NodeId(root.parse().ok()?),
+                    allowed: match allowed {
+                        "1" => true,
+                        "0" => false,
+                        _ => return None,
+                    },
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_mount_ids, encode_mount_ids};
-    use crate::ids::MountId;
+    use super::ForgottenMount;
+    use crate::ids::{MountId, NodeId};
 
-    /// Any id, one holding the separator included, comes back as it went.
+    /// Any id, one holding the separators included, comes back as it went;
+    /// a line in another form is skipped.
     #[test]
-    fn allowed_mount_ids_round_trip() {
-        let ids: Vec<MountId> = ["ext:1", "a\nb", "ü 9"]
-            .into_iter()
-            .map(|s| MountId(s.into()))
-            .collect();
-        assert_eq!(decode_mount_ids(&encode_mount_ids(&ids)), ids);
-        assert_eq!(decode_mount_ids("zz\n0"), Vec::<MountId>::new());
+    fn forgotten_mounts_round_trip() {
+        let all: Vec<ForgottenMount> =
+            [("ext:1", 4, true), ("a\nb c", 9, false), ("ü 9", 12, false)]
+                .into_iter()
+                .map(|(id, n, allowed)| ForgottenMount {
+                    id: MountId(id.into()),
+                    root: NodeId(n),
+                    allowed,
+                })
+                .collect();
+        assert_eq!(ForgottenMount::decode(&ForgottenMount::encode(&all)), all);
+        assert_eq!(
+            ForgottenMount::decode("zz 1 1\n0 1 1\n61 x 1\n61 1 2"),
+            Vec::new()
+        );
     }
 }

@@ -2,6 +2,35 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-29: which folder on the device becomes a mount's root (the lead's ruling on E49)
+
+- A folder at the place of a mount the device does not hold yet becomes
+  that mount's root in two cases only: (a) the device's store knew it as
+  that same mount's folder (after a new instance the person confirmed,
+  the same mount id: `MetaKey::ForgottenMounts` keeps each mount's folder
+  node until the new instance's first mounts answer, which takes the
+  folder again when it is still at the mount's place; it is then synced
+  by content, as R22 says); (b) it holds nothing the person made: no item
+  with a local picture (ignored names and the engine's own names have
+  none).
+- Any other folder of the person's, with content of their own, is never
+  taken: its files would be uploaded into a share, where others can see
+  them. The folder and the mount's root are listed `mount_place_taken`
+  ("a folder of yours stands where <mount> would go"), nothing is sent,
+  the folder is left untouched, and when the person moves or renames it
+  away the mount is made at its place.
+- Why: a share is seen by others; the device must never decide by itself
+  that a person's private folder belongs in it.
+- The scanner no longer takes a new folder as a mount's root the moment
+  it finds it (it did so before reading what the folder held, and so
+  could send a person's folder into a share); the planner decides by the
+  rule above when it pairs the folder with the mount's root.
+- A cost the owner should know: after a lost database (I12) the store
+  knows no mount's folder, so a share's folder that still holds files on
+  the device is listed, not resynced by content, until the person moves
+  it away; Hearth's files then come down into a new folder, and the old
+  folder's files go to the person's own files. Nothing is lost either way.
+
 ## 2026-11-28: clippy's pedantic group, crate by crate (finding 15)
 
 - On by `#![warn(clippy::pedantic)]` in crates/core, crates/store and the

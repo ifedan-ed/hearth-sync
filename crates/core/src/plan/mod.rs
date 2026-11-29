@@ -311,6 +311,11 @@ pub struct Planner<'a> {
     /// item has no node, so a folder's children do not show it; R44 keeps
     /// the folder for it.
     path_listed_in: RefCell<Option<BTreeSet<LocalPath>>>,
+    /// Per pass, read on first use: the places on disk of the mounts whose
+    /// root has no local picture yet: a folder there, the key of its name,
+    /// and the root's node. Few or none: a mount the device holds has its
+    /// folder.
+    mount_places: RefCell<Option<Vec<(NodeId, NameKey, NodeId)>>>,
     /// Names on disk that an operation in flight, or one decided in this
     /// pass, is about to take: folder and key, and the node taking it. Two
     /// entries whose names are one name on this volume must not both be
@@ -394,6 +399,7 @@ impl<'a> Planner<'a> {
             notes: RefCell::new(BTreeMap::new()),
             remote_paths: RefCell::new(BTreeMap::new()),
             path_listed_in: RefCell::new(None),
+            mount_places: RefCell::new(None),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
@@ -2788,6 +2794,25 @@ impl<'a> Planner<'a> {
         let Some(parent) = place.parent else {
             return Ok(Target::Wait(None));
         };
+        // A new item at the place of a mount the device does not hold yet:
+        // it is that mount's to decide (`pair`), never sent into the mount
+        // around it at the mount's name. A folder of the person's own with
+        // content in it is listed and sends nothing (the ruling on E49).
+        if rec.remote.is_none() && rec.synced.is_none() {
+            let key = key_of_str(&place.name, &self.cfg.volume);
+            if let Some((_, _, root)) = self
+                .pending_mount_places()?
+                .into_iter()
+                .find(|(dir, k, _)| *dir == parent && *k == key)
+            {
+                return Ok(match self.mount_place_taken(rec, root)? {
+                    Some(why) => {
+                        Target::Instead(Decision::Problem(ProblemKind::MountPlaceTaken, why))
+                    }
+                    None => Target::Wait(Some(root)),
+                });
+            }
+        }
         let Some(prec) = self.store.node(parent)? else {
             return Ok(Target::Wait(None));
         };
@@ -2954,6 +2979,60 @@ impl<'a> Planner<'a> {
         Ok(Target::Free)
     }
 
+    /// The places on disk of the mounts whose root has no local picture
+    /// yet (`mount_places`).
+    fn pending_mount_places(&self) -> StoreResult<Vec<(NodeId, NameKey, NodeId)>> {
+        if let Some(p) = self.mount_places.borrow().as_ref() {
+            return Ok(p.clone());
+        }
+        let mut places = Vec::new();
+        for m in self.mounts.values() {
+            let Some((last, above)) = m.local_path.split_last() else {
+                continue;
+            };
+            if self
+                .store
+                .node(m.root_node)?
+                .is_some_and(|r| r.local.is_some())
+            {
+                continue;
+            }
+            if let Some(dir) = view::local_node_at(self.store, self.root, above, &self.cfg.volume)?
+            {
+                places.push((dir, key_of_str(last, &self.cfg.volume), m.root_node));
+            }
+        }
+        *self.mount_places.borrow_mut() = Some(places.clone());
+        Ok(places)
+    }
+
+    /// The lead's ruling on E49: a folder on disk becomes a mount's root
+    /// only when the device's store knew it as that mount's folder (the
+    /// mounts answer takes it then, `Engine::known_folder_of`), or when it
+    /// holds nothing the person made: no item with a local picture (the
+    /// scanner makes none for an ignored name or one of the engine's own).
+    /// A folder of the person's own with content in it is never the root:
+    /// its files would go into a share, where others see them. This says,
+    /// for the folder `local` at the place of the mount whose root is
+    /// `root`, why it is not taken, or `None` when it may be.
+    fn mount_place_taken(&self, local: &NodeRecord, root: NodeId) -> StoreResult<Option<String>> {
+        let Some(m) = self
+            .mounts
+            .values()
+            .find(|m| m.root_node == root && !m.local_path.is_empty())
+        else {
+            return Ok(None);
+        };
+        let folder = local.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+        if !folder || local.node == root || self.store.local_children(local.node)?.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "a folder of yours stands where {:?} would go",
+            m.local_path.join("/")
+        )))
+    }
+
     /// A local-only item and a Hearth-only item at one place (3.5,
     /// creations): equal files and two folders become one node; otherwise
     /// the file steps aside as a conflict copy on its own side. `me` is the
@@ -2975,6 +3054,14 @@ impl<'a> Planner<'a> {
         }
         if self.busy(remote.node) {
             return Ok(Decision::Wait(Some(remote.node)));
+        }
+        if let Some(why) = self.mount_place_taken(local, remote.node)? {
+            // Both are listed; the mount's root looks again when the folder
+            // changes or goes (it is the root's blocker).
+            if me == remote.node {
+                self.blockers.borrow_mut().insert(me, local.node);
+            }
+            return Ok(Decision::Problem(ProblemKind::MountPlaceTaken, why));
         }
         match (l.kind, r.kind) {
             (Kind::Folder, Kind::Folder) => Ok(Decision::Record(self.merge(local, remote)?)),
