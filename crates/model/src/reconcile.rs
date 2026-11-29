@@ -86,6 +86,16 @@ pub struct DeviceContext {
     /// The mounts below the root, with their rights. A node in no listed
     /// mount has every right (the home mount).
     pub mounts: Vec<MountRule>,
+    /// Hearth's entries the change feed showed removed by a marker of
+    /// their own (sync-api 6.3, 6.10: a delete leaves "one gone for the
+    /// folder; nothing for what was in it"), as opposed to taken along
+    /// with a folder above them. R8 keeps a node only where it was
+    /// deleted "only because its folder was" (3.5); an entry Hearth
+    /// removed by itself first is row D or its mirror, whatever happened
+    /// to its folder after (the lead's ruling on seed 26800). Ids are
+    /// never given out twice (R22 part 1), so the set may hold the whole
+    /// run's; an entry that comes back leaves it.
+    pub removed_alone: BTreeSet<NodeId>,
 }
 
 /// How one side changed one node against the base (3.5, the list).
@@ -690,12 +700,21 @@ pub fn reconcile(
         // R8 (3.17; 3.5 "A node moved out of a folder that the other side
         // deleted"): deleted on one side only because its folder was, and
         // taken out of that folder on the other side, it survives at its
-        // new place.
+        // new place. On Hearth's side "only because its folder was" is
+        // read from the feed: an entry removed by a marker of its own was
+        // deleted by itself (`removed_alone`; the lead's ruling on seed
+        // 26800: a move beside a delete of the same unchanged file is row
+        // D). On the device's side the merge sees what the engine
+        // observed: a file and its folder found gone together (the lead's
+        // ruling on seed 14383).
         if !c.survives && b.is_some() {
             let moved_out = |deleter: &IdTree, mover: &IdTree, present: Option<&Node>| {
                 present.is_some() && deleted_with_folder_and_moved_out(*id, base, deleter, mover)
             };
-            if rc == Change::Delete && moved_out(remote, local, l) {
+            if rc == Change::Delete
+                && !ctx.removed_alone.contains(id)
+                && moved_out(remote, local, l)
+            {
                 c = cell(true, Pick::Local, Pick::Base);
                 out.cells
                     .insert("rule:R8 moved out of a deleted folder".into());
@@ -833,13 +852,26 @@ pub fn reconcile(
                 }
             }
         }
-        // "local create in a read-only folder -> stays local, listed".
-        if d.local == Change::Create && d.place_from == Pick::Local {
-            let target_perms = folder_perms(local, d.server.parent, ctx);
-            if target_perms & perms::CREATE == 0 {
-                d.device_only = true;
-                out.listed.insert(*id, Listing::ReadOnlyCreate);
-            }
+    }
+    // "local create in a read-only folder -> stays local, listed". Judged
+    // where the create lands, its folder at the folder's place in the
+    // outcome: a folder the person moved into a read-only mount goes back
+    // (R18, above), and what the person made in it goes back with it,
+    // into a place where they may create (seed 25047: judged by the disk's
+    // place, the file stayed local in one merge, and the next merge, with
+    // the folder back, uploaded it; the merge is a fixed point, the lead's
+    // ruling on seed 9779).
+    let mut placed = IdTree::new();
+    for (id, d) in &decided {
+        placed.nodes.insert(*id, d.server.clone());
+    }
+    for (id, d) in &mut decided {
+        if d.local == Change::Create
+            && d.place_from == Pick::Local
+            && folder_perms(&placed, d.server.parent, ctx) & perms::CREATE == 0
+        {
+            d.device_only = true;
+            out.listed.insert(*id, Listing::ReadOnlyCreate);
         }
     }
 
@@ -1162,7 +1194,14 @@ pub fn reconcile(
             )
         })
         .collect();
-    resolve_device_names(&mut decided, local, &merged, &held_outside, ctx, &mut out);
+    resolve_device_names(
+        &mut decided,
+        (base, local, remote),
+        &mut merged,
+        &held_outside,
+        ctx,
+        &mut out,
+    );
 
     // R21 part 3, for what stage 8 leaves on Hearth (a name this device
     // cannot hold, the second of a name clash): a folder
@@ -1438,6 +1477,27 @@ fn on_disk_as<'a>(
         }
     }
     out
+}
+
+/// Whether `holder`, the disk's file under a name, and `claimant`,
+/// Hearth's file that wants that name as this volume compares names, are
+/// both new to this device's synced tree (the disk's not on Hearth, and
+/// Hearth's not on the disk) and hold equal content: then they are one
+/// file, Hearth's (`claimant`, returned), as stage 8 says.
+fn adopted_spelling(
+    decided: &BTreeMap<NodeId, Decided>,
+    holder: NodeId,
+    claimant: NodeId,
+    base: &IdTree,
+    local: &IdTree,
+    remote: &IdTree,
+) -> Option<NodeId> {
+    let (h, c) = (decided.get(&holder)?, decided.get(&claimant)?);
+    let disk_new = local.has(holder) && !remote.has(holder) && !base.has(holder);
+    let hearth_new = remote.has(claimant) && !local.has(claimant) && !base.has(claimant);
+    let files = !h.is_folder && !c.is_folder && !h.device_only && !c.server_only;
+    (disk_new && hearth_new && files && h.device.kind.same_content(&c.server.kind))
+        .then_some(claimant)
 }
 
 /// R8's test: on the deleting side the node's folder in the base is gone
@@ -1948,8 +2008,8 @@ fn keep_own_name(
 /// on a volume that holds the two as one, and lost it).
 fn resolve_device_names(
     decided: &mut BTreeMap<NodeId, Decided>,
-    local: &IdTree,
-    merged: &BTreeMap<NodeId, NodeId>,
+    (base, local, remote): (&IdTree, &IdTree, &IdTree),
+    merged: &mut BTreeMap<NodeId, NodeId>,
     held_outside: &BTreeSet<(NodeId, String)>,
     ctx: &DeviceContext,
     out: &mut Settled,
@@ -2034,6 +2094,29 @@ fn resolve_device_names(
             };
             let (holders, claimants): (Vec<NodeId>, Vec<NodeId>) =
                 group.iter().copied().partition(|id| holds_it(id));
+            // A new file of the disk and a new file of Hearth's, unknown to
+            // each other, under one name as this volume compares names,
+            // with equal content: one file (3.8: "the same name in another
+            // form is the same file, never a new one"; 3.5's creation row,
+            // "file and file, equal hash: adopt as one node, no
+            // transfer"). Hearth's entry and its spelling stay (3.8: "The
+            // remote name is the truth of how a name is spelled"); the
+            // disk's file is that entry from now on (seed 20536: after a
+            // lost database, the disk's `f3.txt` went up as a second file
+            // beside Hearth's `F3.TXT` of the same content). Different
+            // contents stay the clash below (the lead's ruling on the
+            // simulator's seed 43).
+            if let ([holder], [claimant]) = (holders.as_slice(), claimants.as_slice())
+                && let Some(kept) =
+                    adopted_spelling(decided, *holder, *claimant, base, local, remote)
+            {
+                if let Some(d) = decided.get_mut(holder) {
+                    d.alive = false;
+                }
+                merged.insert(*holder, kept);
+                changed = true;
+                continue;
+            }
             let waiting: Vec<NodeId> = if holders.is_empty() && !outside {
                 if claimants.iter().all(|id| !local.has(*id)) {
                     out.device_alternatives

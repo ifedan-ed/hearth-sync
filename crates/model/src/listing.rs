@@ -310,7 +310,22 @@ impl History {
                 act: Act::Rename { from, to },
                 applied: true,
             } => {
-                let from = nfc_path(from);
+                // By the disk's own spelling of the two places, where the
+                // step shows the move: the person names a file as the
+                // volume finds it, which may be another spelling of the
+                // name the disk and the synced tree hold (seed 20574: a
+                // FAT disk's `Σοφίας`, renamed as `σοφίασ`; the way back
+                // to its row was lost).
+                let shown = before
+                    .devices
+                    .get(device)
+                    .zip(after.devices.get(device))
+                    .and_then(|(b, a)| match crate::check::disk_change(&b.tree, &a.tree) {
+                        crate::check::DiskChange::Moved { from, to } => Some((from, to)),
+                        _ => None,
+                    });
+                let (from, to) = shown.unwrap_or_else(|| (from.clone(), to.clone()));
+                let from = nfc_path(&from);
                 let rows = before
                     .devices
                     .get(device)
@@ -318,7 +333,7 @@ impl History {
                 self.renames.push(Rename {
                     device: device.clone(),
                     from,
-                    to: nfc_path(to),
+                    to: nfc_path(&to),
                     rows,
                 });
             }

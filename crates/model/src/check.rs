@@ -1312,28 +1312,18 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
     let mut swapped: BTreeMap<&str, BTreeSet<Hash>> = BTreeMap::new();
     // The devices that crashed while such a content waited.
     let mut crashed: BTreeSet<&str> = BTreeSet::new();
+    // Per device, the content of a program's write under a temporary name
+    // that is set and has not fired yet (`fault edit-after-rename`).
+    let mut program_writes: BTreeMap<String, Hash> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         match &step.event {
-            Event::Settled => {
-                for (name, d) in &step.after.devices {
-                    let parked = d
-                        .temporary
-                        .iter()
-                        .filter(|h| !d.synced.holds(h) && ever.on_disk(name, h));
-                    for h in parked {
-                        out.push(violation(
-                            Guarantee::I2,
-                            i,
-                            Some(name),
-                            None,
-                            format!(
-                                "unsynced content {h} at a real name at a settled point (3.17, R24)"
-                            ),
-                            "it is still under a temporary name".into(),
-                        ));
-                    }
-                }
+            Event::Fault {
+                device,
+                fault: FaultOp::EditAfterRename(_, content),
+            } => {
+                program_writes.insert(device.clone(), content.clone());
             }
+            Event::Settled => out.extend(parked_at_settle(i, &step.after, &ever)),
             Event::Fault {
                 device,
                 fault: FaultOp::Crash(_),
@@ -1391,7 +1381,20 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
                 if waiting.is_empty() {
                     crashed.remove(dev);
                 }
-                out.extend(unsynced_not_kept(i, dev, b, a, &step.after.server, &ever));
+                // What a program's write overwrote is the program's, as
+                // I1 reads it (the simulator's MR-EAR; seed 30787: the
+                // unsynced content a resync after a restore was keeping
+                // as a conflict copy).
+                let by_program =
+                    overwritten_by_program(&mut program_writes, before, &step.after, dev);
+                out.extend(unsynced_not_kept(
+                    i,
+                    dev,
+                    (b, a),
+                    &step.after.server,
+                    &ever,
+                    by_program.as_ref(),
+                ));
             }
         }
         ever.note(&step.after);
@@ -1399,22 +1402,48 @@ pub fn check_i2(trace: &Trace) -> Vec<Violation> {
     out
 }
 
+/// I2 at settled point `step` (`after`): "At `Settled` no replaced,
+/// unsynced content is in the temporary places" (R24).
+fn parked_at_settle(step: usize, after: &Snapshot, ever: &EverHeld<'_>) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (name, d) in &after.devices {
+        let parked = d
+            .temporary
+            .iter()
+            .filter(|h| !d.synced.holds(h) && ever.on_disk(name, h));
+        for h in parked {
+            out.push(violation(
+                Guarantee::I2,
+                step,
+                Some(name),
+                None,
+                format!("unsynced content {h} at a real name at a settled point (3.17, R24)"),
+                "it is still under a temporary name".into(),
+            ));
+        }
+    }
+    out
+}
+
 /// I2's rule for one engine step of `dev` (`was` before it, `now` after):
 /// the contents the synced tree does not record that the step took from
 /// a real name, or out of the temporary places, without keeping them
-/// where R24 allows.
+/// where R24 allows. `by_program` is the content a program's write
+/// overwrote in this step ([`overwritten_by_program`]): the program's
+/// act, not the engine's.
 fn unsynced_not_kept(
     step: usize,
     dev: &str,
-    was: &DeviceView,
-    now: &DeviceView,
+    (was, now): (&DeviceView, &DeviceView),
     hearth: &ServerView,
     ever: &EverHeld<'_>,
+    by_program: Option<&Hash>,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     // Where an unsynced content may be after the step.
     let kept = |old: &Hash| {
-        now.tree.holds(old)
+        by_program == Some(old)
+            || now.tree.holds(old)
             || hearth.tree.holds(old)
             || now.temporary.contains(old)
             || (now.recovered.contains(old)
@@ -3708,15 +3737,22 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
 /// person's delete until the folder is no longer empty on the device, or
 /// the database is lost, or the mount is resynced without history,
 /// whichever comes first". A folder made anew at that path by anyone is
-/// another folder, and ends it too.
+/// another folder, and ends it too: by a person's act at that path, or
+/// as an entry of Hearth's other than the one the person deleted (seed
+/// 19568: another device's engine made a new folder there for a file its
+/// person created inside the old one; to this device it is a new folder
+/// of Hearth's like any other, and nothing of it was deleted).
 #[derive(Debug, Default)]
 struct DeletedFolders {
-    by_device: BTreeMap<String, BTreeSet<String>>,
+    /// Per device, each folder's path, with the Hearth entry its synced
+    /// row named when the person deleted it (none for a folder the
+    /// device never synced).
+    by_device: BTreeMap<String, BTreeMap<String, Option<EntryId>>>,
 }
 
 impl DeletedFolders {
     /// The folders `device` must list, if back.
-    fn of(&self, device: &str) -> BTreeSet<String> {
+    fn of(&self, device: &str) -> BTreeMap<String, Option<EntryId>> {
         self.by_device.get(device).cloned().unwrap_or_default()
     }
 
@@ -3733,10 +3769,14 @@ impl DeletedFolders {
                         .and_then(|(tree, volume)| find_on_side(tree, volume, path))
                         .is_some_and(Kind::is_folder);
                     if was_folder && let Side::Device(device) = side {
+                        let row = trace
+                            .before(i)
+                            .device(device)
+                            .and_then(|d| d.synced.id_at(&nfc_path(path)));
                         self.by_device
                             .entry(device.clone())
                             .or_default()
-                            .insert(nfc_path(path));
+                            .insert(nfc_path(path), row);
                     }
                 }
                 Act::Create { path, .. }
@@ -3746,7 +3786,7 @@ impl DeletedFolders {
                 | Act::Copy { to: path, .. } => {
                     let made = nfc_path(path);
                     for folders in self.by_device.values_mut() {
-                        folders.retain(|folder| !is_within(&made, folder));
+                        folders.retain(|folder, _| !is_within(&made, folder));
                     }
                 }
                 Act::Edit { .. } => {}
@@ -3757,7 +3797,7 @@ impl DeletedFolders {
             Event::Admin(AdminOp::ShareLeave { path } | AdminOp::ShareArrive { path }) => {
                 let mount = nfc_path(path);
                 for folders in self.by_device.values_mut() {
-                    folders.retain(|folder| !is_within(folder, &mount));
+                    folders.retain(|folder, _| !is_within(folder, &mount));
                 }
             }
             Event::Fault {
@@ -3777,7 +3817,7 @@ impl DeletedFolders {
             let Some(d) = after.device(device) else {
                 continue;
             };
-            folders.retain(|folder| {
+            folders.retain(|folder, _| {
                 !d.tree
                     .entries
                     .keys()
@@ -3848,18 +3888,51 @@ impl DepartedShares {
         }
     }
 
-    /// What engine step `i` of `dev` changed in a watched folder.
+    /// What engine step `i` of `dev` changed in a watched folder, and
+    /// what it sent of it: R6, "nothing in it is uploaded anywhere" (seed
+    /// 24671: a device offline across the mount's leaving sent its folder
+    /// up into the person's own files).
     fn touched(&self, trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
+        let mut out = Vec::new();
+        // (A request Hearth refused or never got sent nothing: a write
+        // planned before the mount left and refused after is no upload.)
+        if let Some((_, r)) = request(&trace.steps[i].event)
+            && matches!(r.outcome, Outcome::Done | Outcome::AnswerLost)
+        {
+            let sent: Vec<&str> = match &r.kind {
+                RequestKind::Upload { path, .. } => vec![path],
+                RequestKind::Write(w) => match &w.op {
+                    WriteOp::Move(to) => vec![&w.path, to],
+                    _ => vec![&w.path],
+                },
+                _ => Vec::new(),
+            };
+            for (device, folder) in &self.watched {
+                let folder = nfc_path(folder);
+                if let Some(p) = sent
+                    .iter()
+                    .find(|p| device == dev && is_within(&nfc_path(p), &folder))
+                {
+                    out.push(violation(
+                        Guarantee::I10,
+                        i,
+                        Some(dev),
+                        Some(p),
+                        "nothing in a departed share's folder uploaded anywhere (3.17, R6)".into(),
+                        format!("{:?}", r.kind),
+                    ));
+                }
+            }
+        }
         let (Some(b), Some(a)) = (
             trace.before(i).device(dev),
             trace.steps[i].after.device(dev),
         ) else {
-            return Vec::new();
+            return out;
         };
         if std::sync::Arc::ptr_eq(&b.tree, &a.tree) {
-            return Vec::new();
+            return out;
         }
-        let mut out = Vec::new();
         for (device, folder) in &self.watched {
             if device != dev {
                 continue;
@@ -4053,16 +4126,20 @@ fn outside_sync_touched(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
 fn unlisted_kept_folders(
     step: usize,
     facts: &Facts<'_>,
-    deleted: &BTreeSet<String>,
+    deleted: &BTreeMap<String, Option<EntryId>>,
 ) -> Vec<Violation> {
     let hearth = &facts.server.tree;
     let listings = Listings::of(facts.device);
     let mut out = Vec::new();
     for (path, kind) in &facts.device.tree.entries {
         let on_hearth = nfc_path(path);
-        if !kind.is_folder()
-            || !deleted.contains(&on_hearth)
-            || !hearth.get(&on_hearth).is_some_and(Kind::is_folder)
+        let Some(row) = deleted.get(&on_hearth) else {
+            continue;
+        };
+        // The folder the person deleted, not another entry Hearth has at
+        // that path since.
+        let same_entry = row.is_none_or(|id| hearth.id_at(&on_hearth) == Some(id));
+        if !kind.is_folder() || !same_entry || !hearth.get(&on_hearth).is_some_and(Kind::is_folder)
         {
             continue;
         }
@@ -4412,7 +4489,8 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                 {
                     continue;
                 }
-                for (touched, kind) in touched_device_item(was, now, &listings, path, reason) {
+                let end = run_end.device(dev).unwrap_or(now);
+                for (touched, kind) in touched_device_item(was, now, end, &listings, path, reason) {
                     out.push(violation(
                         Guarantee::I10,
                         i,
@@ -4469,10 +4547,12 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
 /// The entries of the device item listed at `path` for `reason` (the
 /// item, and for a folder what is in it, unless the listing covers the
 /// item alone) that one engine step did not leave as they were: `was`
-/// is the device before the step, `now` after it.
+/// is the device before the step, `now` after it, `end` at the end of
+/// this run of its engine.
 fn touched_device_item<'a>(
     was: &'a DeviceView,
     now: &DeviceView,
+    end: &DeviceView,
     listings: &Listings<'_>,
     path: &str,
     reason: Reason<'_>,
@@ -4496,6 +4576,12 @@ fn touched_device_item<'a>(
         _ => false,
     };
     let alone = listings.covers_alone(path, reason);
+    // The step moved a file to its temporary name (3.7 step 4): something
+    // entered the temporary places. For an item whose content syncs that
+    // is its content's swap, not a touch of its name, when the file is
+    // back under that name by the end of the run (seed 17077: a program
+    // wrote into the file there, and the compare put it back).
+    let swapping = now.temporary.iter().any(|h| !was.temporary.contains(h));
     was.tree
         .entries
         .iter()
@@ -4508,9 +4594,12 @@ fn touched_device_item<'a>(
         })
         .filter(|(entry, kind)| {
             let kept = if name_only {
-                now.tree.entries.iter().any(|(q, k)| {
-                    base_name(q) == base_name(entry) && k.is_folder() == kind.is_folder()
-                })
+                let named = |t: &PathTree| {
+                    t.entries.iter().any(|(q, k)| {
+                        base_name(q) == base_name(entry) && k.is_folder() == kind.is_folder()
+                    })
+                };
+                named(&now.tree) || (swapping && !kind.is_folder() && named(&end.tree))
             } else {
                 now.tree.get(entry) == Some(*kind)
                     || (entry.as_str() != path && moved_back(was, now, path, entry, kind))
