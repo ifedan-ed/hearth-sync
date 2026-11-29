@@ -38,6 +38,7 @@
 mod choose;
 mod durable;
 mod exec;
+mod noting;
 mod overlay;
 mod plan_pass;
 mod remote_sync;
