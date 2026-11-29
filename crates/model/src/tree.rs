@@ -172,6 +172,22 @@ impl IdTree {
         out
     }
 
+    /// The nodes of this tree that `after` no longer has and whose folder
+    /// it still has (or that sat at the root): each removed by itself, as
+    /// Hearth's feed shows it by a marker of its own (sync-api 6.10: "A
+    /// folder deleted: one gone for the folder; nothing for what was in
+    /// it"). What went along with such a node is not among them. Read
+    /// from one change at a time, so that a file removed before its
+    /// folder is told from one its folder took along.
+    #[must_use]
+    pub fn removed_by_themselves(&self, after: &IdTree) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|(id, n)| !after.has(**id) && (n.parent == ROOT || after.has(n.parent)))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// The node directly in `folder` whose name is exactly `name`.
     #[must_use]
     pub fn child_named(&self, folder: NodeId, name: &str) -> Option<NodeId> {

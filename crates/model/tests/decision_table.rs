@@ -36,6 +36,7 @@ fn ctx(volume: Volume, mounts: Vec<MountRule>) -> DeviceContext {
         utc_offset_secs: 0,
         volume,
         mounts,
+        removed_alone: BTreeSet::new(),
     }
 }
 
@@ -703,6 +704,30 @@ fn r8_a_direct_delete_against_a_move_stays_d() {
     remote.nodes.remove(&X);
     let s = reconcile(&base(), &local, &remote, &ctx(Volume::Ext4, vec![]), 100).expect("ok");
     ends_with(&s, &[]);
+}
+
+/// The lead's ruling on seed 26800: a file Hearth removed by itself (a
+/// marker of its own in the feed) before its folder went is row D, also
+/// when the device took it out of that folder: the delete applies. The
+/// same trees without that marker are R8's (above): the file survives.
+#[test]
+fn r8_a_file_hearth_removed_before_its_folder_stays_d() {
+    let mut local = base();
+    local.insert(X, E, "x.txt", file("c0"));
+    let mut remote = base();
+    remote.nodes.remove(&D);
+    remote.nodes.remove(&X);
+    let mut alone = ctx(Volume::Ext4, vec![]);
+    alone.removed_alone.insert(X);
+    let s = reconcile(&base(), &local, &remote, &alone, 100).expect("ok");
+    ends_with(&s, &[]);
+    assert!(!s.cells.contains("rule:R8 moved out of a deleted folder"));
+    // Only the file's own marker counts: the folder's marker alone (the
+    // folder removed by itself, the file with it) leaves R8 as it was.
+    let mut folder_alone = ctx(Volume::Ext4, vec![]);
+    folder_alone.removed_alone.insert(D);
+    let s = reconcile(&base(), &local, &remote, &folder_alone, 100).expect("ok");
+    ends_with(&s, &[("e/x.txt", "c0")]);
 }
 
 #[test]
@@ -1548,4 +1573,63 @@ fn r7_a_disk_item_made_one_with_hearths_keeps_its_name_against_another_spelling(
     assert_eq!(s.listed.get(&LOWER), Some(&Listing::NameClash));
     assert_eq!(s.listed.get(&54), Some(&Listing::NameClash));
     assert!(!s.listed.contains_key(&UPPER) && !s.listed.contains_key(&55));
+}
+
+/// Seed 20536 (stage 8, 3.8 and 3.5's creation row): a new file of the
+/// disk and a new file of Hearth's, unknown to each other, whose names are
+/// one on this volume (`f3.txt`, `F3.TXT` on NTFS) and whose contents are
+/// equal, are one file: Hearth's entry, at Hearth's spelling, nothing
+/// sent. With different contents they stay apart: Hearth's waits, listed
+/// as the clash, and the disk's goes up under its own name (the lead's
+/// ruling on the simulator's seed 43).
+#[test]
+fn creations_one_name_on_the_volume_and_equal_content_adopt_as_one() {
+    let base = IdTree::new();
+    let mut remote = IdTree::new();
+    remote.insert(20, ROOT, "F3.TXT", file("c1"));
+    let mut local = IdTree::new();
+    local.insert(30, ROOT, "f3.txt", file("c1"));
+    let s = reconcile(&base, &local, &remote, &ctx(Volume::Ntfs, vec![]), 100).expect("ok");
+    ends_with(&s, &[("F3.TXT", "c1")]);
+    assert!(
+        s.server.has(20) && s.device.has(20),
+        "Hearth's entry is the file"
+    );
+    assert!(s.listed.is_empty(), "{:?}", s.listed);
+    // Different contents: the clash.
+    local.insert(30, ROOT, "f3.txt", file("c2"));
+    let s = reconcile(&base, &local, &remote, &ctx(Volume::Ntfs, vec![]), 100).expect("ok");
+    assert_eq!(
+        files(&s.server),
+        want(&[("F3.TXT", "c1"), ("f3.txt", "c2")])
+    );
+    assert_eq!(files(&s.device), want(&[("f3.txt", "c2")]));
+    assert_eq!(s.listed.get(&20), Some(&Listing::NameClash));
+}
+
+/// Seed 25047 (stage 3, "local create in a read-only folder"): the right
+/// to create is judged where the create lands. A folder the person moved
+/// into a read-only mount goes back (R18), and the file they made in it
+/// goes back with it and up; one made in a folder of that mount that
+/// stays there stays local, listed.
+#[test]
+fn permissions_a_create_is_judged_where_its_folder_lands() {
+    let mut b = base();
+    b.insert(40, ROOT, "f", Kind::Folder);
+    let mut local = b.clone();
+    local.insert(40, D, "f", Kind::Folder);
+    local.insert(41, 40, "new.txt", file("c7"));
+    let s = reconcile(&b, &local, &b, &ctx(Volume::Ext4, read_only()), 100).expect("ok");
+    assert!(
+        files(&s.server).contains(&("f/new.txt".to_string(), "c7".to_string())),
+        "{:?}",
+        files(&s.server)
+    );
+    assert!(!s.listed.contains_key(&41), "{:?}", s.listed);
+    // Made in the read-only folder itself: it stays local, listed.
+    let mut local = b.clone();
+    local.insert(41, D, "new.txt", file("c7"));
+    let s = reconcile(&b, &local, &b, &ctx(Volume::Ext4, read_only()), 100).expect("ok");
+    assert_eq!(s.listed.get(&41), Some(&Listing::ReadOnlyCreate));
+    assert!(!files(&s.server).iter().any(|(p, _)| p.ends_with("new.txt")));
 }

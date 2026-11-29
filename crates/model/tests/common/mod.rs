@@ -258,6 +258,10 @@ struct Dev {
     edit_after_rename: Option<(u32, String)>,
     /// Nodes kept on the device only ("<name> (no longer shared)").
     local_only: BTreeSet<NodeId>,
+    /// Folders a returning mount takes back (R6: the folder it left
+    /// behind), until the merge has made each the mount's: never a folder
+    /// that stands in a mount's place (`take_mount_places`).
+    taken_back: BTreeSet<NodeId>,
     /// Paths the device may not touch (a denied path).
     denied: BTreeSet<String>,
     /// Files the disk reports in use (3.10), by path in NFC, with how many
@@ -284,6 +288,10 @@ struct Dev {
 
 #[derive(Debug, Clone)]
 struct Mount {
+    /// The mount's name in the scenario, by which its acts name it.
+    name: String,
+    /// Where Hearth placed it: its name, or the first free numbered one
+    /// where home held that name when it arrived (contract (o)).
     path: String,
     /// The contract's kind (sync-api 4).
     kind: String,
@@ -326,6 +334,15 @@ struct World {
     stuck: bool,
     /// Every node id Hearth has held as an entry, so far.
     ever_on_hearth: BTreeSet<NodeId>,
+    /// Hearth's tree at the last recorded step, to read what each step
+    /// removed.
+    last_server: IdTree,
+    /// Hearth's entries removed by a change of their own (a marker of
+    /// their own in the feed, sync-api 6.10), not along with a folder
+    /// above them, while they stay away: what every device's feed tells
+    /// it, for R8 ([`DeviceContext::removed_alone`]; the lead's ruling on
+    /// seed 26800).
+    removed_alone: BTreeSet<NodeId>,
     /// Every cell of the decision table the merge reached in this run
     /// (sync.md 3.5, 7.2: "the run reports which cells of the decision
     /// table were reached").
@@ -364,6 +381,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
             .mounts
             .iter()
             .map(|m| Mount {
+                name: m.path.clone(),
                 path: m.path.clone(),
                 kind: m.kind.clone(),
                 trash: m.trash,
@@ -391,6 +409,8 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
         },
         stuck: false,
         ever_on_hearth: BTreeSet::new(),
+        last_server: IdTree::new(),
+        removed_alone: BTreeSet::new(),
         cells: BTreeSet::new(),
         restores: 0,
     };
@@ -406,6 +426,7 @@ pub(crate) fn run_with_cells(sc: &Scenario, mutant: Mutant) -> (Trace, BTreeSet<
     }
 
     w.backup = w.take_backup();
+    w.last_server = w.server.clone();
     w.trace.start = w.snapshot();
     if mutant == Mutant::NondeterministicLog {
         let n = RUNS.fetch_add(1, Ordering::SeqCst);
@@ -553,6 +574,27 @@ impl World {
         // (Every change of Hearth's tree is followed by a recorded step.)
         self.ever_on_hearth
             .extend(self.server.nodes.keys().copied());
+        // What this step removed by itself on Hearth. A restore and a
+        // mount's coming and going change what the person sees without a
+        // delete: no entry of theirs is removed by itself there.
+        if self.server != self.last_server {
+            let view_change = matches!(
+                event,
+                Event::Admin(
+                    AdminOp::Restore
+                        | AdminOp::RestoreFound
+                        | AdminOp::ShareLeave { .. }
+                        | AdminOp::ShareArrive { .. }
+                )
+            );
+            if !view_change {
+                let removed = self.last_server.removed_by_themselves(&self.server);
+                self.removed_alone.extend(removed);
+            }
+            let server = &self.server;
+            self.removed_alone.retain(|id| !server.has(*id));
+            self.last_server = self.server.clone();
+        }
         self.trace
             .log
             .push(format!("{} {:?}", self.trace.steps.len(), event));
@@ -578,6 +620,30 @@ impl World {
 
     fn request(&mut self, device: &str, kind: RequestKind, outcome: Outcome) {
         self.engine(device, EngineAction::Request(Request { kind, outcome }));
+    }
+
+    /// Where an arriving mount goes (contract (o), sync-api 4: "placed
+    /// under the first free numbered name ('Team (2)')"): `wanted` where
+    /// no entry of Hearth's holds that name, else `<stem> (n)<ext>` for the
+    /// first free n from 2.
+    fn free_mount_place(&self, wanted: &str) -> String {
+        let free = |p: &str| lookup(&self.server, Namespace::Hearth, p).is_none();
+        if free(wanted) {
+            return wanted.to_string();
+        }
+        let (folder, name) = match wanted.rsplit_once('/') {
+            Some((f, n)) => (format!("{f}/"), n),
+            None => (String::new(), wanted),
+        };
+        let (stem, ext) = match name.rfind('.') {
+            Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+            _ => (name, ""),
+        };
+        // Bounded: Hearth holds fewer entries than this, so one is free.
+        (2..=self.server.nodes.len() + 2)
+            .map(|n| format!("{folder}{stem} ({n}){ext}"))
+            .find(|p| free(p))
+            .unwrap_or_else(|| wanted.to_string())
     }
 
     /// The mount holding server path `path`.
@@ -772,6 +838,31 @@ impl World {
                         .listed
                         .get(&ListedAt::Device(from.clone()))
                         .is_some_and(|r| r == "no_longer_shared");
+                    // A folder of the person's moved away from a mount's
+                    // place is theirs again, with all in it, and frees the
+                    // place for the mount (the lead's ruling of
+                    // 2026-11-29).
+                    // (The listing names the disk's spelling; the person
+                    // may name it by another the volume finds.)
+                    let volume = d.ctx.volume;
+                    let from_key = volume_key(volume, &nfc(from));
+                    let taken = d.listed.iter().find_map(|(at, r)| match at {
+                        ListedAt::Device(p)
+                            if r == "mount_place_taken"
+                                && volume_key(volume, &nfc(p)) == from_key =>
+                        {
+                            Some(at.clone())
+                        }
+                        _ => None,
+                    });
+                    if let Some(from_at) = taken
+                        && let Some(id) = lookup(&d.tree, ns, to)
+                    {
+                        d.listed.remove(&from_at);
+                        for gone in d.tree.subtree(id) {
+                            d.local_only.remove(&gone);
+                        }
+                    }
                     if let Some(id) = lookup(&d.tree, ns, to)
                         && !root
                         && d.local_only.contains(&id)
@@ -896,15 +987,33 @@ impl World {
                 if let Some(i) = self
                     .mounts
                     .iter()
-                    .position(|m| m.path == *path && !m.present)
+                    .position(|m| m.name == *path && !m.present)
                 {
+                    // Contract (o): a mount never arrives at a name a home
+                    // entry holds; it keeps its place from an earlier stay
+                    // where that is free, else takes the first free
+                    // numbered name.
+                    let place = self.free_mount_place(&self.mounts[i].path);
                     self.mounts[i].present = true;
+                    self.mounts[i].path.clone_from(&place);
                     match self.mounts[i].hidden.take() {
-                        Some(sub) => self.server.nodes.extend(sub.nodes),
-                        None => self.make_mount_folder(path),
+                        Some(mut sub) => {
+                            let top = hearth_sync_model::tree::base_name(&place).to_string();
+                            if let Some(root) = sub
+                                .nodes
+                                .iter()
+                                .find(|(_, n)| !sub.nodes.contains_key(&n.parent))
+                                .map(|(id, _)| *id)
+                                && let Some(n) = sub.nodes.get_mut(&root)
+                            {
+                                n.name = top;
+                            }
+                            self.server.nodes.extend(sub.nodes);
+                        }
+                        None => self.make_mount_folder(&place),
                     }
                     for name in self.devs.keys().cloned().collect::<Vec<_>>() {
-                        self.share_back_on(&name, path);
+                        self.share_back_on(&name, &place);
                     }
                 }
             }
@@ -912,8 +1021,10 @@ impl World {
                 if let Some(i) = self
                     .mounts
                     .iter()
-                    .position(|m| m.path == *path && m.present)
+                    .position(|m| m.name == *path && m.present)
                 {
+                    let path = self.mounts[i].path.clone();
+                    let path = &path;
                     let root = lookup(&self.server, Namespace::Hearth, path);
                     let mut hidden = IdTree::new();
                     if let Some(root) = root {
@@ -923,7 +1034,7 @@ impl World {
                             }
                         }
                         for name in self.devs.keys().cloned().collect::<Vec<_>>() {
-                            self.share_left_on(&name, root);
+                            self.share_left_on(&name, root, path);
                         }
                     }
                     self.mounts[i].present = false;
@@ -986,7 +1097,7 @@ impl World {
                 if new.present {
                     self.share_back_on(name, &new.path);
                 } else if let Some(root) = lookup(&before, Namespace::Hearth, &old.path) {
-                    self.share_left_on(name, root);
+                    self.share_left_on(name, root, &old.path);
                 }
             }
         }
@@ -1001,13 +1112,41 @@ impl World {
     /// A mount left (3.17, R6): its local folder stays exactly as it is,
     /// shut out of sync, listed once as `no_longer_shared`; nothing held,
     /// renamed, deleted or uploaded.
-    fn share_left_on(&mut self, name: &str, root: NodeId) {
+    ///
+    /// The device's folder is the mount's root by id where the disk has
+    /// that id, else the folder at the mount's place (`path`) on the disk:
+    /// a device that did not sync since the mount came back still holds
+    /// its folder of the mount's earlier stay under ids of its own (seed
+    /// 24671: offline across a share's return and a restore that took it
+    /// away again, the device's folder was not shut out, and it went up
+    /// into the person's own files).
+    fn share_left_on(&mut self, name: &str, root: NodeId, path: &str) {
         let mutant = self.mutant;
         let mut next = self.next_id;
         let server = &self.server;
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
+        // The folder on the disk also while the root is away (seed 3934: a
+        // share that left while the disk was unplugged was uploaded as the
+        // person's own when the disk came back).
+        let away = d.root == RootState::Missing;
+        let ns = Namespace::Device(d.ctx.volume);
+        let disk = if away {
+            d.saved_tree.as_ref()
+        } else {
+            Some(&d.tree)
+        };
+        let folder = disk.and_then(|t| {
+            if t.has(root) {
+                Some(root)
+            } else {
+                lookup(t, ns, path).filter(|f| t.get(*f).is_some_and(|n| n.kind.is_folder()))
+            }
+        });
+        // What the disk holds of the mount: the folder and all in it.
+        let on_disk_inside: BTreeSet<NodeId> =
+            disk.zip(folder).map_or_default(|(t, f)| t.subtree(f));
         // The mount's whole subtree leaves the synced tree, also what the
         // device does not hold (an item of the mount it deleted or never
         // got would otherwise stay there without its folder: seed 1359).
@@ -1015,10 +1154,17 @@ impl World {
         // the mount's: its row stays, at the place the feed reports for it
         // (seed 7746: another device had moved the file out; dropping the
         // row made this device's own move of it a second file).
+        // Only where the disk holds that entry outside the folder: one the
+        // disk still has inside it stays there, shut out with the rest,
+        // and its row goes (seed 28756: the root was away while Hearth
+        // moved the folder out of the mount; the row kept at Hearth's new
+        // place read as the person's delete there).
         let inside: BTreeSet<NodeId> = d.base.subtree(root).into_iter().collect();
         for &id in &inside {
             let stays = server.get(id).filter(|n| {
-                (n.parent == ROOT || d.base.has(n.parent)) && !inside.contains(&n.parent)
+                (n.parent == ROOT || d.base.has(n.parent))
+                    && !inside.contains(&n.parent)
+                    && !on_disk_inside.contains(&id)
             });
             match stays {
                 Some(n) if id != root => {
@@ -1032,20 +1178,16 @@ impl World {
                 }
             }
         }
-        // The folder is on the disk also while the root is away (seed
-        // 3934: a share that left while the disk was unplugged was
-        // uploaded as the person's own when the disk came back).
-        let away = d.root == RootState::Missing;
-        let Some(tree) = (if away {
-            d.saved_tree.as_mut()
-        } else {
-            Some(&mut d.tree)
-        }) else {
+        let (Some(tree), Some(root)) = (
+            if away {
+                d.saved_tree.as_mut()
+            } else {
+                Some(&mut d.tree)
+            },
+            folder,
+        ) else {
             return;
         };
-        if !tree.has(root) {
-            return;
-        }
         if mutant == Mutant::RenamesDepartedShare {
             // The reading R6 withdrew: the folder renamed and then synced
             // as the person's own.
@@ -1079,26 +1221,94 @@ impl World {
     /// The mount at `path` came back: the folder that stayed is synced
     /// with it again, without history (R6, R5): by path and content, as
     /// two trees that never knew each other.
+    ///
+    /// Only the folder the mount left behind (R6) is taken back here; any
+    /// other folder at the mount's place is the person's own, judged at
+    /// the device's next round (`take_mount_places`, the lead's ruling of
+    /// 2026-11-29).
     fn share_back_on(&mut self, name: &str, path: &str) {
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
         let ns = Namespace::Device(d.ctx.volume);
+        let back = nfc(path);
+        let departed = d.listed.iter().any(|(at, r)| {
+            r == "no_longer_shared" && matches!(at, ListedAt::Device(p) if nfc(p) == back)
+        });
+        // Not the folder the mount left behind: the person's own, judged
+        // at the device's next round (`take_mount_places`).
+        if !departed {
+            return;
+        }
         // (On the disk, wherever the disk is: see `share_left_on`.)
+        let mut back_folders = Vec::new();
         for tree in [Some(&d.tree), d.saved_tree.as_ref()].into_iter().flatten() {
             if let Some(folder) = lookup(tree, ns, path) {
                 for id in tree.subtree(folder) {
                     d.local_only.remove(&id);
                 }
+                back_folders.push(folder);
             }
         }
+        d.taken_back.extend(back_folders);
         // Only this mount's listing ends: another share that left stays
         // listed while it is gone (seed 11385: the second share's return
         // took the first's listing with it).
-        let back = nfc(path);
         d.listed.retain(|at, r| {
             r != "no_longer_shared" || !matches!(at, ListedAt::Device(p) if nfc(p) == back)
         });
+    }
+
+    /// The lead's ruling of 2026-11-29 (`mount_place_taken`), at the
+    /// start of each round of device `name`: a folder of its disk at the
+    /// place of a present mount, which is not that mount's folder (not
+    /// Hearth's entry: the stand-in's ids are Hearth's), nor the folder a
+    /// mount left behind (R6), and which holds something besides names
+    /// outside sync, is listed and shut out, left untouched, nothing in
+    /// it uploaded; the mount waits on Hearth. Judged when the device
+    /// meets the mount: also a folder its person made while it was
+    /// offline across the mount's arrival.
+    fn take_mount_places(&mut self, name: &str) {
+        let places: Vec<String> = self
+            .mounts
+            .iter()
+            .filter(|m| m.present)
+            .map(|m| m.path.clone())
+            .collect();
+        let server = &self.server;
+        let Some(d) = self.devs.get_mut(name) else {
+            return;
+        };
+        if d.root != RootState::Present {
+            return;
+        }
+        let ns = Namespace::Device(d.ctx.volume);
+        let tree = d.tree.to_paths();
+        for place in places {
+            let Some(folder) = lookup(&d.tree, ns, &place) else {
+                continue;
+            };
+            let Some(at) = d.tree.path(folder).map(|p| p.join("/")) else {
+                continue;
+            };
+            let at_key = ListedAt::Device(at.clone());
+            if server.has(folder)
+                || d.local_only.contains(&folder)
+                || d.taken_back.contains(&folder)
+                || d.listed.contains_key(&at_key)
+            {
+                continue;
+            }
+            let own_content = tree.entries.keys().any(|q| {
+                *q != at
+                    && is_within(q, &at)
+                    && !hearth_sync_model::check::outside_sync(&tree, q, d.ctx.volume)
+            });
+            if d.tree.get(folder).is_some_and(|n| n.kind.is_folder()) && own_content {
+                d.local_only.extend(d.tree.subtree(folder));
+                d.listed.insert(at_key, "mount_place_taken".into());
+            }
+        }
     }
 
     /// Without its history a device cannot know that a file on its disk
@@ -1384,6 +1594,7 @@ impl World {
 
     fn context(&self, d: &Dev) -> DeviceContext {
         let mut ctx = d.ctx.clone();
+        ctx.removed_alone.clone_from(&self.removed_alone);
         ctx.mounts = self
             .mounts
             .iter()
@@ -1452,6 +1663,7 @@ impl World {
         if let Some(d) = self.devs.get_mut(name) {
             d.let_go_of_files_gone();
         }
+        self.take_mount_places(name);
         self.forget_identities(name);
         self.base_at_current_place(name);
         if let Some(d) = self.devs.get_mut(name) {
@@ -1579,6 +1791,16 @@ impl World {
             if why == "no_longer_shared" {
                 listed.insert(p.clone(), why.clone());
             }
+            // A folder of the person's at a mount's place stays listed
+            // while it is there, shut out (the lead's ruling of
+            // 2026-11-29).
+            if why == "mount_place_taken"
+                && let ListedAt::Device(path) = p
+                && lookup(&dev.tree, Namespace::Device(dev.ctx.volume), path)
+                    .is_some_and(|folder| shut_out.contains(&folder))
+            {
+                listed.insert(p.clone(), why.clone());
+            }
             // A folder made again for what Hearth holds in it stays
             // listed while that is why it is there (R21 part 3): the
             // merge has no memory, and once the folder is back on both
@@ -1613,6 +1835,7 @@ impl World {
         kept_back.extend(without_trash);
         let holders: BTreeSet<NodeId> = kept_back.iter().chain(&shut_out).copied().collect();
         Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders);
+        Self::held_rows_give_way(&mut s, &kept_back);
 
         let server_changes = s.server != self.server;
         let device_changes = s.device != dev.tree;
@@ -1846,8 +2069,18 @@ impl World {
     /// done, so that nothing on the disk moves (seed 131: after a restore
     /// the adopted files were taken off the disk for one step and put
     /// back the next).
+    ///
+    /// The disk's file is found as the volume finds a name (seed 20536:
+    /// the merge adopts a disk's `f3.txt` as Hearth's `F3.TXT` on a volume
+    /// that holds the two as one, and the disk then takes Hearth's
+    /// spelling). What is shut out of sync is no candidate (R6: a
+    /// departed share's folder stays exactly as it is; seed 24671's
+    /// companion: a file in it was taken for Hearth's new file of that
+    /// path and content, and lost its place there).
     fn adopt_identities(name: &str, devs: &mut BTreeMap<String, Dev>, dev: &mut Dev, s: &Settled) {
         let mut adopted: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+        let shut_out = dev.shut_out();
+        let ns = Namespace::Device(dev.ctx.volume);
         for (x, n) in &s.device.nodes {
             if dev.tree.has(*x) {
                 continue;
@@ -1855,9 +2088,16 @@ impl World {
             let Some(path) = s.device.path(*x) else {
                 continue;
             };
-            let Some(y) = dev.tree.at_path(&path) else {
+            let Some(y) = dev
+                .tree
+                .at_path(&path)
+                .or_else(|| lookup(&dev.tree, ns, &path.join("/")))
+            else {
                 continue;
             };
+            if shut_out.contains(&y) {
+                continue;
+            }
             // Files only: a folder of the disk that Hearth's new folder of
             // that name meets is merged by the round itself, children and
             // all (seed 3183: adopting the folder's id ahead of the round
@@ -2387,6 +2627,18 @@ impl World {
                     listed.insert(ListedAt::Device(d.clone()), format!("other_name:{h}"));
                 }
             }
+            // A new item of the device's that the round meant to send to
+            // a place Hearth refuses writes at, which its path on the disk
+            // stands for through a folder's pair (seed 23595: the folder
+            // renamed to a name Hearth refuses keeps Hearth's entry, and
+            // what is in it syncs by identity into that entry). It stays
+            // here, listed for the refusal, which the listing reads
+            // through the pair.
+            if let (Some(d), None, false, false) = (&device, &hearth, device_in, hearth_in)
+                && reason.starts_with("refused:")
+            {
+                listed.insert(ListedAt::Device(d.clone()), reason.clone());
+            }
         }
         // Nor a conflict copy of a kept-back item: the item's conflict is
         // not settled while it is kept back, so the merge would make the
@@ -2537,6 +2789,30 @@ impl World {
             });
             let Some(id) = newcomer else { return };
             holders.push(id);
+            // One the device does not hold yet (a download the round
+            // meant to make) waits on Hearth, with all it holds, listed
+            // there (seed 27254: it was listed at a device path the disk
+            // did not have).
+            if !dev.tree.has(id) {
+                for gone in s.device.subtree(id) {
+                    s.device.nodes.remove(&gone);
+                    s.base.nodes.remove(&gone);
+                }
+                match self.server.get(id) {
+                    Some(there) => {
+                        s.server.nodes.insert(id, there.clone());
+                    }
+                    None => {
+                        for gone in s.server.subtree(id) {
+                            s.server.nodes.remove(&gone);
+                        }
+                    }
+                }
+                if let Some(h) = s.server.path(id).map(|p| p.join("/")) {
+                    listed.insert(ListedAt::Hearth(h), "name_clash".into());
+                }
+                continue;
+            }
             // Only the name waits (`name_clash` on the device, the pointer
             // on Hearth): the content the round agreed on still syncs
             // through the pair, both ways (the lead's ruling on seed 3861).
@@ -2748,7 +3024,16 @@ impl World {
                     s.device.nodes.remove(&gone);
                     s.base.nodes.remove(&gone);
                 }
-                if let Some(h) = hearth {
+                // (A mount's root that waits for a folder of the person's
+                // at its place is explained by that folder's listing,
+                // `mount_place_taken`: one listing, the engine's.)
+                let taken = hearth.as_ref().is_some_and(|h| {
+                    listed.iter().any(|(at, why)| {
+                        why == "mount_place_taken"
+                            && matches!(at, ListedAt::Device(p) if volume_key(volume, &nfc(p)) == volume_key(volume, h))
+                    })
+                });
+                if let (Some(h), false) = (hearth, taken) {
                     listed.insert(ListedAt::Hearth(h), "name_clash".into());
                 }
                 continue;
@@ -2776,6 +3061,40 @@ impl World {
             if let (Some(h), Some(d)) = (hearth, s.device.path(id)) {
                 listed.insert(ListedAt::Device(d.join("/")), format!("other_name:{h}"));
                 listed.insert(ListedAt::Hearth(h), "name_clash".into());
+            }
+        }
+    }
+
+    /// A kept-back item keeps its old synced row, so that the next merge
+    /// decides it as before; but where the round gives that row's place
+    /// to another entry (Hearth moved or deleted the kept item, and the
+    /// device's own move of another item there went up), the synced tree
+    /// would hold two rows at one path, and a tree by path shows only one
+    /// of them (seeds 19530 and 23599: the kept row showed through again
+    /// later and read as a row that took up a content). The kept row then
+    /// moves to the place the item has on the disk, with its old content:
+    /// Hearth no longer has the entry at the old place, so the next merge
+    /// still follows Hearth's move there (row C's outcome) and still
+    /// applies Hearth's delete (row D's), and the person's own edit still
+    /// reads as one.
+    fn held_rows_give_way(s: &mut Settled, kept_back: &[NodeId]) {
+        for id in kept_back {
+            let (Some(row), Some(here)) = (s.base.get(*id).cloned(), s.device.get(*id).cloned())
+            else {
+                continue;
+            };
+            let taken = |parent: NodeId, name: &str, base: &IdTree| {
+                base.nodes
+                    .iter()
+                    .any(|(o, n)| o != id && n.parent == parent && n.name == name)
+            };
+            if !taken(row.parent, &row.name, &s.base) {
+                continue;
+            }
+            let name = nfc(&here.name);
+            let folder_known = here.parent == ROOT || s.base.has(here.parent);
+            if folder_known && !taken(here.parent, &name, &s.base) {
+                s.base.insert(*id, here.parent, &name, row.kind);
             }
         }
     }
@@ -3504,6 +3823,21 @@ impl World {
             .values()
             .filter_map(|n| n.kind.hash().cloned())
             .collect();
+        // What the round itself puts on Hearth as a new file before it
+        // touches the disk (it sends first, and touches the disk only
+        // when every write went through): a conflict copy of the local
+        // content, which Hearth then holds among its current files. Such
+        // a file leaves no content behind (seed 23556: the copy had a name
+        // this disk cannot hold, so it was on Hearth only; the file was
+        // kept `no_trash` all the same, and the next round made a second
+        // copy of it).
+        let sent_new: BTreeSet<Hash> = s
+            .server
+            .nodes
+            .iter()
+            .filter(|(id, _)| !self.server.has(**id))
+            .filter_map(|(_, n)| n.kind.hash().cloned())
+            .collect();
         for (id, now) in &dev.tree.nodes {
             let Some(h) = now.kind.hash() else { continue };
             let replace = match s.device.get(*id) {
@@ -3520,6 +3854,7 @@ impl World {
             // the folder to an ignored name, and Hearth's versions kept
             // the old content of that entry; listed `no_trash`, untrue).
             if after.contains(h)
+                || sent_new.contains(h)
                 || !self.hearth_keeps_nothing(dev.entry_of(*id), h, replace)
                 || dev.remove_allowed.contains(&(nfc(&path), h.clone()))
             {
@@ -4082,6 +4417,7 @@ impl Dev {
                 utc_offset_secs: spec.utc_offset_secs,
                 volume: spec.volume,
                 mounts: Vec::new(),
+                removed_alone: BTreeSet::new(),
             },
             tree: server.clone(),
             base: server.clone(),
@@ -4106,6 +4442,7 @@ impl Dev {
             root_vanish_in: None,
             edit_after_rename: None,
             local_only: BTreeSet::new(),
+            taken_back: BTreeSet::new(),
             denied: BTreeSet::new(),
             in_use: BTreeMap::new(),
             mass: MassGuard::default(),

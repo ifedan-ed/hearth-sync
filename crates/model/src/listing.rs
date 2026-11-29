@@ -66,6 +66,12 @@ pub enum Reason<'a> {
     InUse,
     /// `no_longer_shared`: the folder of a mount that left (R6).
     NoLongerShared,
+    /// `mount_place_taken`: "a folder of yours stands where <mount>
+    /// would go": a folder the person made, with content of their own,
+    /// at the place of a mount that arrived (the lead's ruling of
+    /// 2026-11-29). It is left untouched, nothing in it is uploaded, and
+    /// the mount waits on Hearth.
+    MountPlaceTaken,
     /// `kept_for_ignored`: a folder kept only for the ignored files in it
     /// (3.14).
     KeptForIgnored,
@@ -120,6 +126,7 @@ impl<'a> Reason<'a> {
             "denied" => Reason::Denied,
             "in_use" => Reason::InUse,
             "no_longer_shared" => Reason::NoLongerShared,
+            "mount_place_taken" => Reason::MountPlaceTaken,
             "kept_for_ignored" => Reason::KeptForIgnored,
             "holds_listed" => Reason::HoldsListed,
             "recovered" => Reason::Recovered,
@@ -140,6 +147,7 @@ impl<'a> Reason<'a> {
                 | Reason::ReadOnlyCreate
                 | Reason::ReadOnlyMove
                 | Reason::NoLongerShared
+                | Reason::MountPlaceTaken
                 | Reason::KeptForIgnored
                 | Reason::HoldsListed
                 | Reason::Denied
@@ -177,7 +185,10 @@ impl<'a> Reason<'a> {
     /// it moves in either direction while it lasts (I10: "left untouched
     /// on the side that has them").
     fn blocks_both_sides(self) -> bool {
-        matches!(self, Reason::Denied | Reason::InUse | Reason::Refused(_))
+        matches!(
+            self,
+            Reason::Denied | Reason::InUse | Reason::Refused(_) | Reason::MountPlaceTaken
+        )
     }
 }
 
@@ -310,7 +321,22 @@ impl History {
                 act: Act::Rename { from, to },
                 applied: true,
             } => {
-                let from = nfc_path(from);
+                // By the disk's own spelling of the two places, where the
+                // step shows the move: the person names a file as the
+                // volume finds it, which may be another spelling of the
+                // name the disk and the synced tree hold (seed 20574: a
+                // FAT disk's `Σοφίας`, renamed as `σοφίασ`; the way back
+                // to its row was lost).
+                let shown = before
+                    .devices
+                    .get(device)
+                    .zip(after.devices.get(device))
+                    .and_then(|(b, a)| match crate::check::disk_change(&b.tree, &a.tree) {
+                        crate::check::DiskChange::Moved { from, to } => Some((from, to)),
+                        _ => None,
+                    });
+                let (from, to) = shown.unwrap_or_else(|| (from.clone(), to.clone()));
+                let from = nfc_path(&from);
                 let rows = before
                     .devices
                     .get(device)
@@ -318,7 +344,7 @@ impl History {
                 self.renames.push(Rename {
                     device: device.clone(),
                     from,
-                    to: nfc_path(to),
+                    to: nfc_path(&to),
                     rows,
                 });
             }
@@ -772,6 +798,32 @@ fn device_listing_is_true(
                             == crate::check::side_key(Some(facts.volume), old)
                 })
         }),
+        // The lead's ruling of 2026-11-29: a folder at the place of a
+        // present mount becomes the mount's root only if the device knew
+        // it as that mount's folder before (its synced row there names
+        // the mount's root), or it is empty, or it holds only names
+        // outside sync. Otherwise it is listed so. A mount that left
+        // takes the folder instead (R6: `no_longer_shared`).
+        Reason::MountPlaceTaken => {
+            let key = crate::check::side_key(Some(facts.volume), path);
+            let mount =
+                facts.server.mounts.keys().find(|m| {
+                    !m.is_empty() && crate::check::side_key(Some(facts.volume), m) == key
+                });
+            let known = mount.is_some_and(|m| {
+                facts.device.synced.id_at(&nfc_path(path)).is_some()
+                    && facts.device.synced.id_at(&nfc_path(path)) == facts.server.tree.id_at(m)
+            });
+            let own_content = facts.device.tree.entries.keys().any(|q| {
+                q != path
+                    && is_within(q, path)
+                    && !crate::check::outside_sync(&facts.device.tree, q, facts.volume)
+            });
+            here.is_folder()
+                && mount.is_some_and(|m| !facts.history.left.contains(m))
+                && !known
+                && own_content
+        }
         // R6: the folder of a mount that left, at the mount's own path,
         // while that mount is gone.
         Reason::NoLongerShared => {
@@ -1055,6 +1107,7 @@ fn hearth_listing_is_true(
         | Reason::ReadOnlyCreate
         | Reason::ReadOnlyMove
         | Reason::NoLongerShared
+        | Reason::MountPlaceTaken
         | Reason::KeptForIgnored
         | Reason::Recovered
         | Reason::Transient

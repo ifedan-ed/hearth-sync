@@ -47,9 +47,12 @@ none differed. The model judged 120 of the quick set's 200 runs.
   restore onto a mount's name is refused here, not given its "restored"
   name. With it the engine meets the share and lists the folder
   `mount_place_taken`, sending nothing; the world passes.
-- MR-MPT (new, the model): in that scenario the model, which has no rule
-  for `mount_place_taken`, finds I8, I10 and I1 at the folder. With the
-  model's author.
+- MR-MPT (new, the model): in that scenario the model, which had no rule
+  for `mount_place_taken`, found I8, I10 and I1 at the folder. On
+  model-fix f16485a it takes the device folder's listing; the engine's
+  second listing, on Hearth's side at the mount's root (core-fix
+  81d155f: "both are listed"), is still its I10. Back with the model's
+  author.
   `rulings/e49-a-private-folder-at-a-shares-place-is-listed-and-sends-nothing`.
 - E50 (new, engine): a mount moved off a home name at Hearth's start
   (`Team` to `Team (2)`, home's own `Team` now beside it): Lap lists
