@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
-    CheckConfig, QUIET_DAY_US, disk_losses, files_changed_at, hearth_losses,
+    ApprovalWatch, CheckConfig, DiskChange, Loss, QUIET_DAY_US, Sides, approved_loss, disk_change,
+    disk_losses, files_changed_at, hearth_losses,
 };
 use hearth_sync_model::name::{Stamp, conflict_name, name_key, nfc, swap_name, volume_key};
 use hearth_sync_model::reconcile::{
@@ -99,9 +100,10 @@ pub(crate) enum Mutant {
     /// 3.17, R1 (b): never ends a count after a quiet day, so it pauses
     /// for deletes a day apart that are not a mass change.
     MassCountIgnoresQuietDay,
-    /// 3.11: takes a confirmation given where no pause waits as a
-    /// standing answer, kept also when another device's write brings new
-    /// input, and so deletes many files unasked.
+    /// 3.11: takes a confirmation, also one given where no pause waits,
+    /// as a standing answer that lets through whatever its engine does
+    /// until the settled point, not only the items its pause showed (the
+    /// lead's ruling MQ12), and so deletes many files unasked.
     TakesConfirmationAhead,
     /// 3.11: pauses before any round that deletes or overwrites a file,
     /// however few: a pause not due.
@@ -636,7 +638,6 @@ impl World {
             Op::Remove { device, path } => {
                 // The person's "Remove" on a `no_trash` listing: from now
                 // to the settled point the engine may remove that file.
-                self.end_confirmations(Some(device));
                 if let Some(d) = self.devs.get_mut(device) {
                     let listed = d.listed.iter().any(|(at, code)| {
                         code == "no_trash"
@@ -670,6 +671,16 @@ impl World {
                     // shown, so it was done).
                     self.end_confirmations(Some(device));
                 }
+                // What the pause showed: the trace's snapshot before the
+                // confirmation, as the checker reads it (MQ12).
+                let shown = self
+                    .trace
+                    .steps
+                    .last()
+                    .map_or(&self.trace.start, |s| &s.after)
+                    .clone();
+                // (The confirmation is the next step recorded.)
+                let at = self.trace.steps.len();
                 if let Some(d) = self.devs.get_mut(device)
                     && answers
                 {
@@ -682,7 +693,12 @@ impl World {
                     if mass {
                         d.mass.approval = Some(MassApproval {
                             base: d.base.clone(),
-                            counted: BTreeMap::new(),
+                            shown,
+                            counted_before: std::mem::take(&mut d.mass.counted),
+                            approved: MassCounts::new(),
+                            afresh: MassCounts::new(),
+                            taken: BTreeSet::new(),
+                            watch: ApprovalWatch::new(device, at),
                         });
                     }
                     if d.root == RootState::Replaced {
@@ -711,10 +727,6 @@ impl World {
     }
 
     fn person(&mut self, side: &Side, act: &Act) {
-        self.end_confirmations(match side {
-            Side::Web => None,
-            Side::Device(name) => Some(name),
-        });
         let applied = match side {
             Side::Web => self.web_act(act),
             Side::Device(name) => {
@@ -828,15 +840,18 @@ impl World {
         }
     }
 
-    /// A confirmation answers the burst it was asked about (3.17, R1:
-    /// "between two confirmations"): an outside event that concerns a
-    /// device ends it. `device`: the device concerned, or every device.
+    /// A confirmation answers the plan it was shown (3.17, R1: "between
+    /// two confirmations"; the lead's ruling MQ12): it runs until the
+    /// settled point (the engines are at rest) or the device's next
+    /// confirmation, and nothing else ends it. `device`: the device whose
+    /// approval ends, or every device.
     ///
     /// The approved plan's end: the mounts and sides that the counts from
-    /// before the confirmation and the plan together take past both
-    /// thresholds were the ones the pause named, and start again from
-    /// nothing; every other count runs on with the plan's files in it
-    /// (the lead's ruling R1W, as the checker reads it).
+    /// before the confirmation and the approved plan together take past
+    /// both thresholds were the ones the pause named, and count from the
+    /// confirmation on, what came afresh since; every other count runs on
+    /// with the plan's files in it (the lead's ruling R1W, as the checker
+    /// reads it).
     fn end_confirmations(&mut self, device: Option<&str>) {
         let names: Vec<String> = self
             .devs
@@ -852,21 +867,30 @@ impl World {
             else {
                 continue;
             };
-            let mut total = self.devs[&name].mass.counted.clone();
-            for (key, n) in approval.counted {
-                *total.entry(key).or_insert(0) += n;
-            }
-            for key in self.past_thresholds(&approval.base, &total) {
-                total.remove(&key);
-            }
+            let asked = self.named(&approval, &MassCounts::new());
+            let standing = approval.standing(&asked, &MassCounts::new(), &MassCounts::new());
             if let Some(d) = self.devs.get_mut(&name) {
-                d.mass.counted = total;
+                d.mass.counted = standing;
             }
         }
     }
 
+    /// The mounts and sides the pause `approval` answered named, with
+    /// `approved` more of its plan to come (R1W, read from the counts as
+    /// the checker reads them): those that the count before the
+    /// confirmation and the approved plan together take past both
+    /// thresholds, against the synced tree the pause was judged on.
+    fn named(&self, approval: &MassApproval, approved: &MassCounts) -> Vec<(bool, String)> {
+        let mut total = approval.counted_before.clone();
+        for counts in [&approval.approved, approved] {
+            for (key, n) in counts {
+                *total.entry(key.clone()).or_insert(0) += n;
+            }
+        }
+        self.past_thresholds(&approval.base, &total)
+    }
+
     fn admin(&mut self, a: &AdminOp) {
-        self.end_confirmations(None);
         match a {
             AdminOp::ShareArrive { path } => {
                 if let Some(i) = self
@@ -1127,7 +1151,6 @@ impl World {
     }
 
     fn fault(&mut self, device: &str, f: &FaultOp) {
-        self.end_confirmations(Some(device));
         if let Some(d) = self.devs.get_mut(device) {
             match f {
                 FaultOp::Offline => d.online = false,
@@ -1273,9 +1296,6 @@ impl World {
             .map(|(name, _)| name.clone())
             .collect();
         for name in away {
-            // Its return concerns the device: a confirmation given while
-            // the root was away answered nothing (seed 2552).
-            self.end_confirmations(Some(&name));
             if let Some(d) = self.devs.get_mut(&name) {
                 d.root = RootState::Present;
                 d.tree = d.saved_tree.take().unwrap_or_default();
@@ -1602,8 +1622,17 @@ impl World {
             self.commit(name, s.base, listed);
             return false;
         }
-        let planned = self.mass_counts(name, &dev.tree, &s, &self.server);
-        if self.mass_change(&dev, &planned) {
+        let (planned, plan_moves) = self.mass_losses(name, &dev.tree, &s, &self.server);
+        let upto = self.trace.steps.len();
+        if let Some(a) = self
+            .devs
+            .get_mut(name)
+            .and_then(|d| d.mass.approval.as_mut())
+        {
+            a.watch.catch_up(&self.trace, upto);
+        }
+        let (approved, afresh) = self.sort_plan(name, &dev, &planned, &plan_moves);
+        if self.mass_change(&dev, &approved, &afresh) {
             // The plan was judged on the counts after any quiet day; they
             // stay so while the pause asks.
             let quiet: Vec<(bool, String)> = dev
@@ -1665,20 +1694,14 @@ impl World {
         }
         // What the round really changes is counted for the guard, also
         // when a refused write cuts it short (R1W: counts run on).
-        let server_before = self.server.clone();
         let first_step = self.trace.steps.len();
         // A write refused for its epoch ends the round: its operation is
         // dropped, and the next round resyncs (sync-api 6.8, 8.1).
         let pushed = self.push_to_server(name, &s);
-        // A write of this device that changed Hearth is new input for
-        // every other device: a plan approved there ends, and what follows
-        // is counted afresh (R1, the review of 2026-11-28, finding 7).
-        if self.server != server_before && self.mutant != Mutant::TakesConfirmationAhead {
-            let others: Vec<String> = self.devs.keys().filter(|d| *d != name).cloned().collect();
-            for other in others {
-                self.end_confirmations(Some(&other));
-            }
-        }
+        // A write of this device that changed Hearth ends no plan
+        // another device approved: those items stay approved while
+        // unchanged, and what the write changed counts afresh there (the
+        // lead's ruling MQ12; `count_round`).
         let Some(uploads) = pushed else {
             self.count_round(name, first_step);
             return true;
@@ -2753,9 +2776,9 @@ impl World {
     }
 
     /// The files the round planned in `s` would delete or overwrite, from
-    /// the device's disk `tree_before` and Hearth's `server_before`, per
-    /// side (`true`: Hearth) and per mount, counted step by step as the
-    /// checker counts them (R1W: "the stand-in and the generator count the
+    /// the device's disk `tree_before` and Hearth's `server_before`, one
+    /// `Loss` each (side, mount, path, content), read step by step as the
+    /// checker reads them (R1W: "the stand-in and the generator count the
     /// same"; one function for both, `check::disk_losses` and
     /// `check::hearth_losses`, the review's note 19). On the device, the
     /// round's own steps, one visible change each ([`Self::move_stages`],
@@ -2764,16 +2787,18 @@ impl World {
     /// review of 2026-11-28, finding 9). On Hearth by entry: a file counts
     /// when its entry goes or its content changes, wherever it moved
     /// (seed 1343: compared across the whole round, a delete was cancelled
-    /// by its content arriving elsewhere later).
-    fn mass_counts(
+    /// by its content arriving elsewhere later). With the round's own
+    /// moves on the disk, in order, and for each loss how many of them
+    /// come before it (MQ12 follows a path back through them).
+    fn mass_losses(
         &self,
         name: &str,
         tree_before: &IdTree,
         s: &Settled,
         server_before: &IdTree,
-    ) -> BTreeMap<(bool, String), usize> {
+    ) -> (Vec<(Loss, usize)>, DiskMoves) {
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
-        let mut changed: BTreeMap<(bool, String), usize> = BTreeMap::new();
+        let mut losses = Vec::new();
         let mut stages = self.move_stages(name, tree_before, &moved_shape(tree_before, &s.device));
         let placed = stages
             .last()
@@ -2784,21 +2809,88 @@ impl World {
                 .into_iter()
                 .map(|(stage, _)| stage),
         );
+        let mut moves = Vec::new();
         let mut prev = tree_before.to_paths();
         for stage in stages {
             let next = stage.to_paths();
-            for (p, _) in disk_losses(&prev, &next) {
-                *changed.entry((false, mount(&p))).or_insert(0) += 1;
+            for (path, hash) in disk_losses(&prev, &next) {
+                let loss = Loss {
+                    side: "device",
+                    mount: mount(&path),
+                    path,
+                    hash,
+                };
+                losses.push((loss, moves.len()));
+            }
+            if let DiskChange::Moved { from, to } = disk_change(&prev, &next) {
+                moves.push((from, to));
             }
             prev = next;
         }
-        for (p, _) in hearth_losses(
+        for (path, hash) in hearth_losses(
             &server_before.to_paths_with_ids(),
             &s.server.to_paths_with_ids(),
         ) {
-            *changed.entry((true, mount(&p))).or_insert(0) += 1;
+            let loss = Loss {
+                side: "hearth",
+                mount: mount(&path),
+                path,
+                hash,
+            };
+            losses.push((loss, 0));
         }
-        changed
+        (losses, moves)
+    }
+
+    /// Sorts the losses `planned` of the round of `name` into those of
+    /// the plan its person approved and those that count afresh, per side
+    /// (`true`: Hearth) and mount, as `count_round` and the checker will
+    /// read the round's steps (the lead's ruling MQ12,
+    /// `check::approved_loss`), against the device and Hearth as the
+    /// round finds them, with the round's own moves on the disk
+    /// (`plan_moves`) before each loss. Without an approval everything
+    /// counts afresh.
+    fn sort_plan(
+        &self,
+        name: &str,
+        dev: &Dev,
+        planned: &[(Loss, usize)],
+        plan_moves: &[(String, String)],
+    ) -> (MassCounts, MassCounts) {
+        let mut approved = MassCounts::new();
+        let mut afresh = MassCounts::new();
+        // (The device's own record: its watch is caught up to this step.)
+        let approval = self.devs.get(name).and_then(|d| d.mass.approval.as_ref());
+        let shown = approval.and_then(|a| Sides::of(&a.shown, name).map(|sides| (a, sides)));
+        let disk = dev.tree.to_paths();
+        let synced = dev.synced_with_ids();
+        let hearth = self.server.to_paths_with_ids();
+        let now = Sides {
+            hearth: &hearth,
+            disk: &disk,
+            synced: &synced,
+        };
+        let mut taken = approval.map_or_else(BTreeSet::new, |a| a.taken.clone());
+        for (loss, moves_before) in planned {
+            let is_approved = shown.is_some_and(|(a, shown)| {
+                let moves: Vec<(String, String)> = a
+                    .watch
+                    .moves()
+                    .iter()
+                    .chain(&plan_moves[..*moves_before])
+                    .cloned()
+                    .collect();
+                !taken.contains(loss) && approved_loss(shown, now, &a.watch, &moves, loss)
+            });
+            let key = (loss.side == "hearth", loss.mount.clone());
+            if is_approved {
+                taken.insert(loss.clone());
+                *approved.entry(key).or_insert(0) += 1;
+            } else {
+                *afresh.entry(key).or_insert(0) += 1;
+            }
+        }
+        (approved, afresh)
     }
 
     /// The sides and mounts whose count in `counted` passes both of the
@@ -2831,26 +2923,46 @@ impl World {
     /// The guard of 3.11 and 3.17 R1, with the window of R1W: the round
     /// pauses when its plan, added to what was counted since the last
     /// confirmation that named that mount and side, passes both
-    /// thresholds against the synced tree the plan is made on. A plan a
-    /// confirmation approved goes.
-    fn mass_change(&self, dev: &Dev, planned: &BTreeMap<(bool, String), usize>) -> bool {
-        if self.mutant == Mutant::NoMassGuard || dev.mass.approval.is_some() {
+    /// thresholds against the synced tree the plan is made on. While an
+    /// approval runs (the lead's ruling MQ12), what the plan does of the
+    /// approved items (`approved`) goes, and what counts afresh
+    /// (`afresh`) is judged as the checker judges it: from the
+    /// confirmation on in a mount and side the pause named, with the count
+    /// before it and the approved files in any other.
+    fn mass_change(&self, dev: &Dev, approved: &MassCounts, afresh: &MassCounts) -> bool {
+        if self.mutant == Mutant::NoMassGuard {
             return false;
         }
         if self.mutant == Mutant::PausesWithoutCause {
-            return planned.values().any(|n| *n > 0);
+            return afresh.values().any(|n| *n > 0);
         }
-        let mut total = dev.mass.counted.clone();
-        for (key, n) in planned {
-            if self.quiet_day_since(dev, key, self.time) {
-                total.remove(key);
+        let Some(approval) = &dev.mass.approval else {
+            let mut total = dev.mass.counted.clone();
+            for (key, n) in afresh {
+                if self.quiet_day_since(dev, key, self.time) {
+                    total.remove(key);
+                }
+                *total.entry(key.clone()).or_insert(0) += n;
             }
-            *total.entry(key.clone()).or_insert(0) += n;
+            // Only a count the plan adds to can be what this plan crosses.
+            return self
+                .past_thresholds(&dev.base, &total)
+                .iter()
+                .any(|key| afresh.get(key).is_some_and(|n| *n > 0));
+        };
+        // (The mutant takes a confirmation as a standing answer: whatever
+        // its engine does while it runs goes unasked.)
+        if self.mutant == Mutant::TakesConfirmationAhead {
+            return false;
         }
+        let named = self.named(approval, approved);
+        let none = MassCounts::new();
+        let without = approval.standing(&named, &none, &none);
+        let with = approval.standing(&named, approved, afresh);
         // Only a count the plan adds to can be what this plan crosses.
-        self.past_thresholds(&dev.base, &total)
+        self.past_thresholds(&dev.base, &with)
             .iter()
-            .any(|key| planned.get(key).is_some_and(|n| *n > 0))
+            .any(|key| with.get(key) > without.get(key))
     }
 
     /// Whether a quiet day has passed on the device by Hearth's clock
@@ -2865,16 +2977,26 @@ impl World {
                 .is_some_and(|then| now - then >= QUIET_DAY_US)
     }
 
-    /// Adds what the round of `name` changed to its guard's counts, or to
-    /// the approved plan's while one runs: its own steps as recorded from
-    /// step `first` on, each read as the checker reads it
-    /// (`check::files_changed_at`), at the time of that step (the review
-    /// of 2026-11-28, note 18: the quiet day was timed at the round's end).
+    /// Adds what the round of `name` changed to its guard's counts: its
+    /// own steps as recorded from step `first` on, each read as the
+    /// checker reads it (`check::files_changed_at`), at the time of that
+    /// step (the review of 2026-11-28, note 18: the quiet day was timed at
+    /// the round's end). While an approval runs, each loss goes to the
+    /// approved plan or counts afresh as `check::approved_loss` sorts it
+    /// against the snapshot before the confirmation and the one the step
+    /// began on (the lead's ruling MQ12).
     fn count_round(&mut self, name: &str, first: usize) {
         for i in first..self.trace.steps.len() {
             if !matches!(&self.trace.steps[i].event, Event::Engine { device, .. } if device == name)
             {
                 continue;
+            }
+            if let Some(a) = self
+                .devs
+                .get_mut(name)
+                .and_then(|d| d.mass.approval.as_mut())
+            {
+                a.watch.catch_up(&self.trace, i);
             }
             let before = if i == 0 {
                 &self.trace.start
@@ -2883,23 +3005,34 @@ impl World {
             };
             let after = &self.trace.steps[i].after;
             let now = after.time;
-            let changed: Vec<((bool, String), usize)> = files_changed_at(before, after, name)
-                .into_iter()
-                .map(|(side, mount, n)| ((side == "hearth", mount), n))
-                .collect();
             let Some(dev) = self.devs.get(name) else {
                 return;
             };
+            // Each loss with whether the approval running lets it go.
+            let shown = dev
+                .mass
+                .approval
+                .as_ref()
+                .and_then(|a| Sides::of(&a.shown, name).map(|sides| (a, sides)));
+            let at_start = Sides::of(before, name);
+            let losses: Vec<(Loss, bool)> = files_changed_at(before, after, name)
+                .into_iter()
+                .map(|loss| {
+                    let approved = shown.zip(at_start).is_some_and(|((a, shown), now)| {
+                        !a.taken.contains(&loss)
+                            && approved_loss(shown, now, &a.watch, a.watch.moves(), &loss)
+                    });
+                    (loss, approved)
+                })
+                .collect();
             // A quiet day since the last counted change of a side and mount
             // ends its count before this step's is added (R1, option (b)).
             // Not while a confirmation's plan runs: a pause already asking
             // never runs out (R1, the quiet day).
-            let quiet: Vec<(bool, String)> = changed
+            let quiet: BTreeSet<(bool, String)> = losses
                 .iter()
-                .filter(|(key, n)| {
-                    *n > 0 && dev.mass.approval.is_none() && self.quiet_day_since(dev, key, now)
-                })
-                .map(|(key, _)| key.clone())
+                .map(|(loss, _)| (loss.side == "hearth", loss.mount.clone()))
+                .filter(|key| dev.mass.approval.is_none() && self.quiet_day_since(dev, key, now))
                 .collect();
             if quiet
                 .iter()
@@ -2912,15 +3045,18 @@ impl World {
                 for key in &quiet {
                     d.mass.counted.remove(key);
                 }
-                let counted = match &mut d.mass.approval {
-                    Some(approval) => &mut approval.counted,
-                    None => &mut d.mass.counted,
-                };
-                for (key, n) in changed {
-                    if n > 0 {
-                        d.mass.last_change.insert(key.clone(), now);
-                        *counted.entry(key).or_insert(0) += n;
-                    }
+                for (loss, approved) in losses {
+                    let key = (loss.side == "hearth", loss.mount.clone());
+                    d.mass.last_change.insert(key.clone(), now);
+                    let counted = match &mut d.mass.approval {
+                        Some(a) if approved => {
+                            a.taken.insert(loss);
+                            &mut a.approved
+                        }
+                        Some(a) => &mut a.afresh,
+                        None => &mut d.mass.counted,
+                    };
+                    *counted.entry(key).or_insert(0) += 1;
                 }
             }
         }
@@ -4198,14 +4334,21 @@ fn moved_shape(now: &IdTree, outcome: &IdTree) -> IdTree {
     kept
 }
 
+/// A count of files deleted or overwritten per side (`true`: Hearth) and
+/// mount.
+type MassCounts = BTreeMap<(bool, String), usize>;
+
+/// Moves on a disk, each `(from, to)`, in the order made.
+type DiskMoves = Vec<(String, String)>;
+
 /// What the stand-in's mass-change guard holds for a device (3.11, R1,
-/// R1W).
+/// R1W, MQ12).
 #[derive(Debug, Clone, Default)]
 struct MassGuard {
-    /// Files deleted or overwritten per side (`true`: Hearth) and mount
-    /// since the last confirmation that named that mount and side, or
-    /// since the run's start.
-    counted: BTreeMap<(bool, String), usize>,
+    /// Files deleted or overwritten per side and mount since the last
+    /// confirmation that named that mount and side, or since the run's
+    /// start. Empty while an approval runs: it holds them then.
+    counted: MassCounts,
     /// The plan a confirmation approved, while it runs.
     approval: Option<MassApproval>,
     /// Per side and mount, Hearth's clock at the last counted change there
@@ -4214,13 +4357,57 @@ struct MassGuard {
     last_change: BTreeMap<(bool, String), i64>,
 }
 
-/// A plan a confirmation approved, while it runs (3.11, R1W): the
-/// synced tree when it was confirmed (the denominator of the pause it
-/// answered) and what it deleted or overwrote so far.
+/// A plan a confirmation approved, while it runs (3.11, R1W, and the
+/// lead's ruling MQ12: the items the pause showed, while unchanged).
 #[derive(Debug, Clone)]
 struct MassApproval {
+    /// The synced tree when it was confirmed: the denominator of the
+    /// pause it answered.
     base: IdTree,
-    counted: BTreeMap<(bool, String), usize>,
+    /// The trace's snapshot before the confirmation: what the pause
+    /// showed, Hearth and the disk (`check::approved_loss` reads it).
+    shown: Snapshot,
+    /// The counts when the confirmation was given.
+    counted_before: MassCounts,
+    /// What the approved plan deleted or overwrote so far.
+    approved: MassCounts,
+    /// What was deleted or overwritten since outside the approved plan,
+    /// or of an approved item that changed since: counted afresh.
+    afresh: MassCounts,
+    /// The approved items already let through: each lets one loss go.
+    taken: BTreeSet<Loss>,
+    /// What changed since other than by this engine, and the moves that
+    /// place an item where the pause showed it (`check::ApprovalWatch`).
+    watch: ApprovalWatch,
+}
+
+impl MassApproval {
+    /// The counts the approval stands at, with `approved` and `afresh`
+    /// more to come, where `named` are the mounts and sides its pause
+    /// named (R1W, as the checker reads them): a named one counts afresh
+    /// from the confirmation; every other runs on from before it, with
+    /// the approved files in it.
+    fn standing(
+        &self,
+        named: &[(bool, String)],
+        approved: &MassCounts,
+        afresh: &MassCounts,
+    ) -> MassCounts {
+        let mut out = MassCounts::new();
+        for counts in [&self.counted_before, &self.approved, approved] {
+            for (key, n) in counts {
+                if !named.contains(key) {
+                    *out.entry(key.clone()).or_insert(0) += n;
+                }
+            }
+        }
+        for counts in [&self.afresh, afresh] {
+            for (key, n) in counts {
+                *out.entry(key.clone()).or_insert(0) += n;
+            }
+        }
+        out
+    }
 }
 
 /// The original disk of a replaced root, as it was (see

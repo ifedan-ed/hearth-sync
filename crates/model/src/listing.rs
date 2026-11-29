@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use crate::name::{Volume, device_refuses, hearth_refuses_local, name_key};
 use crate::reconcile::perms;
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
-use crate::trace::{DeviceView, Event, ListedAt, ServerView, Snapshot};
+use crate::trace::{DeviceView, Event, ListedAt, RootState, ServerView, Snapshot};
 use crate::tree::{EntryId, Hash, PathTree, base_name, is_within, nfc_path, parent_path};
 
 /// A reason code, read.
@@ -1109,11 +1109,37 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
 /// another Hearth path (another spelling, or a pair), or one the device
 /// keeps for itself, listed (R6: "If something else on Hearth later
 /// wants that name, it is listed as a name clash and waits").
+///
+/// An entry of Hearth's that stands for an item the device synced and
+/// its person has since taken off the disk holds no name there: the
+/// device's delete of it is on its way, and the clash ended with the
+/// person's act, whichever the engine sends first (the lead's ruling
+/// MR-E41, the simulator's seed 43: Desk's person deleted the Kelvin-sign
+/// file, and Hearth's `kk` stepped aside by 3.5's creation rule before
+/// that delete reached Hearth). Not while the root is away: a missing
+/// root is no person's delete (I6).
 fn hearth_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
     let key = name_key(facts.volume, base_name(path));
     let folder = parent_path(path);
+    let taken_off_the_disk = |q: &str| {
+        facts.device.root == RootState::Present
+            && facts
+                .server
+                .tree
+                .id_at(q)
+                .is_some_and(|id| facts.device.synced.path_of(id).is_some())
+            && !facts
+                .device
+                .tree
+                .entries
+                .keys()
+                .any(|p| all.to_hearth(p) == q)
+    };
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
-        q != path && parent_path(q) == folder && name_key(facts.volume, base_name(q)) == key
+        q != path
+            && parent_path(q) == folder
+            && name_key(facts.volume, base_name(q)) == key
+            && !taken_off_the_disk(q)
     });
     let on_device = facts.device.tree.entries.keys().any(|q| {
         let stands_for = all.to_hearth(q);

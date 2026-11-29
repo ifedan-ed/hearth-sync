@@ -1243,12 +1243,14 @@ fn seed_219_a_stale_copy_elsewhere_does_not_keep_a_lost_file_alive() {
 /// another device, paused for a mass change, still held its copies.
 ///
 /// The last `confirm "Lap"` was added with the review of 2026-11-28
-/// (findings 7 and 8): Lap's confirmation of its replaced root approves
-/// no mass change, and Desk's confirmed delete of 51 files is new input
-/// for Lap, so Lap's mirror of it is a burst of its own that pauses and
-/// waits for its person, who answers it. Without that answer the run
-/// ends with Lap paused, which the runner rule reports; the checks of
-/// the run are otherwise as before.
+/// (finding 8): Lap's confirmation of its replaced root approves no mass
+/// change, so Lap's mirror of Desk's confirmed delete of 51 files is a
+/// burst of its own that pauses and waits for its person, who answers
+/// it. (The lead's ruling MQ12 changes nothing here: Lap holds no
+/// approval, and the files its pause asks about were deleted on Hearth
+/// after anything Lap confirmed.) Without that answer the run ends with
+/// Lap paused, which the runner rule reports; the checks of the run are
+/// otherwise as before.
 #[test]
 fn seed_3588_files_renamed_out_of_sync_and_then_lost_with_their_root() {
     let mut ops = String::from(
@@ -5645,7 +5647,10 @@ fn review2_finding_6_mq10_one_copy_per_losing_version() {
 /// that write caused. A and B pause and are confirmed; A deletes its 60
 /// home files on Hearth, B its 60 Team files; A then takes B's 60 Team
 /// deletes off its disk without a pause. That is a burst the person was
-/// never shown: reported now as it is after a settled point.
+/// never shown: reported, inside the approval as after a settled point.
+/// Since the lead's ruling MQ12 the approval no longer ends at B's write;
+/// the Team files are reported because Hearth's entries for them changed
+/// after A's confirmation, so they are no items A's pause showed.
 // A hand-made trace of two devices and some 190 steps, written out once
 // in the order it happens; split, it would only be harder to follow.
 #[allow(clippy::too_many_lines)]
@@ -5865,7 +5870,7 @@ fn approval_and_another_devices_write(settle_between: bool) -> Trace {
 }
 
 #[test]
-fn review2_finding_7_an_approval_ends_at_another_devices_write() {
+fn review2_finding_7_another_devices_burst_is_no_part_of_an_approval() {
     let cfg = CheckConfig::plan_defaults();
     for settle_between in [false, true] {
         let found: Vec<Violation> = hearth_sync_model::check::check_mass_change(
@@ -6339,6 +6344,88 @@ fn sim_seed_43_companion_while_the_clash_holds_the_item_waits() {
     );
 }
 
+/// The simulator's seed 43 once more (the lead's ruling MR-E41, which
+/// stands): the simulator's engine moved Hearth's `kk` aside before it
+/// sent the delete of the Kelvin-sign file, its listing still on the
+/// record, and I10 reported the move. `listing::hearth_item_clashes`
+/// counted Hearth's `K\u{212a}` as the clashing item while Desk's delete
+/// of it was on its way; the clash ended with the person's delete, and
+/// an entry the device synced and its person took off the disk holds no
+/// name there. And the folder `kk` went up in a later run of Desk's
+/// engine, with the listing still on the record at the end of this one:
+/// a listing whose reason ended holds nothing, on the record or not
+/// (`touched_listed_items`). Here the stand-in's run with those two steps
+/// in the simulator's order, the listing kept until the commit, and the
+/// engine's run ended after the move (a web act that changed nothing).
+/// The companion above (Desk still holds the file) is still reported.
+#[test]
+fn sim_seed_43_the_clash_ends_at_the_persons_delete_whatever_is_sent_first() {
+    use hearth_sync_model::scenario::{Act, Side};
+    use hearth_sync_model::trace::{EngineAction, Request, RequestKind, Step, Write, WriteOp};
+    let mut t = run(
+        &Scenario::parse(SEED_E41).expect("the scenario"),
+        Mutant::None,
+    );
+    let write_at = |t: &Trace, want: fn(&WriteOp) -> bool| {
+        t.steps
+            .iter()
+            .position(|s| {
+                matches!(&s.event, Event::Engine {
+                    action: EngineAction::Request(Request {
+                        kind: RequestKind::Write(Write { op, .. }),
+                        ..
+                    }),
+                    ..
+                } if want(op))
+            })
+            .expect("the write")
+    };
+    let delete = write_at(&t, |op| matches!(op, WriteOp::DeleteFile));
+    let aside = write_at(&t, |op| matches!(op, WriteOp::Move(_)));
+    assert_eq!(aside, delete + 1, "the stand-in sends the delete first");
+    let before = t.before(delete).clone();
+    let listed = before.devices["Desk"].listed.clone();
+    assert!(!listed.is_empty(), "Hearth's kk is listed");
+    let after_both = t.steps[aside].after.clone();
+    let (delete_step, aside_step) = (t.steps[delete].clone(), t.steps[aside].clone());
+    // The move first: Hearth as before with `kk` aside, Desk's listing on.
+    let mut moved = before.clone();
+    moved.server.tree = edited(&before.server.tree, |tree| {
+        for (p, k) in &after_both.server.tree.entries {
+            if p.starts_with("kk (conflict") {
+                tree.entries.insert(p.clone(), k.clone());
+                tree.ids
+                    .insert(p.clone(), after_both.server.tree.id_at(p).expect("id"));
+            }
+        }
+        tree.entries.remove("kk");
+        tree.ids.remove("kk");
+    });
+    let mut deleted = after_both;
+    if let Some(d) = deleted.devices.get_mut("Desk") {
+        d.listed.clone_from(&listed);
+    }
+    t.steps[delete] = Step::new(aside_step.event, moved.clone());
+    t.steps[aside] = Step::new(delete_step.event, deleted);
+    // Desk's engine run ends after the move.
+    t.steps.insert(
+        aside,
+        Step::new(
+            Event::Person {
+                side: Side::Web,
+                act: Act::Mkdir { path: "kk".into() },
+                applied: false,
+            },
+            moved,
+        ),
+    );
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+        "{}",
+        all_found(&t)
+    );
+}
+
 /// Seed 3430 (I3 reported wrongly; a checker fault of plan 4.3's rule).
 /// Hearth refuses writes at `d1/n2`; Lap's person moves it into Team and
 /// deletes it there, and then moves `d1` into Team too. The rows moved
@@ -6638,4 +6725,419 @@ fn words_seed_67_a_root_back_ends_a_pending_vanish() {
         } if n.contains("the root went"))),
         "the root went after its root-back"
     );
+}
+
+/// How many times device `name` pauses for a mass change in `t`.
+fn mass_pauses(t: &Trace, name: &str) -> usize {
+    let paused =
+        |s: &Snapshot| s.device(name).and_then(|d| d.paused.as_deref()) == Some("mass_change");
+    (0..t.steps.len())
+        .filter(|i| !paused(t.before(*i)) && paused(&t.steps[*i].after))
+        .count()
+}
+
+/// Whether the checkers report a mass change past the line unasked.
+fn unasked_burst(t: &Trace) -> bool {
+    check_trace(t, &CheckConfig::plan_defaults())
+        .iter()
+        .any(|v| v.guarantee == Guarantee::MassChange && v.expected.contains("a pause before"))
+}
+
+/// The simulator's quick seed 61 (3.11 reported on its runner; the lead's
+/// ruling MQ12). The web deletes `d6` and its 51 files; every device
+/// pauses; Lap's person makes `f7.txt`; each device is confirmed. On the
+/// simulator Lap's upload of `f7.txt` reached Hearth between Desk's
+/// confirmation and Desk's deletes, and the checker ended Desk's approval
+/// at that write (finding 7's rule), so the 51 deletes the person had
+/// approved counted afresh. MQ12: the approval stays valid through
+/// unrelated writes, another device's upload of a new file among them.
+/// Fixed in `check::check_mass_change` (`approved_loss`) and the stand-in.
+#[test]
+fn seed_61_an_approval_outlives_another_devices_upload() {
+    let mut ops = String::from("web mkdir \"d6\"\n");
+    for i in (0..=4).chain(7..=52) {
+        let _ = writeln!(ops, "web create \"d6/m{i}.txt\" c{}", i + 5);
+    }
+    let header = "device \"Lap\" ext4 +3600\n\
+                  device \"Desk\" ntfs +3600\n\
+                  device \"Phone-1\" ext4 +0";
+    // The seed as the simulator found it.
+    passes(
+        header,
+        &format!(
+            "{ops}settle\nweb delete \"d6\"\n\"Lap\" create \"f7.txt\" c65\n\
+             confirm \"Desk\"\nconfirm \"Phone-1\"\nconfirm \"Lap\""
+        ),
+    );
+    // In the simulator's order: Desk is away when it is confirmed, so
+    // Lap's upload reaches Hearth before Desk's deletes. Desk pauses once.
+    let sc = scenario(
+        header,
+        &format!(
+            "{ops}settle\nweb delete \"d6\"\n\"Lap\" create \"f7.txt\" c65\n\
+             fault \"Desk\" offline\nconfirm \"Desk\"\nconfirm \"Phone-1\"\nconfirm \"Lap\"\n\
+             fault \"Desk\" online\nsettle"
+        ),
+    );
+    let t = run(&sc, Mutant::None);
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "Desk"), 1, "{}", all_found(&t));
+    let upload = t
+        .steps
+        .iter()
+        .position(|s| s.after.server.tree.entries.contains_key("f7.txt"))
+        .expect("f7.txt reaches Hearth");
+    let holds = |s: &Snapshot| {
+        s.device("Desk")
+            .is_some_and(|d| d.tree.entries.contains_key("d6/m0.txt"))
+    };
+    let desk_deletes = (0..t.steps.len())
+        .find(|i| holds(t.before(*i)) && !holds(&t.steps[*i].after))
+        .expect("Desk deletes");
+    assert!(upload < desk_deletes, "the upload comes between");
+}
+
+/// The lead's ruling MQ12, with seed 61: a removal outside the approved
+/// plan counts afresh. Sixty files in `d` and sixty in `e`; the web
+/// deletes `d`, A pauses and is confirmed while away; the web then
+/// deletes `e`. Back, A deletes `d`'s files as approved and must pause
+/// again for `e`'s. The companion: an engine that takes the confirmation
+/// as a standing answer deletes `e`'s unasked, and that is reported.
+#[test]
+fn mq12_a_burst_outside_the_approved_plan_pauses() {
+    let mut ops = String::from("web mkdir \"d\"\nweb mkdir \"e\"\n");
+    for i in 0..60 {
+        let _ = writeln!(
+            ops,
+            "web create \"d/f{i}\" a{i}\nweb create \"e/f{i}\" b{i}"
+        );
+    }
+    ops.push_str(
+        "settle\nweb delete \"d\"\nfault \"A\" offline\nconfirm \"A\"\nweb delete \"e\"\n\
+         fault \"A\" online\nconfirm \"A\"\nsettle",
+    );
+    let sc = scenario("device \"A\" ext4 +0", &ops);
+    let t = run(&sc, Mutant::None);
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "A"), 2, "{}", all_found(&t));
+    assert!(unasked_burst(&run(&sc, Mutant::TakesConfirmationAhead)));
+}
+
+/// The lead's ruling MQ12: an approved item whose content changed after
+/// the confirmation is a new decision, and counts afresh. Sixty files are
+/// edited, on the web or by A's person, and A pauses for sixty overwrites;
+/// it is confirmed while away, and the same sixty are edited once more.
+/// Back, A's overwrites are of contents its pause never showed: A pauses
+/// again. Without the second edit the approval lets them go with no
+/// second pause; and an engine that lets the second round go on the old
+/// approval is reported.
+#[test]
+fn mq12_an_approved_item_edited_before_its_overwrite_counts_afresh() {
+    for side in ["web", "\"A\""] {
+        for edited_again in [true, false] {
+            let mut ops = String::new();
+            for i in 0..60 {
+                let _ = writeln!(ops, "web create \"f{i}\" a{i}");
+            }
+            // A is away while the sixty are edited, so that its pause asks
+            // about all of them at once.
+            ops.push_str("settle\nfault \"A\" offline\n");
+            for i in 0..60 {
+                let _ = writeln!(ops, "{side} edit \"f{i}\" b{i}");
+            }
+            ops.push_str("fault \"A\" online\nfault \"A\" offline\nconfirm \"A\"\n");
+            if edited_again {
+                for i in 0..60 {
+                    let _ = writeln!(ops, "{side} edit \"f{i}\" c{i}");
+                }
+            }
+            ops.push_str("fault \"A\" online\nconfirm \"A\"\nsettle");
+            let sc = scenario("device \"A\" ext4 +0", &ops);
+            let t = run(&sc, Mutant::None);
+            let what = format!("{side}, edited again: {edited_again}");
+            assert!(
+                check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+                "{what}\n{}",
+                all_found(&t)
+            );
+            assert_eq!(
+                mass_pauses(&t, "A"),
+                if edited_again { 2 } else { 1 },
+                "{what}\n{}",
+                all_found(&t)
+            );
+            if edited_again {
+                assert!(
+                    unasked_burst(&run(&sc, Mutant::TakesConfirmationAhead)),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// Seed 1544 (I3 reported wrongly; a checker fault of plan 4.3's rule,
+/// older than MQ12: it fails on 688d25e too). Offline, Lap's person
+/// deletes `d1/n2`, makes a new file at that name and moves `d1` into
+/// Team. The rule took the row `d1/n2` as moved with its folder because
+/// a file stands at its path, but that file is a new item; the old
+/// entry's delete is the person's. A row whose item the person deleted
+/// or retyped since the last settled point moves nowhere
+/// (`check_moves_between_mounts`). The companion: without the delete and
+/// the new file, Lap's delete of the moved entry is still reported.
+const SEED_1544: &str = r#"hearth-sync-scenario 2
+seed 1544
+device "Lap" fat +0
+mount "Team" trash=no versions=no perms=1 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "d1/n2" c1
+fault "Lap" offline
+"Lap" delete "d1/n2"
+"Lap" create "d1/n2" c73
+"Lap" rename "d1" "Team/d1"
+settle
+"#;
+
+#[test]
+fn seed_1544_a_file_made_again_at_a_deleted_name_did_not_move_with_its_folder() {
+    passes_text(SEED_1544);
+}
+
+#[test]
+fn seed_1544_companion_a_moved_entry_deleted_on_hearth_is_reported() {
+    use hearth_sync_model::trace::{
+        Condition, EngineAction, Outcome, Request, RequestKind, Step, Write, WriteOp,
+    };
+    let text = SEED_1544.replace(
+        "\"Lap\" delete \"d1/n2\"\n\"Lap\" create \"d1/n2\" c73\n",
+        "",
+    );
+    let mut t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let rename = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Person { applied: true, .. })
+                && s.after.devices["Lap"]
+                    .tree
+                    .entries
+                    .contains_key("Team/d1/n2")
+        })
+        .expect("the rename");
+    let before = t.steps[rename].after.clone();
+    let id = before.server.tree.id_at("d1/n2").expect("the entry");
+    let mut after = before.clone();
+    after.server.tree = edited(&before.server.tree, |tree| {
+        tree.entries.remove("d1/n2");
+        tree.ids.remove("d1/n2");
+    });
+    t.steps.truncate(rename + 1);
+    t.steps.push(Step::new(
+        Event::Engine {
+            device: "Lap".into(),
+            action: EngineAction::Request(Request {
+                kind: RequestKind::Write(Write {
+                    op: WriteOp::DeleteFile,
+                    path: "d1/n2".into(),
+                    entry: Some(id),
+                    condition: Some(Condition::Version("c1".into())),
+                    before: Some("c1".into()),
+                    epochs: None,
+                }),
+                outcome: Outcome::Done,
+            }),
+        },
+        after,
+    ));
+    assert!(
+        reported(&t, Guarantee::I3, "one move by id"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Seed 963 (the runner rule and 3.11 reported, in the work on the lead's
+/// ruling MQ12 before it was committed): Lap's person moved `d5` into
+/// `d2` while Desk's moved it to `d7`; Lap paused, was confirmed, and its
+/// round sent its person's move up and then took off the disk the files
+/// its plan held. The approval read Hearth's entries as changed since the
+/// pause by that very move, and Lap paused again after every
+/// confirmation. "Changed since" is changed by anyone but the device's
+/// own engine (`check::ApprovalWatch`), and a synced row is found
+/// through the person's moves on the disk.
+const SEED_963: &str = r#"hearth-sync-scenario 2
+seed 963
+device "Lap" ntfs +19800
+device "Desk" ext4 -18000
+device "Phone-1" hfsplus +46800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/f3.txt" c1
+web create "d2/f4.txt" c2
+settle
+"Lap" edit "d2/f4.txt" c3
+fault "Lap" crash 4
+"Lap" edit "d2/f4.txt" c4
+admin refuse "d2/f4.txt" forbidden
+web mkdir "d5"
+web create "d5/m0.txt" c5
+web create "d5/m1.txt" c6
+web create "d5/m2.txt" c7
+web create "d5/m3.txt" c8
+web create "d5/m4.txt" c9
+web create "d5/m5.txt" c10
+web create "d5/m6.txt" c11
+web create "d5/m7.txt" c12
+web create "d5/m8.txt" c13
+web create "d5/m9.txt" c14
+web create "d5/m10.txt" c15
+web create "d5/m11.txt" c16
+web create "d5/m12.txt" c17
+web create "d5/m13.txt" c18
+web create "d5/m14.txt" c19
+web create "d5/m15.txt" c20
+web create "d5/m16.txt" c21
+web create "d5/m17.txt" c22
+web create "d5/m18.txt" c23
+web create "d5/m19.txt" c24
+web create "d5/m20.txt" c25
+web create "d5/m21.txt" c26
+web create "d5/m22.txt" c27
+web create "d5/m23.txt" c28
+web create "d5/m24.txt" c29
+web create "d5/m25.txt" c30
+web create "d5/m26.txt" c31
+web create "d5/m27.txt" c32
+web create "d5/m28.txt" c33
+web create "d5/m29.txt" c34
+web create "d5/m30.txt" c35
+web create "d5/m31.txt" c36
+web create "d5/m32.txt" c37
+web create "d5/m33.txt" c38
+web create "d5/m34.txt" c39
+web create "d5/m35.txt" c40
+web create "d5/m36.txt" c41
+web create "d5/m37.txt" c42
+web create "d5/m38.txt" c43
+web create "d5/m39.txt" c44
+web create "d5/m40.txt" c45
+web create "d5/m41.txt" c46
+web create "d5/m42.txt" c47
+web create "d5/m43.txt" c48
+web create "d5/m44.txt" c49
+web create "d5/m45.txt" c50
+web create "d5/m46.txt" c51
+web create "d5/m47.txt" c52
+web create "d5/m48.txt" c53
+web create "d5/m49.txt" c54
+web create "d5/m50.txt" c55
+web create "d5/m51.txt" c56
+web create "d5/m52.txt" c57
+web create "d5/m53.txt" c58
+web create "d5/m54.txt" c59
+web create "d5/m55.txt" c60
+web create "d5/m56.txt" c61
+web create "d5/m57.txt" c62
+web create "d5/m58.txt" c63
+web create "d5/m59.txt" c64
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Phone-1" offline
+web edit "d5/m0.txt" c65
+web edit "d5/m1.txt" c66
+web edit "d5/m2.txt" c67
+web edit "d5/m3.txt" c68
+web edit "d5/m4.txt" c69
+web edit "d5/m5.txt" c70
+web edit "d5/m6.txt" c71
+web edit "d5/m7.txt" c72
+web edit "d5/m8.txt" c73
+web edit "d5/m9.txt" c74
+web edit "d5/m10.txt" c75
+web edit "d5/m11.txt" c76
+web edit "d5/m12.txt" c77
+web edit "d5/m13.txt" c78
+web edit "d5/m14.txt" c79
+web edit "d5/m15.txt" c80
+web edit "d5/m16.txt" c81
+web edit "d5/m17.txt" c82
+web edit "d5/m18.txt" c83
+web edit "d5/m19.txt" c84
+web edit "d5/m20.txt" c85
+web edit "d5/m21.txt" c86
+web edit "d5/m22.txt" c87
+web edit "d5/m23.txt" c88
+web edit "d5/m24.txt" c89
+web edit "d5/m25.txt" c90
+web edit "d5/m26.txt" c91
+web edit "d5/m27.txt" c92
+web edit "d5/m28.txt" c93
+web edit "d5/m29.txt" c94
+web edit "d5/m30.txt" c95
+web edit "d5/m31.txt" c96
+web edit "d5/m32.txt" c97
+web edit "d5/m33.txt" c98
+web edit "d5/m34.txt" c99
+web edit "d5/m35.txt" c100
+web edit "d5/m36.txt" c101
+web edit "d5/m37.txt" c102
+web edit "d5/m38.txt" c103
+web edit "d5/m39.txt" c104
+web edit "d5/m40.txt" c105
+web edit "d5/m41.txt" c106
+web edit "d5/m42.txt" c107
+web edit "d5/m43.txt" c108
+web edit "d5/m44.txt" c109
+web edit "d5/m45.txt" c110
+web edit "d5/m46.txt" c111
+web edit "d5/m47.txt" c112
+web edit "d5/m48.txt" c113
+web edit "d5/m49.txt" c114
+web edit "d5/m50.txt" c115
+web edit "d5/m51.txt" c116
+web edit "d5/m52.txt" c117
+web edit "d5/m53.txt" c118
+web edit "d5/m54.txt" c119
+web edit "d5/m55.txt" c120
+web edit "d5/m56.txt" c121
+web edit "d5/m57.txt" c122
+web edit "d5/m58.txt" c123
+web edit "d5/m59.txt" c124
+fault "Phone-1" online
+fault "Desk" network-change
+"Lap" rename "d5" "d2/d6"
+"Desk" rename "d5" "d7"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+"#;
+
+#[test]
+fn seed_963_an_engines_own_writes_change_no_approved_item() {
+    passes_text(SEED_963);
 }
