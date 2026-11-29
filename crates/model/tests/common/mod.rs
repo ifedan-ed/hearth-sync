@@ -1745,16 +1745,21 @@ impl World {
     /// finds the new content and puts the file back at its name. The
     /// round then ends unfinished, so the next one meets the person's
     /// edit (row B, an edit beats a delete; a conflict copy against a
-    /// download). Only a file whose content Hearth holds or kept is
-    /// taken: the program's write overwrites it, and the stand-in loses
-    /// nothing of its own that way. Whether the fault fired.
+    /// download). Only a file whose content Hearth holds, or kept of that
+    /// very entry, is taken (I1's places; seed 2491: a content Hearth kept
+    /// of another entry, a copy, is none of them): the program's write
+    /// overwrites it, and the stand-in loses nothing of its own that way.
+    /// Whether the fault fired.
     fn edit_after_rename(&mut self, name: &str, dev: &Dev, s: &Settled) -> bool {
         let Some((n, content)) = dev.edit_after_rename.clone() else {
             return false;
         };
-        let safe = |h: &Hash| {
+        let safe = |id: NodeId, h: &Hash| {
             self.server.nodes.values().any(|n| n.kind.hash() == Some(h))
-                || self.kept.values().any(|k| k.contains(h))
+                || self
+                    .kept
+                    .get(&dev.entry_of(id))
+                    .is_some_and(|k| k.contains(h))
         };
         // The round's moves to a temporary name, in the order of ids.
         let moved: Vec<(NodeId, Node)> = dev
@@ -1762,7 +1767,7 @@ impl World {
             .nodes
             .iter()
             .filter(|(id, node)| {
-                node.kind.hash().is_some_and(&safe)
+                node.kind.hash().is_some_and(|h| safe(**id, h))
                     && s.device
                         .get(**id)
                         .is_none_or(|out| !out.kind.same_content(&node.kind))

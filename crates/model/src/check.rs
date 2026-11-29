@@ -890,6 +890,9 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
     // the rest of the run): what a runner shows entering their trash is
     // in no trash at all, and keeps nothing.
     let mut without_trash: BTreeSet<String> = BTreeSet::new();
+    // Per device, the content of a program's write set to fire under a
+    // temporary name (`fault <device> edit-after-rename`), until it does.
+    let mut program_writes: BTreeMap<String, Hash> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
         match &step.event {
@@ -904,7 +907,10 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
             Event::Fault {
                 device,
                 fault: FaultOp::EditAfterRename(_, content),
-            } => ever.note_written(device, content),
+            } => {
+                ever.note_written(device, content);
+                program_writes.insert(device.clone(), content.clone());
+            }
             Event::Admin(AdminOp::BackendEdit { path, .. }) => {
                 let path = nfc_path(path);
                 if let Some(id) = before.server.tree.id_at(&path)
@@ -931,6 +937,7 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
             _ => {}
         }
         if let Some(dev) = engine_device(&step.event) {
+            let by_program = overwritten_by_program(&mut program_writes, before, &step.after, dev);
             let judged = Removal {
                 trace,
                 step: i,
@@ -939,10 +946,12 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
                 backend: &backend,
                 removable: &removable,
                 has_trash: !without_trash.contains(dev),
+                by_program: by_program.as_ref(),
             };
             let judged = judged.left_the_device();
             out.extend(judged.violations);
             let mut excused: BTreeSet<Hash> = judged.removed_by_person;
+            excused.extend(by_program);
             excused.extend(judged.accepted.iter().map(|c| c.content.clone()));
             accepted.extend(judged.accepted);
             if !is_final_write(&step.event, &before.server) {
@@ -964,6 +973,35 @@ fn judge_i1(trace: &Trace) -> (Vec<Violation>, Vec<OutsideChange>) {
         ever.note(&step.after);
     }
     (out, accepted)
+}
+
+/// The content a program's write overwrote at this engine step of
+/// `device`, where it fired (`fault <device> edit-after-rename`, the
+/// simulator's MR-EAR): the step at which the fault's content first
+/// enters the device's temporary place is the engine's move of a file to
+/// its temporary name with the program's write into it (3.7 step 4), and
+/// the one content the disk lost in that step, now under no temporary
+/// name, was written over by the program, not removed by the engine
+/// (I1 holds the engine). The trace has no step of the program's own;
+/// this is the one step it can be. The fault is spent once it fired.
+fn overwritten_by_program(
+    armed: &mut BTreeMap<String, Hash>,
+    before: &Snapshot,
+    after: &Snapshot,
+    device: &str,
+) -> Option<Hash> {
+    let content = armed.get(device)?;
+    let (b, a) = (before.device(device)?, after.device(device)?);
+    if !a.temporary.contains(content) || b.temporary.contains(content) {
+        return None;
+    }
+    let lost = disk_losses(&b.tree, &a.tree);
+    let overwritten = match lost.as_slice() {
+        [(_, h)] if h != content && !a.temporary.contains(h) => Some(h.clone()),
+        _ => None,
+    };
+    armed.remove(device);
+    overwritten
 }
 
 /// What the person's "Remove" on `path` answers, judged on the device's
@@ -1010,6 +1048,9 @@ struct Removal<'a> {
     removable: &'a BTreeSet<(String, String, Hash)>,
     /// Whether the device's computer has a trash (no `no-trash` fault).
     has_trash: bool,
+    /// The content a program's write overwrote at this step, if it fired
+    /// here ([`overwritten_by_program`]).
+    by_program: Option<&'a Hash>,
 }
 
 impl Removal<'_> {
@@ -1029,7 +1070,7 @@ impl Removal<'_> {
             .map(|spec| spec.volume);
         let now = device_places(a, self.device, self.ever);
         for h in device_places(b, self.device, self.ever) {
-            if now.contains(h) || after.server.tree.holds(h) {
+            if now.contains(h) || after.server.tree.holds(h) || self.by_program == Some(h) {
                 continue;
             }
             // The entries the device held this content for: its synced

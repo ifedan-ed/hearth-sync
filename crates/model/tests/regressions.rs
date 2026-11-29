@@ -7141,3 +7141,30 @@ settle
 fn seed_963_an_engines_own_writes_change_no_approved_item() {
     passes_text(SEED_963);
 }
+
+/// Seed 2491 (I1 reported; a stand-in fault in `edit_after_rename`). The
+/// web copies `d2/n3` to `d1/n4`; Phone-1's person makes `d1/n4` a
+/// folder (Hearth keeps `c1` of that entry); the operator deletes
+/// `d2/n3` on the backend. Phone-1 takes `d2/n3` off its disk, and the
+/// program's write under the temporary name overwrites its `c1`, which
+/// Hearth then held nowhere but in what it kept of the other entry. The
+/// stand-in takes for that fault only a file whose content Hearth holds,
+/// or kept of that very entry (I1's places).
+#[test]
+fn seed_2491_a_program_writes_only_into_a_file_hearth_keeps() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 2491
+device "Phone-1" hfsplus +46800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/n3" c1
+web copy "d2/n3" "d1/n4"
+fault "Phone-1" edit-after-rename 1 c4
+"Phone-1" retype "d1/n4" c5
+admin backend-delete "d2/n3"
+settle
+"#,
+    );
+}

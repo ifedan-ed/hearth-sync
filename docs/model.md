@@ -951,10 +951,12 @@ Of that review's notes these remain:
   only; the generator makes none.
 - A program's write under a temporary name (`edit-after-rename`)
   replaces the moved file's bytes in the same step as the engine's move,
-  as the simulator shows it. Where that file's content was nowhere else
-  (no file the stand-in takes: it takes only one Hearth holds or kept),
-  I1 would lay the loss at the engine's step; the trace has no step of
-  the program's own to tell them apart.
+  as the simulator shows it, and the trace has no step of the program's
+  own. I1 reads the step where the fault's content first enters the
+  temporary place as that write, and the one content the disk lost there
+  as overwritten by the program, not removed by the engine (the
+  simulator's MR-EAR; `check::overwritten_by_program`). A runner whose
+  engine loses a second file in that same step is judged for it.
 - `root-vanish-at` counts disk calls in the simulator and engine steps
   in the stand-in; the checkers read only the step where the root went.
 
