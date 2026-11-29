@@ -27,6 +27,8 @@ fn p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing() {
     w.remote.e2ee_required = true;
     w.fs.mkdir_all(&["Plain"]);
     w.fs.write(&["Plain", "secret.txt"], b"secret");
+    w.fs.mkdir_all(&["Plain", "deep"]);
+    w.fs.write(&["Plain", "deep", "inner.txt"], b"deep inside");
     w.fs.mkdir_all(&["a", "sub"]);
     w.fs.write(&["a", "sub", "inner.txt"], b"inner");
     w.fs.write(&["top.txt"], b"top");
@@ -35,6 +37,8 @@ fn p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing() {
     settle(&mut w, &mut e);
     let problems = e.observe().expect("observable").problems;
     let listed: Vec<_> = problems.iter().map(|p| (p.kind, p.path.clone())).collect();
+    // Listed once, as the folder: what it holds is held by that listing
+    // (the lead's ruling, as R6 and 3.14), never listed item by item.
     assert_eq!(
         listed,
         vec![(ProblemKind::Refused, "Plain".to_owned())],

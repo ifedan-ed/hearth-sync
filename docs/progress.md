@@ -491,6 +491,34 @@ for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
 
+## 2026-11-29 (night, after 8b843f3): E51, and the "listed once" ruling for (p) (core-fix)
+
+1. E51 (simulator, `rulings/q3-a-departed-share-back-at-another-place-
+   syncs-there` on sim-fix 4ee8fb3): when the share came back at
+   `Team (2)`, the old folder's nodes passed to the home mount (Q3), and
+   inside a folder shut out of sync the planner listed every local item
+   `not_selected`, as for a folder the person unselected. Nobody switched
+   syncing off there; R6 lists the folder once, as the folder. Now an
+   item below a shut-out folder listed `no_longer_shared` is that
+   listing's and is not listed itself (`Planner::inside_departed_folder`,
+   in `plan_unselected`). Regression
+   `q_rulings::e51_a_departed_folders_items_are_not_listed_not_selected`,
+   and `q3_a_departed_mount_back_at_another_place_is_synced_there` now
+   asserts the exact set of listings (`no_longer_shared` and home's
+   `Team` as `name_clash`, nothing else); both fail without the fix
+   (shown: `not_selected` on `Team/a.txt` and `Team/mine.txt`).
+2. The lead's ruling on (p): a folder refused `e2ee_required` is listed
+   once, as the folder, and what it holds is held by that listing. The
+   engine already did so (the folder's items wait for it, inside its
+   listing); `p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing`
+   now holds a file and a folder with a file inside, and asserts the
+   listing set exactly. No change to the engine.
+
+The proof on this commit: the core's 418 tests, the store's suite with
+the crash test (19 and 1), fmt and clippy as CI runs them: all pass; the
+30 properties and regressions at PROPTEST_CASES=20000 (release): all
+pass, 142.2 s.
+
 ## 2026-11-29 (late evening): the lead's rulings Q1 to Q3 (core-fix, after 2b41769)
 
 A separate commit on top of what the delta review reads (dc8b88e to

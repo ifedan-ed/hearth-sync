@@ -180,13 +180,55 @@ fn q3_a_departed_mount_back_at_another_place_is_synced_there() {
     assert!(w.fs.read_file(&["Team", "home.txt"]).is_none());
     assert!(w.remote.read_path(&["Team (2)", "mine.txt"]).is_none());
     assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
-    let l = listed(&e);
-    assert!(
-        l.contains(&(ProblemKind::MountGone, "Team".into())),
-        "{l:?}"
-    );
-    assert!(
-        l.iter().any(|(k, _)| *k == ProblemKind::NameClash),
-        "home's Team waits as a name clash: {l:?}"
+    // Exactly the old folder, once, and home's `Team` waiting on it (E51:
+    // the folder's items were listed `not_selected` besides).
+    let mut l = listed(&e);
+    l.sort();
+    let mut want = vec![
+        (ProblemKind::NameClash, "Team".to_owned()),
+        (ProblemKind::MountGone, "Team".to_owned()),
+    ];
+    want.sort();
+    assert_eq!(l, want);
+}
+
+/// E51 (the simulator, `rulings/q3-a-departed-share-back-at-another-place-
+/// syncs-there` on sim-fix 4ee8fb3): the departed share's folder, its
+/// nodes passed to home when the share came back at `Team (2)`, had its
+/// items listed `not_selected` besides its own `no_longer_shared`. Nobody
+/// switched syncing off there; R6 lists the folder once. The simulator's
+/// order: the person's file is read before home's `Team` and the return.
+#[test]
+fn e51_a_departed_folders_items_are_not_listed_not_selected() {
+    let (mut w, mut e) = setup(1707, VolumeRules::LINUX);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["Team", "a.txt"], b"a by ada");
+    settle(&mut w, &mut e);
+    w.remote.mount_mut("share:1").listed = false;
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.fs.write(&["Team", "mine.txt"], b"mine");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["Team", "home.txt"], b"home's own");
+    {
+        let m = w.remote.mount_mut("share:1");
+        m.listed = true;
+        m.path = "Team (2)".into();
+    }
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let mut l = listed(&e);
+    l.sort();
+    let mut want = vec![
+        (ProblemKind::NameClash, "Team".to_owned()),
+        (ProblemKind::MountGone, "Team".to_owned()),
+    ];
+    want.sort();
+    assert_eq!(l, want);
+    assert_eq!(
+        w.fs.read_file(&["Team (2)", "a.txt"]).as_deref(),
+        Some(&b"a by ada"[..])
     );
 }
