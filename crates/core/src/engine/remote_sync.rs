@@ -24,6 +24,9 @@
 //! - A base is marked "in Hearth's trash" only when a `trashed` marker
 //!   removes its entry (R37), and the mark goes when the entry comes back.
 //! - A mounts answer without the home mount changes nothing (R31).
+//! - A new instance the person confirmed forgets every mount row, but an
+//!   ask mount the person allowed stays allowed: the first mounts answer
+//!   of the new instance selects it again under its id (E49).
 //! - After `epoch`, `ahead`, `invalid` or an impossible answer, nothing
 //!   held of that mount from Hearth is used again (R22). An answer whose
 //!   epoch is not the mount's is never applied: it starts that resync.
@@ -40,6 +43,7 @@ use crate::failure::{Failure, StopReason, backoff_ms, classify_feed};
 use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
+use crate::view;
 use crate::tree::{
     Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
     RemoteRow, RowSource, Subject,
@@ -313,6 +317,15 @@ impl<S: Store> Engine<S> {
         let now = env.clock.now_ns();
         let held: Vec<MountRow> = self.store.mounts()?;
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
+        // E49: the ask mounts the person allowed before a new instance they
+        // confirmed. This answer uses them and they are dropped with it.
+        let allowed = match self.store.meta(MetaKey::AllowedMounts)? {
+            Some(v) => {
+                batch.push(Write::DelMeta(MetaKey::AllowedMounts));
+                decode_mount_ids(&v)
+            }
+            None => Vec::new(),
+        };
         let mut changed_storages = std::collections::BTreeSet::new();
         let mut infos = ans.mounts.clone();
         infos.sort_by(|a, b| a.id.cmp(&b.id));
@@ -358,7 +371,9 @@ impl<S: Store> Engine<S> {
                 }
                 None => {
                     changed_storages.insert(info.storage.clone());
-                    self.new_mount(info, kind, &path, is_home, &mut batch)?
+                    let mut m = self.new_mount(info, kind, &path, is_home, &mut batch)?;
+                    m.selected |= allowed.contains(&m.id);
+                    m
                 }
             };
             if same && row.has_left() {
@@ -454,6 +469,38 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The node of a folder already on the disk at a new mount's place
+    /// that holds nothing of Hearth's: the mount's root. After a new
+    /// instance the person confirmed (E49), every mount is read as new
+    /// while its folder is still on the disk with its local picture. The
+    /// scanner makes a folder it finds there the root only when the folder
+    /// is new to it, so without this the folder kept a node of its own: it
+    /// was planned as a new folder of the mount around it, made at the
+    /// mount's place in the person's own files, and the root waited for
+    /// its name for good. A folder held as another mount's root, or with a
+    /// picture from Hearth, is not taken.
+    fn folder_at_new_mount(&self, path: &[String]) -> EngineResult<Option<NodeId>> {
+        let root = match self.root {
+            Some(r) => r,
+            None => match self.store.meta(MetaKey::RootNode)? {
+                Some(v) => NodeId(v.parse().unwrap_or(0)),
+                None => return Ok(None),
+            },
+        };
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let Some(n) = view::local_node_at(&self.store, root, path, &self.cfg.volume)? else {
+            return Ok(None);
+        };
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(None);
+        };
+        let is_folder = rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+        let a_root = self.store.mounts()?.iter().any(|m| m.root_node == n);
+        Ok((is_folder && rec.remote.is_none() && rec.synced.is_none() && !a_root).then_some(n))
+    }
+
     /// The row of a mount the engine did not hold: listed from the start.
     fn new_mount(
         &mut self,
@@ -476,7 +523,10 @@ impl<S: Store> Engine<S> {
             // around it (overlapping shares, section 4): the same node.
             match self.store.node_by_remote(&info.root)? {
                 Some(n) => n,
-                None => self.alloc_node(),
+                None => match self.folder_at_new_mount(path)? {
+                    Some(n) => n,
+                    None => self.alloc_node(),
+                },
             }
         };
         let generation = self.new_generation();
@@ -1663,8 +1713,21 @@ impl<S: Store> Engine<S> {
             w.push(Write::DelSynced(n));
             w.push(Write::MarkDirty(n));
         }
+        // The person's yes to an ask mount stands across a new instance they
+        // confirmed (E49): it is kept, by mount id, until the new
+        // instance's first mounts answer is applied. Nothing else of the
+        // old mount rows is: the new instance's mounts are read as new.
+        let mut allowed = Vec::new();
         for m in self.store.mounts()? {
+            if m.prompt_ask && m.selected && !m.has_left() {
+                allowed.push(m.id.clone());
+            }
             w.push(Write::DelMount(m.id));
+        }
+        if allowed.is_empty() || new_instance.is_none() {
+            w.push(Write::DelMeta(MetaKey::AllowedMounts));
+        } else {
+            w.push(Write::PutMeta(MetaKey::AllowedMounts, encode_mount_ids(&allowed)));
         }
         for f in self.store.folder_lists()? {
             w.push(Write::DelFolderList(f.mount, f.folder));
@@ -1680,5 +1743,54 @@ impl<S: Store> Engine<S> {
         self.commit(w)?;
         self.mounts_stale = true;
         Ok(())
+    }
+}
+
+/// The ids of `MetaKey::AllowedMounts`: each id's bytes in hex, one per
+/// line, since a mount id is an opaque string (contract 1.4) that could hold
+/// any separator.
+fn encode_mount_ids(ids: &[MountId]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        for b in id.0.as_bytes() {
+            let _ = write!(out, "{b:02x}");
+        }
+    }
+    out
+}
+
+/// The ids `encode_mount_ids` wrote. A line that is not its hex form (a
+/// database another build wrote) names no mount and is skipped: the mount
+/// is then asked about again, the cautious side.
+fn decode_mount_ids(v: &str) -> Vec<MountId> {
+    v.lines()
+        .filter_map(|line| {
+            let bytes: Option<Vec<u8>> = (0..line.len())
+                .step_by(2)
+                .map(|i| line.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+                .collect();
+            String::from_utf8(bytes?).ok().map(MountId)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_mount_ids, encode_mount_ids};
+    use crate::ids::MountId;
+
+    /// Any id, one holding the separator included, comes back as it went.
+    #[test]
+    fn allowed_mount_ids_round_trip() {
+        let ids: Vec<MountId> = ["ext:1", "a\nb", "ü 9"]
+            .into_iter()
+            .map(|s| MountId(s.into()))
+            .collect();
+        assert_eq!(decode_mount_ids(&encode_mount_ids(&ids)), ids);
+        assert_eq!(decode_mount_ids("zz\n0"), Vec::<MountId>::new());
     }
 }

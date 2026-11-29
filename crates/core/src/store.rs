@@ -72,11 +72,19 @@ pub enum MetaKey {
     /// without it. Written before the first such write is sent; removed
     /// only with the instance (a new instance the person confirmed).
     EpochWrites,
+    /// The mounts Hearth said to ask about (`prompt: ask`) that the person
+    /// allowed, kept while a new instance the person confirmed is read for
+    /// the first time (E49): the old instance's mount rows are forgotten
+    /// with the rest of its history, and the person's yes stands across
+    /// it. Each id hex-encoded, one per line (ids are opaque, 1.4). Written
+    /// with the forgetting, removed by the first mounts answer applied
+    /// after it.
+    AllowedMounts,
 }
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 15] = [
+    pub const ALL: [MetaKey; 16] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::SessionTag,
@@ -92,6 +100,7 @@ impl MetaKey {
         MetaKey::IgnoreRules,
         MetaKey::RootNode,
         MetaKey::EpochWrites,
+        MetaKey::AllowedMounts,
     ];
 
     /// The key's name in the table.
@@ -113,6 +122,7 @@ impl MetaKey {
             MetaKey::IgnoreRules => "ignore_rules",
             MetaKey::RootNode => "root_node",
             MetaKey::EpochWrites => "epoch_writes",
+            MetaKey::AllowedMounts => "allowed_mounts",
         }
     }
 }

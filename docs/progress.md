@@ -21,6 +21,30 @@ Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
    `faults::e48_a_folder_the_web_retyped_holding_a_kept_edit_syncs` (ext4
    and NTFS rules; fails without the wake). The seed passes on sim-fix
    0649fec merged with this branch, with the model. No public change.
+2. E49 (simulator, seed e49-an-allowed-outside-mount-is-not-synced-after-a-
+   rebuilt-instance), by the lead's ruling: the person's yes to an ask
+   mount stands across a new instance they confirmed. The forgetting
+   dropped every mount row, the choice with it, and the mount was never
+   synced again, with no question. Now the allowed ask mounts' ids are
+   kept (`MetaKey::AllowedMounts`, new, stored as `allowed_mounts`; no
+   schema change) until the first mounts answer after it, which selects
+   them again. The test found a second fault under it, for every mount but
+   home: the mount's folder, still on the disk with its local picture, kept
+   a node of its own; it was planned as a new folder of the person's own
+   files at the mount's place, and the new root waited for its name,
+   `Stuck`. A new mount's root is now the folder at its place when that
+   folder holds nothing of Hearth's and is no other mount's root
+   (`Engine::folder_at_new_mount`), as the scanner does for a folder it
+   finds there first. Tests
+   `guards::e49_an_allowed_ask_mount_stays_allowed_across_a_confirmed_new_instance`
+   (with a restart between the confirmation and the mounts answer) and
+   `guards::e49_a_shares_folder_is_its_root_again_after_a_confirmed_new_instance`;
+   each fails with its half undone. The seed passes with the model. The
+   test kit's mounts carry a `prompt` (`FakeMount::prompt`).
+   - For the owner: a folder the person made at the place where a new
+     mount then arrives becomes that mount's root, its contents synced
+     into the mount by content (3.5's folder pairing), as the scanner
+     already did when it found the folder after the mount.
 
 ## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
 
