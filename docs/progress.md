@@ -441,6 +441,102 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+## 2026-11-29 (evening): ready for the delta review (core-fix)
+
+Built against the plan and contract at Hearth f6fb4f35 (through (o));
+`CONTRACT` not moved (it moves to f6fb4f35 at the merge).
+
+What changed after dc8b88e, by commit (each item is in the entries
+below with its test):
+
+- 3c4dd2e the journal read by index (entry "after dc8b88e", 1).
+- df554ef findings 2 and 14; 5a5cc69 findings 1, 3, 7; d17e1ee findings 4
+  and 8 (entry "after dc8b88e", 2 to 4).
+- 202a579 finding 5 and note 25; 4a2da3a finding 9; 145392f finding 10;
+  1789f25 finding 11; 2b9aa93 findings 12 and 13; 8bb7177 finding 15
+  (entry "(later)", 1 to 7).
+- 91a7aaf E48; b8e0308 E49; 99ac203 the regressions of 5, 12, 13 shown
+  failing before their fixes; 81d155f and c95ad0a the lead's ruling on
+  which folder becomes a mount's root; 04239cb speed change 2, the test
+  kit's free-space counter and the indexed wake and in-flight reads
+  (entry "(night)", 1 to 7); 279fb1b its figures.
+- 0a9dc8f contract (o) (the lead's three tests), E50, the benchmark's
+  progress lines, the first million-file run recorded; 8be9cba speed
+  change 3, one flush for many transfers, and the witness by paths,
+  entries and places; 652b564 the rule's own cost cut and the test kit's
+  Hearth made fit for a million files; then this entry and the figures
+  (entry "(afternoon)", 1 to 6).
+
+Every public change, for crates/fs, crates/remote, crates/sim, crates/cli
+and anyone implementing `Store`:
+
+- `Store`: required methods `op`, `op_count`, `count_runnable_ops`,
+  `runnable_ops`, `ops_in_states`, `transfer_bytes_left` (3c4dd2e);
+  `apply_unsynced`, `sync`, `ops_of_node`, `swaps_holding`,
+  `earliest_retry_after` (04239cb). `MemStore` has all of them, and
+  `MemStore::lose_unsynced`, `unsynced_batches`, `witness`
+  (`DurabilityWitness`). Nothing new is required of a `Store` after
+  04239cb.
+- `Write::about` and `WriteAbout` (8be9cba): what a write is about, one
+  exhaustive match; `WriteAbout::Counter` for the id counters.
+- `Engine::flushes` (8be9cba): how many flushes the engine asked for.
+- The witness (8be9cba, module `memstore::witness`):
+  `DurabilityWitness::allows_disk(&DiskCall, key)` and
+  `allows_hearth(&HearthCall)` replace `allows(temp, read)`;
+  `memstore::{DiskCall, HearthCall}` are new. A simulator that asks the
+  witness itself must move to them (the test kit's disk and Hearth do).
+- The test kit (feature `testkit`): `FakeRemote::legacy_home_folder`,
+  `move_mounts_off_taken_names` (0a9dc8f), `client_write_new_files`
+  (652b564); the fake Hearth refuses a write onto a mount's name with 409
+  `exists` naming the mount's root (0a9dc8f); `FakeFs::durability`,
+  `FakeRemote::durability`, `FakeFs::trash_answer_lost`,
+  `FakeFs::used_bytes_walked`, `FakeMount::prompt`,
+  `FakeRemote::new_storage_epoch` (earlier); `FakeFs::used_bytes` is a
+  counter; the disk undoes an unflushed rename or exchange at a power cut.
+- `RemoteRow::source` with `RowSource`, schema 12 and 11 (a store of
+  version 10 or 11 migrates); `OpRow::runnable_at`.
+- `MetaKey::ForgottenMounts` (stored `forgotten_mounts`); the SQLite store
+  writes one row of its own, `durable_mark`.
+- `ProblemKind::MountPlaceTaken` (`mount_place_taken`, stored code 27):
+  an exhaustive match on `ProblemKind` (the simulator's judge has two)
+  needs an arm. A home entry whose exact name a mount's root holds is now
+  listed `name_clash` (E50), not left to a wait and listed `Stuck`.
+- `Fs::exchange` says it is not durable by itself (df554ef).
+- The durability boundary (docs/core-design.md): batches commit unsynced;
+  a call to the outside flushes first unless it is a file transfer's off
+  the pending batches' items and places, the root check's reads, or a
+  download's step on its own temporary file.
+- Nothing in crates/remote's or crates/fs's traits changed shape.
+
+Decisions left to the owner:
+
+- After a lost database a share's folder that still holds files is
+  listed `mount_place_taken` rather than resynced by content, until the
+  person moves it away (docs/decisions.md, 2026-11-29). Nothing is lost.
+- One flush a file remains on disk: each download's `Swapping` row,
+  written and used in the step that swaps, because R24 keeps the look at
+  the target and the swap in one step. A step boundary between them would
+  let those flushes group as well; it changes R24's step and needs a
+  ruling (docs/performance.md, 2026-11-29 (afternoon)).
+- The rule's place condition is reached by no end-to-end test (the
+  planner's order makes it unreachable today); it is kept as a guard,
+  with its unit test and the witness's path rule behind it.
+- Plan 7.9's 6 ms a file: the engine's own cost on disk is now 4.95 ms
+  at 1,000 in flight and 3.18 ms at 50 on the loaded server, before the
+  network, for a download; the upload and the network are for the
+  release runners.
+- The planning pass still reads the journal whole (it needs all of it).
+
+The proof on 652b564 (the commits after it are documents only): the
+core's 409 tests (kill-and-restart tests among them, the witness on every
+call), the store's suite with the crash test (19 and 1), fmt and clippy as
+CI runs them (the workspace, pedantic in core and store): all pass. The
+28 properties and their regressions at PROPTEST_CASES=20000 (release, the
+power-cut property among them): all pass, 133 s.
+
+Next: the delta review; `CONTRACT` to f6fb4f35 at the merge; sim-fix to
+build against `Store`'s methods of 04239cb and the witness's new calls,
+and to replay E50's scenario on the merge.
 
 ## 2026-11-29 (afternoon): contract (o), E50, the million-file run (core-fix, after 279fb1b)
 
@@ -577,83 +673,6 @@ Built against the plan and contract at Hearth f6fb4f35 (through (o));
    shared), and the benchmark uses it. The world it builds is the same
    (the same ids and numbers in the same order: the step counts are
    equal). Both columns of docs/performance.md's new figures run with it.
-
-## 2026-11-29 (night, last): ready for the delta review (core-fix)
-
-Built against the plan and contract at Hearth 8cf3ad8e (through (m));
-`CONTRACT` not moved. Contract (o) (Hearth f6fb4f35, "A mount's name") is
-not built yet: see "Next" below.
-
-What changed after dc8b88e, by commit (each item is in the entries
-below with its test):
-
-- 3c4dd2e the journal read by index (entry "after dc8b88e", 1).
-- df554ef findings 2 and 14; 5a5cc69 findings 1, 3, 7; d17e1ee findings 4
-  and 8 (entry "after dc8b88e", 2 to 4).
-- 202a579 finding 5 and note 25; 4a2da3a finding 9; 145392f finding 10;
-  1789f25 finding 11; 2b9aa93 findings 12 and 13; 8bb7177 finding 15
-  (entry "(later)", 1 to 7).
-- 91a7aaf E48; b8e0308 E49; 99ac203 the regressions of 5, 12, 13 shown
-  failing before their fixes; 81d155f and c95ad0a the lead's ruling on
-  which folder becomes a mount's root; 04239cb speed change 2, the test
-  kit's free-space counter and the indexed wake and in-flight reads
-  (entry "(night)", 1 to 7).
-
-Every public change, for crates/fs, crates/remote, crates/sim, crates/cli
-and anyone implementing `Store`:
-
-- `Store`: required methods `op`, `op_count`, `count_runnable_ops`,
-  `runnable_ops`, `ops_in_states`, `transfer_bytes_left` (3c4dd2e);
-  `apply_unsynced`, `sync`, `ops_of_node`, `swaps_holding`,
-  `earliest_retry_after` (04239cb). `MemStore` has all of them, and
-  `MemStore::lose_unsynced`, `unsynced_batches`, `witness`
-  (`DurabilityWitness`).
-- `OpRow::runnable_at`; `RemoteRow::source` with `RowSource` (`Feed`,
-  `Listing`, `Answer`), schema 12, and schema 11 (indexes only): a store
-  of version 10 or 11 migrates.
-- `MetaKey::ForgottenMounts` (stored `forgotten_mounts`; no schema
-  change). The SQLite store writes one row of its own, `durable_mark`.
-- `ProblemKind::MountPlaceTaken` (`mount_place_taken`, stored code 27):
-  an exhaustive match on `ProblemKind` (the simulator's judge has two)
-  needs an arm.
-- `Fs::exchange` says it is not durable by itself (df554ef); the engine
-  flushes both folders.
-- The engine commits unsynced and makes everything durable before any
-  call to `Fs` or `Remote` but a download's own temporary file
-  (docs/core-design.md, "The durability boundary"), before a host call
-  that commits returns, and when a step answers idle or paused.
-- The test kit (feature `testkit`): `FakeFs::durability`,
-  `FakeRemote::durability`, `FakeFs::trash_answer_lost`,
-  `FakeFs::used_bytes_walked`, `FakeMount::prompt`,
-  `FakeRemote::new_storage_epoch`; `FakeFs::used_bytes` is a counter;
-  the disk undoes an unflushed rename or exchange at a power cut.
-- Nothing in crates/remote's or crates/fs's traits changed shape.
-
-Decisions left to the owner:
-
-- After a lost database a share's folder that still holds files is
-  listed `mount_place_taken` rather than resynced by content, until the
-  person moves it away (docs/decisions.md, 2026-11-29). Nothing is lost.
-- Plan 7.9's "10,000 files of 10 KB in 60 s" is met by the engine with
-  the database in memory and missed on disk (9.6 ms a file on a loaded
-  server, before the network): docs/performance.md, 2026-11-29 (night).
-  What would bring it in is fewer flushes per call out (one per batch of
-  calls), a change to the boundary that needs its own ruling.
-- The planning pass still reads the journal whole (it needs all of it).
-
-The proof on 04239cb: the core's 397 tests and the store's suite, crash
-test included (kill-and-restart tests among the core's), fmt and clippy
-as CI runs them (pedantic in core and store): all pass. The 28
-properties and their regressions at PROPTEST_CASES=20000 (release, the
-power-cut property among them): all pass, 113 s.
-
-Next, in this order: contract (o) (the lead's three named tests: a 409
-`exists` naming a mount root listed `mount_place_taken` and not sent
-again; a mount whose path the mounts answer changes, the folder moved
-with no download; `team` beside `Team` on a case-folding volume, R42),
-with E50 from the simulator (crates/sim/scenarios/world/c2-a-mount-on-a-
-home-name-is-moved-off-it.txt on sim-fix), then `CONTRACT` to f6fb4f35
-at the merge.
 
 ## 2026-11-29 (night): E48, E49, the checks left open, speed change 2 (core-fix, after 8bb7177)
 
