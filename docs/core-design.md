@@ -43,6 +43,60 @@ Hearth id (so entries whose parent has not arrived yet, which the feed
 allows, need no special table); the disk's picture and the base keep the
 parent's node.
 
+### Which reading set a remote row
+
+Contract 6.6 judges a marker by the numbers alone (rules 5 and 6). Two
+facts make the numbers not enough, and each remote row therefore keeps
+the mount it is in and which reading of Hearth last set it
+(`RemoteRow::source`: the feed, a listing, or an answer; schema 12):
+
+- A number belongs to one storage (6.2). A row must name the mount its
+  number came from, or a marker of one mount is judged against a number
+  of another. The answer to one of the device's own writes, and the entry
+  a refusal carries (8.4), name the mount of their parent as held
+  (`Engine::mount_of_answer`). When a move's answer takes an entry to
+  another mount, that is rule 4 for an answer: the node moves with it,
+  the row takes the answer's number, and a folder is listed in its new
+  mount in the same batch, because what is held below it still names the
+  old mount (6.2: inside one storage its contents keep their numbers, so
+  the new mount's feed may never send them).
+- Moving a folder does not renumber what is in it (6.2, 9.5). An entry
+  can be back in a mount with exactly the number of its own departure
+  from that mount: it left (the marker and its new state take one
+  number), and a folder holding it moved in later.
+
+The rule, for a marker of id `x` at number `s` read in the feed of mount
+`M`:
+
+1. Only a row of `x` held in `M` is judged (rule 5). A row of `x` held in
+   another mount is left as it is (rule 6). Below an id not held in `M`,
+   the rows kept aside for their parent (rule 3) with a number at or
+   below `s` are dropped, and only rows the feed or a listing set can
+   have been kept aside: a row an answer set is never dropped so.
+2. The row is newer than the marker, and the marker is ignored (rule 6),
+   when its number is above `s`, or when it equals `s` and a listing set
+   the row. A listing shows the mount after every marker at or below its
+   cursor, that is after every marker the feed had not yet given when the
+   listing began, and the only way to hold `x` in `M` at the number of its
+   departure from `M` is the folder that moved in, after the departure.
+3. Otherwise the marker applies to the row (a number at or below the
+   marker's, as rule 5 says) and to what is held below it in `M`; a row
+   below it held in another mount is not this marker's. At the same
+   number a row the feed or an answer set takes the marker: in one
+   mount's feed a move's marker comes with the upsert of the entry's new
+   state at the same number, which puts the row back (`upsert`, the
+   departed arm); and an answer's row names the mount the entry went to,
+   so the old mount's marker meets no row of its own.
+
+A listing that delivers the state already held, at the same number, makes
+the listing the row's source (it is the later reading of that state). A
+row of a database older than schema 12 reads as set by the feed, which is
+how every row was judged before.
+
+Test: `props::regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it`
+(the review's seed 6090435533843523561 of
+`random_changes_with_an_ignored_name_and_a_share`).
+
 ## The step
 
 `Engine::step` does one unit of work and commits what it learned before

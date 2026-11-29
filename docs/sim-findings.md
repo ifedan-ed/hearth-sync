@@ -71,8 +71,25 @@ none differed. The model judged 120 of the quick set's 200 runs.
   over it. The model's I1 finds the old content lost at the engine's
   step; the program's write replaced it (the world and the engine find
   nothing). docs/model.md names the gap: the trace has no step of the
-  program's own. With the model's author.
+  program's own. Fixed on model-fix a13afc2 (I1 reads the step where
+  the program's write fires as that write) and marked so.
   `seeds/mr-ear-a-programs-write-over-a-content-hearth-lost`.
+- E49 (new, engine, ruled by the lead; quick 62, from the generator's
+  outside mounts): Lap's person allows the remote mount `Ext` (`prompt:
+  ask`); Hearth is rebuilt (an empty new instance, the same mounts and
+  mount ids) and the person confirms the instance pause. From then Lap
+  never syncs `Ext`: no folder, no listing, no question (the world's
+  I8). The lead: the yes stands across a confirmed new instance; every
+  selected mount, and an ask mount the person allowed, resyncs without
+  base and ids (R22), with no new question.
+  `seeds/e49-an-allowed-outside-mount-is-not-synced-after-a-rebuilt-instance`.
+- The simulator's own, fixed (quick 30): the shrinker dropped a device
+  that only its person's `allow-mount` named, and the candidate panicked
+  the run (`shrink::tests::a_device_named_by_allow_mount_alone_stays`);
+  and the judge `edge` took a delete in an outside mount for the half a
+  person's move leaves behind when NFS gave the deleted folder's number
+  to a file downloaded meanwhile. It now names only moves the person
+  made. `regressions/sim-a-reused-number-is-not-a-move-across-the-edge`.
 
 ## On sim-fix with model-fix 0211a43 merged
 

@@ -193,6 +193,26 @@ pub struct RemoteRow {
     pub departed: Option<u64>,
     /// The listing generation that last delivered it (0: none).
     pub listed: u64,
+    /// Which reading of Hearth last set it: a marker is judged against
+    /// it (contract 6.6 rules 5 and 6; docs/core-design.md, "Which
+    /// reading set a remote row").
+    pub source: RowSource,
+}
+
+/// Which reading of Hearth last set a remote row. A sequence number alone
+/// cannot order a marker against a listing, because a folder moved into a
+/// mount brings its contents with the numbers they had (6.2); and a row an
+/// answer set was never waiting for its parent in a feed (rule 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowSource {
+    /// An upsert of the mount's feed (6.3).
+    Feed,
+    /// A listing of the mount, whole or of one folder (6.4): it shows the
+    /// mount after every marker at or below its own number.
+    Listing,
+    /// The answer to one of the device's own writes, or the entry a
+    /// refusal carried (8.4): the row names the mount its parent is in.
+    Answer,
 }
 
 /// Encryption of a folder's subtree (sync-api.md 15).

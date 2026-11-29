@@ -150,6 +150,10 @@ pub struct FakeFs {
     pub fail_at: Option<(usize, FsError)>,
     /// The next call of this name fails with this error, once.
     pub fail_call: Option<(&'static str, FsError)>,
+    /// The next call to the computer's trash takes effect and then answers
+    /// this error, once: the process stopped inside the call, after the
+    /// system had finished it (review 2026-11-29 finding 15).
+    pub trash_answer_lost: Option<FsError>,
     /// Paths the engine may not read: a listing, a look at or a read of
     /// one of them or anything below is refused `PermissionDenied`, as a
     /// system's access rules refuse it, until it is taken out again.
@@ -224,6 +228,7 @@ impl FakeFs {
             calls: Vec::new(),
             fail_at: None,
             fail_call: None,
+            trash_answer_lost: None,
             denied: Vec::new(),
             read_only: Vec::new(),
             in_use: Vec::new(),
@@ -1073,6 +1078,9 @@ impl Fs for FakeFs {
             bytes,
             file_id,
         });
+        if let Some(e) = self.trash_answer_lost.take() {
+            return Err(e);
+        }
         Ok(TrashPlace(format!("trash/files/{}", self.trash.len())))
     }
 

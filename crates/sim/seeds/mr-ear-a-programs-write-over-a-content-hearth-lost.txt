@@ -1,8 +1,9 @@
 # found: on sim-fix c2c3da5 (model-fix 2bbce53, core-fix d17e1ee), quick seed 45, shrunk, as MR-EAR in docs/sim-findings.md:
 # d9/m6.txt (c13) is synced; Hearth's backend makes it something else behind Hearth's back, so c13 is nowhere on Hearth (R37, R52's accepted risk). Lap takes the file away; right after its move to the temporary name a program writes c127 over it. The model's I1 finds c13 lost at the engine's step; the program's write replaced it, and the world and the engine see nothing wrong (the model's own note, docs/model.md: the trace has no step of the program's own).
-# outcome: I1 no saved bytes lost[Model] @"d9/m6.txt"
+# fixed: passes every judge with model-fix a13afc2 merged into sim-fix.
+# outcome: pass
 # detail: expected content c13 taken off the device to be, at that step, among Hearth's current files, in what Hearth's writes kept of that entry, under another name on the device, in recovered/ or new in the computer's trash under its own name (3.17, R52); found it is in none of them (entries [102])
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 45
 device "Lap" ntfs +3600

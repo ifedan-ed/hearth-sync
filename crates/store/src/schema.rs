@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 11;
+pub(crate) const CURRENT: i64 = 12;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -398,6 +398,32 @@ DROP INDEX IF EXISTS remote_departed;
 CREATE INDEX remote_departed ON remote(node) WHERE departed IS NOT NULL;
 ";
 
+/// Version 12 (review 2026-11-29 finding 5): which reading of Hearth last
+/// set each remote picture (`RowSource`: 0 the feed, 1 a listing, 2 an
+/// answer), so a marker is judged against it (docs/core-design.md, "Which
+/// reading set a remote row"). A row of an earlier version is taken as the
+/// feed's: a marker at its number applies to it, as every marker did
+/// before, and it may be one kept aside for its parent (rule 3).
+///
+/// SQLite has no "add a column if it is missing", so the step looks first:
+/// a database a test marked as an older version without undoing this one
+/// already has the column, and the step is then the version number alone.
+fn to_v12(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('remote') WHERE name = 'source'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let add = if has == 0 {
+        "ALTER TABLE remote ADD COLUMN source INTEGER NOT NULL DEFAULT 0;"
+    } else {
+        ""
+    };
+    step(conn, 11, 12, add)
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -408,59 +434,10 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
             "the database is schema {version}, from a newer engine than this one ({CURRENT})"
         )));
     }
-    if version < 1 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V1} PRAGMA user_version = 1; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 2 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V2} PRAGMA user_version = 2; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 3 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V3} PRAGMA user_version = 3; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 4 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V4} PRAGMA user_version = 4; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 5 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V5} PRAGMA user_version = 5; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 6 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V6} PRAGMA user_version = 6; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 7 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V7} PRAGMA user_version = 7; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 8 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V8} PRAGMA user_version = 8; COMMIT;"
-        ))
-        .map_err(sql_err)?;
-    }
-    if version < 9 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V9} PRAGMA user_version = 9; COMMIT;"
-        ))
-        .map_err(sql_err)?;
+    // Versions 1 to 9: each one batch of statements, applied in its own
+    // transaction with its version number.
+    for (to, statements) in (1_i64..).zip([V1, V2, V3, V4, V5, V6, V7, V8, V9]) {
+        step(conn, version, to, statements)?;
     }
     if version < 10 {
         conn.execute_batch("BEGIN IMMEDIATE;").map_err(sql_err)?;
@@ -474,13 +451,24 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
         }
         conn.execute_batch("COMMIT;").map_err(sql_err)?;
     }
-    if version < 11 {
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {V11} PRAGMA user_version = 11; COMMIT;"
-        ))
-        .map_err(sql_err)?;
+    step(conn, version, 11, V11)?;
+    if version < 12 {
+        to_v12(conn)?;
     }
     Ok(())
+}
+
+/// One step of `migrate`: the statements that bring a database to
+/// version `to`, in one transaction with the new version number, when the
+/// database is older than that.
+fn step(conn: &Connection, version: i64, to: i64, statements: &str) -> StoreResult<()> {
+    if version >= to {
+        return Ok(());
+    }
+    conn.execute_batch(&format!(
+        "BEGIN IMMEDIATE; {statements} PRAGMA user_version = {to}; COMMIT;"
+    ))
+    .map_err(sql_err)
 }
 
 /// The statements that make an empty database of schema version 1, for

@@ -34,7 +34,7 @@ use super::{Fail, Outcome, fail};
 use crate::engine::{Engine, EngineResult};
 use crate::env::Env;
 use crate::failure::{Failure, classify_remote};
-use crate::ids::{Kind, NodeId, RemoteId};
+use crate::ids::{Kind, MountId, NodeId, RemoteId};
 use crate::names::to_nfc;
 use crate::remote::{
     Entry, Epochs, ErrorCode, FileCondition, MoveCondition, MoveRequest, RemoteError,
@@ -176,7 +176,15 @@ impl<S: Store> Engine<S> {
                 }
                 Ok(Outcome::Continue(vec![Write::PutSwapMember(updated)]))
             }
+            // A step that cannot go on as planned (`Fail::replan`) once a
+            // member may have moved: the circle is dropped as a whole, so
+            // every member is planned again from a feed round, never only
+            // the first (review 2026-11-29 finding 13).
+            Err(Sent::Fail(f)) if f.failure == Failure::Replan => {
+                self.swap_drop(env, &op, &members)
+            }
             Err(Sent::Fail(f)) => Ok(Outcome::Fail(f)),
+            Err(Sent::Cannot(holder)) => Ok(Outcome::Impossible(holder)),
             Err(Sent::Refused(e)) => {
                 let refusal = SwapRefusal {
                     failure: classify_remote(&e),
@@ -257,7 +265,9 @@ impl<S: Store> Engine<S> {
         };
         match self.swap_send(env, &m, &dest, &epochs)? {
             Ok(updated) => Ok(Outcome::Continue(vec![Write::PutSwapMember(updated)])),
+            Err(Sent::Fail(f)) if f.failure == Failure::Replan => self.swap_drop(env, op, &members),
             Err(Sent::Fail(f)) => Ok(Outcome::Fail(f)),
+            Err(Sent::Cannot(holder)) => Ok(Outcome::Impossible(holder)),
             Err(Sent::Refused(_)) => self.swap_drop(env, op, &members),
         }
     }
@@ -379,13 +389,30 @@ impl<S: Store> Engine<S> {
                 }));
             }
         };
+        // Rule 9, as for a single move or creation (review 2026-11-29
+        // finding 13): an entry of another kind than held, a folder made
+        // under an id another node holds, or a move answered at another
+        // place than the one sent cannot be true.
+        if Self::answer_changed_kind(&rec, &entry).is_some() {
+            return Ok(Err(Sent::Cannot(None)));
+        }
+        if m.step == SwapStep::Make
+            && let Some(Outcome::Impossible(holder)) =
+                self.creation_cannot_be_true(&rec, &entry, Kind::Folder, true)?
+        {
+            return Ok(Err(Sent::Cannot(holder)));
+        }
         if entry.parent.as_ref() != Some(&parent) || entry.name != to_nfc(&dest.name) {
-            // An answer that is not the step asked for cannot be true.
-            return Ok(Err(Sent::Fail(Box::new(Fail::replan()))));
+            return Ok(Err(Sent::Cannot(None)));
         }
         let mut b: Batch = Vec::new();
         if !self.remote_answer_writes(&rec, &entry, &mut b)? {
-            return Ok(Err(Sent::Fail(Box::new(Fail::replan()))));
+            // Another node, more than this write's echo, holds the id.
+            let holder = match self.store.node_by_remote(&entry.id)? {
+                Some(o) => self.rec(o)?.and_then(|r| r.remote).map(|r| r.mount),
+                None => None,
+            };
+            return Ok(Err(Sent::Cannot(holder)));
         }
         if m.step == SwapStep::Make {
             // A folder made is the person's, at its real place: recorded at
@@ -431,6 +458,13 @@ impl<S: Store> Engine<S> {
                 Failure::WaitForChange(..) | Failure::Replan | Failure::Resync => None,
             },
         };
+        // Rule 9: an entry of another kind than held cannot be true.
+        if let Some(x) = &entry
+            && let Some(rec) = self.rec(m.node)?
+            && let Some(out) = Self::answer_changed_kind(&rec, x)
+        {
+            return Ok(out);
+        }
         let mut places = vec![Self::swap_to(&m)];
         places.extend(Self::swap_from(&m));
         if m.ord == 0 {
@@ -654,6 +688,45 @@ impl<S: Store> Engine<S> {
                 (_, Some(ErrorCode::Exists | ErrorCode::Locked)) => {
                     fail(Fail::new(Failure::Retry { after_s: None }))
                 }
+                // Its condition failed, and the entry is still under the
+                // transient name (edited on the web, R15): still this
+                // operation's. The member takes the entry's present
+                // condition and the picture its present state, and it
+                // waits on, listed (R53 points 6 and 7; review 2026-11-29
+                // finding 12). Only an entry moved or renamed away from
+                // the transient name is no longer the operation's.
+                (_, Some(ErrorCode::Precondition)) => {
+                    let present = match e.entry() {
+                        Some(x) => Some(x.clone()),
+                        None => match env.remote.entry(&r.id) {
+                            Ok(info) => Some(info.entry),
+                            Err(e) => match classify_remote(&e) {
+                                Failure::Retry { .. } | Failure::Stop(_) => {
+                                    return fail(Fail::remote(&e));
+                                }
+                                _ => None,
+                            },
+                        },
+                    };
+                    match present {
+                        Some(x)
+                            if x.id == r.id
+                                && x.parent == r.parent
+                                && x.name == r.name
+                                && x.kind == r.kind =>
+                        {
+                            self.take_in_entry(env, op.node, &x)?;
+                            let mut updated = m.clone();
+                            updated.condition = condition_of(&x);
+                            Ok(Outcome::Continue(vec![Write::PutSwapMember(updated)]))
+                        }
+                        _ => {
+                            let mut b = Vec::new();
+                            self.feed_round_before_planning(op.node, &mut b)?;
+                            Ok(Outcome::Done(b))
+                        }
+                    }
+                }
                 // Changed by someone else: no longer this operation's.
                 _ => {
                     let mut b = Vec::new();
@@ -690,4 +763,8 @@ enum Sent {
     Fail(Box<Fail>),
     /// Hearth refused it (R53 point 4).
     Refused(RemoteError),
+    /// An answer that cannot be true (contract 6.6 rule 9): not applied,
+    /// the operation is dropped without being sent again, and the mount
+    /// (with the one that holds the id, when another does) is resynced.
+    Cannot(Option<MountId>),
 }

@@ -106,6 +106,7 @@ fn rows(n: u64, folders: u64, synced: bool) -> Vec<Write> {
             crypt: Crypt::None,
             departed: None,
             listed: 0,
+            source: hearth_sync_core::tree::RowSource::Feed,
         }),
     ];
     if synced {

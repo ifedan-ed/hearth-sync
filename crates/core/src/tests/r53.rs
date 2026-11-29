@@ -384,3 +384,109 @@ fn r53_swap_interrupted_until_its_place_is_free() {
     assert!(w.remote.files().keys().all(|n| !transient(n)));
     assert!(obs(&e).problems.is_empty(), "{:?}", obs(&e).problems);
 }
+
+/// Review 2026-11-29 finding 12 (R53 points 6 and 7, R15): two files
+/// swapped on the device; the second move, the way back and the other's
+/// own move are refused for a lock, so the first is interrupted under the
+/// transient name. The web then edits it there, which gives it a new etag:
+/// the interrupted step's move is refused 412. The entry is still under
+/// the transient name, so it is still the operation's: the member takes
+/// its present condition and stays listed, and once its place is free it
+/// moves there with the web's content. Before, the 412 ended the operation
+/// and the planner followed Hearth, renaming the person's file on the
+/// device to the transient name, settled there unlisted.
+#[test]
+fn r53_an_interrupted_member_edited_on_the_web_stays_the_operations() {
+    let (mut w, mut e) = synced(
+        5312,
+        VolumeRules::LINUX,
+        &[(&["x.txt"], b"x"), (&["y.txt"], b"y")],
+    );
+    w.fs.rename(&["x.txt"], &["t.txt"]);
+    w.fs.rename(&["y.txt"], &["x.txt"]);
+    w.fs.rename(&["t.txt"], &["y.txt"]);
+    e.notify(Event::WatcherOverflow);
+    let before = w.remote.log.len();
+    step_until_sent(&mut w, &mut e, before, "move", 1);
+    lock_next_move(&mut w);
+    lock_next_move(&mut w);
+    lock_next_move(&mut w);
+    step_until_sent(&mut w, &mut e, before, "move", 4);
+    let interrupted = |e: &Engine<MemStore>| {
+        obs(e)
+            .problems
+            .iter()
+            .any(|p| p.kind == ProblemKind::SwapInterrupted)
+    };
+    let mut steps = 0;
+    while !interrupted(&e) {
+        steps += 1;
+        assert!(steps < 100, "{:?}", obs(&e).problems);
+        e.step(&mut w.env()).expect("ok");
+    }
+    let aside = w
+        .remote
+        .files()
+        .into_keys()
+        .find(|k| transient(k))
+        .expect("under the transient name");
+    w.remote
+        .client_write(&[aside.as_str()], b"x, edited on the web");
+    for _ in 0..20 {
+        w.clock.advance(600 * 1_000_000_000);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_no_transient_base(&e);
+        if w.remote.files().keys().any(|k| transient(k)) {
+            assert!(interrupted(&e), "a transient name on Hearth, unlisted");
+        }
+    }
+    assert_converged(&w, &e);
+    assert!(w.remote.files().keys().all(|n| !transient(n)));
+    assert_eq!(
+        w.remote.read_path(&["y.txt"]).as_deref(),
+        Some(&b"x, edited on the web"[..])
+    );
+    assert_eq!(w.remote.read_path(&["x.txt"]).as_deref(), Some(&b"y"[..]));
+    assert!(obs(&e).problems.is_empty(), "{:?}", obs(&e).problems);
+}
+
+/// Review 2026-11-29 finding 13 (contract 6.6 rule 9): a circle's answer
+/// is held to the rules of a single move. Two files are swapped; after the
+/// first goes aside, the server's past changes under it (its id now names
+/// a folder). The answer to its last move names a folder where a file is
+/// held: it cannot be true, so it is not applied, the operation is
+/// dropped, and the mount is resynced. Before, the answer was applied as
+/// the member's picture.
+#[test]
+fn r53_a_circles_answer_of_another_kind_is_not_applied() {
+    let (mut w, mut e) = synced(
+        5313,
+        VolumeRules::LINUX,
+        &[(&["x.txt"], b"x"), (&["y.txt"], b"y")],
+    );
+    w.fs.rename(&["x.txt"], &["t.txt"]);
+    w.fs.rename(&["y.txt"], &["x.txt"]);
+    w.fs.rename(&["t.txt"], &["y.txt"]);
+    e.notify(Event::WatcherOverflow);
+    let before = w.remote.log.len();
+    step_until_sent(&mut w, &mut e, before, "move", 1);
+    let aside = w
+        .remote
+        .files()
+        .into_keys()
+        .find(|k| transient(k))
+        .expect("under the transient name");
+    let id = w.remote.id_at(&[aside.as_str()]).expect("on Hearth");
+    w.remote.dishonest_retype(&[aside.as_str()]);
+    step_until_sent(&mut w, &mut e, before, "move", 3);
+    let applied = obs(&e).nodes.into_iter().any(|n| {
+        n.remote
+            .as_ref()
+            .is_some_and(|r| r.id == id && r.kind == crate::ids::Kind::Folder)
+    });
+    assert!(!applied, "an answer that cannot be true was applied");
+    assert!(obs(&e).ops.is_empty(), "{:?}", obs(&e).ops);
+    settle(&mut w, &mut e);
+    assert_nothing_lost(&w, &[b"x", b"y"]);
+}
