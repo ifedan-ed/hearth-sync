@@ -247,8 +247,9 @@ outcome is a set. The model describes it by versions:
   when the step began, the review of 2026-11-28, finding 6). A file a
   person moved out of a leaving share, not yet sent, goes up from where
   it is with the content it has, also an older one than another person
-  gave the share's entry meanwhile (seed 7525's rule; seeds 21271 and
-  25597). An unsent change follows the engine's moves of its folders as
+  gave the share's entry meanwhile, or than another person's unsent edit
+  replaced: its content may stay once whenever it is no longer live
+  (seed 7525's rule; seeds 21271 and 25597). An unsent change follows the engine's moves of its folders as
   well as its person's (seed 25353: held at the denied path the move
   took it to), and one made in a share's folder before the share left is
   held there with the folder (R6; seed 25597, shrunk on 705f583). Such an allowance lasts to the
