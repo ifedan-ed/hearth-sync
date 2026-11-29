@@ -8386,3 +8386,56 @@ settle
     );
     assert!(end.devices["Lap"].tree.get("Team (3)").is_some());
 }
+
+/// The simulator's MR-MPT, its rulings/e49-a-private-folder-at-a-shares-
+/// place-is-listed-and-sends-nothing (sim-fix): the share arrives, the web
+/// puts `theirs.txt` in it, and Lap's person, before Lap's engine has met
+/// the share, makes a folder `Team` with `mine.txt`. The simulator holds
+/// the engine back with `run 0`; this format has no such word, so Lap is
+/// offline across the same acts. Lap lists `Team` `mount_place_taken`,
+/// keeps `mine.txt`, never gets `theirs.txt`, and sends nothing.
+#[test]
+fn sim_e49_a_private_folder_at_a_shares_place_is_listed_and_sends_nothing() {
+    let text = r#"hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no kind=share
+---
+settle
+fault "Lap" offline
+admin share-arrive "Team"
+web create "Team/theirs.txt" c2
+"Lap" mkdir "Team"
+"Lap" create "Team/mine.txt" c1
+fault "Lap" online
+settle
+"#;
+    passes_text(text);
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    let lap = &end.devices["Lap"];
+    assert_eq!(
+        lap.listed
+            .get(&hearth_sync_model::trace::ListedAt::Device("Team".into()))
+            .map(String::as_str),
+        Some("mount_place_taken")
+    );
+    assert_eq!(
+        lap.tree.hash_at("Team/mine.txt").map(String::as_str),
+        Some("c1")
+    );
+    assert!(lap.tree.get("Team/theirs.txt").is_none());
+    assert!(end.server.tree.get("Team/mine.txt").is_none());
+    assert_eq!(
+        end.server
+            .tree
+            .hash_at("Team/theirs.txt")
+            .map(String::as_str),
+        Some("c2")
+    );
+    let sent = t.steps.iter().any(|s| {
+        matches!(&s.event, Event::Engine { device, action: hearth_sync_model::trace::EngineAction::Request(r) }
+            if device == "Lap" && matches!(r.kind, hearth_sync_model::trace::RequestKind::Upload { .. } | hearth_sync_model::trace::RequestKind::Write(_)))
+    });
+    assert!(!sent, "Lap sent nothing");
+}
