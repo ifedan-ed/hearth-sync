@@ -579,6 +579,11 @@ pub struct Hearth {
     revoked: BTreeMap<String, u32>,
     /// Bytes the account may hold (none: unlimited).
     pub quota: Option<u64>,
+    /// The person's organisation requires new top folders end to end
+    /// encrypted (contract (p)): a plain folder made directly in home's
+    /// root through this API is 403 `e2ee_required`. A setting of the
+    /// organisation, not of the files, so a restore leaves it as it is.
+    pub e2ee_required: bool,
     /// Whether the server answers at all (14.1).
     pub service: Service,
     /// Contents removed for good (no trash, no versions kept) since the
@@ -804,6 +809,7 @@ impl Hearth {
             refused_since: BTreeSet::new(),
             revoked: BTreeMap::new(),
             quota: None,
+            e2ee_required: false,
             service: Service::Up,
             gone_for_good: Vec::new(),
             outside_changed: Vec::new(),
@@ -1561,6 +1567,21 @@ impl Hearth {
     /// A refusal on a path is lifted. Returns whether one stood.
     pub fn unrefuse_path(&mut self, path: &str) -> bool {
         self.refused.remove(path).is_some()
+    }
+
+    /// Whether an "end-to-end required" policy refuses a plain folder at
+    /// `path` (contract (p)): it stands, and the path is a name directly
+    /// in home's root that no mount holds. The listing judge's reason for
+    /// `refused` there.
+    #[must_use]
+    pub fn e2ee_refuses(&self, path: &str) -> bool {
+        let (holder, name) = write::split_last(path);
+        self.e2ee_required
+            && holder.is_empty()
+            && !name.is_empty()
+            && self
+                .at_path("")
+                .is_some_and(|root| self.mount_placed(root, name).is_none())
     }
 
     /// Whether one of these refusals stood, since the last settled point,

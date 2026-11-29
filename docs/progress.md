@@ -2,6 +2,28 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29, late: contract (p) in the simulated Hearth, an organisation's encryption policy (sim-fix)
+
+Built from docs/sync-api.md changelog (p) (Hearth 4a7f1208) alone;
+`CONTRACT` not moved. Under `admin e2ee-required on`, `POST
+/sync/folders` directly in the person's home root is 403
+`e2ee_required` and makes nothing. A folder inside another, at a share's
+top, or moved to the top is not refused (`Hearth::e2ee_required`;
+`hearth::tests::e2ee_required_refuses_only_a_plain_folder_in_homes_root`).
+The listing judge takes `refused` there as true (`Hearth::e2ee_refuses`).
+The model has no words for the policy.
+
+Scenarios `world/e2ee-required/`:
+- `a-plain-top-folder-is-refused-and-kept`: the folder is kept on Lap and
+  listed `Refused` (I10); no mkdir is sent in the next round, which
+  settles (I7); the file and the inner folder beside it reach Hearth and
+  Desk.
+- `a-folder-in-a-share-or-moved-to-the-top-is-not-refused`.
+
+Both pass on the engine of core-fix 83a65b1, which lists any 403 as
+`Refused`. When the engine author's side lands, they are replayed, and
+the listing's kind follows it if it changes.
+
 ## 2026-11-29, night: core-fix 8be9cba merged (grouped flushes); the watch judges the ruled rule; the mutants brought up to the engine (sim-fix)
 
 Engine: core-fix 8be9cba. Model: model-fix 635ae82. Contract (o) in

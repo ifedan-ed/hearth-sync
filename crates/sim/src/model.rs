@@ -133,6 +133,7 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Admin::RestoreUnseen => Some("a restore the guard never finds"),
             Admin::Unrefuse(_) => Some("a refusal lifted"),
             Admin::Quota(_) => Some("a quota"),
+            Admin::E2eeRequired(_) => Some("an organisation's encryption policy"),
             // A file's bytes changed on the backend, its hash unknown
             // until the hashing job runs: the model has delete and retype
             // for the backend's acts (docs/model-needs.md), no word for

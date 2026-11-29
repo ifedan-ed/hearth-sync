@@ -2414,13 +2414,19 @@ fn listing_untrue(
         ),
         // "Hearth refused for another reason": never the device's own
         // disk, whose refusals are `denied` and `in_use`.
+        // Contract (p): an organisation's "end-to-end required" policy
+        // refuses a plain folder directly in home's root (403
+        // `e2ee_required`), which a client lists as any 403.
         ProblemKind::Refused => untrue(
             refusal_seen(&[
                 Refusal::Locked,
                 Refusal::Quota,
                 Refusal::Infected,
                 Refusal::ScanUnavailable,
-            ]),
+            ]) || [Some(&p.path), l.as_ref(), r.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|x| f.hearth.e2ee_refuses(x)),
             "Hearth refused nothing there",
         ),
         // The device's file system denied the engine the item (a `deny`

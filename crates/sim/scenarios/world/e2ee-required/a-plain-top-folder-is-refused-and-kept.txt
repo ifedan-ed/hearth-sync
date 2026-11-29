@@ -1,0 +1,35 @@
+# Contract (p), Hearth 4a7f1208: under an organisation's "end-to-end
+# required" policy, POST /sync/folders directly in the person's home root
+# is 403 `e2ee_required`. Lap makes a top folder "Secret" with a file in
+# it, and beside it a plain file and a folder inside one made before the
+# policy. The folder is kept on Lap and listed (I10), the engine does not
+# send it again and again (it settles, and the next round sends no mkdir:
+# I7), and nothing else waits for it: the file and the inner folder reach
+# Hearth and Desk.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+web mkdir "Old"
+settle
+admin e2ee-required on
+"Lap" mkdir "Secret"
+"Lap" create "Secret/a.txt" c1
+"Lap" create "plain.txt" c2
+"Lap" mkdir "Old/sub"
+"Lap" create "Old/sub/x.txt" c3
+settle
+expect hearth "Secret" absent
+expect device "Lap" "Secret/a.txt" file c1
+expect hearth "plain.txt" file c2
+expect hearth "Old/sub/x.txt" file c3
+expect device "Desk" "plain.txt" file c2
+expect device "Desk" "Old/sub/x.txt" file c3
+expect device "Desk" "Secret" absent
+expect listed "Lap" "Secret" Refused
+"Desk" create "later.txt" c4
+settle
+expect never-sent-in-round "Lap" mkdir
+expect device "Lap" "later.txt" file c4
+expect device "Lap" "Secret/a.txt" file c1

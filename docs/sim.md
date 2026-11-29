@@ -197,6 +197,15 @@ From docs/sync-api.md:
   once the person says yes, `"<device>" allow-mount "<path>"`
   (`Engine::select_mount`). Until then a settled point does not compare
   it for that device; a lost database forgets the yes.
+- An organisation's encryption policy (contract (p), Hearth 4a7f1208):
+  under `admin e2ee-required on`, `POST /sync/folders` directly in the
+  person's home root is 403 `e2ee_required` and makes nothing; a folder
+  inside another, at a share's top, or moved to the top (9.5) is not
+  refused (`Hearth::e2ee_required`, `hearth::tests::e2ee_required_*`).
+  The listing judge takes `refused` there as true
+  (`Hearth::e2ee_refuses`); the model has no words for it. Scenarios
+  `world/e2ee-required/`: the folder kept and listed, no mkdir sent again
+  in the next round, everything else synced.
 - A mount's name (contract (o), Hearth f6fb4f35): a mount's path is a
   name in the folder that holds it. A create, folder made, move, copy or
   upload into that folder under it is 409 `exists` with the mount's root
@@ -483,6 +492,9 @@ words, which the model does not know:
     admin unrefuse <path>
     admin new-instance
     admin quota <bytes>
+    admin e2ee-required on|off              the organisation requires new top
+                                            folders end to end encrypted
+                                            (contract (p)), or no longer does
     admin backend-change <path> <content>
     admin hash-all
     fault "<device>" power-cut <n>          at the n-th disk call
