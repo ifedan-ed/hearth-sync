@@ -180,6 +180,15 @@ MUTANTS = {
           "        Ok(d.footprint.as_ref().is_some_and(|f| {\n            d.pending_nodes.is_disjoint(&f.nodes) && d.pending_places.is_disjoint(&f.places)\n        }))",
           "        Ok(d.footprint.is_some() || d.footprint.is_none())")],
     ),
+    "transfer-ignores-places": (
+        "a file's transfer goes ahead of a pending batch that gave or took a place the step names (rule 2's place check gone; its nodes still checked)",
+        # No engine test reaches the place check (the lead, 2026-11-29);
+        # world/place-taken/ is written to (REQUIRED).
+        ["I11", "I1", "I2", "I3", "I5"],
+        [("crates/core/src/engine/durable.rs",
+          "            d.pending_nodes.is_disjoint(&f.nodes) && d.pending_places.is_disjoint(&f.places)",
+          "            d.pending_nodes.is_disjoint(&f.nodes)")],
+    ),
     "transient-base": (
         "every answered move of a swap of names is recorded as the member's base, the step aside to the transient name included (R53 point 3)",
         ["R53"],

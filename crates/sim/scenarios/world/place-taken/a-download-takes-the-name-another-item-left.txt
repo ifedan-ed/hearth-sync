@@ -1,0 +1,25 @@
+# The grouped flush's place check (core-fix 8be9cba, rule 2: a transfer
+# goes ahead of other items' batches unless one of them gave or took a
+# place the step names). On the web "a" is renamed "b" and a new "a"
+# made: Lap moves its "a" aside to "b", a batch that gives up the place
+# "a", and downloads the new "a" into it. The download's calls must wait
+# for that batch to be durable (the world's I11 at every call), and
+# every content ends where the people put it.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "a" c1
+web mkdir "d"
+web create "d/x" c3
+settle
+web rename "a" "b"
+web create "a" c2
+web rename "d/x" "d/y"
+web create "d/x" c4
+settle
+expect device "Lap" "a" file c2
+expect device "Lap" "b" file c1
+expect device "Lap" "d/x" file c4
+expect device "Lap" "d/y" file c3
+expect lists-nothing "Lap"
