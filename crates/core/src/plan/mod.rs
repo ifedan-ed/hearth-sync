@@ -2986,7 +2986,9 @@ impl<'a> Planner<'a> {
             return Ok(p.clone());
         }
         let mut places = Vec::new();
-        for m in self.mounts.values() {
+        // A mount that left (R6) is no place to send anything into: the
+        // scanner takes a folder at its place as its root, listed.
+        for m in self.mounts.values().filter(|m| !m.has_left()) {
             let Some((last, above)) = m.local_path.split_last() else {
                 continue;
             };
@@ -3019,7 +3021,7 @@ impl<'a> Planner<'a> {
         let Some(m) = self
             .mounts
             .values()
-            .find(|m| m.root_node == root && !m.local_path.is_empty())
+            .find(|m| m.root_node == root && !m.local_path.is_empty() && !m.has_left())
         else {
             return Ok(None);
         };

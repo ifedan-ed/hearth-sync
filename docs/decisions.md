@@ -24,7 +24,11 @@ Choices with lasting effect, and why. Newest first.
 - The scanner no longer takes a new folder as a mount's root the moment
   it finds it (it did so before reading what the folder held, and so
   could send a person's folder into a share); the planner decides by the
-  rule above when it pairs the folder with the mount's root.
+  rule above when it pairs the folder with the mount's root. The one
+  place it still does: a mount that left (R6) whose root has no local
+  picture yet (after a lost database, E44). Nothing goes anywhere from it
+  (it is listed `no_longer_shared` and left as it is), so the rule has
+  nothing to guard there.
 - A cost the owner should know: after a lost database (I12) the store
   knows no mount's folder, so a share's folder that still holds files on
   the device is listed, not resynced by content, until the person moves

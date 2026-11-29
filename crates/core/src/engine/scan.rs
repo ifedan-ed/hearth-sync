@@ -696,13 +696,33 @@ impl<S: Store> Engine<S> {
             }
         }
         for (e, key, kind) in later {
-            // New: a node of its own, in the mount of its folder. A folder at
-            // the place of a mount the device does not hold yet is not taken
-            // as that mount's root here, before anything in it is read: the
-            // planner decides it with what it holds (the lead's ruling on
-            // E49, `Planner::mount_place_taken`), so a folder of the
-            // person's own never sends its files into a share.
-            let (n, mount) = (self.alloc_node(), dir_rec.mount.clone());
+            // New. A folder at the place of a mount that left (R6) whose root
+            // has no local picture yet (a lost database, E44) is that root:
+            // it stays as it is, listed, and nothing of it is sent anywhere.
+            // A folder at the place of a mount still on Hearth is not taken
+            // here, before anything in it is read: the planner decides it
+            // with what it holds (the lead's ruling on E49,
+            // `Planner::mount_place_taken`), so a folder of the person's own
+            // never sends its files into a share.
+            let mut node = None;
+            for m in mounts.iter().filter(|m| m.has_left()) {
+                if let Some((last, above)) = m.local_path.split_last() {
+                    let here = view::local_node_at(&self.store, root, above, &self.cfg.volume)?;
+                    if here == Some(dir)
+                        && crate::names::key_of_str(last, &self.cfg.volume) == key
+                        && self
+                            .store
+                            .node(m.root_node)?
+                            .is_none_or(|r| r.local.is_none())
+                    {
+                        node = Some((m.root_node, m.id.clone()));
+                    }
+                }
+            }
+            let (n, mount) = match node {
+                Some(x) => x,
+                None => (self.alloc_node(), dir_rec.mount.clone()),
+            };
             batch.push(Write::PutNode(n, mount));
             let fresh = LocalRow {
                 node: n,
