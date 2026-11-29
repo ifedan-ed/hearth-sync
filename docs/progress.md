@@ -61,6 +61,58 @@ Built against the plan and contract at Hearth f6fb4f35 (through (o));
    branch's head (sim-fix does not yet build against the `Store` methods
    of 04239cb); sim-fix's merge does that.
 
+4. Speed change 3, the lead's ruling on grouping (docs/core-design.md,
+   "The durability boundary", rules 2 and 3; docs/decisions.md,
+   2026-11-29, "one flush for many transfers"). No group is planned
+   ahead and the scheduler's order is untouched (the steps are the same,
+   25,117 for the benchmark's 5,000 files before and after); only where
+   the flushes fall moved.
+   - A step of a file's transfer (download, upload; the node a file in
+     every picture) carries its footprint, read at its start
+     (`Engine::begin_step`, `end_step` around `run_op`): its node, the
+     folder it goes into, every folder above either (disk, Hearth, base),
+     and the places it names (its own name and the one it goes to, on the
+     disk and on Hearth). Its calls go ahead without a flush when every
+     batch pending wrote single items only and none on the footprint, and
+     gave or took none of its places (engine/durable.rs:
+     `pending_nodes`, `pending_places`, `pending_wide`).
+   - What a write is about, in one exhaustive match: `Write::about`,
+     `WriteAbout` (`Node`, `Nodes`, `Op`, `Counter`, `Everything`). The id
+     counters count as nothing (`Counter`): written in the batch whose
+     rows use their ids.
+   - The root check's two reads (marker, volume) go ahead of item batches
+     (`Engine::outside_to_read_root`): each planning pass that planned a
+     download flushed for them.
+   - Flushes in the benchmark (5,000 files, 1,000 in flight): 29,111 on
+     279fb1b, 13,231 with the footprint alone, about one a file with the
+     counters and the root reads (2,075 for 2,000 files). What remains is
+     each download's own `Swapping` row before its rename, written and
+     used in one step (R24 keeps the look at the target and the swap
+     together); splitting that step is the next saving, not done here.
+   - The witness (crates/core/src/memstore/witness.rs, new module of
+     memstore): told by the store what each batch wrote as the outside
+     names it (paths before and after, entries, places, a download's
+     temporary file, or wide), asked by the test kit's disk and Hearth at
+     every call with what the call names (`DiskCall`, `HearthCall`;
+     `DurabilityWitness::allows_disk`, `allows_hearth` replace `allows`).
+     Shown to catch a violation, each by undoing one condition in the
+     engine: footprint nodes ignored, 345 of 407 core tests fail on the
+     witness (the disk's `create`, Hearth's `read`, `rename_noreplace`);
+     wide batches ignored, 162 fail (`read_marker`, `replace_content`);
+     places ignored, only the rule's own unit test fails
+     (`engine::durable::tests::a_transfer_waits_for_a_place_it_names_given_or_taken`):
+     no end-to-end test reaches that case, since the planner plans a step
+     onto a name only after the batch that freed it, and its own rows come
+     after (the witness's path rule would catch it if one did).
+   - Tests: `engine::durable::tests` (six: another item's rows, its own
+     rows, a folder above, a place given or taken, a wide batch, a
+     folder's step and a start). The whole core suite, the power-cut
+     property and the kill tests pass with the witness on every call.
+   - Public changes: `Write::about`, `WriteAbout`; `Engine::flushes` (the
+     benchmark prints it); `memstore::{DiskCall, HearthCall}`,
+     `DurabilityWitness::allows_disk` and `allows_hearth` (`allows` is
+     gone); the test kit's `FakeFs` and `FakeRemote` ask per call.
+
 ## 2026-11-29 (night, last): ready for the delta review (core-fix)
 
 Built against the plan and contract at Hearth 8cf3ad8e (through (m));

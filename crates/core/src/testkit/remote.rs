@@ -494,14 +494,6 @@ impl FakeRemote {
 
     /// Runs the fault queue for one request: Some(answer) to give instead.
     fn fault(&mut self, name: &str) -> Option<Result<(), RemoteError>> {
-        if name != "read"
-            && let Some(w) = &self.durability
-        {
-            assert!(
-                w.allows(None, None),
-                "Hearth's `{name}` was asked with a batch not yet durable"
-            );
-        }
         self.log.push(name.to_owned());
         if let Some(Fault::RefuseRequest(target, _, _) | Fault::RefuseWith(target, _, _, _)) =
             self.faults.front()
@@ -521,6 +513,77 @@ impl FakeRemote {
             Some(Fault::LostAfter) => Some(Ok(())),
             Some(Fault::Refuse(status, code)) => Some(Err(api(status, &code, Details::default()))),
         }
+    }
+
+    /// The durability boundary (`durability`): a request named, on these
+    /// entries (each given with the folders above it), writing at these
+    /// places (a folder's entry and a name), `read` the entry when it may
+    /// be a download's read, `changes` when it changes Hearth, `folder`
+    /// when it moves or removes a folder.
+    fn check_call(
+        &self,
+        name: &str,
+        ids: &[&RemoteId],
+        places: &[(&RemoteId, &str)],
+        read: Option<&RemoteId>,
+        changes: bool,
+    ) {
+        let Some(w) = &self.durability else {
+            return;
+        };
+        let mut chain = Vec::new();
+        let mut folder = false;
+        for id in ids.iter().copied().chain(places.iter().map(|(p, _)| *p)) {
+            let mut cur = Self::parse_id(id);
+            while let Some(c) = cur {
+                chain.push(Self::rid(c));
+                cur = self.entries.get(&c).and_then(|e| e.parent);
+            }
+        }
+        if changes && matches!(name, "move" | "delete_folder") {
+            folder = ids.iter().any(|id| {
+                Self::parse_id(id)
+                    .and_then(|i| self.entries.get(&i))
+                    .is_some_and(|e| e.kind == Kind::Folder)
+            });
+        }
+        let places: Vec<(RemoteId, String)> = places
+            .iter()
+            .map(|(p, n)| ((*p).clone(), (*n).to_owned()))
+            .collect();
+        let call = crate::memstore::HearthCall {
+            ids: &chain,
+            places: &places,
+            read,
+            changes,
+            folder,
+        };
+        assert!(
+            w.allows_hearth(&call),
+            "Hearth's `{name}` was asked on {ids:?} {places:?} with a batch not yet durable \
+             that it may depend on"
+        );
+    }
+
+    /// The entries and place an upload session writes at.
+    fn session_target(&self, id: &str) -> (Vec<RemoteId>, Vec<(RemoteId, String)>) {
+        match self.uploads.get(id).map(|x| &x.start.target) {
+            Some(UploadTarget::Create { parent, name }) => {
+                (Vec::new(), vec![(parent.clone(), name.clone())])
+            }
+            Some(UploadTarget::Replace { file, .. }) => (vec![file.clone()], Vec::new()),
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// `check_call` for a request on an upload session.
+    fn check_session_call(&self, name: &str, id: &str) {
+        let (ids, places) = self.session_target(id);
+        let ids: Vec<&RemoteId> = ids.iter().collect();
+        let places: Vec<(&RemoteId, &str)> = places.iter().map(|(p, n)| (p, n.as_str())).collect();
+        // A session the fake does not know names nothing: as `ack`, it
+        // waits for everything.
+        self.check_call(name, &ids, &places, None, true);
     }
 
     /// The present epoch of one storage (section 4's `epoch`). Each storage
@@ -1346,6 +1409,7 @@ impl FakeRemote {
 
 impl Remote for FakeRemote {
     fn hello(&mut self) -> RemoteResult<Hello> {
+        self.check_call("hello", &[], &[], None, false);
         if let Some(Err(e)) = self.fault("hello") {
             return Err(e);
         }
@@ -1363,6 +1427,7 @@ impl Remote for FakeRemote {
     }
 
     fn mounts(&mut self) -> RemoteResult<Mounts> {
+        self.check_call("mounts", &[], &[], None, false);
         if let Some(Err(e)) = self.fault("mounts") {
             return Err(e);
         }
@@ -1399,6 +1464,7 @@ impl Remote for FakeRemote {
         cursor: &Cursor,
         limit: u32,
     ) -> RemoteResult<ChangesPage> {
+        self.check_call("changes", &[], &[], None, false);
         if let Some(Err(e)) = self.fault("changes") {
             return Err(e);
         }
@@ -1466,6 +1532,7 @@ impl Remote for FakeRemote {
         page: Option<&str>,
         limit: u32,
     ) -> RemoteResult<TreePage> {
+        self.check_call("tree", &[], &[], None, false);
         if let Some(Err(e)) = self.fault("tree") {
             return Err(e);
         }
@@ -1521,6 +1588,7 @@ impl Remote for FakeRemote {
     }
 
     fn entry(&mut self, id: &RemoteId) -> RemoteResult<EntryInfo> {
+        self.check_call("entry", &[id], &[], None, false);
         if let Some(Err(e)) = self.fault("entry") {
             return Err(e);
         }
@@ -1543,6 +1611,7 @@ impl Remote for FakeRemote {
         tag: &str,
         _wait_s: u32,
     ) -> RemoteResult<WaitAnswer> {
+        self.check_call("wait", &[], &[], None, false);
         if let Some(Err(e)) = self.fault("wait") {
             return Err(e);
         }
@@ -1566,6 +1635,7 @@ impl Remote for FakeRemote {
     }
 
     fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()> {
+        self.check_call("ack", &[], &[], None, true);
         // Advice only: nothing of the feed depends on it (6.7).
         self.guarded("ack", |s| {
             s.acks.push(cursors.to_vec());
@@ -1580,12 +1650,7 @@ impl Remote for FakeRemote {
         offset: u64,
         len: u64,
     ) -> RemoteResult<ReadAnswer> {
-        if let Some(w) = &self.durability {
-            assert!(
-                w.allows(None, Some(id)),
-                "Hearth's `read` of {id} was asked with a batch not yet durable"
-            );
-        }
+        self.check_call("read", &[id], &[], Some(id), false);
         if let Some(Err(e)) = self.fault("read") {
             return Err(e);
         }
@@ -1624,6 +1689,7 @@ impl Remote for FakeRemote {
         exec: bool,
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
+        self.check_call("create_file", &[], &[(parent, name)], None, true);
         self.guarded("create_file", |s| {
             s.judge_epochs("create_file", epochs)?;
             let p = Self::parse_id(parent).ok_or_else(not_found)?;
@@ -1650,6 +1716,7 @@ impl Remote for FakeRemote {
         mtime_us: i64,
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
+        self.check_call("replace_content", &[id], &[], None, true);
         self.guarded("replace_content", |s| {
             s.judge_epochs("replace_content", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
@@ -1673,6 +1740,7 @@ impl Remote for FakeRemote {
         name: &str,
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
+        self.check_call("make_folder", &[], &[(parent, name)], None, true);
         self.guarded("make_folder", |s| {
             s.judge_epochs("make_folder", epochs)?;
             let p = Self::parse_id(parent).ok_or_else(not_found)?;
@@ -1690,6 +1758,13 @@ impl Remote for FakeRemote {
         req: &MoveRequest,
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
+        self.check_call(
+            "move",
+            &[id],
+            &[(&req.parent, req.name.as_str())],
+            None,
+            true,
+        );
         self.guarded("move", |s| {
             s.judge_epochs("move", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
@@ -1747,6 +1822,7 @@ impl Remote for FakeRemote {
         if_hash: Hash,
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
+        self.check_call("copy", &[id], &[(parent, name)], None, true);
         self.guarded("copy", |s| {
             s.judge_epochs("copy", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
@@ -1764,6 +1840,7 @@ impl Remote for FakeRemote {
         condition: &FileCondition,
         epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
+        self.check_call("delete_file", &[id], &[], None, true);
         self.guarded("delete_file", |s| {
             s.judge_epochs("delete_file", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
@@ -1781,6 +1858,7 @@ impl Remote for FakeRemote {
         unchanged_since: &Cursor,
         epochs: &Epochs,
     ) -> RemoteResult<GoneReason> {
+        self.check_call("delete_folder", &[id], &[], None, true);
         self.guarded("delete_folder", |s| {
             s.judge_epochs("delete_folder", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
@@ -1812,6 +1890,14 @@ impl Remote for FakeRemote {
         start: &UploadStart,
         epochs: &Epochs,
     ) -> RemoteResult<UploadSession> {
+        match &start.target {
+            UploadTarget::Create { parent, name } => {
+                self.check_call("upload_start", &[], &[(parent, name)], None, true);
+            }
+            UploadTarget::Replace { file, .. } => {
+                self.check_call("upload_start", &[file], &[], None, true);
+            }
+        }
         self.guarded("upload_start", |s| {
             s.judge_epochs("upload_start", epochs)?;
             if let Some(x) = s.uploads.get(&start.id) {
@@ -1859,6 +1945,7 @@ impl Remote for FakeRemote {
     }
 
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()> {
+        self.check_session_call("upload_chunk", id);
         self.guarded("upload_chunk", |s| {
             let body = &s.arrived(body);
             let sess = s
@@ -1890,6 +1977,7 @@ impl Remote for FakeRemote {
     }
 
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession> {
+        self.check_call("upload_status", &[], &[], None, false);
         if let Some(Err(e)) = self.fault("upload_status") {
             return Err(e);
         }
@@ -1908,6 +1996,7 @@ impl Remote for FakeRemote {
     }
 
     fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
+        self.check_session_call("upload_finish", id);
         self.guarded("upload_finish", |s| {
             s.judge_epochs("upload_finish", epochs)?;
             let sess = s
@@ -1985,6 +2074,7 @@ impl Remote for FakeRemote {
     }
 
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()> {
+        self.check_session_call("upload_abort", id);
         self.guarded("upload_abort", |s| {
             // 204 also when there is none; a finished session is only
             // forgotten, the file it made stays (10.6).
@@ -1994,6 +2084,7 @@ impl Remote for FakeRemote {
     }
 
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
+        self.check_call("hashes_have", &[], &[], None, false);
         if let Some(Err(e)) = self.fault("hashes_have") {
             return Err(e);
         }

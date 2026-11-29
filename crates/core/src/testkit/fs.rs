@@ -467,24 +467,42 @@ impl FakeFs {
         Ok(())
     }
 
-    /// The durability boundary, for a call on `temp` when it may be a
-    /// download's step on its temporary file (`durability`).
-    fn check_durable(&self, name: &str, temp: Option<&LocalPath>) {
+    /// The durability boundary (`durability`): the call named, on these
+    /// paths, `temp` its path when it may be a download's step on its
+    /// temporary file, `changes` when it changes the disk, `folder` when
+    /// it moves or removes a folder.
+    fn check_call(
+        &self,
+        name: &str,
+        paths: &[&LocalPath],
+        temp: Option<&LocalPath>,
+        changes: bool,
+        folder: bool,
+    ) {
         if let Some(w) = &self.durability {
+            let call = crate::memstore::DiskCall {
+                paths,
+                temp,
+                changes,
+                folder,
+            };
             assert!(
-                w.allows(temp, None),
-                "the disk's `{name}` was called with a batch not yet durable ({temp:?})"
+                w.allows_disk(&call, &|n| self.key(&n.0)),
+                "the disk's `{name}` was called on {paths:?} with a batch not yet durable \
+                 that it may depend on"
             );
         }
     }
 
+    /// Whether a folder is at a path now.
+    fn is_folder(&self, path: &LocalPath) -> bool {
+        matches!(
+            self.resolve(path),
+            Ok(Some(i)) if matches!(self.inodes[&i].content, Content::Dir(_))
+        )
+    }
+
     fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
-        if !matches!(
-            name,
-            "stat" | "read" | "write_at" | "set_meta" | "sync_file"
-        ) {
-            self.check_durable(name, None);
-        }
         self.calls.push(name);
         if let Some((at, _)) = &self.fail_at
             && *at + 1 == self.calls.len()
@@ -860,6 +878,7 @@ impl FakeFs {
 
 impl Fs for FakeFs {
     fn volume(&mut self) -> FsResult<u64> {
+        self.check_call("volume", &[], None, false, false);
         self.check_fault("volume")?;
         if !self.root_present {
             return Err(FsError::RootUnavailable);
@@ -868,6 +887,7 @@ impl Fs for FakeFs {
     }
 
     fn read_marker(&mut self) -> FsResult<Option<String>> {
+        self.check_call("read_marker", &[], None, false, false);
         self.check_fault("read_marker")?;
         let p = LocalPath::from_strs(&[crate::names::ENGINE_DIR, "root"]);
         match self.resolve(&p)? {
@@ -880,6 +900,7 @@ impl Fs for FakeFs {
     }
 
     fn write_marker(&mut self, marker: &str) -> FsResult<()> {
+        self.check_call("write_marker", &[], None, true, false);
         self.check_fault("write_marker")?;
         self.mkdir_all(&[crate::names::ENGINE_DIR]);
         self.write(&[crate::names::ENGINE_DIR, "root"], marker.as_bytes());
@@ -887,6 +908,7 @@ impl Fs for FakeFs {
     }
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
+        self.check_call("list_dir", &[dir], None, false, false);
         self.check_fault("list_dir")?;
         self.check_denied(dir)?;
         let i = self.resolve(dir)?.ok_or(FsError::NotFound)?;
@@ -902,7 +924,7 @@ impl Fs for FakeFs {
     }
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
-        self.check_durable("stat", Some(path));
+        self.check_call("stat", &[path], Some(path), false, false);
         self.check_fault("stat")?;
         self.check_denied(path)?;
         match self.resolve(path) {
@@ -913,6 +935,7 @@ impl Fs for FakeFs {
     }
 
     fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool> {
+        self.check_call("may_write_in", &[dir], None, false, false);
         self.check_fault("may_write_in")?;
         self.check_denied(dir)?;
         let i = self.resolve(dir)?.ok_or(FsError::NotFound)?;
@@ -923,7 +946,7 @@ impl Fs for FakeFs {
     }
 
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
-        self.check_durable("read", Some(path));
+        self.check_call("read", &[path], Some(path), false, false);
         self.check_fault("read")?;
         self.check_denied(path)?;
         if self.locked.iter().any(|d| path.0.starts_with(&d.0)) {
@@ -943,13 +966,14 @@ impl Fs for FakeFs {
     }
 
     fn create(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.check_call("create", &[path], None, true, false);
         self.check_fault("create")?;
         self.check_writable(path)?;
         self.insert(path, Content::File(Vec::new())).map(|_| ())
     }
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
-        self.check_durable("write_at", Some(path));
+        self.check_call("write_at", &[path], Some(path), true, false);
         self.check_fault("write_at")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let free = self.capacity.saturating_sub(self.used_bytes());
@@ -974,6 +998,7 @@ impl Fs for FakeFs {
     }
 
     fn truncate(&mut self, path: &LocalPath, len: u64) -> FsResult<()> {
+        self.check_call("truncate", &[path], None, true, false);
         self.check_fault("truncate")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let t = self.now();
@@ -993,7 +1018,7 @@ impl Fs for FakeFs {
     }
 
     fn set_meta(&mut self, path: &LocalPath, mtime_ns: i64, exec: bool) -> FsResult<()> {
-        self.check_durable("set_meta", Some(path));
+        self.check_call("set_meta", &[path], Some(path), true, false);
         self.check_fault("set_meta")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let t = self.now();
@@ -1005,12 +1030,13 @@ impl Fs for FakeFs {
     }
 
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()> {
-        self.check_durable("sync_file", Some(path));
+        self.check_call("sync_file", &[path], Some(path), false, false);
         self.check_fault("sync_file")?;
         self.resolve(path)?.ok_or(FsError::NotFound).map(|_| ())
     }
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.check_call("sync_dir", &[path], None, false, false);
         self.check_fault("sync_dir")?;
         let d = self.resolve(path)?.ok_or(FsError::NotFound)?;
         self.flushed(d);
@@ -1018,6 +1044,13 @@ impl Fs for FakeFs {
     }
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
+        self.check_call(
+            "rename_noreplace",
+            &[from, to],
+            None,
+            true,
+            self.is_folder(from),
+        );
         self.check_fault("rename_noreplace")?;
         self.check_writable(from)?;
         self.check_writable(to)?;
@@ -1062,6 +1095,13 @@ impl Fs for FakeFs {
     }
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
+        self.check_call(
+            "exchange",
+            &[a, b],
+            None,
+            true,
+            self.is_folder(a) || self.is_folder(b),
+        );
         self.check_fault("exchange")?;
         self.check_writable(a)?;
         self.check_writable(b)?;
@@ -1096,6 +1136,7 @@ impl Fs for FakeFs {
     }
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.check_call("mkdir", &[path], None, true, false);
         self.check_fault("mkdir")?;
         self.check_writable(path)?;
         let (dir, name) = self.parent_of(path)?;
@@ -1105,6 +1146,7 @@ impl Fs for FakeFs {
     }
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.check_call("remove_empty_dir", &[path], None, true, true);
         self.check_fault("remove_empty_dir")?;
         self.check_writable(path)?;
         let (p, name) = self.parent_of(path)?;
@@ -1125,6 +1167,7 @@ impl Fs for FakeFs {
     }
 
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.check_call("remove_temp", &[path], None, true, false);
         self.check_fault("remove_temp")?;
         self.check_writable(path)?;
         assert!(
@@ -1139,6 +1182,13 @@ impl Fs for FakeFs {
         temp: &LocalPath,
         original: &LocalPath,
     ) -> FsResult<TrashPlace> {
+        self.check_call(
+            "move_to_system_trash",
+            &[temp],
+            None,
+            true,
+            self.is_folder(temp),
+        );
         self.check_fault("move_to_system_trash")?;
         assert!(
             Self::is_engine_temp(temp),
@@ -1172,6 +1222,7 @@ impl Fs for FakeFs {
     }
 
     fn free_space(&mut self) -> FsResult<u64> {
+        self.check_call("free_space", &[], None, false, false);
         self.check_fault("free_space")?;
         Ok(self.capacity.saturating_sub(self.used_bytes()))
     }

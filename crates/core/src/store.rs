@@ -230,6 +230,84 @@ pub enum Write {
     DelRemovalApproval(NodeId),
 }
 
+/// What one write is about, for the durability boundary
+/// (docs/core-design.md): the node or nodes whose rows it changes, the
+/// operation whose rows it changes (its node is the store's to say), or
+/// more than any one item (meta values, mounts, selection, folder
+/// listings, mass counts, recovered files, a problem at a path).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteAbout {
+    /// One node's rows.
+    Node(NodeId),
+    /// Two nodes' rows (a conflict copy and the node it came from).
+    Nodes(NodeId, NodeId),
+    /// An operation's rows: its own, its transfer, its swap members.
+    Op(OpId),
+    /// An id counter (`MetaKey::NextNode` and its kin), written in the
+    /// same batch as the rows that use the ids it hands out: no call reads
+    /// it, and a power cut that loses it loses those rows with it.
+    Counter,
+    /// Something wider than one item.
+    Everything,
+}
+
+impl Write {
+    /// What this write is about. Every variant is named, with no catch-all,
+    /// so a new kind of write must say what it touches before it builds.
+    #[must_use]
+    pub fn about(&self) -> WriteAbout {
+        match self {
+            Write::PutNode(n, _)
+            | Write::DelNode(n)
+            | Write::DelRemote(n)
+            | Write::DelLocal(n)
+            | Write::DelSynced(n)
+            | Write::MarkDirty(n)
+            | Write::Wait(n, _)
+            | Write::ClearDirty(n)
+            | Write::PutRemovalApproval(n, _)
+            | Write::DelRemovalApproval(n)
+            | Write::PutProblem(ProblemRow {
+                subject: Subject::Node(n),
+                ..
+            })
+            | Write::DelProblem(Subject::Node(n)) => WriteAbout::Node(*n),
+            Write::PutRemote(r) => WriteAbout::Node(r.node),
+            Write::PutLocal(l) => WriteAbout::Node(l.node),
+            Write::PutSynced(s) => WriteAbout::Node(s.node),
+            Write::PutOp(o) => WriteAbout::Node(o.node),
+            Write::PutSwapMember(m) => WriteAbout::Node(m.node),
+            Write::PutConflict(c) => WriteAbout::Nodes(c.node, c.copy),
+            Write::DelOp(id) => WriteAbout::Op(*id),
+            Write::PutTransfer(t) => WriteAbout::Op(t.op),
+            Write::PutMeta(
+                MetaKey::NextNode
+                | MetaKey::NextOp
+                | MetaKey::NextRecovered
+                | MetaKey::NextConflict
+                | MetaKey::FeedRound
+                | MetaKey::NextGeneration,
+                _,
+            ) => WriteAbout::Counter,
+            Write::PutProblem(_)
+            | Write::DelProblem(_)
+            | Write::PutMeta(..)
+            | Write::DelMeta(_)
+            | Write::PutMount(_)
+            | Write::DelMount(_)
+            | Write::PutRecovered(_)
+            | Write::DelRecovered(_)
+            | Write::Unselect(_)
+            | Write::Reselect(_)
+            | Write::PutFolderList(_)
+            | Write::DelFolderList(..)
+            | Write::PutMassCount(_)
+            | Write::DelMassCount(..)
+            | Write::PutMassCounted(..) => WriteAbout::Everything,
+        }
+    }
+}
+
 /// A list of writes applied all or nothing.
 pub type Batch = Vec<Write>;
 

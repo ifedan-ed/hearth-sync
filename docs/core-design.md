@@ -510,47 +510,92 @@ cut, keeping the first `keep` of them and undoing the rest newest first.
 ### The durability boundary
 
 The engine commits every batch with `apply_unsynced` (`Engine::commit`)
-and makes them durable at one boundary (engine/durable.rs):
+and makes them durable at one boundary (engine/durable.rs). The rule
+(I11's purpose, the lead's ruling of 2026-11-29 on grouping): every call
+to the outside is made with its own intent rows, and every row its
+recovery reads, durable. In practice:
 
-1. Before any call to the outside, the disk or Hearth, every batch
+1. Before a call to the outside, the disk or Hearth, every batch
    committed so far is durable (`Engine::outside`, the one way engine code
    reaches `env.fs` and `env.remote`; free helpers that take the world are
-   handed it by their caller through it).
-2. The one exception: the calls of a download's step on its own temporary
-   file, Hearth's read of the range, the write into the file, the hash
-   read of it, its times, its flush and the look at it
-   (`Engine::outside_for_temp`), go ahead with batches pending once that
-   operation's row naming the file (`Transferring` or `Verified`) is
-   durable. Only that row knows the file; whatever a cut leaves the row
-   saying (fewer bytes done, `Transferring` for `Verified`), the next
-   step resumes or reads the file again and checks its hash before it is
-   visible (I4, I5), and the download's own row being durable keeps the
-   file from being found as an orphan (`recovered`).
-3. A call of the person or the host that commits (select, unselect,
+   handed it by their caller through it), unless rule 2, 3 or 4 lets the
+   call go ahead.
+2. A file's transfer goes ahead of batches about other items. A step of
+   a download or an upload (`Engine::run_op`), whose node is a file in
+   every picture, carries its footprint, read at the step's start
+   (`Engine::begin_step`): the node, the folder it goes into, and every
+   folder above either, by the disk's, Hearth's and the base's pictures.
+   Its calls are made without a flush when every batch pending wrote rows
+   of single items only (`Write::about`: no meta value, mount, selection,
+   listing, count or recovered file), none of those items is on the
+   footprint, and none of those batches gave or took a place the step
+   names: its node's name in its folder, and the name it goes to, on the
+   disk and on Hearth (a file stepping aside from a name a download then
+   takes is another item, but the download depends on its going). Its own rows from an earlier step are on it, so they are
+   durable before its first call; anything it commits during the step is
+   on it too, so a later call of the same step flushes first.
+   An id counter written with a batch (`MetaKey::NextNode` and its kin,
+   `WriteAbout::Counter`) counts as nothing: no call reads it, and it is
+   in the batch whose rows use its ids, so a cut that loses it loses
+   them.
+3. The root check's two reads, the root's marker and its volume
+   (`Engine::outside_to_read_root`), go ahead of batches about single
+   items: a read changes nothing outside, so no recovery depends on it.
+   Without it every planning pass that planned a download flushed.
+4. A download's step on its own temporary file, Hearth's read of the
+   range, the write into the file, the hash read of it, its times, its
+   flush and the look at it (`Engine::outside_for_temp`), go ahead with
+   batches pending once that operation's row naming the file
+   (`Transferring` or `Verified`) is durable. Only that row knows the
+   file; whatever a cut leaves the row saying (fewer bytes done,
+   `Transferring` for `Verified`), the next step resumes or reads the file
+   again and checks its hash before it is visible (I4, I5), and the
+   download's own row being durable keeps the file from being found as an
+   orphan (`recovered`).
+5. A call of the person or the host that commits (select, unselect,
    approve, confirm a new instance or a replaced root, keep in my files,
    remove without trash) is durable before it returns, and so is
    everything when a step answers idle or paused: the host may sleep or
    stop for long.
-4. A new engine starts with everything counted as not yet durable: an
-   earlier life's last commits may still be in the system's buffers.
+6. A new engine starts with everything counted as not yet durable, and
+   what it holds as not known: an earlier life's last commits may still
+   be in the system's buffers. Its first call flushes.
 
-Why this keeps I11: a power cut takes away only batches committed after
-the last call to the outside (but for rule 2's own file). The state the
-next start finds is one the engine was in before that call, with the
-world as the engine had left it then, which is the state every step
-already had to recover from when each batch was durable at once:
-`Swapping` is durable before the rename, a removal's temporary name
-before the move to it, an upload's session before its chunks, because
-each of those is followed by a call to the outside. What is lost is work
-that left no mark outside, done again.
+Why this keeps I11. A power cut takes away a suffix of the batches since
+the last flush. Under rules 1 and 5 those batches were followed by no call
+at all, as before (rule 3's reads change nothing): the next start finds a state the engine was in before
+its last act. Under rule 2 they may have been followed by transfers'
+calls; each such call was made with its own rows and every row on its
+footprint durable, so its recovery finds what it needs (`Swapping` before
+the rename, a session before its chunks, `Verified` before the swap, as
+when each batch was durable at once). What the cut takes away is then the
+results of other items' calls (a download done, an upload answered): those
+items' own rows, durable from before their calls, say the call may have
+happened, and their recovery (the swap's file ids, 8.5's repeat of an
+upload, the feed) finds out, as after a cut right after the call. Their
+recovery reads their own footprint, which the calls made since did not
+change: a transfer changes one file, never a folder, and the file is on no
+one else's footprint. What is lost is work done again, never a state no
+recovery expects.
 
-How it is checked: the test kit's disk and Hearth ask the store's witness
-(`MemStore::witness`, `FakeFs::durability`, `FakeRemote::durability`) at
-every call whether a batch waits, and fail the test when one does outside
-rule 2; every core test runs so. The property
-`random_changes_with_power_cuts_lose_nothing` cuts the power (the disk's
-unflushed changes and the store's unsynced batches, a random suffix) at
-random steps and checks I1 to I5 and convergence after each.
+How it is checked, from outside the engine: the store's witness
+(`MemStore::witness`, engine-independent, crates/core/src/memstore/
+witness.rs) is told what each batch wrote as the outside names it (the
+local paths of the nodes it wrote, before and after, their entries on
+Hearth and their places there, a download's temporary file, or that it
+wrote more than single items), and the test kit's disk and Hearth ask it
+at every call with the paths, entries (with the folders above them) and
+places the call names (`DiskCall`, `HearthCall`, `FakeFs::durability`,
+`FakeRemote::durability`). With batches pending a call fails the test
+when one of them was wide, when it moves or removes a folder, when it is
+a change that names nothing (a marker, an acknowledgement), when one of
+its paths is at or under a pending path or, for a change, above one, or
+when it names a pending entry or place; rule 4's calls pass, and so do
+reads that name nothing (rule 3's) when nothing wide is pending. Every core
+test runs so. The property `random_changes_with_power_cuts_lose_nothing`
+cuts the power (the disk's unflushed changes and the store's unsynced
+batches, a random suffix) at random steps and checks I1 to I5 and
+convergence after each; the kill tests stop the engine at every step.
 
 No read a step makes decodes the whole journal (docs/performance.md,
 2026-11-29): the next operation is counted and fetched by position from
