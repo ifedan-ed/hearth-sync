@@ -25,6 +25,35 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix after 2a223aa (core-fix 8b843f3, model-fix 44043fa; contract (p) in the simulated Hearth)
+
+- E51 (new, engine): the lead's ruling Q3. A share "Team" leaves Lap,
+  whose folder stays and is listed no_longer_shared. The person adds a
+  file to it. Home gets a "Team" of its own on the web, and the share
+  comes back at "Team (2)". Lap syncs the share at "Team (2)", lists
+  "Team" no_longer_shared and name_clash, and sends nothing of the old
+  folder: all as ruled. But it also lists each file below the old folder
+  as not_selected ("a local item where syncing is switched off"). Nobody
+  switched syncing off, and R6 (review N3) lists a departed mount's
+  folder once, as the folder. Both judges find it (the world's I10, the
+  model's I10 at step 60).
+  `rulings/q3-a-departed-share-back-at-another-place-syncs-there`, listed.
+- The simulator's own, fixed: the listing judge took no_longer_shared as
+  true only where a departed mount still sits. Under Q3 the mount is back
+  elsewhere and its old place stays a departed one
+  (`Hearth::is_departed_mount_path` remembers where mounts left from;
+  `hearth::tests::a_departed_place_stays_one_when_the_share_returns_elsewhere`).
+- Q1 and Q2 pass as ruled: `rulings/q1-*` (a share's folder equal to the
+  share is adopted after a lost database; edited or added to, it is
+  listed mount_place_taken and nothing is sent), and `rulings/q2-*` on
+  apfs and ntfs (an unsynced "team" goes up into home, nothing into the
+  share "Team").
+- Contract (p): `world/e2ee-required/` passes (the folder is kept and
+  listed Refused, no mkdir is sent again, nothing else is blocked).
+- The grouped flush's place check, end to end: `world/place-taken/`
+  passes, with the download cut at each of its first six unsynced
+  commits.
+
 ## On sim-fix 6f4a063 (model-fix 735ee60, core-fix c95ad0a, contract (o) in the simulated Hearth)
 
 The three sets on 6f4a063 (the generator makes outside mounts and

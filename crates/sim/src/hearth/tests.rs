@@ -2085,3 +2085,18 @@ fn e2ee_required_refuses_only_a_plain_folder_in_homes_root() {
     h.e2ee_required = false;
     assert!(h.make_folder(&root, "Secret").is_ok(), "the policy lifted");
 }
+
+/// The lead's ruling Q3: where a share left from stays a departed mount's
+/// place after the share comes back at another one (home took the name
+/// meanwhile), and the new place is not.
+#[test]
+fn a_departed_place_stays_one_when_the_share_returns_elsewhere() {
+    let mut h = hearth();
+    assert!(h.set_share_present("Team", false));
+    assert!(h.is_departed_mount_path("Team"));
+    assert!(h.web_mkdir("Team"));
+    assert!(h.set_share_present("Team", true));
+    assert!(h.is_mount_path("Team (2)"));
+    assert!(h.is_departed_mount_path("Team"), "the old place");
+    assert!(!h.is_departed_mount_path("Team (2)"), "the share is there");
+}
