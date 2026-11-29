@@ -2930,3 +2930,146 @@ fn i11_a_restore_ends_the_record_of_answered_transfers() {
     let t = trace(&w, vec![(put(), w.clone()), (put(), w.clone())]);
     one(&t, Guarantee::I11, "second upload");
 }
+
+/// The lead's ruling MQ12, item by item (`approved_loss`): an item stays
+/// approved while its entry, content and place are as the pause showed
+/// them and nobody but the device's own engine changed them since;
+/// another change elsewhere leaves it approved.
+// One world and its cases written out in order, each beside its reason;
+// split, the cases would lose the world they are read against.
+#[allow(clippy::too_many_lines)]
+#[test]
+fn mq12_an_approval_holds_each_item_as_its_pause_showed_it() {
+    // Hearth deleted `d/f` before the pause (its row stays until the
+    // engine acts); `d/.htaccess` is ignored, with no row; A's person
+    // deleted `e` before the pause.
+    let shown = World {
+        hearth: vec![("d", "", 1), ("g", "c3", 3), ("e", "c9", 9)],
+        disk: vec![("d", ""), ("d/f", "c1"), ("d/.htaccess", "c2"), ("g", "c3")],
+        synced: vec![
+            ("d", "", 1),
+            ("d/f", "c1", 2),
+            ("g", "c3", 3),
+            ("e", "c9", 9),
+        ],
+        ..World::default()
+    };
+    let confirm = Event::Confirm {
+        device: DEVICE.into(),
+    };
+    let loss = |side: &'static str, path: &str, hash: &str| Loss {
+        side,
+        mount: String::new(),
+        path: path.into(),
+        hash: hash.into(),
+    };
+    // Whether `l` is approved after `then`, with the engine's own moves
+    // as the watch noted them, or none when `own_moves` is false.
+    let judge = |then: Vec<(Event, World)>, l: &Loss, own_moves: bool| {
+        let mut steps = vec![(confirm.clone(), shown.clone())];
+        steps.extend(then);
+        let t = trace(&shown, steps);
+        let mut watch = ApprovalWatch::new(DEVICE, 0);
+        watch.catch_up(&t, t.steps.len());
+        let now = t.steps.last().map_or(&t.start, |s| &s.after);
+        let moves = if own_moves {
+            watch.moves().to_vec()
+        } else {
+            Vec::new()
+        };
+        approved_loss(
+            Sides::of(t.before(0), DEVICE).expect("A"),
+            Sides::of(now, DEVICE).expect("A"),
+            &watch,
+            &moves,
+            l,
+        )
+    };
+    let with_hearth = |hearth: Vec<Entry>| World {
+        hearth,
+        ..shown.clone()
+    };
+    let unrelated = vec![(
+        web(Act::Create {
+            path: "new.txt".into(),
+            content: "c7".into(),
+        }),
+        with_hearth(vec![
+            ("d", "", 1),
+            ("g", "c3", 3),
+            ("e", "c9", 9),
+            ("new.txt", "c7", 7),
+        ]),
+    )];
+    // Another write since (a new file) leaves the removal approved.
+    assert!(judge(unrelated.clone(), &loss("device", "d/f", "c1"), true));
+    // A content the pause did not show there: afresh.
+    assert!(!judge(
+        unrelated.clone(),
+        &loss("device", "d/f", "c5"),
+        true
+    ));
+    // `g` deleted on the web only after the pause: afresh.
+    let g_gone = vec![(
+        web_delete("g"),
+        with_hearth(vec![("d", "", 1), ("e", "c9", 9)]),
+    )];
+    assert!(!judge(g_gone, &loss("device", "g", "c3"), true));
+    // The engine moved `d` to `x` first: the item is followed back to
+    // where the pause showed it, and only through the engine's own move.
+    let moved = vec![(
+        disk_step("move d x"),
+        World {
+            disk: vec![("x", ""), ("x/f", "c1"), ("x/.htaccess", "c2"), ("g", "c3")],
+            ..shown.clone()
+        },
+    )];
+    assert!(judge(moved.clone(), &loss("device", "x/f", "c1"), true));
+    assert!(!judge(moved, &loss("device", "x/f", "c1"), false));
+    // The ignored file: approved while nobody wrote at its path or above
+    // it on Hearth; afresh once the web deleted `d`.
+    assert!(judge(
+        unrelated.clone(),
+        &loss("device", "d/.htaccess", "c2"),
+        true
+    ));
+    let d_gone = vec![(
+        web_delete("d"),
+        with_hearth(vec![("g", "c3", 3), ("e", "c9", 9)]),
+    )];
+    assert!(!judge(d_gone, &loss("device", "d/.htaccess", "c2"), true));
+    // On Hearth: A's delete of `e` stays approved through an unrelated
+    // write; edited on the web since, or put back by A's person, afresh.
+    assert!(judge(unrelated, &loss("hearth", "e", "c9"), true));
+    let edited = vec![(
+        web_edit("e", "c8"),
+        with_hearth(vec![("d", "", 1), ("g", "c3", 3), ("e", "c8", 9)]),
+    )];
+    assert!(!judge(edited, &loss("hearth", "e", "c8"), true));
+    let put_back = vec![(
+        device_edit("e", "c9"),
+        World {
+            disk: vec![
+                ("d", ""),
+                ("d/f", "c1"),
+                ("d/.htaccess", "c2"),
+                ("g", "c3"),
+                ("e", "c9"),
+            ],
+            ..shown.clone()
+        },
+    )];
+    assert!(!judge(put_back, &loss("hearth", "e", "c9"), true));
+}
+
+/// `path_before_moves` undoes the engine's own moves, last first.
+#[test]
+fn mq12_a_path_is_followed_back_through_the_engines_moves() {
+    let moves = [
+        ("a".to_string(), "b".to_string()),
+        ("b/c".to_string(), "d".to_string()),
+    ];
+    assert_eq!(path_before_moves("d/f", &moves), "a/c/f");
+    assert_eq!(path_before_moves("b", &moves), "a");
+    assert_eq!(path_before_moves("bb/f", &moves), "bb/f");
+}
