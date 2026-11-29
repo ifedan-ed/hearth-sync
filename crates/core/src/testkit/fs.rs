@@ -2,10 +2,12 @@
 //! files with inodes, times that move on every change, case-insensitive
 //! volumes, atomic exchange, one injectable failure, and the one part of
 //! power loss the engine's renames and removals depend on: an engine's
-//! rename is durable only once the folder it entered is flushed, its
-//! removal of a file only once the folder it left is flushed, and
-//! `power_cut` undoes the ones that are not (as the simulator's disk and
-//! ext4's directory journal do). It also has a computer's trash (what the
+//! rename or exchange is durable only once both folders it changed are
+//! flushed (the one an entry left and the one it entered; review
+//! 2026-11-29 findings 2 and 14), its removal of a file only once the
+//! folder it left is flushed, and `power_cut` undoes the ones that are not
+//! (the strictest reading of what the systems promise, so that every
+//! flush the engine makes is one a test needs). It also has a computer's trash (what the
 //! engine moved there, with the name and place it came from) with a switch
 //! for a volume that has none, and folders that stand for another volume
 //! mounted inside the root. The simulator's disk (hearth-sync-sim) is the
@@ -25,18 +27,30 @@ enum Content {
     Link(String),
 }
 
-/// A change of the engine's to a folder not yet durable, because the
-/// folder that commits it was not flushed since. A power cut undoes it.
+/// A change of the engine's to a folder not yet durable, because a folder
+/// that commits it was not flushed since. A power cut undoes it.
 #[derive(Clone, Debug)]
 enum Unflushed {
-    /// A rename, committed with the folder it entered (`to_dir`): the cut
-    /// puts the item back at the name it left.
+    /// A rename, committed once both folders are flushed (`from_dir` and
+    /// `to_dir`, one folder for a rename within it): the cut puts the
+    /// item back at the name it left.
     Rename {
         item: u128,
         from_dir: u128,
         from_name: Vec<u8>,
         to_dir: u128,
         to_name: Vec<u8>,
+    },
+    /// An exchange of the items at two names, committed once both folders
+    /// are flushed: the cut gives each name its item back (finding 2: a
+    /// replace recorded as swapped while its swap could still be undone).
+    Exchange {
+        a_dir: u128,
+        a_name: Vec<u8>,
+        a_item: u128,
+        b_dir: u128,
+        b_name: Vec<u8>,
+        b_item: u128,
     },
     /// A file's removal (`remove_temp`) or an empty folder's
     /// (`remove_empty_dir`), committed with the folder it left: the cut puts
@@ -55,12 +69,33 @@ enum Unflushed {
     },
 }
 
+/// A change not yet durable, with the folders whose flush it still waits
+/// for: it is durable once none is left.
+#[derive(Clone, Debug)]
+struct Pending {
+    change: Unflushed,
+    waits_for: Vec<u128>,
+}
+
 impl Unflushed {
-    /// The folder whose flush makes this change durable.
-    fn committed_by(&self) -> u128 {
-        match self {
-            Unflushed::Rename { to_dir, .. } => *to_dir,
-            Unflushed::Unlink { dir, .. } | Unflushed::Made { dir, .. } => *dir,
+    /// The folders whose flushes make this change durable.
+    fn committed_by(&self) -> Vec<u128> {
+        let mut dirs = match self {
+            Unflushed::Rename {
+                from_dir, to_dir, ..
+            } => vec![*from_dir, *to_dir],
+            Unflushed::Exchange { a_dir, b_dir, .. } => vec![*a_dir, *b_dir],
+            Unflushed::Unlink { dir, .. } | Unflushed::Made { dir, .. } => vec![*dir],
+        };
+        dirs.dedup();
+        dirs
+    }
+
+    /// The change, waiting for each of its folders' flushes.
+    fn pending(self) -> Pending {
+        Pending {
+            waits_for: self.committed_by(),
+            change: self,
         }
     }
 }
@@ -142,7 +177,7 @@ pub struct FakeFs {
     pub birth_times: bool,
     /// The engine's renames and removals whose committing folder is not
     /// flushed yet, oldest first.
-    unflushed: Vec<Unflushed>,
+    unflushed: Vec<Pending>,
     /// The computer's trash: what `move_to_system_trash` moved there,
     /// oldest first. Outside the sync root, so the scanner never sees it.
     pub trash: Vec<TrashedFile>,
@@ -260,14 +295,45 @@ impl FakeFs {
                 .is_some_and(|n| n.0.ends_with(crate::names::TEMP_SUFFIX.as_bytes()))
     }
 
-    /// A power cut: every rename of the engine whose arrival folder was
-    /// not flushed since is undone, and every removal of a file whose
-    /// folder was not flushed since, newest first (the item goes back to
+    /// Records a change of the engine's that a power cut undoes until its
+    /// folders are flushed.
+    fn push_unflushed(&mut self, change: Unflushed) {
+        self.unflushed.push(change.pending());
+    }
+
+    /// A folder was flushed: what waited for it no longer does, and what
+    /// waits for nothing more is durable.
+    fn flushed(&mut self, dir: u128) {
+        for p in &mut self.unflushed {
+            p.waits_for.retain(|d| *d != dir);
+        }
+        self.unflushed.retain(|p| !p.waits_for.is_empty());
+    }
+
+    /// A power cut: every rename or exchange of the engine whose two
+    /// folders were not both flushed since is undone, and every removal of
+    /// a file whose folder was not flushed since, newest first (the item goes back to
     /// the name it left, if that name is free). Returns how many.
     pub fn power_cut(&mut self) -> usize {
         let mut undone = 0;
-        for u in std::mem::take(&mut self.unflushed).into_iter().rev() {
-            match u {
+        for p in std::mem::take(&mut self.unflushed).into_iter().rev() {
+            match p.change {
+                Unflushed::Exchange {
+                    a_dir,
+                    a_name,
+                    a_item,
+                    b_dir,
+                    b_name,
+                    b_item,
+                } => {
+                    if self.dir_holds(a_dir, &a_name) == Some(b_item)
+                        && self.dir_holds(b_dir, &b_name) == Some(a_item)
+                    {
+                        self.dir_mut(a_dir).insert(a_name, a_item);
+                        self.dir_mut(b_dir).insert(b_name, b_item);
+                        undone += 1;
+                    }
+                }
                 Unflushed::Rename {
                     item,
                     from_dir,
@@ -481,7 +547,7 @@ impl FakeFs {
         }
         self.dir_mut(p).remove(&real);
         self.touch_dir(p);
-        self.unflushed.push(Unflushed::Unlink {
+        self.push_unflushed(Unflushed::Unlink {
             item,
             dir: p,
             name: real,
@@ -855,7 +921,7 @@ impl Fs for FakeFs {
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_fault("sync_dir")?;
         let d = self.resolve(path)?.ok_or(FsError::NotFound)?;
-        self.unflushed.retain(|u| u.committed_by() != d);
+        self.flushed(d);
         Ok(())
     }
 
@@ -886,7 +952,7 @@ impl Fs for FakeFs {
         }
         self.dir_mut(fp).remove(&real);
         self.dir_mut(tp).insert(tname.clone(), i);
-        self.unflushed.push(Unflushed::Rename {
+        self.push_unflushed(Unflushed::Rename {
             item: i,
             from_dir: fp,
             from_name: real,
@@ -914,8 +980,16 @@ impl Fs for FakeFs {
         let (bp, bn) = self.parent_of(b)?;
         let (ar, ai) = self.lookup(ap, &an).ok_or(FsError::NotFound)?;
         let (br, bi) = self.lookup(bp, &bn).ok_or(FsError::NotFound)?;
-        self.dir_mut(ap).insert(ar, bi);
-        self.dir_mut(bp).insert(br, ai);
+        self.dir_mut(ap).insert(ar.clone(), bi);
+        self.dir_mut(bp).insert(br.clone(), ai);
+        self.push_unflushed(Unflushed::Exchange {
+            a_dir: ap,
+            a_name: ar,
+            a_item: ai,
+            b_dir: bp,
+            b_name: br,
+            b_item: bi,
+        });
         // Both folders' entries changed (review note 36).
         self.touch_dir(ap);
         self.touch_dir(bp);
@@ -934,7 +1008,7 @@ impl Fs for FakeFs {
         self.check_writable(path)?;
         let (dir, name) = self.parent_of(path)?;
         let item = self.insert(path, Content::Dir(BTreeMap::new()))?;
-        self.unflushed.push(Unflushed::Made { item, dir, name });
+        self.push_unflushed(Unflushed::Made { item, dir, name });
         Ok(())
     }
 
@@ -950,7 +1024,7 @@ impl Fs for FakeFs {
         }
         self.dir_mut(p).remove(&real);
         self.touch_dir(p);
-        self.unflushed.push(Unflushed::Unlink {
+        self.push_unflushed(Unflushed::Unlink {
             item: i,
             dir: p,
             name: real,
@@ -992,7 +1066,7 @@ impl Fs for FakeFs {
         // commits the engine's earlier renames into that folder.
         self.dir_mut(p).remove(&real);
         self.touch_dir(p);
-        self.unflushed.retain(|u| u.committed_by() != p);
+        self.flushed(p);
         self.trash.push(TrashedFile {
             original: original.clone(),
             from: temp.clone(),

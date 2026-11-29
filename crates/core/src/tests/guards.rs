@@ -249,3 +249,54 @@ fn a_corrupted_download_is_retried_from_zero_then_listed_never_placed() {
     settle(&mut w, &mut e);
     assert!(w.fs.exists(&["good.txt"]));
 }
+
+/// Review 2026-11-29 finding 3: a root replaced under a running engine by a
+/// copy (another marker) that has folder `P` but not `P/x.txt`. A hint
+/// reads `P` (a subfolder: the marker is not read there) and holds `x`
+/// missing; when its quiet period ends, the root is checked before any
+/// picture is dropped, and the engine pauses. When the real root is back,
+/// `x` is the same entry on Hearth: never deleted there, never uploaded
+/// again as a new one.
+#[test]
+fn finding_3_a_missing_item_under_a_replaced_root_is_never_settled_gone() {
+    let (mut w, mut e) = synced(
+        76,
+        VolumeRules::LINUX,
+        &[(&["P", "x.txt"], b"x"), (&["P", "y.txt"], b"y")],
+    );
+    let id = w.remote.id_at(&["P", "x.txt"]).expect("on Hearth");
+    let before = w.remote.log.len();
+    let marker = crate::store::Store::meta(e.store(), crate::store::MetaKey::RootMarker)
+        .expect("ok")
+        .expect("set up");
+    // The copy: another marker, and `x.txt` not in it (kept aside, out of
+    // the engine's sight, to come back with the real root).
+    crate::fs::Fs::write_marker(&mut w.fs, "a restored copy").expect("ok");
+    w.fs.rename(&["P", "x.txt"], &[".hearthsync", "aside"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "P",
+    ])));
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
+    assert!(
+        e.observe().expect("ok").nodes.iter().any(|n| n
+            .local_path
+            .as_ref()
+            .is_some_and(|p| p.display() == "P/x.txt")),
+        "the picture of x.txt is kept"
+    );
+    // The real root again.
+    crate::fs::Fs::write_marker(&mut w.fs, &marker).expect("ok");
+    w.fs.rename(&[".hearthsync", "aside"], &["P", "x.txt"]);
+    e.resume();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.id_at(&["P", "x.txt"]), Some(id), "the same entry");
+    let busy = w.remote.busy_requests_since(before);
+    assert!(
+        !busy
+            .iter()
+            .any(|r| r.starts_with("delete") || r.starts_with("create") || r.starts_with("upload")),
+        "{busy:?}"
+    );
+}
