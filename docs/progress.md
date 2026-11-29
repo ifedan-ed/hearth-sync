@@ -463,6 +463,50 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+
+## 2026-11-29 (late evening): the lead's rulings Q1 to Q3 (core-fix, after 2b41769)
+
+A separate commit on top of what the delta review reads (dc8b88e to
+2b41769). The rulings are in docs/decisions.md (2026-11-29, "the lead's
+rulings Q1 to Q3"); the planner's invariant text says Q1 and Q2.
+
+1. Q1, a lost database and a share's folder still holding files: the
+   folder is adopted when every item in it is the mount's at the same
+   path (files by the same known hash, folders as folders), else listed
+   `mount_place_taken` with nothing uploaded and nothing touched
+   (`Planner::mount_place_taken` now answers `Taken::Free`, `Listed` or
+   `NotYet`; `same_as_on_hearth`; decided once the listing is whole, and
+   a decision waiting on an unhashed file is woken by its hash). Tests
+   `q_rulings::q1_a_shares_folder_equal_to_the_share_is_adopted_after_a_lost_database`
+   (converged, nothing sent, no conflict copy) and
+   `q_rulings::q1_a_shares_folder_that_differs_is_listed_after_a_lost_database`
+   (a file edited, a file added: listed, nothing sent, the folder as it
+   was, the share's file unchanged). The first fails with adoption undone;
+   the second holds the line the other way.
+2. Q2: `o_c` covered `team` synced before the mount came; the unsynced
+   case is new and was wrong: the person's new `team` matched the mount's
+   place by the volume's key and was listed `mount_place_taken`. A
+   mount's place is now its exact name (NFC). Test
+   `q_rulings::q2_an_unsynced_team_where_a_mount_team_arrives_goes_up_into_home`
+   (macOS and NTFS rules: `team` up into home, nothing into the share,
+   `name_clash` listed, no `mount_place_taken`); it fails matched by key.
+3. Q3: a mount that left and came back at another place took its old
+   folder again as its root (R6's return), so the folder went to the new
+   place with what the person had put in it meanwhile. Now the mounts answer gives it a folder of its own at
+   Hearth's place; the old one passes to the home mount, shut out and
+   listed `no_longer_shared`. Test
+   `q_rulings::q3_a_departed_mount_back_at_another_place_is_synced_there`
+   (the share's file at `Team (2)`, the person's file only in the old
+   `Team`, nothing of it sent, `no_longer_shared` and home's `Team` as
+   `name_clash` listed); it fails with the old branch.
+4. Recorded, nothing built: the `Swapping` flush stays (ruling (b)); the
+   place condition stays as a guard; the (p) retry waits for contract (q).
+
+The proof on this commit: the core's 417 tests, the store's suite with
+the crash test (19 and 1), fmt and clippy as CI runs them: all pass; the
+30 properties and regressions at PROPTEST_CASES=20000 (release): all
+pass, 116.9 s.
+
 ## 2026-11-29 (evening): ready for the delta review (core-fix)
 
 Built against the plan and contract at Hearth 4a7f1208 (through (p));
