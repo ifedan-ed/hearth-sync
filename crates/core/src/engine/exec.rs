@@ -1886,6 +1886,16 @@ impl<S: Store> Engine<S> {
         } else {
             match env.fs.exchange(&temp, &target) {
                 Ok(()) => {
+                    // The exchange is durable before it is recorded
+                    // (finding 2): a power cut could otherwise undo it
+                    // under a journal that says `Swapped`, and the check
+                    // would take the download under the temporary name
+                    // for the replaced file. Should the flush fail, the
+                    // journal still says `Swapping`, whose step asks the
+                    // file ids where each file is.
+                    if let Err(e) = flush_rename(env, &temp, &target) {
+                        return fail(Fail::fs(&e));
+                    }
                     // R24 (b): the replaced file is examined in the same
                     // step, waiting for nothing: no request, no timer, no
                     // other operation comes between the swap and step 5.
@@ -1995,6 +2005,15 @@ impl<S: Store> Engine<S> {
                 a
             }
             (None, None) => return fail(Fail::replan().rescan(l.parent)),
+            (Some(om), _) if Some(om.file_id) == t.new_file_id => {
+                // The download itself is under the temporary name: the
+                // swap is not there (finding 2). The journal is never
+                // trusted over the file ids: the replace goes back before
+                // its swap, which looks at the target again and swaps.
+                let mut op = op;
+                op.state = OpState::Verified;
+                return Ok(Outcome::Continue(vec![Write::PutOp(op)]));
+            }
             (Some(om), _) => {
                 // The same file as checked before the swap: identity, size
                 // and modification time (the swap itself moves the change
@@ -2126,13 +2145,14 @@ impl<S: Store> Engine<S> {
     }
 
     /// The replaced file, examined and found to be the synced content (or
-    /// the very content that replaced it), is taken away (3.7, R52): the
-    /// swap is made durable first; then it is removed where Hearth keeps
+    /// the very content that replaced it), is taken away (3.7, R52): it is
+    /// removed where Hearth keeps
     /// what it replaced (a mount with versions; an identical replacement
     /// loses nothing; the person's Remove of a `no_trash` listing for this
     /// very content, `taken`), and otherwise moved to the computer's trash
     /// (`Trashing`). The person's Remove leaves the store in the batch
-    /// that uses it or finds it was for another content.
+    /// that uses it or finds it was for another content. The swap was made
+    /// durable before it was recorded (`download_swap`).
     fn download_take_away(
         &mut self,
         env: &mut Env<'_>,
@@ -2147,9 +2167,8 @@ impl<S: Store> Engine<S> {
         else {
             return fail(Fail::replan());
         };
-        if let Err(e) = flush_rename(env, &temp, &target) {
-            return fail(Fail::fs(&e));
-        }
+        // The swap is durable already: it was flushed before it was
+        // recorded `Swapped`, and nothing reaches this step before that.
         let (approved, approval) = self.removal_approval(op.node, taken)?;
         if mount.versions || identical || approved {
             if let Err(e) = remove_temp_durably(env, &temp) {

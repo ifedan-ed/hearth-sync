@@ -403,6 +403,16 @@ fn r52_a_stop_at_any_call_of_a_delete_to_the_computers_trash_loses_nothing() {
     crash_at_every_call(false, false);
 }
 
+/// Finding 2 of the review of 2026-11-29: a replace on a mount with
+/// versions, stopped at every disk call with a power cut. The exchange can
+/// be undone by the cut until both folders are flushed; it is recorded
+/// `Swapped` only after that, and the check of what the temporary name
+/// holds tells the download from the replaced file by its file id.
+#[test]
+fn r52_a_stop_at_any_call_of_a_replace_loses_nothing() {
+    crash_at_every_call(true, true);
+}
+
 #[test]
 fn r52_a_stop_at_any_call_of_a_replace_to_the_computers_trash_loses_nothing() {
     crash_at_every_call(false, true);

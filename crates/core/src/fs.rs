@@ -270,7 +270,9 @@ pub trait Fs {
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()>;
     /// Swaps two existing items atomically (`RENAME_EXCHANGE`, `RENAME_SWAP`,
     /// `ReplaceFileW` with a backup name). `CrossVolume` when the two are on
-    /// different volumes: never a copy.
+    /// different volumes: never a copy. Not durable by itself, as a rename
+    /// is not: the engine flushes both folders (`sync_dir`) before it
+    /// records the exchange, and a power cut before that may undo it.
     ///
     /// # Errors
     ///

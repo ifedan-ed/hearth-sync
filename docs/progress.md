@@ -25,6 +25,23 @@ as dc8b88e; `CONTRACT` not moved.
    - The SQLite connection keeps 128 prepared statements.
    - For crates/sim and anyone implementing `Store`: the six methods
      above are required (`MemStore` has them).
+2. Review 2026-11-29, findings 2 and 14 (and mutants B1, B4, B5). A
+   replace's exchange is flushed (both folders) before it is recorded
+   `Swapped`, and the check of what the temporary name holds compares the
+   file id with the download's: the download itself there means the swap
+   is not, and the operation goes back to `Verified`. The test kit's disk
+   now keeps a rename or an exchange undoable by a power cut until both
+   of its folders are flushed (an exchange was never undoable before).
+   `Fs::exchange` says it is not durable by itself. The flush in
+   `download_take_away` is gone: the swap is durable before that step.
+   Test `r52::r52_a_stop_at_any_call_of_a_replace_loses_nothing` (the
+   missing case: a replace on a mount with versions) fails on dc8b88e's
+   code with the new disk, as does the outside mount's replace; mutants B1
+   (a rename's leaving folder not flushed) and B5 (`delete_examine`'s
+   flush) now fail e28, e33 and the r52 stop-at-every-call tests. Either
+   guard of the swap alone passes them (they are two guards of one fault).
+   For crates/sim: the simulator's disk should undo an unflushed exchange
+   too.
 
 ## 2026-11-28, late night: core-fix is ready for review (core-fix)
 
