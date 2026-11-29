@@ -794,7 +794,12 @@ impl Hearth {
             return false;
         };
         let p = self.state.entries[&pid].clone();
-        if p.kind != Kind::Folder || name_refusal(name).is_some() {
+        // Contract (p): the web refuses a plain folder directly in home's
+        // root under an "end-to-end required" policy, as the sync API does.
+        if p.kind != Kind::Folder
+            || name_refusal(name).is_some()
+            || (self.e2ee_required && self.is_home_root(&p))
+        {
             return false;
         }
         let now = self.time.now_us();

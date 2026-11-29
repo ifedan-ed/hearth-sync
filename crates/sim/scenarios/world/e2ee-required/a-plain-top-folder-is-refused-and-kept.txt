@@ -28,8 +28,10 @@ expect device "Desk" "plain.txt" file c2
 expect device "Desk" "Old/sub/x.txt" file c3
 expect device "Desk" "Secret" absent
 expect listed "Lap" "Secret" Refused
+expect hearth "Secret/a.txt" absent
 "Desk" create "later.txt" c4
 settle
 expect never-sent-in-round "Lap" mkdir
+expect never-sent-in-round "Lap" create
 expect device "Lap" "later.txt" file c4
 expect device "Lap" "Secret/a.txt" file c1

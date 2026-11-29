@@ -2256,6 +2256,23 @@ fn listing_untrue(
         .unwrap_or_else(|| p.path.clone());
     let remote_name = r.as_deref().map_or_else(|| name_of(&p.path), name_of);
     let local_name = l.as_deref().map_or_else(|| name_of(&p.path), name_of);
+    // Contract (p), the lead's ruling: a top folder the "end-to-end
+    // required" policy refuses (so Hearth has nothing there) is listed
+    // once, as the folder; nothing below it is listed on its own.
+    let below_refused_top = |x: &str| {
+        x.split_once('/')
+            .is_some_and(|(top, _)| f.hearth.e2ee_refuses(top) && f.hearth.at_path(top).is_none())
+    };
+    if [Some(&p.path), l.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|x| below_refused_top(x))
+    {
+        return Some(
+            "listed below a top folder the encryption policy refuses, which is listed once, as the folder"
+                .to_owned(),
+        );
+    }
     // A member of a circle of names waits with the refusal any member met
     // (R53 point 4: "every member listed with the refusal's code"), so
     // the places of the whole circle count.
