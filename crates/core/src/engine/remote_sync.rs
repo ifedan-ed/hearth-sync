@@ -377,7 +377,18 @@ impl<S: Store> Engine<S> {
                     m
                 }
             };
-            if same && row.has_left() {
+            if same && row.has_left() && row.local_path != path {
+                // The same mount came back at another place (the lead's
+                // ruling Q3, 2026-11-29): it is synced at Hearth's place in
+                // a folder of its own. The old folder stays as it is,
+                // shut out and listed `no_longer_shared`, until the person
+                // acts; its nodes pass to the home mount, as a mount's
+                // whose id another took. Moving the old folder there would
+                // carry what the person did to it since into the share.
+                changed_storages.insert(info.storage.clone());
+                self.mount_left(env, &row, Some(&home.id), now, &mut batch)?;
+                row = self.new_mount(info, kind, &path, false, None, &mut batch)?;
+            } else if same && row.has_left() {
                 // The same mount came back (R6): its folder is synced with
                 // it again as a root without history (R5), by content.
                 changed_storages.insert(info.storage.clone());

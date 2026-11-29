@@ -2,6 +2,33 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-29: the lead's rulings Q1 to Q3 on a mount's place, and on the Swapping flush
+
+- Q1 (narrows the ruling on E49, below, for a lost database, I12): a
+  folder at a mount's place whose every item is the mount's at the same
+  path, each file with the same known hash on both sides and each folder
+  a folder there holding the same, is the mount's folder and is adopted:
+  nothing in it would be uploaded. Any file that differs, that the mount
+  lacks, or whose hash Hearth does not know, and the folder is listed
+  `mount_place_taken`, left untouched, and nothing in it is uploaded. It
+  is decided once the mount's listing is whole and every file in the
+  folder is hashed (`Planner::mount_place_taken`, `same_as_on_hearth`).
+- Q2: on a case-folding volume an unsynced `team` where a mount `Team`
+  arrives is R42: `team` goes up into home, and the mount waits listed
+  `name_clash`. A mount's place is matched by its exact name (NFC), as
+  Hearth compares names under contract (o), never by the volume's key.
+- Q3: a mount that left and comes back at another place (`Team (2)`) is
+  synced at Hearth's place in a folder of its own. The old folder stays
+  shut out and listed `no_longer_shared` until the person acts (its nodes
+  pass to the home mount, as a mount's whose id another took), and a home
+  entry wanting its name waits listed `name_clash` on it. A mount that
+  comes back at its old place is synced in its old folder by content, as
+  before (R6).
+- The flush of each download's `Swapping` row before its rename stays,
+  and R24's step with it (one flush a file on disk remains).
+- The grouping's place condition stays as a guard, though no end-to-end
+  test reaches it today; the simulator is to be asked to reach it.
+
 ## 2026-11-29: a refused write's handling is durable at once (E23 across a power cut)
 
 - Since batches commit unsynced (speed change 2), a cut could take away
@@ -104,6 +131,7 @@ Choices with lasting effect, and why. Newest first.
   the device is listed, not resynced by content, until the person moves
   it away; Hearth's files then come down into a new folder, and the old
   folder's files go to the person's own files. Nothing is lost either way.
+  (Narrowed by Q1, above: a folder equal to the share is adopted.)
 
 ## 2026-11-28: clippy's pedantic group, crate by crate (finding 15)
 

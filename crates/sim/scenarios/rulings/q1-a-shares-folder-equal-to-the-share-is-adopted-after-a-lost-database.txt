@@ -1,0 +1,25 @@
+# The lead's ruling Q1 (core-fix 8b843f3): after the device's database is
+# lost, a share's folder that is equal to the share, file for file, is
+# adopted as the share's root. Nothing is sent, nothing is listed, and
+# later changes on both sides sync through it.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/a.txt" c1
+web mkdir "Team/d"
+web create "Team/d/b.txt" c2
+settle
+expect device "Lap" "Team/d/b.txt" file c2
+fault "Lap" db-deleted
+settle
+expect lists-nothing "Lap"
+expect hearth "Team/a.txt" file c1
+expect hearth "Team/d/b.txt" file c2
+web create "Team/new.txt" c3
+"Lap" create "Team/mine.txt" c4
+settle
+expect device "Lap" "Team/new.txt" file c3
+expect hearth "Team/mine.txt" file c4
+expect lists-nothing "Lap"
