@@ -1,8 +1,9 @@
 # found: on sim-fix after c2c3da5 (the generator's outside mounts), quick seed 62, shrunk, as E49 in docs/sim-findings.md:
 # Lap's person allows the remote mount Ext (prompt: ask); Hearth is rebuilt (an empty new instance, the same mounts and mount ids) and the person confirms the instance pause. From then Lap never syncs Ext: no folder, no listing, no question. Ruled by the lead: the yes stands across a confirmed new instance; every selected mount, and an ask mount the person allowed, resyncs without base and ids (R22), with no new question.
-# outcome: I8[World] @"Ext"
+# fixed: passes every judge on core-fix b8e0308 (merged into sim-fix with core-fix c95ad0a).
+# outcome: pass
 # detail: on Hearth, not on the device
-# status: open
+# status: fixed
 # ruled by the lead (2026-11-29): engine fault E49; the world's rule (the yes stands) is right.
 hearth-sync-scenario 2
 seed 62

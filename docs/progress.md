@@ -2,6 +2,63 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29, morning: sim-fix is ready for review (sim-fix)
+
+Head: the commit that adds this entry. Built against contract (m) at
+Hearth 8cf3ad8e and the plan at Hearth main 79c1a8ac; `CONTRACT` not
+moved. Engine: core-fix 8bb7177. Model: model-fix a13afc2.
+
+The three sets on this tree (22291db): named 3 of 440 failing, all
+listed (MR16 1, R21, MQ3: unchanged, with their authors); quick 2 of 200,
+both listed (E48 at 185, E49 at 62, both the engine's, sent); determinism
+30 seeds, none differed. The model judged 118 of the quick set's runs and
+404 of the named. Was, on bccbdd8: named 3 of 438, quick 9 of 200.
+
+The mutation check, run in full on 22291db: the unmutated engine NOT
+CAUGHT; 15 of 16 mutants CAUGHT AS MEANT; missing-root-as-empty was
+caught by nothing (its scan half alone harms nothing since core-fix
+5a5cc69's root check before the settle of missing items: two guards of
+one fault), so the mutant is now both halves (01ff its rerun below).
+
+Done since bccbdd8, each with its tests:
+
+1. model-fix 688d25e merged (2474fe8): the engine's local picture in the
+   trace (`DeviceView::local_view`); a root that goes inside a step is a
+   step of its own that sends no request (each request records whether
+   the root was there: `Logged::root_away`; the world's I6 sees a delete
+   sent after the root went); a program's write under the temporary name
+   shows in `temporary` at its step; `edit-after-rename` fires only on a
+   move from a real name to one of the engine's places (rename or
+   exchange). model-fix 2bbce53 and a13afc2 merged later: MR-E41 (seed
+   43), MQ12's seven and MR-EAR pass and are off the lists.
+2. core-fix merged up to 8bb7177 (6b48fe5, 0ff73a3, c2c3da5, 490bc28):
+   E47 passes and is marked fixed; `SimStore` passes through the six new
+   journal reads; the simulated disk keeps a rename or an exchange
+   undoable until both folders are flushed (the core's df554ef asked).
+3. Outside storage (built on f6def25): the generator makes outside
+   mounts and read-only places from a stream of its own (0649fec); the
+   judge `edge` reads Hearth as each delete found it and names only the
+   person's moves, with its sabotage test
+   (`a_delete_across_the_edge_before_the_copy_is_found`).
+4. The simulator's own, fixed with regressions: a root that goes inside a
+   step judged as files lost, and the word outliving its root-back
+   (`regressions/sim-a-root-that-goes-in-a-step-keeps-what-the-person-saved`);
+   the shrinker dropping a device named only by `allow-mount`
+   (`shrink::tests::a_device_named_by_allow_mount_alone_stays`); `edge`
+   taking a reused NFS number for a move
+   (`regressions/sim-a-reused-number-is-not-a-move-across-the-edge`).
+5. New findings, classed and sent: E48 (a folder the web retyped holding
+   a kept edit is Stuck; engine author 16, then 17), E49 (an allowed
+   outside mount not synced after a rebuilt instance; ruled by the lead;
+   engine author 17), MR-EAR (fixed on model-fix a13afc2).
+
+Open with their authors, listed: E48, E49 (engine); MR16, R21, MQ3 in
+the named corpus as before.
+
+For the merge (the lead's): the independent review of the whole diff;
+the Hearth repository's docs/todo.md and roadmap state line (not changed
+from here: this brief edits nothing there).
+
 ## 2026-11-29, early: the U- seeds classed, outside storage, core-fix 95c2e73 and model-fix 0211a43 merged, the mutation check whole (sim-fix)
 
 Built against contract (m) at Hearth 8cf3ad8e and the plan at Hearth
@@ -253,6 +310,90 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+
+## 2026-11-29 (night): E48, E49, the checks left open, speed change 2 (core-fix, after 8bb7177)
+
+Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
+`CONTRACT` not moved. One commit per item, each pushed.
+
+1. E48 (simulator, seed e48-a-folder-the-web-retyped-holding-a-kept-edit-
+   is-stuck), by the E10 and E38 ruling. The device renamed `d1` to
+   `f10.txt`, the web made `f10.txt` a file; the device took the folder's
+   children away and a program wrote into the second under its temporary
+   name, so the look put it back. Hearth's file had decided, while both
+   children were leaving, to wait for the folder to go; the folder, now
+   staying, waited for the file to step aside; nothing in the file's rows
+   changed to wake it, and both were listed `Stuck`. Now the folder, when
+   it finds the file parked on it, wakes it to decide again
+   (`Planner::check_remote_target`, R51's arm): it steps aside on Hearth
+   as a conflict copy and the edit goes up. Test
+   `faults::e48_a_folder_the_web_retyped_holding_a_kept_edit_syncs` (ext4
+   and NTFS rules; fails without the wake). The seed passes on sim-fix
+   0649fec merged with this branch, with the model. No public change.
+2. E49 (simulator, seed e49-an-allowed-outside-mount-is-not-synced-after-a-
+   rebuilt-instance), by the lead's ruling: the person's yes to an ask
+   mount stands across a new instance they confirmed. The forgetting
+   dropped every mount row, the choice with it, and the mount was never
+   synced again, with no question. Now the allowed ask mounts' ids are
+   kept (`MetaKey::AllowedMounts`, new, stored as `allowed_mounts`; no
+   schema change) until the first mounts answer after it, which selects
+   them again. The test found a second fault under it, for every mount but
+   home: the mount's folder, still on the disk with its local picture, kept
+   a node of its own; it was planned as a new folder of the person's own
+   files at the mount's place, and the new root waited for its name,
+   `Stuck`. A new mount's root is now the folder at its place when that
+   folder holds nothing of Hearth's and is no other mount's root
+   (`Engine::folder_at_new_mount`), as the scanner does for a folder it
+   finds there first. Tests
+   `guards::e49_an_allowed_ask_mount_stays_allowed_across_a_confirmed_new_instance`
+   (with a restart between the confirmation and the mounts answer) and
+   `guards::e49_a_shares_folder_is_its_root_again_after_a_confirmed_new_instance`;
+   each fails with its half undone. The seed passes with the model. The
+   test kit's mounts carry a `prompt` (`FakeMount::prompt`). (The key and
+   the root's choice were reshaped by item 4.)
+3. What the entry before left unverified, now run:
+   - Finding 5's regression
+     (`props::regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it`)
+     fails on dc8b88e (the core-fix-base worktree, its own volume): the
+     disk ends without `Team/moved/g.txt`, which Hearth keeps.
+   - Findings 12 and 13: with `engine/exec/swap.rs` as it was at 1789f25
+     (before 2b9aa93) and everything else as on this branch,
+     `r53::r53_an_interrupted_member_edited_on_the_web_stays_the_operations`
+     fails ("a transient base") and
+     `r53::r53_a_circles_answer_of_another_kind_is_not_applied` fails ("an
+     answer that cannot be true was applied"). Both pass with the fix.
+4. The lead's ruling on the decision item 2 raised (which folder becomes
+   a mount's root; docs/decisions.md, 2026-11-29). Only (a) the folder the
+   store knew as that same mount's, or (b) one holding nothing the person
+   made. A folder of the person's own with content is never taken: it and
+   the mount's root are listed `mount_place_taken`, nothing is sent, the
+   folder is untouched, and the mount is made once it is moved away.
+   - `MetaKey::AllowedMounts` became `MetaKey::ForgottenMounts` (stored as
+     `forgotten_mounts`): each mount's id, its folder's node and the ask
+     mount's yes. The mounts answer takes the node as the root only when
+     its folder is still at the mount's place (`Engine::known_folder_of`,
+     replacing `folder_at_new_mount`).
+   - The scanner took a new folder at a pending mount's place as its root
+     before reading it, so a person's folder made where a share then
+     arrived sent its files into the share. Shown: the new test below,
+     run on 99ac203, ends with `Team/mine.txt` uploaded into the share.
+     The scanner now makes an ordinary node; the planner decides
+     (`Planner::mount_place_taken`, in `pair` and for a new item at a
+     pending mount's place in `check_remote_target`, which otherwise sent
+     it into the mount around it under the mount's name).
+   - New `ProblemKind::MountPlaceTaken` (`mount_place_taken`, stored code
+     27; docs/observation.md). For crates/sim, crates/model and crates/cli:
+     a new listing kind and its reason, "a folder of yours stands where
+     <mount> would go".
+   - Tests `guards::a_private_folder_where_a_share_arrives_is_listed_and_nothing_is_uploaded`
+     (listed, nothing on Hearth, the folder as it was; then moved away and
+     the share made), `guards::an_empty_folder_where_a_share_arrives_is_its_root`,
+     and E49's two above (its own folder adopted).
+   - For the owner: after a lost database the store knows no mount's
+     folder, so a share's folder still holding files is listed rather than
+     resynced by content until the person moves it away (nothing is
+     lost).
+
 ## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
 
 Built against the same plan and contract (Hearth 8cf3ad8e, through (m));

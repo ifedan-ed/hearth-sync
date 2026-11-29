@@ -746,11 +746,19 @@ pub enum ProblemKind {
     /// with its bytes in the engine's temporary folder and is never
     /// written into the file while it is in use (I2).
     InUse,
+    /// A folder of the person's own, holding what they made, stands where
+    /// a mount the device does not hold yet would go (the lead's ruling on
+    /// E49). It is never taken as the mount's root, so nothing of it goes
+    /// into a share where others see it: the folder is left untouched and
+    /// sends nothing, the mount is not made, and both are listed. Ends
+    /// when the person moves or renames the folder away; the mount is
+    /// then made at its place.
+    MountPlaceTaken,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 27] = [
+    pub const ALL: [ProblemKind; 28] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -779,6 +787,7 @@ impl ProblemKind {
         ProblemKind::Denied,
         ProblemKind::ScanUnavailable,
         ProblemKind::InUse,
+        ProblemKind::MountPlaceTaken,
     ];
 
     /// A stable small number for storage.

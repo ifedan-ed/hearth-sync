@@ -72,11 +72,19 @@ pub enum MetaKey {
     /// without it. Written before the first such write is sent; removed
     /// only with the instance (a new instance the person confirmed).
     EpochWrites,
+    /// The mounts of an instance the person replaced by confirming a new
+    /// one (E49): for each, its id, the node of its folder on the device,
+    /// and whether it was an ask mount (`prompt: ask`) the person allowed.
+    /// Written with the forgetting, removed by the first mounts answer
+    /// applied after it, which takes a mount's folder as its root again
+    /// when the folder is still at its place, and selects an allowed ask
+    /// mount again.
+    ForgottenMounts,
 }
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 15] = [
+    pub const ALL: [MetaKey; 16] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::SessionTag,
@@ -92,6 +100,7 @@ impl MetaKey {
         MetaKey::IgnoreRules,
         MetaKey::RootNode,
         MetaKey::EpochWrites,
+        MetaKey::ForgottenMounts,
     ];
 
     /// The key's name in the table.
@@ -113,6 +122,7 @@ impl MetaKey {
             MetaKey::IgnoreRules => "ignore_rules",
             MetaKey::RootNode => "root_node",
             MetaKey::EpochWrites => "epoch_writes",
+            MetaKey::ForgottenMounts => "forgotten_mounts",
         }
     }
 }
