@@ -668,3 +668,118 @@ fn r1w_deletes_in_small_batches_pause_before_the_fifty_first() {
     assert_converged(&w, &e);
     assert_eq!(w.fs.user_files().len(), 45);
 }
+
+/// The scene of review 2026-11-29 finding 1: a replace on an outside mount
+/// whose computer has no trash, so the swap is undone; that swap back is
+/// refused once (the file in use), and before it is tried again the person
+/// saves over the downloaded file, or removes it. The old file, examined
+/// and the synced content, must not stay under the temporary name: it goes
+/// back to its name (removed case, listed `no_trash` as a refused trash
+/// is) or beside it as a conflict copy (saved-over case, not listed).
+fn swap_back_meets_a_changed_target(removed: bool) -> (World, Engine<MemStore>) {
+    let fresh = || {
+        let (mut w, e) = outside(5230, &[(&["a.txt"], b"old")]);
+        w.fs.no_trash = Some("this volume has no trash".into());
+        w.remote.client_write(&["a.txt"], b"new");
+        (w, e)
+    };
+    // The disk calls of the replace without a fault: the second exchange
+    // is the swap back.
+    let (mut w, mut e) = fresh();
+    let from = w.fs.calls.len();
+    settle(&mut w, &mut e);
+    let back = w.fs.calls[from..]
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c == "exchange")
+        .map(|(i, _)| i)
+        .nth(1)
+        .expect("the swap and the swap back");
+    let (mut w, mut e) = fresh();
+    let at = w.fs.calls.len() + back;
+    w.fs.fail_at = Some((at, FsError::InUse));
+    let mut steps = 0;
+    while w.fs.fail_at.is_some() {
+        steps += 1;
+        assert!(steps < BOUND, "the refused swap back was never met");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    // The person's change to the name, by a new file (a save by rename).
+    w.fs.remove(&["a.txt"]);
+    if !removed {
+        w.fs.write(&["a.txt"], b"mine");
+    }
+    e.notify(crate::engine::Event::FolderChanged(
+        crate::names::LocalPath::root(),
+    ));
+    settle(&mut w, &mut e);
+    assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
+    assert_nothing_lost(&w, &[b"old"]);
+    (w, e)
+}
+
+#[test]
+fn finding_1_a_swap_back_that_meets_a_removed_target_puts_the_old_file_back() {
+    let (w, e) = swap_back_meets_a_changed_target(true);
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"old"[..]));
+    assert_eq!(
+        listed(&e, "a.txt"),
+        vec![ProblemKind::NoTrash],
+        "{:#?}",
+        e.observe().expect("ok")
+    );
+}
+
+#[test]
+fn finding_1_a_swap_back_that_meets_a_saved_over_target_keeps_both() {
+    let (w, e) = swap_back_meets_a_changed_target(false);
+    assert_nothing_lost(&w, &[b"old", b"mine"]);
+    assert!(
+        !listed(&e, "a.txt").contains(&ProblemKind::NoTrash),
+        "the person's new file is not the one the trash refused"
+    );
+}
+
+/// Review 2026-11-29 finding 7: an operation in R52's trash step whose look
+/// at its temporary name fails (here the disk refuses it once) stays in the
+/// journal, and is tried again, while the examined file is still there; it
+/// never leaves the file under the engine's name for the next start.
+#[test]
+fn finding_7_a_failed_look_in_the_trash_step_keeps_the_operation() {
+    for replace in [false, true] {
+        let (mut w, mut e) = outside(5231, &[(&["a.txt"], b"old")]);
+        // The first trash is refused once in passing: the operation waits
+        // in `Trashing` for its retry.
+        w.fs.fail_call = Some(("move_to_system_trash", FsError::Io("busy".into())));
+        if replace {
+            w.remote.client_write(&["a.txt"], b"new");
+        } else {
+            w.remote.client_delete(&["a.txt"]);
+        }
+        let mut steps = 0;
+        while w.fs.fail_call.is_some() {
+            steps += 1;
+            assert!(steps < BOUND, "the trash was never tried");
+            if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+            }
+        }
+        // Its next look at the temporary name is refused.
+        w.fs.fail_call = Some(("stat", FsError::PermissionDenied));
+        settle(&mut w, &mut e);
+        assert!(w.fs.fail_call.is_none(), "the refused look was met");
+        assert!(
+            engine_files(&w).is_empty(),
+            "replace {replace}: {:?}",
+            engine_files(&w)
+        );
+        assert_eq!(
+            trashed(&w),
+            vec![("a.txt".to_string(), b"old".to_vec())],
+            "replace {replace}"
+        );
+        assert_converged(&w, &e);
+    }
+}

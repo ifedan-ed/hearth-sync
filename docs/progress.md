@@ -42,6 +42,27 @@ as dc8b88e; `CONTRACT` not moved.
    guard of the swap alone passes them (they are two guards of one fault).
    For crates/sim: the simulator's disk should undo an unflushed exchange
    too.
+3. Review 2026-11-29, findings 1, 3 and 7.
+   - 1: a replace whose trash was refused and whose swap back then meets
+     a target the person changed (saved over, removed) puts the old file
+     back as a removal's is (at its name when free, else beside it as a
+     conflict copy) and never ends with it under the temporary name; a
+     refused trash is listed only when the file is back at its own name
+     (`delete_put_back`, for removals too); after a swap back, the
+     target's picture is written only when it is the old file unchanged,
+     else its folder is read. A node whose local picture a batch writes
+     leaves the scanner's missing set (`Engine::commit`): otherwise the
+     quiet rule dropped the picture of the file just put back, and the
+     next read made a second node for it (found by the test below). Tests
+     `r52::finding_1_a_swap_back_that_meets_a_removed_target_puts_the_old_file_back`,
+     `r52::finding_1_a_swap_back_that_meets_a_saved_over_target_keeps_both`.
+   - 3: `settle_missing` checks the root (`root_is_ours`) before it drops
+     any picture, and pauses with the missing items kept. Test
+     `guards::finding_3_a_missing_item_under_a_replaced_root_is_never_settled_gone`.
+   - 7: `fail_op` keeps every operation that may hold something under its
+     temporary name (`startup::may_hold_under_temp`: R24's window and
+     R52's `Trashing`, `Restoring`). Test
+     `r52::finding_7_a_failed_look_in_the_trash_step_keeps_the_operation`.
 
 ## 2026-11-28, late night: core-fix is ready for review (core-fix)
 

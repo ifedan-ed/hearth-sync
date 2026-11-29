@@ -629,11 +629,13 @@ impl<S: Store> Engine<S> {
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
-        // R24 (c): between its swap and its check an operation does not
-        // leave the journal while anything is under its temporary name. If
+        // R24 (c): from its swap until it is done an operation does not
+        // leave the journal while anything is under its temporary name
+        // (also in R52's `Trashing` and `Restoring`: review 2026-11-29,
+        // finding 7). If
         // that name cannot be cleared now, the operation stays and is
         // tried again, listed so the person sees what sync waits for.
-        if super::startup::is_in_window(&op)
+        if super::startup::may_hold_under_temp(&op)
             && matches!(f.failure, Failure::WaitForChange(..) | Failure::Replan)
             && !self.clear_window_temp(env, &op)?
         {
@@ -2265,18 +2267,26 @@ impl<S: Store> Engine<S> {
             Ok(x) => x,
             Err(e) => return fail(Fail::fs(&e)),
         };
-        if at_target.is_some() && at_target == t.new_file_id {
-            if at_temp.is_none() {
-                // The old file is no longer under the temporary name: it
-                // left by the trash after all, and the new file stays.
-                return match self.download_done_writes(env, op, rec, &l, &target) {
-                    Ok(w) => Ok(Outcome::Done(w)),
-                    Err(e) => fail(Fail::fs(&e)),
-                };
-            }
-            if let Err(e) = env.fs.exchange(&temp, &target) {
-                return fail(Fail::fs(&e));
-            }
+        let swapped = at_target.is_some() && at_target == t.new_file_id;
+        if swapped && at_temp.is_none() {
+            // The old file is no longer under the temporary name: it left
+            // by the trash after all, and the new file stays.
+            return match self.download_done_writes(env, op, rec, &l, &target) {
+                Ok(w) => Ok(Outcome::Done(w)),
+                Err(e) => fail(Fail::fs(&e)),
+            };
+        }
+        if !swapped && at_temp.is_some() && at_temp != t.new_file_id {
+            // The target no longer holds the download (the person saved
+            // over it or removed it since the swap), and the old file is
+            // still under the temporary name: it is put back as a removal's
+            // is, at its name when that is free, else beside it as a
+            // conflict copy, and never left there (review 2026-11-29,
+            // finding 1; I2).
+            return self.delete_put_back(env, op, &l, &target, l.hash);
+        }
+        if swapped && let Err(e) = env.fs.exchange(&temp, &target) {
+            return fail(Fail::fs(&e));
         }
         if let Err(e) = flush_rename(env, &temp, &target) {
             return fail(Fail::fs(&e));
@@ -2290,11 +2300,19 @@ impl<S: Store> Engine<S> {
         }
         // The old file is at its name with its content; the swaps moved its
         // change time, which its picture follows, so the scan sees nothing.
+        // Only the old file itself, unchanged, is recorded so: a file the
+        // person put at the name since is read by the scanner instead.
         let mut b = Vec::new();
-        if let Ok(fresh) =
-            self.fresh_local(env, op.node, l.parent, &l.name, &target, Kind::File, l.hash)
+        let unchanged = env.fs.stat(&target).ok().flatten().is_some_and(|m| {
+            m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
+        });
+        if unchanged
+            && let Ok(fresh) =
+                self.fresh_local(env, op.node, l.parent, &l.name, &target, Kind::File, l.hash)
         {
             b.push(Write::PutLocal(fresh));
+        } else if let Some(p) = l.parent {
+            self.scan_queue.entry(p).or_insert(false);
         }
         if let Some((kind, why)) = self.after_abort.remove(&op.id) {
             return Ok(Outcome::Listed(b, kind, why));
@@ -3819,8 +3837,13 @@ impl<S: Store> Engine<S> {
         } else if let Some(p) = l.parent {
             self.scan_queue.entry(p).or_insert(false);
         }
+        // The refusal that turned the step back is listed only when the file
+        // is back at its own name: beside it, as a conflict copy, it waits
+        // for nothing, and the file now at the name is planned anew.
+        let reason = self.after_abort.remove(&op.id);
         if op.state == OpState::Restoring
-            && let Some((kind, why)) = self.after_abort.remove(&op.id)
+            && &place == path
+            && let Some((kind, why)) = reason
         {
             return Ok(Outcome::Listed(b, kind, why));
         }

@@ -990,34 +990,41 @@ impl<S: Store> Engine<S> {
         }
         batch.extend(woken);
         if self.ids.changed {
-            batch.push(Write::PutMeta(MetaKey::NextNode, self.ids.node.to_string()));
-            batch.push(Write::PutMeta(MetaKey::NextOp, self.ids.op.to_string()));
-            batch.push(Write::PutMeta(
-                MetaKey::NextRecovered,
-                self.ids.recovered.to_string(),
-            ));
-            batch.push(Write::PutMeta(
-                MetaKey::NextConflict,
-                self.ids.conflict.to_string(),
-            ));
-            batch.push(Write::PutMeta(
-                MetaKey::FeedRound,
-                self.ids.round.to_string(),
-            ));
-            batch.push(Write::PutMeta(
-                MetaKey::NextGeneration,
-                self.ids.generation.to_string(),
-            ));
+            batch.extend(self.counter_writes());
         }
         if batch.is_empty() {
             return Ok(());
         }
+        // A node whose local picture is written here was just seen at its
+        // place (a read, or an operation's look after its own move): it is
+        // no longer missing. Otherwise the quiet rule would later drop the
+        // picture of a file that is there, and the next read would take it
+        // for a new item beside its own node (review 2026-11-29, finding 1:
+        // a file put back at its name while a read had missed it).
+        let placed = placed_nodes(&batch);
         self.store.apply(batch)?;
         self.ids.changed = false;
+        for n in placed {
+            self.missing.remove(&n);
+        }
         for n in &removed {
             self.forget_node(*n);
         }
         Ok(())
+    }
+
+    /// The id counters, as the writes that store them with a batch that
+    /// used them.
+    fn counter_writes(&self) -> Vec<Write> {
+        let ids = &self.ids;
+        vec![
+            Write::PutMeta(MetaKey::NextNode, ids.node.to_string()),
+            Write::PutMeta(MetaKey::NextOp, ids.op.to_string()),
+            Write::PutMeta(MetaKey::NextRecovered, ids.recovered.to_string()),
+            Write::PutMeta(MetaKey::NextConflict, ids.conflict.to_string()),
+            Write::PutMeta(MetaKey::FeedRound, ids.round.to_string()),
+            Write::PutMeta(MetaKey::NextGeneration, ids.generation.to_string()),
+        ]
     }
 
     fn load_counters(&mut self) -> EngineResult<()> {
@@ -1261,6 +1268,17 @@ impl<S: Store> Engine<S> {
         }
         Ok(())
     }
+}
+
+/// The nodes whose local picture a batch writes (`Engine::commit`).
+fn placed_nodes(batch: &Batch) -> Vec<NodeId> {
+    batch
+        .iter()
+        .filter_map(|w| match w {
+            Write::PutLocal(l) => Some(l.node),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Seconds to nanoseconds, saturating.
