@@ -454,6 +454,9 @@ pub struct SimDisk {
     reads: u64,
     dead: Rc<Cell<bool>>,
     breaches: Vec<String>,
+    /// The device's durability boundary, checked at every engine call
+    /// (`crate::store::BoundaryWatch`).
+    pub boundary: crate::store::BoundaryWatch,
     /// How the process died at its last numbered call, until taken.
     death: Option<Death>,
     /// The file `change_during_read` names was read once already.
@@ -526,6 +529,7 @@ impl SimDisk {
             reads: 0,
             dead,
             breaches: Vec::new(),
+            boundary: crate::store::BoundaryWatch::default(),
             death: None,
             read_once: false,
             replaced: BTreeSet::new(),
@@ -1500,6 +1504,10 @@ impl SimDisk {
         if self.dead.get() {
             return Err(FsError::Io(KILLED.into()));
         }
+        self.boundary.check(path, None, || match path {
+            Some(p) => format!("a disk call on {:?}", p.display()),
+            None => "a disk call".to_owned(),
+        });
         self.calls += 1;
         if let Some(death) = self.faults.kill_at.remove(&self.calls) {
             self.dead.set(true);

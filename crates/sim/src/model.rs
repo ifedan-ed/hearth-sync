@@ -82,6 +82,7 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         // deleted database).
         Fault::PowerCut(n)
         | Fault::StoreCut(n)
+        | Fault::DbCut(n)
         | Fault::KillAtRequest(n)
         | Fault::CrashDbLost(n) => vec![Fault::Crash((*n).max(1))],
         Fault::Throttle(n) | Fault::Unavailable(n) | Fault::Draining(n) => vec![Fault::Drop(*n)],

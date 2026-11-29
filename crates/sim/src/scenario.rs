@@ -400,6 +400,10 @@ pub enum Fault {
     PowerCut(u32),
     /// sim: the power is cut inside the n-th write of the state database.
     StoreCut(u32),
+    /// sim: the power is cut just after the n-th batch the engine commits
+    /// without waiting for it to be durable, before its next `sync` or
+    /// call to the outside (`SimStore::cut_after_commit`).
+    DbCut(u32),
     /// sim: the process is killed at the n-th request (half the time
     /// after Hearth acted).
     KillAtRequest(u32),
@@ -568,6 +572,7 @@ impl Fault {
             Fault::Corrupt(_) => "corrupt",
             Fault::PowerCut(_) => "power-cut",
             Fault::StoreCut(_) => "store-cut",
+            Fault::DbCut(_) => "db-cut",
             Fault::KillAtRequest(_) => "kill-at-request",
             Fault::Throttle(_) => "throttle",
             Fault::ServerError(_) => "server-error",
@@ -1119,6 +1124,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["db-deleted"] => Fault::DbDeleted,
                 ["power-cut", n] => Fault::PowerCut(num(n)?),
                 ["store-cut", n] => Fault::StoreCut(num(n)?),
+                ["db-cut", n] => Fault::DbCut(num(n)?),
                 ["kill-at-request", n] => Fault::KillAtRequest(num(n)?),
                 ["throttle", n] => Fault::Throttle(num(n)?),
                 ["server-error", n] => Fault::ServerError(num(n)?),
@@ -1285,6 +1291,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::DbDeleted => format!("fault {d} db-deleted"),
                 Fault::PowerCut(n) => format!("fault {d} power-cut {n}"),
                 Fault::StoreCut(n) => format!("fault {d} store-cut {n}"),
+                Fault::DbCut(n) => format!("fault {d} db-cut {n}"),
                 Fault::KillAtRequest(n) => format!("fault {d} kill-at-request {n}"),
                 Fault::Throttle(n) => format!("fault {d} throttle {n}"),
                 Fault::ServerError(n) => format!("fault {d} server-error {n}"),

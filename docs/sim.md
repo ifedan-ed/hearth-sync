@@ -278,6 +278,23 @@ engine that reached the outside with its batches not yet durable is then
 caught by what the next start finds: a record of what it did on the disk
 or Hearth gone, judged by I1, I2, I3 and I11 as any other.
 
+The boundary itself is judged at every call, cut or not
+(`BoundaryWatch`): the store's own witness (`MemStore::witness`) is
+asked at each disk call and each request whether a batch waits to be
+durable, and a call made while one does, other than a download's step on
+its own temporary file or its read from Hearth, is the world's I11.
+
+A cut at a disk call meets the window between a commit and its `sync`
+only where the engine broke the boundary, so `fault db-cut <n>` cuts the
+power just after the n-th unsynced commit, before the sync: the database
+then loses a random suffix of what waits (at least the last batch may
+go). The generator draws it for half of its database faults, from a
+stream of its own (generate.rs). The family `world/db-cut/after-commit-<n>`
+cuts a settle that downloads, uploads, edits, renames and deletes at
+each of its first commits and asks that every content end where the
+people put it. The sets print how many cuts took batches, in how many
+runs.
+
 ## Not simulated, or not yet
 
 - Overlapping mounts (two mounts on one storage) and mounts nested below
@@ -466,6 +483,10 @@ words, which the model does not know:
     admin hash-all
     fault "<device>" power-cut <n>          at the n-th disk call
     fault "<device>" store-cut <n>          inside the n-th database write
+    fault "<device>" db-cut <n>             the power cut just after the n-th
+                                            batch committed and not yet durable
+                                            (`apply_unsynced`), before the next
+                                            `sync` or call to the outside
     fault "<device>" kill-at-request <n>
     fault "<device>" throttle|server-error|unavailable|duplicate <n>
     fault "<device>" bitrot <n>             the n-th local read
@@ -784,7 +805,7 @@ should know:
   | `admin storage-down`, `storage-up`, `share-top-rename` | left out | no event: nothing a snapshot shows changes |
   | `wait <seconds>` (one spelling for both readers) | the same | no event: the time in the next snapshot has moved (R1's quiet day) |
   | `confirm <device>` | the same | `Event::Confirm` at each pause it answers, which may be later than the line (a "go on" said before the pause waits for it); one that meets no pause up to the next settle is no event |
-  | `fault power-cut`, `store-cut`, `kill-at-request` | `fault crash` | `Event::Fault(Crash)` |
+  | `fault power-cut`, `store-cut`, `db-cut`, `kill-at-request` | `fault crash` | `Event::Fault(Crash)` |
   | `fault crash-db-lost <n>` | `fault crash <n>`, `fault db-deleted` | `Event::Fault(Crash)` when armed, `Event::Fault(DbDeleted)` when the database is lost |
   | `fault throttle`, `unavailable`, `draining` | `fault drop` | `Event::Fault(Drop)` |
   | `fault server-error` | `fault lose-answer` | `Event::Fault(LoseAnswer)` |

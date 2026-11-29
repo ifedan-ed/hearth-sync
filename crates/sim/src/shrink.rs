@@ -128,6 +128,7 @@ fn earlier_fault(sc: &Scenario, i: usize) -> Option<Scenario> {
         Fault::CrashDbLost(n) => Fault::CrashDbLost(one(n)?),
         Fault::PowerCut(n) => Fault::PowerCut(one(n)?),
         Fault::StoreCut(n) => Fault::StoreCut(n.checked_sub(1).filter(|_| *n > 0)?),
+        Fault::DbCut(n) => Fault::DbCut(one(n)?),
         Fault::KillAtRequest(n) => Fault::KillAtRequest(one(n)?),
         _ => return None,
     };

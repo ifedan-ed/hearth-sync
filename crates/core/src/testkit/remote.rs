@@ -604,6 +604,26 @@ impl FakeRemote {
             .map(|e| e.id)
     }
 
+    /// The root of the listed mount placed in folder `parent` under
+    /// `name`, if any (contract (o), section 4: a mount's path is a name in
+    /// the folder that holds it).
+    fn mount_placed(&self, parent: u64, name: &str) -> Option<u64> {
+        self.mounts.iter().find_map(|m| {
+            let parts: Vec<&str> = m.path.split('/').filter(|p| !p.is_empty()).collect();
+            let (last, dirs) = parts.split_last()?;
+            (m.listed && *last == name && self.locate(dirs) == Some(parent)).then_some(m.root)
+        })
+    }
+
+    /// What holds a name in a folder: an entry there, or a mount placed
+    /// there (contract (o): files, folders and mounts share one namespace,
+    /// compared byte for byte). A write onto it is 409 `exists` with the
+    /// holder as `details.entry`, for a mount its root entry.
+    fn name_holder(&self, parent: u64, name: &str) -> Option<u64> {
+        self.child_named(parent, name)
+            .or_else(|| self.mount_placed(parent, name))
+    }
+
     /// The server's names, version 1 (sync-api.md 13), read from that
     /// section here and not from the engine's own reading of it
     /// (`names::remote_refusal`), so a fault in the engine's reading is not
@@ -685,7 +705,7 @@ impl FakeRemote {
     ) -> RemoteResult<Entry> {
         self.check_folder(parent)?;
         self.check_name(name)?;
-        if let Some(o) = self.child_named(parent, name) {
+        if let Some(o) = self.name_holder(parent, name) {
             return Err(api(409, "exists", self.details_entry(o)));
         }
         let id = if let Some(forced) = self.force_next_id.take() {
@@ -936,6 +956,56 @@ impl FakeRemote {
         }
     }
 
+    /// Data from before contract (o): a folder made in home's top folder at
+    /// the name a listed mount holds, past the check that refuses it today,
+    /// with `files` (name and content) in it.
+    pub fn legacy_home_folder(&mut self, name: &str, files: &[(&str, &[u8])]) {
+        let home = self.mounts[0].root;
+        let id = self.next_id;
+        self.next_id += 1;
+        let storage = self.mounts[0].storage.clone();
+        let seq = self.bump(&storage);
+        self.entries.insert(
+            id,
+            FEntry {
+                id,
+                parent: Some(home),
+                name: name.to_owned(),
+                kind: Kind::Folder,
+                content: Vec::new(),
+                hash: None,
+                etag: 0,
+                seq,
+                mtime_us: 1,
+                exec: false,
+            },
+        );
+        for (f, body) in files {
+            let _ = self.create(id, f, Kind::File, body, 1_000_000, false);
+        }
+    }
+
+    /// Hearth's start under contract (o): every mount in home's top folder
+    /// whose name a home entry holds moves to the first free numbered name
+    /// ("Team (2)"), which a device sees as a change of the mount's path.
+    pub fn move_mounts_off_taken_names(&mut self) {
+        let home = self.mounts[0].root;
+        for i in 1..self.mounts.len() {
+            let path = self.mounts[i].path.clone();
+            if path.is_empty() || path.contains('/') || self.child_named(home, &path).is_none() {
+                continue;
+            }
+            // Fewer mounts than numbers: one of these is free.
+            let free = (2..=self.mounts.len() + self.entries.len() + 2)
+                .map(|n| format!("{path} ({n})"))
+                .find(|p| {
+                    self.child_named(home, p).is_none() && !self.mounts.iter().any(|m| m.path == *p)
+                })
+                .unwrap_or_default();
+            self.mounts[i].path = free;
+        }
+    }
+
     /// Makes folders down a path.
     pub fn client_mkdir(&mut self, path: &[&str]) {
         self.folder_at(path);
@@ -956,7 +1026,7 @@ impl FakeRemote {
         };
         let (name, dirs) = to.split_last().expect("a path");
         let parent = self.folder_at(dirs);
-        if self.child_named(parent, name).is_some() {
+        if self.name_holder(parent, name).is_some() {
             return;
         }
         self.relocate(id, parent, name);
@@ -1660,7 +1730,7 @@ impl Remote for FakeRemote {
             if s.below(i).contains(&p) {
                 return Err(api(409, "into_itself", Details::default()));
             }
-            if let Some(o) = s.child_named(p, &req.name) {
+            if let Some(o) = s.name_holder(p, &req.name) {
                 return Err(api(409, "exists", s.details_entry(o)));
             }
             s.relocate(i, p, &req.name);
@@ -1758,7 +1828,7 @@ impl Remote for FakeRemote {
                 UploadTarget::Create { parent, name } => {
                     let p = Self::parse_id(parent).ok_or_else(not_found)?;
                     s.check_folder(p)?;
-                    if let Some(o) = s.child_named(p, name) {
+                    if let Some(o) = s.name_holder(p, name) {
                         return Err(api(409, "exists", s.details_entry(o)));
                     }
                     s.check_up(p)?;

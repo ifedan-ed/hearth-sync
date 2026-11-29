@@ -44,10 +44,16 @@ a folder's flush), and these figures are a download, not the plan's
 upload. To be measured again on the release runners, where no other job
 runs, before the gates use it.
 
-A first sync of a million files through the engine: see the next table
-(after only; dc8b88e cannot run it in any time worth measuring, at 20.7
-ms a file in memory, more than five hours, with its test kit's walk
-growing with every file).
+A first sync of a million files through the engine (04239cb only, the
+database in memory, 1,000 in flight; started 06:55 at load 39): it did
+not finish. The run was stopped by its time limit of 14,000 s (3.9 h) at
+10:48, at load 9, and the benchmark prints only at the end, so how far it
+got is not known. What it does say: the engine's cost a file grows with
+the tree. At the 5,000 files' 2.74 ms a file a million would take 46
+minutes; it took more than five times that, an average above 14 ms a
+file. Where the growth is, is measured below (2026-11-29, afternoon); the
+benchmark now reports its progress as it goes, so a stopped run says how
+far it got.
 
 ## 2026-11-29: the journal read by index, not whole (core-fix, after dc8b88e)
 

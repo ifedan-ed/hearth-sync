@@ -24,21 +24,31 @@
 //!   state of its own but the count of commits.
 //! - Once the device's `dead` flag is set no batch is applied, so what
 //!   the store holds is exactly what was committed before the death.
+//! - `fault db-cut n` sets that flag itself, just after the n-th unsynced
+//!   commit: the one cut point inside the window between a commit and the
+//!   `sync` that makes it durable (`cut_after_commit`).
 //! - This is the core's in-memory store, not `crates/store`: a batch of
 //!   `apply` (and every batch before it) is durable at once, a batch of
 //!   `apply_unsynced` until the next `sync` or `apply`, as the real store's
 //!   settings promise (WAL; `synchronous=FULL` for `apply` and `sync`,
 //!   `NORMAL` for `apply_unsynced`). The real store is not what runs here
 //!   (docs/sim.md, "Not simulated").
+//! - The durability boundary is judged where it is kept, from outside the
+//!   engine (`BoundaryWatch`): at every call of the engine to the disk or
+//!   to Hearth, the store's own witness says whether a batch waits to be
+//!   durable; a call made while one does, other than a download's step on
+//!   its own temporary file, is an I11 breach, whether or not a cut falls
+//!   there.
 //! - A process killed loses nothing of the database (the system keeps its
 //!   buffers); only `power_cut` takes batches away, and only unsynced ones.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use hearth_sync_core::MemStore;
 use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
-use hearth_sync_core::names::NameKey;
+use hearth_sync_core::memstore::DurabilityWitness;
+use hearth_sync_core::names::{LocalPath, NameKey};
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
 use hearth_sync_core::tree::{
     ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow, OpState,
@@ -47,6 +57,51 @@ use hearth_sync_core::tree::{
 
 use crate::rng::SimRng;
 
+/// The durability boundary seen from the disk and the link: the store's
+/// witness (`MemStore::witness`) and the calls found made across it. One
+/// per device, shared by its disk, its link and the run; the witness is
+/// attached again when the database is replaced.
+#[derive(Clone, Debug, Default)]
+pub struct BoundaryWatch(Rc<RefCell<WatchState>>);
+
+/// What a `BoundaryWatch` holds.
+#[derive(Debug, Default)]
+struct WatchState {
+    witness: Option<DurabilityWitness>,
+    breaches: Vec<String>,
+}
+
+impl BoundaryWatch {
+    /// Watches the store `s` from now on.
+    pub fn attach(&self, s: &mut SimStore) {
+        self.0.borrow_mut().witness = Some(s.inner.witness());
+    }
+
+    /// One call of the engine to the outside: `temp` the disk path it is
+    /// on, `read` the entry Hearth reads for it. `what` names the call for
+    /// the finding, made only when the call crossed the boundary.
+    pub fn check(
+        &self,
+        temp: Option<&LocalPath>,
+        read: Option<&hearth_sync_core::ids::RemoteId>,
+        what: impl FnOnce() -> String,
+    ) {
+        let mut st = self.0.borrow_mut();
+        if st.witness.as_ref().is_some_and(|w| !w.allows(temp, read)) {
+            st.breaches.push(format!(
+                "{} while a committed batch was not yet durable (the durability boundary)",
+                what()
+            ));
+        }
+    }
+
+    /// The breaches found since the last call.
+    #[must_use]
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.borrow_mut().breaches)
+    }
+}
+
 /// The in-memory store with a kill switch.
 #[derive(Clone, Debug)]
 pub struct SimStore {
@@ -54,6 +109,11 @@ pub struct SimStore {
     dead: Rc<Cell<bool>>,
     /// Batches committed (for logs).
     pub commits: u64,
+    /// `fault db-cut n`: the unsynced commits still to come before the
+    /// power is cut, just after the last of them (`cut_after_commit`).
+    cut_in: Option<u32>,
+    /// The cut of `cut_in` happened and the run has not yet played it.
+    cut_fired: bool,
 }
 
 impl SimStore {
@@ -63,23 +123,46 @@ impl SimStore {
             inner,
             dead,
             commits: 0,
+            cut_in: None,
+            cut_fired: false,
         }
+    }
+
+    /// Arms `fault db-cut n`: the power is cut just after the `n`-th batch
+    /// committed with `apply_unsynced` from now (counting from 1; 0 counts
+    /// as 1), before the engine's next `sync` or call to the outside: the
+    /// window in which a batch is committed and not yet durable, which a
+    /// cut at a disk call never meets once the engine keeps its boundary.
+    /// The process is dead from that moment (the device's `dead` flag), so
+    /// nothing more of the step happens; `None` disarms it.
+    pub fn cut_after_commit(&mut self, n: Option<u32>) {
+        self.cut_in = n.map(|n| n.max(1));
+    }
+
+    /// Whether an armed `db-cut` has happened since the last ask: the run
+    /// then plays the death as a power cut (`Death::PowerCut`).
+    pub fn take_cut(&mut self) -> bool {
+        std::mem::take(&mut self.cut_fired)
     }
 
     /// A power cut on the database: of the batches applied since the last
     /// `sync`, a random number survive (oldest first) and the rest are lost,
     /// as the real store's log loses them (the module's comment). Nothing is
     /// drawn when no batch waits, so a run whose engine keeps the boundary
-    /// draws exactly as before. Returns a line for the run's log.
-    pub fn power_cut(&mut self, rng: &mut SimRng) -> String {
+    /// draws exactly as before. Returns a line for the run's log and the
+    /// number of batches lost (the run counts the cuts that lost any).
+    pub fn power_cut(&mut self, rng: &mut SimRng) -> (String, usize) {
         let waiting = self.inner.unsynced_batches();
         if waiting == 0 {
-            return "database: every batch durable".to_owned();
+            return ("database: every batch durable".to_owned(), 0);
         }
         // `usize` to `u64` and back: a count of batches in memory fits both.
         let keep = usize::try_from(rng.range(0, waiting as u64)).unwrap_or(waiting);
         let lost = self.inner.lose_unsynced(keep);
-        format!("database: of {waiting} batches not yet durable {keep} kept, {lost} lost")
+        (
+            format!("database: of {waiting} batches not yet durable {keep} kept, {lost} lost"),
+            lost,
+        )
     }
 }
 
@@ -218,6 +301,14 @@ impl Store for SimStore {
         }
         self.inner.apply_unsynced(batch)?;
         self.commits += 1;
+        if let Some(n) = self.cut_in.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                self.cut_in = None;
+                self.cut_fired = true;
+                self.dead.set(true);
+            }
+        }
         Ok(())
     }
     fn sync(&mut self) -> StoreResult<()> {
@@ -290,7 +381,7 @@ mod tests {
         let mut s = SimStore::new(MemStore::new(), Rc::new(Cell::new(false)));
         s.apply(batch(1)).expect("ok");
         let before = rng.clone().draw();
-        assert_eq!(s.power_cut(&mut rng), "database: every batch durable");
+        assert_eq!(s.power_cut(&mut rng).1, 0);
         assert_eq!(rng.draw(), before, "nothing drawn");
     }
 
@@ -307,5 +398,26 @@ mod tests {
         assert!(s.sync().is_err());
         assert_eq!(s.inner.unsynced_batches(), 1);
         assert_eq!(nodes(&s), [1]);
+    }
+
+    /// `db-cut n` kills the process just after the n-th unsynced commit,
+    /// once: the cut finds that batch not yet durable, and the store
+    /// reports the cut to the run exactly once.
+    #[test]
+    fn a_db_cut_falls_just_after_the_nth_unsynced_commit() {
+        let dead = Rc::new(Cell::new(false));
+        let mut s = SimStore::new(MemStore::new(), dead.clone());
+        s.cut_after_commit(Some(2));
+        s.apply_unsynced(batch(1)).expect("ok");
+        s.sync().expect("ok");
+        assert!(!dead.get());
+        s.apply_unsynced(batch(2)).expect("ok");
+        assert!(dead.get(), "dead just after the second");
+        assert!(s.take_cut());
+        assert!(!s.take_cut(), "told once");
+        assert_eq!(s.inner.unsynced_batches(), 1, "the second is not durable");
+        let (_, lost) = s.power_cut(&mut SimRng::new(3));
+        assert!(lost <= 1);
+        assert_eq!(nodes(&s).len(), 2 - lost);
     }
 }

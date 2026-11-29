@@ -311,6 +311,9 @@ fn store_and_planner_at_a_million_entries() {
 /// and their own cost grows with the tree (the fake disk sums its files to
 /// answer free space), so the figure is for comparing the engine with
 /// itself, before and after a change, not a budget's.
+/// How many steps `engine_first_sync` runs between two progress lines.
+const PROGRESS_STEPS: usize = 200_000;
+
 #[test]
 #[ignore = "a benchmark: run explicitly in release mode"]
 fn engine_first_sync() {
@@ -352,11 +355,28 @@ fn engine_first_sync() {
     }
     let mut e = Engine::new(store, cfg).expect("valid settings");
     let t = Instant::now();
-    let out = run_to_idle(&mut e, &mut w, usize::MAX).expect("no store failure");
+    // Run in rounds, printing how far each got, so that a run stopped by
+    // its time limit still says where it was and how fast it went (the
+    // first million-file run, stopped at 3.9 hours, said nothing).
+    let mut steps = 0;
+    loop {
+        match run_to_idle(&mut e, &mut w, PROGRESS_STEPS).expect("no store failure") {
+            Settled::Idle { steps: s } => {
+                steps += s;
+                break;
+            }
+            Settled::Unbounded => {
+                steps += PROGRESS_STEPS;
+                println!(
+                    "  after {steps} steps, {:.1} s: {} files on the disk",
+                    t.elapsed().as_secs_f64(),
+                    w.fs.user_files().len()
+                );
+            }
+            other @ Settled::Paused(_) => panic!("did not settle: {other:?}"),
+        }
+    }
     let secs = t.elapsed().as_secs_f64();
-    let Settled::Idle { steps } = out else {
-        panic!("did not settle: {out:?}");
-    };
     assert_eq!(
         w.fs.user_files().len(),
         usize::try_from(files).expect("small"),
