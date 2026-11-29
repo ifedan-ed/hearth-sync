@@ -579,6 +579,9 @@ pub struct Hearth {
     revoked: BTreeMap<String, u32>,
     /// Bytes the account may hold (none: unlimited).
     pub quota: Option<u64>,
+    /// The paths mounts left from (`set_share_present`): a departed
+    /// mount's place stays one after it comes back elsewhere (Q3).
+    left_from: BTreeSet<String>,
     /// The person's organisation requires new top folders end to end
     /// encrypted (contract (p)): a plain folder made directly in home's
     /// root through this API is 403 `e2ee_required`. A setting of the
@@ -809,6 +812,7 @@ impl Hearth {
             refused_since: BTreeSet::new(),
             revoked: BTreeMap::new(),
             quota: None,
+            left_from: BTreeSet::new(),
             e2ee_required: false,
             service: Service::Up,
             gone_for_good: Vec::new(),
@@ -1703,11 +1707,12 @@ impl Hearth {
     #[must_use]
     pub fn is_departed_mount_path(&self, path: &str) -> bool {
         !self.is_mount_path(path)
-            && self
+            && (self
                 .state
                 .mounts
                 .iter()
                 .any(|m| !m.present && !m.path.is_empty() && m.path == path)
+                || self.left_from.contains(path))
     }
 
     /// The rights bits of the present mount a path of the person's tree
@@ -1743,6 +1748,12 @@ impl Hearth {
         };
         if self.state.mounts[i].present == present {
             return false;
+        }
+        if !present {
+            // Where it left from: the device's folder there stays a
+            // departed mount's, also once the mount is back at another
+            // place (the lead's ruling Q3).
+            self.left_from.insert(self.state.mounts[i].path.clone());
         }
         if present && let Some(free) = self.free_place(path) {
             self.state.mounts[i].path = free;
