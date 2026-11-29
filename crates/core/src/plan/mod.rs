@@ -891,6 +891,25 @@ impl<'a> Planner<'a> {
     /// A node inside a folder the person chose not to sync (3.13): what is
     /// on disk and synced leaves the device (R52: Hearth holds it); what is only
     /// local is listed; what is only on Hearth stays there.
+    /// Whether a node is below (not at) a folder listed `no_longer_shared`
+    /// that is shut out of sync: the folder of a mount that left.
+    fn inside_departed_folder(&self, rec: &NodeRecord) -> StoreResult<bool> {
+        let mut cur = rec.local.as_ref().and_then(|l| l.parent);
+        while let Some(c) = cur {
+            if self.unselected.contains(&c)
+                && self.problems.get(&c) == Some(&ProblemKind::MountGone)
+            {
+                return Ok(true);
+            }
+            cur = self
+                .store
+                .node(c)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent);
+        }
+        Ok(false)
+    }
+
     fn plan_unselected(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         match (&rec.local, &rec.remote, &rec.synced) {
             // The folder of a mount that left and whose id another mount
@@ -903,6 +922,12 @@ impl<'a> Planner<'a> {
                     NO_LONGER_SHARED.into(),
                 ))
             }
+            // E51: an item inside the folder of a mount that left is that
+            // folder's (R6 lists the folder once, as the folder); once the
+            // folder's nodes passed to the home mount (Q3: the mount came
+            // back elsewhere), they are shut out like a folder the person
+            // unselected, but nobody switched syncing off here.
+            (Some(_), None, None) if self.inside_departed_folder(rec)? => Ok(Decision::Clean),
             (Some(_), None, None) => Ok(Decision::Problem(
                 ProblemKind::NotSelected,
                 "a local item where syncing is switched off; not uploaded".into(),
