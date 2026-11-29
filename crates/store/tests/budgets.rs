@@ -1,12 +1,20 @@
 //! The speed budgets of docs/sync.md 7.9 that steps 1 can measure: the
-//! store and the planner on a tree of a million entries. Ignored by
+//! store and the planner on a tree of a million entries, and the engine's
+//! step over a first sync. Ignored by
 //! default (they take a while and a few hundred megabytes of disk); run
 //! with
 //!
 //!     cargo test --release -p hearth-sync-store --test budgets -- --ignored --nocapture
 //!
 //! and record the figures in docs/performance.md. `BUDGET_NODES` changes
-//! the size (default 1,000,000).
+//! the size (default 1,000,000). `engine_first_sync` runs the engine's own
+//! steps over a first sync instead: `ENGINE_FILES` (default 5,000),
+//! `ENGINE_DB=memory` for a database in memory, `ENGINE_OPS` for the
+//! operations in flight. Through `ci/cargo.sh`, which passes these on.
+
+// Clippy's pedantic group is on for this crate (AGENTS.md; review finding
+// 15). It moves into the workspace's lint table once every crate is clean.
+#![warn(clippy::pedantic)]
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -211,11 +219,10 @@ fn store_and_planner_at_a_million_entries() {
     // A synced tree: the steady state of a big root.
     let mut store = SqliteStore::open(&path).expect("opens");
     let build_s = build(&mut store, total, true);
-    let size_mb = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) as f64 / 1e6
-        + std::fs::metadata(dir.join("state.db-wal"))
-            .map(|m| m.len())
-            .unwrap_or(0) as f64
-            / 1e6;
+    // A printed figure in MB: f64's 52 bits hold sizes far past any disk.
+    #[allow(clippy::cast_precision_loss)]
+    let size_mb = std::fs::metadata(&path).map_or(0, |m| m.len()) as f64 / 1e6
+        + std::fs::metadata(dir.join("state.db-wal")).map_or(0, |m| m.len()) as f64 / 1e6;
     println!("nodes: {total}");
     println!("build of the synced tree: {build_s:.1} s");
     println!("database size (file and WAL): {size_mb:.0} MB (budget 300 MB)");
@@ -293,5 +300,73 @@ fn store_and_planner_at_a_million_entries() {
     println!("planner, first sync of {total} nodes: {tfirst:.1} s (budget 60 s) {kinds:?}");
     println!("memory peak over the whole run: {peak} MB (budget 400 MB during a full scan)");
     drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The first sync through the engine itself, one `step` at a time, not
+/// the planner alone: Hearth holds `ENGINE_FILES` files (default 5,000)
+/// in folders of 100, the disk nothing, and the engine runs to idle on the
+/// SQLite store (on disk, or with `ENGINE_DB=memory` in memory). The test kit's disk and Hearth are in memory and simple,
+/// and their own cost grows with the tree (the fake disk sums its files to
+/// answer free space), so the figure is for comparing the engine with
+/// itself, before and after a change, not a budget's.
+#[test]
+#[ignore = "a benchmark: run explicitly in release mode"]
+fn engine_first_sync() {
+    use hearth_sync_core::engine::Engine;
+    use hearth_sync_core::testkit::{Settled, World, run_to_idle};
+    let files: u64 = std::env::var("ENGINE_FILES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5_000);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("hearth-sync-engine-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let mut w = World::new(1, VolumeRules::LINUX);
+    for i in 0..files {
+        let folder = format!("d{}", i / 100);
+        let name = format!("f{i}");
+        w.remote
+            .client_write(&[folder.as_str(), name.as_str()], name.as_bytes());
+    }
+    // `ENGINE_DB=memory` runs on a database in memory, which takes the
+    // disk's flushes out of the figure: the difference is what durable
+    // commits cost.
+    let in_memory = std::env::var("ENGINE_DB").is_ok_and(|v| v == "memory");
+    let store = if in_memory {
+        SqliteStore::open_in_memory()
+    } else {
+        SqliteStore::open(&dir.join("state.db"))
+    }
+    .expect("opens");
+    // `ENGINE_OPS` caps the operations in flight (the setting's default
+    // otherwise): how the figure grows with the journal's size.
+    let mut cfg = World::config(VolumeRules::LINUX);
+    if let Some(n) = std::env::var("ENGINE_OPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        cfg.max_ops_in_flight = n;
+    }
+    let mut e = Engine::new(store, cfg).expect("valid settings");
+    let t = Instant::now();
+    let out = run_to_idle(&mut e, &mut w, usize::MAX).expect("no store failure");
+    let secs = t.elapsed().as_secs_f64();
+    let Settled::Idle { steps } = out else {
+        panic!("did not settle: {out:?}");
+    };
+    assert_eq!(
+        w.fs.user_files().len(),
+        usize::try_from(files).expect("small"),
+        "every file came down"
+    );
+    // Printed figures: f64's 52 bits hold these counts exactly.
+    #[allow(clippy::cast_precision_loss)]
+    let (per_file, per_step) = (secs * 1e3 / files as f64, secs * 1e6 / steps as f64);
+    println!(
+        "engine, first sync of {files} files: {secs:.1} s, {steps} steps, \
+         {per_file:.2} ms per file, {per_step:.0} us per step"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

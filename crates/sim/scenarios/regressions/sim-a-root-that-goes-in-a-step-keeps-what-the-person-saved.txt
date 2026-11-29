@@ -1,0 +1,24 @@
+# The simulator's own fault (quick seeds 23, 67, 113 on sim-fix after
+# model-fix 688d25e): a root that goes inside an engine step
+# (`root-vanish-at`) takes its files out of sight, not off the disk; the
+# world's I1 and I2 read the empty folder left in its place as the
+# person's unsynced edit lost. The step is judged against the unplugged
+# volume as its going left it. Here the edit is the person's and not yet
+# sent (the device is offline); the root goes at the engine's first disk
+# call after it and comes back, and the edit then goes up.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+fault "Lap" offline
+"Lap" edit "f.txt" c2
+fault "Lap" root-vanish-at 1
+fault "Lap" watcher-overflow
+run 20
+fault "Lap" root-back
+fault "Lap" online
+settle
+expect hearth "f.txt" file c2
+expect device "Lap" "f.txt" file c2

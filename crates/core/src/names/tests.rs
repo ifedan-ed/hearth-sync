@@ -431,7 +431,7 @@ fn fold_char_is_the_simple_case_folding_of_the_named_unicode_version() {
         let to = char::from_u32(u32::from_str_radix(mapping, 16).expect("hex")).expect("a char");
         simple.insert(from, to);
     }
-    let differ: Vec<String> = (0..=0x10FFFFu32)
+    let differ: Vec<String> = (0..=u32::from(char::MAX))
         .filter_map(char::from_u32)
         .filter(|c| fold_char(*c) != simple.get(c).copied().unwrap_or(*c))
         .map(|c| {

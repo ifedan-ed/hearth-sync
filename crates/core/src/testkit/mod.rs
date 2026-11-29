@@ -35,6 +35,7 @@ pub struct FakeClock {
 
 impl FakeClock {
     /// A clock at a moment, in the machine's first boot.
+    #[must_use]
     pub fn at(ns: i64) -> FakeClock {
         FakeClock {
             now: Cell::new(ns),
@@ -119,6 +120,8 @@ impl Random for SeededRandom {
 }
 
 impl Scheduler for SeededRandom {
+    // The remainder is below `ready`, a `usize`: the cast loses nothing.
+    #[allow(clippy::cast_possible_truncation)]
     fn pick(&mut self, ready: usize) -> usize {
         (self.next() % ready.max(1) as u64) as usize
     }
@@ -141,6 +144,7 @@ pub struct World {
 
 impl World {
     /// A world with an empty disk and an empty Hearth, from a seed.
+    #[must_use]
     pub fn new(seed: u64, rules: VolumeRules) -> World {
         World {
             fs: FakeFs::new(rules),
@@ -163,6 +167,7 @@ impl World {
     }
 
     /// Settings for tests: the plan's values, a short device name.
+    #[must_use]
     pub fn config(rules: VolumeRules) -> Config {
         Config::recommended("Laptop", rules)
     }
@@ -185,6 +190,10 @@ pub enum Settled {
 /// Steps an engine until it is idle and Hearth's wait says nothing is new
 /// (or a guard pauses it), jumping the clock to the engine's timers so
 /// retries happen. Bounded by `max_steps`.
+///
+/// # Errors
+///
+/// The engine's own: `Store` when its state database fails.
 pub fn run_to_idle<S: Store>(
     engine: &mut Engine<S>,
     world: &mut World,
@@ -201,10 +210,7 @@ pub fn run_to_idle<S: Store>(
                 engine.wait_remote(&mut world.env(), 0)?;
                 // Did the wait report anything? Step once more to find out.
                 match engine.step(&mut world.env())? {
-                    StepOutcome::Worked => {
-                        idle_rounds = 0;
-                        continue;
-                    }
+                    StepOutcome::Worked => idle_rounds = 0,
                     StepOutcome::Paused(p) => return Ok(Settled::Paused(p)),
                     StepOutcome::Idle { wake_at: w2 } => {
                         let next = w2.or(wake_at);

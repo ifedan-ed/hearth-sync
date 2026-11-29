@@ -141,6 +141,7 @@ pub struct HashParseError(pub String);
 
 impl Hash {
     /// The hash of a byte string in memory.
+    #[must_use]
     pub fn of(bytes: &[u8]) -> Hash {
         let mut h = ContentHasher::new();
         h.update(bytes);
@@ -151,6 +152,11 @@ impl Hash {
     /// digits. Anything else is refused: a hash that is not exactly in
     /// this form must never be trusted as one (the server answers 422 to
     /// the same thing, sync-api.md 1.5).
+    ///
+    /// # Errors
+    ///
+    /// `HashParseError` for any text that is not exactly `sha256:` and 64
+    /// lower-case hex digits.
     pub fn parse(s: &str) -> Result<Hash, HashParseError> {
         let hex = s
             .strip_prefix("sha256:")
@@ -168,6 +174,7 @@ impl Hash {
     }
 
     /// The 64 lower-case hex digits without the prefix.
+    #[must_use]
     pub fn hex(&self) -> String {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let mut s = String::with_capacity(64);
@@ -208,6 +215,7 @@ pub struct ContentHasher(Sha256);
 
 impl ContentHasher {
     /// A hasher with nothing fed yet.
+    #[must_use]
     pub fn new() -> Self {
         ContentHasher(Sha256::new())
     }
@@ -218,6 +226,7 @@ impl ContentHasher {
     }
 
     /// The hash of everything fed.
+    #[must_use]
     pub fn finish(self) -> Hash {
         Hash(self.0.finalize().into())
     }
@@ -240,6 +249,7 @@ impl Perms {
     pub const SHARE: u32 = 16;
 
     /// Whether every bit of `bits` is granted.
+    #[must_use]
     pub fn allows(self, bits: u32) -> bool {
         self.0 & bits == bits
     }

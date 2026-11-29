@@ -35,6 +35,7 @@
 //!
 //! docs/core-design.md, "What a host must do", is the host's side of this.
 
+mod choose;
 mod exec;
 mod overlay;
 mod plan_pass;
@@ -256,6 +257,8 @@ struct OpRuntime {
 }
 
 /// One sync root's engine.
+// Independent switches of the engine's state, each said at its field.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Engine<S: Store> {
     store: S,
     cfg: Config,
@@ -398,6 +401,10 @@ pub struct Engine<S: Store> {
 impl<S: Store> Engine<S> {
     /// An engine for one sync root over its store. Nothing is read or
     /// written until the first `step`.
+    ///
+    /// # Errors
+    ///
+    /// `Config` when the settings are refused (`Config::validate`).
     pub fn new(store: S, cfg: Config) -> EngineResult<Engine<S>> {
         cfg.validate().map_err(EngineError::Config)?;
         let device = device_label(&cfg.device_name);
@@ -506,6 +513,10 @@ impl<S: Store> Engine<S> {
     }
 
     /// Does one unit of work (docs/observation.md 1).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn step(&mut self, env: &mut Env<'_>) -> EngineResult<StepOutcome> {
         if let Some(p) = &self.pause {
             return Ok(StepOutcome::Paused(p.clone()));
@@ -540,12 +551,13 @@ impl<S: Store> Engine<S> {
         // any other work, a request included. One whose step the disk
         // refused waits for its retry, and so does everything else: no
         // request, scan or other operation comes before its check.
-        if let Some(op) = self.window_op(now)? {
-            self.run_op(env, op)?;
-            return Ok(true);
-        }
-        if self.store.ops()?.iter().any(startup::is_in_window) {
-            return Ok(false);
+        match self.window(now)? {
+            startup::Window::Due(op) => {
+                self.run_op(env, op)?;
+                return Ok(true);
+            }
+            startup::Window::Waiting => return Ok(false),
+            startup::Window::Clear => {}
         }
         self.fire_timers(now, env)?;
         if self.next_space_check_ns.is_some_and(|t| t <= now) {
@@ -590,6 +602,10 @@ impl<S: Store> Engine<S> {
     /// "What a host must do"). Mounts with news are read on the following
     /// steps. Nothing is sent while an earlier request's retry time has
     /// not come, so a host that is offline cannot spin on it.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn wait_remote(&mut self, env: &mut Env<'_>, wait_s: u32) -> EngineResult<WaitOutcome> {
         self.remote_wait(env, wait_s)
     }
@@ -608,6 +624,10 @@ impl<S: Store> Engine<S> {
     /// The person confirmed that the new Hearth instance is theirs: what
     /// the engine knew of the old one is forgotten, nothing is deleted on
     /// either side, and everything is compared again by content (I6, I12).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn confirm_new_instance(&mut self) -> EngineResult<()> {
         if let Some(PauseReason::InstanceChanged { now, .. }) = self.pause.clone() {
             self.forget_remote_history(Some(now))?;
@@ -640,6 +660,10 @@ impl<S: Store> Engine<S> {
 
     /// "Keep in my files" for a mount that left (R6): its folder becomes an
     /// ordinary folder of the person's own files and uploads from then on.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn keep_in_my_files(&mut self, mount: &MountId) -> EngineResult<()> {
         let mounts = self.store.mounts()?;
         let Some(gone) = mounts.iter().find(|m| &m.id == mount && m.has_left()) else {
@@ -671,6 +695,10 @@ impl<S: Store> Engine<S> {
     /// for an upload whose session was started: it stays, as `Aborting`,
     /// until Hearth has answered its abort (R26), so no finish of the old
     /// root's bytes can land later.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn confirm_replaced_root(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         if self.pause != Some(PauseReason::RootUnavailable) {
             return Ok(());
@@ -726,6 +754,10 @@ impl<S: Store> Engine<S> {
     /// Stops syncing a folder (3.13): what is on disk and synced leaves
     /// the device (a current file on Hearth holds it, so it is removed, as
     /// R52 has it); nothing is deleted on Hearth.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn unselect(&mut self, folder: NodeId) -> EngineResult<()> {
         let mut b = vec![Write::Unselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
@@ -744,6 +776,10 @@ impl<S: Store> Engine<S> {
     /// file at its name, which the trash refused), so it outlives a
     /// restart, and applies to that content alone: a file that changed
     /// since is asked about again.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn remove_without_trash(&mut self, node: NodeId) -> EngineResult<()> {
         let listed = self
             .store
@@ -768,6 +804,10 @@ impl<S: Store> Engine<S> {
     }
 
     /// Syncs a folder again.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn reselect(&mut self, folder: NodeId) -> EngineResult<()> {
         let mut b = vec![Write::Reselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
@@ -779,6 +819,10 @@ impl<S: Store> Engine<S> {
     }
 
     /// Syncs a mount Hearth said to ask about (`prompt: ask`), or stops.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn select_mount(&mut self, mount: &MountId, selected: bool) -> EngineResult<()> {
         let Some(mut m) = self.store.mounts()?.into_iter().find(|m| &m.id == mount) else {
             return Ok(());
@@ -791,11 +835,19 @@ impl<S: Store> Engine<S> {
     }
 
     /// Every conflict copy made (I9).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn conflict_copies(&self) -> EngineResult<Vec<ConflictRow>> {
         Ok(self.store.conflicts()?)
     }
 
     /// A snapshot of everything observable (docs/observation.md 2).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn observe(&self) -> EngineResult<Observation> {
         Ok(crate::observe::observe(
             &self.store,
@@ -931,7 +983,7 @@ impl<S: Store> Engine<S> {
             for w in ws {
                 // A node listed and taken off the dirty set by this very
                 // batch does not wake itself.
-                if !removed.contains(&w) && !(w == *t && listed_clean.contains(&w)) {
+                if !removed.contains(&w) && (w != *t || !listed_clean.contains(&w)) {
                     woken.push(Write::MarkDirty(w));
                 }
             }
@@ -1145,9 +1197,9 @@ impl<S: Store> Engine<S> {
             // The slow timer tries again what waits for a lock or a full
             // quota, and nothing else (R25): also an upload for owners
             // whose quota was full (14.2: "until the quota or the usage
-            // changes", which only a write's answer tells). A download the
-            // disk refused is woken only after a look at its folder on the
-            // disk alone finds it open (E39).
+            // changes", which only a write's answer tells). A download or a
+            // removal the disk refused is woken only after a look at its
+            // place on the disk alone finds it open (E39, E47).
             self.quota_full.clear();
             self.read_unread_again();
             let mut b = Vec::new();
@@ -1160,7 +1212,7 @@ impl<S: Store> Engine<S> {
                 }
             }
             self.commit(b)?;
-            self.wake_denied_downloads(env)?;
+            self.wake_denied_writes(env)?;
         }
         Ok(())
     }

@@ -102,9 +102,8 @@ impl<'a> Overlay<'a> {
     /// Adds a write of the remote picture.
     pub(super) fn put_remote(&mut self, row: RemoteRow) -> StoreResult<()> {
         let n = row.node;
-        let mut rec = match self.node(n)? {
-            Some(r) => r,
-            None => return Ok(()),
+        let Some(mut rec) = self.node(n)? else {
+            return Ok(());
         };
         if let Some(old) = &rec.remote {
             self.by_remote.insert(old.id.clone(), None);

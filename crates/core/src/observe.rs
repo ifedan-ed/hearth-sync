@@ -25,6 +25,8 @@ pub enum Phase {
 }
 
 /// One mount as observed.
+// A mount's own flags (contract 4) and the engine's facts about it.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MountView {
     /// Hearth's id.
@@ -262,6 +264,7 @@ pub struct Observation {
 
 impl Observation {
     /// The node with this id.
+    #[must_use]
     pub fn node(&self, n: NodeId) -> Option<&NodeView> {
         self.nodes
             .binary_search_by_key(&n, |v| v.node)
@@ -271,6 +274,12 @@ impl Observation {
 }
 
 /// Reads the snapshot.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
+// The whole snapshot, built field by field in one place.
+#[allow(clippy::too_many_lines)]
 pub fn observe(
     store: &dyn Store,
     phase: Phase,

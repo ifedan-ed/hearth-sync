@@ -27,8 +27,8 @@ use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
 use hearth_sync_core::names::NameKey;
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
 use hearth_sync_core::tree::{
-    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpRow, ProblemRow,
-    RecoveredRow, Side, SwapMemberRow, TransferRow,
+    ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow, OpState,
+    ProblemRow, RecoveredRow, Side, SwapMemberRow, TransferRow,
 };
 
 /// The in-memory store with a kill switch.
@@ -93,6 +93,24 @@ impl Store for SimStore {
     }
     fn ops(&self) -> StoreResult<Vec<OpRow>> {
         self.inner.ops()
+    }
+    fn op(&self, id: OpId) -> StoreResult<Option<OpRow>> {
+        self.inner.op(id)
+    }
+    fn op_count(&self) -> StoreResult<usize> {
+        self.inner.op_count()
+    }
+    fn count_runnable_ops(&self, now_ns: i64) -> StoreResult<usize> {
+        self.inner.count_runnable_ops(now_ns)
+    }
+    fn runnable_ops(&self, now_ns: i64, skip: usize, limit: usize) -> StoreResult<Vec<OpRow>> {
+        self.inner.runnable_ops(now_ns, skip, limit)
+    }
+    fn ops_in_states(&self, states: &[OpState]) -> StoreResult<Vec<OpRow>> {
+        self.inner.ops_in_states(states)
+    }
+    fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64> {
+        self.inner.transfer_bytes_left(kind, state, except)
     }
     fn transfer(&self, op: OpId) -> StoreResult<Option<TransferRow>> {
         self.inner.transfer(op)

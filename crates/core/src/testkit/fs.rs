@@ -163,6 +163,7 @@ pub struct FakeFs {
 
 impl FakeFs {
     /// An empty sync root on a volume with these rules.
+    #[must_use]
     pub fn new(rules: VolumeRules) -> FakeFs {
         let mut inodes = BTreeMap::new();
         inodes.insert(
@@ -224,6 +225,7 @@ impl FakeFs {
     }
 
     /// The hashes of what is in the computer's trash (one of I1's places).
+    #[must_use]
     pub fn trash_hashes(&self) -> std::collections::BTreeSet<Hash> {
         self.trash.iter().map(|t| Hash::of(&t.bytes)).collect()
     }
@@ -325,6 +327,7 @@ impl FakeFs {
 
     /// The bytes of every file reachable from the root (an unlinked
     /// inode holds none, as on a real volume once it is closed).
+    #[must_use]
     pub fn used_bytes(&self) -> u64 {
         let mut used: u64 = 0;
         let mut stack = vec![self.root];
@@ -520,6 +523,10 @@ impl FakeFs {
     // ----- what the person does -----
 
     /// Writes a file in place (same inode), making folders as needed.
+    ///
+    /// # Panics
+    ///
+    /// When the path is empty, or a folder on it is a file.
     pub fn write(&mut self, parts: &[&str], bytes: &[u8]) {
         let path = LocalPath::from_strs(parts);
         self.mkdir_all(&parts[..parts.len() - 1]);
@@ -540,6 +547,10 @@ impl FakeFs {
     /// Writes content of the same size in place and puts the old
     /// modification time back, as tools that restore an mtime do (the
     /// change time still moves, which is how the scanner sees it: 3.3).
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at the path, or a folder on it is a file.
     pub fn write_keeping_mtime(&mut self, parts: &[&str], bytes: &[u8]) {
         let path = LocalPath::from_strs(parts);
         if let Ok(Some(i)) = self.resolve(&path) {
@@ -590,6 +601,11 @@ impl FakeFs {
     /// removed (`id`, from `file_id_at` before the removal), with a new
     /// birth time: the number reuse of ext4 and others. Panics if that
     /// number is still linked somewhere: a test that asks for it is wrong.
+    ///
+    /// # Panics
+    ///
+    /// When the number is still linked, its folder is missing or the name is
+    /// taken: the test that asks is wrong.
     pub fn mkdir_reusing_id(&mut self, parts: &[&str], id: u128) {
         assert!(!self.linked(id), "inode {id} is still in use");
         let path = LocalPath::from_strs(parts);
@@ -611,6 +627,7 @@ impl FakeFs {
     }
 
     /// The inode number of what is at a path.
+    #[must_use]
     pub fn file_id_at(&self, parts: &[&str]) -> Option<u128> {
         self.resolve(&LocalPath::from_strs(parts)).ok().flatten()
     }
@@ -629,6 +646,7 @@ impl FakeFs {
     }
 
     /// The bytes of a file, if it is one.
+    #[must_use]
     pub fn read_file(&self, parts: &[&str]) -> Option<Vec<u8>> {
         let i = self.resolve(&LocalPath::from_strs(parts)).ok()??;
         match &self.inodes[&i].content {
@@ -638,6 +656,7 @@ impl FakeFs {
     }
 
     /// Whether something is at a path.
+    #[must_use]
     pub fn exists(&self, parts: &[&str]) -> bool {
         matches!(self.resolve(&LocalPath::from_strs(parts)), Ok(Some(_)))
     }
@@ -648,6 +667,7 @@ impl FakeFs {
     }
 
     /// Every file under the root, the engine's own places included.
+    #[must_use]
     pub fn files(&self) -> Vec<DiskFile> {
         let mut out = Vec::new();
         let mut stack = vec![(self.root, LocalPath::root())];
@@ -676,6 +696,7 @@ impl FakeFs {
     }
 
     /// Files outside the engine's own places, as text paths and contents.
+    #[must_use]
     pub fn user_files(&self) -> BTreeMap<String, Vec<u8>> {
         self.files()
             .into_iter()

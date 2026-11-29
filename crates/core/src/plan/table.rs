@@ -87,9 +87,12 @@ pub enum FileCell {
 }
 
 /// The files table (3.5): rows are the local change, columns the remote.
+// One row of the plan's table per line, as the plan writes it.
+#[allow(clippy::match_same_arms)]
+#[must_use]
 pub fn file_cell(local: FileChange, remote: FileChange) -> FileCell {
     use FileCell as C;
-    use FileChange::*;
+    use FileChange::{Both, Delete, Edit, Move, None};
     match (local, remote) {
         (None, None) => C::Nothing,
         (None, Edit) => C::Download,
@@ -143,9 +146,10 @@ pub enum FolderCell {
 }
 
 /// The folders table (3.5).
+#[must_use]
 pub fn folder_cell(local: FolderChange, remote: FolderChange) -> FolderCell {
     use FolderCell as C;
-    use FolderChange::*;
+    use FolderChange::{Delete, Move, None};
     match (local, remote) {
         (None, None) => C::Nothing,
         (None, Move) => C::MoveLocally,
@@ -193,6 +197,9 @@ pub enum FileStep {
 
 /// The next step of a file cell. `same_place`: the local and remote places
 /// are equal now. `same_content`: the local and remote hashes are equal.
+// One row of the plan's table per line, as the plan writes it.
+#[allow(clippy::match_same_arms)]
+#[must_use]
 pub fn file_step(cell: FileCell, same_place: bool, same_content: bool) -> FileStep {
     use FileCell as C;
     use FileStep as S;

@@ -117,7 +117,7 @@ fn r52_an_edit_that_lands_during_a_delete_goes_back_and_up() {
         w.remote.read_path(&["a.txt"]).as_deref(),
         Some(&b"edited meanwhile"[..])
     );
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert!(engine_files(&w).is_empty(), "{:?}", engine_files(&w));
     assert_nothing_lost(&w, &[b"synced", b"edited meanwhile"]);
 }
@@ -143,7 +143,7 @@ fn r52_an_edit_that_lands_during_a_replace_is_kept_as_a_conflict_copy() {
         copies.values().next().map(Vec::as_slice),
         Some(&b"edited meanwhile"[..])
     );
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"synced", b"from the web", b"edited meanwhile"]);
 }
 
@@ -217,8 +217,8 @@ fn r52_no_trash_leaves_a_deleted_file_listed_until_the_persons_remove() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert!(w.fs.trash.is_empty());
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&w.fs.trash);
+    assert_empty(&e.observe().expect("ok").problems);
 }
 
 /// no-trash, a replace: the old content stays at its name, the new one is
@@ -239,7 +239,7 @@ fn r52_no_trash_leaves_a_replaced_file_in_place_until_the_persons_remove() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"new"[..]));
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&e.observe().expect("ok").problems);
 }
 
 /// The person's Remove is durable (the lead's ruling of 2026-11-28: a
@@ -262,8 +262,8 @@ fn r52_no_trash_remove_survives_a_restart() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert!(w.fs.trash.is_empty());
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&w.fs.trash);
+    assert_empty(&e.observe().expect("ok").problems);
 }
 
 /// The person's Remove is for the content that was listed. The file is
@@ -611,7 +611,7 @@ fn e35_a_no_trash_listing_stays_until_the_removal_is_done() {
     }
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&e.observe().expect("ok").problems);
 }
 
 /// R1W (the simulator, seed 19): deletes made on the web reach the device

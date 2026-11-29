@@ -43,6 +43,7 @@ pub struct Hello {
 
 impl Hello {
     /// Whether a named feature is offered.
+    #[must_use]
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
@@ -268,6 +269,7 @@ pub struct Epochs(Vec<String>);
 
 impl Epochs {
     /// No header: the write is sent as before the feature.
+    #[must_use]
     pub fn none() -> Epochs {
         Epochs(Vec::new())
     }
@@ -281,16 +283,19 @@ impl Epochs {
     }
 
     /// Whether no header is sent.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
     /// The epochs, sorted.
+    #[must_use]
     pub fn as_slice(&self) -> &[String] {
         &self.0
     }
 
     /// Whether one epoch is among them.
+    #[must_use]
     pub fn contains(&self, epoch: &str) -> bool {
         self.0.iter().any(|e| e == epoch)
     }
@@ -503,6 +508,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// From the contract's word.
+    #[must_use]
     pub fn parse(code: &str, status: u16) -> ErrorCode {
         match code {
             "bad_request" => ErrorCode::BadRequest,
@@ -609,6 +615,7 @@ pub enum RemoteError {
 
 impl RemoteError {
     /// The refusal's code, when Hearth answered.
+    #[must_use]
     pub fn code(&self) -> Option<&ErrorCode> {
         match self {
             RemoteError::Api(e) => Some(&e.code),
@@ -617,6 +624,7 @@ impl RemoteError {
     }
 
     /// The present entry a refusal carried.
+    #[must_use]
     pub fn entry(&self) -> Option<&Entry> {
         match self {
             RemoteError::Api(e) => e.details.entry.as_ref(),
@@ -652,10 +660,31 @@ pub type RemoteResult<T> = Result<T, RemoteError>;
 /// send them (hello's `epoch-writes`, and for good once it has sent them).
 pub trait Remote {
     /// `GET /sync/hello`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 2 and section 14 of the contract list them.
     fn hello(&mut self) -> RemoteResult<Hello>;
     /// `GET /sync/mounts`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 4 and section 14 of the contract list them.
     fn mounts(&mut self) -> RemoteResult<Mounts>;
     /// `GET /sync/changes`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.3
+    /// and section 14 of the contract list them.
     fn changes(
         &mut self,
         mount: &MountId,
@@ -663,6 +692,13 @@ pub trait Remote {
         limit: u32,
     ) -> RemoteResult<ChangesPage>;
     /// `GET /sync/tree`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.4
+    /// and section 14 of the contract list them.
     fn tree(
         &mut self,
         mount: &MountId,
@@ -671,8 +707,22 @@ pub trait Remote {
         limit: u32,
     ) -> RemoteResult<TreePage>;
     /// `GET /sync/files/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.5
+    /// and section 14 of the contract list them.
     fn entry(&mut self, id: &RemoteId) -> RemoteResult<EntryInfo>;
     /// `POST /sync/wait`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.7
+    /// and section 14 of the contract list them.
     fn wait(
         &mut self,
         cursors: &[(MountId, Cursor)],
@@ -682,9 +732,23 @@ pub trait Remote {
     /// `POST /sync/ack` (6.7): how far this device has durably applied
     /// each mount named, as the cursors given. Advice for Hearth only
     /// (dropping markers early, "last synced"); answered 204.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 6.7
+    /// and section 14 of the contract list them.
     fn ack(&mut self, cursors: &[(MountId, Cursor)]) -> RemoteResult<()>;
     /// `GET /sync/files/{id}/content` with `If-Match` and one range
     /// (`offset`, `len`; the whole file when `len` covers it).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 7 and section 14 of the contract list them.
     fn read(
         &mut self,
         id: &RemoteId,
@@ -693,6 +757,13 @@ pub trait Remote {
         len: u64,
     ) -> RemoteResult<ReadAnswer>;
     /// `PUT /sync/files?parent=&name=` with `If-None-Match: *`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.1
+    /// and section 14 of the contract list them.
     // One argument per part of the contract's request (9.1); bundling them
     // into a struct would only rename them.
     #[allow(clippy::too_many_arguments)]
@@ -707,6 +778,13 @@ pub trait Remote {
         epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `PUT /sync/files/{id}/content` on a condition.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.2
+    /// and section 14 of the contract list them.
     fn replace_content(
         &mut self,
         id: &RemoteId,
@@ -717,6 +795,13 @@ pub trait Remote {
         epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `POST /sync/folders` (create only: its own condition).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.4
+    /// and section 14 of the contract list them.
     fn make_folder(
         &mut self,
         parent: &RemoteId,
@@ -724,6 +809,13 @@ pub trait Remote {
         epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `POST /sync/files/{id}/move`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.5
+    /// and section 14 of the contract list them.
     fn move_entry(
         &mut self,
         id: &RemoteId,
@@ -731,6 +823,13 @@ pub trait Remote {
         epochs: &Epochs,
     ) -> RemoteResult<Entry>;
     /// `POST /sync/files/{id}/copy` on the source's hash.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.6
+    /// and section 14 of the contract list them.
     fn copy(
         &mut self,
         id: &RemoteId,
@@ -741,6 +840,13 @@ pub trait Remote {
     ) -> RemoteResult<Entry>;
     /// `DELETE /sync/files/{id}` of a file, on its condition; answers the
     /// marker's reason.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.7
+    /// and section 14 of the contract list them.
     fn delete_file(
         &mut self,
         id: &RemoteId,
@@ -748,6 +854,13 @@ pub trait Remote {
         epochs: &Epochs,
     ) -> RemoteResult<GoneReason>;
     /// `DELETE /sync/files/{id}` of a folder, on "unchanged since".
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 9.7
+    /// and section 14 of the contract list them.
     fn delete_folder(
         &mut self,
         id: &RemoteId,
@@ -757,17 +870,59 @@ pub trait Remote {
     /// `POST /sync/uploads`. The epochs are the session's for its life
     /// (10.1); a start repeated with the same body keeps those of the
     /// first.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.1
+    /// and section 14 of the contract list them.
     fn upload_start(&mut self, start: &UploadStart, epochs: &Epochs)
     -> RemoteResult<UploadSession>;
     /// `PUT /sync/uploads/{id}/{n}` (no epochs: a chunk changes no mount).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.2
+    /// and section 14 of the contract list them.
     fn upload_chunk(&mut self, id: &str, n: u64, body: &[u8], hash: Hash) -> RemoteResult<()>;
     /// `GET /sync/uploads/{id}`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.3
+    /// and section 14 of the contract list them.
     fn upload_status(&mut self, id: &str) -> RemoteResult<UploadSession>;
     /// `POST /sync/uploads/{id}/finish`, judged against the start's epochs
     /// and these together (10.5).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.5
+    /// and section 14 of the contract list them.
     fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer>;
     /// `DELETE /sync/uploads/{id}` (no epochs: an abort changes no mount).
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as 10.6
+    /// and section 14 of the contract list them.
     fn upload_abort(&mut self, id: &str) -> RemoteResult<()>;
     /// `POST /sync/hashes/have`.
+    ///
+    /// # Errors
+    ///
+    /// `Lost` when no answer came, or a cut one (the request may have
+    /// happened); `InstanceChanged` when the answer is from another Hearth
+    /// than the one connected to (1.9); `Api` with Hearth's refusal, as
+    /// section 12 and section 14 of the contract list them.
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>>;
 }

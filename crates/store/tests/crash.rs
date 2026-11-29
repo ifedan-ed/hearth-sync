@@ -7,6 +7,10 @@
 //! too, is SQLite's own tested property under `synchronous=FULL` and is
 //! replayed by the crash suite of layer 6 (docs/sync.md 7.6), not here.
 
+// Clippy's pedantic group is on for this crate (AGENTS.md; review finding
+// 15). It moves into the workspace's lint table once every crate is clean.
+#![warn(clippy::pedantic)]
+
 use std::process::Command;
 use std::time::Duration;
 
@@ -103,7 +107,10 @@ fn a_killed_writer_leaves_whole_batches_only() {
             let r = s.node(*n).expect("ok").expect("exists");
             assert!(r.local.is_some(), "round {round}: half a batch for {n}");
         }
-        assert!(check_consistency(&s).expect("ok").is_empty());
+        assert_eq!(
+            check_consistency(&s).expect("ok"),
+            [] as [std::string::String; 0]
+        );
         assert_eq!(s.dirty(None, usize::MAX).expect("ok").len() as u64, last);
     }
     let _ = std::fs::remove_dir_all(&dir);

@@ -13,6 +13,9 @@ use crate::engine::Event;
 /// `A` into `B`). The two moves reach Hearth as moves of the same two
 /// entries: both keep their ids (and so their shares and versions), no
 /// folder is deleted on Hearth and none is made.
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 #[test]
 fn e36_a_hierarchy_inverted_on_the_device_moves_both_entries() {
     for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
@@ -48,6 +51,9 @@ fn e36_a_hierarchy_inverted_on_the_device_moves_both_entries() {
 /// for `A` moved: `A`'s id, shares and versions would pass to a folder the
 /// person never shared. With birth times it is a delete of `A` and a new
 /// folder `C`; `f.txt` keeps its id.
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 #[test]
 fn e36_a_reused_inode_with_a_new_birth_time_is_a_delete_and_a_creation() {
     let (mut w, mut e) = synced(9362, VolumeRules::LINUX, &[(&["A", "f.txt"], b"c1")]);
@@ -170,7 +176,7 @@ fn e36_a_file_moved_into_a_share_while_the_web_edits_it_keeps_the_edit() {
         "the old content never went up: {:?}",
         w.remote.log
     );
-    assert!(conflict_copies(&w).is_empty());
+    assert_empty(&conflict_copies(&w));
 }
 
 /// The other half of the ruling: to or from external storage (by the

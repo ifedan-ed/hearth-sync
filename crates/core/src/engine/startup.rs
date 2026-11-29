@@ -52,7 +52,7 @@ impl<S: Store> Engine<S> {
                 // side included: the start's stages run in order (root,
                 // journal, the replaced file's window, hello), and the
                 // scan comes after them (review note 23).
-                if !self.remote_unreachable(env, &e)? {
+                if !self.remote_unreachable(env, &e) {
                     return Ok(true);
                 }
                 return Ok(false);
@@ -180,19 +180,13 @@ impl<S: Store> Engine<S> {
     /// Checks (and on a first start, writes) the root marker and volume.
     /// False when the root is not available: the engine is then paused.
     pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let found = match env.fs.read_marker() {
-            Ok(m) => m,
-            Err(_) => {
-                self.pause = Some(PauseReason::RootUnavailable);
-                return Ok(false);
-            }
+        let Ok(found) = env.fs.read_marker() else {
+            self.pause = Some(PauseReason::RootUnavailable);
+            return Ok(false);
         };
-        let volume = match env.fs.volume() {
-            Ok(v) => v.to_string(),
-            Err(_) => {
-                self.pause = Some(PauseReason::RootUnavailable);
-                return Ok(false);
-            }
+        let Ok(volume) = env.fs.volume().map(|v| v.to_string()) else {
+            self.pause = Some(PauseReason::RootUnavailable);
+            return Ok(false);
         };
         let stored = self.store.meta(MetaKey::RootMarker)?;
         let stored_volume = self.store.meta(MetaKey::Volume)?;
@@ -249,6 +243,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// Recovery of every operation in the journal, then a full scan.
+    // Each case keeps the reason written beside it.
+    #[allow(clippy::match_same_arms)]
     pub(super) fn start_recover(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let mut batch = Vec::new();
         for op in self.store.ops()? {
@@ -256,15 +252,20 @@ impl<S: Store> Engine<S> {
                 // A download's bytes so far are kept (I11: no completed
                 // transfer redone); a swap half done is finished by its
                 // own step, which looks at the file ids first.
-                (OpKind::Download, OpState::Transferring)
-                | (OpKind::Download, OpState::Verified)
-                | (OpKind::Download, OpState::Swapping)
-                | (OpKind::Download, OpState::Swapped)
-                | (OpKind::Download, OpState::Trashing)
-                | (OpKind::Download, OpState::Restoring) => true,
+                (
+                    OpKind::Download,
+                    OpState::Transferring
+                    | OpState::Verified
+                    | OpState::Swapping
+                    | OpState::Swapped
+                    | OpState::Trashing
+                    | OpState::Restoring,
+                ) => true,
                 // An upload session is asked for its status and resumed.
-                (OpKind::Upload | OpKind::UploadNew, OpState::Transferring)
-                | (OpKind::Upload | OpKind::UploadNew, OpState::Finishing) => true,
+                (
+                    OpKind::Upload | OpKind::UploadNew,
+                    OpState::Transferring | OpState::Finishing,
+                ) => true,
                 // An upload in one request may have reached Hearth before
                 // the stop. It is kept, marked as possibly sent: if the
                 // file is as it was, the request is simply made again
@@ -336,7 +337,7 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 batch.push(Write::PutOp(op));
-            } else if !self.downloaded_temp_cleared(env, &op) {
+            } else if !Self::downloaded_temp_cleared(env, &op) {
                 // A temp file of a download that had not started, whose
                 // removal could not be made durable: the operation stays
                 // until it is (E29).
@@ -379,26 +380,40 @@ impl<S: Store> Engine<S> {
     /// disk refused a step), the engine is idle until then.
     pub(super) fn start_window(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         let now = env.clock.now_ns();
-        if let Some(op) = self.window_op(now)? {
-            self.run_op(env, op)?;
-            return Ok(true);
-        }
-        if self.store.ops()?.iter().any(is_in_window) {
-            return Ok(false);
+        match self.window(now)? {
+            Window::Due(op) => {
+                self.run_op(env, op)?;
+                return Ok(true);
+            }
+            Window::Waiting => return Ok(false),
+            Window::Clear => {}
         }
         self.stage = Stage::Hello;
         Ok(true)
     }
 
-    /// The first runnable download caught between its swap and its check
-    /// (R24): the replaced file may be under the operation's temporary
-    /// name. The engine steps such an operation before anything else.
-    pub(super) fn window_op(&self, now: i64) -> EngineResult<Option<crate::tree::OpRow>> {
-        Ok(self
-            .store
-            .ops()?
-            .into_iter()
-            .find(|o| is_in_window(o) && o.next_try_ns.is_none_or(|t| t <= now)))
+    /// What the journal holds between a swap and its check (R24): the
+    /// replaced file may be under the operation's temporary name, and the
+    /// engine steps such an operation before anything else, or, while one
+    /// waits for its retry, does nothing else. One read of the operations
+    /// in the window's states, by the store's index of states, answers
+    /// both: every step asks, and that read is empty but in the window
+    /// (docs/performance.md, 2026-11-29).
+    pub(super) fn window(&self, now: i64) -> EngineResult<Window> {
+        let mut waiting = false;
+        for o in self.store.ops_in_states(&WINDOW_STATES)? {
+            if is_in_window(&o) {
+                if o.next_try_ns.is_none_or(|t| t <= now) {
+                    return Ok(Window::Due(o));
+                }
+                waiting = true;
+            }
+        }
+        Ok(if waiting {
+            Window::Waiting
+        } else {
+            Window::Clear
+        })
     }
 
     /// Moves a file the engine will not examine further into
@@ -588,15 +603,28 @@ impl<S: Store> Engine<S> {
     }
 }
 
+/// What the journal holds in R24's window (`Engine::window`).
+pub(super) enum Window {
+    /// Nothing between a swap and its check.
+    Clear,
+    /// An operation there, due now: it is stepped first.
+    Due(crate::tree::OpRow),
+    /// An operation there waits for its retry: nothing else runs.
+    Waiting,
+}
+
 /// Whether an operation is between its swap and its check: a download, or
 /// a removal from the disk, from `Swapping` on, until what is under its
 /// temporary name has been examined (3.7, steps 4 and 5; R24). A file so
 /// held may be the person's unsynced edit. Not `Trashing` or `Restoring`:
 /// what waits then was examined and is the synced content.
 pub(super) fn is_in_window(op: &crate::tree::OpRow) -> bool {
-    matches!(op.kind, OpKind::Download | OpKind::DeleteLocal)
-        && matches!(op.state, OpState::Swapping | OpState::Swapped)
+    matches!(op.kind, OpKind::Download | OpKind::DeleteLocal) && WINDOW_STATES.contains(&op.state)
 }
+
+/// The states of R24's window (`is_in_window`), as the store is asked for
+/// them.
+pub(super) const WINDOW_STATES: [OpState; 2] = [OpState::Swapping, OpState::Swapped];
 
 /// Whether an operation has begun a change on the disk that only its own
 /// steps can finish: dropping it would leave a file between two places

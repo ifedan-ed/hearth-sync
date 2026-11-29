@@ -61,6 +61,7 @@ pub struct WorldHashes {
 /// Hearth's files, versions or trash, the computer's trash). A moment's
 /// check: which of Hearth's versions or trash a removal may count on is
 /// the model's, which keeps the history (R52).
+#[must_use]
 pub fn i1_saved_bytes_present(saved: &BTreeSet<Hash>, world: &WorldHashes) -> Vec<Violation> {
     saved
         .iter()
@@ -75,6 +76,7 @@ pub fn i1_saved_bytes_present(saved: &BTreeSet<Hash>, world: &WorldHashes) -> Ve
 
 /// I2: across one step, every content that was on the disk and was not
 /// recorded as synced is still on the disk (under any name).
+#[must_use]
 pub fn i2_no_unsynced_overwrite(
     before_obs: &Observation,
     before: &[DiskFile],
@@ -106,6 +108,9 @@ pub fn i2_no_unsynced_overwrite(
 /// from Hearth: an etag seen for that entry, a hash seen for it, or (for a
 /// create) no entry at all. `seen` is every (entry, etag) and every
 /// (entry, hash) the engine was told before the write.
+// One arm per condition of the contract, each read on its own.
+#[allow(clippy::match_same_arms)]
+#[must_use]
 pub fn i3_condition_seen(
     target: Option<&RemoteId>,
     condition: &Condition,
@@ -129,6 +134,7 @@ pub fn i3_condition_seen(
 /// I4: no file at a real name is half written: every file outside the
 /// engine's own places holds a version that was whole somewhere (saved
 /// locally, or committed on Hearth). `known` is every such content.
+#[must_use]
 pub fn i4_nothing_half_written(disk: &[DiskFile], known: &BTreeSet<Hash>) -> Vec<Violation> {
     disk.iter()
         .filter(|f| !is_engine_path(&f.path))
@@ -144,6 +150,7 @@ pub fn i4_nothing_half_written(disk: &[DiskFile], known: &BTreeSet<Hash>) -> Vec
 
 /// Whether a path is the engine's own (its folder at the root, or a temp
 /// name beside a target).
+#[must_use]
 pub fn is_engine_path(p: &LocalPath) -> bool {
     p.0.first()
         .is_some_and(|n| n.0 == crate::names::ENGINE_DIR.as_bytes())
@@ -153,6 +160,7 @@ pub fn is_engine_path(p: &LocalPath) -> bool {
 
 /// I5: every file the engine records as synced, and that has not changed
 /// on disk since it was recorded, holds exactly the recorded content.
+#[must_use]
 pub fn i5_hashes_verified(obs: &Observation, disk: &[DiskFile]) -> Vec<Violation> {
     let by_path: BTreeMap<&LocalPath, &DiskFile> = disk.iter().map(|f| (&f.path, f)).collect();
     let mut out = Vec::new();
@@ -215,6 +223,7 @@ fn is_removal(kind: OpKind) -> bool {
 ///
 /// The requests themselves are the world's to judge (the simulator logs
 /// every one); this is the engine's own second opinion, from its journal.
+#[must_use]
 pub fn i6_no_deletion_from_missing_root(
     before: &Observation,
     after: &Observation,
@@ -360,6 +369,7 @@ pub fn i8_converged(obs: &Observation) -> Vec<Violation> {
 /// conflicts at two times, and be two versions; only a trace with the
 /// times tells the two cases apart, and the simulator's checker, which
 /// holds one, judges them.
+#[must_use]
 pub fn i9_conflict_copies(obs: &Observation, copies: &[ConflictRow]) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut names = BTreeSet::new();
@@ -432,6 +442,7 @@ fn inside_listed(obs: &Observation, listed: &BTreeSet<NodeId>) -> BTreeSet<NodeI
 
 /// I10: when idle, every node that is not converged is listed with a
 /// reason (or waits in an operation in flight).
+#[must_use]
 pub fn i10_problems_listed(obs: &Observation) -> Vec<Violation> {
     let busy: BTreeSet<NodeId> = obs.ops.iter().map(|o| o.node).collect();
     i8_converged(obs)
@@ -451,6 +462,10 @@ pub fn i10_problems_listed(obs: &Observation) -> Vec<Violation> {
 }
 
 /// I11: the state database keeps the schema's promises after a crash.
+///
+/// # Errors
+///
+/// The store's, from its reads (`Io`, `Corrupt`).
 pub fn i11_store_consistent(store: &dyn Store) -> StoreResult<Vec<Violation>> {
     Ok(check_consistency(store)?
         .into_iter()

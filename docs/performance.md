@@ -6,6 +6,109 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-29: the journal read by index, not whole (core-fix, after dc8b88e)
+
+How: `engine_first_sync` (5,000 files, 1,000 operations in flight, the
+database in memory), with every `Store` call timed by a wrapper kept out
+of the repository; dc8b88e and this commit built side by side and run one
+after the other on the shared server (load 39 to 43 throughout, so the
+absolute times are higher than on 2026-11-28; compare the two columns).
+
+| | dc8b88e | this commit |
+| --- | --- | --- |
+| whole run, 25,117 steps (the same steps) | 102.8 s | 16.9 s |
+| `ops()`, the whole journal decoded | 77,921 calls, 56.1 s | 7,699 calls, 4.5 s |
+| `remote_departed` | 50,210 calls, 15.7 s | 0.04 s |
+| `transfer` (the free-space check) | 2.36 M calls, 4.1 s | 10,000 calls, 0.05 s |
+| `apply` (in memory, no flush) | 3.6 s | 1.2 s |
+| the store in all | 85.5 s | 10.3 s |
+
+What changed:
+
+- The next operation is chosen by the store: `count_runnable_ops` counts
+  every operation less those whose retry time is still ahead (index
+  `op_retry`), and `runnable_ops` returns the one at the scheduler's
+  position by stepping the index `op_runnable` (ids with their retry
+  times). The choice is the old one: the engine's own holds (a pending
+  listing, orphan temps, an item missing, a hash mismatch's backoff, a
+  mount down) still read every runnable operation and filter them as
+  before (`engine/choose.rs`), and a test compares the new choice with
+  the old whole-journal one on 4,000 random journals and holds, the
+  scheduler's draws included.
+- R24's window and the wait ask only for the operations in `Swapping` and
+  `Swapped` (`ops_in_states`, index `op_state`); the planner's budget is a
+  count (`op_count`); the free space promised to downloads under way is
+  one query (`transfer_bytes_left`); a failed step finds its row by id
+  (`op`).
+- Schema 11: those indexes, the dirty nodes that wait for nothing in node
+  order (`dirty_ready`: in a first sync nearly every file waits for its
+  folder, and each page of dirty nodes stepped over all of them), and the
+  departed entries indexed by node, so their read in node order walks the
+  few departed ones instead of every remote picture. The hot reads name
+  their index (`INDEXED BY`), so a statement fails rather than fall back
+  to a whole table.
+- The connection keeps 128 prepared statements instead of rusqlite's 16:
+  the store has about fifty, and most were prepared again at every step.
+
+Left: the planning pass still reads the whole journal once (the nodes in
+flight, the names they claim), 0.6 ms at 1,000 operations; and every step
+still commits durably. Both are the next commits'.
+
+## 2026-11-28: the first sync again, and the engine's own step (core-fix)
+
+How: crates/store/tests/budgets.rs in release, in the capped container
+(4 CPUs), on the shared build server (20 cores). The load average is
+given with each run; it moved between 13 and 32 while these ran.
+
+The planner at a million entries (`store_and_planner_at_a_million_
+entries`, on 32ebcf1; load 31.7 before, 27.1 after):
+
+| | Figure |
+| --- | --- |
+| build of the synced tree | 54.0 s |
+| database size (file and WAL) (budget 300 MB) | 474 MB |
+| planner, 1,000,000 nodes, 100 changed (budget 50 ms) | 5.5 ms |
+| the same with 100 items missing, not yet confirmed | 12.3 ms |
+| confirmation's index check, 100 missing items | 5.6 ms |
+| planner, first sync of 1,000,000 nodes (budget 60 s) | 52.3 s: met |
+| memory idle after the build (budget 150 MB) | 14 MB |
+| memory peak over the run (budget 400 MB) | 16 MB |
+
+The first-sync figure is one planning pass over a million nodes, the
+budget's measure; it never calls `step`, so how often a step reads the
+journal (the review's note 30) cannot explain the earlier 63 to 66 s:
+that was the load. The step was measured on its own instead, with a new
+benchmark (`engine_first_sync`): Hearth holds 5,000 files in folders of
+100, the disk nothing, and the engine runs to idle on the SQLite store
+(25,117 steps every time: the run is deterministic).
+
+| | before (32ebcf1) | after |
+| --- | --- | --- |
+| on disk, per step (load 24.9 / 17.3) | 6,264 us | 5,595 us |
+| database in memory, per step (load 18.4 / 16.1) | 3,682 us | 2,961 us |
+| in memory, at most 50 operations in flight (load 15.0) | 1,029 us | |
+
+What it shows:
+
+- A step's cost grows with the journal's size: with 50 operations in
+  flight it is a third of what it is with the setting's 1,000. The review
+  was right that the journal is read whole several times a step: at the
+  top of every step twice for R24's window, then again to choose the
+  next operation (`op_work`), and when idle for the next timer. The two
+  reads for the window are now one (`Engine::window`): 11 % less per
+  step on disk, 20 % in memory.
+- The durable commit of each step costs about 2.6 ms here (the on-disk
+  figure less the in-memory one): `synchronous=FULL`, one fsync per
+  step, as I11 asks.
+- The test kit's disk and Hearth add their own cost (the fake disk sums
+  its files to answer free space), so these are for comparing the engine
+  with itself, not a budget's figure. At about 28 ms a file, a first
+  sync of a million files would take hours: the choice of the next
+  operation by an index instead of a whole read of the journal, and
+  fewer durable commits per file, are the next speed work (both change a
+  public trait or a durability point, so they are decisions for the
+  owner and the lead; docs/progress.md lists them).
+
 ## 2026-11-28: the simulator's three sets (review N22)
 
 How: `./runall.sh <tag>` in the simulator's output folder: the named

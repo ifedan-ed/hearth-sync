@@ -73,6 +73,7 @@ pub enum StopReason {
 /// message"; in both cases nothing can be read, and a backoff would ask
 /// for ever with nobody told). On an item's own request the same code is
 /// listed with that item (R34).
+#[must_use]
 pub fn classify_feed(e: &RemoteError) -> Failure {
     match e {
         RemoteError::Api(a) if a.code == ErrorCode::Forbidden => {
@@ -83,6 +84,7 @@ pub fn classify_feed(e: &RemoteError) -> Failure {
 }
 
 /// The answer for a failed request.
+#[must_use]
 pub fn classify_remote(e: &RemoteError) -> Failure {
     let api = match e {
         RemoteError::Lost(_) => return Failure::Retry { after_s: None },
@@ -102,12 +104,10 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
         ErrorCode::ClientRefused => Failure::Stop(StopReason::ClientRefused(msg)),
         ErrorCode::SyncApi => Failure::Stop(StopReason::ApiVersion),
         ErrorCode::Locked => {
-            let who = api
-                .details
-                .lock
-                .as_ref()
-                .map(|l| format!("locked by {} ({})", l.by, l.kind))
-                .unwrap_or_else(|| "locked".into());
+            let who = api.details.lock.as_ref().map_or_else(
+                || "locked".into(),
+                |l| format!("locked by {} ({})", l.by, l.kind),
+            );
             Failure::WaitForChange(ProblemKind::Locked, who)
         }
         ErrorCode::Quota => Failure::WaitForChange(ProblemKind::Quota, msg),
@@ -178,6 +178,7 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
 }
 
 /// The answer for a failed disk call.
+#[must_use]
 pub fn classify_fs(e: &FsError) -> Failure {
     match e {
         FsError::NotFound | FsError::Exists | FsError::NotAFolder | FsError::NotEmpty => {
@@ -218,6 +219,7 @@ pub fn classify_fs(e: &FsError) -> Failure {
 /// The delay before the `attempt`-th retry (from 1): exponential from
 /// `base_ms`, capped at `cap_ms`, with the upper half drawn at random so
 /// many devices do not retry in step. `Retry-After` is a floor.
+#[must_use]
 pub fn backoff_ms(
     attempt: u32,
     base_ms: u64,

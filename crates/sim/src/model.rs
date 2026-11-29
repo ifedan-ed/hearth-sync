@@ -1599,8 +1599,8 @@ mod tests {
         for p in ["d1", "d1/a.txt", "c.txt"] {
             assert!(local.get(p).is_some(), "{p} in the engine's local picture");
         }
-        assert!(hearth_sync_model::check::check_root_goes_alone(&trace).is_empty());
-        assert!(hearth_sync_model::check::check_local_picture(&trace).is_empty());
+        assert_eq!(hearth_sync_model::check::check_root_goes_alone(&trace), []);
+        assert_eq!(hearth_sync_model::check::check_local_picture(&trace), []);
     }
 
     /// The second rule (docs/model-needs.md, `edit-after-rename`): a
@@ -1624,7 +1624,7 @@ mod tests {
             .find(|s| matches!(&s.event, mt::Event::Engine { device, .. } if device == "Lap"))
             .expect("a later step of the engine");
         assert!(!next.after.devices["Lap"].temporary.contains("c2"), "shown once");
-        assert!(hearth_sync_model::check::check_edit_under_temporary(&trace).is_empty());
+        assert_eq!(hearth_sync_model::check::check_edit_under_temporary(&trace), []);
     }
 
     /// Hearth's tree carries every entry's id, and at the settled point a

@@ -254,6 +254,167 @@ for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
 
+## 2026-11-29: after dc8b88e, for the delta review (core-fix)
+
+Everything below is new after dc8b88e (the head the second review read),
+one commit per item, each pushed. Built against the same plan and contract
+as dc8b88e; `CONTRACT` not moved.
+
+1. The journal read by index, not whole (docs/performance.md,
+   2026-11-29). In memory the first sync of 5,000 files goes from 102.8 s
+   to 16.9 s on the same machine, the same steps.
+   - New `Store` methods: `op`, `op_count`, `count_runnable_ops`,
+     `runnable_ops`, `ops_in_states`, `transfer_bytes_left`; `OpRow::
+     runnable_at`. In `MemStore`, the SQLite store and the conformance
+     suite (`journal_reads_agree_with_the_whole_journal`, and `dump`
+     compares both stores on them in the random batches).
+   - The executor's choice moved to `engine/choose.rs`; test
+     `engine::choose::tests::the_indexed_choice_is_the_whole_journals_choice`
+     (the old whole-journal choice kept in the test as the reference).
+   - Schema 11 (indexes only): `op_retry`, `op_runnable`, `op_state`,
+     `dirty_ready`, `remote_departed` on the node; test
+     `a_version_10_database_migrates_with_its_rows_and_new_indexes`.
+   - The SQLite connection keeps 128 prepared statements.
+   - For crates/sim and anyone implementing `Store`: the six methods
+     above are required (`MemStore` has them).
+
+## 2026-11-28, late night: core-fix is ready for review (core-fix)
+
+Head: the commit that adds this entry. Built against the plan at Hearth
+main 79c1a8ac (read at bf045a74, which holds it) and the contract (m) at
+8cf3ad8e; `CONTRACT` not moved (the lead moves it at the merge).
+
+The proof, on this tree (target/final-proof.log in the worktree, not
+committed): `cargo fmt --all --check` clean; clippy as
+.forgejo/workflows/ci.yml runs it (`--workspace --all-targets --locked
+-- -D warnings`) clean; the pedantic group on core and store, no warning;
+every core test (374) and the store's (16 contract tests, the crash test);
+the random-run properties at PROPTEST_CASES=20000, all 26. The first sync
+of a million entries again: 52.3 s against 60 s (docs/performance.md,
+2026-11-28, with the load), and the engine's own step measured for the
+first time (the same entry).
+
+Done on this branch since 9bb3836, each with its named tests (the entries
+below): E39 on the slow timer (aa3802a), E40 (e94e4cd), E38 in the
+device's order and E41's seed ruled (4f36c8d), E44 (a476473), E43
+(3406ca9), E45 (e61a537), E46 (95c2e73), finding 15 (0170dfe), E47
+(32ebcf1), the step's journal reads (this commit). Replayed on sim-fix by
+the simulator's author with 95c2e73 merged: E38, E40, E43, E44, E45 pass
+every judge; E46 every judge but the model's (MR-E46, the model's own).
+
+Public changes crates/fs, crates/remote, crates/sim and crates/cli must
+follow (all of the branch, from ebd7f92 on):
+
+- `Fs::may_write_in(dir) -> FsResult<bool>` (E39, E47): the folder's
+  permission read, never a probe write (`access(2)` `W_OK | X_OK`;
+  Windows: the rights to add a file and delete a child).
+- `VolumeRules::forms_distinct` (E40): true for ext4, btrfs, xfs; false
+  for APFS, HFS+, NTFS, FAT; the file system crate probes it.
+- The read-only listing of a new item begins `read_only_create:`
+  (`plan::READ_ONLY_CREATE`); on a volume holding both spellings the
+  device's other spelling is listed by its path (E40).
+- More public functions are `#[must_use]`; `# Errors` and `# Panics` are
+  written on the traits (finding 15). The conformance suite's
+  `Rng::index`.
+- The test kit: `FakeFs::read_only`, `FakeFs::may_write_in`.
+- From before this session (the entry "where core-fix stands"):
+  `ProblemKind::InUse`, `FakeFs::locked`, `fs::Meta::birth_ns`,
+  `LocalRow::birth_ns`, `FakeFs::birth_times`, `mkdir_reusing_id`,
+  `file_id_at`, `store::MetaKey::SessionTag` and `store::session_tag_of_
+  marker` (schema 10), `Remote::ack`, `Store::problem`,
+  `PauseReason::Forbidden`, `failure::StopReason::Forbidden`,
+  `failure::classify_feed`, the parameter `root_ours` of `guarantees::
+  i6_no_deletion_from_missing_root`, `FakeRemote::acks`, `listing_skips`,
+  paging by id, its section 13, `relocate`; the fake disk's times on
+  truncate and exchange.
+
+Decisions left to the owner (with the lead):
+
+1. The engine's step at scale (docs/performance.md, 2026-11-28): a step
+   reads the whole journal to choose the next operation, and commits
+   durably once; at the setting's 1,000 operations in flight that is
+   about 5.6 ms a step on this server, hours for a first sync of a
+   million files. Two changes would bring it down, neither made here:
+   the next operation chosen by an indexed query of the store (a new
+   `Store` method, every store and the conformance suite with it), and
+   fewer durable commits per file (a transfer's chunks recorded less
+   often, which moves I11's resume points: a durability decision).
+2. E44's narrow case: a mount whose id another mount takes in the window
+   after a lost database and before its folder is read is listed
+   `NotSelected` once read, not `no_longer_shared`.
+
+For the merge:
+
+- The independent review of the whole diff against the contract (8cf3ad8e)
+  and the 13 guarantees, by a second helper (AGENTS.md), and its findings
+  answered.
+- crates/fs implements `Fs::may_write_in` and probes `forms_distinct`;
+  sim-fix already answers `may_write_in` from its faults (its author).
+- The simulator's seeds replayed after the merge (E38 to E47); E46's
+  model fault and E41's model I10 (a listing kept past its reason) are
+  the model author's.
+- Clippy's pedantic group moves into `[workspace.lints.clippy]` with the
+  model's merge (the lead), with fs, remote and ffi's few warnings.
+- A later change of the case-folding tables changes the stored name keys
+  and needs a migration once real databases exist (finding 19).
+- README, AGENTS.md, the Hearth roadmap and docs/todo.md updated at the
+  merge (the lead's, per AGENTS.md).
+
+## 2026-11-28, late night: E47, a removal the disk refused (core-fix)
+
+From the simulator (seed e47-a-removal-the-disk-denied-is-not-tried-
+again-when-allowed), the lead's ruling, E39's family: Hearth deleted
+`d3/README` while the disk denied the device that file; the removal was
+refused and listed `denied`, and never tried again, also after the right
+came back and the folder was reported (E39's wake looked at Hearth's
+children of the folder only, and the file is no longer Hearth's). Now a
+read of a folder wakes the device's children listed `denied` too, and the
+slow timer's look on the disk alone (`Engine::wake_denied_writes`, was
+`wake_denied_downloads`) covers a waiting removal at the item's own
+place. No request either way; the listing stays until the removal is
+done. Test `faults::e47_a_denied_removal_is_tried_again_once_the_disk_
+allows_it` (the folder reported, and no event at all; each half fails
+without its part of the fix). No public change.
+
+## 2026-11-28, late night: finding 15, clippy's pedantic group on core and store (core-fix)
+
+The review's finding 15: AGENTS.md said pedantic was on and it was not.
+It is now on in crates/core, crates/store and the store's test crates,
+by a crate attribute, as the lead agreed (the workspace's lint table
+takes it when every crate is clean: AGENTS.md, docs/decisions.md). From
+about 600 warnings to none, with CI's clippy (`-D warnings`) clean:
+
+- `# Errors` on every public function returning a result: the `Store`
+  trait (reads and `apply` apart), the `Fs` trait method by method, the
+  `Remote` trait with its contract section, the engine's calls, the
+  views; `# Panics` on the conformance suite and the test kit's helpers.
+- `#[must_use]` on the pure readers clippy names (105 places, most by its
+  fixer).
+- Every integer cast in the store is a checked conversion (`codec::int`,
+  `codec::uint`, `codec::small`): a value out of range is a refused write
+  or a corrupt row, never a wrap. Volume ids are stored bit for bit
+  (`codec::volume_col`): the conformance suite's `u64::MAX` volume showed
+  that a checked conversion would refuse a real device number. In the
+  core, the casts left are item-level allows where the value provably
+  fits (a remainder below a `usize`, a position in a short table, a day
+  of the month), each with its reason.
+- Item-level allows with their reasons for the long functions that keep
+  one state machine, one table or one set of rulings in order, the
+  structs whose flags are independent facts, the decision table's and the
+  case-folding table's rows, and the planner's short names. No crate-wide
+  allow.
+- Smaller cleanups the lints asked for, none changing behaviour:
+  `clone_from`, `let ... else`, by-reference parameters (the in-memory
+  store moves its rows in, cloning only index keys), helpers that never
+  failed returning plain values, `assert_empty` in the tests (it shows
+  what a list holds when it is not empty), `write!` into strings.
+
+All 373 core tests, the store's, and the random-run properties at 2,000
+cases pass. Public change, for crates/sim and crates/fs: more public
+functions are `#[must_use]` (a dropped result now warns); the conformance
+suite's `Rng::index`. No behaviour changes.
+
+
 ## 2026-11-28, late night: E46, a folder renamed on Hearth out of an ignored name (core-fix)
 
 From the simulator (quick 172; sim-fix target/u/e46.txt): Hearth's folder

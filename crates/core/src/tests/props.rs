@@ -40,6 +40,10 @@ fn content(b: u8, side: &str) -> Vec<u8> {
     format!("{side} {b}").into_bytes()
 }
 
+// Short names as the tests use them throughout: `w` the world, `e` the
+
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 fn apply_local(w: &mut World, c: &Change, saved: &mut Vec<Vec<u8>>) {
     match c {
         Change::Write(d, n, b) => {
@@ -62,6 +66,10 @@ fn apply_local(w: &mut World, c: &Change, saved: &mut Vec<Vec<u8>>) {
     }
 }
 
+// Short names as the tests use them throughout: `w` the world, `e` the
+
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 fn apply_remote(w: &mut World, c: &Change, saved: &mut Vec<Vec<u8>>) {
     match c {
         Change::Write(d, n, b) => {
@@ -100,6 +108,10 @@ const MIXED_NAMES: [&str; 4] = ["f.txt", "g.txt", "x.tmp", "h"];
 /// is not what these runs are about.
 const SHARE: usize = 2;
 
+// Short names as the tests use them throughout: `w` the world, `e` the
+
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 fn apply_local_mixed(w: &mut World, c: &Change) {
     match c {
         Change::Write(d, n, b) => {
@@ -127,6 +139,10 @@ fn apply_local_mixed(w: &mut World, c: &Change) {
     }
 }
 
+// Short names as the tests use them throughout: `w` the world, `e` the
+
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 fn apply_remote_mixed(w: &mut World, c: &Change, saved: &mut Vec<Vec<u8>>) {
     match c {
         Change::Write(d, n, b) => {
@@ -155,6 +171,8 @@ fn apply_remote_mixed(w: &mut World, c: &Change, saved: &mut Vec<Vec<u8>>) {
 
 /// A side's files without the names the default rules ignore: those are
 /// outside sync in both directions (R16).
+// The default rule `*.tmp`, matched case for case as the ignore matcher does.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn synced_names(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
     files
         .into_iter()
@@ -167,6 +185,8 @@ fn synced_names(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
 /// ignored name is never touched, uploaded or downloaded; nothing is
 /// lost; the only listing allowed is a folder kept for what one side does
 /// not sync (`kept_for_ignored`).
+// The default rule `*.tmp`, matched case for case as the ignore matcher does.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn mixed_case(
     seed: u64,
     locals: &[Change],

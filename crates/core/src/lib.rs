@@ -26,6 +26,9 @@
 //! is written without reading the model: when they disagree, one of them
 //! has a bug, and that is the point of having two.
 #![forbid(unsafe_code)]
+// Clippy's pedantic group is on for this crate (AGENTS.md; review finding
+// 15). It moves into the workspace's lint table once every crate is clean.
+#![warn(clippy::pedantic)]
 
 pub mod config;
 pub mod engine;

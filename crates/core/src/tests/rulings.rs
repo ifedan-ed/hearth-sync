@@ -63,8 +63,8 @@ fn r19_an_unknown_hash_converges_and_a_wrong_one_is_downloaded() {
     w.remote.client_set_hash(&["f.txt"], false, false);
     run(&mut w, &mut e);
     let obs = e.observe().expect("ok");
-    assert!(guarantees::i8_converged(&obs).is_empty());
-    assert!(kinds(&e).is_empty());
+    assert_empty(&guarantees::i8_converged(&obs));
+    assert_empty(&kinds(&e));
     let before = w.remote.log.len();
     w.remote.client_set_hash(&["f.txt"], true, true);
     run(&mut w, &mut e);
@@ -250,5 +250,5 @@ fn r5_a_confirmed_replaced_root_deletes_nothing() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(w.remote.files().len(), 3, "{:?}", w.remote.files().keys());
-    assert!(conflict_copies(&w).is_empty());
+    assert_empty(&conflict_copies(&w));
 }

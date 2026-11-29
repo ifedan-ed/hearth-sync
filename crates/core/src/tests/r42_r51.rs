@@ -45,7 +45,7 @@ fn r42_clash_rename() {
     settle(&mut w, &mut e);
     assert_eq!(w.fs.read_file(&["x.txt"]).as_deref(), Some(&b"x"[..]));
     assert_eq!(w.fs.read_file(&["report.txt"]).as_deref(), Some(&b"r"[..]));
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert!(
         kinds(&e).contains(&ProblemKind::NameClash),
         "{:?}",
@@ -111,7 +111,7 @@ fn r42_clash_rename_lost_db() {
     );
     assert_eq!(w.fs.read_file(&["x.txt"]).as_deref(), Some(&b"x"[..]));
     assert_eq!(w.fs.read_file(&["report.txt"]).as_deref(), Some(&b"r"[..]));
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert_eq!(
         w.remote.read_path(&["REPORT.TXT"]).as_deref(),
         Some(&b"x"[..])
@@ -270,14 +270,14 @@ fn r44_holds_denied() {
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert_eq!(listed_at(&e, "d"), vec![ProblemKind::HoldsListed]);
-    assert!(made_or_uploaded(&w, from).is_empty());
+    assert_empty(&made_or_uploaded(&w, from));
     w.fs.remove(&["d", "b.bin"]);
     w.fs.denied.clear();
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&["d"]));
     assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
-    assert!(made_or_uploaded(&w, from).is_empty());
+    assert_empty(&made_or_uploaded(&w, from));
 }
 
 /// R44 holds-in-use: the kept item is a synced file the disk will not let
@@ -429,7 +429,7 @@ fn r42_clash_rename_onto_an_ignored_file() {
         w.fs.read_file(&["Thumbs.db"]).as_deref(),
         Some(&b"litter"[..])
     );
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert!(
         listed_at(&e, "x.txt").contains(&ProblemKind::NameClash),
         "{:?}",
@@ -488,7 +488,7 @@ fn r42_a_new_file_onto_an_ignored_name_waits() {
 }
 
 /// Queues `n` refusals of the next uploads of a new file.
-fn refuse_creates(w: &mut World, n: usize, status: u16, code: &str, details: Details) {
+fn refuse_creates(w: &mut World, n: usize, status: u16, code: &str, details: &Details) {
     for _ in 0..n {
         w.remote.faults.push_back(Fault::RefuseWith(
             "create_file".into(),
@@ -516,7 +516,7 @@ fn after_a_slow_period(w: &mut World, e: &mut Engine<MemStore>) -> Vec<String> {
 #[test]
 fn r46_slow_retry() {
     let (mut w, mut e) = synced(4601, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    refuse_creates(&mut w, 4, 423, "locked", Details::default());
+    refuse_creates(&mut w, 4, 423, "locked", &Details::default());
     w.fs.write(&["n.txt"], b"new");
     e.notify(Event::FolderChanged(LocalPath::root()));
     settle(&mut w, &mut e);
@@ -548,7 +548,7 @@ fn r46_a_lock_is_tried_again_at_its_until() {
         }),
         ..Details::default()
     };
-    refuse_creates(&mut w, 1, 423, "locked", details);
+    refuse_creates(&mut w, 1, 423, "locked", &details);
     w.fs.write(&["n.txt"], b"new");
     e.notify(Event::FolderChanged(LocalPath::root()));
     // Stepped in place: the runner's settle would jump to the lock's end.
@@ -591,7 +591,7 @@ fn r46_a_lock_is_tried_again_at_its_until() {
 #[test]
 fn r46_scan_unavailable_is_a_slow_retry() {
     let (mut w, mut e) = synced(4603, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    refuse_creates(&mut w, 2, 503, "scan_unavailable", Details::default());
+    refuse_creates(&mut w, 2, 503, "scan_unavailable", &Details::default());
     w.fs.write(&["n.txt"], b"new");
     w.remote.client_write(&["down.txt"], b"from the web");
     e.notify(Event::FolderChanged(LocalPath::root()));
@@ -698,7 +698,7 @@ fn r51_waiting_near_miss() {
         .filter(|r| r == "move")
         .count();
     assert_eq!(moves, 1, "{:?}", w.remote.busy_requests_since(from));
-    assert!(remote_conflict_names(&w).is_empty());
+    assert_empty(&remote_conflict_names(&w));
 }
 
 /// R51 waiting-folder-shared: Hearth holds a private folder `Taxes` and

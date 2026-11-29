@@ -452,13 +452,17 @@ words, which the model does not know:
     fault "<device>" reuse-number           the next item made takes the number
                                             of the item removed last
     fault "<device>" root-vanish-at <n>     the root goes at the n-th disk call,
-                                            inside a step after its root check
+                                            inside a step after its root check (a
+                                            power cut for the disk; the step is
+                                            judged against the unplugged volume);
+                                            a root-back or a settle ends it unused
     fault "<device>" edit-after-rename <n> <content>
                                             right after the engine's n-th move
                                             of a file from a real name to one of
                                             its own places (rename or exchange),
                                             a program holding it open writes
-                                            into it there
+                                            into it there; a settle ends it
+                                            unused
     fault "<device>" watcher-overflow|watcher-miss
     fault "<device>" network-change         the host says the network changed
     fault "<device>" signed-out|revoked|client-refused|account-disabled|api-unsupported

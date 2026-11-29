@@ -114,7 +114,7 @@ impl<S: Store> Engine<S> {
         }
         for m in &mounts {
             if m.selected && m.cursor.is_some() && (self.wake.contains(&m.id) || !m.caught_up) {
-                self.changes_page(env, m.clone())?;
+                self.changes_page(env, m)?;
                 return Ok(true);
             }
         }
@@ -180,23 +180,19 @@ impl<S: Store> Engine<S> {
     /// A request failed: stop the root, hold back the mount it names as
     /// down, or back off before the next one. Returns true when the
     /// engine is now paused.
-    pub(super) fn remote_unreachable(
-        &mut self,
-        env: &mut Env<'_>,
-        e: &RemoteError,
-    ) -> EngineResult<bool> {
+    pub(super) fn remote_unreachable(&mut self, env: &mut Env<'_>, e: &RemoteError) -> bool {
         if let Some((mount, after_s)) = mount_named_down(e) {
             self.hold_mount(env, &mount, after_s, true);
-            return Ok(false);
+            return false;
         }
         match classify_feed(e) {
             Failure::Stop(r) => {
                 self.stop(r);
-                Ok(true)
+                true
             }
             Failure::Retry { after_s } => {
                 self.back_off(env, after_s);
-                Ok(false)
+                false
             }
             // A feed request refused for another reason: read the mounts
             // again (a share may be gone), after a pause. (A read carries
@@ -205,7 +201,7 @@ impl<S: Store> Engine<S> {
             Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {
                 self.mounts_stale = true;
                 self.back_off(env, None);
-                Ok(false)
+                false
             }
         }
     }
@@ -257,8 +253,7 @@ impl<S: Store> Engine<S> {
                 was: self
                     .hello
                     .as_ref()
-                    .map(|h| h.instance_id.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|h| h.instance_id.clone()),
                 now,
             },
             StopReason::RootUnavailable => PauseReason::RootUnavailable,
@@ -294,11 +289,13 @@ impl<S: Store> Engine<S> {
     /// that (R31): the answer is acted on only when it holds the home
     /// mount, since Hearth never leaves a mount out because something
     /// failed and the home mount is in every answer.
+    // Every case of the mounts answer (4, R6, R22 part 5, R31) in one place.
+    #[allow(clippy::too_many_lines)]
     fn refresh_mounts(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         let ans = match env.remote.mounts() {
             Ok(a) => a,
             Err(e) => {
-                self.remote_unreachable(env, &e)?;
+                self.remote_unreachable(env, &e);
                 return Ok(());
             }
         };
@@ -344,7 +341,7 @@ impl<S: Store> Engine<S> {
                     // lost database: nothing held of the old is trusted.
                     changed_storages.insert(m.storage.clone());
                     changed_storages.insert(info.storage.clone());
-                    m.storage = info.storage.clone();
+                    m.storage.clone_from(&info.storage);
                     m.root_remote = info.root.clone();
                     self.resync_untrusted(env, &mut m, &mut batch)?;
                     m
@@ -379,11 +376,11 @@ impl<S: Store> Engine<S> {
             let rights_changed = row.perms.0 != info.perms;
             let path_changed = row.local_path != path;
             row.kind = kind;
-            row.epoch = info.epoch.clone();
+            row.epoch.clone_from(&info.epoch);
             row.local_path = path;
             row.perms = Perms(info.perms);
-            row.owner = info.owner.clone();
-            row.owner_name = info.owner_name.clone();
+            row.owner.clone_from(&info.owner);
+            row.owner_name.clone_from(&info.owner_name);
             row.trash = info.trash;
             row.versions = info.versions;
             row.prompt_ask = info.prompt == "ask";
@@ -467,13 +464,12 @@ impl<S: Store> Engine<S> {
         batch: &mut Vec<Write>,
     ) -> EngineResult<MountRow> {
         let root_node = if is_home {
-            match self.store.meta(MetaKey::RootNode)? {
-                Some(v) => NodeId(v.parse().unwrap_or(0)),
-                None => {
-                    let n = self.alloc_node();
-                    batch.push(Write::PutMeta(MetaKey::RootNode, n.0.to_string()));
-                    n
-                }
+            if let Some(v) = self.store.meta(MetaKey::RootNode)? {
+                NodeId(v.parse().unwrap_or(0))
+            } else {
+                let n = self.alloc_node();
+                batch.push(Write::PutMeta(MetaKey::RootNode, n.0.to_string()));
+                n
             }
         } else {
             // Its root entry may already be held as an entry of the mount
@@ -614,7 +610,7 @@ impl<S: Store> Engine<S> {
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
                 batch.push(Write::PutOp(op));
-            } else if !self.downloaded_temp_cleared(env, &op) {
+            } else if !Self::downloaded_temp_cleared(env, &op) {
                 // Not yet swapped in: its temp file holds only bytes Hearth
                 // has, and the operation stays until its removal is
                 // durable (E29).
@@ -712,7 +708,7 @@ impl<S: Store> Engine<S> {
         let mut m2 = m.clone();
         let mut batch = Vec::new();
         self.resync_untrusted(env, &mut m2, &mut batch)?;
-        m2.epoch = epoch.to_owned();
+        epoch.clone_into(&mut m2.epoch);
         self.wake.insert(m2.id.clone());
         batch.push(Write::PutMount(m2));
         self.commit(batch)?;
@@ -745,7 +741,7 @@ impl<S: Store> Engine<S> {
                     self.mounts_stale = true;
                     return Ok(());
                 }
-                self.remote_unreachable(env, &e)?;
+                self.remote_unreachable(env, &e);
                 return Ok(());
             }
         };
@@ -783,32 +779,29 @@ impl<S: Store> Engine<S> {
         }
         let mut writes = std::mem::take(&mut ov.writes);
         drop(ov);
-        match page.page {
-            Some(next) => {
-                listing.page = Some(next);
-                m.listing = Some(listing);
-                writes.push(Write::PutMount(m));
-                self.commit(writes)?;
+        if let Some(next) = page.page {
+            listing.page = Some(next);
+            m.listing = Some(listing);
+            writes.push(Write::PutMount(m));
+            self.commit(writes)?;
+        } else {
+            // The last page's rows first: what the listing did not
+            // deliver can only be judged once every delivered row is
+            // marked. A crash between the two commits reads the last
+            // page again, which is harmless (F2).
+            if listing.cursor != m.listing.as_ref().and_then(|l| l.cursor.clone()) {
+                let mut first = m.clone();
+                first.listing = Some(listing.clone());
+                writes.push(Write::PutMount(first));
             }
-            None => {
-                // The last page's rows first: what the listing did not
-                // deliver can only be judged once every delivered row is
-                // marked. A crash between the two commits reads the last
-                // page again, which is harmless (F2).
-                if listing.cursor != m.listing.as_ref().and_then(|l| l.cursor.clone()) {
-                    let mut first = m.clone();
-                    first.listing = Some(listing.clone());
-                    writes.push(Write::PutMount(first));
-                }
-                self.commit(writes)?;
-                let mut done = self.finish_listing(&m, &listing)?;
-                m.cursor = listing.cursor.clone();
-                m.listing = None;
-                m.caught_up = false;
-                self.wake.insert(m.id.clone());
-                done.push(Write::PutMount(m));
-                self.commit(done)?;
-            }
+            self.commit(writes)?;
+            let mut done = self.finish_listing(&m, &listing)?;
+            m.cursor.clone_from(&listing.cursor);
+            m.listing = None;
+            m.caught_up = false;
+            self.wake.insert(m.id.clone());
+            done.push(Write::PutMount(m));
+            self.commit(done)?;
         }
         Ok(())
     }
@@ -887,7 +880,10 @@ impl<S: Store> Engine<S> {
                             ..f
                         })])
                     }
-                    _ => self.remote_unreachable(env, &e).map(|_| ()),
+                    _ => {
+                        self.remote_unreachable(env, &e);
+                        Ok(())
+                    }
                 };
             }
         };
@@ -947,7 +943,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// One page of the feed (sync-api.md 6.3).
-    fn changes_page(&mut self, env: &mut Env<'_>, m: MountRow) -> EngineResult<()> {
+    fn changes_page(&mut self, env: &mut Env<'_>, m: &MountRow) -> EngineResult<()> {
         let Some(cursor) = m.cursor.clone() else {
             return Ok(());
         };
@@ -986,12 +982,12 @@ impl<S: Store> Engine<S> {
                     self.wake.remove(&m.id);
                     return Ok(());
                 }
-                self.remote_unreachable(env, &e)?;
+                self.remote_unreachable(env, &e);
                 return Ok(());
             }
         };
         self.feed_ok(&m.id);
-        if self.restored_under(env, &m, &page.epoch)? {
+        if self.restored_under(env, m, &page.epoch)? {
             return Ok(());
         }
         if page.mounts_tag != self.store.meta(MetaKey::MountsTag)?.unwrap_or_default() {
@@ -1004,7 +1000,7 @@ impl<S: Store> Engine<S> {
             match c {
                 Change::Upsert(e) => {
                     if let Upserted::KindChanged(holder) =
-                        Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut list_folders)?
+                        Self::upsert(&mut self.ids, &mut ov, m, e, None, &mut list_folders)?
                     {
                         // Rule 9: not applied, and neither is the rest of
                         // the page; the cursor stays where it was.
@@ -1014,7 +1010,7 @@ impl<S: Store> Engine<S> {
                 }
                 Change::Gone { id, seq, reason } => {
                     departed |= *reason == GoneReason::Moved;
-                    Self::gone(&mut ov, &m, id, *seq, *reason, round)?;
+                    Self::gone(&mut ov, m, id, *seq, *reason, round)?;
                 }
             }
         }
@@ -1053,6 +1049,8 @@ impl<S: Store> Engine<S> {
     /// list. An entry whose `type` is not the one held for its id is not
     /// applied (rule 9): the caller drops what it had applied of the same
     /// answer and resyncs.
+    // Contract 6.6's rules for one entry, applied in their order.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn upsert(
         ids: &mut super::Counters,
         ov: &mut Overlay<'_>,
@@ -1111,86 +1109,81 @@ impl<S: Store> Engine<S> {
             departed: None,
             listed: listed.unwrap_or(old_listed),
         };
-        match held {
-            Some(n) => {
-                let rec = match ov.node(n)? {
-                    Some(r) => r,
-                    None => {
-                        ov.create_node(n, m.id.clone());
-                        ov.node(n)?.ok_or_else(|| {
-                            crate::store::StoreError::Corrupt(format!("{n} vanished"))
-                        })?
+        if let Some(n) = held {
+            let rec = if let Some(r) = ov.node(n)? {
+                r
+            } else {
+                ov.create_node(n, m.id.clone());
+                ov.node(n)?
+                    .ok_or_else(|| crate::store::StoreError::Corrupt(format!("{n} vanished")))?
+            };
+            match &rec.remote {
+                Some(r) if r.mount != m.id => {
+                    // Rule 4: it moved between mounts and kept its id.
+                    ov.set_mount(n, m.id.clone())?;
+                    ov.put_remote(row(n, r.listed))?;
+                    ov.push(Write::MarkDirty(n));
+                    // What is inside a folder that crossed mounts keeps
+                    // numbers this mount's feed will not send, and the
+                    // old mount marked it departed: list the folder so
+                    // its contents follow it here (listing is always
+                    // correct, 6.3; see docs/contract-questions.md).
+                    if e.kind == Kind::Folder {
+                        list_folders.push(e.id.clone());
                     }
-                };
-                match &rec.remote {
-                    Some(r) if r.mount != m.id => {
-                        // Rule 4: it moved between mounts and kept its id.
+                }
+                Some(r) if e.seq > r.seq || (r.departed.is_some() && e.seq >= r.seq) => {
+                    ov.put_remote(row(n, r.listed))?;
+                    ov.push(Write::MarkDirty(n));
+                    // A folder held only as departed left this mount's
+                    // view and is back (moved out and in again): what
+                    // is inside it is still marked departed and gets
+                    // no upsert of its own, so it is listed, as for a
+                    // folder the device does not hold (6.3).
+                    if r.departed.is_some() && e.kind == Kind::Folder && e.list {
+                        list_folders.push(e.id.clone());
+                    }
+                }
+                Some(r) => {
+                    if let Some(g) = listed
+                        && r.listed != g
+                    {
+                        let mut same = r.clone();
+                        same.listed = g;
+                        ov.put_remote(same)?;
+                    }
+                }
+                None => {
+                    if rec.mount != m.id {
                         ov.set_mount(n, m.id.clone())?;
-                        ov.put_remote(row(n, r.listed))?;
-                        ov.push(Write::MarkDirty(n));
-                        // What is inside a folder that crossed mounts keeps
-                        // numbers this mount's feed will not send, and the
-                        // old mount marked it departed: list the folder so
-                        // its contents follow it here (listing is always
-                        // correct, 6.3; see docs/contract-questions.md).
-                        if e.kind == Kind::Folder {
-                            list_folders.push(e.id.clone());
-                        }
                     }
-                    Some(r) if e.seq > r.seq || (r.departed.is_some() && e.seq >= r.seq) => {
-                        ov.put_remote(row(n, r.listed))?;
-                        ov.push(Write::MarkDirty(n));
-                        // A folder held only as departed left this mount's
-                        // view and is back (moved out and in again): what
-                        // is inside it is still marked departed and gets
-                        // no upsert of its own, so it is listed, as for a
-                        // folder the device does not hold (6.3).
-                        if r.departed.is_some() && e.kind == Kind::Folder && e.list {
-                            list_folders.push(e.id.clone());
-                        }
+                    // The entry is back on Hearth (restored from the
+                    // trash): it is not in the trash any more (R37).
+                    if let Some(mut s) = rec.synced.clone().filter(|s| s.trashed.is_some()) {
+                        s.trashed = None;
+                        ov.put_synced(s)?;
                     }
-                    Some(r) => {
-                        if let Some(g) = listed
-                            && r.listed != g
-                        {
-                            let mut same = r.clone();
-                            same.listed = g;
-                            ov.put_remote(same)?;
-                        }
-                    }
-                    None => {
-                        if rec.mount != m.id {
-                            ov.set_mount(n, m.id.clone())?;
-                        }
-                        // The entry is back on Hearth (restored from the
-                        // trash): it is not in the trash any more (R37).
-                        if let Some(mut s) = rec.synced.clone().filter(|s| s.trashed.is_some()) {
-                            s.trashed = None;
-                            ov.put_synced(s)?;
-                        }
-                        ov.put_remote(row(n, 0))?;
-                        ov.push(Write::MarkDirty(n));
-                        // The device does not hold this id in its remote
-                        // picture (a folder restored from the trash, whose
-                        // node was found by its trash mark): what is
-                        // inside it comes only through a listing (6.3,
-                        // 6.10 "Restored from the trash").
-                        if e.kind == Kind::Folder && e.list {
-                            list_folders.push(e.id.clone());
-                        }
+                    ov.put_remote(row(n, 0))?;
+                    ov.push(Write::MarkDirty(n));
+                    // The device does not hold this id in its remote
+                    // picture (a folder restored from the trash, whose
+                    // node was found by its trash mark): what is
+                    // inside it comes only through a listing (6.3,
+                    // 6.10 "Restored from the trash").
+                    if e.kind == Kind::Folder && e.list {
+                        list_folders.push(e.id.clone());
                     }
                 }
             }
-            None => {
-                let n = NodeId(ids.node);
-                ids.node += 1;
-                ids.changed = true;
-                ov.create_node(n, m.id.clone());
-                ov.put_remote(row(n, 0))?;
-                ov.push(Write::MarkDirty(n));
-                if e.kind == Kind::Folder && e.list {
-                    list_folders.push(e.id.clone());
-                }
+        } else {
+            let n = NodeId(ids.node);
+            ids.node += 1;
+            ids.changed = true;
+            ov.create_node(n, m.id.clone());
+            ov.put_remote(row(n, 0))?;
+            ov.push(Write::MarkDirty(n));
+            if e.kind == Kind::Folder && e.list {
+                list_folders.push(e.id.clone());
             }
         }
         Ok(Upserted::Applied)
@@ -1483,7 +1476,12 @@ impl<S: Store> Engine<S> {
             return Ok(WaitOutcome::NotAsked);
         }
         // R24 (b): not even the wait comes before a replaced file's check.
-        if self.store.ops()?.iter().any(super::startup::is_in_window) {
+        if self
+            .store
+            .ops_in_states(&super::startup::WINDOW_STATES)?
+            .iter()
+            .any(super::startup::is_in_window)
+        {
             return Ok(WaitOutcome::NotAsked);
         }
         let now = env.clock.now_ns();

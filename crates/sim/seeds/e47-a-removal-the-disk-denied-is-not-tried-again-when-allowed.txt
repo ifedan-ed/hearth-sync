@@ -1,8 +1,9 @@
 # found: on sim-fix f6def25 with core-fix 95c2e73 merged, quick seed 111 (shrunk to 20 ops, then written by hand), as E47 in docs/sim-findings.md:
 # The web deletes d3/README while the disk denies the device that file; the removal is refused and listed Denied. Permission comes back (the watcher reports the folder) and the removal is never tried again: listed Denied for good, the file on the device and not on Hearth.
-# outcome: I10[World]+I8[World] @"d3/README"
+# fixed: passes every judge on core-fix 32ebcf1 (merged into sim-fix with core-fix 3c4dd2e).
+# outcome: pass
 # detail: listed Denied, which is not so: the disk denied nothing there
-# status: open
+# status: fixed
 hearth-sync-scenario 1
 seed 0
 device "Phone" apfs +0

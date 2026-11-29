@@ -1034,7 +1034,11 @@ impl<'r> World<'r> {
                 found("run", format!("the engine stopped: {e}")),
             );
         }
-        let power_cut = death == Some(Death::PowerCut);
+        // A root that went inside the step is this disk's power cut
+        // (`SimDisk::leave`), though the process goes on.
+        let power_cut = death == Some(Death::PowerCut)
+            || (root_before == RootState::Present
+                && self.devices[d].disk.root_state() != RootState::Present);
         self.sabotage(d, death.is_some());
         if let Some(death) = death {
             self.crash(d, death);
@@ -1103,6 +1107,16 @@ impl<'r> World<'r> {
         // Whether a request's record closed the step (showed what it did).
         let closed_by_request = !logged.is_empty() && (!root_went || any_after_root);
         let after_files = self.devices[d].disk.files();
+        // A root that went inside the step took its files out of sight,
+        // not off the disk: the step is judged against the unplugged
+        // volume as its going left it, a power cut for this disk
+        // (`SimDisk::files_while_away`). The recorder is shown the empty
+        // folder in its place, as the world is.
+        let judged_after = if root_went {
+            self.devices[d].disk.files_while_away()
+        } else {
+            after_files.clone()
+        };
         for path in self.devices[d].disk.take_refused_in_use() {
             self.record(SimEvent::DiskRefused {
                 device: name.clone(),
@@ -1159,10 +1173,11 @@ impl<'r> World<'r> {
             written,
         };
         if let Some(obs) = &before_obs {
-            self.judge_step(d, obs, &before_files, &after_files, &seen);
+            self.judge_step(d, obs, &before_files, &judged_after, &seen);
         }
         if was_paused {
-            let all = judge::paused_step(still_paused, &seen.requests, &before_files, &after_files);
+            let all =
+                judge::paused_step(still_paused, &seen.requests, &before_files, &judged_after);
             self.find_all(Judge::World, Some(&name), all);
         }
         if self.devices[d].quiet_watch > 0 && line.ends_with("waited: news") {
@@ -1180,7 +1195,7 @@ impl<'r> World<'r> {
             self.devices[d].quiet_watch -= 1;
             let mounts = self.hearth.borrow().mounts_present();
             let acks = &mut self.devices[d].quiet_acks;
-            let mut all = judge::quiet(&seen.requests, &before_files, &after_files, acks, mounts);
+            let mut all = judge::quiet(&seen.requests, &before_files, &judged_after, acks, mounts);
             if let Some(p) = &newly_paused {
                 all.push(found(
                     "I7",
@@ -2737,6 +2752,10 @@ impl<'r> World<'r> {
             Fault::VolumeChanged => dev.disk.volume_change(),
             Fault::RootBack => {
                 let away = dev.disk.root_state() != RootState::Present;
+                // A root going inside a step that has not come yet ends
+                // unused here, as the word says in both readers
+                // (docs/model.md, `root-vanish-at`).
+                dev.disk.faults.vanish_at.clear();
                 dev.disk.root_back();
                 if away {
                     dev.root_returned();
@@ -2891,10 +2910,15 @@ impl<'r> World<'r> {
     // ----- settling ---------------------------------------------------------
 
     /// What a settle lifts on every device: the disk's denials and files
-    /// held open, Hearth's refusals of the device, the lack of network.
+    /// held open, Hearth's refusals of the device, the lack of network;
+    /// and it ends unused a root going inside a step and a program's write
+    /// after a move to a temporary name that have not come yet, as both
+    /// readers' words say (docs/model.md).
     fn lift_device_conditions(&mut self) {
         let mut closed = Vec::new();
         for dev in &mut self.devices {
+            dev.disk.faults.vanish_at.clear();
+            dev.disk.faults.edit_after_rename = None;
             dev.disk.faults.denied.clear();
             dev.disk.faults.read_only.clear();
             dev.disk.faults.in_use.clear();

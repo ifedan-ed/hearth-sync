@@ -968,8 +968,24 @@ impl SimDisk {
     /// guarantee functions (I2, I4, I5).
     #[must_use]
     pub fn files(&self) -> Vec<DiskFile> {
+        self.files_of(&self.cur)
+    }
+
+    /// Every file on the root's own volume, also while it is away: the
+    /// volume as its going left it (the power cut of `leave` applied),
+    /// out of the engine's sight but not lost. A judge of the step in
+    /// which the root went (`fault root-vanish-at`) compares the step's
+    /// start with this, never with the empty folder left in the root's
+    /// place: what the person saved is still on the unplugged disk.
+    #[must_use]
+    pub fn files_while_away(&self) -> Vec<DiskFile> {
+        self.files_of(self.stashed.as_ref().unwrap_or(&self.cur))
+    }
+
+    /// The files of a volume, by path from its root.
+    fn files_of(&self, vol: &Volume) -> Vec<DiskFile> {
         let mut out = Vec::new();
-        self.walk(self.cur.root, &LocalPath::root(), &mut |p, ino, node| {
+        Self::walk_in(vol, vol.root, &LocalPath::root(), &mut |p, ino, node| {
             if let Body::File(b) = &node.body {
                 let hash = node.hash.get().unwrap_or_else(|| {
                     let h = Hash::of(b);
@@ -1067,13 +1083,23 @@ impl SimDisk {
     }
 
     fn walk(&self, ino: u64, path: &LocalPath, f: &mut dyn FnMut(&LocalPath, u64, &Inode)) {
-        let Some(node) = self.cur.inodes.get(&ino) else {
+        Self::walk_in(&self.cur, ino, path, f);
+    }
+
+    /// Every item of a volume from `ino` down, with its path.
+    fn walk_in(
+        vol: &Volume,
+        ino: u64,
+        path: &LocalPath,
+        f: &mut dyn FnMut(&LocalPath, u64, &Inode),
+    ) {
+        let Some(node) = vol.inodes.get(&ino) else {
             return;
         };
         f(path, ino, node);
         if let Body::Dir(d) = &node.body {
             for (name, child) in d.values() {
-                self.walk(*child, &path.join(&LocalName(name.clone())), f);
+                Self::walk_in(vol, *child, &path.join(&LocalName(name.clone())), f);
             }
         }
     }

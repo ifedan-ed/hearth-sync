@@ -113,3 +113,16 @@ fn conflict_copies(w: &World) -> BTreeMap<String, Vec<u8>> {
         .filter(|(k, _)| k.contains(" (conflict "))
         .collect()
 }
+
+/// Asserts that a list or map is empty, and shows what it holds when it
+/// is not.
+#[track_caller]
+fn assert_empty<C: std::fmt::Debug + ?Sized>(c: &C)
+where
+    for<'a> &'a C: IntoIterator,
+{
+    assert!(
+        c.into_iter().next().is_none(),
+        "expected nothing, found {c:#?}"
+    );
+}
