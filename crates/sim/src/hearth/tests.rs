@@ -1904,3 +1904,95 @@ fn a_join_across_new_epochs_is_refused_at_its_commit() {
     }
     assert!(seen_202, "some seed answers 202");
 }
+
+// ----- 4, "A mount's name" (changelog (o); test 18.7 C2-name) ----------
+
+/// The root entry id a 409 `exists` names.
+fn exists_entry<T: std::fmt::Debug>(r: Result<T, RemoteError>) -> RemoteId {
+    let e = r.expect_err("refused");
+    assert_eq!(e.code(), Some(&ErrorCode::Exists), "{e:?}");
+    e.entry().expect("details.entry").id.clone()
+}
+
+/// A share placed at "Team" in home holds that name: a create, a folder
+/// made and a move into home under it are 409 `exists` with the share's
+/// root, and change nothing; "team" is another name and is made.
+#[test]
+fn c2_a_mounts_name_is_taken_in_the_folder_that_holds_it() {
+    let mut h = hearth();
+    assert!(h.web_write("f.txt", b"one".to_vec(), true));
+    let root = id_at(&h, "");
+    let team = id_at(&h, "Team");
+    let tag = h.tag();
+    let create = |name: &str| Request::CreateFile {
+        parent: root.clone(),
+        name: name.into(),
+        body: b"x".to_vec(),
+        hash: Hash::of(b"x"),
+        mtime_us: 0,
+        exec: false,
+    };
+    assert_eq!(exists_entry(h.request(&create("Team"))), team);
+    let mkdir = Request::MakeFolder {
+        parent: root.clone(),
+        name: "Team".into(),
+    };
+    assert_eq!(exists_entry(h.request(&mkdir)), team);
+    let mv = Request::Move {
+        id: id_at(&h, "f.txt"),
+        req: MoveRequest {
+            parent: root.clone(),
+            name: "Team".into(),
+            condition: MoveCondition::File(FileCondition::IfMatch(etag_at(&h, "f.txt"))),
+        },
+    };
+    assert_eq!(exists_entry(h.request(&mv)), team);
+    assert_eq!(h.content_at("f.txt").as_deref(), Some(&b"one"[..]), "nothing moved");
+    assert_eq!(h.tag(), tag, "nothing changed");
+    // The web refuses it alike.
+    assert!(!h.web_mkdir("Team"));
+    assert!(!h.web_rename("f.txt", "Team"));
+    assert!(!h.web_write("Team", b"y".to_vec(), true));
+    // Another name, by case, is made.
+    assert!(h.request(&create("team")).is_ok());
+    assert!(h.content_at("team").is_some());
+}
+
+/// An arriving share never takes a name a home entry holds: it is placed
+/// at the first free numbered name ("Team (2)", then "Team (3)").
+#[test]
+fn c2_an_arriving_share_takes_the_first_free_numbered_name() {
+    let mut h = Hearth::new(
+        WorldTime::new(),
+        1,
+        &[crate::scenario::MountSpec {
+            at_start: false,
+            ..crate::scenario::MountSpec::share("Team", 31, true, true)
+        }],
+    );
+    assert!(h.web_mkdir("Team"));
+    assert!(h.web_write("Team (2)", b"f".to_vec(), true));
+    assert!(h.set_share_present("Team", true));
+    assert!(h.is_mount_path("Team (3)"), "{:?}", h.state.mounts);
+    assert!(!h.is_mount_path("Team"));
+    let home_team = h.at_path("Team").expect("home's folder stays");
+    assert_eq!(h.state.entries[&home_team].kind, Kind::Folder);
+}
+
+/// A mount found on a home entry's name (data made before changelog (o):
+/// `legacy_name`) is moved to the next free numbered name at Hearth's
+/// start, which a client sees as a change of the mount's path (the tag).
+#[test]
+fn c2_a_mount_on_a_home_name_is_moved_off_it_at_the_start() {
+    let mut h = hearth();
+    assert!(h.web_write("Team/in.txt", b"s".to_vec(), true));
+    assert!(h.legacy_name("Team"));
+    let tag = h.tag();
+    h.restart();
+    assert!(h.is_mount_path("Team (2)"));
+    assert_eq!(h.content_at("Team (2)/in.txt").as_deref(), Some(&b"s"[..]));
+    assert!(h.at_path("Team").is_some_and(|id| h.state.entries[&id].storage == "home:1"));
+    assert_ne!(h.tag(), tag);
+    // Once off it, a start moves nothing.
+    assert_eq!(h.move_mounts_off_taken_names(), []);
+}

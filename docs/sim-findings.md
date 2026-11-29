@@ -33,18 +33,31 @@ none differed. The model judged 120 of the quick set's 200 runs.
 
 - Fixed on core-fix 91a7aaf and b8e0308 (merged with c95ad0a) and off
   the lists: E48 (quick 185) and E49 (quick 62), their seeds marked so.
-- C2 (the contract, with the lead; changelog (n) asked): may Hearth
-  create a home entry under a name where a mount sits? A share arrives
-  at `Team` while Lap's person makes a private folder `Team` with a file;
-  the engine scans before it reads the feed and sends the folder and its
-  file to home, the simulated Hearth takes both, the person's tree holds
-  two `Team`s and the engine lists them `Stuck`. The lead's reading:
-  Hearth refuses a create, move or copy under a name where a mount sits,
-  409 `exists`, `details.entry` the mount's root; then the engine meets
-  the share and lists the folder `mount_place_taken` (core-fix 81d155f),
-  sending nothing. Listed until (n) has a commit and the simulated Hearth
-  is built from it.
+- C2 (the contract; answered by changelog (o) at Hearth f6fb4f35): a
+  share arrived at `Team` while Lap's person made a private folder
+  `Team` with a file; the engine sent both to home, the simulated Hearth
+  took them, and the person's tree held two `Team`s. (o): a mount's path
+  is a name in the folder that holds it; a create, folder, move, copy or
+  upload finish onto it is 409 `exists` with the mount's root; an
+  arriving mount takes the first free numbered name; a mount found on a
+  home name is moved off it at Hearth's start. Built into the simulated
+  Hearth (`Hearth::name_holder`, `set_share_present`,
+  `move_mounts_off_taken_names`, the operator's `admin legacy-name` for
+  data from before (o); server tests `hearth::tests::c2_*`). The web's
+  restore onto a mount's name is refused here, not given its "restored"
+  name. With it the engine meets the share and lists the folder
+  `mount_place_taken`, sending nothing; the world passes.
+- MR-MPT (new, the model): in that scenario the model, which has no rule
+  for `mount_place_taken`, finds I8, I10 and I1 at the folder. With the
+  model's author.
   `rulings/e49-a-private-folder-at-a-shares-place-is-listed-and-sends-nothing`.
+- E50 (new, engine): a mount moved off a home name at Hearth's start
+  (`Team` to `Team (2)`, home's own `Team` now beside it): Lap lists
+  `Team` `Stuck` for good, and home's folder never comes down (the
+  world's I10 and I8). (o) says a client sees it as any change of a
+  mount's path. `world/c2-a-mount-on-a-home-name-is-moved-off-it`.
+- An arriving share where home holds its name: placed at `Team (2)` and
+  synced there; passes (`world/c2-an-arriving-share-takes-a-numbered-name`).
 - The world's listing judge knows `MountPlaceTaken` (core-fix 81d155f):
   true where Hearth has a mount at the path and the device a folder there
   holding something; nothing below it is compared.

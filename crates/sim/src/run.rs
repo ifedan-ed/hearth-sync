@@ -2536,6 +2536,7 @@ impl<'r> World<'r> {
                 h.restart();
                 true
             }
+            Admin::LegacyName(p) => h.legacy_name(p),
             Admin::CursorExpire => {
                 h.expire_cursors();
                 true

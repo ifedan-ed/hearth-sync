@@ -197,6 +197,15 @@ From docs/sync-api.md:
   once the person says yes, `"<device>" allow-mount "<path>"`
   (`Engine::select_mount`). Until then a settled point does not compare
   it for that device; a lost database forgets the yes.
+- A mount's name (contract (o), Hearth f6fb4f35): a mount's path is a
+  name in the folder that holds it. A create, folder made, move, copy or
+  upload into that folder under it is 409 `exists` with the mount's root
+  as `details.entry`, and the web's doors refuse it too
+  (`Hearth::name_holder`); names compare in NFC. An arriving share takes
+  the first free numbered name ("Team (2)"); a mount found on a home
+  entry's name is moved to one at Hearth's start. Not built: the web
+  restore onto a mount's name takes no "restored" name here, it is
+  refused.
 - Moves of the sync API into or out of it answer 409 `cross_storage`
   (9.5), and so does any copy touching it (9.6). The web app's own move
   across the edge is Hearth's copy with new ids and a removal (6.10:
@@ -497,6 +506,11 @@ words, which the model does not know:
     admin backend-rename <from> <to>        renamed on the storage behind Hearth's
                                             back: found as a removal and a new entry
     admin scan                              Hearth scans its outside storages
+    admin legacy-name <mount path>          a folder under a present mount's
+                                            name in the folder that holds it, as
+                                            data from before contract (o); Hearth
+                                            moves the mount off it at its next
+                                            start (admin restart)
     "<device>" allow-mount <path>           the person says yes to syncing a
                                             mount Hearth said to ask about
     fault "<device>" crash-db-lost <n>      killed at the n-th disk call, the

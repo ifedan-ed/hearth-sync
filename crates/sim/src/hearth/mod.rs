@@ -1466,6 +1466,8 @@ impl Hearth {
         for u in self.state.uploads.values_mut() {
             u.restart(now);
         }
+        // Changelog (o): a mount on a taken name is moved off it.
+        self.move_mounts_off_taken_names();
         if self.put_back_us.is_some() {
             self.new_epochs();
             self.restore_found = Some(self.picture());
@@ -1675,19 +1677,91 @@ impl Hearth {
 
     /// A share arrives or leaves (sync-api.md 4: the tag changes, no
     /// entries are announced). Returns false when no such share exists.
+    /// An arriving share never takes a name an entry of the folder that
+    /// holds it has (changelog (o)): it is placed under the first free
+    /// numbered name, which it keeps until the person moves it.
     pub fn set_share_present(&mut self, path: &str, present: bool) -> bool {
-        let Some(m) = self
+        let Some(i) = self
             .state
             .mounts
-            .iter_mut()
-            .find(|m| m.path == path && m.kind == "share")
+            .iter()
+            .position(|m| m.path == path && m.kind == "share")
         else {
             return false;
         };
-        if m.present == present {
+        if self.state.mounts[i].present == present {
             return false;
         }
-        m.present = present;
+        if present && let Some(free) = self.free_place(path) {
+            self.state.mounts[i].path = free;
+        }
+        self.state.mounts[i].present = present;
+        true
+    }
+
+    /// Where a mount may sit for `path` (changelog (o)): None when nothing
+    /// of the folder that holds it has its name; else the first free
+    /// numbered name there ("Team (2)", "Notes (3).txt").
+    fn free_place(&self, path: &str) -> Option<String> {
+        let (holder, name) = write::split_last(path);
+        let folder = self.at_path(holder)?;
+        self.name_holder(folder, name)?;
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((a, b)) if !a.is_empty() => (a, format!(".{b}")),
+            _ => (name, String::new()),
+        };
+        // A folder holds far fewer names than this, so a free one is met.
+        (2u32..=u32::MAX)
+            .map(|k| format!("{stem} ({k}){ext}"))
+            .find(|n| self.name_holder(folder, n).is_none())
+            .map(|n| if holder.is_empty() { n } else { format!("{holder}/{n}") })
+    }
+
+    /// A mount found sitting on the name of an entry of the folder that
+    /// holds it (data made before changelog (o)) is moved to the next free
+    /// numbered name, which a client sees as any change of a mount's path.
+    /// Hearth does it at its start. Returns the moves, (from, to).
+    pub fn move_mounts_off_taken_names(&mut self) -> Vec<(String, String)> {
+        let mut moved = Vec::new();
+        for i in 0..self.state.mounts.len() {
+            let m = &self.state.mounts[i];
+            if !m.present || m.path.is_empty() {
+                continue;
+            }
+            let (holder, name) = write::split_last(&m.path);
+            let taken = self
+                .at_path(holder)
+                .is_some_and(|f| self.child_named(f, name).is_some());
+            if !taken {
+                continue;
+            }
+            let from = m.path.clone();
+            if let Some(to) = self.free_place(&from) {
+                self.state.mounts[i].path.clone_from(&to);
+                moved.push((from, to));
+            }
+        }
+        moved
+    }
+
+    /// The operator's way to make data from before changelog (o): a
+    /// folder in the folder that holds a mount, under the mount's own name,
+    /// made as a person's mkdir through a door that did not yet refuse it.
+    /// False when no present mount sits at `path` or the folder is there.
+    pub fn legacy_name(&mut self, path: &str) -> bool {
+        if !self.is_mount_path(path) {
+            return false;
+        }
+        let (holder, name) = write::split_last(path);
+        let Some(pid) = self.at_path(holder) else {
+            return false;
+        };
+        if self.child_named(pid, name).is_some() {
+            return false;
+        }
+        let p = self.state.entries[&pid].clone();
+        let now = self.time.now_us();
+        self.commit_create(&p, name, Kind::Folder, Vec::new(), now, false);
         true
     }
 

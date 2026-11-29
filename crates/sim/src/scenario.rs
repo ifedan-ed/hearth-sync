@@ -285,6 +285,11 @@ pub enum Admin {
     /// far side reaches its entries (4, `prompt`: they arrive late). Every
     /// settle scans first.
     Scan,
+    /// sim: a folder under a present mount's own name in the folder that
+    /// holds it, as data made before changelog (o) let it be (sync-api.md
+    /// 4, "A mount's name"); Hearth moves the mount off the name at its
+    /// next start (`admin restart`).
+    LegacyName(String),
     /// sim: the storage of the share at this path (`""`: home) is down:
     /// the mount stays listed, contents are answered 503 (R31).
     StorageDown(String),
@@ -1082,6 +1087,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["backend-retype", p, c] => Admin::BackendRetype((*p).to_owned(), content_token(c)?),
             ["backend-rename", a, b] => Admin::BackendRename((*a).to_owned(), (*b).to_owned()),
             ["scan"] => Admin::Scan,
+            ["legacy-name", p] => Admin::LegacyName((*p).to_owned()),
             ["storage-down", p] => Admin::StorageDown((*p).to_owned()),
             ["storage-up", p] => Admin::StorageUp((*p).to_owned()),
             ["share-top-rename", p, n] => Admin::ShareTopRename((*p).to_owned(), (*n).to_owned()),
@@ -1248,6 +1254,7 @@ pub fn op_text(op: &Op) -> String {
                 format!("admin backend-rename {} {}", quote(a), quote(b))
             }
             Admin::Scan => "admin scan".into(),
+            Admin::LegacyName(p) => format!("admin legacy-name {}", quote(p)),
             Admin::StorageDown(p) => format!("admin storage-down {}", quote(p)),
             Admin::StorageUp(p) => format!("admin storage-up {}", quote(p)),
             Admin::ShareTopRename(p, n) => {
