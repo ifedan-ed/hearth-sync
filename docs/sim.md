@@ -203,9 +203,12 @@ From docs/sync-api.md:
   as `details.entry`, and the web's doors refuse it too
   (`Hearth::name_holder`); names compare in NFC. An arriving share takes
   the first free numbered name ("Team (2)"); a mount found on a home
-  entry's name is moved to one at Hearth's start. Not built: the web
-  restore onto a mount's name takes no "restored" name here, it is
-  refused.
+  entry's name is moved to one at Hearth's start. A web restore from
+  the trash onto a mount's name takes its "restored" name beside the
+  mount ("Team (restored)", then "Team (restored 2)"; the contract names
+  the rule, not the form, so the engine may depend on no form), its own id
+  and all it held kept (`Hearth::restored_name`); onto an entry's name it
+  is refused, as before (o).
 - Moves of the sync API into or out of it answer 409 `cross_storage`
   (9.5), and so does any copy touching it (9.6). The web app's own move
   across the edge is Hearth's copy with new ids and a removal (6.10:
@@ -262,6 +265,19 @@ The core's `MemStore` behind a kill switch: once the process died in a
 step, no further batch of that step commits. A power cut inside a commit
 is the core's `fail_writes_after`.
 
+The engine commits with `apply_unsynced` and makes its batches durable
+with `sync` before it calls the disk or Hearth (docs/core-design.md, "The
+durability boundary"). Every power cut (at a disk call, or inside a
+commit) also cuts the database: of the batches applied since the last
+`sync`, a random number survive, oldest first, and the rest are lost
+(`SimStore::power_cut`, on the core's `MemStore::lose_unsynced`), as the
+real store's write-ahead log loses only a suffix of its unflushed
+commits. A killed process loses none of them. Nothing is drawn when no
+batch waits, so an engine that keeps the boundary draws as before. An
+engine that reached the outside with its batches not yet durable is then
+caught by what the next start finds: a record of what it did on the disk
+or Hearth gone, judged by I1, I2, I3 and I11 as any other.
+
 ## Not simulated, or not yet
 
 - Overlapping mounts (two mounts on one storage) and mounts nested below
@@ -305,7 +321,9 @@ is the core's `fail_writes_after`.
   time and change time alike (a person's save always carries the present
   time as change time).
 - The real state database (`crates/store`): the core's in-memory store
-  runs here, durable at each commit as the real one's settings promise.
+  runs here, durable at each `apply` and `sync`, and losing a suffix of
+  the `apply_unsynced` batches at a power cut, as the real one's settings
+  promise (WAL; `FULL` and `NORMAL`).
 - Parallel operations inside one engine (the engine runs one step at a
   time; parallel transfers are step 3).
 - The wire: header names, JSON fields, etag quoting, 411, 428 for a

@@ -1632,7 +1632,11 @@ fn i6(f: &StepFacts<'_>, out: &mut Vec<Found>) {
             } else {
                 format!("while the sync root was {:?}", f.root_before)
             };
-            out.push(found("I6", l.path.clone(), format!("{} sent {when}", l.name)));
+            out.push(found(
+                "I6",
+                l.path.clone(),
+                format!("{} sent {when}", l.name),
+            ));
         }
     }
 }
@@ -3908,7 +3912,10 @@ mod tests {
             &[b"x"],
         );
         assert_eq!(kinds(&found), ["I6"]);
-        assert!(found[0].detail.contains("after the sync root went"), "{found:?}");
+        assert!(
+            found[0].detail.contains("after the sync root went"),
+            "{found:?}"
+        );
     }
 
     /// R26: after a finish refused for the target, the abort comes before

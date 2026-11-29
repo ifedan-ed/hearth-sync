@@ -36,10 +36,29 @@ use crate::testkit::{Settled, World, run_to_idle};
 const BOUND: usize = 20_000;
 
 /// A world and an engine over an empty in-memory store.
+/// The test kit's disk and Hearth check every call against the store's
+/// durability (docs/core-design.md, "The durability boundary").
 fn setup(seed: u64, rules: VolumeRules) -> (World, Engine<MemStore>) {
-    let world = World::new(seed, rules);
-    let engine = Engine::new(MemStore::new(), World::config(rules)).expect("valid settings");
+    let mut world = World::new(seed, rules);
+    let mut store = MemStore::new();
+    watch_durability(&mut world, &mut store);
+    let engine = Engine::new(store, World::config(rules)).expect("valid settings");
     (world, engine)
+}
+
+/// An empty store (a lost database) whose durability the world's disk and
+/// Hearth check from now on.
+fn new_store(world: &mut World) -> MemStore {
+    let mut store = MemStore::new();
+    watch_durability(world, &mut store);
+    store
+}
+
+/// Gives the world's disk and Hearth the witness of `store`'s durability.
+fn watch_durability(world: &mut World, store: &mut MemStore) {
+    let w = store.witness();
+    world.fs.durability = Some(w.clone());
+    world.remote.durability = Some(w);
 }
 
 /// One step; when the engine is idle until a timer (an item missing, not

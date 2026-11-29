@@ -138,7 +138,7 @@ fn a_deleted_database_loses_nothing_and_moves_no_equal_bytes() {
     w.remote.client_write(&["only-remote.txt"], b"r");
     w.fs.write(&["only-local.txt"], b"l");
     let before = w.remote.log.len();
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     // I12: equal files are adopted without transfer; the differing one
@@ -280,7 +280,7 @@ fn an_item_under_a_moving_name_after_a_lost_database_goes_to_recovered() {
     drop(e);
     w.fs.write(&["d", ".7.moving.hearthtmp", "f.txt"], b"parked work");
     w.fs.write(&["d", ".op3.hearthtmp"], b"renamed work");
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert!(!anything_parked(&w), "{:?}", w.fs.user_files());
     assert!(!w.fs.exists(&["d", ".7.moving.hearthtmp"]));

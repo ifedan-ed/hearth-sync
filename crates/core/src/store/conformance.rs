@@ -921,7 +921,16 @@ pub fn agrees_with_the_reference_on_random_batches<S: Store>(
             let fail = (rng.below(4) == 0).then(|| rng.index(len));
             s.fail_writes_after(fail);
             reference.fail_writes_after(fail);
-            let a = s.apply(batch.clone());
+            // Durable or not makes no difference to what is read: half the
+            // batches go in unsynced, and a sync comes now and then.
+            let a = if rng.below(2) == 0 {
+                s.apply(batch.clone())
+            } else {
+                s.apply_unsynced(batch.clone())
+            };
+            if rng.below(5) == 0 {
+                s.sync().expect("syncs");
+            }
             let b = reference.apply(batch.clone());
             s.fail_writes_after(None);
             reference.fail_writes_after(None);
@@ -936,6 +945,87 @@ pub fn agrees_with_the_reference_on_random_batches<S: Store>(
                 "seed {seed} step {step}: {batch:?}"
             );
         }
+    }
+}
+
+/// A random journal over three nodes: up to 29 operations of every kind
+/// and state with assorted retry times, transfers for some, and members
+/// for the circles. Returns its batch and how many operations it holds.
+fn random_journal(rng: &mut Rng) -> (Vec<Write>, u64) {
+    let mut b: Vec<Write> = (1..=3)
+        .map(|n| Write::PutNode(NodeId(n), MountId("home".into())))
+        .collect();
+    let ops = rng.below(30);
+    for id in 1..=ops {
+        let mut o = op(id, 1 + rng.below(3));
+        o.kind = nth(&OpKind::ALL, rng.next_u64());
+        o.state = nth(&OpState::ALL, rng.next_u64());
+        o.next_try_ns = [
+            None,
+            Some(i64::MIN),
+            Some(-7),
+            Some(0),
+            Some(40),
+            Some(i64::MAX),
+        ][rng.index(6)];
+        let swap = o.kind == OpKind::SwapRemote;
+        b.push(Write::PutOp(o));
+        if swap {
+            for ord in 0..rng.below(3) {
+                let ord = u32::try_from(ord).expect("small");
+                b.push(Write::PutSwapMember(swap_member(id, ord, 1 + rng.below(3))));
+            }
+        }
+        if rng.below(3) != 0 {
+            b.push(Write::PutTransfer(TransferRow {
+                op: OpId(id),
+                temp: None,
+                upload_id: None,
+                total: rng.below(1000),
+                chunk_size: 8,
+                done: rng.below(1000),
+                expect_etag: None,
+                new_file_id: None,
+                aside: None,
+            }));
+        }
+    }
+    (b, ops)
+}
+
+/// `ops_of_node`, `swaps_holding` and `earliest_retry_after` say what the
+/// whole journal `all` says (`journal_reads_agree_with_the_whole_journal`).
+fn node_and_retry_reads_agree<S: Store>(s: &S, all: &[OpRow], seed: u64) {
+    for n in (1..=4).map(NodeId) {
+        let want: Vec<OpRow> = all.iter().filter(|o| o.node == n).cloned().collect();
+        assert_eq!(s.ops_of_node(n).expect("reads"), want, "seed {seed}: {n}");
+        let mut holding = Vec::new();
+        for o in all {
+            if s.swap_members(o.id)
+                .expect("reads")
+                .iter()
+                .any(|m| m.node == n)
+            {
+                holding.push(o.id);
+            }
+        }
+        assert_eq!(
+            s.swaps_holding(n).expect("reads"),
+            holding,
+            "seed {seed}: {n}"
+        );
+    }
+    for now in [i64::MIN, -8, -7, 0, 39, 40, i64::MAX] {
+        let want = all
+            .iter()
+            .filter_map(|o| o.next_try_ns)
+            .filter(|t| *t > now)
+            .min();
+        assert_eq!(
+            s.earliest_retry_after(now).expect("reads"),
+            want,
+            "seed {seed} at {now}"
+        );
     }
 }
 
@@ -955,35 +1045,7 @@ pub fn journal_reads_agree_with_the_whole_journal<S: Store>(
     for seed in seeds {
         let mut rng = Rng(seed);
         let mut s = make();
-        let mut b = vec![Write::PutNode(NodeId(1), MountId("home".into()))];
-        let ops = rng.below(30);
-        for id in 1..=ops {
-            let mut o = op(id, 1);
-            o.kind = nth(&OpKind::ALL, rng.next_u64());
-            o.state = nth(&OpState::ALL, rng.next_u64());
-            o.next_try_ns = [
-                None,
-                Some(i64::MIN),
-                Some(-7),
-                Some(0),
-                Some(40),
-                Some(i64::MAX),
-            ][rng.index(6)];
-            b.push(Write::PutOp(o));
-            if rng.below(3) != 0 {
-                b.push(Write::PutTransfer(TransferRow {
-                    op: OpId(id),
-                    temp: None,
-                    upload_id: None,
-                    total: rng.below(1000),
-                    chunk_size: 8,
-                    done: rng.below(1000),
-                    expect_etag: None,
-                    new_file_id: None,
-                    aside: None,
-                }));
-            }
-        }
+        let (b, ops) = random_journal(&mut rng);
         s.apply(b).expect("a valid journal");
         let all = s.ops().expect("reads");
         assert_eq!(s.op_count().expect("reads"), all.len(), "seed {seed}");
@@ -991,6 +1053,7 @@ pub fn journal_reads_agree_with_the_whole_journal<S: Store>(
             assert_eq!(s.op(o.id).expect("reads").as_ref(), Some(o), "seed {seed}");
         }
         assert_eq!(s.op(OpId(ops + 1)).expect("reads"), None, "seed {seed}");
+        node_and_retry_reads_agree(&s, &all, seed);
         for now in [i64::MIN, -8, -7, 0, 39, 40, i64::MAX] {
             let runnable: Vec<OpRow> = all.iter().filter(|o| o.runnable_at(now)).cloned().collect();
             assert_eq!(

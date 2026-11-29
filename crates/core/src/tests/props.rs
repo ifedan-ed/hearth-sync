@@ -203,7 +203,7 @@ fn mixed_case(
         w.remote.client_write(&[d, "f.txt"], &body);
         saved.push(body);
     }
-    let e = Engine::new(MemStore::new(), World::config(rules)).expect("ok");
+    let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
     let mut e = run_checked(&mut w, e, None, rules)?;
     prop_assert_eq!(w.fs.user_files(), w.remote.files());
     for c in locals {
@@ -313,9 +313,25 @@ fn writes_remotely(k: OpKind) -> bool {
 /// Optionally crashes (drops and rebuilds the engine) at `crash_at`.
 fn run_checked(
     w: &mut World,
-    mut e: Engine<MemStore>,
+    e: Engine<MemStore>,
     crash_at: Option<usize>,
     rules: VolumeRules,
+) -> Result<Engine<MemStore>, TestCaseError> {
+    run_cut(w, e, crash_at, &[], rules, None)
+}
+
+/// `run_checked`, with power cuts as well: at each `(step, keep)` of
+/// `cuts` the disk loses what it had not flushed (`FakeFs::power_cut`) and
+/// the store every batch but the first `keep` of those not yet durable
+/// (`MemStore::lose_unsynced`), and the engine starts again. With `saved`,
+/// I1, I4 and I5 are checked after every step as well.
+fn run_cut(
+    w: &mut World,
+    mut e: Engine<MemStore>,
+    crash_at: Option<usize>,
+    cuts: &[(usize, usize)],
+    rules: VolumeRules,
+    saved: Option<&[Vec<u8>]>,
 ) -> Result<Engine<MemStore>, TestCaseError> {
     let mut steps = 0;
     let mut idle = 0;
@@ -326,6 +342,12 @@ fn run_checked(
             let store = e.into_store();
             e = Engine::new(store, World::config(rules)).expect("ok");
         }
+        for (_, keep) in cuts.iter().filter(|(at, _)| *at == steps) {
+            let mut store = e.into_store();
+            store.lose_unsynced(*keep);
+            w.fs.power_cut();
+            e = Engine::new(store, World::config(rules)).expect("ok");
+        }
         let out = e.step(&mut w.env()).expect("no store failure");
         let obs = e.observe().expect("ok");
         for op in &obs.ops {
@@ -333,6 +355,9 @@ fn run_checked(
                 !writes_remotely(op.kind) || op.condition.is_some(),
                 "an unconditional write planned: {op:?}"
             );
+        }
+        if let Some(saved) = saved {
+            check_every_step(w, &obs, saved)?;
         }
         match out {
             StepOutcome::Worked => idle = 0,
@@ -363,6 +388,65 @@ fn run_checked(
     Ok(e)
 }
 
+/// I1, I4 and I5 between two steps: every saved content is somewhere it
+/// may be (the device, Hearth's files, versions or trash, the computer's
+/// trash), no file at a person's name holds a content that was never
+/// whole, and every file recorded as synced and unchanged holds its
+/// recorded content.
+fn check_every_step(
+    w: &World,
+    obs: &crate::observe::Observation,
+    saved: &[Vec<u8>],
+) -> Result<(), TestCaseError> {
+    let disk = w.fs.files();
+    let saved: BTreeSet<Hash> = saved.iter().map(|b| Hash::of(b)).collect();
+    let hearth = w.remote.all_hashes();
+    let world = guarantees::WorldHashes {
+        device: disk.iter().map(|f| f.hash).collect(),
+        hearth: hearth.clone(),
+        computer_trash: w.fs.trash_hashes(),
+    };
+    let v = guarantees::i1_saved_bytes_present(&saved, &world);
+    prop_assert!(v.is_empty(), "I1: {:?}", v);
+    let known: BTreeSet<Hash> = saved.union(&hearth).copied().collect();
+    let v = guarantees::i4_nothing_half_written(&disk, &known);
+    prop_assert!(v.is_empty(), "I4: {:?}", v);
+    let v = guarantees::i5_hashes_verified(obs, &disk);
+    prop_assert!(v.is_empty(), "I5: {:?}", v);
+    // The test kit's own count of used bytes, kept at every change, is the
+    // walk's.
+    prop_assert_eq!(w.fs.used_bytes(), w.fs.used_bytes_walked());
+    Ok(())
+}
+
+/// Random changes on both sides, with power cuts at random steps of the
+/// sync that follows (`run_cut`); then the same end as `random_case`.
+fn power_cut_case(
+    seed: u64,
+    locals: &[Change],
+    remotes: &[Change],
+    cuts: &[(usize, usize)],
+) -> Result<(), TestCaseError> {
+    let rules = VolumeRules::LINUX;
+    let mut w = World::new(seed, rules);
+    let mut saved = initial(&mut w);
+    let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
+    let mut e = run_checked(&mut w, e, None, rules)?;
+    prop_assert_eq!(w.fs.user_files(), w.remote.files());
+    let mut written = Vec::new();
+    for c in locals {
+        apply_local(&mut w, c, &mut written);
+    }
+    saved.extend(w.fs.user_files().into_values());
+    for c in remotes {
+        apply_remote(&mut w, c, &mut saved);
+    }
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    let e = run_cut(&mut w, e, None, cuts, rules, Some(&saved))?;
+    check_settled(&mut w, e, &saved, true, seed)
+}
+
 /// Initial files: one per folder.
 fn initial(w: &mut World) -> Vec<Vec<u8>> {
     let mut saved = Vec::new();
@@ -387,7 +471,7 @@ fn random_case(
     let strict = !rules.case_insensitive;
     let mut w = World::new(seed, rules);
     let mut saved = initial(&mut w);
-    let e = Engine::new(MemStore::new(), World::config(rules)).expect("ok");
+    let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
     let mut e = run_checked(&mut w, e, None, rules)?;
     prop_assert_eq!(w.fs.user_files(), w.remote.files());
     let mut written = Vec::new();
@@ -422,7 +506,7 @@ fn midway_case(
     let strict = !rules.case_insensitive;
     let mut w = World::new(seed, rules);
     let mut saved = initial(&mut w);
-    let e = Engine::new(MemStore::new(), World::config(rules)).expect("ok");
+    let e = Engine::new(new_store(&mut w), World::config(rules)).expect("ok");
     let mut e = run_checked(&mut w, e, None, rules)?;
     let mut written = Vec::new();
     for c in locals {
@@ -558,6 +642,21 @@ proptest! {
         midway_case(VolumeRules::LINUX, seed, &locals, &remotes, &later, after)?;
     }
 
+    /// Power cuts at random steps of a sync (docs/core-design.md, "The
+    /// durability boundary"): the disk loses what it had not flushed and the
+    /// store a random part of the batches not yet durable, newest first.
+    /// Nothing breaks I1 to I5 after any step, and the sync still converges
+    /// with nothing lost (I11).
+    #[test]
+    fn random_changes_with_power_cuts_lose_nothing(
+        seed in any::<u64>(),
+        locals in proptest::collection::vec(change(), 0..6),
+        remotes in proptest::collection::vec(change(), 0..6),
+        cuts in proptest::collection::vec((1usize..200, 0usize..6), 1..4),
+    ) {
+        power_cut_case(seed, &locals, &remotes, &cuts)?;
+    }
+
     /// Random changes with a name the rules ignore and a share on another
     /// storage (the rulings R21 and R23, and moves between mounts).
     #[test]
@@ -577,7 +676,7 @@ proptest! {
     fn a_replayed_feed_is_harmless(seed in any::<u64>()) {
         let mut w = World::new(seed, VolumeRules::LINUX);
         initial(&mut w);
-        let e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+        let e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
         let mut e = run_checked(&mut w, e, None, VolumeRules::LINUX)?;
         let before_dump = crate::store::conformance::dump(e.store());
         let mounts = e.store().mounts().expect("ok");
