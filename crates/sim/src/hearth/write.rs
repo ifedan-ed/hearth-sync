@@ -32,7 +32,7 @@ use hearth_sync_core::remote::{
 };
 use unicode_normalization::{UnicodeNormalization, is_nfc};
 
-use super::{Ent, FarAct, Hearth, Refusal, refuse, refuse0, removal_reason};
+use super::{Ent, FarAct, Hearth, Refusal, refuse, refuse0, removal_reason, rid};
 
 /// The rights bits (sync-api.md 5.2; reading, 1, is never refused here):
 /// replace content.
@@ -593,6 +593,41 @@ impl Hearth {
 
     /// 9.5.
     pub(crate) fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
+        self.move_with(id, req, None)
+    }
+
+    /// 9.5 with `replace`: the moved entry takes the place of the file
+    /// `replace.id` under the occupant's condition, which goes to the trash
+    /// (or is removed where there is none) in the same critical section.
+    /// The engine never sends it (the core's `MoveRequest` has no
+    /// `replace`), so no request of the link reaches it; it is here so the
+    /// door's answers onto a mount's top are the contract's (changelog (o):
+    /// `replace.id` a mount's root stays 403 `mount_root`).
+    pub(crate) fn move_replacing(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        replace: &RemoteId,
+        condition: &FileCondition,
+    ) -> RemoteResult<Entry> {
+        self.move_with(id, req, Some((replace, condition)))
+    }
+
+    /// `move_entry` and `move_replacing`: one set of checks, one commit.
+    #[allow(clippy::too_many_lines)] // 9.5's checks in the contract's order, then the commit
+    fn move_with(
+        &mut self,
+        id: &RemoteId,
+        req: &MoveRequest,
+        replace: Option<(&RemoteId, &FileCondition)>,
+    ) -> RemoteResult<Entry> {
+        // 403 `mount_root`: the entry, or `replace.id`, is a mount's root.
+        if let Some((r, _)) = replace
+            && let Some(x) = self.live(r)
+            && self.mount_of(x).is_some_and(|m| m.root == x.id)
+        {
+            return Err(refuse0(403, "mount_root"));
+        }
         let e = self
             .live(id)
             .ok_or_else(|| refuse0(404, "not_found"))?
@@ -633,9 +668,15 @@ impl Hearth {
         }
         self.rights(&e.storage, DELETE)?;
         self.rights(&target.storage, CREATE)?;
-        if let Some(x) = self.name_holder(target.id, &req.name) {
-            return Err(self.exists_error(x));
-        }
+        let occupant = match replace {
+            None => {
+                if let Some(x) = self.name_holder(target.id, &req.name) {
+                    return Err(self.exists_error(x));
+                }
+                None
+            }
+            Some((r, c)) => Some(self.replace_checks_of_move(&e, &target, &req.name, r, c)?),
+        };
         let from = self.path_of(e.id).unwrap_or_default();
         let to = format!(
             "{}/{}",
@@ -656,7 +697,52 @@ impl Hearth {
         if e.kind == Kind::File && e.storage != target.storage {
             self.quota_check(&target.storage, e.bytes.len() as u64)?;
         }
+        if let Some(o) = occupant {
+            self.commit_remove(o);
+        }
         Ok(self.commit_move(e.id, &target, &req.name))
+    }
+
+    /// 9.5's checks of `replace`: the occupant of the name must be the file
+    /// `replace.id` and its condition must hold. Returns the occupant.
+    fn replace_checks_of_move(
+        &self,
+        e: &Ent,
+        target: &Ent,
+        name: &str,
+        replace: &RemoteId,
+        c: &FileCondition,
+    ) -> RemoteResult<u64> {
+        let failed = |what: &str, x: Option<&Ent>| {
+            refuse(
+                412,
+                "precondition",
+                Details {
+                    failed: Some(what.to_owned()),
+                    entry: x.map(|x| self.wire(x)),
+                    ..Details::default()
+                },
+            )
+        };
+        // The name free after all: 412 `replace.id` with no entry.
+        let Some(o) = self.child_named(target.id, name) else {
+            return Err(failed("replace.id", None));
+        };
+        if rid(o.id) != *replace {
+            return Err(failed("replace.id", Some(o)));
+        }
+        // Folders merge, they do not overwrite.
+        if o.kind == Kind::Folder || e.kind == Kind::Folder {
+            return Err(refuse0(409, "is_folder"));
+        }
+        self.file_condition(o, c).map_err(|err| match c {
+            FileCondition::IfMatch(_) => failed("replace.ifMatch", Some(o)),
+            FileCondition::IfHash(_) if matches!(&err, RemoteError::Api(a) if a.status == 412) => {
+                failed("replace.ifHash", Some(o))
+            }
+            FileCondition::IfHash(_) => err,
+        })?;
+        Ok(o.id)
     }
 
     /// 9.6.
