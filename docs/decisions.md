@@ -24,6 +24,10 @@ Choices with lasting effect, and why. Newest first.
   entry wanting its name waits listed `name_clash` on it. A mount that
   comes back at its old place is synced in its old folder by content, as
   before (R6).
+- R6's listing is the folder's, once, also after Q3 passed the folder's
+  nodes to home: nothing inside it is listed `not_selected` (E51). A
+  folder refused `e2ee_required` is listed once the same way (the lead,
+  with E51).
 - The flush of each download's `Swapping` row before its rename stays,
   and R24's step with it (one flush a file on disk remains).
 - The grouping's place condition stays as a guard, though no end-to-end

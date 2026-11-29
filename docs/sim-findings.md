@@ -27,7 +27,8 @@ quick set's classes below are this tree's own.
 
 ## On sim-fix after 2a223aa (core-fix 8b843f3, model-fix 44043fa; contract (p) in the simulated Hearth)
 
-- E51 (new, engine): the lead's ruling Q3. A share "Team" leaves Lap,
+- E51 (engine; fixed on core-fix f293863, merged after 85a3a75, the
+  scenario passes and is off the list): the lead's ruling Q3. A share "Team" leaves Lap,
   whose folder stays and is listed no_longer_shared. The person adds a
   file to it. Home gets a "Team" of its own on the web, and the share
   comes back at "Team (2)". Lap syncs the share at "Team (2)", lists
