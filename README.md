@@ -97,10 +97,11 @@ kept with the server. `CONTRACT` names the version this code implements.
   without one, folders that may be read and not written), a simulated
   Hearth built from the sync API's text (shares in its primary store, and
   external and remote storage outside it, whose far side Hearth sees only
-  when it scans), a network
+  when it scans, and a mount's place a name no other entry may take), a network
   that drops, stalls, loses and repeats requests, and clocks that move
   only when told; several devices and a web user changing things at any
-  moment; crashes, power cuts and database failures at numbered points;
+  moment, random runs among them with outside storage and folders that
+  may be read and not written; crashes, power cuts and database failures at numbered points;
   a person's change landing between the engine's plan of an operation
   and the step that carries it out (a race), at every step of a
   transfer.
