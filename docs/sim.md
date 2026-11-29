@@ -279,10 +279,14 @@ caught by what the next start finds: a record of what it did on the disk
 or Hearth gone, judged by I1, I2, I3 and I11 as any other.
 
 The boundary itself is judged at every call, cut or not
-(`BoundaryWatch`): the store's own witness (`MemStore::witness`) is
-asked at each disk call and each request whether a batch waits to be
-durable, and a call made while one does, other than a download's step on
-its own temporary file or its read from Hearth, is the world's I11.
+(`BoundaryWatch`), by the lead's rule on grouping: a call is made with
+its own intent rows and every row its recovery reads durable. The
+simulator describes each call from its own disk and Hearth (the paths
+it names, compared as the volume compares names; the entries with every
+folder above them and the places a request writes at; whether it
+changes something; whether it moves or removes a folder) and asks the
+store's witness (`MemStore::witness`, which reads only the store's
+rows). A call made across the boundary is the world's I11.
 
 A cut at a disk call meets the window between a commit and its `sync`
 only where the engine broke the boundary, so `fault db-cut <n>` cuts the

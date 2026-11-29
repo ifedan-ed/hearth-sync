@@ -665,6 +665,37 @@ pub(crate) fn rid(id: u64) -> RemoteId {
 }
 
 impl Hearth {
+    /// The entries named with every folder above each, by the parents
+    /// Hearth holds now (trashed ones too): what a request may depend on,
+    /// for the durability boundary's check (`Link::check_boundary`). An id
+    /// Hearth never gave is kept as it is, with nothing above it.
+    #[must_use]
+    pub fn with_folders_above(&self, ids: &[&RemoteId]) -> Vec<RemoteId> {
+        let mut out = Vec::new();
+        for id in ids {
+            let Ok(mut cur) = id.0.parse::<u64>() else {
+                out.push((*id).clone());
+                continue;
+            };
+            out.push((*id).clone());
+            // Each step goes up one parent, so the walk ends at the root.
+            while let Some(p) = self.state.entries.get(&cur).and_then(|e| e.parent) {
+                out.push(rid(p));
+                cur = p;
+            }
+        }
+        out
+    }
+
+    /// Whether the entry is a folder Hearth holds.
+    #[must_use]
+    pub fn is_folder_entry(&self, id: &RemoteId) -> bool {
+        id.0.parse::<u64>()
+            .ok()
+            .and_then(|i| self.state.entries.get(&i))
+            .is_some_and(|e| e.kind == Kind::Folder)
+    }
+
     /// An empty Hearth with a home mount and the given shares (not yet
     /// present when `present` is false).
     #[must_use]

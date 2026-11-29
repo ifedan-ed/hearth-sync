@@ -35,10 +35,16 @@
 //!   (docs/sim.md, "Not simulated").
 //! - The durability boundary is judged where it is kept, from outside the
 //!   engine (`BoundaryWatch`): at every call of the engine to the disk or
-//!   to Hearth, the store's own witness says whether a batch waits to be
-//!   durable; a call made while one does, other than a download's step on
-//!   its own temporary file, is an I11 breach, whether or not a cut falls
-//!   there.
+//!   to Hearth the store's witness, which reads only the store's rows, is
+//!   asked whether a batch the call may depend on waits to be durable (the
+//!   lead's ruling on grouping: a call is made with its own intent rows
+//!   and every row its recovery reads durable). The simulator describes
+//!   each call itself, from its own disk and its own Hearth: the paths,
+//!   entries (with the folders above them) and places it names, and
+//!   whether it changes something or moves or removes a folder. A call
+//!   made across the boundary is an I11 breach, whether or not a cut falls
+//!   there; the `db-cut` cuts and the judges after them check the rule's
+//!   claim that what such a cut takes is only ever work done again.
 //! - A process killed loses nothing of the database (the system keeps its
 //!   buffers); only `power_cut` takes batches away, and only unsynced ones.
 
@@ -47,8 +53,8 @@ use std::rc::Rc;
 
 use hearth_sync_core::MemStore;
 use hearth_sync_core::ids::{FileId, Hash, MountId, NodeId, OpId, RemoteId};
-use hearth_sync_core::memstore::DurabilityWitness;
-use hearth_sync_core::names::{LocalPath, NameKey};
+use hearth_sync_core::memstore::{DiskCall, DurabilityWitness, HearthCall};
+use hearth_sync_core::names::{LocalName, NameKey};
 use hearth_sync_core::store::{Batch, MetaKey, Store, StoreError, StoreResult};
 use hearth_sync_core::tree::{
     ConflictRow, FolderListRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow, OpState,
@@ -77,22 +83,50 @@ impl BoundaryWatch {
         self.0.borrow_mut().witness = Some(s.inner.witness());
     }
 
-    /// One call of the engine to the outside: `temp` the disk path it is
-    /// on, `read` the entry Hearth reads for it. `what` names the call for
-    /// the finding, made only when the call crossed the boundary.
-    pub fn check(
+    /// One call of the engine to the disk, described as the boundary's
+    /// rule asks (`DiskCall`: the paths it names, the temporary file it may
+    /// be a download's step on, whether it changes the disk, whether it
+    /// moves or removes a folder); `key` is the volume's comparison of
+    /// names. `what` names the call for the finding, made only when the
+    /// call crossed the boundary.
+    pub fn check_disk(
         &self,
-        temp: Option<&LocalPath>,
-        read: Option<&hearth_sync_core::ids::RemoteId>,
+        call: &DiskCall<'_>,
+        key: &dyn Fn(&LocalName) -> Option<NameKey>,
         what: impl FnOnce() -> String,
     ) {
-        let mut st = self.0.borrow_mut();
-        if st.witness.as_ref().is_some_and(|w| !w.allows(temp, read)) {
-            st.breaches.push(format!(
-                "{} while a committed batch was not yet durable (the durability boundary)",
-                what()
-            ));
+        let allowed = self
+            .0
+            .borrow()
+            .witness
+            .as_ref()
+            .is_none_or(|w| w.allows_disk(call, key));
+        if !allowed {
+            self.found(&what());
         }
+    }
+
+    /// One request of the engine to Hearth (`HearthCall`: the entries it
+    /// names with the folders above them, the places it writes at, the
+    /// entry a download reads, whether it changes Hearth, whether it moves
+    /// or removes a folder); as `check_disk`.
+    pub fn check_hearth(&self, call: &HearthCall<'_>, what: impl FnOnce() -> String) {
+        let allowed = self
+            .0
+            .borrow()
+            .witness
+            .as_ref()
+            .is_none_or(|w| w.allows_hearth(call));
+        if !allowed {
+            self.found(&what());
+        }
+    }
+
+    /// Records a call made across the boundary.
+    fn found(&self, what: &str) {
+        self.0.borrow_mut().breaches.push(format!(
+            "{what} while a batch it may depend on was not yet durable (the durability boundary)"
+        ));
     }
 
     /// The breaches found since the last call.

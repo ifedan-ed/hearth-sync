@@ -182,11 +182,16 @@ impl<S: Store> Engine<S> {
     /// Checks (and on a first start, writes) the root marker and volume.
     /// False when the root is not available: the engine is then paused.
     pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let Ok(found) = self.outside(env)?.fs.read_marker() else {
+        let Ok(found) = self.outside_to_read_root(env)?.fs.read_marker() else {
             self.pause = Some(PauseReason::RootUnavailable);
             return Ok(false);
         };
-        let Ok(volume) = self.outside(env)?.fs.volume().map(|v| v.to_string()) else {
+        let Ok(volume) = self
+            .outside_to_read_root(env)?
+            .fs
+            .volume()
+            .map(|v| v.to_string())
+        else {
             self.pause = Some(PauseReason::RootUnavailable);
             return Ok(false);
         };
