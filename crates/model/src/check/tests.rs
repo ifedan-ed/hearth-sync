@@ -3073,3 +3073,45 @@ fn mq12_a_path_is_followed_back_through_the_engines_moves() {
     assert_eq!(path_before_moves("b", &moves), "a");
     assert_eq!(path_before_moves("bb/f", &moves), "bb/f");
 }
+
+/// The simulator's MR-EAR: Hearth lost `f`'s content behind its back
+/// (a backend act; R52's accepted risk), and right after the engine moves
+/// `f` to its temporary name a program writes `c4` into it. The program's
+/// write, not the engine, overwrote `c1`: the step where the fault's
+/// content enters the temporary place is the one step it can be. The
+/// companions: the same removal with no program's write set, or with one
+/// set that did not fire in that step, is the engine's, and I1's.
+#[test]
+fn mr_ear_a_programs_write_over_a_content_hearth_lost_is_not_the_engines() {
+    let start = World {
+        hearth: vec![("g", "c9", 2)],
+        disk: vec![("f", "c1"), ("g", "c9")],
+        synced: vec![("f", "c1", 1), ("g", "c9", 2)],
+        ..World::default()
+    };
+    let set = (
+        fault(FaultOp::EditAfterRename(1, "c4".into())),
+        start.clone(),
+    );
+    let moved = |temporary: Vec<&'static str>| {
+        (
+            disk_step("moved to its temporary name; a program wrote into it"),
+            World {
+                disk: vec![("g", "c9")],
+                temporary,
+                ..start.clone()
+            },
+        )
+    };
+    clean(
+        &trace(&start, vec![set.clone(), moved(vec!["c4"])]),
+        Guarantee::I1,
+    );
+    let reported = |t: &Trace| {
+        found(t, Guarantee::I1)
+            .iter()
+            .any(|v| v.expected.contains("content c1 taken off"))
+    };
+    assert!(reported(&trace(&start, vec![moved(vec!["c4"])])));
+    assert!(reported(&trace(&start, vec![set, moved(Vec::new())])));
+}
