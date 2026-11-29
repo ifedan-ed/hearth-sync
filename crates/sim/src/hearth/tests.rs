@@ -2082,6 +2082,8 @@ fn e2ee_required_refuses_only_a_plain_folder_in_homes_root() {
     );
     let team = id_at(&h, "Team");
     assert!(h.make_folder(&team, "new").is_ok(), "at a share's top");
+    assert!(!h.web_mkdir("Plain"), "the web refuses it too");
+    assert!(h.web_mkdir("Old/web"), "inside another folder");
     h.e2ee_required = false;
     assert!(h.make_folder(&root, "Secret").is_ok(), "the policy lifted");
 }

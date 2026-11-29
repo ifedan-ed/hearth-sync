@@ -2,6 +2,33 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29, later: core-fix 8b843f3 merged, rulings Q1 to Q3, E51; the encryption policy exact (sim-fix)
+
+Engine: core-fix 8b843f3. Model: model-fix 44043fa.
+
+1. Scenarios for the lead's rulings Q1 to Q3: `rulings/q1-*` (three),
+   `rulings/q2-*` (apfs, ntfs), `rulings/q3-*`. Q1 and Q2 pass. Q3 finds
+   E51 (engine): the files below a departed share's old folder are listed
+   not_selected. It is listed and sent. The simulator's own fault, fixed:
+   a departed place stays one after its mount returns elsewhere
+   (`Hearth::is_departed_mount_path`).
+2. Contract (p), as the lead ruled: the web refuses the plain top folder
+   too (`Hearth::web_mkdir`). The refused folder is listed once, as the
+   folder: a listing below such a folder is untrue (the listing judge).
+   The scenario also asks that its contents never reach Hearth and that
+   no create is sent in the next round.
+3. The sets on 4ee8fb3: named 4 of 476 failing, all listed (MR16, R21,
+   MQ3, E51); quick 0 of 200; determinism 30 seeds, none differed. Power
+   cuts that took batches: named 26 in 26 runs, quick 7 in 7.
+4. tools/mutants.py makes every copy from the commit the run started on,
+   and a run that fails shows its output and exit status. A commit made
+   during the run on d57db61 had made every later mutant fail to run. The
+   new mutant `transfer-ignores-places` is for the place check.
+
+Waits for: (q)'s "policy changed" event; E51's fix; the model's coming
+changes (`MountView::id`, `admin mount-move`, the fifth stream). The
+final set and the full mutation run go on the head that has them.
+
 ## 2026-11-29, late: contract (p) in the simulated Hearth, an organisation's encryption policy (sim-fix)
 
 Built from docs/sync-api.md changelog (p) (Hearth 4a7f1208) alone;
