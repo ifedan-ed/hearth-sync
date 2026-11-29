@@ -25,6 +25,10 @@
 //!   stream of their own (`Gen::extra`): a seed that draws neither is the
 //!   scenario it was before they were added, so a seed's earlier class
 //!   still holds for it.
+//! - Whether a drawn database fault is a cut inside a write (`store-cut`)
+//!   or just after an unsynced commit (`db-cut`) comes from a stream of
+//!   its own too (`Gen::db_cut`): every other draw is as before, and a
+//!   seed that draws no database fault is the scenario it was.
 //! - A generated scenario ends every round with `settle`, confirms every
 //!   pause it provokes on purpose; the `settle` itself lifts what a
 //!   device or its network lost (docs/sim.md, "How a run goes", 4). The
@@ -372,6 +376,9 @@ struct Gen {
     /// The stream of the outside storage and the read-only places, apart
     /// from `rng` (the module's invariants).
     extra: SimRng,
+    /// The stream that picks `db-cut` or `store-cut` (the module's
+    /// invariants).
+    db_cut: SimRng,
     cfg: GenConfig,
     corpus: Vec<String>,
     devices: Vec<String>,
@@ -397,6 +404,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
     let mut g = Gen {
         rng: SimRng::split(seed, "generate"),
         extra: SimRng::split(seed, "generate:extra"),
+        db_cut: SimRng::split(seed, "generate:db-cut"),
         cfg: cfg.clone(),
         corpus: corpus_names(),
         devices: Vec::new(),
@@ -844,6 +852,10 @@ impl Gen {
             3 | 4 => Fault::LoseAnswer(n),
             5 | 6 => Fault::Crash(n * 3),
             7 | 8 => Fault::PowerCut(n * 3),
+            // Half the database's faults cut the power just after a
+            // commit not yet durable, the window a cut at a disk call never
+            // meets while the engine keeps its boundary (`SimStore`).
+            9 if self.db_cut.chance(50) => Fault::DbCut(n),
             9 => Fault::StoreCut(n),
             10 => Fault::KillAtRequest(n),
             11 => Fault::Throttle(n),

@@ -102,6 +102,11 @@ pub struct Stats {
     pub faults_armed: u64,
     /// Numbered faults that happened.
     pub faults_fired: u64,
+    /// Runs in which a power cut took at least one batch from the state
+    /// database, and such cuts over all runs.
+    pub db_cut_runs: u64,
+    /// See `db_cut_runs`.
+    pub db_cuts_losing: u64,
     /// How each run ended, by `seed-<n>`.
     pub results: BTreeMap<String, Outcome>,
     /// The failures.
@@ -120,6 +125,8 @@ impl Stats {
         self.settles += r.settles;
         self.faults_armed += r.faults_armed;
         self.faults_fired += r.faults_fired;
+        self.db_cut_runs += u64::from(r.db_cuts_losing > 0);
+        self.db_cuts_losing += r.db_cuts_losing;
         match r.model_judged {
             Some(true) => self.model_judged += 1,
             Some(false) => self.model_unjudged += 1,

@@ -74,7 +74,7 @@ use crate::scenario::{
     Act, Admin, DeviceSpec, Expect, Fault, Item, Op, RaceKind, RaceOrder, RefuseCode, Scenario,
     Side, content_bytes, op_text, race_content,
 };
-use crate::store::SimStore;
+use crate::store::{BoundaryWatch, SimStore};
 
 /// A deliberate breach of a guarantee by the world itself, for the tests
 /// that show the judges see it (tests/judges.rs). Never set by a set of
@@ -193,6 +193,10 @@ pub struct RunReport {
     pub faults_armed: u64,
     /// Numbered faults that happened.
     pub faults_fired: u64,
+    /// Power cuts that took at least one batch from the state database
+    /// (`SimStore::power_cut`): that the cut reaches the window between a
+    /// commit and its `sync` at all.
+    pub db_cuts_losing: u64,
     /// Whether the reference model judged the run: none when it was not
     /// asked to, false when it has no words for something in the scenario.
     pub model_judged: Option<bool>,
@@ -617,8 +621,13 @@ impl<'r> World<'r> {
                     .expect("the reader keeps a time zone within UTC-12 to UTC+14");
                 let clock = Rc::new(SimClock::new(time.clone(), offset));
                 let cfg = sim_config(spec);
-                let store = SimStore::new(MemStore::new(), dead.clone());
-                let disk = SimDisk::new(spec.volume, volume_id, clock.clone(), dead.clone());
+                let mut store = SimStore::new(MemStore::new(), dead.clone());
+                // One watch of the durability boundary for the device's
+                // disk and link (`BoundaryWatch`).
+                let boundary = BoundaryWatch::default();
+                boundary.attach(&mut store);
+                let mut disk = SimDisk::new(spec.volume, volume_id, clock.clone(), dead.clone());
+                disk.boundary = boundary.clone();
                 Device {
                     link: {
                         let mut link = Link::new(hearth.clone(), sc.seed, &spec.name, dead.clone());
@@ -626,6 +635,7 @@ impl<'r> World<'r> {
                         // Each request records whether the root was there
                         // when it was sent (a root that goes inside a step).
                         link.root_away = disk.root_away_flag();
+                        link.boundary = boundary;
                         link
                     },
                     disk,
@@ -926,8 +936,18 @@ impl<'r> World<'r> {
         // request, or inside a write of the database (a power cut).
         let store_cut =
             !dev.dead.get() && matches!(out, Err(EngineError::Store(StoreError::Injected)));
+        // `fault db-cut`: the store killed the process just after a commit
+        // and before its sync; a power cut, not a kill.
+        let db_cut = dev
+            .engine
+            .as_mut()
+            .is_some_and(|e| e.store_mut().take_cut());
+        if db_cut {
+            *dev.fired.entry("db-cut").or_default() += 1;
+        }
         let death = match (dev.disk.take_death(), dev.dead.get(), store_cut) {
             (Some(death), _, _) => Some(death),
+            (None, true, _) if db_cut => Some(Death::PowerCut),
             (None, true, _) => Some(Death::Kill),
             (None, false, true) => Some(Death::PowerCut),
             (None, false, false) => None,
@@ -944,6 +964,7 @@ impl<'r> World<'r> {
         let sent = dev.link.take_log();
         let i3 = dev.link.take_i3();
         let breaches = dev.disk.take_breaches();
+        let crossed = dev.disk.boundary.take();
         let misannounced = dev.link.take_misannounced();
         let replaced = dev.disk.take_replaced();
         let written = dev.disk.take_written();
@@ -1028,6 +1049,11 @@ impl<'r> World<'r> {
         self.find_engine(&name, i3);
         for b in breaches {
             self.find(Judge::World, Some(&name), found("I1", b));
+        }
+        // I11: a call to the outside made with a batch not yet durable,
+        // seen by the store's witness whether or not a cut fell there.
+        for b in crossed {
+            self.find(Judge::World, Some(&name), found("I11", b));
         }
         for (path, detail) in misannounced {
             let x = Found {
@@ -1661,8 +1687,12 @@ impl<'r> World<'r> {
             // disk does (`SimStore::power_cut`): the next start finds only
             // what a real store would have kept.
             if let Some(e) = dev.engine.as_mut() {
+                let (said, lost) = e.store_mut().power_cut(&mut dev.random);
                 line.push_str("; ");
-                line.push_str(&e.store_mut().power_cut(&mut dev.random));
+                line.push_str(&said);
+                if lost > 0 {
+                    self.report.db_cuts_losing += 1;
+                }
             }
         }
         let consistent = dev.start_again();
@@ -1687,7 +1717,9 @@ impl<'r> World<'r> {
         self.report.crashes += 1;
         let dev = &mut self.devices[d];
         dev.engine = None;
-        let store = SimStore::new(MemStore::new(), dev.dead.clone());
+        let mut store = SimStore::new(MemStore::new(), dev.dead.clone());
+        // The disk and the link share the watch: it watches the new store.
+        dev.disk.boundary.attach(&mut store);
         dev.engine = Some(Engine::new(store, dev.cfg.clone()).expect("valid settings"));
         dev.store_cut = None;
         dev.link.forget_seen();
@@ -2716,6 +2748,11 @@ impl<'r> World<'r> {
                 if let Some(e) = dev.engine.as_mut() {
                     e.store_mut().fail_writes_after(Some(*n as usize));
                     dev.store_cut = Some(*n);
+                }
+            }
+            Fault::DbCut(n) => {
+                if let Some(e) = dev.engine.as_mut() {
+                    e.store_mut().cut_after_commit(Some(*n));
                 }
             }
             Fault::DiskFull(n) => {

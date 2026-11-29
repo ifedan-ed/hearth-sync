@@ -376,6 +376,9 @@ impl Logged {
 /// The network between one device and Hearth.
 pub struct Link {
     hearth: Rc<RefCell<Hearth>>,
+    /// The device's durability boundary, checked at every request
+    /// (`crate::store::BoundaryWatch`).
+    pub boundary: crate::store::BoundaryWatch,
     /// The device's name: who Hearth holds to the epoch header (8.1).
     device: String,
     /// The `X-Hearth-Epoch` header of the request being sent, as its
@@ -446,6 +449,7 @@ impl Link {
     pub fn new(hearth: Rc<RefCell<Hearth>>, seed: u64, device: &str, dead: Rc<Cell<bool>>) -> Link {
         Link {
             hearth,
+            boundary: crate::store::BoundaryWatch::default(),
             device: device.to_owned(),
             epoch_header: None,
             faults: NetFaults::default(),
@@ -807,11 +811,24 @@ impl Link {
         r
     }
 
+    /// The durability boundary at one request: a download's read of its
+    /// entry may go ahead of the batches written since its row that names
+    /// the temporary file became durable (`BoundaryWatch::check`).
+    fn check_boundary(&self, req: &Request) {
+        let read = match req {
+            Request::Read { id, .. } => Some(id),
+            _ => None,
+        };
+        self.boundary
+            .check(None, read, || format!("the request {}", req.name()));
+    }
+
     /// Sends one request through the faults to Hearth.
     fn send(&mut self, req: &Request) -> RemoteResult<Answer> {
         if self.dead.get() {
             return Err(lost("process killed (simulated)"));
         }
+        self.check_boundary(req);
         self.requests += 1;
         let n = self.requests;
         if matches!(req, Request::Read { .. }) {

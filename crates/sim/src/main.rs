@@ -96,6 +96,10 @@ fn print_stats(label: &str, first: u64, st: &Stats) {
         "{label}: the model judged {} runs and had no words for {}; numbered faults: {} armed, {} happened",
         st.model_judged, st.model_unjudged, st.faults_armed, st.faults_fired
     );
+    println!(
+        "{label}: power cuts that took batches from the database: {} in {} runs",
+        st.db_cuts_losing, st.db_cut_runs
+    );
     for f in &st.failures {
         println!(
             "FAILED seed {} ({:?}): {}\n  {}\n  shrunk {} -> {} ops, replays exactly: {}, archived: {}",

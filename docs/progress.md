@@ -2,6 +2,36 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29, evening: core-fix 0a9dc8f merged (E50 passes); the database cut inside the window; the boundary judged at every call (sim-fix)
+
+Built against contract (o) at Hearth f6fb4f35 in the simulated Hearth;
+`CONTRACT` not moved here (the lead moves it at the merge). Engine:
+core-fix 0a9dc8f. Model: model-fix 635ae82.
+
+1. core-fix merged to 0a9dc8f (contract (o)'s tests, E50).
+   `world/c2-a-mount-on-a-home-name-is-moved-off-it` passes; E50 is off
+   known-failures.txt and marked fixed.
+2. `fault db-cut <n>`: the power is cut just after the engine's n-th
+   commit that is not yet durable (`apply_unsynced`), before its `sync`
+   (`SimStore::cut_after_commit`, played as `Death::PowerCut`). A cut at a
+   disk call never meets that window while the engine keeps its boundary
+   (every cut the corpus made found all its batches durable). The
+   generator draws it for half of its database faults, from a stream of
+   its own (`generate:db-cut`), so no other draw moved. Family
+   `world/db-cut/after-commit-<n>` (n 1 to 12, 14 to 20 by 2): a settle
+   that downloads, uploads, edits, renames and deletes, cut at each commit;
+   every cut lost at least one batch, and every content ends where the
+   people put it, on both sides, by both judges.
+3. The durability boundary judged at every call, cut or not
+   (`BoundaryWatch`): the store's witness (`MemStore::witness`) is asked
+   at every disk call and request; a call while a batch waits, other than
+   a download's step on its own temporary file or its read, is the
+   world's I11. The sets print the cuts that took batches and their runs.
+   The mutant `not-durable-before-outside` was CAUGHT OTHERWISE on 0830900
+   (one scenario, by the model's I10), before this watch; it is run again
+   with the full check.
+4. tools/__pycache__ untracked and ignored (it was committed once).
+
 ## 2026-11-29, afternoon: core-fix 279fb1b merged, the database's power cut, a restore onto a mount's name (sim-fix)
 
 Built against contract (m) at Hearth 8cf3ad8e with changelog (o) (Hearth
@@ -368,6 +398,65 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+
+## 2026-11-29 (afternoon): contract (o), E50, the million-file run (core-fix, after 279fb1b)
+
+Built against the plan and contract at Hearth f6fb4f35 (through (o));
+`CONTRACT` not moved (it moves at the merge).
+
+1. The million-file first sync started on 279fb1b (in memory, 1,000 in
+   flight) was stopped by its time limit, 14,000 s, without a result:
+   docs/performance.md, 2026-11-29 (night). The benchmark now prints its
+   progress every 200,000 steps, so a stopped run says how far it got.
+2. Contract (o), "A mount's name". The test kit's Hearth keeps it
+   (`FakeRemote::name_holder`: a create, folder, move or upload onto a
+   name a mount holds in that folder is 409 `exists` with the mount's
+   root entry), and can make data from before (o)
+   (`FakeRemote::legacy_home_folder`) and move mounts off taken names at
+   its start (`FakeRemote::move_mounts_off_taken_names`). The lead's three
+   tests, in `tests::o_mount_names`:
+   - `o_a_409_exists_naming_a_mount_root_is_listed_and_not_sent_again`:
+     the person's `Team` with a file, its `mkdir` planned, the share
+     arriving at `Team` before the request; the 409 names the share's
+     root, the folder is listed `mount_place_taken`, `make_folder` was
+     sent once and not again, nothing of the folder is on Hearth, and once
+     the person moves it away it syncs to their files and the share comes
+     down.
+   - `o_b_a_mount_whose_path_changes_is_moved_on_the_disk_with_no_download`:
+     the share's path becomes `Team (2)`; its folder moves on the disk
+     with what it holds; no read and no write is sent.
+   - `o_c_team_beside_a_mount_team_on_a_case_folding_disk_is_listed_as_r42`
+     (macOS and NTFS rules): the person's `team` stays and syncs, the
+     share is listed `name_clash`, nothing of either moves.
+   The engine needed no change for these three: what (o) says a client
+   meets was already handled (the 409 by E23's read before a repeat and
+   the ruling on E49; the path change by the mounts answer's replan; the
+   case clash by R42). How each was shown to test what it names, by
+   undoing the code it rests on: with the test kit's Hearth taking the
+   write onto the mount's name (as before (o)), (a) fails; with the
+   mounts answer not replanning a mount whose path changed, (b) fails
+   (and E50's below); with R42's clash for a holder that stays turned
+   into a wait, (c) fails. Each passes with the code as it is.
+3. E50 (simulator, `world/c2-a-mount-on-a-home-name-is-moved-off-it` on
+   sim-fix): home's own `Team` arrived while the share's root held that
+   exact name (data from before (o)); the planner made it wait for the
+   holder to leave, and a mount's root never moves by sync (5.2), so it
+   was listed `Stuck` (the planner's fault listing), its wait dropped;
+   when Hearth then moved the share to `Team (2)` nothing woke it, and it
+   stayed `Stuck`, never coming down (the world's I10 and I8). Replayed
+   on sim-fix 2615a5b before the fix: as the finding says. Now a mount's
+   root at its place holding exactly the name is a clash
+   (`Planner::check_local_target`): the home entry is listed `name_clash`
+   and looks again when the root changes; the mounts answer's new path
+   marks the root, which wakes it (`Engine::commit`'s clash wake). Test
+   `tests::o_mount_names::e50_a_mount_moved_off_a_home_name_syncs_both`
+   (three ways: both changes seen at once; home's folder seen first, then
+   the move, listed `name_clash` in between and never `Stuck`; the same
+   with a file in home's folder); it fails without the fix (shown by
+   undoing it: the second way ends with `Team` listed `Stuck`), and
+   passed before it only the first way. The simulator cannot replay it on this
+   branch's head (sim-fix does not yet build against the `Store` methods
+   of 04239cb); sim-fix's merge does that.
 
 ## 2026-11-29 (night, last): ready for the delta review (core-fix)
 

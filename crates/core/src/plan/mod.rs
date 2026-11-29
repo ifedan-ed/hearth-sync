@@ -2211,6 +2211,26 @@ impl<'a> Planner<'a> {
                 ),
             ));
         }
+        if o_name.as_deref() == Some(place.name.as_str())
+            && self.mounts.values().any(|m| m.root_node == o)
+            && self.local_place(&orec) == self.remote_place(&orec)?
+        {
+            // A mount's root at its place holds exactly this name, which
+            // Hearth gave a home entry too (data from before contract (o)).
+            // Sync never moves a mount's root (5.2), so waiting for it is
+            // waiting for ever (E50: listed `Stuck`, and never woken when
+            // Hearth then moved the mount off the name). This one is the
+            // clash, listed, and looks again when the root changes: a new
+            // path for the mount marks it.
+            return Ok(self.clash(
+                rec.node,
+                o,
+                format!(
+                    "the name is held on this device by the shared folder {:?}",
+                    o_name.unwrap_or_default()
+                ),
+            ));
+        }
         if o_name.as_deref() == Some(place.name.as_str()) {
             // The holder has exactly this name: it leaves, steps aside or
             // pairs by its own decision; unless the two (or more) wait for
