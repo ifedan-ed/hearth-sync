@@ -129,6 +129,11 @@ struct Inode {
 #[derive(Clone, Debug)]
 pub struct FakeFs {
     inodes: BTreeMap<u128, Inode>,
+    /// The bytes of every file reachable from the root, kept at every
+    /// change of a file's content and of what a folder holds (`link`,
+    /// `unlink_name`, `set_file`): the answer of `used_bytes`, which free
+    /// space is measured from at every write.
+    used: u64,
     root: u128,
     root_present: bool,
     next: u128,
@@ -198,6 +203,11 @@ pub struct FakeFs {
     /// move, as with any write. For tests of an edit that lands between
     /// the engine's look at a file and its rename to a temporary name (I2).
     pub edit_after_call: Option<(&'static str, Vec<u8>)>,
+    /// When set, every call is checked against the store's durability
+    /// (docs/core-design.md, "The durability boundary"): a call made while
+    /// a batch is not yet durable panics, unless it is a download's step on
+    /// its own temporary file whose row is durable.
+    pub durability: Option<crate::memstore::DurabilityWitness>,
 }
 
 impl FakeFs {
@@ -217,6 +227,7 @@ impl FakeFs {
         );
         FakeFs {
             inodes,
+            used: 0,
             root: 1,
             root_present: true,
             next: 2,
@@ -239,6 +250,7 @@ impl FakeFs {
             no_trash: None,
             other_volume: Vec::new(),
             edit_after_call: None,
+            durability: None,
         }
     }
 
@@ -257,8 +269,8 @@ impl FakeFs {
         };
         if let Ok(Some(i)) = self.resolve(at) {
             let t = self.now();
+            self.set_file(i, bytes);
             let n = self.inodes.get_mut(&i).expect("resolved");
-            n.content = Content::File(bytes);
             n.mtime_ns = t;
             n.ctime_ns = t;
         }
@@ -334,8 +346,8 @@ impl FakeFs {
                     if self.dir_holds(a_dir, &a_name) == Some(b_item)
                         && self.dir_holds(b_dir, &b_name) == Some(a_item)
                     {
-                        self.dir_mut(a_dir).insert(a_name, a_item);
-                        self.dir_mut(b_dir).insert(b_name, b_item);
+                        self.link(a_dir, a_name, a_item);
+                        self.link(b_dir, b_name, b_item);
                         undone += 1;
                     }
                 }
@@ -348,20 +360,20 @@ impl FakeFs {
                 } => {
                     let here = self.dir_holds(to_dir, &to_name) == Some(item);
                     if here && self.name_free(from_dir, &from_name) {
-                        self.dir_mut(to_dir).remove(&to_name);
-                        self.dir_mut(from_dir).insert(from_name, item);
+                        self.unlink_name(to_dir, &to_name);
+                        self.link(from_dir, from_name, item);
                         undone += 1;
                     }
                 }
                 Unflushed::Unlink { item, dir, name } => {
                     if self.inodes.contains_key(&item) && self.name_free(dir, &name) {
-                        self.dir_mut(dir).insert(name, item);
+                        self.link(dir, name, item);
                         undone += 1;
                     }
                 }
                 Unflushed::Made { item, dir, name } => {
                     if self.dir_holds(dir, &name) == Some(item) {
-                        self.dir_mut(dir).remove(&name);
+                        self.unlink_name(dir, &name);
                         undone += 1;
                     }
                 }
@@ -397,11 +409,24 @@ impl FakeFs {
     }
 
     /// The bytes of every file reachable from the root (an unlinked
-    /// inode holds none, as on a real volume once it is closed).
+    /// inode holds none, as on a real volume once it is closed): the
+    /// running counter, so a measure of free space costs nothing.
     #[must_use]
     pub fn used_bytes(&self) -> u64 {
+        self.used
+    }
+
+    /// `used_bytes` counted by walking every file reachable from the root,
+    /// for the test that the counter is kept right.
+    #[must_use]
+    pub fn used_bytes_walked(&self) -> u64 {
+        self.subtree_bytes(self.root)
+    }
+
+    /// The bytes of the files at and below an inode.
+    fn subtree_bytes(&self, top: u128) -> u64 {
         let mut used: u64 = 0;
-        let mut stack = vec![self.root];
+        let mut stack = vec![top];
         while let Some(i) = stack.pop() {
             match self.inodes.get(&i).map(|n| &n.content) {
                 Some(Content::File(b)) => used = used.saturating_add(b.len() as u64),
@@ -442,7 +467,24 @@ impl FakeFs {
         Ok(())
     }
 
+    /// The durability boundary, for a call on `temp` when it may be a
+    /// download's step on its temporary file (`durability`).
+    fn check_durable(&self, name: &str, temp: Option<&LocalPath>) {
+        if let Some(w) = &self.durability {
+            assert!(
+                w.allows(temp, None),
+                "the disk's `{name}` was called with a batch not yet durable ({temp:?})"
+            );
+        }
+    }
+
     fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
+        if !matches!(
+            name,
+            "stat" | "read" | "write_at" | "set_meta" | "sync_file"
+        ) {
+            self.check_durable(name, None);
+        }
         self.calls.push(name);
         if let Some((at, _)) = &self.fail_at
             && *at + 1 == self.calls.len()
@@ -531,6 +573,37 @@ impl FakeFs {
         }
     }
 
+    /// Puts `item` in folder `dir` under `name`; what was there leaves.
+    /// Every folder the fake changes is reachable, so the counter gains
+    /// what `item` holds and loses what it replaced.
+    fn link(&mut self, dir: u128, name: Vec<u8>, item: u128) {
+        if let Some(old) = self.dir_mut(dir).insert(name, item) {
+            self.used = self.used.saturating_sub(self.subtree_bytes(old));
+        }
+        self.used = self.used.saturating_add(self.subtree_bytes(item));
+    }
+
+    /// Takes `name` out of folder `dir`; the counter loses what it held.
+    fn unlink_name(&mut self, dir: u128, name: &[u8]) -> Option<u128> {
+        let item = self.dir_mut(dir).remove(name)?;
+        self.used = self.used.saturating_sub(self.subtree_bytes(item));
+        Some(item)
+    }
+
+    /// Gives the file at inode `i`, reached by a path, new bytes.
+    fn set_file(&mut self, i: u128, bytes: Vec<u8>) {
+        let Some(n) = self.inodes.get_mut(&i) else {
+            return;
+        };
+        let old = match &n.content {
+            Content::File(b) => b.len() as u64,
+            _ => 0,
+        };
+        let new = bytes.len() as u64;
+        n.content = Content::File(bytes);
+        self.used = self.used.saturating_sub(old).saturating_add(new);
+    }
+
     fn dir_mut(&mut self, d: u128) -> &mut BTreeMap<Vec<u8>, u128> {
         match &mut self.inodes.get_mut(&d).expect("a folder").content {
             Content::Dir(m) => m,
@@ -550,7 +623,7 @@ impl FakeFs {
         if matches!(self.inodes[&item].content, Content::Dir(_)) {
             return Err(FsError::Io("is a folder".into()));
         }
-        self.dir_mut(p).remove(&real);
+        self.unlink_name(p, &real);
         self.touch_dir(p);
         self.push_unflushed(Unflushed::Unlink {
             item,
@@ -586,7 +659,7 @@ impl FakeFs {
                 birth_ns: t,
             },
         );
-        self.dir_mut(p).insert(name, i);
+        self.link(p, name, i);
         self.touch_dir(p);
         Ok(i)
     }
@@ -604,8 +677,8 @@ impl FakeFs {
         match self.resolve(&path) {
             Ok(Some(i)) => {
                 let t = self.now();
+                self.set_file(i, bytes.to_vec());
                 let n = self.inodes.get_mut(&i).expect("exists");
-                n.content = Content::File(bytes.to_vec());
                 n.mtime_ns = t;
                 n.ctime_ns = t;
             }
@@ -626,8 +699,8 @@ impl FakeFs {
         let path = LocalPath::from_strs(parts);
         if let Ok(Some(i)) = self.resolve(&path) {
             let t = self.now();
+            self.set_file(i, bytes.to_vec());
             let n = self.inodes.get_mut(&i).expect("exists");
-            n.content = Content::File(bytes.to_vec());
             n.ctime_ns = t;
         }
     }
@@ -655,7 +728,7 @@ impl FakeFs {
         if let Ok((p, name)) = self.parent_of(&path)
             && let Some((real, _)) = self.lookup(p, &name)
         {
-            self.dir_mut(p).remove(&real);
+            self.unlink_name(p, &real);
             self.touch_dir(p);
         }
     }
@@ -664,7 +737,11 @@ impl FakeFs {
     /// once: the tests' power cuts are about the engine's).
     pub fn rename(&mut self, from: &[&str], to: &[&str]) {
         let pending = self.unflushed.len();
+        // The person's rename, not the engine's: not held to the engine's
+        // durability boundary.
+        let witness = self.durability.take();
         let _ = Fs::rename_noreplace(self, &LocalPath::from_strs(from), &LocalPath::from_strs(to));
+        self.durability = witness;
         self.unflushed.truncate(pending);
     }
 
@@ -693,7 +770,7 @@ impl FakeFs {
                 birth_ns: t,
             },
         );
-        self.dir_mut(p).insert(name, id);
+        self.link(p, name, id);
         self.touch_dir(p);
     }
 
@@ -825,6 +902,7 @@ impl Fs for FakeFs {
     }
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
+        self.check_durable("stat", Some(path));
         self.check_fault("stat")?;
         self.check_denied(path)?;
         match self.resolve(path) {
@@ -845,6 +923,7 @@ impl Fs for FakeFs {
     }
 
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
+        self.check_durable("read", Some(path));
         self.check_fault("read")?;
         self.check_denied(path)?;
         if self.locked.iter().any(|d| path.0.starts_with(&d.0)) {
@@ -870,6 +949,7 @@ impl Fs for FakeFs {
     }
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
+        self.check_durable("write_at", Some(path));
         self.check_fault("write_at")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let free = self.capacity.saturating_sub(self.used_bytes());
@@ -889,6 +969,7 @@ impl Fs for FakeFs {
         b[off..off + data.len()].copy_from_slice(data);
         n.mtime_ns = t;
         n.ctime_ns = t;
+        self.used = self.used.saturating_add(growth);
         Ok(())
     }
 
@@ -897,17 +978,22 @@ impl Fs for FakeFs {
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let t = self.now();
         let n = self.inodes.get_mut(&i).ok_or(FsError::NotFound)?;
+        let mut sizes = (0, 0);
         if let Content::File(b) = &mut n.content {
+            let old = b.len() as u64;
             b.resize(usize::try_from(len).unwrap_or(0), 0);
+            sizes = (old, b.len() as u64);
         }
         // A change of size is a change of content: both times move, as
         // `ftruncate(2)` moves them (review note 36).
         n.mtime_ns = t;
         n.ctime_ns = t;
+        self.used = self.used.saturating_sub(sizes.0).saturating_add(sizes.1);
         Ok(())
     }
 
     fn set_meta(&mut self, path: &LocalPath, mtime_ns: i64, exec: bool) -> FsResult<()> {
+        self.check_durable("set_meta", Some(path));
         self.check_fault("set_meta")?;
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
         let t = self.now();
@@ -919,6 +1005,7 @@ impl Fs for FakeFs {
     }
 
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.check_durable("sync_file", Some(path));
         self.check_fault("sync_file")?;
         self.resolve(path)?.ok_or(FsError::NotFound).map(|_| ())
     }
@@ -955,8 +1042,8 @@ impl Fs for FakeFs {
                 _ => None,
             });
         }
-        self.dir_mut(fp).remove(&real);
-        self.dir_mut(tp).insert(tname.clone(), i);
+        self.unlink_name(fp, &real);
+        self.link(tp, tname.clone(), i);
         self.push_unflushed(Unflushed::Rename {
             item: i,
             from_dir: fp,
@@ -985,8 +1072,8 @@ impl Fs for FakeFs {
         let (bp, bn) = self.parent_of(b)?;
         let (ar, ai) = self.lookup(ap, &an).ok_or(FsError::NotFound)?;
         let (br, bi) = self.lookup(bp, &bn).ok_or(FsError::NotFound)?;
-        self.dir_mut(ap).insert(ar.clone(), bi);
-        self.dir_mut(bp).insert(br.clone(), ai);
+        self.link(ap, ar.clone(), bi);
+        self.link(bp, br.clone(), ai);
         self.push_unflushed(Unflushed::Exchange {
             a_dir: ap,
             a_name: ar,
@@ -1027,7 +1114,7 @@ impl Fs for FakeFs {
             Content::Dir(_) => return Err(FsError::NotEmpty),
             _ => return Err(FsError::NotAFolder),
         }
-        self.dir_mut(p).remove(&real);
+        self.unlink_name(p, &real);
         self.touch_dir(p);
         self.push_unflushed(Unflushed::Unlink {
             item: i,
@@ -1069,7 +1156,7 @@ impl Fs for FakeFs {
         let file_id = self.meta_of(item).file_id;
         // Durable on return: the folder it left is flushed, which also
         // commits the engine's earlier renames into that folder.
-        self.dir_mut(p).remove(&real);
+        self.unlink_name(p, &real);
         self.touch_dir(p);
         self.flushed(p);
         self.trash.push(TrashedFile {
@@ -1087,5 +1174,57 @@ impl Fs for FakeFs {
     fn free_space(&mut self) -> FsResult<u64> {
         self.check_fault("free_space")?;
         Ok(self.capacity.saturating_sub(self.used_bytes()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FakeFs;
+    use crate::fs::Fs;
+    use crate::names::{LocalPath, VolumeRules};
+
+    /// The running count of used bytes is the walk's after every kind of
+    /// change: the person's writes and removals, the engine's creations,
+    /// writes, truncations, renames over a name, exchanges, unlinks, the
+    /// trash, and a power cut that puts renames and removals back.
+    #[test]
+    fn the_used_bytes_counter_is_the_walk() {
+        let mut fs = FakeFs::new(VolumeRules::LINUX);
+        let same = |fs: &FakeFs, what: &str| {
+            assert_eq!(fs.used_bytes(), fs.used_bytes_walked(), "after {what}");
+        };
+        let p = |s: &[&str]| LocalPath::from_strs(s);
+        fs.write(&["d", "a.txt"], b"aaaa");
+        fs.write(&["d", "b.txt"], b"bb");
+        same(&fs, "the person's writes");
+        fs.write(&["d", "a.txt"], b"a");
+        same(&fs, "a smaller content");
+        fs.create(&p(&["t"])).expect("ok");
+        fs.write_at(&p(&["t"]), 0, b"0123456789").expect("ok");
+        fs.write_at(&p(&["t"]), 4, b"xy").expect("ok");
+        same(&fs, "writes into a file");
+        fs.truncate(&p(&["t"]), 3).expect("ok");
+        same(&fs, "a truncation");
+        fs.exchange(&p(&["t"]), &p(&["d", "b.txt"])).expect("ok");
+        same(&fs, "an exchange");
+        fs.mkdir_all(&[".hearthsync", "tmp"]);
+        fs.rename_noreplace(&p(&["t"]), &p(&[".hearthsync", "tmp", "9"]))
+            .expect("ok");
+        same(&fs, "a rename");
+        fs.remove_temp(&p(&[".hearthsync", "tmp", "9"]))
+            .expect("ok");
+        same(&fs, "an unlink");
+        fs.rename(&["d"], &["moved"]);
+        same(&fs, "a folder moved with what it holds");
+        fs.power_cut();
+        same(&fs, "a power cut");
+        fs.remove(&["moved"]);
+        same(&fs, "a folder removed with what it holds");
+        fs.write(&["x", "y.txt"], b"yyy");
+        fs.rename_noreplace(&p(&["x", "y.txt"]), &p(&[".hearthsync", "tmp", "7"]))
+            .expect("ok");
+        fs.move_to_system_trash(&p(&[".hearthsync", "tmp", "7"]), &p(&["x", "y.txt"]))
+            .expect("ok");
+        same(&fs, "the trash");
     }
 }

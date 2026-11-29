@@ -1947,7 +1947,11 @@ fn c2_a_mounts_name_is_taken_in_the_folder_that_holds_it() {
         },
     };
     assert_eq!(exists_entry(h.request(&mv)), team);
-    assert_eq!(h.content_at("f.txt").as_deref(), Some(&b"one"[..]), "nothing moved");
+    assert_eq!(
+        h.content_at("f.txt").as_deref(),
+        Some(&b"one"[..]),
+        "nothing moved"
+    );
     assert_eq!(h.tag(), tag, "nothing changed");
     // The web refuses it alike.
     assert!(!h.web_mkdir("Team"));
@@ -1979,6 +1983,60 @@ fn c2_an_arriving_share_takes_the_first_free_numbered_name() {
     assert_eq!(h.state.entries[&home_team].kind, Kind::Folder);
 }
 
+/// A restore from the trash onto a name a mount now holds is not refused
+/// (changelog (o), section 4): the entry comes back beside the mount under
+/// its "restored" name, with all it held, as one upsert of its own id; the
+/// mount keeps its name. A second such restore takes the next free one. A
+/// name an entry holds still refuses the restore.
+#[test]
+fn c2_a_restore_onto_a_mounts_name_takes_its_restored_name() {
+    let mut h = Hearth::new(
+        WorldTime::new(),
+        1,
+        &[crate::scenario::MountSpec {
+            at_start: false,
+            ..crate::scenario::MountSpec::share("Team", 31, true, true)
+        }],
+    );
+    assert!(h.web_mkdir("Team"));
+    assert!(h.web_write("Team/mine.txt", b"m".to_vec(), true));
+    let id = h.at_path("Team").expect("home's folder");
+    assert!(h.web_delete("Team"));
+    assert!(h.set_share_present("Team", true));
+    assert!(
+        h.is_mount_path("Team"),
+        "the name was free: {:?}",
+        h.state.mounts
+    );
+    let seq = h.state.entries[&id].seq;
+    assert!(h.web_restore("Team"));
+    assert_eq!(
+        h.at_path("Team (restored)"),
+        Some(id),
+        "the same id, renamed"
+    );
+    assert_eq!(
+        h.content_at("Team (restored)/mine.txt").as_deref(),
+        Some(&b"m"[..])
+    );
+    assert!(h.is_mount_path("Team"), "the mount keeps its name");
+    assert!(
+        h.state.entries[&id].seq > seq,
+        "the restore is a change of its own"
+    );
+    // The next one onto the same mount's name takes the next free name,
+    // "Team (restored)" being held now.
+    let dir = h.at_path("").expect("home's root");
+    assert_eq!(h.restored_name(dir, "Team"), "Team (restored 2)");
+    assert_eq!(h.restored_name(dir, "a.txt"), "a (restored).txt");
+    // A name an entry holds refuses it, as before (o).
+    assert!(h.web_write("b.txt", b"1".to_vec(), true));
+    assert!(h.web_delete("b.txt"));
+    assert!(h.web_write("b.txt", b"2".to_vec(), true));
+    assert!(!h.web_restore("b.txt"));
+    assert_eq!(h.content_at("b.txt").as_deref(), Some(&b"2"[..]));
+}
+
 /// A mount found on a home entry's name (data made before changelog (o):
 /// `legacy_name`) is moved to the next free numbered name at Hearth's
 /// start, which a client sees as a change of the mount's path (the tag).
@@ -1991,7 +2049,10 @@ fn c2_a_mount_on_a_home_name_is_moved_off_it_at_the_start() {
     h.restart();
     assert!(h.is_mount_path("Team (2)"));
     assert_eq!(h.content_at("Team (2)/in.txt").as_deref(), Some(&b"s"[..]));
-    assert!(h.at_path("Team").is_some_and(|id| h.state.entries[&id].storage == "home:1"));
+    assert!(
+        h.at_path("Team")
+            .is_some_and(|id| h.state.entries[&id].storage == "home:1")
+    );
     assert_ne!(h.tag(), tag);
     // Once off it, a start moves nothing.
     assert_eq!(h.move_mounts_off_taken_names(), []);

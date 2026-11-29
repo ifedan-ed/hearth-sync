@@ -597,7 +597,7 @@ fn r52_recovered_follows_what_the_person_does_with_it() {
     );
     // The database lost: the file still there is recorded and listed again.
     drop(e);
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     let obs = e.observe().expect("ok");
     assert_eq!(obs.recovered.len(), 1);
@@ -613,7 +613,7 @@ fn r52_recovered_follows_what_the_person_does_with_it() {
 /// A synced world of `n` files `f0.txt`... with these settings.
 pub(super) fn many(seed: u64, n: usize, cfg: crate::config::Config) -> (World, Engine<MemStore>) {
     let mut w = World::new(seed, VolumeRules::LINUX);
-    let mut e = Engine::new(MemStore::new(), cfg).expect("valid settings");
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
     for i in 0..n {
         w.remote
             .client_write(&[format!("f{i}.txt").as_str()], format!("{i}").as_bytes());

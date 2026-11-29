@@ -417,6 +417,29 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn transfer_bytes_left(&self, kind: OpKind, state: OpState, except: OpId) -> StoreResult<u64>;
+    /// The operations on one node, lowest ids first (index `op_node`): to
+    /// ask whether a node is in flight without reading the journal.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>>;
+    /// The operations that hold a node as a member of their circle (R53),
+    /// lowest ids first, once each (index `swap_member_node`).
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read.
+    fn swaps_holding(&self, node: NodeId) -> StoreResult<Vec<OpId>>;
+    /// The earliest retry time of any operation that is after `now_ns`,
+    /// when one has one (index `op_retry`): when an idle engine is to wake
+    /// for the journal.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read.
+    fn earliest_retry_after(&self, now_ns: i64) -> StoreResult<Option<i64>>;
     /// A transfer's state.
     ///
     /// # Errors
@@ -544,7 +567,8 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn removal_approval(&self, node: NodeId) -> StoreResult<Option<Hash>>;
-    /// Applies a batch: every write or none.
+    /// Applies a batch: every write or none, durable before it returns,
+    /// and with it every batch applied before.
     ///
     /// # Errors
     ///
@@ -553,6 +577,25 @@ pub trait Store {
     /// where a test asked for a failure (`fail_writes_after`). In each case
     /// nothing of the batch is applied.
     fn apply(&mut self, batch: Batch) -> StoreResult<()>;
+    /// Applies a batch, every write or none, without waiting for it to be
+    /// durable: a crash of the process keeps it, a power cut may lose it.
+    /// What a power cut may lose is only ever a suffix of the batches
+    /// applied since the last `sync` (or durable `apply`): never part of a
+    /// batch, never a batch without the ones after it. Reads see it at
+    /// once. The engine's rule for when it may act on the world with such
+    /// batches pending is docs/core-design.md, "The durability boundary".
+    ///
+    /// # Errors
+    ///
+    /// As `apply`.
+    fn apply_unsynced(&mut self, batch: Batch) -> StoreResult<()>;
+    /// Makes every batch applied so far durable; nothing when none waits.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be flushed; the batches stay applied,
+    /// and may still be lost to a power cut.
+    fn sync(&mut self) -> StoreResult<()>;
     /// Makes the next `apply` calls fail at their `n`-th write (counting
     /// from zero, across calls) with `StoreError::Injected`, leaving the
     /// committed state as it was; `None` turns it off. For the crash tests

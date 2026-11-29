@@ -1706,15 +1706,18 @@ impl Hearth {
         let (holder, name) = write::split_last(path);
         let folder = self.at_path(holder)?;
         self.name_holder(folder, name)?;
-        let (stem, ext) = match name.rsplit_once('.') {
-            Some((a, b)) if !a.is_empty() => (a, format!(".{b}")),
-            _ => (name, String::new()),
-        };
+        let (stem, ext) = write::stem_and_ext(name);
         // A folder holds far fewer names than this, so a free one is met.
         (2u32..=u32::MAX)
             .map(|k| format!("{stem} ({k}){ext}"))
             .find(|n| self.name_holder(folder, n).is_none())
-            .map(|n| if holder.is_empty() { n } else { format!("{holder}/{n}") })
+            .map(|n| {
+                if holder.is_empty() {
+                    n
+                } else {
+                    format!("{holder}/{n}")
+                }
+            })
     }
 
     /// A mount found sitting on the name of an entry of the folder that

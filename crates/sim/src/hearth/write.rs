@@ -247,8 +247,10 @@ impl Hearth {
     /// Names compare exactly after NFC, the form a mount's name is stored
     /// in (the sync API refuses any other; the web normalises to it).
     pub(crate) fn name_holder(&self, folder: u64, name: &str) -> Option<&Ent> {
-        self.child_named(folder, name)
-            .or_else(|| self.mount_placed(folder, name).map(|m| &self.state.entries[&m.root]))
+        self.child_named(folder, name).or_else(|| {
+            self.mount_placed(folder, name)
+                .map(|m| &self.state.entries[&m.root])
+        })
     }
 
     /// The present mount placed in `folder` under `name`, if any
@@ -836,16 +838,17 @@ impl Hearth {
 
     /// The web user restores from the trash the entry that was deleted at
     /// this path (the newest, if several were). False when none is in the
-    /// trash, its folder is gone, or the name is taken again.
+    /// trash, its folder is gone, or an entry holds the name again.
+    ///
+    /// A name a mount now holds (changelog (o), section 4) does not refuse
+    /// the restore: the entry comes back beside the mount under its
+    /// "restored" name (`restored_name`), and the mount keeps its own.
     pub fn web_restore(&mut self, path: &str) -> bool {
         let (parent_path, name) = split_last(path);
         let Some(pid) = self.at_path(parent_path) else {
             return false;
         };
-        // A name a mount holds is taken too (changelog (o)). The
-        // contract has the restore take its "restored" name there; the web
-        // restore here is refused instead, as for a name an entry holds.
-        if self.name_holder(pid, name).is_some() {
+        if self.child_named(pid, name).is_some() {
             return false;
         }
         let Some(id) = self
@@ -858,8 +861,32 @@ impl Hearth {
         else {
             return false;
         };
+        if self.mount_placed(pid, name).is_some() {
+            let other = self.restored_name(pid, name);
+            if let Some(e) = self.state.entries.get_mut(&id) {
+                e.name = other;
+            }
+        }
         self.commit_restore(id);
         true
+    }
+
+    /// The name a restore takes in `folder` when `name` is a mount's there
+    /// (changelog (o)): "Team (restored)", "notes (restored).txt", or, if
+    /// that is held too, the first free of "Team (restored 2)" and on. The
+    /// contract names the rule, not the form; a client reads the name from
+    /// the feed's upsert and depends on no form. No clock in it, so a seed
+    /// gives the same name every run (I13).
+    pub(crate) fn restored_name(&self, folder: u64, name: &str) -> String {
+        let (stem, ext) = stem_and_ext(name);
+        // A folder holds far fewer names than this, so a free one is met.
+        (1u32..=u32::MAX)
+            .map(|k| match k {
+                1 => format!("{stem} (restored){ext}"),
+                _ => format!("{stem} (restored {k}){ext}"),
+            })
+            .find(|n| self.name_holder(folder, n).is_none())
+            .unwrap_or_else(|| format!("{stem} (restored){ext}"))
     }
 
     /// The web user copies a file.
@@ -1027,5 +1054,16 @@ pub(crate) fn split_last(path: &str) -> (&str, &str) {
     match path.rsplit_once('/') {
         Some((a, b)) => (a, b),
         None => ("", path),
+    }
+}
+
+/// A name split before its last dot, for the names Hearth makes beside it
+/// ("Notes.txt" gives `Notes` and `.txt`; "Team" and ".hidden" keep all
+/// in the stem): the numbered place of a mount and a restore's "restored"
+/// name put their words before the extension.
+pub(crate) fn stem_and_ext(name: &str) -> (&str, &str) {
+    match name.rsplit_once('.') {
+        Some((a, _)) if !a.is_empty() => (a, &name[a.len()..]),
+        _ => (name, ""),
     }
 }

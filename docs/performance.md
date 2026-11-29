@@ -6,6 +6,49 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-29 (night): fewer durable commits, and the whole change since dc8b88e (core-fix)
+
+How: `engine_first_sync` (crates/store/tests/budgets.rs, release, the
+capped container: 4 CPUs) on dc8b88e (the core-fix-base worktree, its own
+volume) and on 04239cb, run one after the other in one sitting on the
+shared build server, before and after alternating; the load average is
+given per run. 5,000 files in folders of 100, Hearth's listing in, the
+disk empty, run to idle; 25,117 steps every time in both columns (the run
+is deterministic and the steps are the same).
+
+| database, operations in flight | dc8b88e | 04239cb | load (before / after) |
+| --- | --- | --- | --- |
+| in memory, 1,000 | 20.66 ms a file (103.3 s) | 2.74 ms (13.7 s) | 23-43 / 43 |
+| in memory, 50 | 5.01 ms (25.1 s) | 0.98 ms (4.9 s) | 43-32 / 32-31 |
+| on disk, 1,000 | 43.20 ms (216.0 s) | 9.59 ms (48.0 s) | 31-42 / 42-35 |
+| on disk, 50 | 12.55 ms (62.8 s) | 6.87 ms (34.3 s) | 35-33 / 33-31 |
+
+Nothing is slower: every figure is 1.8 to 7.5 times faster. What each
+change brought (the earlier entry measured the first): the journal read
+by index (most of the in-memory gain at 1,000 in flight); the test kit's
+free space as a running counter (its walk of every file at every write
+grew with the tree, and was part of the "before" column); and the
+durability boundary (docs/core-design.md), which turns most per-step
+flushes into one per call to the outside: on disk the cost of durability
+per file went from about 22 ms (43.20 less 20.66) to about 6.9 ms (9.59
+less 2.74) at 1,000 in flight, and from 7.5 ms to 5.9 ms at 50.
+
+Against plan 7.9's "10,000 files of 10 KB, upload on a LAN: 60 s" (6 ms
+a file, network included): the engine's own cost now meets it with the
+database in memory (2.7 ms a file at 1,000 in flight, 1.0 ms at 50), and
+misses it with the database on disk, 9.6 ms a file at 1,000 in flight and
+6.9 ms at 50, on a server at load 30 to 43, before any network. The
+budget is not yet met for a real client: what is left on disk is one
+flush for most steps that call the outside (a download's swap, its check,
+a folder's flush), and these figures are a download, not the plan's
+upload. To be measured again on the release runners, where no other job
+runs, before the gates use it.
+
+A first sync of a million files through the engine: see the next table
+(after only; dc8b88e cannot run it in any time worth measuring, at 20.7
+ms a file in memory, more than five hours, with its test kit's walk
+growing with every file).
+
 ## 2026-11-29: the journal read by index, not whole (core-fix, after dc8b88e)
 
 How: `engine_first_sync` (5,000 files, 1,000 operations in flight, the

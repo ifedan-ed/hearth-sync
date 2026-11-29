@@ -199,6 +199,10 @@ pub struct FakeRemote {
     epochs_sent: bool,
     /// Every write's name and the epochs it carried, in order.
     pub write_epochs: Vec<(String, Epochs)>,
+    /// When set, every request is checked against the store's durability,
+    /// as `FakeFs::durability`: Hearth's read of a download's entry is the
+    /// one request allowed with a batch not yet durable.
+    pub durability: Option<crate::memstore::DurabilityWitness>,
 }
 
 fn api(status: u16, code: &str, details: Details) -> RemoteError {
@@ -263,6 +267,7 @@ impl FakeRemote {
             epoch_writes: true,
             epochs_sent: false,
             write_epochs: Vec::new(),
+            durability: None,
         };
         r.add_mount("home", "home", "home:1", "", "Maintainer");
         r
@@ -489,6 +494,14 @@ impl FakeRemote {
 
     /// Runs the fault queue for one request: Some(answer) to give instead.
     fn fault(&mut self, name: &str) -> Option<Result<(), RemoteError>> {
+        if name != "read"
+            && let Some(w) = &self.durability
+        {
+            assert!(
+                w.allows(None, None),
+                "Hearth's `{name}` was asked with a batch not yet durable"
+            );
+        }
         self.log.push(name.to_owned());
         if let Some(Fault::RefuseRequest(target, _, _) | Fault::RefuseWith(target, _, _, _)) =
             self.faults.front()
@@ -1497,6 +1510,12 @@ impl Remote for FakeRemote {
         offset: u64,
         len: u64,
     ) -> RemoteResult<ReadAnswer> {
+        if let Some(w) = &self.durability {
+            assert!(
+                w.allows(None, Some(id)),
+                "Hearth's `read` of {id} was asked with a batch not yet durable"
+            );
+        }
         if let Some(Err(e)) = self.fault("read") {
             return Err(e);
         }

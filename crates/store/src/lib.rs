@@ -12,9 +12,15 @@
 //!
 //! Why SQLite and these settings: crash safety is the property this
 //! database must not get wrong, and SQLite's own suite covers power loss at
-//! every step. A batch is one transaction; `synchronous=FULL` makes a
-//! commit durable before `apply` returns; WAL lets the app and a file
-//! provider extension read while the engine writes.
+//! every step. A batch is one transaction. `apply` commits under
+//! `synchronous=FULL`, durable before it returns; `apply_unsynced` commits
+//! under `synchronous=NORMAL`, which in WAL mode skips the flush of the log
+//! but keeps every commit whole and in order: a power cut loses at most the
+//! commits made since the log was last flushed, newest first. `sync`
+//! flushes it, by committing one row (`durable_mark`) under `FULL`; the
+//! flush is of the whole log file, so every earlier commit is durable with
+//! it. WAL lets the app and a file provider extension read while the
+//! engine writes.
 //!
 //! The constraints are the in-memory store's, one for one (the core's
 //! conformance suite runs against both and compares them on random
@@ -69,6 +75,12 @@ const STATEMENTS_KEPT: usize = 128;
 pub struct SqliteStore {
     conn: Connection,
     fail_after: Option<usize>,
+    /// The connection's `synchronous` setting now: `true` for `FULL`.
+    full: bool,
+    /// A commit was made under `NORMAL` since the log was last flushed.
+    unsynced: bool,
+    /// The value of the `durable_mark` row `sync` writes next.
+    mark: u64,
 }
 
 /// A database error in the store's terms: a refused constraint is the
@@ -125,10 +137,58 @@ impl SqliteStore {
         // step prepared most of them again (docs/performance.md,
         // 2026-11-29). A kept statement is a few kilobytes.
         conn.set_prepared_statement_cache_capacity(STATEMENTS_KEPT);
+        // Each `sync` writes a new value, so the row always changes.
+        let mark = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'durable_mark'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(sql_err)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         Ok(SqliteStore {
             conn,
             fail_after: None,
+            full: true,
+            unsynced: false,
+            mark,
         })
+    }
+
+    /// Sets `synchronous` for the next commits, when it is not already so.
+    fn set_full(&mut self, full: bool) -> StoreResult<()> {
+        if self.full != full {
+            let sql = if full {
+                "PRAGMA synchronous = FULL"
+            } else {
+                "PRAGMA synchronous = NORMAL"
+            };
+            self.conn.execute_batch(sql).map_err(sql_err)?;
+            self.full = full;
+        }
+        Ok(())
+    }
+
+    /// One batch as one transaction, committed under the setting in force.
+    fn commit_batch(&mut self, batch: &Batch) -> StoreResult<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_err)?;
+        for w in batch {
+            if let Some(n) = self.fail_after.as_mut() {
+                if *n == 0 {
+                    // Dropping the transaction rolls it back: nothing of
+                    // the batch remains, as after a crash before commit.
+                    return Err(StoreError::Injected);
+                }
+                *n -= 1;
+            }
+            Self::apply_one(&tx, w)?;
+        }
+        tx.commit().map_err(sql_err)
     }
 
     /// The schema version of the open database.
@@ -812,6 +872,41 @@ impl Store for SqliteStore {
         Ok(v)
     }
 
+    fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
+        self.op_rows(
+            &format!("SELECT {OP_COLS} FROM op INDEXED BY op_node WHERE node = ?1 ORDER BY id"),
+            [int(node.0, "id")?],
+        )
+    }
+
+    fn swaps_holding(&self, node: NodeId) -> StoreResult<Vec<OpId>> {
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT DISTINCT op FROM swap_member INDEXED BY swap_member_node
+                 WHERE node = ?1 ORDER BY op",
+            )
+            .map_err(sql_err)?;
+        let rows = st
+            .query_map([int(node.0, "id")?], |r| r.get::<_, i64>(0))
+            .map_err(sql_err)?;
+        let mut v = Vec::new();
+        for r in rows {
+            v.push(OpId(uint(r.map_err(sql_err)?, "op id")?));
+        }
+        Ok(v)
+    }
+
+    fn earliest_retry_after(&self, now_ns: i64) -> StoreResult<Option<i64>> {
+        self.conn
+            .prepare_cached(
+                "SELECT min(next_try_ns) FROM op INDEXED BY op_retry WHERE next_try_ns > ?1",
+            )
+            .map_err(sql_err)?
+            .query_row([now_ns], |r| r.get::<_, Option<i64>>(0))
+            .map_err(sql_err)
+    }
+
     fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>> {
         let mut st = self
             .conn
@@ -841,22 +936,37 @@ impl Store for SqliteStore {
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(sql_err)?;
-        for w in &batch {
-            if let Some(n) = self.fail_after.as_mut() {
-                if *n == 0 {
-                    // Dropping the transaction rolls it back: nothing of
-                    // the batch remains, as after a crash before commit.
-                    return Err(StoreError::Injected);
-                }
-                *n -= 1;
-            }
-            Self::apply_one(&tx, w)?;
+        self.set_full(true)?;
+        self.commit_batch(&batch)?;
+        // The flush of the log made every earlier commit durable too.
+        self.unsynced = false;
+        Ok(())
+    }
+
+    fn apply_unsynced(&mut self, batch: Batch) -> StoreResult<()> {
+        self.set_full(false)?;
+        self.commit_batch(&batch)?;
+        self.unsynced = true;
+        Ok(())
+    }
+
+    fn sync(&mut self) -> StoreResult<()> {
+        if !self.unsynced {
+            return Ok(());
         }
-        tx.commit().map_err(sql_err)
+        // A commit with nothing written flushes nothing, so `sync` writes
+        // one row of its own: the number of flushes so far, read by no one.
+        self.set_full(true)?;
+        self.mark = self.mark.wrapping_add(1);
+        self.conn
+            .prepare_cached(
+                "INSERT INTO meta(key, value) VALUES ('durable_mark', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .and_then(|mut st| st.execute([self.mark.to_string()]))
+            .map_err(sql_err)?;
+        self.unsynced = false;
+        Ok(())
     }
 
     fn fail_writes_after(&mut self, n: Option<usize>) {

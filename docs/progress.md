@@ -2,6 +2,42 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29, afternoon: core-fix 279fb1b merged, the database's power cut, a restore onto a mount's name (sim-fix)
+
+Built against contract (m) at Hearth 8cf3ad8e with changelog (o) (Hearth
+f6fb4f35) in the simulated Hearth, now whole; `CONTRACT` not moved.
+Engine: core-fix 279fb1b. Model: model-fix 735ee60.
+
+The three sets on this tree: named 4 of 444 failing, all listed (MR16,
+R21, MQ3, E50); quick 0 of 200; determinism 30 seeds, none differed.
+
+1. core-fix merged to 279fb1b (speed change 2). `SimStore` passes
+   through `ops_of_node`, `swaps_holding`, `earliest_retry_after`,
+   `apply_unsynced` and `sync`; a dead process neither commits nor
+   syncs. Every power cut (at a disk call, or inside a commit) now cuts
+   the database too: of the batches applied since the last `sync` a
+   random number survive, oldest first, the rest are lost
+   (`SimStore::power_cut` on `MemStore::lose_unsynced`); nothing is
+   drawn when none waits, so the seeds draw as before. Tests
+   `store::tests::a_power_cut_loses_a_suffix_of_what_was_not_synced`,
+   `a_dead_process_neither_commits_nor_syncs`. What a lost batch leaves
+   is judged by I1, I2, I3 and I11 as any other cut. In every cut the
+   corpus and 31 probes (power cuts during a download, database cuts at
+   every write 0 to 30 of a mixed settle) made, the engine had made all
+   its batches durable: the boundary holds where the simulator looks.
+2. Contract (o)'s last item: a web restore onto a mount's name takes its
+   "restored" name beside the mount ("Team (restored)", then
+   "Team (restored 2)"; the contract names the rule, not the form), its
+   id and all it held kept; onto an entry's name it is still refused.
+   `hearth::tests::c2_a_restore_onto_a_mounts_name_takes_its_restored_name`,
+   scenario `world/c2-a-restore-onto-a-mounts-name-takes-its-restored-name`
+   (passes).
+3. `cargo fmt` on the simulator (disk.rs, judge.rs, model.rs had lines
+   the check refused).
+
+Next: merge model-fix 635ae82 and what engine author 18 lands (E50); the
+final sets once both write "ready".
+
 ## 2026-11-29, morning: sim-fix is ready for review (sim-fix)
 
 Head: the commit that adds this entry. Built against contract (m) at
@@ -333,6 +369,83 @@ for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
 
+## 2026-11-29 (night, last): ready for the delta review (core-fix)
+
+Built against the plan and contract at Hearth 8cf3ad8e (through (m));
+`CONTRACT` not moved. Contract (o) (Hearth f6fb4f35, "A mount's name") is
+not built yet: see "Next" below.
+
+What changed after dc8b88e, by commit (each item is in the entries
+below with its test):
+
+- 3c4dd2e the journal read by index (entry "after dc8b88e", 1).
+- df554ef findings 2 and 14; 5a5cc69 findings 1, 3, 7; d17e1ee findings 4
+  and 8 (entry "after dc8b88e", 2 to 4).
+- 202a579 finding 5 and note 25; 4a2da3a finding 9; 145392f finding 10;
+  1789f25 finding 11; 2b9aa93 findings 12 and 13; 8bb7177 finding 15
+  (entry "(later)", 1 to 7).
+- 91a7aaf E48; b8e0308 E49; 99ac203 the regressions of 5, 12, 13 shown
+  failing before their fixes; 81d155f and c95ad0a the lead's ruling on
+  which folder becomes a mount's root; 04239cb speed change 2, the test
+  kit's free-space counter and the indexed wake and in-flight reads
+  (entry "(night)", 1 to 7).
+
+Every public change, for crates/fs, crates/remote, crates/sim, crates/cli
+and anyone implementing `Store`:
+
+- `Store`: required methods `op`, `op_count`, `count_runnable_ops`,
+  `runnable_ops`, `ops_in_states`, `transfer_bytes_left` (3c4dd2e);
+  `apply_unsynced`, `sync`, `ops_of_node`, `swaps_holding`,
+  `earliest_retry_after` (04239cb). `MemStore` has all of them, and
+  `MemStore::lose_unsynced`, `unsynced_batches`, `witness`
+  (`DurabilityWitness`).
+- `OpRow::runnable_at`; `RemoteRow::source` with `RowSource` (`Feed`,
+  `Listing`, `Answer`), schema 12, and schema 11 (indexes only): a store
+  of version 10 or 11 migrates.
+- `MetaKey::ForgottenMounts` (stored `forgotten_mounts`; no schema
+  change). The SQLite store writes one row of its own, `durable_mark`.
+- `ProblemKind::MountPlaceTaken` (`mount_place_taken`, stored code 27):
+  an exhaustive match on `ProblemKind` (the simulator's judge has two)
+  needs an arm.
+- `Fs::exchange` says it is not durable by itself (df554ef); the engine
+  flushes both folders.
+- The engine commits unsynced and makes everything durable before any
+  call to `Fs` or `Remote` but a download's own temporary file
+  (docs/core-design.md, "The durability boundary"), before a host call
+  that commits returns, and when a step answers idle or paused.
+- The test kit (feature `testkit`): `FakeFs::durability`,
+  `FakeRemote::durability`, `FakeFs::trash_answer_lost`,
+  `FakeFs::used_bytes_walked`, `FakeMount::prompt`,
+  `FakeRemote::new_storage_epoch`; `FakeFs::used_bytes` is a counter;
+  the disk undoes an unflushed rename or exchange at a power cut.
+- Nothing in crates/remote's or crates/fs's traits changed shape.
+
+Decisions left to the owner:
+
+- After a lost database a share's folder that still holds files is
+  listed `mount_place_taken` rather than resynced by content, until the
+  person moves it away (docs/decisions.md, 2026-11-29). Nothing is lost.
+- Plan 7.9's "10,000 files of 10 KB in 60 s" is met by the engine with
+  the database in memory and missed on disk (9.6 ms a file on a loaded
+  server, before the network): docs/performance.md, 2026-11-29 (night).
+  What would bring it in is fewer flushes per call out (one per batch of
+  calls), a change to the boundary that needs its own ruling.
+- The planning pass still reads the journal whole (it needs all of it).
+
+The proof on 04239cb: the core's 397 tests and the store's suite, crash
+test included (kill-and-restart tests among the core's), fmt and clippy
+as CI runs them (pedantic in core and store): all pass. The 28
+properties and their regressions at PROPTEST_CASES=20000 (release, the
+power-cut property among them): all pass, 113 s.
+
+Next, in this order: contract (o) (the lead's three named tests: a 409
+`exists` naming a mount root listed `mount_place_taken` and not sent
+again; a mount whose path the mounts answer changes, the folder moved
+with no download; `team` beside `Team` on a case-folding volume, R42),
+with E50 from the simulator (crates/sim/scenarios/world/c2-a-mount-on-a-
+home-name-is-moved-off-it.txt on sim-fix), then `CONTRACT` to f6fb4f35
+at the merge.
+
 ## 2026-11-29 (night): E48, E49, the checks left open, speed change 2 (core-fix, after 8bb7177)
 
 Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
@@ -415,6 +528,68 @@ Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
      folder, so a share's folder still holding files is listed rather than
      resynced by content until the person moves it away (nothing is
      lost).
+5. Speed change 2: fewer durable commits (docs/core-design.md, "The
+   durability boundary", which says the rule and why it keeps I11).
+   Items 5 to 7 are one commit: the test kit's disk carries the
+   boundary's check and the counter in the same calls, and the store's
+   new reads came with the new writes.
+   - `Store::apply_unsynced` (a batch whole, not yet durable: a power cut
+     loses only a suffix of those since the last flush) and `Store::sync`
+     (everything durable). SQLite commits the first under
+     `synchronous=NORMAL` and flushes the log in `sync` by a commit of its
+     own row under `FULL` (`durable_mark`, read by no one; no schema
+     change). `MemStore` keeps the undo lists of the batches since the last
+     `sync`; `MemStore::lose_unsynced(keep)` is the power cut.
+   - The engine commits every batch unsynced and makes everything durable
+     before any call to the outside (`Engine::outside`, engine/durable.rs),
+     the one exception a download's step on its own temporary file once
+     its row naming the file is durable (`Engine::outside_for_temp`); the
+     person's and host's calls that commit are durable before they
+     return, and so is everything when a step answers idle or paused; a
+     new engine counts the store as not durable until its first call out.
+   - The test kit checks the rule from outside the engine: the store's
+     witness (`MemStore::witness`, `DurabilityWitness`) is held by the
+     test kit's disk and Hearth (`FakeFs::durability`,
+     `FakeRemote::durability`), which fail the test on any call made with
+     a batch pending, but rule 2's. Every core test runs with it
+     (`tests::setup`, `tests::new_store` for a lost database). Mutant: with
+     `Engine::outside` not syncing, 30 of the r52 and power-cut tests fail
+     on it.
+   - Tests: `props::random_changes_with_power_cuts_lose_nothing` (power
+     cuts of the disk and of a random suffix of the unsynced batches at up
+     to three random steps; I1, I4, I5 after every step, I3 on every
+     planned write, convergence and nothing lost at the end);
+     `memstore::tests::a_power_cut_loses_a_suffix_of_the_unsynced_batches`;
+     the conformance suite's random batches now go in durable or not, with
+     syncs between (both stores, compared with the reference); the crash
+     test kills a writer of unsynced batches too.
+   - For crates/sim, crates/fs, crates/cli and anyone implementing
+     `Store`: `apply_unsynced` and `sync` are required. A host that wants
+     its power cuts to lose what a real one would calls
+     `MemStore::lose_unsynced`; a simulator that does nothing keeps the
+     old meaning (a cut loses nothing committed).
+6. Item 4: the test kit's free space. `FakeFs::used_bytes` walked every
+   file at each call (each write of a download asks for free space), so
+   a first sync of n files cost n times the tree. It is now a running
+   counter kept at every change of a file's content and of what a folder
+   holds (`FakeFs::link`, `unlink_name`, `set_file`, write and truncate),
+   with the walk kept as `used_bytes_walked`. Tests
+   `testkit::fs::tests::the_used_bytes_counter_is_the_walk` (every kind
+   of change, a power cut among them) and the power-cut property, which
+   compares the two after every step.
+7. The remaining whole-journal reads, indexed where a step makes them
+   often: an idle engine's next wake (`Engine::next_wake`: the earliest
+   retry after now, `Store::earliest_retry_after`, index `op_retry`, and
+   each hash mismatch's node, `Store::ops_of_node`, index `op_node`) and
+   the three answers that asked whether one node was in flight
+   (`Engine::in_flight`: `ops_of_node` and `Store::swaps_holding`, index
+   `swap_member_node`). New `Store` methods `ops_of_node`,
+   `swaps_holding`, `earliest_retry_after`, in both stores and the
+   conformance suite. Still whole: the planning pass (it needs every node
+   in flight, every name an operation is about to take and every
+   creation's possible echo, which is the journal), and the rare reads at
+   a start, a resync, a replaced root, a clock set back, a scan's moving
+   names and a folder's delete on Hearth.
 
 ## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
 

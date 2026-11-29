@@ -2357,7 +2357,11 @@ mod tests {
                 // Whole: each name holds one of the two, never the same.
                 assert_ne!(d.content(&p("x/f")), d.content(&p("y/f")), "whole");
             } else {
-                assert_ne!(d.exists(&p("x/f")), d.exists(&p("y/f")), "at one name, whole");
+                assert_ne!(
+                    d.exists(&p("x/f")),
+                    d.exists(&p("y/f")),
+                    "at one name, whole"
+                );
             }
             d.content(&p("y/f")).as_deref() == Some(&b"content"[..])
         };
@@ -2369,7 +2373,10 @@ mod tests {
                     undone[i] |= !moved(exchange, flush, seed);
                 }
             }
-            assert_eq!(undone, [true; 3], "exchange {exchange}: some cut undoes it unless both are flushed");
+            assert_eq!(
+                undone, [true; 3],
+                "exchange {exchange}: some cut undoes it unless both are flushed"
+            );
         }
     }
 

@@ -99,7 +99,7 @@ fn r42_clash_rename_lost_db() {
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
     drop(e);
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::WINDOWS)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::WINDOWS)).expect("ok");
     let start = w.remote.log.len();
     settle(&mut w, &mut e);
     let asked = w.remote.busy_requests_since(start);

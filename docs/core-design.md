@@ -100,7 +100,8 @@ Test: `props::regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it`
 ## The step
 
 `Engine::step` does one unit of work and commits what it learned before
-returning: a request to Hearth, a folder read, a file hashed, a planning
+returning (durable as "The durability boundary" below says): a request
+to Hearth, a folder read, a file hashed, a planning
 pass, or one durable step of one operation. Nothing runs between steps,
 so a simulated crash is simply dropping the engine between two calls.
 
@@ -488,19 +489,78 @@ Hearth, woken by its holder's change as `MarkDirty`).
 
 ## The store
 
-One `apply` per batch, all or nothing. The SQLite store runs a batch as
-one IMMEDIATE transaction with `synchronous=FULL`; `MemStore` keeps an
-undo list and replays it backwards on failure. Both refuse the same
-writes (a duplicate name key in a folder, a remote id on two nodes, a
-node removed while an operation or a child holds it), which the
-conformance suite checks on random batches against each other.
+One batch, all or nothing. The SQLite store runs a batch as one
+IMMEDIATE transaction; `MemStore` keeps an undo list and replays it
+backwards on failure. Both refuse the same writes (a duplicate name key
+in a folder, a remote id on two nodes, a node removed while an operation
+or a child holds it), which the conformance suite checks on random
+batches against each other.
+
+`apply` is durable before it returns, and with it every batch before
+(SQLite: the commit under `synchronous=FULL` flushes the whole write-ahead
+log). `apply_unsynced` is not: SQLite commits it under `synchronous=
+NORMAL`, which in WAL mode keeps each commit whole and in order but does
+not flush the log, so a power cut loses a suffix of the commits since the
+last flush, never part of one; `sync` flushes the log (it commits one row
+of its own under `FULL`, since a commit that writes nothing flushes
+nothing). `MemStore` plays the same: the undo lists of the batches since
+the last `sync` are kept, and `MemStore::lose_unsynced(keep)` is the power
+cut, keeping the first `keep` of them and undoing the rest newest first.
+
+### The durability boundary
+
+The engine commits every batch with `apply_unsynced` (`Engine::commit`)
+and makes them durable at one boundary (engine/durable.rs):
+
+1. Before any call to the outside, the disk or Hearth, every batch
+   committed so far is durable (`Engine::outside`, the one way engine code
+   reaches `env.fs` and `env.remote`; free helpers that take the world are
+   handed it by their caller through it).
+2. The one exception: the calls of a download's step on its own temporary
+   file, Hearth's read of the range, the write into the file, the hash
+   read of it, its times, its flush and the look at it
+   (`Engine::outside_for_temp`), go ahead with batches pending once that
+   operation's row naming the file (`Transferring` or `Verified`) is
+   durable. Only that row knows the file; whatever a cut leaves the row
+   saying (fewer bytes done, `Transferring` for `Verified`), the next
+   step resumes or reads the file again and checks its hash before it is
+   visible (I4, I5), and the download's own row being durable keeps the
+   file from being found as an orphan (`recovered`).
+3. A call of the person or the host that commits (select, unselect,
+   approve, confirm a new instance or a replaced root, keep in my files,
+   remove without trash) is durable before it returns, and so is
+   everything when a step answers idle or paused: the host may sleep or
+   stop for long.
+4. A new engine starts with everything counted as not yet durable: an
+   earlier life's last commits may still be in the system's buffers.
+
+Why this keeps I11: a power cut takes away only batches committed after
+the last call to the outside (but for rule 2's own file). The state the
+next start finds is one the engine was in before that call, with the
+world as the engine had left it then, which is the state every step
+already had to recover from when each batch was durable at once:
+`Swapping` is durable before the rename, a removal's temporary name
+before the move to it, an upload's session before its chunks, because
+each of those is followed by a call to the outside. What is lost is work
+that left no mark outside, done again.
+
+How it is checked: the test kit's disk and Hearth ask the store's witness
+(`MemStore::witness`, `FakeFs::durability`, `FakeRemote::durability`) at
+every call whether a batch waits, and fail the test when one does outside
+rule 2; every core test runs so. The property
+`random_changes_with_power_cuts_lose_nothing` cuts the power (the disk's
+unflushed changes and the store's unsynced batches, a random suffix) at
+random steps and checks I1 to I5 and convergence after each.
 
 No read a step makes decodes the whole journal (docs/performance.md,
 2026-11-29): the next operation is counted and fetched by position from
 the store's index of retry times (`count_runnable_ops`, `runnable_ops`;
 `engine/choose.rs` applies the engine's own holds when any is in force),
-R24's window asks for its two states only (`ops_in_states`), and the
-planner's budget is a count. The order is the journal's, by id, in both
+R24's window asks for its two states only (`ops_in_states`), the
+planner's budget is a count, an idle engine's next wake asks for the
+earliest retry after now (`earliest_retry_after`), and whether one node is
+in flight is two indexed reads (`ops_of_node`, `swaps_holding`). The
+planning pass still reads the journal whole: it needs all of it. The order is the journal's, by id, in both
 stores, so the scheduler's choice, and with it every simulated run, is
 what it was when the whole journal was read (I13).
 

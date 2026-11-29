@@ -1,0 +1,30 @@
+# Contract (o), section 4, "A mount's name" (the simulator's C2): a
+# restore from the trash onto a name a mount holds takes its "restored"
+# name instead of being refused. Lap syncs home's folder "Team"; the web
+# deletes it; a share meant for "Team" then arrives at "Team", free now;
+# the web restores home's "Team" from the trash, and it comes back beside
+# the share under its restored name. Lap brings the share down at "Team"
+# and home's folder back at "Team (restored)", with what it held.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no
+---
+web mkdir "Team"
+web create "Team/mine.txt" c1
+settle
+expect device "Lap" "Team/mine.txt" file c1
+web delete "Team"
+settle
+expect device "Lap" "Team" absent
+admin share-arrive "Team"
+run 0
+web create "Team/theirs.txt" c2
+settle
+web restore "Team"
+settle
+expect hearth "Team/theirs.txt" file c2
+expect hearth "Team (restored)/mine.txt" file c1
+expect device "Lap" "Team/theirs.txt" file c2
+expect device "Lap" "Team (restored)/mine.txt" file c1
+expect lists-nothing "Lap"

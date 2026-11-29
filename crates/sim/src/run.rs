@@ -1085,7 +1085,9 @@ impl<'r> World<'r> {
         for (i, (owner, l)) in sequence.into_iter().enumerate() {
             if root_went && !root_recorded && l.root_away {
                 root_recorded = true;
-                self.record(SimEvent::RootWent { device: name.clone() });
+                self.record(SimEvent::RootWent {
+                    device: name.clone(),
+                });
             }
             if l.name == RESTORE_FOUND
                 && let Some(after) = l.after.clone()
@@ -1112,7 +1114,9 @@ impl<'r> World<'r> {
             });
         }
         if root_went && !root_recorded {
-            self.record(SimEvent::RootWent { device: name.clone() });
+            self.record(SimEvent::RootWent {
+                device: name.clone(),
+            });
         }
         // Whether a request's record closed the step (showed what it did).
         let closed_by_request = !logged.is_empty() && (!root_went || any_after_root);
@@ -1653,6 +1657,13 @@ impl<'r> World<'r> {
         if death == Death::PowerCut {
             line.push_str("; ");
             line.push_str(&dev.disk.power_cut(&mut dev.random));
+            // The database loses what it had not made durable, as the
+            // disk does (`SimStore::power_cut`): the next start finds only
+            // what a real store would have kept.
+            if let Some(e) = dev.engine.as_mut() {
+                line.push_str("; ");
+                line.push_str(&e.store_mut().power_cut(&mut dev.random));
+            }
         }
         let consistent = dev.start_again();
         let name = dev.spec.name.clone();

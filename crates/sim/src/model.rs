@@ -1584,7 +1584,10 @@ mod tests {
         );
         let went: Vec<usize> = (0..trace.steps.len())
             .filter(|&i| {
-                trace.before(i).device("Lap").is_some_and(|b| b.root == mt::RootState::Present)
+                trace
+                    .before(i)
+                    .device("Lap")
+                    .is_some_and(|b| b.root == mt::RootState::Present)
                     && trace.steps[i]
                         .after
                         .device("Lap")
@@ -1627,8 +1630,14 @@ mod tests {
             .iter()
             .find(|s| matches!(&s.event, mt::Event::Engine { device, .. } if device == "Lap"))
             .expect("a later step of the engine");
-        assert!(!next.after.devices["Lap"].temporary.contains("c2"), "shown once");
-        assert_eq!(hearth_sync_model::check::check_edit_under_temporary(&trace), []);
+        assert!(
+            !next.after.devices["Lap"].temporary.contains("c2"),
+            "shown once"
+        );
+        assert_eq!(
+            hearth_sync_model::check::check_edit_under_temporary(&trace),
+            []
+        );
     }
 
     /// Hearth's tree carries every entry's id, and at the settled point a

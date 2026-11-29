@@ -296,7 +296,7 @@ impl<S: Store> Engine<S> {
     // Every case of the mounts answer (4, R6, R22 part 5, R31) in one place.
     #[allow(clippy::too_many_lines)]
     fn refresh_mounts(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
-        let ans = match env.remote.mounts() {
+        let ans = match self.outside(env)?.remote.mounts() {
             Ok(a) => a,
             Err(e) => {
                 self.remote_unreachable(env, &e);
@@ -669,7 +669,7 @@ impl<S: Store> Engine<S> {
                 op.state = OpState::Aborting;
                 op.next_try_ns = None;
                 batch.push(Write::PutOp(op));
-            } else if !Self::downloaded_temp_cleared(env, &op) {
+            } else if !Self::downloaded_temp_cleared(self.outside(env)?, &op) {
                 // Not yet swapped in: its temp file holds only bytes Hearth
                 // has, and the operation stays until its removal is
                 // durable (E29).
@@ -780,7 +780,11 @@ impl<S: Store> Engine<S> {
             return Ok(());
         };
         let limit = self.page_limit();
-        let page = match env.remote.tree(&m.id, None, listing.page.as_deref(), limit) {
+        let page = match self
+            .outside(env)?
+            .remote
+            .tree(&m.id, None, listing.page.as_deref(), limit)
+        {
             Ok(p) => p,
             Err(e) => {
                 if matches!(e.code(), Some(ErrorCode::PageInvalid)) {
@@ -924,10 +928,12 @@ impl<S: Store> Engine<S> {
             return self.commit(vec![done]);
         };
         let limit = self.page_limit();
-        let ans = match env
-            .remote
-            .tree(&f.mount, Some(&f.folder), f.page.as_deref(), limit)
-        {
+        let ans = match self.outside(env)?.remote.tree(
+            &f.mount,
+            Some(&f.folder),
+            f.page.as_deref(),
+            limit,
+        ) {
             Ok(a) => a,
             Err(e) => {
                 return match e.code() {
@@ -1017,7 +1023,7 @@ impl<S: Store> Engine<S> {
         self.ids.changed = true;
         let round = self.ids.round;
         let limit = self.page_limit();
-        let page = match env.remote.changes(&m.id, &cursor, limit) {
+        let page = match self.outside(env)?.remote.changes(&m.id, &cursor, limit) {
             Ok(p) => p,
             Err(RemoteError::Api(a)) if a.code == ErrorCode::CursorExpired => {
                 // 6.8. `retention`: the server's past is this device's;
@@ -1607,6 +1613,7 @@ impl<S: Store> Engine<S> {
         if cursors.is_empty() {
             return Ok(WaitOutcome::NotAsked);
         }
+        self.make_durable()?;
         if let Some(p) = self.send_acks(env, &cursors, now) {
             return Ok(WaitOutcome::Paused(p));
         }
@@ -1615,7 +1622,7 @@ impl<S: Store> Engine<S> {
             .hello
             .as_ref()
             .map_or(wait_s, |h| wait_s.min(h.limits.wait_max));
-        match env.remote.wait(&cursors, &tag, wait) {
+        match self.outside(env)?.remote.wait(&cursors, &tag, wait) {
             Ok(a) => {
                 self.remote_ok();
                 let news = !a.changed.is_empty() || a.mounts_changed;

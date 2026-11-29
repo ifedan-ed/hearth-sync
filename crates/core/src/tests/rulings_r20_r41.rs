@@ -492,7 +492,7 @@ fn r22_a_finish_answered_with_the_id_of_another_entry_held_from_the_feed_is_not_
     c.chunk_size = 4;
     c.range_size = 4;
     c.ignore.push("*.log".into());
-    let mut e = Engine::new(MemStore::new(), c).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), c).expect("ok");
     w.remote.client_write(&["other.log"], b"another file");
     settle(&mut w, &mut e);
     let other = w.remote.id_at(&["other.log"]).expect("there");
@@ -1014,7 +1014,7 @@ fn r24_a_crash_in_the_window_and_a_lost_database_hold_the_edit() {
     assert!(w.fs.fail_at.is_none(), "the cut fell inside the window");
     assert!(!edit_visible(&w), "the edit is under the temporary name");
     drop(e);
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert!(kept_by_the_engine(&w, b"local edit"));
     assert!(kinds(&e).contains(&ProblemKind::Recovered));
@@ -1228,7 +1228,7 @@ fn sessions(seed: u64) -> (World, Engine<MemStore>) {
     c.small_file_max = 8;
     c.chunk_size = 4;
     c.range_size = 4;
-    let e = Engine::new(MemStore::new(), c).expect("ok");
+    let e = Engine::new(new_store(&mut w), c).expect("ok");
     (w, e)
 }
 
@@ -1869,7 +1869,7 @@ fn e7_two_names_on_hearth_that_fold_to_one_here_list_a_clash() {
         // A disk that keeps names as bytes, under an engine told the
         // volume folds case: the disk refuses nothing the engine tries.
         let mut w = World::new(314, VolumeRules::LINUX);
-        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::MACOS)).expect("ok");
+        let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::MACOS)).expect("ok");
         w.remote.client_write(&["d1", a], b"one");
         w.remote.client_write(&["d1", b], b"two");
         for _ in 0..BOUND {
@@ -2500,7 +2500,7 @@ fn e44_a_share_that_leaves_before_its_folder_is_read_is_listed_at_its_folder() {
     let (mut w, mut e) = with_share(4401, VolumeRules::LINUX);
     w.remote.client_write(&["Team", "f"], b"shared");
     settle(&mut w, &mut e);
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     // Step until the share is known as a mount, before its folder is read.
     for _ in 0..BOUND {
         if obs(&e).mounts.iter().any(|m| m.id.0 == "share:1") {

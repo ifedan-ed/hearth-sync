@@ -745,7 +745,7 @@ impl<S: Store> Engine<S> {
                     op.next_try_ns = None;
                     return self.commit(vec![Write::PutOp(op)]);
                 }
-                if !Self::downloaded_temp_cleared(env, &op) {
+                if !Self::downloaded_temp_cleared(self.outside(env)?, &op) {
                     // E29: the operation stays until its temp file's
                     // removal is durable; the listing follows it.
                     self.after_abort.insert(op.id, (kind, why));
@@ -760,7 +760,8 @@ impl<S: Store> Engine<S> {
                 // E29: a download's temp file is removed durably before
                 // the operation leaves the journal; until then it stays,
                 // clearing its temp file (`step_clear_temp`).
-                let keeps_temp = !has_session(&op) && !Self::downloaded_temp_cleared(env, &op);
+                let keeps_temp =
+                    !has_session(&op) && !Self::downloaded_temp_cleared(self.outside(env)?, &op);
                 if f.not_found {
                     // Rule 8: a 404 removes nothing. The feed is read first
                     // and must explain it.
@@ -888,7 +889,7 @@ impl<S: Store> Engine<S> {
             }
             return Ok(true);
         };
-        let info = match env.remote.entry(&id) {
+        let info = match self.outside(env)?.remote.entry(&id) {
             Ok(i) => i,
             Err(e) => {
                 // A 404 is the feed's to explain (rule 8); the hold stays.
@@ -987,7 +988,7 @@ impl<S: Store> Engine<S> {
     /// through the feed like anyone's write.
     fn step_abort(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<()> {
         let session = self.session_id(&op)?;
-        if let Err(e) = env.remote.upload_abort(&session) {
+        if let Err(e) = self.outside(env)?.remote.upload_abort(&session) {
             match classify_remote(&e) {
                 Failure::Retry { after_s } => {
                     op.attempt = op.attempt.saturating_add(1);
@@ -1054,7 +1055,7 @@ impl<S: Store> Engine<S> {
     /// (I6); any other refusal of the disk is tried again after the
     /// backoff, the operation kept.
     fn step_clear_temp(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
-        if let Err(e) = remove_temp_durably(env, &layout::temp_for(op.id)) {
+        if let Err(e) = remove_temp_durably(self.outside(env)?, &layout::temp_for(op.id)) {
             if let Failure::Stop(r) = classify_fs(&e) {
                 self.stop(r);
                 return Ok(());
@@ -1127,14 +1128,14 @@ impl<S: Store> Engine<S> {
     /// takes it to `.hearthsync/recovered/` (R24 (e), `adopt_orphan_temps`).
     fn clear_window_temp(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<bool> {
         let temp = layout::temp_for(op.id);
-        let meta = match env.fs.stat(&temp) {
+        let meta = match self.outside(env)?.fs.stat(&temp) {
             Ok(None) => return Ok(true),
             Ok(Some(m)) => m,
             Err(_) => return Ok(false),
         };
         let downloaded = self.store.transfer(op.id)?.and_then(|t| t.new_file_id);
         if op.kind == OpKind::Download && downloaded == Some(meta.file_id) {
-            return Ok(remove_temp_durably(env, &temp).is_ok());
+            return Ok(remove_temp_durably(self.outside(env)?, &temp).is_ok());
         }
         Ok(false)
     }
@@ -1368,7 +1369,7 @@ impl<S: Store> Engine<S> {
         };
         if o == op.node
             || !crate::plan::comes_down_beside(&holder, &hearth, name, &mount, &self.cfg.volume)
-            || self.nodes_in_flight(&self.store.ops()?)?.contains(&o)
+            || self.in_flight(o)?
         {
             return Ok(None);
         }
@@ -1501,9 +1502,7 @@ impl<S: Store> Engine<S> {
             let Some(orec) = self.store.node(o)? else {
                 return Ok(false);
             };
-            let echo = orec.local.is_none()
-                && orec.synced.is_none()
-                && !self.nodes_in_flight(&self.store.ops()?)?.contains(&o);
+            let echo = orec.local.is_none() && orec.synced.is_none() && !self.in_flight(o)?;
             let Some(orow) = orec.remote.filter(|_| echo) else {
                 return Ok(false);
             };
@@ -1605,12 +1604,12 @@ impl<S: Store> Engine<S> {
     /// and starting again in step for ever. The cost is a look at the
     /// journal's transfers, once per download begun.
     fn no_room_for(
-        &self,
+        &mut self,
         env: &mut Env<'_>,
         op: crate::ids::OpId,
         size: u64,
     ) -> EngineResult<Option<String>> {
-        let free = match env.fs.free_space() {
+        let free = match self.outside(env)?.fs.free_space() {
             Ok(f) => f,
             Err(e) => {
                 return Ok(Some(format!(
@@ -1659,7 +1658,8 @@ impl<S: Store> Engine<S> {
             return Ok(());
         }
         waiting.sort_by_key(|p| (p.first_ns, p.subject.clone()));
-        let mut room = env
+        let mut room = self
+            .outside(env)?
             .fs
             .free_space()
             .unwrap_or(0)
@@ -1749,7 +1749,7 @@ impl<S: Store> Engine<S> {
                 if let Some(why) = self.no_room_for(env, op.id, r.size)? {
                     return fail(Fail::new(Failure::WaitForChange(ProblemKind::NoSpace, why)));
                 }
-                match env.fs.create(&temp) {
+                match self.outside(env)?.fs.create(&temp) {
                     Ok(()) => {}
                     Err(FsError::Exists) => {
                         // Finding 10: a file already under this operation's
@@ -1782,13 +1782,21 @@ impl<S: Store> Engine<S> {
                 ]))
             }
             OpState::Transferring => {
+                // Every call of this step is on the download's own
+                // temporary file, or Hearth's read into it: the durability
+                // boundary's one exception (`durable`), once the row that
+                // names the file is durable.
                 let Some(mut t) = self.store.transfer(op.id)? else {
                     op.state = OpState::Planned;
                     return Ok(Outcome::Continue(vec![Write::PutOp(op)]));
                 };
                 if t.done < t.total {
                     let len = t.chunk_size.min(t.total - t.done);
-                    let ans = match env.remote.read(&r.id, &etag, t.done, len) {
+                    let ans = match self
+                        .outside_for_temp(env, op.id)?
+                        .remote
+                        .read(&r.id, &etag, t.done, len)
+                    {
                         Ok(a) => a,
                         Err(e) => return fail(Fail::remote(&e)),
                     };
@@ -1796,14 +1804,23 @@ impl<S: Store> Engine<S> {
                         // A short body: the connection was cut (7).
                         return fail(Fail::new(Failure::Retry { after_s: None }));
                     }
-                    if let Err(e) = env.fs.write_at(&temp, t.done, &ans.bytes) {
+                    if let Err(e) = self
+                        .outside_for_temp(env, op.id)?
+                        .fs
+                        .write_at(&temp, t.done, &ans.bytes)
+                    {
                         return fail(Fail::fs(&e));
                     }
                     t.done += len;
                     return Ok(Outcome::Continue(vec![Write::PutTransfer(t)]));
                 }
                 // Whole: verify before anything is visible (I5).
-                let got = match read_hash(env, &temp, t.total, self.cfg.range_size) {
+                let got = match read_hash(
+                    self.outside_for_temp(env, op.id)?,
+                    &temp,
+                    t.total,
+                    self.cfg.range_size,
+                ) {
                     Ok(h) => h,
                     Err(e) => return fail(Fail::fs(&e)),
                 };
@@ -1821,13 +1838,17 @@ impl<S: Store> Engine<S> {
                 }
                 let now = env.clock.now_ns();
                 let mtime_ns = hearth_mtime_ns(r.mtime_us, now);
-                if let Err(e) = env.fs.set_meta(&temp, mtime_ns, r.exec) {
+                if let Err(e) = self
+                    .outside_for_temp(env, op.id)?
+                    .fs
+                    .set_meta(&temp, mtime_ns, r.exec)
+                {
                     return fail(Fail::fs(&e));
                 }
-                if let Err(e) = env.fs.sync_file(&temp) {
+                if let Err(e) = self.outside_for_temp(env, op.id)?.fs.sync_file(&temp) {
                     return fail(Fail::fs(&e));
                 }
-                let m = match env.fs.stat(&temp) {
+                let m = match self.outside_for_temp(env, op.id)?.fs.stat(&temp) {
                     Ok(Some(m)) if m.size == t.total => m,
                     Ok(_) => return fail(Fail::new(Failure::Retry { after_s: None })),
                     Err(e) => return fail(Fail::fs(&e)),
@@ -1876,8 +1897,20 @@ impl<S: Store> Engine<S> {
             let Some(target) = target else {
                 return fail(Fail::replan());
             };
-            let at_target = env.fs.stat(&target).ok().flatten().map(|m| m.file_id);
-            let at_temp = env.fs.stat(&temp).ok().flatten().map(|m| m.file_id);
+            let at_target = self
+                .outside(env)?
+                .fs
+                .stat(&target)
+                .ok()
+                .flatten()
+                .map(|m| m.file_id);
+            let at_temp = self
+                .outside(env)?
+                .fs
+                .stat(&temp)
+                .ok()
+                .flatten()
+                .map(|m| m.file_id);
             if at_target.is_some() && at_target == t.new_file_id {
                 if op.target_name.is_some() {
                     return self.download_new_done(env, &op, rec, &target);
@@ -1911,7 +1944,7 @@ impl<S: Store> Engine<S> {
         let Some(target) = target else {
             return fail(Fail::replan());
         };
-        let now = match env.fs.stat(&target) {
+        let now = match self.outside(env)?.fs.stat(&target) {
             Ok(m) => m,
             Err(e) => return fail(Fail::fs(&e)),
         };
@@ -1932,13 +1965,13 @@ impl<S: Store> Engine<S> {
         op.state = OpState::Swapping;
         self.commit(vec![Write::PutOp(op.clone())])?;
         if creating {
-            match env.fs.rename_noreplace(&temp, &target) {
+            match self.outside(env)?.fs.rename_noreplace(&temp, &target) {
                 Ok(()) => self.download_new_done(env, &op, rec, &target),
                 Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
                 Err(e) => fail(Fail::fs(&e)),
             }
         } else {
-            match env.fs.exchange(&temp, &target) {
+            match self.outside(env)?.fs.exchange(&temp, &target) {
                 Ok(()) => {
                     // The exchange is durable before it is recorded
                     // (finding 2): a power cut could otherwise undo it
@@ -1947,7 +1980,7 @@ impl<S: Store> Engine<S> {
                     // for the replaced file. Should the flush fail, the
                     // journal still says `Swapping`, whose step asks the
                     // file ids where each file is.
-                    if let Err(e) = flush_rename(env, &temp, &target) {
+                    if let Err(e) = flush_rename(self.outside(env)?, &temp, &target) {
                         return fail(Fail::fs(&e));
                     }
                     // R24 (b): the replaced file is examined in the same
@@ -1985,9 +2018,10 @@ impl<S: Store> Engine<S> {
         };
         // The temp file's rename into place is durable before the file is
         // recorded as synced there.
-        if let Err(e) = flush_rename(env, &layout::temp_for(op.id), target) {
+        if let Err(e) = flush_rename(self.outside(env)?, &layout::temp_for(op.id), target) {
             return fail(Fail::fs(&e));
         }
+        self.make_durable()?;
         let l = match self.fresh_local(
             env,
             op.node,
@@ -2044,7 +2078,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         let new_hash = op.expect_hash;
-        let old_meta = match env.fs.stat(&temp) {
+        let old_meta = match self.outside(env)?.fs.stat(&temp) {
             Ok(m) => m,
             Err(e) => return fail(Fail::fs(&e)),
         };
@@ -2080,7 +2114,7 @@ impl<S: Store> Engine<S> {
                 let old_hash = if synced_old {
                     l.hash
                 } else {
-                    match read_hash(env, &temp, om.size, self.cfg.range_size) {
+                    match read_hash(self.outside(env)?, &temp, om.size, self.cfg.range_size) {
                         Ok(h) => Some(h),
                         Err(e) => return fail(Fail::fs(&e)),
                     }
@@ -2141,7 +2175,7 @@ impl<S: Store> Engine<S> {
                 // two finds it (3.10).
                 t.aside = Some(place.clone());
                 self.commit(vec![Write::PutTransfer(t.clone())])?;
-                match env.fs.rename_noreplace(&temp, &place) {
+                match self.outside(env)?.fs.rename_noreplace(&temp, &place) {
                     Ok(()) => {}
                     Err(FsError::Exists) => {
                         t.aside = None;
@@ -2156,6 +2190,7 @@ impl<S: Store> Engine<S> {
         // and the old one as a conflict copy: the swap (the temp folder and
         // the target's) and the old file's move from the temp name to its
         // copy's name (E28).
+        self.make_durable()?;
         if let Err(e) =
             flush_rename(env, &temp, &target).and_then(|()| flush_rename(env, &temp, &aside))
         {
@@ -2225,7 +2260,7 @@ impl<S: Store> Engine<S> {
         // recorded `Swapped`, and nothing reaches this step before that.
         let (approved, approval) = self.removal_approval(op.node, taken)?;
         if mount.versions || identical || approved {
-            if let Err(e) = remove_temp_durably(env, &temp) {
+            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
             return match self.download_done_writes(env, &op, rec, &l, &target) {
@@ -2262,7 +2297,7 @@ impl<S: Store> Engine<S> {
         ) else {
             return fail(Fail::replan());
         };
-        match env.fs.stat(&temp) {
+        match self.outside(env)?.fs.stat(&temp) {
             Ok(Some(m)) if Some(m.file_id) != t.new_file_id => {}
             Ok(_) => {
                 // Gone to the trash before a stop (the downloaded file is
@@ -2274,7 +2309,7 @@ impl<S: Store> Engine<S> {
             }
             Err(e) => return fail(Fail::fs(&e)),
         }
-        match env.fs.move_to_system_trash(&temp, &target) {
+        match self.outside(env)?.fs.move_to_system_trash(&temp, &target) {
             Ok(_place) => match self.download_done_writes(env, &op, rec, &l, &target) {
                 Ok(w) => Ok(Outcome::Done(w)),
                 Err(e) => fail(Fail::fs(&e)),
@@ -2311,6 +2346,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         let id_at = |env: &mut Env<'_>, p: &LocalPath| env.fs.stat(p).map(|m| m.map(|m| m.file_id));
+        self.make_durable()?;
         let at_target = match id_at(env, &target) {
             Ok(x) => x,
             Err(e) => return fail(Fail::fs(&e)),
@@ -2337,17 +2373,18 @@ impl<S: Store> Engine<S> {
             // finding 1; I2).
             return self.delete_put_back(env, op, &l, &target, l.hash);
         }
-        if swapped && let Err(e) = env.fs.exchange(&temp, &target) {
+        if swapped && let Err(e) = self.outside(env)?.fs.exchange(&temp, &target) {
             return fail(Fail::fs(&e));
         }
-        if let Err(e) = flush_rename(env, &temp, &target) {
+        if let Err(e) = flush_rename(self.outside(env)?, &temp, &target) {
             return fail(Fail::fs(&e));
         }
+        self.make_durable()?;
         let holds_download = match id_at(env, &temp) {
             Ok(x) => x.is_some() && x == t.new_file_id,
             Err(e) => return fail(Fail::fs(&e)),
         };
-        if holds_download && let Err(e) = remove_temp_durably(env, &temp) {
+        if holds_download && let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
             return fail(Fail::fs(&e));
         }
         // The old file is at its name with its content; the swaps moved its
@@ -2355,9 +2392,15 @@ impl<S: Store> Engine<S> {
         // Only the old file itself, unchanged, is recorded so: a file the
         // person put at the name since is read by the scanner instead.
         let mut b = Vec::new();
-        let unchanged = env.fs.stat(&target).ok().flatten().is_some_and(|m| {
-            m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
-        });
+        let unchanged = self
+            .outside(env)?
+            .fs
+            .stat(&target)
+            .ok()
+            .flatten()
+            .is_some_and(|m| {
+                m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
+            });
         if unchanged
             && let Ok(fresh) =
                 self.fresh_local(env, op.node, l.parent, &l.name, &target, Kind::File, l.hash)
@@ -2386,7 +2429,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan().rescan(op.target_parent));
         }
         // Durable in its parent before it is recorded (E33).
-        match mkdir_durably(env, &path) {
+        match mkdir_durably(self.outside(env)?, &path) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::replan().rescan(op.target_parent)),
             Err(e) => return fail(Fail::fs(&e)),
@@ -2394,6 +2437,7 @@ impl<S: Store> Engine<S> {
         let Some(name) = path.file_name().cloned() else {
             return fail(Fail::replan());
         };
+        self.make_durable()?;
         let l = match self.fresh_local(
             env,
             op.node,
@@ -2460,7 +2504,7 @@ impl<S: Store> Engine<S> {
                 && let Some(expect) = op.expect_hash
             {
                 let session = self.session_id(&op)?;
-                match env.remote.upload_status(&session) {
+                match self.outside(env)?.remote.upload_status(&session) {
                     Ok(st) => {
                         if let UploadState::Finished(entry) = st.state {
                             return self.upload_answered(
@@ -2543,7 +2587,7 @@ impl<S: Store> Engine<S> {
                 let Some(epochs) = self.write_epochs(&op)? else {
                     return fail(Fail::replan());
                 };
-                match env.remote.upload_start(&start, &epochs) {
+                match self.outside(env)?.remote.upload_start(&start, &epochs) {
                     Ok(s) => {
                         self.runtime.insert(
                             op.id,
@@ -2581,7 +2625,7 @@ impl<S: Store> Engine<S> {
                 if !self.runtime.contains_key(&op.id) {
                     // After a restart Hearth's status is trusted over the
                     // row (3.6).
-                    match env.remote.upload_status(&session) {
+                    match self.outside(env)?.remote.upload_status(&session) {
                         Ok(s) => match s.state {
                             UploadState::Finished(entry) => {
                                 return self.upload_answered(
@@ -2623,7 +2667,7 @@ impl<S: Store> Engine<S> {
                     let k = rt.next_chunk;
                     let off = (k - 1) * t.chunk_size;
                     let len = t.chunk_size.min(t.total - off);
-                    let bytes = match env.fs.read(&path, off, len) {
+                    let bytes = match self.outside(env)?.fs.read(&path, off, len) {
                         Ok(b) => b,
                         Err(e) => return fail(Fail::fs(&e)),
                     };
@@ -2774,7 +2818,6 @@ impl<S: Store> Engine<S> {
             },
             Kind::Folder => None,
         };
-        let busy = self.nodes_in_flight(&self.store.ops()?)?;
         for c in self.store.remote_children(&parent)? {
             let Some(crec) = self.store.node(c)? else {
                 continue;
@@ -2786,7 +2829,7 @@ impl<S: Store> Engine<S> {
                 && r.hash == expect
                 && crec.local.is_none()
                 && crec.synced.is_none()
-                && !busy.contains(&c);
+                && !self.in_flight(c)?;
             if !own {
                 continue;
             }
@@ -2829,13 +2872,15 @@ impl<S: Store> Engine<S> {
         let mut body = Vec::with_capacity(usize::try_from(l.size).unwrap_or(0));
         let mut off = 0;
         while off < l.size {
-            let piece = match env
-                .fs
-                .read(path, off, self.cfg.range_size.min(l.size - off))
-            {
-                Ok(p) => p,
-                Err(e) => return fail(Fail::fs(&e)),
-            };
+            let piece =
+                match self
+                    .outside(env)?
+                    .fs
+                    .read(path, off, self.cfg.range_size.min(l.size - off))
+                {
+                    Ok(p) => p,
+                    Err(e) => return fail(Fail::fs(&e)),
+                };
             if piece.is_empty() {
                 break;
             }
@@ -2867,10 +2912,12 @@ impl<S: Store> Engine<S> {
             // answered as the upload's own (E43: a 409 `exists` is
             // settled from the entry it carries, 8.5, never sent again
             // as a create).
+            self.make_durable()?;
             match self.try_copy(env, rec, &parent, &name, l, &epochs) {
                 Some(Ok(entry)) => Ok(entry),
                 Some(Err(e)) if !copy_refused_for_its_source(&e) => Err(e),
-                Some(Err(_)) | None => env
+                Some(Err(_)) | None => self
+                    .outside(env)?
                     .remote
                     .create_file(&parent, &name, &body, expect, mtime_us, l.exec, &epochs),
             }
@@ -2878,7 +2925,8 @@ impl<S: Store> Engine<S> {
             let (Some(r), Some(cond)) = (&rec.remote, file_condition(op.condition.as_ref())) else {
                 return fail(Fail::replan());
             };
-            env.remote
+            self.outside(env)?
+                .remote
                 .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)
         };
         match res {
@@ -2926,7 +2974,7 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(&op)? else {
             return fail(Fail::replan());
         };
-        match env.remote.upload_finish(session, &epochs) {
+        match self.outside(env)?.remote.upload_finish(session, &epochs) {
             // A finish may be the repeat of one that had succeeded (8.5:
             // "the first answer again"), so the feed may already have
             // brought the file it made.
@@ -2949,7 +2997,7 @@ impl<S: Store> Engine<S> {
                 // replace, the file says (3.10); otherwise start again and
                 // let 8.5 tell.
                 if let Some(r) = &rec.remote
-                    && let Ok(info) = env.remote.entry(&r.id)
+                    && let Ok(info) = self.outside(env)?.remote.entry(&r.id)
                     && info.entry.hash == Some(expect)
                     && info.entry.kind == Kind::File
                 {
@@ -3192,7 +3240,11 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        match env.remote.make_folder(&parent, &name, &epochs) {
+        match self
+            .outside(env)?
+            .remote
+            .make_folder(&parent, &name, &epochs)
+        {
             Ok(entry) => {
                 if let Some(out) =
                     self.creation_cannot_be_true(&rec, &entry, Kind::Folder, false)?
@@ -3234,6 +3286,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         let finish = |me: &mut Self, env: &mut Env<'_>| -> EngineResult<Outcome> {
+            me.make_durable()?;
             let new_l =
                 match me.fresh_local(env, op.node, op.target_parent, &name, &to, l.kind, l.hash) {
                     Ok(x) => x,
@@ -3248,7 +3301,7 @@ impl<S: Store> Engine<S> {
             }
             // The rename is durable before its new place is recorded
             // (E28): both folders, when it crossed from one to another.
-            if let Err(e) = flush_rename(env, &from, &to) {
+            if let Err(e) = flush_rename(me.outside(env)?, &from, &to) {
                 return fail(Fail::fs(&e));
             }
             // A folder leaving a moving name was not read while it waited
@@ -3262,14 +3315,15 @@ impl<S: Store> Engine<S> {
             // A two-step rename after a crash: where is the item now?
             let beside = self.store.transfer(op.id)?.and_then(|t| t.aside);
             if let Some(b) = beside
-                && env.fs.stat(&b).ok().flatten().is_some()
+                && self.outside(env)?.fs.stat(&b).ok().flatten().is_some()
             {
-                return match env.fs.rename_noreplace(&b, &to) {
+                return match self.outside(env)?.fs.rename_noreplace(&b, &to) {
                     Ok(()) => finish(self, env),
                     Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
                 };
             }
-            if env
+            if self
+                .outside(env)?
                 .fs
                 .stat(&to)
                 .ok()
@@ -3285,7 +3339,8 @@ impl<S: Store> Engine<S> {
         // left to do. Whatever Hearth did since is the next plan's, from
         // the place the item is really at.
         if from == to
-            && env
+            && self
+                .outside(env)?
                 .fs
                 .stat(&to)
                 .ok()
@@ -3301,7 +3356,7 @@ impl<S: Store> Engine<S> {
         {
             return fail(Fail::replan());
         }
-        match env.fs.stat(&from) {
+        match self.outside(env)?.fs.stat(&from) {
             Ok(Some(m)) if m.file_id == l.file_id => {}
             Ok(_) => return fail(Fail::replan().rescan(l.parent)),
             Err(e) => return fail(Fail::fs(&e)),
@@ -3331,10 +3386,10 @@ impl<S: Store> Engine<S> {
                 aside: Some(beside.clone()),
             };
             self.commit(vec![Write::PutOp(op.clone()), Write::PutTransfer(t)])?;
-            if let Err(e) = env.fs.rename_noreplace(&from, &beside) {
+            if let Err(e) = self.outside(env)?.fs.rename_noreplace(&from, &beside) {
                 return fail(Fail::fs(&e).rescan(l.parent));
             }
-            return match env.fs.rename_noreplace(&beside, &to) {
+            return match self.outside(env)?.fs.rename_noreplace(&beside, &to) {
                 Ok(()) => finish(self, env),
                 // Leave the item where it is; the kept operation finishes
                 // the second rename on the next try.
@@ -3344,7 +3399,7 @@ impl<S: Store> Engine<S> {
         if self.name_taken_locally(&op)? {
             return fail(Fail::replan().rescan(op.target_parent));
         }
-        match env.fs.rename_noreplace(&from, &to) {
+        match self.outside(env)?.fs.rename_noreplace(&from, &to) {
             Ok(()) => finish(self, env),
             Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
             Err(e) => fail(Fail::fs(&e).rescan(l.parent)),
@@ -3392,7 +3447,7 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        match env.remote.move_entry(&r.id, &req, &epochs) {
+        match self.outside(env)?.remote.move_entry(&r.id, &req, &epochs) {
             Ok(entry) => {
                 if let Some(out) = Self::answer_changed_kind(&rec, &entry) {
                     return Ok(out);
@@ -3508,7 +3563,7 @@ impl<S: Store> Engine<S> {
             OpState::Swapping => {
                 // After a crash, or a rename that failed: where is it? The
                 // file ids say, never the row alone.
-                match env.fs.stat(&temp) {
+                match self.outside(env)?.fs.stat(&temp) {
                     Ok(Some(m)) if m.file_id == l.file_id => {
                         op.state = OpState::Swapped;
                         Ok(Outcome::Continue(vec![Write::PutOp(op)]))
@@ -3523,7 +3578,7 @@ impl<S: Store> Engine<S> {
                         op.state = OpState::Planned;
                         Ok(Outcome::Continue(vec![Write::PutOp(op)]))
                     }
-                    Ok(None) => match env.fs.stat(&path) {
+                    Ok(None) => match self.outside(env)?.fs.stat(&path) {
                         Ok(Some(m)) if m.file_id == l.file_id => {
                             op.state = OpState::Planned;
                             Ok(Outcome::Continue(vec![Write::PutOp(op)]))
@@ -3568,7 +3623,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         }
         // It must be exactly what the base and the local picture say.
-        match env.fs.stat(path) {
+        match self.outside(env)?.fs.stat(path) {
             Ok(Some(m)) if l.same_metadata(&m) => {}
             Ok(_) => return fail(Fail::replan().rescan(l.parent)),
             Err(e) => return fail(Fail::fs(&e)),
@@ -3595,7 +3650,7 @@ impl<S: Store> Engine<S> {
             aside: None,
         };
         self.commit(vec![Write::PutOp(op.clone()), Write::PutTransfer(t)])?;
-        match env.fs.rename_noreplace(path, &temp) {
+        match self.outside(env)?.fs.rename_noreplace(path, &temp) {
             Ok(()) => {
                 op.state = OpState::Swapped;
                 self.commit(vec![Write::PutOp(op.clone())])?;
@@ -3637,7 +3692,7 @@ impl<S: Store> Engine<S> {
             // A put back begun before a stop: finish it.
             return self.delete_put_back(env, &op, l, path, None);
         }
-        let om = match env.fs.stat(&temp) {
+        let om = match self.outside(env)?.fs.stat(&temp) {
             Ok(Some(m)) => m,
             // Not under the temporary name (a power cut undid the rename,
             // or someone took it): the scan says where it is.
@@ -3656,7 +3711,7 @@ impl<S: Store> Engine<S> {
         let content = if same_as_looked {
             l.hash
         } else {
-            match read_hash(env, &temp, om.size, self.cfg.range_size) {
+            match read_hash(self.outside(env)?, &temp, om.size, self.cfg.range_size) {
                 Ok(h) => Some(h),
                 Err(e) => return fail(Fail::fs(&e)),
             }
@@ -3670,20 +3725,20 @@ impl<S: Store> Engine<S> {
         // The rename is durable in both folders before the file goes
         // further (E28): a power cut must not put it back at its name after
         // the node is forgotten.
-        if let Err(e) = flush_rename(env, path, &temp) {
+        if let Err(e) = flush_rename(self.outside(env)?, path, &temp) {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
         let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec) {
             true
         } else {
-            match Self::a_current_file_holds(env, rec, content) {
+            match Self::a_current_file_holds(self.outside(env)?, rec, content) {
                 Ok(k) => k,
                 Err(f) => return Ok(Outcome::Fail(f)),
             }
         };
         if kept {
-            if let Err(e) = remove_temp_durably(env, &temp) {
+            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {
                 return fail(Fail::fs(&e));
             }
             let mut b = Self::delete_done_writes(op.node, rec, l);
@@ -3772,12 +3827,12 @@ impl<S: Store> Engine<S> {
         path: &LocalPath,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
-        match env.fs.stat(&temp) {
+        match self.outside(env)?.fs.stat(&temp) {
             Ok(Some(_)) => {}
             Ok(None) => return Ok(Outcome::Done(Self::delete_done_writes(op.node, rec, l))),
             Err(e) => return fail(Fail::fs(&e)),
         }
-        match env.fs.move_to_system_trash(&temp, path) {
+        match self.outside(env)?.fs.move_to_system_trash(&temp, path) {
             Ok(_place) => Ok(Outcome::Done(Self::delete_done_writes(op.node, rec, l))),
             Err(e) => match Self::trash_refused(&e) {
                 None => fail(Fail::fs(&e)),
@@ -3833,7 +3888,7 @@ impl<S: Store> Engine<S> {
         let Some(mut t) = self.store.transfer(op.id)? else {
             return fail(Fail::replan());
         };
-        let at_temp = match env.fs.stat(&temp) {
+        let at_temp = match self.outside(env)?.fs.stat(&temp) {
             Ok(m) => m,
             Err(e) => return fail(Fail::fs(&e)),
         };
@@ -3841,7 +3896,7 @@ impl<S: Store> Engine<S> {
             (Some(a), _) => a,
             (None, false) => return fail(Fail::replan().rescan(l.parent)),
             (None, true) => {
-                let free = match env.fs.stat(path) {
+                let free = match self.outside(env)?.fs.stat(path) {
                     Ok(m) => m.is_none(),
                     Err(e) => return fail(Fail::fs(&e)),
                 };
@@ -3866,7 +3921,7 @@ impl<S: Store> Engine<S> {
             }
         };
         if at_temp.is_some() {
-            match env.fs.rename_noreplace(&temp, &place) {
+            match self.outside(env)?.fs.rename_noreplace(&temp, &place) {
                 Ok(()) => {}
                 Err(FsError::Exists) => {
                     // Taken in the meantime: another place on the next try.
@@ -3876,10 +3931,11 @@ impl<S: Store> Engine<S> {
                 Err(e) => return fail(Fail::fs(&e)),
             }
         }
-        if let Err(e) = flush_rename(env, &temp, &place) {
+        if let Err(e) = flush_rename(self.outside(env)?, &temp, &place) {
             return fail(Fail::fs(&e));
         }
         let mut b = Vec::new();
+        self.make_durable()?;
         if &place == path
             && synced.is_some()
             && let Ok(fresh) =
@@ -3926,7 +3982,7 @@ impl<S: Store> Engine<S> {
         if !self.store.local_children(op.node)?.is_empty() {
             return fail(Fail::replan());
         }
-        match env.fs.remove_empty_dir(&path) {
+        match self.outside(env)?.fs.remove_empty_dir(&path) {
             Ok(()) | Err(FsError::NotFound) => {
                 // The removal is durable before the node is forgotten (the
                 // E28 family): a file system commits it with the folder it
@@ -3935,7 +3991,7 @@ impl<S: Store> Engine<S> {
                 // folder and made again on Hearth. A failed flush fails the
                 // step; its next try finds the folder gone and flushes again.
                 if let Some(parent) = path.parent()
-                    && let Err(e) = env.fs.sync_dir(&parent)
+                    && let Err(e) = self.outside(env)?.fs.sync_dir(&parent)
                 {
                     return fail(Fail::fs(&e));
                 }
@@ -3943,7 +3999,7 @@ impl<S: Store> Engine<S> {
             Err(FsError::NotEmpty) => {
                 // Something the engine does not sync is inside (ignored
                 // files): the folder stays, holding just them (3.14).
-                let entries = env.fs.list_dir(&path).unwrap_or_default();
+                let entries = self.outside(env)?.fs.list_dir(&path).unwrap_or_default();
                 let syncable = entries.iter().any(|e| {
                     let child = path.join(&e.name);
                     let parts: Option<Vec<&str>> = view::path_strs(&child);
@@ -3997,7 +4053,7 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        if let Err(e) = env.remote.delete_file(&r.id, &cond, &epochs) {
+        if let Err(e) = self.outside(env)?.remote.delete_file(&r.id, &cond, &epochs) {
             return fail(Fail::remote(&e));
         }
         let mut b = vec![Write::DelRemote(op.node), Write::DelSynced(op.node)];
@@ -4034,7 +4090,11 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        match env.remote.delete_folder(&r.id, &cursor, &epochs) {
+        match self
+            .outside(env)?
+            .remote
+            .delete_folder(&r.id, &cursor, &epochs)
+        {
             Ok(_) => {}
             Err(e) if e.code() == Some(&ErrorCode::Precondition) => {
                 // Something below changed since the cursor: child by child.
@@ -4110,7 +4170,7 @@ impl<S: Store> Engine<S> {
         let Some(dir) = path.parent() else {
             return fail(Fail::replan());
         };
-        match env.fs.stat(&path) {
+        match self.outside(env)?.fs.stat(&path) {
             Ok(Some(m)) if m.file_id == l.file_id => {}
             Ok(_) => return fail(Fail::replan().rescan(Some(parent))),
             Err(e) => return fail(Fail::fs(&e)),
@@ -4120,7 +4180,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         };
         let to = dir.join(&LocalName::from_str_nfc(&name));
-        match env.fs.rename_noreplace(&path, &to) {
+        match self.outside(env)?.fs.rename_noreplace(&path, &to) {
             Ok(()) => {}
             Err(FsError::Exists) => return fail(Fail::new(Failure::Retry { after_s: None })),
             Err(e) => return fail(Fail::fs(&e).rescan(Some(parent))),
@@ -4128,13 +4188,13 @@ impl<S: Store> Engine<S> {
         // Not yet recorded under its new name: a failed flush leaves the
         // node at its old name in the store, and the scan finds the file
         // where it is (E28).
-        if let Err(e) = flush_rename(env, &path, &to) {
+        if let Err(e) = flush_rename(self.outside(env)?, &path, &to) {
             return fail(Fail::fs(&e).rescan(Some(parent)));
         }
         let mut nl = l.clone();
         nl.name = LocalName::from_str_nfc(&name);
         nl.key = key_of_str(&name, &self.cfg.volume);
-        if let Ok(Some(m)) = env.fs.stat(&to) {
+        if let Ok(Some(m)) = self.outside(env)?.fs.stat(&to) {
             nl.ctime_ns = m.ctime_ns;
             nl.mtime_ns = m.mtime_ns;
             nl.file_id = m.file_id;
@@ -4202,7 +4262,7 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        match env.remote.move_entry(&r.id, &req, &epochs) {
+        match self.outside(env)?.remote.move_entry(&r.id, &req, &epochs) {
             Ok(entry) => {
                 if let Some(out) = Self::answer_changed_kind(&rec, &entry) {
                     return Ok(out);
