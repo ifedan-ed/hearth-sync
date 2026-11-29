@@ -2,6 +2,22 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-29: a mount's root holding a home entry's exact name is a clash (E50, contract (o))
+
+- Before (o) Hearth could hold a home entry and a mount at one path. A
+  mount's root at its place on the device is never moved by sync (5.2),
+  so a home entry that wants that exact name is listed `name_clash`, as
+  R42 lists an item whose name another one holds that stays, and is not
+  made to wait: a wait for a holder that cannot move was listed `Stuck`,
+  a fault listing, and was then never woken.
+- The listing ends when the root changes: Hearth moves such a mount to a
+  numbered name at its start ((o)), the mounts answer's new path marks the
+  root, the root moves on the disk, and the home entry comes down at the
+  name it freed.
+- A 409 `exists` naming a mount's root needs nothing of its own: E23
+  reads Hearth before the request is sent again, and the ruling on E49
+  lists the person's folder `mount_place_taken` once the mount is known.
+
 ## 2026-11-29: which folder on the device becomes a mount's root (the lead's ruling on E49)
 
 - A folder at the place of a mount the device does not hold yet becomes
