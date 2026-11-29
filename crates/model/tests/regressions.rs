@@ -7168,3 +7168,46 @@ settle
 "#,
     );
 }
+
+/// Seeds 15233 and 12350 (I3 reported wrongly; a checker fault of plan
+/// 4.3's rule, older than this branch's last proof: they fail on 688d25e
+/// too, and were first reached by the seeds past 16,000 and the spans
+/// that newer rules changed). A file moved across two mounts to a name
+/// outside sync (an ignored file name, or into an ignored folder) leaves
+/// sync, and its delete on Hearth is R21's, part 2: no move by id was
+/// due. (Seeds 13736, 15636, 17386, 23141, 24718, 28525 and 28890 are the
+/// same.) The rule's companion, a moved entry deleted, is seed 1544's.
+#[test]
+fn seed_15233_a_move_across_mounts_to_an_ignored_name_leaves_sync() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 15233
+device "Lap" ntfs +3600
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "n1" c6
+"Lap" rename "n1" "Club/~$lock.docx"
+settle
+"#,
+    );
+}
+
+#[test]
+fn seed_12350_a_move_across_mounts_into_an_ignored_folder_leaves_sync() {
+    passes_text(
+        r#"hearth-sync-scenario 2
+seed 12350
+device "Desk" fat +0
+mount "Team" trash=no versions=no perms=31 at-start=yes kind=team
+mount "Club" trash=yes versions=no perms=1 at-start=yes kind=share
+---
+web mkdir "d2"
+web mkdir "d3"
+web create "Team/n4" c4
+"Desk" mkdir "d2/.DS_Store"
+web rename "d2" "d3/d2"
+"Desk" rename "Team/n4" "d3/d2/.DS_Store/n4"
+settle
+"#,
+    );
+}

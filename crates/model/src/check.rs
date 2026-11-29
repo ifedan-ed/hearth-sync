@@ -246,7 +246,8 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
 ///   kind by that person ends this for the device. A row whose item the
 ///   person deleted or made another kind before the move, since the last
 ///   settled point, moved nowhere, whatever new item stands at its path
-///   now: seed 1544.)
+///   now: seed 1544. And a move to a name outside sync is none: R21
+///   part 2 deletes the item on Hearth; seeds 12350, 15233.)
 #[must_use]
 pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -277,6 +278,7 @@ pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
             } => {
                 if let (Some((a, va)), Some((b, vb))) = (mount(from), mount(to))
                     && a != b
+                    && !moved_out_of_sync(trace, &step.after, d, to)
                     && !crate::scenario::is_external_kind(&va.kind)
                     && !crate::scenario::is_external_kind(&vb.kind)
                     && let Some(dv) = before.device(d)
@@ -335,28 +337,57 @@ pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
                 }
             }
             WriteOp::DeleteFile | WriteOp::DeleteFolder => {
-                // (Not where the mount it went to has left since: the item
-                // is then out of sync, and its delete on Hearth is R6's.)
-                if let Some(id) = w.entry
-                    && moved
-                        .get(device)
-                        .and_then(|m| m.get(&id))
-                        .is_some_and(|to| before.server.mounts.contains_key(to))
-                {
-                    out.push(violation(
-                        Guarantee::I3,
-                        i,
-                        Some(device),
-                        Some(&w.path),
-                        "a move between two mounts of the primary store is one move by id, so the item keeps its id, shares and versions (plan 4.3)".into(),
-                        format!("entry {id}, which its person moved to another mount, deleted on Hearth"),
-                    ));
-                }
+                out.extend(deleted_after_a_move(
+                    i,
+                    device,
+                    w,
+                    moved.get(device),
+                    before,
+                ));
             }
             _ => {}
         }
     }
     out
+}
+
+/// The finding of a delete on Hearth, at step `i` by `device`, of an
+/// entry its person moved across two mounts of the primary store
+/// (`moved`, each entry with the mount it went to): the move by id was
+/// due (plan 4.3). Not where the mount it went to has left since: the
+/// item is then out of sync, and its delete on Hearth is R6's.
+fn deleted_after_a_move(
+    i: usize,
+    device: &str,
+    w: &Write,
+    moved: Option<&BTreeMap<EntryId, String>>,
+    before: &Snapshot,
+) -> Option<Violation> {
+    let id = w.entry?;
+    let to = moved?.get(&id)?;
+    before.server.mounts.contains_key(to).then(|| {
+        violation(
+            Guarantee::I3,
+            i,
+            Some(device),
+            Some(&w.path),
+            "a move between two mounts of the primary store is one move by id, so the item keeps its id, shares and versions (plan 4.3)".into(),
+            format!("entry {id}, which its person moved to another mount, deleted on Hearth"),
+        )
+    })
+}
+
+/// Whether a person's move to `to` on device `d` took the item out of
+/// sync (a name outside sync on `to`, in the disk after the move): its
+/// delete on Hearth is then R21's, part 2, and no move by id is due
+/// (seeds 12350, 15233 and others).
+fn moved_out_of_sync(trace: &Trace, after: &Snapshot, d: &str, to: &str) -> bool {
+    after.device(d).is_some_and(|da| {
+        trace
+            .scenario
+            .device(d)
+            .is_some_and(|spec| outside_sync(&da.tree, to, spec.volume))
+    })
 }
 
 /// The synced rows (their entry ids) a person's move of `from` on the
