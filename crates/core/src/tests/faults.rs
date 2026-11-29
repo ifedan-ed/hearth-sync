@@ -78,7 +78,7 @@ fn a_stop_between_a_feed_page_and_its_folder_listing_loses_nothing() {
                 "stopped {stop_after} steps after the feed page: d/{f} never arrived"
             );
         }
-        assert!(e2.store().folder_lists().expect("ok").is_empty());
+        assert_empty(&e2.store().folder_lists().expect("ok"));
         if finished {
             break;
         }
@@ -328,7 +328,11 @@ fn approve_until_settled(
                      which approved {approved}"
                 );
                 at_last_confirmation = w.remote.files().len();
-                approved = v.items.iter().map(|i| i.count as usize).sum();
+                approved = v
+                    .items
+                    .iter()
+                    .map(|i| usize::try_from(i.count).expect("a small count"))
+                    .sum();
                 e.approve_mass_change(v.token);
             }
             other => panic!("{other:?}"),
@@ -340,6 +344,9 @@ fn approve_until_settled(
 /// is cut at the operations budget, so with the recommended settings a
 /// removal of every file of a mount of more than 4,000 files never asked.
 /// Now the count spans passes: it asks before a quarter is gone.
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 #[test]
 fn a_mass_deletion_larger_than_the_operations_budget_pauses() {
     let n = 4100;
@@ -364,11 +371,15 @@ fn a_mass_deletion_larger_than_the_operations_budget_pauses() {
         n - w.remote.files().len()
     );
     assert!(v.items.iter().all(|i| i.total == n as u64), "{v:?}");
-    let approved = v.items.iter().map(|i| i.count as usize).sum();
+    let approved = v
+        .items
+        .iter()
+        .map(|i| usize::try_from(i.count).expect("a small count"))
+        .sum();
     assert_eq!(approved, n, "{v:?}");
     e.approve_mass_change(v.token);
     let asks = approve_until_settled(&mut w, &mut e, n, approved);
-    assert!(w.remote.files().is_empty());
+    assert_empty(&w.remote.files());
     assert_eq!(asks, 0, "what was approved is not asked again");
     // R1W: a settle does not end the count; the approval started it again.
     assert!(
@@ -387,6 +398,9 @@ fn a_mass_deletion_larger_than_the_operations_budget_pauses() {
 /// removal; a stop at the question asks the same again and removes
 /// nothing; and after the approval the counting starts again from zero
 /// (R1W: from the confirmation, not from a settle).
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 #[test]
 fn the_mass_change_count_spans_passes_and_stops_and_starts_again_at_approval() {
     let mut cfg = World::config(VolumeRules::LINUX);
@@ -421,7 +435,11 @@ fn the_mass_change_count_spans_passes_and_stops_and_starts_again_at_approval() {
     };
     assert_eq!(w.remote.files().len(), n);
     assert_eq!(v.items, first.items);
-    let approved = v.items.iter().map(|i| i.count as usize).sum();
+    let approved = v
+        .items
+        .iter()
+        .map(|i| usize::try_from(i.count).expect("a small count"))
+        .sum();
     e.approve_mass_change(v.token);
     approve_until_settled(&mut w, &mut e, n, approved);
     assert_eq!(w.remote.files().len(), n - 120);
@@ -1448,7 +1466,7 @@ fn a_file_removed_on_hearth_during_its_download_is_never_shown() {
     for state in [None, Some(crate::tree::OpState::Transferring)] {
         let (mut w, mut e) = synced(9171, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
         w.remote.client_mkdir(&["d"]);
-        w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+        w.remote.client_write(&["d", "f.txt"], &vec![7u8; 300_000]);
         e.notify(Event::RemoteHint);
         step_until_op(
             &mut w,
@@ -2108,7 +2126,7 @@ fn e22_an_edit_under_a_refused_path_is_read_again() {
             Some(&b"c5"[..]),
             "by hint: {by_hint}"
         );
-        assert!(e.observe().expect("ok").problems.is_empty());
+        assert_empty(&e.observe().expect("ok").problems);
     }
 }
 
@@ -2300,7 +2318,9 @@ fn e25_the_checker_finds_a_removal_planned_or_done_while_the_root_is_missing() {
     let planned = e.observe().expect("ok");
     let v = guarantees::i6_no_deletion_from_missing_root(&empty, &planned, false);
     assert_eq!(v.len(), 1, "planned: {v:#?}");
-    assert!(guarantees::i6_no_deletion_from_missing_root(&empty, &planned, true).is_empty());
+    assert_empty(&guarantees::i6_no_deletion_from_missing_root(
+        &empty, &planned, true,
+    ));
     // Stepped: the same journal, its try counted.
     let mut tried = planned.clone();
     for o in &mut tried.ops {
@@ -2317,7 +2337,9 @@ fn e25_the_checker_finds_a_removal_planned_or_done_while_the_root_is_missing() {
     for m in &mut done.mounts {
         m.cursor = None;
     }
-    assert!(guarantees::i6_no_deletion_from_missing_root(&planned, &done, false).is_empty());
+    assert_empty(&guarantees::i6_no_deletion_from_missing_root(
+        &planned, &done, false,
+    ));
 }
 
 /// E31 from the simulator (quick seeds 101 and 85): the mass-change guard
@@ -2377,7 +2399,7 @@ fn e31_one_file_planned_again_and_again_is_counted_once() {
     );
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(w.remote.files().is_empty());
+    assert_empty(&w.remote.files());
     // R1W: the count runs on after a settle, and the one file stays one.
     assert!(
         e.store()
@@ -2582,13 +2604,11 @@ fn e27_a_file_moved_out_of_a_share_before_it_leaves_is_uploaded_where_it_sits() 
 /// The engine's own temp folder as the fake disk holds it now.
 fn temp_folder(w: &mut World) -> Vec<String> {
     use crate::fs::Fs;
-    Fs::list_dir(&mut w.fs, &crate::fs::layout::tmp_dir())
-        .map(|es| {
-            es.into_iter()
-                .map(|e| String::from_utf8_lossy(&e.name.0).into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+    Fs::list_dir(&mut w.fs, &crate::fs::layout::tmp_dir()).map_or_default(|es| {
+        es.into_iter()
+            .map(|e| String::from_utf8_lossy(&e.name.0).into_owned())
+            .collect()
+    })
 }
 
 /// E29 (quick seeds 13 and 147): a download given up before its swap
@@ -2604,7 +2624,7 @@ fn temp_folder(w: &mut World) -> Vec<String> {
 fn e29_a_cut_of_the_disk_after_a_temp_files_removal_leaves_no_orphan() {
     use crate::tree::{OpKind, OpState, ProblemKind};
     let (mut w, mut e) = synced(9291, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
-    w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+    w.remote.client_write(&["d", "f.txt"], &vec![7u8; 300_000]);
     e.notify(Event::RemoteHint);
     step_until_op(
         &mut w,
@@ -2614,7 +2634,7 @@ fn e29_a_cut_of_the_disk_after_a_temp_files_removal_leaves_no_orphan() {
         Some(OpState::Transferring),
     );
     assert_eq!(temp_folder(&mut w).len(), 1, "the download's temp file");
-    w.remote.client_write(&["d", "f.txt"], &[8u8; 300_000]);
+    w.remote.client_write(&["d", "f.txt"], &vec![8u8; 300_000]);
     e.notify(Event::RemoteHint);
     let first = e.store().ops().expect("ok")[0].id;
     let mut steps = 0;
@@ -2645,7 +2665,7 @@ fn e29_a_cut_of_the_disk_after_a_temp_files_removal_leaves_no_orphan() {
 fn e29_a_download_whose_temp_removal_is_not_durable_stays_until_it_is() {
     use crate::tree::{OpKind, OpState};
     let (mut w, mut e) = synced(9292, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
-    w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+    w.remote.client_write(&["d", "f.txt"], &vec![7u8; 300_000]);
     e.notify(Event::RemoteHint);
     step_until_op(
         &mut w,
@@ -2654,7 +2674,7 @@ fn e29_a_download_whose_temp_removal_is_not_durable_stays_until_it_is() {
         "f.txt",
         Some(OpState::Transferring),
     );
-    w.remote.client_write(&["d", "f.txt"], &[8u8; 300_000]);
+    w.remote.client_write(&["d", "f.txt"], &vec![8u8; 300_000]);
     e.notify(Event::RemoteHint);
     w.fs.fail_call = Some(("sync_dir", crate::fs::FsError::Io("flush refused".into())));
     let first = e.store().ops().expect("ok")[0].id;
@@ -2685,7 +2705,7 @@ fn mq9_after_a_lost_database_an_empty_temp_is_removed_and_a_full_one_listed() {
     use crate::tree::{OpKind, OpState, ProblemKind};
     for ranges in [0u64, 1] {
         let (mut w, mut e) = synced(9301, VolumeRules::LINUX, &[(&["k.txt"], b"k")]);
-        w.remote.client_write(&["d", "f.txt"], &[7u8; 300_000]);
+        w.remote.client_write(&["d", "f.txt"], &vec![7u8; 300_000]);
         e.notify(Event::RemoteHint);
         step_until_op(
             &mut w,
@@ -2928,7 +2948,7 @@ fn f17_a_target_on_another_volume_is_listed_and_left_untouched() {
         .map(|p| p.path.clone())
         .collect();
     assert_eq!(listed.len(), 2, "{:?}", obs.problems);
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     let engine_left: Vec<_> =
         w.fs.files()
             .into_iter()
@@ -2984,7 +3004,7 @@ fn e33_a_folder_the_engine_made_survives_a_power_cut() {
         "not deleted on Hearth"
     );
     assert_converged(&w, &e);
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&e.observe().expect("ok").problems);
 }
 
 /// Finding 18 (review b366666, S3): I8's check compared kinds, hashes and
@@ -2999,7 +3019,7 @@ fn i8_sees_a_file_in_two_folders() {
         &[(&["A", "x"], b"x"), (&["B", "y"], b"y")],
     );
     let obs = e.observe().expect("ok");
-    assert!(guarantees::i8_converged(&obs).is_empty());
+    assert_empty(&guarantees::i8_converged(&obs));
     let at = |path: &str| {
         obs.nodes
             .iter()
@@ -3033,6 +3053,9 @@ fn i8_sees_a_file_in_two_folders() {
 /// step to a parking name. Only Y's own pass can make that step, and it
 /// sees the circle only by following X's wait into P: without the step
 /// the three wait for each other and are listed `Stuck`.
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 #[test]
 fn finding_41_a_circle_through_a_folder_inside_the_one_it_enters_is_broken_by_another_member() {
     for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
@@ -3141,7 +3164,7 @@ fn note_31_an_entry_changed_during_a_retention_listing_keeps_its_node() {
         w.fs.read_file(&["b.txt"]).as_deref(),
         Some(&b"b, edited on the web"[..])
     );
-    assert!(conflict_copies(&w).is_empty());
+    assert_empty(&conflict_copies(&w));
     assert!(w.fs.trash.is_empty(), "nothing removed here");
 }
 
@@ -3354,7 +3377,7 @@ fn e39_a_denied_download_is_tried_again_when_its_folder_is_reported() {
         w.fs.read_file(&["d", "f.txt"]).as_deref(),
         Some(&b"from the web"[..])
     );
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&e.observe().expect("ok").problems);
     assert_converged(&w, &e);
 }
 
@@ -3420,7 +3443,7 @@ fn e39_a_denied_download_goes_ahead_on_the_slow_timer_once_its_folder_opens() {
         Some(&b"from the web"[..])
     );
     assert_eq!(reads_of_hearth(&w), reads + 1, "fetched once more, once");
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&e.observe().expect("ok").problems);
     assert_converged(&w, &e);
 }
 
@@ -3447,7 +3470,7 @@ fn e39_a_denied_place_is_looked_at_again_on_the_slow_timer() {
         w.fs.read_file(&["d", "f.txt"]).as_deref(),
         Some(&b"from the web"[..])
     );
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&e.observe().expect("ok").problems);
     assert_converged(&w, &e);
 }
 
@@ -3596,5 +3619,58 @@ fn e45_a_file_moved_within_a_folder_hearth_deleted_goes_with_it() {
         assert_converged(&w, &e);
         assert!(e.observe().expect("ok").problems.is_empty(), "{tag}");
         assert_nothing_lost(&w, &[b"c3", b"s"]);
+    }
+}
+
+/// E47 from the simulator (seed e47-a-removal-the-disk-denied-is-not-tried-
+/// again-when-allowed), the lead's ruling, as E39 for a removal: Hearth
+/// deletes `d3/README` while the disk denies the device that file. The
+/// removal is refused and listed `denied`, and the file stays. While the
+/// disk still refuses, a slow period passes with nothing done. When the
+/// right comes back, a read of its folder brings the removal; with no
+/// event, the slow timer's look at the place on the disk alone does. No
+/// request either way, and the listing stays until the removal is done.
+#[test]
+fn e47_a_denied_removal_is_tried_again_once_the_disk_allows_it() {
+    for told in [true, false] {
+        let tag = format!("folder reported {told}");
+        let (mut w, mut e) = synced(4701, VolumeRules::MACOS, &[(&["d3", "README"], b"c1")]);
+        w.fs.denied
+            .push(crate::names::LocalPath::from_strs(&["d3", "README"]));
+        w.remote.client_delete(&["d3", "README"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let listed: Vec<_> = e
+            .observe()
+            .expect("ok")
+            .problems
+            .into_iter()
+            .map(|p| (p.kind, p.path))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![(crate::tree::ProblemKind::Denied, "d3/README".to_owned())],
+            "{tag}"
+        );
+        assert!(w.fs.exists(&["d3", "README"]), "{tag}");
+        after_one_slow_period(&mut w, &mut e);
+        assert!(w.fs.exists(&["d3", "README"]), "{tag}: still refused");
+        assert_eq!(e.observe().expect("ok").problems.len(), 1, "{tag}");
+        let from = w.remote.log.len();
+        w.fs.denied.clear();
+        if told {
+            e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+                "d3",
+            ])));
+            settle(&mut w, &mut e);
+        } else {
+            after_one_slow_period(&mut w, &mut e);
+        }
+        assert!(!w.fs.exists(&["d3", "README"]), "{tag}: removed");
+        let asked = w.remote.busy_requests_since(from);
+        assert!(asked.is_empty(), "{tag}: no request: {asked:?}");
+        assert_empty(&e.observe().expect("ok").problems);
+        assert_converged(&w, &e);
+        assert_nothing_lost(&w, &[b"c1"]);
     }
 }

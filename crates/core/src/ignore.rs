@@ -23,7 +23,7 @@
 //! must not change what another device ignores).
 
 /// The list that ships, exactly as docs/sync.md 3.14 gives it: lock and
-/// temporary files of Office, LibreOffice and editors, operating system
+/// temporary files of Office, `LibreOffice` and editors, operating system
 /// litter, and the engine's own names. The engine's names are also kept
 /// out by `names::is_engine_name` whatever the list says, so editing the
 /// list can never make the engine sync its own state (R14).
@@ -92,6 +92,7 @@ impl IgnoreRules {
     /// Whether the item at `path` (components under the sync root, the
     /// last being the item itself) is ignored. A folder above it that is
     /// ignored ignores it too.
+    #[must_use]
     pub fn is_ignored(&self, path: &[&str], is_dir: bool) -> bool {
         if self.rules.is_empty() || path.is_empty() {
             return false;

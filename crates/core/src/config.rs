@@ -88,6 +88,7 @@ pub const MASS_CHANGE_QUIET_MIN_S: u64 = 86_400;
 
 impl Config {
     /// The values the plan sets, for a device name and a probed volume.
+    #[must_use]
     pub fn recommended(device_name: &str, volume: VolumeRules) -> Config {
         Config {
             device_name: device_name.to_owned(),
@@ -117,6 +118,10 @@ impl Config {
     }
 
     /// Checks the settings; the engine will not start on bad ones.
+    ///
+    /// # Errors
+    ///
+    /// A `ConfigError` naming the first setting that is refused.
     pub fn validate(&self) -> Result<(), ConfigError> {
         for (v, name) in [
             (self.small_file_max, "small_file_max"),

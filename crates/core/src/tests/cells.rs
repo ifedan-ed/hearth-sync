@@ -73,6 +73,9 @@ fn remote(w: &mut World, c: Ch) {
 }
 
 /// Runs one cell and returns the converged world.
+// Short names as the tests use them throughout: `w` the world, `e` the
+// engine, and their few short-lived values.
+#[allow(clippy::many_single_char_names)]
 fn cell(l: Ch, r: Ch) -> World {
     let (mut w, mut e) = base_world(11);
     local(&mut w, l);
@@ -162,7 +165,7 @@ fn file_none_delete_removes_locally_keeping_no_copy() {
             .filter(|f| f.hash == Hash::of(BASE))
             .collect();
     assert!(kept.is_empty(), "{kept:?}");
-    assert!(w.fs.trash.is_empty());
+    assert_empty(&w.fs.trash);
     assert!(w.remote.keeps(&Hash::of(BASE)));
 }
 

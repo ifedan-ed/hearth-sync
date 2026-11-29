@@ -476,13 +476,20 @@ impl<'a> Planner<'a> {
         self.in_flight.borrow_mut().insert(n);
     }
 
-    fn busy(&self, n: &NodeId) -> bool {
-        self.in_flight.borrow().contains(n)
+    fn busy(&self, n: NodeId) -> bool {
+        self.in_flight.borrow().contains(&n)
     }
 
     /// The decision for one node.
+    ///
+    /// # Errors
+    ///
+    /// The store's, from its reads (`Io`, `Corrupt`).
+    // The filters before the table (mount, exclusion, R21, retype), in the
+    // order they must apply.
+    #[allow(clippy::too_many_lines)]
     pub fn plan(&self, n: NodeId) -> StoreResult<Decision> {
-        if self.busy(&n) {
+        if self.busy(n) {
             // Its own operation's end makes it dirty again.
             return Ok(Decision::Wait(Some(n)));
         }
@@ -576,7 +583,7 @@ impl<'a> Planner<'a> {
             && let Some(why) = self.remote_filtered(&rec)?
         {
             if !remote_only {
-                return self.split_remote(&rec);
+                return Ok(self.split_remote(&rec));
             }
             return Ok(match why {
                 Filtered::Ignored => Decision::Clean,
@@ -788,21 +795,21 @@ impl<'a> Planner<'a> {
     /// entry stays held, so a folder above it is never deleted over it
     /// (part 3); the node it leaves is, for the table, deleted on Hearth.
     /// Nothing under the ignored name is touched on either side.
-    fn split_remote(&self, rec: &NodeRecord) -> StoreResult<Decision> {
+    fn split_remote(&self, rec: &NodeRecord) -> Decision {
         let Some(r) = &rec.remote else {
-            return Ok(Decision::Clean);
+            return Decision::Clean;
         };
         let new = NodeId(self.next_node.get());
         self.next_node.set(new.0 + 1);
         let mut moved = r.clone();
         moved.node = new;
-        Ok(Decision::Record(vec![
+        Decision::Record(vec![
             Write::PutNode(new, r.mount.clone()),
             Write::DelRemote(rec.node),
             Write::PutRemote(moved),
             Write::MarkDirty(new),
             Write::MarkDirty(rec.node),
-        ]))
+        ])
     }
 
     /// The entry at or below an entry on Hearth that this device does not
@@ -913,6 +920,9 @@ impl<'a> Planner<'a> {
 
     // ----- places -----
 
+    // A method, so the planner asks every place one way (`self.`), as it
+    // asks Hearth's (`remote_place`, which reads the store).
+    #[allow(clippy::unused_self)]
     fn local_place(&self, rec: &NodeRecord) -> Option<Place> {
         view::local_place(rec)
     }
@@ -1379,7 +1389,7 @@ impl<'a> Planner<'a> {
             if !gone_here || r.synced.is_none() {
                 continue;
             }
-            if self.busy(&n) {
+            if self.busy(n) {
                 return Ok(Decision::Wait(Some(n)));
             }
             w.push(Write::DelSynced(n));
@@ -1670,6 +1680,10 @@ impl<'a> Planner<'a> {
         Ok(v)
     }
 
+    // The planner's short names throughout: `n` the node, `r` and `s` its
+
+    // remote picture and base, `m` its mount.
+    #[allow(clippy::many_single_char_names)]
     fn compute_deletable_whole(&self, n: NodeId) -> StoreResult<bool> {
         // A folder whose own delete is in flight still counts: what is
         // below it waits for that delete instead of going alone.
@@ -1701,7 +1715,7 @@ impl<'a> Planner<'a> {
             // What this device does not sync is not deleted with its
             // folder (R21 part 3): an entry whose name it now leaves out
             // stays on Hearth, and the folders above it with it.
-            if self.busy(&c) || self.remote_filtered(&cr)?.is_some() {
+            if self.busy(c) || self.remote_filtered(&cr)?.is_some() {
                 return Ok(false);
             }
             let ok = match crr.kind {
@@ -1830,6 +1844,8 @@ impl<'a> Planner<'a> {
     /// A download of Hearth's content: read on the etag the feed announced
     /// (sync-api.md 7: `If-Match` on every read), to the node's present
     /// local place or, for a new local file, to `place`.
+    // A method, as the planner's other step builders are.
+    #[allow(clippy::unused_self)]
     fn download(&self, rec: &NodeRecord, place: Option<&Place>) -> Decision {
         let Some(r) = &rec.remote else {
             return Decision::Wait(None);
@@ -2017,6 +2033,9 @@ impl<'a> Planner<'a> {
     /// Checks a place on disk for a node to be put at: the folder is on
     /// disk, the device can hold the name, and the name is free or its
     /// holder will leave.
+    // A place on the disk's preconditions (3.5 and the rulings), checked in
+    // the plan's order.
+    #[allow(clippy::too_many_lines)]
     fn check_local_target(&self, rec: &NodeRecord, place: &Place) -> StoreResult<Target> {
         let Some(parent) = place.parent else {
             return Ok(Target::Free);
@@ -2107,10 +2126,7 @@ impl<'a> Planner<'a> {
                     format!(
                         "name_clash: the device holds this name as {:?}, its own file, \
                          in a read-only folder",
-                        orec.local
-                            .as_ref()
-                            .map(|l| l.name.display())
-                            .unwrap_or_default()
+                        orec.local.as_ref().map_or_default(|l| l.name.display())
                     ),
                 ));
             }
@@ -2129,7 +2145,7 @@ impl<'a> Planner<'a> {
             && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::Folder)
             && o_name.as_deref() == Some(place.name.as_str())
         {
-            if self.busy(&o) {
+            if self.busy(o) {
                 return Ok(Target::Wait(Some(o)));
             }
             if let Some(c) = self.store.synced_children(o)?.first() {
@@ -2157,7 +2173,7 @@ impl<'a> Planner<'a> {
             && o_name.as_deref() == Some(place.name.as_str())
             && self.local_child_survives(o)? == Some(true)
         {
-            return Ok(Target::Instead(self.aside_on_hearth(rec)?));
+            return Ok(Target::Instead(self.aside_on_hearth(rec)));
         }
         // R51, the other half: this entry of Hearth's is not in the base,
         // and the person moved a synced node onto exactly its name here.
@@ -2174,7 +2190,7 @@ impl<'a> Planner<'a> {
         {
             let o_folder = orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
             if o_folder && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::File) {
-                return Ok(Target::Instead(self.aside_on_hearth(rec)?));
+                return Ok(Target::Instead(self.aside_on_hearth(rec)));
             }
             return Ok(Target::Wait(Some(o)));
         }
@@ -2421,7 +2437,7 @@ impl<'a> Planner<'a> {
     /// because something below it stays (3.5, F), as `remote_blocker`
     /// reads it.
     fn is_swap_make(&self, rec: &NodeRecord) -> StoreResult<bool> {
-        if rec.remote.is_some() || !rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder) {
+        if rec.remote.is_some() || rec.local.as_ref().is_none_or(|l| l.kind != Kind::Folder) {
             return Ok(false);
         }
         Ok(rec.synced.is_none() || self.local_child_survives(rec.node)? == Some(true))
@@ -2513,7 +2529,7 @@ impl<'a> Planner<'a> {
                 .problems
                 .get(&rec.node)
                 .is_some_and(|k| !k.retried_by_slow_timer());
-            if self.busy(&rec.node) || listed_for_good {
+            if self.busy(rec.node) || listed_for_good {
                 return Ok(None);
             }
             let step = if self.is_swap_move(rec)? {
@@ -2747,6 +2763,9 @@ impl<'a> Planner<'a> {
     /// there, Hearth accepts the name, and the name is free or its holder
     /// will leave; otherwise Hearth keeps the name and the local item
     /// steps aside (3.5, "server keeps the name").
+    // A place on Hearth's preconditions (3.5 and the rulings), checked in the
+    // plan's order.
+    #[allow(clippy::too_many_lines)]
     fn check_remote_target(&self, rec: &NodeRecord, place: &Place) -> StoreResult<Target> {
         let Some(l) = &rec.local else {
             return Ok(Target::Wait(None));
@@ -2832,7 +2851,7 @@ impl<'a> Planner<'a> {
                 && orec.local.is_none()
                 && or.kind == Kind::Folder
                 && rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
-                && !self.busy(&o)
+                && !self.busy(o)
             {
                 return Ok(Target::Instead(Decision::Record(self.merge(rec, &orec)?)));
             }
@@ -2848,7 +2867,7 @@ impl<'a> Planner<'a> {
             // its id). Its listing is no reason to stay: on Hearth it is an
             // entry like any other.
             if o_remote_only && rec.synced.is_some() {
-                if self.busy(&o) {
+                if self.busy(o) {
                     return Ok(Target::Wait(Some(o)));
                 }
                 let me_folder = rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
@@ -2906,7 +2925,7 @@ impl<'a> Planner<'a> {
                 }
                 _ => false,
             };
-            if self.busy(&o) {
+            if self.busy(o) {
                 return Ok(Target::Wait(Some(o)));
             }
             if o_leaves {
@@ -2937,10 +2956,10 @@ impl<'a> Planner<'a> {
         let (Some(l), Some(r)) = (&local.local, &remote.remote) else {
             return Ok(Decision::Wait(None));
         };
-        if self.busy(&local.node) {
+        if self.busy(local.node) {
             return Ok(Decision::Wait(Some(local.node)));
         }
-        if self.busy(&remote.node) {
+        if self.busy(remote.node) {
             return Ok(Decision::Wait(Some(remote.node)));
         }
         match (l.kind, r.kind) {
@@ -2961,7 +2980,7 @@ impl<'a> Planner<'a> {
             (Kind::File, Kind::Folder) => {
                 Ok(aside(local, PlannedOp::new(OpKind::ConflictAsideLocal)))
             }
-            (Kind::Folder, Kind::File) if remote.node == me => self.aside_on_hearth(remote),
+            (Kind::Folder, Kind::File) if remote.node == me => Ok(self.aside_on_hearth(remote)),
             (Kind::Folder, Kind::File) => Ok(Decision::Wait(Some(remote.node))),
         }
     }
@@ -2970,23 +2989,23 @@ impl<'a> Planner<'a> {
     /// its own entry is renamed to a conflict copy's name on Hearth (R11),
     /// with its condition. Listed instead where the mount allows no such
     /// rename.
-    fn aside_on_hearth(&self, remote: &NodeRecord) -> StoreResult<Decision> {
+    fn aside_on_hearth(&self, remote: &NodeRecord) -> Decision {
         let Some(r) = &remote.remote else {
-            return Ok(Decision::Wait(None));
+            return Decision::Wait(None);
         };
         let Some(m) = self.mounts.get(&remote.mount) else {
-            return Ok(Decision::Wait(None));
+            return Decision::Wait(None);
         };
         if !m.perms.allows(Perms::DELETE | Perms::CREATE) {
-            return Ok(Decision::Problem(
+            return Decision::Problem(
                 ProblemKind::NameClash,
                 "a file on Hearth has this folder's name, in a read-only folder".into(),
-            ));
+            );
         }
-        Ok(match file_condition(r) {
+        match file_condition(r) {
             Some(c) => Decision::Op(PlannedOp::new(OpKind::ConflictAsideRemote).cond(c)),
             None => Decision::Wait(None),
-        })
+        }
     }
 
     /// The writes that make a local-only node and a Hearth-only node one:
@@ -3063,7 +3082,7 @@ impl<'a> Planner<'a> {
         if l.kind == Kind::Folder || (l.hash.is_some() && l.hash == r.hash) {
             s2.hash = l.hash;
             s2.size = l.size;
-            s2.remote_etag = r.etag.clone();
+            s2.remote_etag.clone_from(&r.etag);
             s2.local_file_id = l.file_id;
             s2.local_mtime_ns = l.mtime_ns;
             s2.exec = l.exec;
@@ -3120,7 +3139,7 @@ impl<'a> Planner<'a> {
             // folder can go.
             let mut forget = Vec::new();
             for k in &synced_kids {
-                if self.busy(k) {
+                if self.busy(*k) {
                     return Ok(Decision::Wait(Some(*k)));
                 }
                 let Some(kr) = self.store.node(*k)? else {
@@ -3279,6 +3298,7 @@ fn combine(edited: bool, moved: bool) -> FileChange {
 
 /// The condition for writing over or removing a file Hearth reported: its
 /// etag, or its hash when (against the contract) no etag was given.
+#[must_use]
 pub fn file_condition(r: &crate::tree::RemoteRow) -> Option<Condition> {
     match (&r.etag, r.hash) {
         (Some(e), _) => Some(Condition::IfMatch(e.clone())),

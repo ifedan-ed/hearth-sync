@@ -24,6 +24,7 @@
 //! (l) does: a device that never sent them writes as before.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt::Write as _;
 
 use crate::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use crate::remote::{
@@ -80,6 +81,8 @@ struct Storage {
 /// One mount of the person as the fake Hearth keeps it. The first is the
 /// home mount. Tests change the public fields to play a share whose
 /// rights change, that leaves (`listed`), or whose storage is down.
+// A mount's flags as the contract gives them (4).
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug)]
 pub struct FakeMount {
     /// The mount's id.
@@ -214,6 +217,7 @@ impl Default for FakeRemote {
 
 impl FakeRemote {
     /// An empty home folder.
+    #[must_use]
     pub fn new() -> FakeRemote {
         let mut r = FakeRemote {
             instance: "instance-1".into(),
@@ -336,6 +340,10 @@ impl FakeRemote {
     }
 
     /// A mount by id, to change it.
+    ///
+    /// # Panics
+    ///
+    /// When no mount has that id: the test that asks is wrong.
     pub fn mount_mut(&mut self, id: &str) -> &mut FakeMount {
         self.mounts
             .iter_mut()
@@ -378,8 +386,7 @@ impl FakeRemote {
 
     fn storage_of(&self, id: u64) -> String {
         self.mount_of(id)
-            .map(|m| self.mounts[m].storage.clone())
-            .unwrap_or_default()
+            .map_or_default(|m| self.mounts[m].storage.clone())
     }
 
     fn head(&self, storage: &str) -> u64 {
@@ -422,6 +429,8 @@ impl FakeRemote {
         }
     }
 
+    // A method, as the fake's other views of its entries are.
+    #[allow(clippy::unused_self)]
     fn entry_of(&self, e: &FEntry) -> Entry {
         Entry {
             id: Self::rid(e.id),
@@ -631,12 +640,11 @@ impl FakeRemote {
         if let Some(o) = self.child_named(parent, name) {
             return Err(api(409, "exists", self.details_entry(o)));
         }
-        let id = match self.force_next_id.take() {
-            Some(forced) => forced,
-            None => {
-                self.next_id += 1;
-                self.next_id - 1
-            }
+        let id = if let Some(forced) = self.force_next_id.take() {
+            forced
+        } else {
+            self.next_id += 1;
+            self.next_id - 1
         };
         let storage = self.storage_of(parent);
         let seq = self.bump(&storage);
@@ -790,10 +798,12 @@ impl FakeRemote {
     fn tag(&self) -> String {
         let mut t = format!("m-{}", self.epoch);
         for m in self.mounts.iter().filter(|m| m.listed) {
-            t.push_str(&format!(
+            // Writing into a `String` cannot fail.
+            let _ = write!(
+                t,
                 "-{}:{}:{}:{}:{}",
                 m.id, m.storage, m.root, m.path, m.perms
-            ));
+            );
         }
         t
     }
@@ -851,6 +861,10 @@ impl FakeRemote {
     }
 
     /// Writes a file at a path (creating folders), as another device.
+    ///
+    /// # Panics
+    ///
+    /// When the path is empty, or a folder on it is a file.
     pub fn client_write(&mut self, path: &[&str], body: &[u8]) {
         let (name, dirs) = path.split_last().expect("a path");
         let parent = self.folder_at(dirs);
@@ -875,6 +889,10 @@ impl FakeRemote {
     /// below it keeps its numbers; into another storage it and everything
     /// below it take new, consecutive numbers there, and the old mount
     /// gets a `moved` marker (6.2, R23).
+    ///
+    /// # Panics
+    ///
+    /// When either path is empty, or nothing is at `from`.
     pub fn client_move(&mut self, from: &[&str], to: &[&str]) {
         let Some(id) = self.locate(from) else {
             return;
@@ -942,7 +960,7 @@ impl FakeRemote {
         }
         if let Some(e) = self.entries.get_mut(&id) {
             e.parent = Some(parent);
-            e.name = name.to_owned();
+            name.clone_into(&mut e.name);
             if e.kind == Kind::File {
                 e.etag = etag;
             } else {
@@ -1042,6 +1060,7 @@ impl FakeRemote {
     }
 
     /// The bytes of the file at a path.
+    #[must_use]
     pub fn read_path(&self, path: &[&str]) -> Option<Vec<u8>> {
         let id = self.locate(path)?;
         let e = &self.entries[&id];
@@ -1050,6 +1069,7 @@ impl FakeRemote {
 
     /// Every current file of the listed mounts, by its path in the
     /// person's tree (`a/b/c`) and content.
+    #[must_use]
     pub fn files(&self) -> BTreeMap<String, Vec<u8>> {
         let mut out = BTreeMap::new();
         for e in self.entries.values() {
@@ -1083,6 +1103,7 @@ impl FakeRemote {
 
     /// Every content Hearth holds now: its files, the versions of its
     /// entries (in place or in the trash) and the trash (I1).
+    #[must_use]
     pub fn all_hashes(&self) -> BTreeSet<Hash> {
         let mut s: BTreeSet<Hash> = self.entries.values().filter_map(|e| e.hash).collect();
         s.extend(self.bin.values().flatten().filter_map(|e| e.hash));
@@ -1092,6 +1113,7 @@ impl FakeRemote {
 
     /// Whether Hearth's trash or versions hold this content now, apart
     /// from its current files.
+    #[must_use]
     pub fn keeps(&self, h: &Hash) -> bool {
         self.bin.values().flatten().any(|e| e.hash == Some(*h)) || self.live_versions().contains(h)
     }
@@ -1130,12 +1152,14 @@ impl FakeRemote {
     }
 
     /// Whether the device has ever sent `X-Hearth-Epoch` with a write.
+    #[must_use]
     pub fn device_sent_epochs(&self) -> bool {
         self.epochs_sent
     }
 
     /// How many writes were refused 428 for a missing `X-Hearth-Epoch`,
     /// and how many 412 `epoch`.
+    #[must_use]
     pub fn epoch_refusals(&self) -> (usize, usize) {
         let missing = self
             .write_epochs
@@ -1163,6 +1187,7 @@ impl FakeRemote {
     /// the wait and the ack, since index `from` of the log: what a settled
     /// device must not send (contract 6.7; the acks themselves are bounded
     /// by `acks`, and tested on their own).
+    #[must_use]
     pub fn busy_requests_since(&self, from: usize) -> Vec<String> {
         self.log[from..]
             .iter()
@@ -1172,6 +1197,7 @@ impl FakeRemote {
     }
 
     /// The open upload sessions' ids (for tests of the abort, R26).
+    #[must_use]
     pub fn open_uploads(&self) -> Vec<String> {
         self.uploads
             .iter()
@@ -1715,7 +1741,7 @@ impl Remote for FakeRemote {
             if Hash::of(body) != hash {
                 return Err(api(422, "hash_mismatch", Details::default()));
             }
-            sess.chunks.insert(n, body.to_vec());
+            sess.chunks.insert(n, body.clone());
             Ok(())
         })
     }

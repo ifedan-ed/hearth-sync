@@ -432,6 +432,15 @@ writes (a duplicate name key in a folder, a remote id on two nodes, a
 node removed while an operation or a child holds it), which the
 conformance suite checks on random batches against each other.
 
+No read a step makes decodes the whole journal (docs/performance.md,
+2026-11-29): the next operation is counted and fetched by position from
+the store's index of retry times (`count_runnable_ops`, `runnable_ops`;
+`engine/choose.rs` applies the engine's own holds when any is in force),
+R24's window asks for its two states only (`ops_in_states`), and the
+planner's budget is a count. The order is the journal's, by id, in both
+stores, so the scheduler's choice, and with it every simulated run, is
+what it was when the whole journal was read (I13).
+
 `Store::fail_writes_after` makes the next batch fail at its n-th write,
 for crash tests and for the simulator's power cuts of the database.
 
@@ -623,7 +632,7 @@ links, never through them).
 | `read_marker`, `write_marker` | Read and write `.hearthsync/root`. None when the root is there and the marker is not. The write is durable before it returns (file and folder flushed) and makes `.hearthsync` if needed. |
 | `list_dir` | Every entry but `.` and `..`, with metadata as `lstat` gives it, names as the disk holds them (also names that are not UTF-8). `NotFound` when the folder is gone, `NotAFolder`, `PermissionDenied`. |
 | `stat` | `Ok(None)` when nothing is at the path (also when a component above it is missing or is a file); links reported as links. |
-| `may_write_in` | Whether the system's access rules let this process make, rename and remove entries in a folder, read from its permissions alone and never by writing a probe: `access(2)` with `W_OK \| X_OK` on Unix (ACLs and a read-only mount included), the folder's effective rights to add a file and delete a child on Windows. `NotFound`, `NotAFolder`, `PermissionDenied` as `stat`. Asked only on the slow timer, for a download the disk refused (E39). |
+| `may_write_in` | Whether the system's access rules let this process make, rename and remove entries in a folder, read from its permissions alone and never by writing a probe: `access(2)` with `W_OK \| X_OK` on Unix (ACLs and a read-only mount included), the folder's effective rights to add a file and delete a child on Windows. `NotFound`, `NotAFolder`, `PermissionDenied` as `stat`. Asked only on the slow timer, for a download or a removal the disk refused (E39, E47). |
 | `read` | Up to `len` bytes at `offset`; fewer only at the end of the file. `InUse` when the file is locked against reading. |
 | `create` | A new empty file, never replacing: `Exists` otherwise. Used for the engine's temp files only. |
 | `write_at`, `truncate` | On an existing regular file. |
@@ -650,7 +659,7 @@ Errors by class, which is what the engine acts on:
 | `FsError` | From | The engine |
 | --- | --- | --- |
 | `NotFound`, `Exists`, `NotEmpty`, `NotAFolder` | the plain cases | plans the item again |
-| `PermissionDenied` | access refused, a read-only volume | lists the item; a download refused so is planned again when a read of its folder succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that (E39, R46) |
+| `PermissionDenied` | access refused, a read-only volume | lists the item; a download or a removal refused so is planned again when a read of its folder succeeds, or on the slow timer once a look at the disk alone (the folder listed, the place looked at, `may_write_in` true) finds it open, never with a request before that; the listing stays until the write is done (E39, E47, R46) |
 | `NameNotHoldable` | the volume refuses the name (too long, a character it cannot hold) | lists the item |
 | `InUse` | a sharing violation (another program holds the item open) | tries again with backoff once; at the second refusal in a row lists the item `in_use` and tries it again on the slow timer and on any read of its folder (3.10); a refused swap or rename moved nothing, so a download waits before its swap with its bytes and is never written into the file |
 | `Io(text)` | anything else, with the system's words | tries again with backoff |

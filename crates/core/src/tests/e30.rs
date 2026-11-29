@@ -416,7 +416,10 @@ fn e30_without_the_feature_no_epochs_are_sent() {
     changed_root(&mut e);
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(!w.remote.write_epochs.is_empty());
+    assert!(
+        !w.remote.write_epochs.is_empty(),
+        "a write carried the epochs"
+    );
     assert!(w.remote.write_epochs.iter().all(|(_, x)| x.is_empty()));
     assert!(!w.remote.device_sent_epochs());
     assert_eq!(e.store().meta(MetaKey::EpochWrites).expect("ok"), None);
@@ -465,7 +468,7 @@ fn e30_a_428_for_missing_epochs_lists_the_item_and_the_next_try_sends_them() {
         w.remote.write_epochs
     );
     assert_eq!(w.remote.read_path(&["a.txt"]).as_deref(), Some(&b"a3"[..]));
-    assert!(e.observe().expect("ok").problems.is_empty());
+    assert_empty(&e.observe().expect("ok").problems);
     assert_converged(&w, &e);
 }
 
@@ -503,7 +506,7 @@ fn e30_after_a_lost_database_only_epochs_applied_since_are_sent() {
         .map(|(_, x)| x)
         .filter(|x| !x.is_empty())
         .collect();
-    assert!(!sent.is_empty());
+    assert!(!sent.is_empty(), "something was sent");
     assert!(
         sent.iter().all(|x| **x == e2),
         "{:?}",

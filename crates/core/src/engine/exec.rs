@@ -111,6 +111,9 @@ enum Outcome {
 }
 
 /// A failure with what the engine should take in from it.
+// Each flag is one independent fact a failure carries (8.4), read where it is
+// acted on.
+#[allow(clippy::struct_excessive_bools)]
 struct Fail {
     failure: Failure,
     /// The present entry Hearth sent with a refusal (8.4).
@@ -180,7 +183,7 @@ impl Fail {
         if let RemoteError::Api(a) = e
             && a.code == ErrorCode::Quota
         {
-            f.quota_owner = a.details.owner.clone();
+            f.quota_owner.clone_from(&a.details.owner);
         }
         if let RemoteError::Api(a) = e
             && a.code == ErrorCode::Locked
@@ -267,6 +270,8 @@ pub(super) struct Refused {
     confirmed: bool,
 }
 
+// The answer every step gives, so a step ends with `return fail(...)`.
+#[allow(clippy::unnecessary_wraps)]
 fn fail(f: Fail) -> EngineResult<Outcome> {
     Ok(Outcome::Fail(Box::new(f)))
 }
@@ -412,7 +417,7 @@ fn hearth_mtime_ns(mtime_us: i64, now_ns: i64) -> i64 {
 }
 
 /// The contract's file condition from the planner's condition.
-fn file_condition(c: &Option<Condition>) -> Option<FileCondition> {
+fn file_condition(c: Option<&Condition>) -> Option<FileCondition> {
     match c {
         Some(Condition::IfMatch(e)) => Some(FileCondition::IfMatch(e.clone())),
         Some(Condition::IfHash(h)) => Some(FileCondition::IfHash(*h)),
@@ -421,105 +426,16 @@ fn file_condition(c: &Option<Condition>) -> Option<FileCondition> {
 }
 
 impl<S: Store> Engine<S> {
-    /// One step of one runnable operation, chosen by the scheduler. False
-    /// when none is runnable now. Operations of a mount whose storage
-    /// Hearth said is down wait together (R31); an abort does not, since
-    /// it needs nothing of the storage.
-    ///
-    /// While the temp folder's orphans of an earlier life are not yet all
-    /// taken in, no download starts (R17, R24 (e)).
-    ///
-    /// While a folder listing is pending (contract 6.3), no removal that
-    /// has not begun runs, on either side: Hearth's picture of that
-    /// folder's contents is not whole until the listing ends, and a removal
-    /// planned before the folder came back (restored, moved in) may be of
-    /// something the listing brings back. One already begun (a rename into
-    /// its temporary place) finishes, since stopping it would leave a file
-    /// between two places.
+    /// One step of one runnable operation, chosen by the scheduler
+    /// (`choose_op`, with the holds that keep an operation back now: a
+    /// mount whose storage is down, R31; temp files of an earlier life not
+    /// yet taken in, R17 and R24 (e); a folder listing pending, contract
+    /// 6.3; an item missing, not yet confirmed). False when none is
+    /// runnable now.
     pub(super) fn op_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
-        let listing = !self.store.folder_lists()?.is_empty();
-        let mut ready: Vec<OpRow> = self
-            .store
-            .ops()?
-            .into_iter()
-            .filter(|o| o.next_try_ns.is_none_or(|t| t <= now))
-            .filter(|o| !(listing && o.state == OpState::Planned && is_removal(o.kind)))
-            // A download or a removal from the disk not yet begun puts a
-            // file under its temporary name: never while files of an
-            // earlier life may sit under the temp names
-            // (`adopt_orphan_temps`).
-            .filter(|o| {
-                !(self.orphan_temps_pending
-                    && o.state == OpState::Planned
-                    && matches!(o.kind, OpKind::Download | OpKind::DeleteLocal))
-            })
-            .collect();
-        if !self.missing.is_empty() {
-            // An operation whose node, or the folder it goes into, is on
-            // the way below an item missing, not yet confirmed, waits until
-            // the scanner finds the item or confirms it gone: its answer
-            // would otherwise be recorded on pictures that are about to
-            // change (a creation's answer joined to its echo would carry
-            // the missing local picture to a node the scanner no longer
-            // follows). Not the replaced file's window (R24), which nothing
-            // may hold, nor an abort (R26), which touches no picture.
-            let missing: BTreeSet<NodeId> = self.missing.keys().copied().collect();
-            let mut free = Vec::with_capacity(ready.len());
-            for op in ready {
-                let holdable = !matches!(
-                    op.state,
-                    OpState::Swapping
-                        | OpState::Swapped
-                        | OpState::Trashing
-                        | OpState::Restoring
-                        | OpState::Aborting
-                );
-                let mut on_the_way = view::local_ancestor_in(&self.store, op.node, &missing)?;
-                if on_the_way.is_none()
-                    && let Some(p) = op.target_parent
-                {
-                    on_the_way = view::local_ancestor_in(&self.store, p, &missing)?;
-                }
-                if !(holdable && on_the_way.is_some()) {
-                    free.push(op);
-                }
-            }
-            ready = free;
-        }
-        if !self.mismatches.is_empty() {
-            // A node whose last transfer failed its hash check begins the
-            // next one after the transfer backoff (`hash_mismatch`).
-            ready.retain(|o| {
-                o.state != OpState::Planned
-                    || self
-                        .mismatches
-                        .get(&o.node)
-                        .is_none_or(|m| m.retry_at_ns <= now)
-            });
-        }
-        if !self.mount_holds.is_empty() {
-            let mut free = Vec::with_capacity(ready.len());
-            for op in ready {
-                let held = op.state != OpState::Aborting
-                    && self
-                        .store
-                        .node(op.node)?
-                        .is_some_and(|rec| self.held_back(&rec.mount, now));
-                if !held {
-                    free.push(op);
-                }
-            }
-            ready = free;
-        }
-        if ready.is_empty() {
+        let Some(op) = self.choose_op(env.scheduler, now)? else {
             return Ok(false);
-        }
-        let i = if ready.len() > 1 {
-            env.scheduler.pick(ready.len()) % ready.len()
-        } else {
-            0
         };
-        let op = ready[i].clone();
         self.run_op(env, op)?;
         Ok(true)
     }
@@ -578,7 +494,9 @@ impl<S: Store> Engine<S> {
                     .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
                 b.extend(w);
                 self.served(&op)?;
-                if !gone {
+                if gone {
+                    self.with_problem.remove(&op.node);
+                } else {
                     b.push(Write::MarkDirty(op.node));
                     // A folder made again because Hearth keeps in it what
                     // this device does not sync stays listed (R21): the
@@ -588,8 +506,6 @@ impl<S: Store> Engine<S> {
                     if !stays_listed {
                         self.clear_problem(op.node, &mut b);
                     }
-                } else {
-                    self.with_problem.remove(&op.node);
                 }
                 self.runtime.remove(&op.id);
                 if op.kind == OpKind::MoveLocal {
@@ -619,8 +535,7 @@ impl<S: Store> Engine<S> {
                 // a download that has swapped back before its swap, and
                 // its next try would take the replaced file for a
                 // download's leftover.
-                let journalled = self.store.ops()?.into_iter().find(|o| o.id == op.id);
-                if let Some(current) = journalled {
+                if let Some(current) = self.store.op(op.id)? {
                     self.fail_op(env, current, *f)?;
                 }
             }
@@ -703,6 +618,9 @@ impl<S: Store> Engine<S> {
     }
 
     /// Acts on a failed step (3.10's four classes).
+    // One answer per failure class of 3.10, with each class's bookkeeping
+    // beside it, read in one place.
+    #[allow(clippy::too_many_lines)]
     fn fail_op(&mut self, env: &mut Env<'_>, mut op: OpRow, f: Fail) -> EngineResult<()> {
         let now = env.clock.now_ns();
         if f.epochs_owed {
@@ -815,7 +733,7 @@ impl<S: Store> Engine<S> {
                     op.next_try_ns = None;
                     return self.commit(vec![Write::PutOp(op)]);
                 }
-                if !self.downloaded_temp_cleared(env, &op) {
+                if !Self::downloaded_temp_cleared(env, &op) {
                     // E29: the operation stays until its temp file's
                     // removal is durable; the listing follows it.
                     self.after_abort.insert(op.id, (kind, why));
@@ -830,7 +748,7 @@ impl<S: Store> Engine<S> {
                 // E29: a download's temp file is removed durably before
                 // the operation leaves the journal; until then it stays,
                 // clearing its temp file (`step_clear_temp`).
-                let keeps_temp = !has_session(&op) && !self.downloaded_temp_cleared(env, &op);
+                let keeps_temp = !has_session(&op) && !Self::downloaded_temp_cleared(env, &op);
                 if f.not_found {
                     // Rule 8: a 404 removes nothing. The feed is read first
                     // and must explain it.
@@ -994,7 +912,7 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         op: &OpRow,
         what: Transferred,
-        why: String,
+        why: &str,
     ) -> EngineResult<Outcome> {
         let now = env.clock.now_ns();
         let m = self.mismatches.entry(op.node).or_insert(Mismatch {
@@ -1092,7 +1010,7 @@ impl<S: Store> Engine<S> {
     /// replaced file, which is never unlinked before it is examined (R17),
     /// and such an operation does not come here. Any other kind has no
     /// temp file.
-    pub(super) fn downloaded_temp_cleared(&mut self, env: &mut Env<'_>, op: &OpRow) -> bool {
+    pub(super) fn downloaded_temp_cleared(env: &mut Env<'_>, op: &OpRow) -> bool {
         if op.kind != OpKind::Download || op.state >= OpState::Swapping {
             return true;
         }
@@ -1616,7 +1534,7 @@ impl<S: Store> Engine<S> {
                 .stat(&parent_path.join(&LocalName::from_str_nfc(&name)))
             {
                 Ok(None) => return Ok(Some(name)),
-                Ok(Some(_)) => continue,
+                Ok(Some(_)) => {}
                 Err(_) => return Ok(None),
             }
         }
@@ -1663,16 +1581,9 @@ impl<S: Store> Engine<S> {
     /// The bytes the downloads under way, other than `except`, have still
     /// to write to their temp files.
     fn bytes_promised_to_downloads(&self, except: crate::ids::OpId) -> EngineResult<u64> {
-        let mut promised: u64 = 0;
-        for o in self.store.ops()? {
-            if o.id == except || o.kind != OpKind::Download || o.state != OpState::Transferring {
-                continue;
-            }
-            if let Some(t) = self.store.transfer(o.id)? {
-                promised = promised.saturating_add(t.total.saturating_sub(t.done));
-            }
-        }
-        Ok(promised)
+        Ok(self
+            .store
+            .transfer_bytes_left(OpKind::Download, OpState::Transferring, except)?)
     }
 
     /// The timer of the items waiting for space (`ProblemKind::NoSpace`):
@@ -1738,6 +1649,9 @@ impl<S: Store> Engine<S> {
 
     // ----- downloads (3.6, 3.7) -----
 
+    // One match over the download's journalled states in their order: split,
+    // the order R24 depends on would no longer be read in one place.
+    #[allow(clippy::too_many_lines)]
     fn op_download(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<Outcome> {
         let n = op.node;
         let Some(rec) = self.rec(n)? else {
@@ -1750,7 +1664,7 @@ impl<S: Store> Engine<S> {
             // that take the examined old file away, or undo the replace.
             OpState::Swapping | OpState::Swapped => return self.download_in_window(env, op, &rec),
             OpState::Trashing => return self.download_to_trash(env, op, &rec),
-            OpState::Restoring => return self.download_unswap(env, op, &rec),
+            OpState::Restoring => return self.download_unswap(env, &op, &rec),
             _ => {}
         }
         let Some(r) = rec.remote.clone() else {
@@ -1846,7 +1760,7 @@ impl<S: Store> Engine<S> {
                         env,
                         &op,
                         Transferred::Download(etag, want),
-                        format!(
+                        &format!(
                             "Hearth's copy does not match its hash: expected {want}, read {got}"
                         ),
                     );
@@ -1875,7 +1789,7 @@ impl<S: Store> Engine<S> {
             OpState::Verified => self.download_swap(env, op, &rec),
             OpState::Swapping | OpState::Swapped => self.download_in_window(env, op, &rec),
             OpState::Trashing => self.download_to_trash(env, op, &rec),
-            OpState::Restoring => self.download_unswap(env, op, &rec),
+            OpState::Restoring => self.download_unswap(env, &op, &rec),
             OpState::Finishing | OpState::Aborting | OpState::Interrupted => fail(Fail::replan()),
         }
     }
@@ -2046,6 +1960,9 @@ impl<S: Store> Engine<S> {
     /// Steps 5 and 6 of 3.7: what was replaced is examined. The synced
     /// content is taken away (`download_take_away`); anything else is a
     /// version nobody has, kept beside the target as a conflict copy (I2).
+    // The check of what a swap replaced, 3.7's steps 5 and 6 in order: R24
+    // lets nothing come between them, and so does the text.
+    #[allow(clippy::too_many_lines)]
     fn download_examine(
         &mut self,
         env: &mut Env<'_>,
@@ -2203,7 +2120,7 @@ impl<S: Store> Engine<S> {
         let mut s = Self::base_from(&new_l, Self::read_etag(op, rec));
         if let Some(old) = &rec.synced {
             s.parent = old.parent;
-            s.name = old.name.clone();
+            s.name.clone_from(&old.name);
         }
         Ok(vec![Write::PutLocal(new_l), Write::PutSynced(s)])
     }
@@ -2289,13 +2206,13 @@ impl<S: Store> Engine<S> {
                 Ok(w) => Ok(Outcome::Done(w)),
                 Err(e) => fail(Fail::fs(&e)),
             },
-            Err(e) => match self.trash_refused(&e) {
+            Err(e) => match Self::trash_refused(&e) {
                 None => fail(Fail::fs(&e)),
                 Some(listing) => {
                     self.after_abort.insert(op.id, listing);
                     op.state = OpState::Restoring;
                     self.commit(vec![Write::PutOp(op.clone())])?;
-                    self.download_unswap(env, op, rec)
+                    self.download_unswap(env, &op, rec)
                 }
             },
         }
@@ -2309,7 +2226,7 @@ impl<S: Store> Engine<S> {
     fn download_unswap(
         &mut self,
         env: &mut Env<'_>,
-        op: OpRow,
+        op: &OpRow,
         rec: &NodeRecord,
     ) -> EngineResult<Outcome> {
         let temp = layout::temp_for(op.id);
@@ -2333,7 +2250,7 @@ impl<S: Store> Engine<S> {
             if at_temp.is_none() {
                 // The old file is no longer under the temporary name: it
                 // left by the trash after all, and the new file stays.
-                return match self.download_done_writes(env, &op, rec, &l, &target) {
+                return match self.download_done_writes(env, op, rec, &l, &target) {
                     Ok(w) => Ok(Outcome::Done(w)),
                     Err(e) => fail(Fail::fs(&e)),
                 };
@@ -2422,6 +2339,9 @@ impl<S: Store> Engine<S> {
     // The runtime entry is made in one branch of several that return early;
     // an `entry` call cannot express that.
     #[allow(clippy::map_entry)]
+    // One match over the upload's journalled states in their order (R26: a
+    // started session leaves only by success or `Aborting`).
+    #[allow(clippy::too_many_lines)]
     fn op_upload(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
@@ -2504,24 +2424,22 @@ impl<S: Store> Engine<S> {
         match op.state {
             OpState::Planned => {
                 let chunk = self.chunk_size(l.size);
-                let target = match op.kind {
-                    OpKind::UploadNew => {
-                        let (Some(parent), Some(name)) =
-                            (self.remote_id(op.target_parent)?, op.target_name.clone())
-                        else {
-                            return fail(Fail::replan());
-                        };
-                        UploadTarget::Create { parent, name }
-                    }
-                    _ => {
-                        let (Some(r), Some(cond)) = (&rec.remote, file_condition(&op.condition))
-                        else {
-                            return fail(Fail::replan());
-                        };
-                        UploadTarget::Replace {
-                            file: r.id.clone(),
-                            condition: cond,
-                        }
+                let target = if op.kind == OpKind::UploadNew {
+                    let (Some(parent), Some(name)) =
+                        (self.remote_id(op.target_parent)?, op.target_name.clone())
+                    else {
+                        return fail(Fail::replan());
+                    };
+                    UploadTarget::Create { parent, name }
+                } else {
+                    let (Some(r), Some(cond)) =
+                        (&rec.remote, file_condition(op.condition.as_ref()))
+                    else {
+                        return fail(Fail::replan());
+                    };
+                    UploadTarget::Replace {
+                        file: r.id.clone(),
+                        condition: cond,
                     }
                 };
                 let start = UploadStart {
@@ -2645,7 +2563,7 @@ impl<S: Store> Engine<S> {
                                 env,
                                 &op,
                                 Transferred::Upload(expect),
-                                "Hearth received a chunk with other bytes than were sent".into(),
+                                "Hearth received a chunk with other bytes than were sent",
                             );
                         }
                         return fail(Fail::remote(&e));
@@ -2662,7 +2580,7 @@ impl<S: Store> Engine<S> {
                 // Every chunk read: the second observation of the content
                 // (10.4). A file that changed under the upload is not
                 // finished.
-                let whole = rt.hasher.map(|h| h.finish());
+                let whole = rt.hasher.map(crate::ids::ContentHasher::finish);
                 if whole != Some(expect) {
                     self.runtime.remove(&op.id);
                     let mut f = Fail::replan();
@@ -2712,7 +2630,7 @@ impl<S: Store> Engine<S> {
                 let mut base = s.clone();
                 base.hash = Some(expect);
                 base.size = r.size;
-                base.remote_etag = r.etag.clone();
+                base.remote_etag.clone_from(&r.etag);
                 Ok(Outcome::Done(vec![Write::PutSynced(base)]))
             }
             OpKind::UploadNew => self.adopt_own_creation(op, rec, l, Kind::File),
@@ -2846,36 +2764,33 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        let res = match op.kind {
-            OpKind::UploadNew => {
-                let (Some(parent), Some(name)) =
-                    (self.remote_id(op.target_parent)?, op.target_name.clone())
-                else {
-                    return fail(Fail::replan());
-                };
-                // A copy refused for its source falls back to the upload:
-                // the hash check is a hint, true when it was made (12).
-                // Any other refusal (the name taken, the folder, the
-                // rights, a stop, 412 `epoch`) is about this file's place
-                // or the plan, and an upload would meet it too: it is
-                // answered as the upload's own (E43: a 409 `exists` is
-                // settled from the entry it carries, 8.5, never sent again
-                // as a create).
-                match self.try_copy(env, rec, &parent, &name, l, &epochs)? {
-                    Some(Ok(entry)) => Ok(entry),
-                    Some(Err(e)) if !copy_refused_for_its_source(&e) => Err(e),
-                    Some(Err(_)) | None => env
-                        .remote
-                        .create_file(&parent, &name, &body, expect, mtime_us, l.exec, &epochs),
-                }
+        let res = if op.kind == OpKind::UploadNew {
+            let (Some(parent), Some(name)) =
+                (self.remote_id(op.target_parent)?, op.target_name.clone())
+            else {
+                return fail(Fail::replan());
+            };
+            // A copy refused for its source falls back to the upload:
+            // the hash check is a hint, true when it was made (12).
+            // Any other refusal (the name taken, the folder, the
+            // rights, a stop, 412 `epoch`) is about this file's place
+            // or the plan, and an upload would meet it too: it is
+            // answered as the upload's own (E43: a 409 `exists` is
+            // settled from the entry it carries, 8.5, never sent again
+            // as a create).
+            match self.try_copy(env, rec, &parent, &name, l, &epochs) {
+                Some(Ok(entry)) => Ok(entry),
+                Some(Err(e)) if !copy_refused_for_its_source(&e) => Err(e),
+                Some(Err(_)) | None => env
+                    .remote
+                    .create_file(&parent, &name, &body, expect, mtime_us, l.exec, &epochs),
             }
-            _ => {
-                let (Some(r), Some(cond)) = (&rec.remote, file_condition(&op.condition)) else {
-                    return fail(Fail::replan());
-                };
-                env.remote
-                    .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)
-            }
+        } else {
+            let (Some(r), Some(cond)) = (&rec.remote, file_condition(op.condition.as_ref())) else {
+                return fail(Fail::replan());
+            };
+            env.remote
+                .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)
         };
         match res {
             Ok(entry) => self.upload_answered(op, rec, Some(l), &entry, expect, false),
@@ -2893,22 +2808,20 @@ impl<S: Store> Engine<S> {
         name: &str,
         l: &LocalRow,
         epochs: &Epochs,
-    ) -> EngineResult<Option<Result<Entry, RemoteError>>> {
+    ) -> Option<Result<Entry, RemoteError>> {
         let can = self
             .hello
             .as_ref()
             .is_some_and(|h| h.has("hashes") && h.has("copy"));
-        let Some(hash) = l.hash.filter(|_| can && l.size >= self.cfg.copy_check_min) else {
-            return Ok(None);
+        let hash = l
+            .hash
+            .filter(|_| can && l.size >= self.cfg.copy_check_min)?;
+        // The check is a hint (12): without its answer the file is uploaded.
+        let Ok(have) = env.remote.hashes_have(&rec.mount, &[hash]) else {
+            return None;
         };
-        let have = match env.remote.hashes_have(&rec.mount, &[hash]) {
-            Ok(h) => h,
-            Err(_) => return Ok(None),
-        };
-        let Some(src) = have.into_iter().find(|h| h.hash == hash) else {
-            return Ok(None);
-        };
-        Ok(Some(env.remote.copy(&src.id, parent, name, hash, epochs)))
+        let src = have.into_iter().find(|h| h.hash == hash)?;
+        Some(env.remote.copy(&src.id, parent, name, hash, epochs))
     }
 
     /// The answer to a finish, or to a repeated one (10.5).
@@ -2995,7 +2908,7 @@ impl<S: Store> Engine<S> {
                     }
                     _ => "Hearth received other bytes than were sent".into(),
                 };
-                self.hash_mismatch(env, op, Transferred::Upload(expect), why)
+                self.hash_mismatch(env, op, Transferred::Upload(expect), &why)
             }
             _ => fail(Fail::remote(e)),
         }
@@ -3215,6 +3128,9 @@ impl<S: Store> Engine<S> {
 
     // ----- moves (3.4, contract 9.5) -----
 
+    // The journalled steps of a move on the disk, each with its own crash
+    // check, in their order.
+    #[allow(clippy::too_many_lines)]
     fn op_move_local(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
@@ -3360,7 +3276,7 @@ impl<S: Store> Engine<S> {
         };
         let condition = match &op.condition {
             Some(Condition::IfSeq(s)) => MoveCondition::Folder(*s),
-            c => match file_condition(c) {
+            c => match file_condition(c.as_ref()) {
                 Some(f) => MoveCondition::File(f),
                 None => return fail(Fail::replan()),
             },
@@ -3404,7 +3320,7 @@ impl<S: Store> Engine<S> {
                     s.name = to_nfc(&req.name);
                     // The etag changed with the move, not the content.
                     if r.etag == s.remote_etag {
-                        s.remote_etag = entry.etag.clone();
+                        s.remote_etag.clone_from(&entry.etag);
                     }
                     b.push(Write::PutSynced(s));
                 }
@@ -3531,7 +3447,7 @@ impl<S: Store> Engine<S> {
             }
             OpState::Swapped => self.delete_examine(env, op, &rec, &l, &path),
             OpState::Trashing => self.delete_to_trash(env, op, &rec, &l, &path),
-            OpState::Restoring => self.delete_put_back(env, op, &l, &path, None),
+            OpState::Restoring => self.delete_put_back(env, &op, &l, &path, None),
             _ => fail(Fail::replan()),
         }
     }
@@ -3630,7 +3546,7 @@ impl<S: Store> Engine<S> {
         };
         if t.aside.is_some() {
             // A put back begun before a stop: finish it.
-            return self.delete_put_back(env, op, l, path, None);
+            return self.delete_put_back(env, &op, l, path, None);
         }
         let om = match env.fs.stat(&temp) {
             Ok(Some(m)) => m,
@@ -3660,7 +3576,7 @@ impl<S: Store> Engine<S> {
         if !is_synced || !Self::delete_as_planned(&op, rec) {
             // An edit arrived, or Hearth's side changed: nothing is taken
             // away. The file goes back and the node is planned again.
-            return self.delete_put_back(env, op, l, path, if is_synced { content } else { None });
+            return self.delete_put_back(env, &op, l, path, if is_synced { content } else { None });
         }
         // The rename is durable in both folders before the file goes
         // further (E28): a power cut must not put it back at its name after
@@ -3672,7 +3588,7 @@ impl<S: Store> Engine<S> {
         let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, content) {
             true
         } else {
-            match self.a_current_file_holds(env, rec, content) {
+            match Self::a_current_file_holds(env, rec, content) {
                 Ok(k) => k,
                 Err(f) => return Ok(Outcome::Fail(f)),
             }
@@ -3681,7 +3597,7 @@ impl<S: Store> Engine<S> {
             if let Err(e) = remove_temp_durably(env, &temp) {
                 return fail(Fail::fs(&e));
             }
-            let mut b = self.delete_done_writes(op.node, rec, l);
+            let mut b = Self::delete_done_writes(op.node, rec, l);
             if rec.remote.is_some() {
                 // With the node, `DelNode` takes the approval too.
                 b.extend(approval);
@@ -3722,7 +3638,6 @@ impl<S: Store> Engine<S> {
     /// files"). A failure 3.10 retries is retried; any other answer counts
     /// as "not held", which only sends the file to the trash.
     fn a_current_file_holds(
-        &self,
         env: &mut Env<'_>,
         rec: &NodeRecord,
         content: Option<Hash>,
@@ -3770,12 +3685,12 @@ impl<S: Store> Engine<S> {
         let temp = layout::temp_for(op.id);
         match env.fs.stat(&temp) {
             Ok(Some(_)) => {}
-            Ok(None) => return Ok(Outcome::Done(self.delete_done_writes(op.node, rec, l))),
+            Ok(None) => return Ok(Outcome::Done(Self::delete_done_writes(op.node, rec, l))),
             Err(e) => return fail(Fail::fs(&e)),
         }
         match env.fs.move_to_system_trash(&temp, path) {
-            Ok(_place) => Ok(Outcome::Done(self.delete_done_writes(op.node, rec, l))),
-            Err(e) => match self.trash_refused(&e) {
+            Ok(_place) => Ok(Outcome::Done(Self::delete_done_writes(op.node, rec, l))),
+            Err(e) => match Self::trash_refused(&e) {
                 None => fail(Fail::fs(&e)),
                 Some(listing) => {
                     // Nothing is removed: the file goes back to its name and
@@ -3783,7 +3698,7 @@ impl<S: Store> Engine<S> {
                     self.after_abort.insert(op.id, listing);
                     op.state = OpState::Restoring;
                     self.commit(vec![Write::PutOp(op.clone())])?;
-                    self.delete_put_back(env, op, l, path, l.hash)
+                    self.delete_put_back(env, &op, l, path, l.hash)
                 }
             },
         }
@@ -3793,7 +3708,7 @@ impl<S: Store> Engine<S> {
     /// to try again (the step stays, with the backoff), or the listing for
     /// a refusal that a retry would meet again (no trash for this place,
     /// the system's access rules): the step is undone and the item listed.
-    fn trash_refused(&self, e: &FsError) -> Option<(ProblemKind, String)> {
+    fn trash_refused(e: &FsError) -> Option<(ProblemKind, String)> {
         match classify_fs(e) {
             Failure::Retry { .. } | Failure::Stop(_) => None,
             Failure::WaitForChange(kind, why) => Some((kind, why)),
@@ -3820,7 +3735,7 @@ impl<S: Store> Engine<S> {
     fn delete_put_back(
         &mut self,
         env: &mut Env<'_>,
-        op: OpRow,
+        op: &OpRow,
         l: &LocalRow,
         path: &LocalPath,
         synced: Option<Hash>,
@@ -3896,7 +3811,7 @@ impl<S: Store> Engine<S> {
     /// The pictures' change when a removal from the disk is done: the
     /// file's local picture and base go (the node with them when Hearth
     /// holds nothing of it), and its folder is planned again.
-    fn delete_done_writes(&mut self, n: NodeId, rec: &NodeRecord, l: &LocalRow) -> Batch {
+    fn delete_done_writes(n: NodeId, rec: &NodeRecord, l: &LocalRow) -> Batch {
         let mut b = vec![Write::DelLocal(n), Write::DelSynced(n)];
         if rec.remote.is_none() {
             b.push(Write::DelNode(n));
@@ -3978,7 +3893,7 @@ impl<S: Store> Engine<S> {
         if rec.local.is_some() {
             return fail(Fail::replan().rescan(rec.local.as_ref().and_then(|l| l.parent)));
         }
-        let Some(cond) = file_condition(&op.condition) else {
+        let Some(cond) = file_condition(op.condition.as_ref()) else {
             return fail(Fail::replan());
         };
         // A 404 here may be the repeat of a delete that had succeeded
@@ -4151,7 +4066,8 @@ impl<S: Store> Engine<S> {
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
-        let (Some(parent), Some(cond)) = (r.parent.clone(), file_condition(&op.condition)) else {
+        let (Some(parent), Some(cond)) = (r.parent.clone(), file_condition(op.condition.as_ref()))
+        else {
             return fail(Fail::replan());
         };
         let taken: std::collections::BTreeSet<String> = self
@@ -4177,7 +4093,7 @@ impl<S: Store> Engine<S> {
                     name = Some(n);
                     break;
                 }
-                Some(_) => continue,
+                Some(_) => {}
                 None => break,
             }
         }

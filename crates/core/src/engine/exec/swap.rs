@@ -90,8 +90,8 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         }
         match op.state {
-            OpState::Interrupted => self.swap_interrupted_step(env, op, &members[0]),
-            OpState::Restoring => self.swap_back_step(env, op, members),
+            OpState::Interrupted => self.swap_interrupted_step(env, &op, &members[0]),
+            OpState::Restoring => self.swap_back_step(env, &op, members),
             _ => self.swap_forward_step(env, op, members),
         }
     }
@@ -195,6 +195,8 @@ impl<S: Store> Engine<S> {
 
     /// Turns the operation back (R53 point 4), keeping its first refusal
     /// for when the going back ends.
+    // A step's answer, returned as every step's is.
+    #[allow(clippy::unnecessary_wraps)]
     fn swap_turn_back(
         &mut self,
         mut op: OpRow,
@@ -214,10 +216,10 @@ impl<S: Store> Engine<S> {
     fn swap_back_step(
         &mut self,
         env: &mut Env<'_>,
-        op: OpRow,
+        op: &OpRow,
         members: Vec<SwapMemberRow>,
     ) -> EngineResult<Outcome> {
-        let members = self.swap_seen_on_hearth(&op, members)?;
+        let members = self.swap_seen_on_hearth(op, members)?;
         let mut next = None;
         for m in members.iter().skip(1).rev() {
             match (m.at, m.step) {
@@ -228,36 +230,35 @@ impl<S: Store> Engine<S> {
                 }
                 // Not where this operation left it: its move back would be
                 // refused, so it is not sent (point 4).
-                _ => return self.swap_drop(env, &op, &members),
+                _ => return self.swap_drop(env, op, &members),
             }
         }
-        let m = match next {
-            Some(m) => m,
-            None => {
-                let m0 = &members[0];
-                match m0.at {
-                    SwapAt::From => {
-                        let r = self.swap_refusal.remove(&op.id);
-                        return self.swap_after_back(env, &op, &members, r);
-                    }
-                    SwapAt::Aside | SwapAt::To => m0.clone(),
-                    SwapAt::Elsewhere => return self.swap_drop(env, &op, &members),
+        let m = if let Some(m) = next {
+            m
+        } else {
+            let m0 = &members[0];
+            match m0.at {
+                SwapAt::From => {
+                    let r = self.swap_refusal.remove(&op.id);
+                    return self.swap_after_back(env, op, &members, r);
                 }
+                SwapAt::Aside | SwapAt::To => m0.clone(),
+                SwapAt::Elsewhere => return self.swap_drop(env, op, &members),
             }
         };
         if m.verify {
-            return self.swap_verify(env, &op, m);
+            return self.swap_verify(env, op, m);
         }
         let Some(dest) = Self::swap_from(&m) else {
-            return self.swap_drop(env, &op, &members);
+            return self.swap_drop(env, op, &members);
         };
-        let Some(epochs) = self.write_epochs(&op)? else {
+        let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
         match self.swap_send(env, &m, &dest, &epochs)? {
             Ok(updated) => Ok(Outcome::Continue(vec![Write::PutSwapMember(updated)])),
             Err(Sent::Fail(f)) => Ok(Outcome::Fail(f)),
-            Err(Sent::Refused(_)) => self.swap_drop(env, &op, &members),
+            Err(Sent::Refused(_)) => self.swap_drop(env, op, &members),
         }
     }
 
@@ -486,7 +487,7 @@ impl<S: Store> Engine<S> {
                 && r.hash.is_some()
                 && r.hash == s.hash
             {
-                s.remote_etag = r.etag.clone();
+                s.remote_etag.clone_from(&r.etag);
             }
             b.push(Write::PutSynced(s));
         }
@@ -595,7 +596,7 @@ impl<S: Store> Engine<S> {
     fn swap_interrupted_step(
         &mut self,
         env: &mut Env<'_>,
-        op: OpRow,
+        op: &OpRow,
         m: &SwapMemberRow,
     ) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
@@ -624,7 +625,7 @@ impl<S: Store> Engine<S> {
             name: place.name.clone(),
             condition,
         };
-        let Some(epochs) = self.write_epochs(&op)? else {
+        let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
         match env.remote.move_entry(&r.id, &req, &epochs) {
@@ -637,7 +638,7 @@ impl<S: Store> Engine<S> {
                     s.parent = place.parent;
                     s.name = to_nfc(&place.name);
                     if entry.hash.is_some() && entry.hash == s.hash {
-                        s.remote_etag = entry.etag.clone();
+                        s.remote_etag.clone_from(&entry.etag);
                     }
                     b.push(Write::PutSynced(s));
                 }
