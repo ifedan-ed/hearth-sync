@@ -6,6 +6,49 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-29 (afternoon): one flush for many transfers (core-fix, 652b564 against 0a9dc8f)
+
+How: `engine_first_sync` as before (release, the capped container: 4
+CPUs; 5,000 files in folders of 100, Hearth's listing in, the disk empty,
+run to idle), on 0a9dc8f (a scratch worktree, its own volume) and on
+652b564, alternating in one sitting on the shared build server, the load
+given per pair. Both trees run with the test kit's faster Hearth of
+652b564 (its `below` in one pass, the bulk writer for the set-up), so the
+columns differ only in the engine, and the absolute figures are not those
+of the entries below. 25,117 steps in every run: the scheduler's order is
+unchanged, only where the flushes fall moved. "Flushes" is
+`Engine::flushes`; on 279fb1b a scratch counter in the store gave 29,111
+at 1,000 in flight and 30,061 at 50 (the rule there is 0a9dc8f's).
+
+| database, in flight | 0a9dc8f | 652b564 | flushes after | load |
+| --- | --- | --- | --- | --- |
+| on disk, 1,000 | 9.83 ms a file (49.2 s) | 4.95 ms (24.8 s) | 5,131 | 34 |
+| on disk, 1,000, again | 9.22 ms (46.1 s) | 4.95 ms (24.7 s) | 5,131 | 21-30 |
+| on disk, 50 | 6.10 ms (30.5 s) | 3.18 ms (15.9 s) | 6,052 | 27-25 |
+| in memory, 1,000 (four pairs) | 2.35, 2.29, 2.31, 2.32 ms | 2.13, 2.21, 2.32, 2.14 ms | 5,131 | 18-42 |
+| in memory, 50 (four pairs) | 1.16, 0.83, 0.83, 0.87 ms | 1.45, 0.84, 0.80, 0.93 ms | 6,052 | 21-41 |
+
+On disk the cost a file is halved at both sizes (flushes 29,111 to 5,131
+at 1,000 in flight). In memory the two columns are the same within the
+server's noise (the first pair at 50 ran at load 21 against 41); the
+rule's own reads were counted on a scratch build: for the 5,000 files,
+about 10,000 footprints read (one node row each; folders' chains came
+from memory but for 50 reads), 124 to 418 earlier places read and 50
+operation rows. The first form of the rule (8be9cba) read every
+footprint whole at every step and was slower in memory (2.58 against
+2.28 ms a file): docs/progress.md, 2026-11-29 (afternoon), item 5.
+
+Against plan 7.9's "10,000 files of 10 KB, upload on a LAN: 60 s" (6 ms a
+file, network included): the engine's own cost on disk is now 4.95 ms a
+file at 1,000 in flight and 3.18 ms at 50 on this loaded server, inside
+the budget before the network; whether it holds with the network is for
+the release runners, and these figures are a download, not the plan's
+upload. What remains on disk is about one flush a file: each download's
+`Swapping` row, written and used in the step that swaps (R24 keeps the
+look at the target and the swap in one step). A step boundary there
+would let those flushes group too; that is a change to R24's step, not
+made here.
+
 ## 2026-11-29 (night): fewer durable commits, and the whole change since dc8b88e (core-fix)
 
 How: `engine_first_sync` (crates/store/tests/budgets.rs, release, the
@@ -48,12 +91,14 @@ A first sync of a million files through the engine (04239cb only, the
 database in memory, 1,000 in flight; started 06:55 at load 39): it did
 not finish. The run was stopped by its time limit of 14,000 s (3.9 h) at
 10:48, at load 9, and the benchmark prints only at the end, so how far it
-got is not known. What it does say: the engine's cost a file grows with
-the tree. At the 5,000 files' 2.74 ms a file a million would take 46
-minutes; it took more than five times that, an average above 14 ms a
-file. Where the growth is, is measured below (2026-11-29, afternoon); the
-benchmark now reports its progress as it goes, so a stopped run says how
-far it got.
+got is not known. At the 5,000 files' 2.74 ms a file a million would take
+46 minutes; it took more than five times that. The hours were the test
+kit's Hearth, not the engine: its set-up searched every entry for each
+name written (10^12 visits for a million files) and each listing page
+walked every entry once per folder (10^10 a page). Both are fixed
+(docs/progress.md, 2026-11-29 (afternoon), item 6), the benchmark prints
+its progress every 200,000 steps, and the run on the fixed test kit is
+the entry above's.
 
 ## 2026-11-29: the journal read by index, not whole (core-fix, after dc8b88e)
 
