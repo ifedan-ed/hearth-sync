@@ -1593,8 +1593,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // both "under" it and "held under" it, and was let stay twice).
         let mut held_back: Vec<Hash> = Vec::new();
         waiting.clear();
+        // A change made in a share's folder before the share left, not yet
+        // sent, is shut out with the folder (R6: "nothing in it is
+        // uploaded anywhere"; shrunk seed 25597: Lap moved the file out of
+        // the team folder by id while Desk, offline, edited its copy
+        // there; the edit stays in Desk's departed folder, and the entry's
+        // content in home is no resurrection).
+        let departed: Vec<String> = away
+            .keys()
+            .filter(|m| !step.after.server.mounts.contains_key(*m))
+            .cloned()
+            .collect();
         for (device, changes) in &unsent {
             let mut pending: BTreeMap<usize, &Hash> = changes.under(&refused).collect();
+            pending.extend(changes.under(&departed));
             pending.extend(changes.held_under(&refused, &step.after.server.tree));
             pending.extend(changes.under_refused_names());
             if let Some(paths) = denied.get(device) {

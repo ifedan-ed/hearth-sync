@@ -1168,6 +1168,14 @@ pub fn reconcile(
 
     join_kept_folders(&mut decided, ctx, &mut out, &mut merged);
 
+    // Before the names are settled: a new file of the disk and a new
+    // file of Hearth's that are one name on this volume and one content
+    // are one file (stage 8's rule, the lead's ruling on seed 20536), also
+    // where a third file holds the disk's very spelling on Hearth (seed
+    // 20536 again, with Lap's edit sent first as `f3.txt`): the disk's
+    // file is Hearth's equal one, and the other is the clash.
+    adopt_equal_new_files(&mut decided, (base, local, remote), ctx, &mut merged);
+
     // Stage 7: two nodes wanting one name on Hearth (3.5, "Creations").
     resolve_server_clashes(
         &mut decided,
@@ -1477,6 +1485,49 @@ fn on_disk_as<'a>(
         }
     }
     out
+}
+
+/// Stage 8's adoption ([`adopted_spelling`]) made before stage 7, in each
+/// folder: every new file of the disk is paired with a new file of
+/// Hearth's of the same content whose name is one with its own on this
+/// volume, the exact spelling first, and the two become Hearth's one
+/// file.
+fn adopt_equal_new_files(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    (base, local, remote): (&IdTree, &IdTree, &IdTree),
+    ctx: &DeviceContext,
+    merged: &mut BTreeMap<NodeId, NodeId>,
+) {
+    let disk_new: Vec<NodeId> = decided
+        .iter()
+        .filter(|(id, d)| d.alive && local.has(**id) && !remote.has(**id) && !base.has(**id))
+        .map(|(id, _)| *id)
+        .collect();
+    for holder in disk_new {
+        let Some(h) = decided.get(&holder) else {
+            continue;
+        };
+        let key = name_key(ctx.volume, &h.server.name);
+        let mut pairs: Vec<(bool, NodeId)> = decided
+            .iter()
+            .filter(|(c, d)| {
+                **c != holder
+                    && d.alive
+                    && d.server.parent == h.server.parent
+                    && name_key(ctx.volume, &d.server.name) == key
+                    && !merged.values().any(|kept| kept == *c)
+            })
+            .filter(|(c, _)| adopted_spelling(decided, holder, **c, base, local, remote).is_some())
+            .map(|(c, d)| (d.server.name != h.server.name, *c))
+            .collect();
+        pairs.sort_unstable();
+        if let Some((_, kept)) = pairs.first().copied() {
+            if let Some(d) = decided.get_mut(&holder) {
+                d.alive = false;
+            }
+            merged.insert(holder, kept);
+        }
+    }
 }
 
 /// Whether `holder`, the disk's file under a name, and `claimant`,
