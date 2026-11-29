@@ -2102,3 +2102,125 @@ fn a_departed_place_stays_one_when_the_share_returns_elsewhere() {
     assert!(h.is_departed_mount_path("Team"), "the old place");
     assert!(!h.is_departed_mount_path("Team (2)"), "the share is there");
 }
+
+/// Changelog (o), every door onto a mount's name answers 409 `exists`
+/// naming the mount's root: a copy, and an upload at its start and at
+/// its finish (a share that arrived at the name during the session).
+#[test]
+fn c2_a_copy_and_an_upload_onto_a_mounts_name_are_exists() {
+    let mut h = hearth();
+    assert!(h.web_write("f.txt", b"one".to_vec(), true));
+    let root = id_at(&h, "");
+    let team = id_at(&h, "Team");
+    let copy = Request::Copy {
+        id: id_at(&h, "f.txt"),
+        parent: root.clone(),
+        name: "Team".into(),
+        if_hash: Hash::of(b"one"),
+    };
+    assert_eq!(exists_entry(h.request(&copy)), team);
+    let to_team = UploadTarget::Create {
+        parent: root.clone(),
+        name: "Team".into(),
+    };
+    assert_eq!(
+        exists_entry(h.upload_start(&start("session-0010", to_team.clone(), b"up"))),
+        team
+    );
+    // At its finish: the share arrives at the name while the session runs.
+    let mut finished_once = false;
+    for seed in 0..40 {
+        let mut h = Hearth::new(
+            WorldTime::new(),
+            seed,
+            &[crate::scenario::MountSpec {
+                at_start: false,
+                ..crate::scenario::MountSpec::share("Team", 31, true, true)
+            }],
+        );
+        let root = id_at(&h, "");
+        let s = start(
+            "session-0011",
+            UploadTarget::Create {
+                parent: root,
+                name: "Team".into(),
+            },
+            b"up",
+        );
+        h.upload_start(&s).expect("the name is free");
+        send_chunks(&mut h, "session-0011", b"up");
+        assert!(h.set_share_present("Team", true));
+        let team = id_at(&h, "Team");
+        match h.upload_finish("session-0011") {
+            // A join under way (202) is judged at its commit: not this test.
+            Ok(FinishAnswer::Finishing(_)) => continue,
+            other => {
+                assert_eq!(exists_entry(other), team, "seed {seed}");
+                finished_once = true;
+            }
+        }
+    }
+    assert!(finished_once, "some seed finishes at once");
+}
+
+/// 9.5 with `replace`: onto a mount's top it stays 403 `mount_root`
+/// (changelog (o) leaves it so); onto a file it takes the file's place,
+/// the occupant to the trash, under the occupant's condition; the wrong
+/// occupant is 412 `replace.id`, and a folder cannot be replaced.
+#[test]
+fn a_replacing_move_onto_a_mounts_top_is_mount_root_and_onto_a_file_takes_its_place() {
+    let mut h = hearth();
+    assert!(h.web_write("a.txt", b"a".to_vec(), true));
+    assert!(h.web_write("b.txt", b"b".to_vec(), true));
+    assert!(h.web_mkdir("D"));
+    let root = id_at(&h, "");
+    let team = id_at(&h, "Team");
+    let a = id_at(&h, "a.txt");
+    let etag = etag_at(&h, "a.txt");
+    let req = |name: &str| MoveRequest {
+        parent: root.clone(),
+        name: name.into(),
+        condition: MoveCondition::File(FileCondition::IfMatch(etag.clone())),
+    };
+    let team_req = req("Team");
+    let tag = h.tag();
+    assert_eq!(
+        refused(h.move_replacing(&a, &team_req, &team, &FileCondition::IfHash(Hash::of(b"x")))),
+        (403, ErrorCode::MountRoot)
+    );
+    assert_eq!(
+        exists_entry(h.move_entry(&a, &team_req)),
+        team,
+        "without replace"
+    );
+    assert_eq!(h.tag(), tag, "nothing changed");
+    let b_req = req("b.txt");
+    let d = id_at(&h, "D");
+    assert_eq!(
+        refused(h.move_replacing(&a, &b_req, &d, &FileCondition::IfHash(Hash::of(b"b")))).0,
+        412,
+        "the wrong occupant"
+    );
+    assert_eq!(
+        refused(h.move_replacing(
+            &a,
+            &b_req,
+            &id_at(&h, "b.txt"),
+            &FileCondition::IfHash(Hash::of(b"x"))
+        ))
+        .0,
+        412,
+        "the occupant's condition"
+    );
+    let d_req = req("D");
+    assert_eq!(
+        refused(h.move_replacing(&a, &d_req, &d, &FileCondition::IfHash(Hash::of(b"b")))),
+        (409, ErrorCode::IsFolder)
+    );
+    let b = id_at(&h, "b.txt");
+    h.move_replacing(&a, &b_req, &b, &FileCondition::IfHash(Hash::of(b"b")))
+        .expect("takes its place");
+    assert_eq!(h.at_path("b.txt"), Some(a.0.parse().expect("an id")));
+    assert_eq!(h.content_at("b.txt").as_deref(), Some(&b"a"[..]));
+    assert!(h.at_path("a.txt").is_none());
+}

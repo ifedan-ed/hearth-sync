@@ -330,8 +330,12 @@ runs.
 - The token's rotation, `/sync/ack`, the event stream, the device grant
   and guests (R28, R32 to R34, R36): the engine's `Remote` has no such
   request; they are `crates/remote`'s and the server's.
-- 9.5 `replace` (a move that takes an occupant's place): the engine's
-  `MoveRequest` has no such field, so nothing can send it.
+- 9.5 `replace` (a move that takes an occupant's place) from a device:
+  the engine's `MoveRequest` has no such field, so no device sends it.
+  The simulated Hearth has the door (`Hearth::move_replacing`), tested on
+  its own: onto a mount's top it is 403 `mount_root` (changelog (o)
+  leaves it so), onto a file it takes the file's place under the
+  occupant's condition (`hearth::tests::a_replacing_move_*`).
 - A body cut in the middle of a read: through the engine's `Remote` a cut
   body is an error, which `fault drop` on a read already is; whether a
   half body can reach the engine is `crates/remote`'s to say.
