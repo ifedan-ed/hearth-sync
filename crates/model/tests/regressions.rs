@@ -7640,6 +7640,55 @@ settle
 #[test]
 fn seed_20536_one_name_on_the_volume_and_one_content_is_one_file() {
     passes_text(SEED_20536);
+    let t = run(
+        &Scenario::parse(SEED_20536).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("steps").after;
+    // c1 once on Hearth; Lap's edit, a different content, went up as an
+    // entry of its own beside it (the companion's rule).
+    assert_eq!(
+        end.server.tree.hash_counts().get("c1"),
+        Some(&1),
+        "{:?}",
+        end.server.tree
+    );
+    assert!(
+        end.devices["Desk"].tree.get("F3.TXT").is_some(),
+        "Hearth's spelling on the disk"
+    );
+}
+
+/// Seed 20536's companion (the lead's ruling: with different contents
+/// the seed 43 rule stands): Desk's person edits its file after the lost
+/// database, so the two differ; Hearth's `F3.TXT` waits on Desk as the
+/// clash, and Desk's `f3.txt` goes up as a new entry.
+#[test]
+fn seed_20536_companion_different_contents_stay_the_clash() {
+    let text = SEED_20536.replace(
+        "fault \"Desk\" db-deleted\n",
+        "fault \"Desk\" db-deleted\n\"Desk\" edit \"f3.txt\" c40\n",
+    );
+    assert_ne!(text, SEED_20536);
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_at("f3.txt").map(String::as_str),
+        Some("c40")
+    );
+    assert_eq!(
+        end.server.tree.hash_at("F3.TXT").map(String::as_str),
+        Some("c1")
+    );
+    assert!(
+        end.devices["Desk"]
+            .listed
+            .values()
+            .any(|why| why == "name_clash"),
+        "{:?}",
+        end.devices["Desk"].listed
+    );
 }
 
 /// Seed 20574 (I10 reported; older than the work on MQ12). A checker

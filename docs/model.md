@@ -142,8 +142,8 @@ part 3).
    compares names and with equal content, are one file, Hearth's, at
    Hearth's spelling (3.8: "the same name in another form is the same
    file, never a new one"; 3.5: "equal hash: adopt as one node"; seed
-   20536); with different contents they stay the clash (the lead's
-   ruling on the simulator's seed 43). An item outside sync that is on the disk holds its
+   20536, the lead's ruling below); with different contents they stay
+   the clash (the lead's ruling on the simulator's seed 43). An item outside sync that is on the disk holds its
    name there like any other (`Thumbs.db` against a `thumbs.db` from
    Hearth on NTFS).
 9. Last, whatever the outcome keeps on the device keeps the folders
@@ -752,6 +752,22 @@ was deleted by itself, whatever went of its folder after
 version check already read it so (`with_folder`). Regressions
 `seed_26800_*` both ways, `seed_18115_*`; decision table
 `r8_a_file_hearth_removed_before_its_folder_stays_d`.
+
+### Seed 20536, one name on the volume and one content (2026-11-29)
+
+The lead, answering the model's question: "When a file appears both on
+the disk and on Hearth, unknown to the synced tree, with one name under
+the volume's rules and equal content, it is one file (3.8, and 3.5's
+creation row 'equal hash: adopt'). The file is Hearth's entry, and the
+disk takes Hearth's spelling. Making it a case-only rename on the device
+is right, since it is the same item. With different contents, the seed
+43 rule stands: Hearth's file waits as name_clash, and the disk's file
+goes up as a new entry." Built in the merge's stage 8
+(`adopted_spelling`) and the stand-in (`adopt_identities` finds the
+disk's file as the volume finds a name). Regressions `seed_20536_*` both
+ways; decision table
+`creations_one_name_on_the_volume_and_equal_content_adopt_as_one` both
+ways.
 
 ### Two more (2026-11-28)
 
