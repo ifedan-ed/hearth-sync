@@ -49,9 +49,18 @@
 //!   item, and `pending_wide` is true when one wrote more than single
 //!   items or what it wrote is not known (a start). All are cleared only
 //!   by `sync`.
-//! - `step` is set only while `Engine::run_op` steps an operation the rule
-//!   lets go ahead, with that step's footprint, read before the step makes
-//!   any call or commits anything.
+//! - `step` is set only while `Engine::run_op` steps a file's transfer;
+//!   its footprint is read when a call of the step first meets batches
+//!   pending, from the pictures as they are then (`footprint` and
+//!   `footprint_read` hold it for the rest of the step).
+//! - `chains` holds, for folders, the folder and every folder above it,
+//!   and the folder's entry on Hearth, as the store had them when read;
+//!   `chain_entries` finds those folders by their entry; `chained` is
+//!   every node in them. A batch that writes a node in `chained` empties
+//!   all three, so no chain is ever read from rows that changed since.
+//! - `noted` holds the nodes whose present places are in `pending_places`
+//!   (written since the last `sync`): their earlier places need not be
+//!   read again.
 //! - `temp_durable` holds exactly the downloads whose durable row names
 //!   their temporary file (`Transferring`, `Verified`): it is updated from
 //!   the rows written since the last `sync` (`temp_pending`) only when
@@ -89,9 +98,22 @@ pub(super) struct Durability {
     /// A batch since the last `sync` wrote more than single items' rows,
     /// or what was written is not known.
     pending_wide: bool,
-    /// The operation step under way that may go ahead of independent
-    /// batches, and its footprint.
-    step: Option<Footprint>,
+    /// The file transfer whose step is under way.
+    step: Option<OpRow>,
+    /// Its footprint, once read (`None` in it: not a file's transfer
+    /// after all, or too large to read).
+    footprint: Option<Footprint>,
+    /// Whether `footprint` was read in this step.
+    footprint_read: bool,
+    /// Folders' chains: the folder and every folder above it, and the
+    /// folder's entry on Hearth.
+    chains: BTreeMap<NodeId, (BTreeSet<NodeId>, Option<RemoteId>)>,
+    /// The folders in `chains` by their entry on Hearth.
+    chain_entries: BTreeMap<RemoteId, NodeId>,
+    /// Every node in `chains`.
+    chained: BTreeSet<NodeId>,
+    /// The nodes whose present places are in `pending_places`.
+    noted: BTreeSet<NodeId>,
     /// Downloads whose durable row names their temporary file.
     temp_durable: BTreeSet<OpId>,
     /// The operations written since the last `sync`, each with whether its
@@ -103,18 +125,16 @@ pub(super) struct Durability {
     syncs: u64,
 }
 
-/// A file transfer's step: the operation and the nodes its calls name or
-/// reach (the module's rule).
+/// A file transfer's step: the nodes its calls name or reach, and the
+/// places they name (the module's rule).
 #[derive(Debug)]
 struct Footprint {
-    /// The operation stepping.
-    op: OpId,
-    /// Its node.
-    node: NodeId,
     /// Its node, the folder it goes into, and every folder above either.
     nodes: BTreeSet<NodeId>,
     /// The places its calls name: its own and the one it goes to.
     places: BTreeSet<Place>,
+    /// Its own places, as its pictures held them when it was read.
+    own: Vec<Place>,
 }
 
 impl Durability {
@@ -129,20 +149,27 @@ impl Durability {
             pending_places: BTreeSet::new(),
             pending_wide: true,
             step: None,
+            footprint: None,
+            footprint_read: false,
+            chains: BTreeMap::new(),
+            chain_entries: BTreeMap::new(),
+            chained: BTreeSet::new(),
+            noted: BTreeSet::new(),
             temp_durable: BTreeSet::new(),
             temp_pending: BTreeMap::new(),
             syncs: 0,
         }
     }
 
-    /// Whether the step under way may make its calls with the batches now
-    /// pending (the module's rule).
-    fn step_goes_ahead(&self) -> bool {
-        self.step.as_ref().is_some_and(|f| {
-            !self.pending_wide
-                && self.pending_nodes.is_disjoint(&f.nodes)
-                && self.pending_places.is_disjoint(&f.places)
-        })
+    /// Notes that a batch writes rows of a node: a chain through it may no
+    /// longer be the store's.
+    fn note_node(&mut self, n: NodeId) {
+        self.pending_nodes.insert(n);
+        if self.chained.contains(&n) {
+            self.chains.clear();
+            self.chain_entries.clear();
+            self.chained.clear();
+        }
     }
 }
 
@@ -173,16 +200,13 @@ impl<S: Store> Engine<S> {
                 _ => {}
             }
             match w.about() {
-                WriteAbout::Node(n) => {
-                    self.durability.pending_nodes.insert(n);
-                }
+                WriteAbout::Node(n) => self.durability.note_node(n),
                 WriteAbout::Nodes(a, b) => {
-                    self.durability.pending_nodes.extend([a, b]);
+                    self.durability.note_node(a);
+                    self.durability.note_node(b);
                 }
                 WriteAbout::Op(id) => match self.node_of_op(id, &batch)? {
-                    Some(n) => {
-                        self.durability.pending_nodes.insert(n);
-                    }
+                    Some(n) => self.durability.note_node(n),
                     None => self.durability.pending_wide = true,
                 },
                 WriteAbout::Counter => {}
@@ -196,15 +220,15 @@ impl<S: Store> Engine<S> {
     }
 
     /// Notes the places a batch gives to or takes from items: each changed
-    /// picture's place before it (read now, before the batch applies) and
-    /// after it (from the row written).
+    /// picture's place before it (read now, before the batch applies, for a
+    /// node not written since the last `sync`; otherwise it is noted
+    /// already) and after it (from the row written).
     fn note_places(&mut self, batch: &Batch) -> EngineResult<()> {
         if self.durability.pending_wide {
             // No step goes ahead until the next `sync`, which forgets the
             // places: they need not be read.
             return Ok(());
         }
-        let mut old: BTreeMap<NodeId, Option<NodeRecord>> = BTreeMap::new();
         for w in batch {
             let (n, new) = match w {
                 Write::PutLocal(l) => (l.node, l.parent.map(|p| Place::Disk(p, l.key.clone()))),
@@ -215,11 +239,21 @@ impl<S: Store> Engine<S> {
                 Write::DelLocal(n) | Write::DelRemote(n) | Write::DelNode(n) => (*n, None),
                 _ => continue,
             };
-            if let std::collections::btree_map::Entry::Vacant(v) = old.entry(n) {
-                v.insert(self.store.node(n)?);
-            }
-            if let Some(rec) = old.get(&n).and_then(Option::as_ref) {
-                self.durability.pending_places.extend(places_of(rec));
+            if self.durability.noted.insert(n) {
+                // The step's own node: its places were read with its
+                // footprint, and nothing wrote it since (it would be
+                // noted).
+                let d = &mut self.durability;
+                match (&d.step, &d.footprint) {
+                    (Some(op), Some(f)) if op.node == n => {
+                        d.pending_places.extend(f.own.iter().cloned());
+                    }
+                    _ => {
+                        if let Some(rec) = self.store.node(n)? {
+                            self.durability.pending_places.extend(places_of(&rec));
+                        }
+                    }
+                }
             }
             self.durability.pending_places.extend(new);
         }
@@ -230,10 +264,10 @@ impl<S: Store> Engine<S> {
     /// same batch writes, or the journal's (read before the batch applies,
     /// so a removed operation is still there).
     fn node_of_op(&self, id: OpId, batch: &Batch) -> EngineResult<Option<NodeId>> {
-        if let Some(f) = &self.durability.step
-            && f.op == id
+        if let Some(op) = &self.durability.step
+            && op.id == id
         {
-            return Ok(Some(f.node));
+            return Ok(Some(op.node));
         }
         let written = batch.iter().find_map(|w| match w {
             Write::PutOp(o) if o.id == id => Some(o.node),
@@ -264,6 +298,7 @@ impl<S: Store> Engine<S> {
         d.syncs += 1;
         d.pending_nodes.clear();
         d.pending_places.clear();
+        d.noted.clear();
         d.pending_wide = false;
         for (id, names) in std::mem::take(&mut d.temp_pending) {
             if names {
@@ -289,10 +324,32 @@ impl<S: Store> Engine<S> {
         &mut self,
         env: &'e mut Env<'w>,
     ) -> EngineResult<&'e mut Env<'w>> {
-        if self.durability.unsynced && !self.durability.step_goes_ahead() {
+        if self.durability.unsynced && !self.step_goes_ahead()? {
             self.make_durable()?;
         }
         Ok(env)
+    }
+
+    /// Whether the step under way may make its calls with the batches now
+    /// pending (the module's rule). Its own rows pending, or a wide batch,
+    /// say no at once; otherwise its footprint is read, once a step.
+    fn step_goes_ahead(&mut self) -> EngineResult<bool> {
+        let d = &self.durability;
+        let Some(op) = &d.step else {
+            return Ok(false);
+        };
+        if d.pending_wide || d.pending_nodes.contains(&op.node) {
+            return Ok(false);
+        }
+        if !d.footprint_read {
+            let op = op.clone();
+            self.durability.footprint = self.footprint(&op)?;
+            self.durability.footprint_read = true;
+        }
+        let d = &self.durability;
+        Ok(d.footprint.as_ref().is_some_and(|f| {
+            d.pending_nodes.is_disjoint(&f.nodes) && d.pending_places.is_disjoint(&f.places)
+        }))
     }
 
     /// The world for the root check's reads (the module's rule): at once
@@ -321,19 +378,26 @@ impl<S: Store> Engine<S> {
         self.outside(env)
     }
 
-    /// Marks the start of an operation's step: a file's transfer gets its
-    /// footprint, read now, so its calls may go ahead of batches about
-    /// other items (the module's rule). Ended by `end_step`.
-    pub(super) fn begin_step(&mut self, op: &OpRow) -> EngineResult<()> {
-        self.durability.step = None;
-        if !matches!(
+    /// Marks the start of an operation's step: a file's transfer may go
+    /// ahead of batches about other items (the module's rule). Ended by
+    /// `end_step`.
+    pub(super) fn begin_step(&mut self, op: &OpRow) {
+        let d = &mut self.durability;
+        d.step = matches!(
             op.kind,
             OpKind::Download | OpKind::Upload | OpKind::UploadNew
-        ) {
-            return Ok(());
-        }
+        )
+        .then(|| op.clone());
+        d.footprint = None;
+        d.footprint_read = false;
+    }
+
+    /// A transfer's footprint, from the pictures as they are now: none
+    /// when its node is a folder in any picture, or the footprint is too
+    /// large to be worth reading.
+    fn footprint(&mut self, op: &OpRow) -> EngineResult<Option<Footprint>> {
         let Some(rec) = self.store.node(op.node)? else {
-            return Ok(());
+            return Ok(None);
         };
         let kinds = [
             rec.local.as_ref().map(|l| l.kind),
@@ -341,49 +405,84 @@ impl<S: Store> Engine<S> {
             rec.synced.as_ref().map(|s| s.kind),
         ];
         if kinds.contains(&Some(Kind::Folder)) {
-            return Ok(());
+            return Ok(None);
         }
+        let mut nodes = BTreeSet::from([op.node]);
+        let mut folders: Vec<NodeId> = Vec::new();
+        folders.extend(rec.local.as_ref().and_then(|l| l.parent));
+        folders.extend(rec.synced.as_ref().and_then(|s| s.parent));
+        if let Some(p) = rec.remote.as_ref().and_then(|r| r.parent.as_ref()) {
+            match self.durability.chain_entries.get(p) {
+                Some(f) => folders.push(*f),
+                None => folders.extend(self.store.node_by_remote(p)?),
+            }
+        }
+        folders.extend(op.target_parent);
+        let own: Vec<Place> = places_of(&rec).collect();
+        let mut places: BTreeSet<Place> = own.iter().cloned().collect();
+        for f in folders {
+            let Some((chain, entry)) = self.chain(f)? else {
+                return Ok(None);
+            };
+            nodes.extend(chain);
+            if Some(f) == op.target_parent
+                && let Some(name) = &op.target_name
+            {
+                places.insert(Place::Disk(f, key_of_str(name, &self.cfg.volume)));
+                places.extend(entry.map(|e| Place::Hearth(e, to_nfc(name))));
+            }
+        }
+        Ok(Some(Footprint { nodes, places, own }))
+    }
+
+    /// A folder and every folder above it, by every picture, and the
+    /// folder's entry on Hearth: from `chains`, or read and kept there
+    /// (none when too large).
+    fn chain(
+        &mut self,
+        folder: NodeId,
+    ) -> EngineResult<Option<(BTreeSet<NodeId>, Option<RemoteId>)>> {
+        if let Some(c) = self.durability.chains.get(&folder) {
+            return Ok(Some(c.clone()));
+        }
+        let mut entry = None;
         let mut nodes = BTreeSet::new();
-        let mut todo: Vec<NodeId> = [Some(op.node), op.target_parent]
-            .into_iter()
-            .flatten()
-            .collect();
+        let mut todo = vec![folder];
         while let Some(n) = todo.pop() {
             if !nodes.insert(n) {
                 continue;
             }
             if nodes.len() > FOOTPRINT_MAX {
-                return Ok(());
+                return Ok(None);
             }
             let Some(r) = self.store.node(n)? else {
                 continue;
             };
+            if n == folder {
+                entry = r.remote.as_ref().map(|x| x.id.clone());
+            }
             todo.extend(r.local.and_then(|l| l.parent));
             todo.extend(r.synced.and_then(|s| s.parent));
             if let Some(p) = r.remote.and_then(|x| x.parent) {
                 todo.extend(self.store.node_by_remote(&p)?);
             }
         }
-        let mut places: BTreeSet<Place> = places_of(&rec).collect();
-        if let (Some(parent), Some(name)) = (op.target_parent, &op.target_name) {
-            places.insert(Place::Disk(parent, key_of_str(name, &self.cfg.volume)));
-            if let Some(r) = self.store.node(parent)?.and_then(|p| p.remote) {
-                places.insert(Place::Hearth(r.id, to_nfc(name)));
-            }
+        let d = &mut self.durability;
+        d.chained.extend(nodes.iter().copied());
+        if let Some(e) = &entry {
+            d.chain_entries.insert(e.clone(), folder);
         }
-        self.durability.step = Some(Footprint {
-            op: op.id,
-            node: op.node,
-            nodes,
-            places,
-        });
-        Ok(())
+        d.chains.insert(folder, (nodes.clone(), entry.clone()));
+        Ok(Some((nodes, entry)))
     }
 
     /// Marks the end of an operation's step: later calls flush first again,
     /// unless another step's footprint lets them go ahead.
     pub(super) fn end_step(&mut self) {
-        self.durability.step = None;
+        let d = &mut self.durability;
+        d.step = None;
+        d.footprint = None;
+        d.footprint_read = false;
     }
 }
 
@@ -475,8 +574,8 @@ mod tests {
     fn goes_ahead(op: &OpRow, pending: Vec<Write>) -> bool {
         let mut e = engine(op);
         e.apply_batch(pending).expect("applies");
-        e.begin_step(op).expect("reads");
-        let ahead = e.durability.step_goes_ahead();
+        e.begin_step(op);
+        let ahead = e.step_goes_ahead().expect("reads");
         e.end_step();
         ahead
     }
@@ -524,6 +623,32 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_is_read_again_after_a_folder_moves() {
+        // The footprint is read (and `d`'s chain kept), then `d` moves into
+        // a new folder `e` (6), which becomes durable: a batch on `e` must
+        // stop the download, so the kept chain cannot be the old one.
+        let op = download(5, "new.txt");
+        let mut e = engine(&op);
+        e.apply_batch(vec![Write::MarkDirty(NodeId(3))])
+            .expect("applies");
+        e.begin_step(&op);
+        assert!(e.step_goes_ahead().expect("reads"));
+        e.end_step();
+        e.apply_batch(vec![
+            Write::PutNode(NodeId(6), MountId("home".into())),
+            local(6, Some(1), "e", Kind::Folder),
+            local(2, Some(6), "d", Kind::Folder),
+        ])
+        .expect("applies");
+        e.make_durable().expect("flushes");
+        e.apply_batch(vec![Write::MarkDirty(NodeId(6))])
+            .expect("applies");
+        e.begin_step(&op);
+        assert!(!e.step_goes_ahead().expect("reads"));
+        e.end_step();
+    }
+
+    #[test]
     fn a_transfer_waits_for_a_wide_batch() {
         let op = download(5, "new.txt");
         assert!(!goes_ahead(
@@ -541,7 +666,7 @@ mod tests {
         let op = download(5, "new.txt");
         let mut e = engine(&op);
         e.durability = super::Durability::at_start();
-        e.begin_step(&op).expect("reads");
-        assert!(!e.durability.step_goes_ahead());
+        e.begin_step(&op);
+        assert!(!e.step_goes_ahead().expect("reads"));
     }
 }

@@ -328,12 +328,16 @@ fn engine_first_sync() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch");
     let mut w = World::new(1, VolumeRules::LINUX);
-    for i in 0..files {
-        let folder = format!("d{}", i / 100);
-        let name = format!("f{i}");
-        w.remote
-            .client_write(&[folder.as_str(), name.as_str()], name.as_bytes());
-    }
+    let tree: Vec<(Vec<String>, Vec<u8>)> = (0..files)
+        .map(|i| {
+            let name = format!("f{i}");
+            (
+                vec![format!("d{}", i / 100), name.clone()],
+                name.into_bytes(),
+            )
+        })
+        .collect();
+    w.remote.client_write_new_files(&tree);
     // `ENGINE_DB=memory` runs on a database in memory, which takes the
     // disk's flushes out of the figure: the difference is what durable
     // commits cost.

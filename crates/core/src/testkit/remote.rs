@@ -771,6 +771,20 @@ impl FakeRemote {
         if let Some(o) = self.name_holder(parent, name) {
             return Err(api(409, "exists", self.details_entry(o)));
         }
+        Ok(self.insert_entry(parent, name, kind, body, mtime_us, exec))
+    }
+
+    /// Puts a new entry into a folder, with no check: `create`'s last
+    /// step, and the bulk writer's.
+    fn insert_entry(
+        &mut self,
+        parent: u64,
+        name: &str,
+        kind: Kind,
+        body: &[u8],
+        mtime_us: i64,
+        exec: bool,
+    ) -> Entry {
         let id = if let Some(forced) = self.force_next_id.take() {
             forced
         } else {
@@ -794,7 +808,7 @@ impl FakeRemote {
         };
         let out = self.entry_of(&e);
         self.entries.insert(id, e);
-        Ok(out)
+        out
     }
 
     fn set_content(&mut self, id: u64, body: &[u8], mtime_us: i64) -> Entry {
@@ -826,16 +840,21 @@ impl FakeRemote {
     }
 
     fn below(&self, id: u64) -> Vec<u64> {
+        // One pass over the entries for every folder's children, then the
+        // walk: a scan of all entries per folder made a listing of a
+        // million files in 10,000 folders cost 10^10 steps a page.
+        let mut kids: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for e in self.entries.values() {
+            if let Some(p) = e.parent {
+                kids.entry(p).or_default().push(e.id);
+            }
+        }
         let mut out = vec![id];
         let mut i = 0;
         while i < out.len() {
-            let cur = out[i];
-            out.extend(
-                self.entries
-                    .values()
-                    .filter(|e| e.parent == Some(cur))
-                    .map(|e| e.id),
-            );
+            if let Some(k) = kids.get(&out[i]) {
+                out.extend(k.iter().copied());
+            }
             i += 1;
         }
         out
@@ -1066,6 +1085,44 @@ impl FakeRemote {
                 })
                 .unwrap_or_default();
             self.mounts[i].path = free;
+        }
+    }
+
+    /// Writes many new files into home, as another device, for benchmarks:
+    /// each a path of names under home's root (folders made on the way)
+    /// and its content. It finds folders through its own index rather than
+    /// a search of every entry per name, which made the first-sync
+    /// benchmark's set-up of a million files take hours.
+    ///
+    /// # Panics
+    ///
+    /// When a path is empty, or names an entry that is already there.
+    pub fn client_write_new_files(&mut self, files: &[(Vec<String>, Vec<u8>)]) {
+        let home = self.mounts[0].root;
+        let mut folders: BTreeMap<(u64, String), u64> = self
+            .entries
+            .values()
+            .filter(|e| e.kind == Kind::Folder)
+            .filter_map(|e| e.parent.map(|p| ((p, e.name.clone()), e.id)))
+            .collect();
+        for (path, body) in files {
+            let (name, dirs) = path.split_last().expect("a path");
+            let mut cur = home;
+            for d in dirs {
+                cur = if let Some(f) = folders.get(&(cur, d.clone())) {
+                    *f
+                } else {
+                    let e = self.insert_entry(cur, d, Kind::Folder, &[], 1, false);
+                    let f = Self::parse_id(&e.id).expect("an id it gave");
+                    folders.insert((cur, d.clone()), f);
+                    f
+                };
+            }
+            assert!(
+                !folders.contains_key(&(cur, name.clone())),
+                "a new file where a folder is"
+            );
+            self.insert_entry(cur, name, Kind::File, body, 1_000_000, false);
         }
     }
 
@@ -2105,5 +2162,41 @@ impl Remote for FakeRemote {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The bulk writer for benchmarks builds the world `client_write`
+    //! builds, entry for entry.
+
+    use super::FakeRemote;
+
+    #[test]
+    fn the_bulk_writer_builds_what_client_write_builds() {
+        let files: Vec<(Vec<String>, Vec<u8>)> = (0..250)
+            .map(|i| {
+                let name = format!("f{i}");
+                (
+                    vec![format!("d{}", i / 100), name.clone()],
+                    name.into_bytes(),
+                )
+            })
+            .collect();
+        let mut one_by_one = FakeRemote::new();
+        for (path, body) in &files {
+            let names: Vec<&str> = path.iter().map(String::as_str).collect();
+            one_by_one.client_write(&names, body);
+        }
+        let mut bulk = FakeRemote::new();
+        bulk.client_write_new_files(&files);
+        assert_eq!(
+            format!("{:?}", one_by_one.entries),
+            format!("{:?}", bulk.entries)
+        );
+        assert_eq!(
+            format!("{:?}", one_by_one.storages),
+            format!("{:?}", bulk.storages)
+        );
     }
 }
