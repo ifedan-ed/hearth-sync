@@ -560,6 +560,9 @@ fn a_restore_between_two_pages_of_a_listing_removes_nothing() {
 
 /// The planner's decision for a share of one file at `shared.txt` (a mount
 /// whose root is a file), with no base, given the local and Hearth's hash.
+// One fixed set of rows, written out field by field so the test reads as
+// the state it sets up; splitting it would hide that state.
+#[allow(clippy::too_many_lines)]
 fn one_file_share_decision(
     local_hash: Option<Hash>,
     remote_hash: Option<Hash>,
@@ -633,6 +636,7 @@ fn one_file_share_decision(
                 crypt: Crypt::None,
                 departed: None,
                 listed: 0,
+                source: crate::tree::RowSource::Feed,
             }),
         ])
         .expect("rows");

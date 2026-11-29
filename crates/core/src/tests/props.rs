@@ -1039,3 +1039,27 @@ fn regression_a_new_entry_onto_the_name_of_a_listed_moved_node() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// Regression, review 2026-11-29 finding 5 (the 20,000-case run of
+/// `random_changes_with_an_ignored_name_and_a_share`, seed
+/// 6090435533843523561): the device moves `Team/f.txt` (in the share) to
+/// `a/g.txt` (home), then folder `a` into the share as `Team/moved`, while
+/// Hearth deletes `a/f.txt`. The first move's answer kept the share as the
+/// mount of the row that held a home number, and the home marker of the
+/// second move departed it through `a`; the share's upserts at the lower
+/// share number were ignored as stale, the departure was resolved as a
+/// removal, and the device unlinked `Team/moved/g.txt`, which Hearth keeps
+/// and never sent down again. An answer's row now names the mount its
+/// parent is in, a marker departs only what is held in its own mount, and
+/// what an answer set is never "kept aside" (docs/core-design.md, "Which
+/// reading set a remote row").
+#[test]
+fn regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it() {
+    let r = mixed_case(
+        6_090_435_533_843_523_561,
+        &[Change::Move(2, 0, 0, 1), Change::MoveFolder(0, 2)],
+        &[Change::Delete(0, 0)],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}

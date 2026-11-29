@@ -72,7 +72,7 @@ use super::{Engine, EngineResult, OpRuntime};
 use crate::env::Env;
 use crate::failure::{Failure, backoff_ms, classify_fs, classify_remote};
 use crate::fs::{FsError, FsResult, layout};
-use crate::ids::{FileId, Hash, Kind, NodeId, RemoteId};
+use crate::ids::{FileId, Hash, Kind, MountId, NodeId, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
     Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest, RemoteError,
@@ -81,7 +81,7 @@ use crate::remote::{
 use crate::store::{Batch, MetaKey, Store, Write};
 use crate::tree::{
     Condition, ConflictRow, LocalRow, NodeRecord, OpKind, OpRow, OpState, ProblemKind, ProblemRow,
-    RemoteRow, Subject, SyncedRow, TransferRow,
+    RemoteRow, RowSource, Subject, SyncedRow, TransferRow,
 };
 use crate::view;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1147,7 +1147,7 @@ impl<S: Store> Engine<S> {
     /// is then no newer, and would never list it.
     fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
         let mount_id = match self.store.node(n)? {
-            Some(rec) => rec.remote.map(|r| r.mount).unwrap_or(rec.mount),
+            Some(rec) => self.mount_of_answer(&rec, e)?,
             None => return Ok(()),
         };
         let Some(m) = self.store.mounts()?.into_iter().find(|m| m.id == mount_id) else {
@@ -1155,7 +1155,15 @@ impl<S: Store> Engine<S> {
         };
         let mut lists = Vec::new();
         let mut ov = Overlay::new(&self.store);
-        let done = Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut lists)?;
+        let done = Self::upsert(
+            &mut self.ids,
+            &mut ov,
+            &m,
+            e,
+            RowSource::Answer,
+            None,
+            &mut lists,
+        )?;
         let mut w = std::mem::take(&mut ov.writes);
         drop(ov);
         match done {
@@ -1448,7 +1456,28 @@ impl<S: Store> Engine<S> {
             crypt: crate::tree::Crypt::None,
             departed: None,
             listed: 0,
+            source: RowSource::Answer,
         }
+    }
+
+    /// The mount an entry of an answer (or of a refusal, 8.4) is in: the
+    /// mount of its parent as held. A number is that mount's storage's
+    /// (6.2), so the row must name it, or a marker of the old mount is
+    /// judged against a number of another storage (review 2026-11-29
+    /// finding 5). Where the parent is not held (it left the picture
+    /// between the plan and the answer), the mount the node's entry was
+    /// held in: rule 4 moves the row when the feed brings it elsewhere.
+    fn mount_of_answer(&self, rec: &NodeRecord, e: &Entry) -> EngineResult<MountId> {
+        if let Some(p) = &e.parent
+            && let Some(pn) = self.store.node_by_remote(p)?
+            && let Some(pr) = self.store.node(pn)?.and_then(|x| x.remote)
+        {
+            return Ok(pr.mount);
+        }
+        Ok(rec
+            .remote
+            .as_ref()
+            .map_or_else(|| rec.mount.clone(), |r| r.mount.clone()))
     }
 
     /// Writes for a remote picture from an answer (the feed's picture where
@@ -1482,17 +1511,30 @@ impl<S: Store> Engine<S> {
             b.push(Write::DelNode(o));
             held = Some(orow);
         }
-        let mount = rec
-            .remote
-            .as_ref()
-            .map(|r| r.mount.clone())
-            .unwrap_or(rec.mount.clone());
+        let mount = self.mount_of_answer(rec, e)?;
+        if rec.mount != mount {
+            // The node is in the mount its entry is in.
+            b.push(Write::PutNode(rec.node, mount.clone()));
+        }
         match held {
             // The feed already holds a newer state of the entry than the
-            // answer: that one stays (on this node).
-            Some(mut r) if r.seq > e.seq => {
+            // answer, in the same mount (numbers of two storages are never
+            // compared, rule 4): that one stays (on this node).
+            Some(mut r) if r.mount == mount && r.seq > e.seq => {
                 r.node = rec.node;
                 b.push(Write::PutRemote(r));
+            }
+            Some(r) if r.mount != mount => {
+                // The device's own move took the entry to another mount
+                // (9.5): rule 4 for an answer. The node moves with it, and
+                // a folder is listed there, since what is held below it
+                // still names the old mount and numbers of the old
+                // storage, and the new mount's feed may never send them
+                // (6.2: inside one storage they keep their numbers).
+                b.push(Write::PutRemote(Self::remote_from(rec.node, &mount, e)));
+                if e.kind == Kind::Folder {
+                    self.queue_folder_lists(&mount, vec![e.id.clone()], b)?;
+                }
             }
             _ => b.push(Write::PutRemote(Self::remote_from(rec.node, &mount, e))),
         }
