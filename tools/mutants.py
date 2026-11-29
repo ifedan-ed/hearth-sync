@@ -160,6 +160,19 @@ MUTANTS = {
         [(EXEC, "            (_, OpKind::UploadNew) => match &op.target_name {\n                Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),\n                _ => return fail(Fail::replan()),\n            },",
                 "            (_, OpKind::UploadNew) => match l {\n                Some(l) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),\n                None => return fail(Fail::replan()),\n            },")],
     ),
+    "not-durable-before-outside": (
+        "the engine calls the disk and Hearth with its batches not yet durable (the durability boundary of core-fix 04239cb gone): a power cut takes back the record of acts the outside has seen",
+        # The simulator's power cut loses a suffix of the unsynced batches
+        # since sim-fix 1306f0b (`SimStore::power_cut`); before, no cut
+        # could lose a committed batch and this defect was invisible.
+        ["I11", "I1", "I2", "I3", "I5"],
+        [("crates/core/src/engine/durable.rs",
+          "    ) -> EngineResult<&'e mut Env<'w>> {\n        self.make_durable()?;\n        Ok(env)",
+          "    ) -> EngineResult<&'e mut Env<'w>> {\n        Ok(env)"),
+         ("crates/core/src/engine/durable.rs",
+          "        if !self.durability.temp_durable.contains(&op) {\n            self.make_durable()?;\n        }",
+          "        let _ = op;")],
+    ),
     "transient-base": (
         "every answered move of a swap of names is recorded as the member's base, the step aside to the transient name included (R53 point 3)",
         ["R53"],

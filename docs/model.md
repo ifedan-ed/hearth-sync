@@ -142,7 +142,9 @@ part 3).
    compares names and with equal content, are one file, Hearth's, at
    Hearth's spelling (3.8: "the same name in another form is the same
    file, never a new one"; 3.5: "equal hash: adopt as one node"; seed
-   20536, the lead's ruling below); with different contents they stay
+   20536, the lead's ruling below; made before stage 7, so that the
+   disk's spelling held on Hearth by a file of another content is the
+   clash, not a reason for a conflict copy); with different contents they stay
    the clash (the lead's ruling on the simulator's seed 43). An item outside sync that is on the disk holds its
    name there like any other (`Thumbs.db` against a `thumbs.db` from
    Hearth on NTFS).
@@ -248,7 +250,8 @@ outcome is a set. The model describes it by versions:
   gave the share's entry meanwhile (seed 7525's rule; seeds 21271 and
   25597). An unsent change follows the engine's moves of its folders as
   well as its person's (seed 25353: held at the denied path the move
-  took it to). Such an allowance lasts to the
+  took it to), and one made in a share's folder before the share left is
+  held there with the folder (R6; seed 25597, shrunk on 705f583). Such an allowance lasts to the
   next settled point and no longer (the review's finding 12): what is on
   Hearth by a rule at that point is from then on an ordinary live file;
   except for a file the resync after a restore met in use (3.10) and so

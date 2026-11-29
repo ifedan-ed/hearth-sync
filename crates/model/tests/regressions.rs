@@ -8458,3 +8458,75 @@ settle
     });
     assert!(!sent, "Lap sent nothing");
 }
+
+/// Seed 20536 again (I9, the proof on 705f583, the unshrunk seed): Lap's
+/// edit went up first as a new `f3.txt` beside Hearth's `F3.TXT`; then
+/// Desk's `f3.txt` met Hearth's `f3.txt` of another content by its exact
+/// name, and stage 7 made it a conflict copy, so `c1` was on Hearth
+/// twice. Desk's file is Hearth's `F3.TXT` (one name on NTFS, one
+/// content: the lead's ruling); that adoption is made before stage 7
+/// (`adopt_equal_new_files`), and Hearth's `f3.txt` is the clash.
+const SEED_20536_SENT_FIRST: &str = r#"hearth-sync-scenario 2
+seed 20536
+device "Lap" apfs -18000
+device "Desk" ntfs +0
+---
+web create "f3.txt" c1
+fault "Lap" offline
+fault "Desk" offline
+fault "Lap" db-deleted
+web rename "f3.txt" "F3.TXT"
+"Lap" edit "F3.TXT" c13
+fault "Desk" db-deleted
+fault "Lap" online
+settle
+"#;
+
+#[test]
+fn seed_20536_the_equal_file_is_adopted_before_an_exact_name_of_another_content() {
+    passes_text(SEED_20536_SENT_FIRST);
+    let t = run(
+        &Scenario::parse(SEED_20536_SENT_FIRST).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_counts().get("c1"),
+        Some(&1),
+        "{:?}",
+        end.server.tree
+    );
+}
+
+/// Shrunk seed 25597 (I7, the proof on 705f583): Lap moved `Team/n2` to
+/// `n3` by id (plan 4.3) while Desk, offline, edited its copy in the team
+/// folder; then the team folder left. Desk's edit is shut out with its
+/// departed folder (R6: nothing in it is uploaded) and is held there; the
+/// entry's content in home is no resurrection. The companion: a second
+/// copy of it is reported.
+const SEED_25597_MOVED_BY_ID: &str = r#"hearth-sync-scenario 2
+seed 25597
+device "Lap" fat +3600
+device "Desk" ntfs +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web create "Team/n2" c2
+fault "Desk" offline
+"Lap" rename "Team/n2" "n3"
+"Desk" edit "Team/n2" c7
+admin share-leave "Team"
+settle
+"#;
+
+#[test]
+fn seed_25597_an_unsent_edit_in_a_departed_folder_is_held_there() {
+    passes_text(SEED_25597_MOVED_BY_ID);
+}
+
+#[test]
+fn seed_25597_companion_held_in_a_departed_folder_a_second_copy_is_reported() {
+    extra_copy_is_reported_in(
+        &Scenario::parse(SEED_25597_MOVED_BY_ID).expect("the scenario"),
+        "c2",
+    );
+}
