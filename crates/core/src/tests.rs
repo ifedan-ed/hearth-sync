@@ -14,6 +14,7 @@ mod faults;
 mod guards;
 mod in_use;
 mod o_mount_names;
+mod p_e2ee_required;
 mod props;
 mod r1_quiet;
 mod r42_r51;
