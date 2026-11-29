@@ -56,10 +56,23 @@ none differed. The model judged 120 of the quick set's 200 runs.
   cut until both its folders are flushed (core-fix df554ef asked it, the
   strictest reading, as the core's test disk); the named corpus and the
   quick set pass under it.
-- Not yet classed on this commit: quick 45 (the model's I1 alone, a
-  run with `edit-after-rename` and `root-vanish-at`) and 185 (a folder
-  the web retyped while a device renamed it, listed `Stuck`; the world's
-  I10 and the model's I8, I10, I1). Being shrunk.
+- E48 (new, engine; quick 185): Desk renames folder `d1` to `f10.txt`
+  and the web then makes `f10.txt` a file. Desk takes `f10.txt/f7.txt`
+  away; a program writes new bytes into it under the temporary name, and
+  the compare rightly puts it back. From then Desk lists `f10.txt` and
+  `f10.txt/f7.txt` `Stuck` for good, and the new bytes never reach Hearth
+  (the world's I10; the model's I8, I10, I1). E38's family: by that
+  ruling the folder and what it holds stay a folder, Hearth's file
+  becomes an ordinary conflict copy, nothing ends `Stuck`.
+  `seeds/e48-a-folder-the-web-retyped-holding-a-kept-edit-is-stuck`.
+- MR-EAR (new, the model; quick 45): a synced file whose content Hearth
+  lost behind its back (`admin backend-retype`, R37) is taken away by
+  Lap, and right after the move to the temporary name a program writes
+  over it. The model's I1 finds the old content lost at the engine's
+  step; the program's write replaced it (the world and the engine find
+  nothing). docs/model.md names the gap: the trace has no step of the
+  program's own. With the model's author.
+  `seeds/mr-ear-a-programs-write-over-a-content-hearth-lost`.
 
 ## On sim-fix with model-fix 0211a43 merged
 

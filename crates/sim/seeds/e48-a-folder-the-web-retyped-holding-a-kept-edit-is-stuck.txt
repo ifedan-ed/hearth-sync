@@ -1,0 +1,35 @@
+# found: on sim-fix c2c3da5 (model-fix 2bbce53, core-fix d17e1ee), quick seed 185, shrunk, as E48 in docs/sim-findings.md:
+# Desk renames folder d1 to f10.txt; the web then makes f10.txt a file (c19). Desk takes f10.txt/f7.txt away, a program writes c20 into it under the temporary name, and the compare puts it back: the folder holds an unsynced file while Hearth holds a file at its name. Desk lists f10.txt and f10.txt/f7.txt Stuck for good; c20 never reaches Hearth (E38's family: the folder and what it holds stay a folder, Hearth's file becomes a conflict copy, nothing ends Stuck).
+# outcome: I10[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"f10.txt"
+# detail: listed Stuck, which is not so: nothing in this world gives that reason
+# status: open
+hearth-sync-scenario 2
+seed 185
+device "Lap" ext4 +46800
+device "Desk" fat +19800
+---
+web mkdir "d1"
+web create "d1/f6.txt" c5
+web create "d1/f7.txt" c6
+web delete "d1/f4.txt"
+web edit "d1/f5.txt" c11
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+wait 172800
+web rename "report.pdf" "f9.txt"
+"Lap" edit "d1/f5.txt" c12
+fault "Lap" deny "d1/f7.txt"
+"Desk" edit "d1/f5.txt" c13
+web delete "d1/f5.txt"
+web create "Report.pdf" c18
+"Desk" rename "f9.txt" "f9.txt"
+confirm "Lap"
+settle
+"Desk" rename "d1" "f10.txt"
+web retype "f10.txt" c19
+"Lap" rename "f9.txt" "Stra\u{df}e/f9.txt"
+fault "Desk" edit-after-rename 1 c20
+confirm "Lap"

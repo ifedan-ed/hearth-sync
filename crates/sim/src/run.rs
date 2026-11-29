@@ -116,6 +116,15 @@ pub enum Sabotage {
     /// leave both: the trees agree, and only the world's rule that a
     /// person's move is not undone sees it (`undone_moves`).
     UndoMove(String, String),
+    /// A file the person moved from the first path to the second, across
+    /// the edge of the primary store: in the first engine step after the
+    /// move, while Hearth still holds the file at the first path and
+    /// nothing at the second, its delete is sent on the device's link
+    /// ahead of the engine's own requests, on the condition of its
+    /// present content, as an engine that deletes the half the item left
+    /// before copying it would send it. Home's trash keeps the bytes, so
+    /// only the world's judge `edge` sees it.
+    DeleteBeforeCopy(String, String),
 }
 
 /// The settings of a run.
@@ -791,6 +800,7 @@ impl<'r> World<'r> {
         if self.devices[d].engine.is_none() {
             return;
         }
+        self.sabotage_delete_first(d);
         // A recorder keeps the device as the step finds it: a request of
         // the step is judged against that, never against what the same
         // step committed before sending it (the lead's ruling MI3).
@@ -1488,6 +1498,42 @@ impl<'r> World<'r> {
             self.cfg.sabotage = None;
             self.log(format!("  sabotage: {path:?} taken away"));
         }
+    }
+
+    /// The sabotage `DeleteBeforeCopy`: sent at the start of the step, so
+    /// that it is the first of the step's requests.
+    fn sabotage_delete_first(&mut self, d: usize) {
+        use hearth_sync_core::ids::RemoteId;
+        use hearth_sync_core::remote::{Epochs, FileCondition, Remote as _};
+        let Some(Sabotage::DeleteBeforeCopy(from, to)) = self.cfg.sabotage.clone() else {
+            return;
+        };
+        let moved = self.devices[d]
+            .disk
+            .files()
+            .iter()
+            .any(|f| f.path.display() == to);
+        let (id, hash, epochs) = {
+            let h = self.hearth.borrow();
+            let (Some(id), Some(bytes), None) =
+                (h.at_path(&from), h.content_at(&from), h.at_path(&to))
+            else {
+                return;
+            };
+            (id, Hash::of(&bytes), h.picture().epochs.into_values())
+        };
+        if !moved {
+            return;
+        }
+        self.cfg.sabotage = None;
+        let answer = self.devices[d].link.delete_file(
+            &RemoteId(id.to_string()),
+            &FileCondition::IfHash(hash),
+            &Epochs::of(epochs),
+        );
+        self.log(format!(
+            "  sabotage: {from:?} deleted on Hearth before its copy to {to:?}: {answer:?}"
+        ));
     }
 
     /// Records what a step changed on a device's disk; whether it
