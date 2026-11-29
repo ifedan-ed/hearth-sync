@@ -1588,6 +1588,7 @@ impl<'r> World<'r> {
         let tick = self.tick;
         let hearth_now = self.hearth.borrow();
         let dev = &mut self.devices[d];
+        let person_moves: BTreeSet<u128> = dev.person_moves.keys().copied().collect();
         let facts = judge::StepFacts {
             hearth_now: &hearth_now,
             device: &name,
@@ -1607,6 +1608,7 @@ impl<'r> World<'r> {
             mass_change_count: dev.cfg.mass_change_count,
             mass_change_per_mille: dev.cfg.mass_change_per_mille,
             requests: &seen.requests,
+            person_moves: &person_moves,
             replaced_meanwhile: &seen.replaced,
             written_meanwhile: &seen.written,
             tick,

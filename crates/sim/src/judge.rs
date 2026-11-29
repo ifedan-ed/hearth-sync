@@ -478,6 +478,9 @@ pub struct StepFacts<'a> {
     pub let_go: &'a BTreeSet<Hash>,
     /// The requests the step made, in order.
     pub requests: &'a [Logged],
+    /// The items (file ids) this device's person moved or renamed since
+    /// the last settled point: the moves `item_place` may name.
+    pub person_moves: &'a BTreeSet<u128>,
     /// Contents another program replaced on the device during the step (a
     /// file changing while it is read): the person's doing, not the
     /// engine's.
@@ -1225,9 +1228,14 @@ fn moved_not_deleted(w: &Witness, f: &StepFacts<'_>, l: &Logged, k: &str) -> Opt
     Some(at)
 }
 
-/// The place on the device, at a real name, of the item a request's entry
-/// stood for (by the file id of its local picture or its base, in what
-/// the engine held before the step).
+/// The place on the device, at a real name, where the person moved the
+/// item a request's entry stood for: the item is known by the file id of
+/// its local picture or its base, in what the engine held before the
+/// step, and it is an item the person moved since the last settled point
+/// (`StepFacts::person_moves`). A file id alone would take a new item
+/// that got a freed number (NFS, ext4: `reuse-number`) for the moved one
+/// (quick seed 30 on sim-fix: a folder deleted in an outside mount read
+/// as moved to a file the device downloaded meanwhile).
 fn item_place(f: &StepFacts<'_>, l: &Logged) -> Option<String> {
     let entry = l.entry.as_deref()?;
     let node = f
@@ -1240,6 +1248,9 @@ fn item_place(f: &StepFacts<'_>, l: &Logged) -> Option<String> {
         .as_ref()
         .map(|l| l.file_id.id)
         .or_else(|| node.synced.as_ref().map(|s| s.local_file_id.id))?;
+    if !f.person_moves.contains(&id) {
+        return None;
+    }
     f.disk
         .folders()
         .into_iter()
@@ -3130,6 +3141,7 @@ mod tests {
                 hearth_ever: &hearth_ever,
                 let_go,
                 requests,
+                person_moves: &BTreeSet::new(),
                 mass_change_count: 50,
                 mass_change_per_mille: 250,
                 replaced_meanwhile: &BTreeSet::new(),

@@ -21,7 +21,7 @@ use crate::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use crate::tree::{
     Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
     MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, RecoveredRow, RemoteRow,
-    Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
+    RowSource, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 /// A complete, deterministic text of everything a store holds, for
@@ -159,6 +159,12 @@ fn remote(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> RemoteRow {
         crypt: Crypt::None,
         departed: None,
         listed: 0,
+        // Each reading, so every store writes and reads all three.
+        source: match n % 3 {
+            0 => RowSource::Feed,
+            1 => RowSource::Listing,
+            _ => RowSource::Answer,
+        },
     }
 }
 

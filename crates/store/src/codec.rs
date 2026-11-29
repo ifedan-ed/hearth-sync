@@ -20,7 +20,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use hearth_sync_core::tree::{
     Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
     MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, QuietStamp, RecoveredRow,
-    RemoteRow, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
+    RemoteRow, RowSource, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
 };
 
 use crate::sql_err;
@@ -262,7 +262,24 @@ pub(crate) fn read_mount(r: &Row<'_>) -> rusqlite::Result<StoreResult<MountRow>>
 // ----- remote -----
 
 /// The columns read for a remote picture.
-pub(crate) const REMOTE_COLS: &str = "node, remote_id, mount, parent, name, is_dir, size, mtime_us, etag, hash, exec, seq, crypt, departed, listed";
+pub(crate) const REMOTE_COLS: &str = "node, remote_id, mount, parent, name, is_dir, size, mtime_us, etag, hash, exec, seq, crypt, departed, listed, source";
+
+fn source_code(s: RowSource) -> i64 {
+    match s {
+        RowSource::Feed => 0,
+        RowSource::Listing => 1,
+        RowSource::Answer => 2,
+    }
+}
+
+fn source_of(c: i64) -> StoreResult<RowSource> {
+    Ok(match c {
+        0 => RowSource::Feed,
+        1 => RowSource::Listing,
+        2 => RowSource::Answer,
+        _ => return Err(corrupt("source")),
+    })
+}
 
 fn crypt_code(c: Crypt) -> i64 {
     match c {
@@ -284,12 +301,13 @@ fn crypt_of(c: i64) -> StoreResult<Crypt> {
 /// Writes a remote picture.
 pub(crate) fn put_remote(tx: &Transaction<'_>, x: &RemoteRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT INTO remote({REMOTE_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+        "INSERT INTO remote({REMOTE_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(node) DO UPDATE SET remote_id = excluded.remote_id, mount = excluded.mount,
            parent = excluded.parent, name = excluded.name, is_dir = excluded.is_dir,
            size = excluded.size, mtime_us = excluded.mtime_us, etag = excluded.etag,
            hash = excluded.hash, exec = excluded.exec, seq = excluded.seq,
-           crypt = excluded.crypt, departed = excluded.departed, listed = excluded.listed"
+           crypt = excluded.crypt, departed = excluded.departed, listed = excluded.listed,
+           source = excluded.source"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -308,6 +326,7 @@ pub(crate) fn put_remote(tx: &Transaction<'_>, x: &RemoteRow) -> StoreResult<()>
         crypt_code(x.crypt),
         x.departed.map(|d| int(d, "d")).transpose()?,
         int(x.listed, "listed")?,
+        source_code(x.source),
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -330,6 +349,7 @@ pub(crate) fn read_remote(r: &Row<'_>) -> rusqlite::Result<StoreResult<RemoteRow
     let exec: bool = r.get(10)?;
     let seq: i64 = r.get(11)?;
     let listed: i64 = r.get(14)?;
+    let source = source_of(r.get(15)?);
     Ok((|| {
         Ok(RemoteRow {
             node: NodeId(uint(node, "node")?),
@@ -347,6 +367,7 @@ pub(crate) fn read_remote(r: &Row<'_>) -> rusqlite::Result<StoreResult<RemoteRow
             crypt: crypt?,
             departed: departed.map(|d| uint(d, "d")).transpose()?,
             listed: uint(listed, "listed")?,
+            source: source?,
         })
     })())
 }

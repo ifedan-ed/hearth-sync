@@ -42,7 +42,7 @@ use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
     Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
-    RemoteRow, Subject,
+    RemoteRow, RowSource, Subject,
 };
 
 /// The mount a refusal names as down, with its `Retry-After`, when it is
@@ -762,6 +762,7 @@ impl<S: Store> Engine<S> {
                 &mut ov,
                 &m,
                 e,
+                RowSource::Listing,
                 Some(listing.generation),
                 &mut list_folders,
             )? {
@@ -894,9 +895,15 @@ impl<S: Store> Engine<S> {
         let mut ov = Overlay::new(&self.store);
         let mut list_folders = Vec::new();
         for e in &ans.entries {
-            if let Upserted::KindChanged(holder) =
-                Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut list_folders)?
-            {
+            if let Upserted::KindChanged(holder) = Self::upsert(
+                &mut self.ids,
+                &mut ov,
+                &m,
+                e,
+                RowSource::Listing,
+                None,
+                &mut list_folders,
+            )? {
                 drop(ov);
                 return self.resync_without_history(env, &[m.id.clone(), holder].into());
             }
@@ -999,9 +1006,15 @@ impl<S: Store> Engine<S> {
         for c in &page.changes {
             match c {
                 Change::Upsert(e) => {
-                    if let Upserted::KindChanged(holder) =
-                        Self::upsert(&mut self.ids, &mut ov, m, e, None, &mut list_folders)?
-                    {
+                    if let Upserted::KindChanged(holder) = Self::upsert(
+                        &mut self.ids,
+                        &mut ov,
+                        m,
+                        e,
+                        RowSource::Feed,
+                        None,
+                        &mut list_folders,
+                    )? {
                         // Rule 9: not applied, and neither is the rest of
                         // the page; the cursor stays where it was.
                         drop(ov);
@@ -1056,6 +1069,7 @@ impl<S: Store> Engine<S> {
         ov: &mut Overlay<'_>,
         m: &MountRow,
         e: &Entry,
+        source: RowSource,
         listed: Option<u64>,
         list_folders: &mut Vec<RemoteId>,
     ) -> EngineResult<Upserted> {
@@ -1108,6 +1122,7 @@ impl<S: Store> Engine<S> {
             },
             departed: None,
             listed: listed.unwrap_or(old_listed),
+            source,
         };
         if let Some(n) = held {
             let rec = if let Some(r) = ov.node(n)? {
@@ -1145,11 +1160,20 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 Some(r) => {
-                    if let Some(g) = listed
-                        && r.listed != g
-                    {
+                    // Not newer. A listing that shows the same state is
+                    // still the later reading of it: the row keeps its
+                    // number and takes the listing as its source (a
+                    // marker at that number is then older, rule 6).
+                    let same_seq_listed = source == RowSource::Listing
+                        && e.seq == r.seq
+                        && r.source != RowSource::Listing;
+                    let regenerated = listed.is_some_and(|g| r.listed != g);
+                    if same_seq_listed || regenerated {
                         let mut same = r.clone();
-                        same.listed = g;
+                        same.listed = listed.unwrap_or(r.listed);
+                        if same_seq_listed {
+                            same.source = RowSource::Listing;
+                        }
                         ov.put_remote(same)?;
                     }
                 }
@@ -1216,10 +1240,15 @@ impl<S: Store> Engine<S> {
             }
             // Rule 6 (amended): an id not held here. What was kept aside
             // below it (arrived before its parent) with a number at or
-            // below the marker's goes, or it would wait for ever.
+            // below the marker's goes, or it would wait for ever. Only the
+            // feed and a listing keep anything aside (rule 3): a row an
+            // answer set was placed under a parent held in this mount, and
+            // the parent's own answer, when it took it to another mount,
+            // listed it there (`Engine::remote_answer_writes`).
             for c in ov.remote_children(id)? {
                 if let Some(cr) = ov.node(c)?.and_then(|x| x.remote)
                     && cr.mount == m.id
+                    && cr.source != RowSource::Answer
                     && cr.seq <= seq
                 {
                     Self::drop_remote_subtree(ov, c, cr)?;
@@ -1227,11 +1256,13 @@ impl<S: Store> Engine<S> {
             }
             return Ok(());
         };
-        if r.seq > seq {
+        if Self::newer_than_marker(&r, seq) {
             return Ok(());
         }
-        // The entry and everything held below it, deepest last is fine:
-        // remote rows have no constraint between parent and child.
+        // The entry and everything held below it in this mount, deepest
+        // last is fine: remote rows have no constraint between parent and
+        // child. A row below it held in another mount is not this
+        // marker's to judge (rule 5 speaks of the mount's own tree).
         let mut stack = vec![(n, r)];
         let mut seen = std::collections::BTreeSet::new();
         while let Some((node, row)) = stack.pop() {
@@ -1239,7 +1270,9 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             for c in ov.remote_children(&row.id)? {
-                if let Some(cr) = ov.node(c)?.and_then(|x| x.remote) {
+                if let Some(cr) = ov.node(c)?.and_then(|x| x.remote)
+                    && cr.mount == m.id
+                {
                     stack.push((c, cr));
                 }
             }
@@ -1267,6 +1300,23 @@ impl<S: Store> Engine<S> {
             ov.push(Write::MarkDirty(node));
         }
         Ok(())
+    }
+
+    /// Whether a held row of the marker's own mount is newer than a marker
+    /// of its id at `seq`, so the marker is stale and ignored (rule 6). A
+    /// higher number is newer (rules 5 and 6). At the same number, a row a
+    /// listing set is newer too: a listing shows the mount after every
+    /// marker at or below its cursor, and the one way an entry is in a
+    /// mount with exactly the number of its own departure from that mount
+    /// is to have come back inside a folder that moved in, which keeps the
+    /// numbers of what it holds (6.2, 9.5); its departure is then the
+    /// past. A row the feed or an answer set at that number takes the
+    /// marker, as rule 5 says: in the feed of one mount a move's marker
+    /// comes with the upsert of the entry's new state at the same number,
+    /// which puts it back (`upsert`, the departed arm), and an answer's
+    /// row names the mount the entry went to (`Engine::remote_answer_writes`).
+    fn newer_than_marker(r: &RemoteRow, seq: u64) -> bool {
+        r.seq > seq || (r.seq == seq && r.source == RowSource::Listing)
     }
 
     /// Removes the remote pictures of a node and of everything held below
