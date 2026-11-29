@@ -254,3 +254,63 @@ fn e50_a_mount_moved_off_a_home_name_syncs_both() {
         assert!(w.fs.read_file(&["Team", "a.txt"]).is_none(), "seed {seed}");
     }
 }
+
+/// (o), the server's answers at Hearth 7a2af5b1: a move onto a mount's
+/// name, by parent and name, is 409 `exists` naming the mount's root (no
+/// longer 403 `mount_root`). The person renames their synced folder `Mine`
+/// to `Team` while a share arrives at `Team`: the move is refused, the
+/// refusal's entry (the share's root) is not taken as the person's folder,
+/// the mounts are read again, and the folder is listed
+/// `mount_place_taken`; nothing of it goes into the share and `Mine` stays
+/// where it was on Hearth.
+#[test]
+fn o_a_409_exists_on_a_move_onto_a_mount_name_is_listed_and_not_sent_again() {
+    let (mut w, mut e) = synced(
+        1508,
+        VolumeRules::LINUX,
+        &[(&["Mine", "mine.txt"], b"private")],
+    );
+    w.fs.rename(&["Mine"], &["Team"]);
+    e.notify(Event::WatcherOverflow);
+    let mut planned = false;
+    for _ in 0..BOUND {
+        if e.store()
+            .ops()
+            .expect("readable")
+            .iter()
+            .any(|o| o.kind == OpKind::MoveRemote)
+        {
+            planned = true;
+            break;
+        }
+        if matches!(step_or_wake(&mut w, &mut e), StepOutcome::Idle { .. }) {
+            break;
+        }
+    }
+    assert!(planned, "the folder's move was planned");
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote
+        .client_write(&["Team", "shared.txt"], b"shared by ada");
+    settle(&mut w, &mut e);
+    assert_eq!(sent(&w, "move"), 1, "{:?}", w.remote.log);
+    assert_eq!(
+        w.remote.read_path(&["Mine", "mine.txt"]).as_deref(),
+        Some(&b"private"[..]),
+        "the person's folder stays where it was on Hearth"
+    );
+    assert!(
+        w.remote.read_path(&["Team", "mine.txt"]).is_none(),
+        "nothing went into the share"
+    );
+    assert_eq!(
+        w.fs.read_file(&["Team", "mine.txt"]).as_deref(),
+        Some(&b"private"[..]),
+        "the folder is left as it is on the disk"
+    );
+    let l = listed(&e);
+    assert!(
+        l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())),
+        "{l:?}"
+    );
+}

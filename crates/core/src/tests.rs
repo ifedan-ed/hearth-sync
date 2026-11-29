@@ -16,6 +16,7 @@ mod in_use;
 mod o_mount_names;
 mod p_e2ee_required;
 mod props;
+mod q_policy_events;
 mod q_rulings;
 mod r1_quiet;
 mod r42_r51;
