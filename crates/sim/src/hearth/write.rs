@@ -239,6 +239,33 @@ impl Hearth {
             .find(|e| e.name == name)
     }
 
+    /// What holds `name` in a folder (13, and 4 since changelog (o)): the
+    /// live entry of that name, or else the root entry of a mount placed
+    /// in that folder under that name. Files, folders and the mounts placed
+    /// in a folder share one namespace; a write onto a mount's name is
+    /// refused 409 `exists` with the mount's root as `details.entry`.
+    /// Names compare exactly after NFC, the form a mount's name is stored
+    /// in (the sync API refuses any other; the web normalises to it).
+    pub(crate) fn name_holder(&self, folder: u64, name: &str) -> Option<&Ent> {
+        self.child_named(folder, name)
+            .or_else(|| self.mount_placed(folder, name).map(|m| &self.state.entries[&m.root]))
+    }
+
+    /// The present mount placed in `folder` under `name`, if any
+    /// (changelog (o): a mount's path is a name in the folder that holds
+    /// it).
+    pub(crate) fn mount_placed(&self, folder: u64, name: &str) -> Option<&super::MountDef> {
+        let name: String = name.nfc().collect();
+        self.state
+            .mounts
+            .iter()
+            .filter(|m| m.present && !m.path.is_empty())
+            .find(|m| {
+                let (holder, own) = split_last(&m.path);
+                own == name && self.at_path(holder) == Some(folder)
+            })
+    }
+
     fn exists_error(&self, e: &Ent) -> RemoteError {
         refuse(
             409,
@@ -264,7 +291,7 @@ impl Hearth {
             return Err(name_error(r));
         }
         self.rights(&p.storage, CREATE)?;
-        if let Some(e) = self.child_named(p.id, name) {
+        if let Some(e) = self.name_holder(p.id, name) {
             return Err(self.exists_error(e));
         }
         let path = format!("{}/{name}", self.path_of(p.id).unwrap_or_default());
@@ -591,7 +618,7 @@ impl Hearth {
         }
         self.rights(&e.storage, DELETE)?;
         self.rights(&target.storage, CREATE)?;
-        if let Some(x) = self.child_named(target.id, &req.name) {
+        if let Some(x) = self.name_holder(target.id, &req.name) {
             return Err(self.exists_error(x));
         }
         let from = self.path_of(e.id).unwrap_or_default();
@@ -780,7 +807,7 @@ impl Hearth {
         if p.kind != Kind::Folder
             || name_refusal(name).is_some()
             || self.subtree(id).contains(&pid)
-            || self.child_named(pid, name).is_some_and(|x| x.id != id)
+            || self.name_holder(pid, name).is_some_and(|x| x.id != id)
         {
             return false;
         }
@@ -815,7 +842,10 @@ impl Hearth {
         let Some(pid) = self.at_path(parent_path) else {
             return false;
         };
-        if self.child_named(pid, name).is_some() {
+        // A name a mount holds is taken too (changelog (o)). The
+        // contract has the restore take its "restored" name there; the web
+        // restore here is refused instead, as for a name an entry holds.
+        if self.name_holder(pid, name).is_some() {
             return false;
         }
         let Some(id) = self

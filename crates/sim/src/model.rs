@@ -142,6 +142,7 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Admin::ShareMove(..) | Admin::SharePerms(..) => Some("a mount changed"),
             Admin::Maintenance(_) => Some("maintenance"),
             Admin::BackendRename(..) | Admin::Scan => Some("a storage's far side"),
+            Admin::LegacyName(_) => Some("a name made before changelog (o)"),
             // A right taken back is the mount's rights changing (contract
             // 5.2), which the model's `refuse ... forbidden` does not say.
             Admin::Refuse(_, crate::scenario::RefuseCode::Forbidden) => Some("a right taken back"),
@@ -1340,6 +1341,9 @@ fn listing_code(
         ProblemKind::HoldsListed => "holds_listed".into(),
         ProblemKind::MountGone => "no_longer_shared".into(),
         ProblemKind::KeptForIgnored => "kept_for_ignored".into(),
+        // The lead's ruling on E49 (core-fix 81d155f): a folder of the
+        // person's own at a mount's place, and the mount.
+        ProblemKind::MountPlaceTaken => "mount_place_taken".into(),
         ProblemKind::Recovered => "recovered".into(),
         ProblemKind::NoTrash => "no_trash".into(),
         ProblemKind::SwapInterrupted => "swap_interrupted".into(),

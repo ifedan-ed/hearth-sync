@@ -1,0 +1,23 @@
+# Contract (o), section 4, "A mount's name" (the simulator's C2): a share
+# never arrives at a name a home entry holds. Home has a folder "Team"
+# that Lap syncs; a share meant for "Team" arrives and is placed at
+# "Team (2)", the first free numbered name. Lap brings the share down at
+# "Team (2)" and leaves its own "Team" as it is.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=no
+---
+web mkdir "Team"
+web create "Team/mine.txt" c1
+settle
+expect device "Lap" "Team/mine.txt" file c1
+admin share-arrive "Team"
+run 0
+web create "Team (2)/theirs.txt" c2
+settle
+expect hearth "Team/mine.txt" file c1
+expect hearth "Team (2)/theirs.txt" file c2
+expect device "Lap" "Team/mine.txt" file c1
+expect device "Lap" "Team (2)/theirs.txt" file c2
+expect lists-nothing "Lap"
