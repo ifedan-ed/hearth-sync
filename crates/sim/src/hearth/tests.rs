@@ -2057,3 +2057,31 @@ fn c2_a_mount_on_a_home_name_is_moved_off_it_at_the_start() {
     // Once off it, a start moves nothing.
     assert_eq!(h.move_mounts_off_taken_names(), []);
 }
+
+/// Contract (p): under an "end-to-end required" policy a plain folder
+/// made directly in home's root is 403 `e2ee_required`, and nothing is
+/// made; a folder inside another folder, or at a share's top, is made, as
+/// is any folder once the policy is lifted.
+#[test]
+fn e2ee_required_refuses_only_a_plain_folder_in_homes_root() {
+    let mut h = hearth();
+    let root = id_at(&h, "");
+    let old = h.make_folder(&root, "Old").expect("no policy yet").id;
+    h.e2ee_required = true;
+    let tag = h.tag();
+    // The contract's word, in whatever form the engine's codes give it.
+    assert_eq!(
+        refused(h.make_folder(&root, "Secret")),
+        (403, ErrorCode::parse("e2ee_required", 403))
+    );
+    assert!(h.at_path("Secret").is_none(), "nothing made");
+    assert_eq!(h.tag(), tag);
+    assert!(
+        h.make_folder(&old, "inner").is_ok(),
+        "inside another folder"
+    );
+    let team = id_at(&h, "Team");
+    assert!(h.make_folder(&team, "new").is_ok(), "at a share's top");
+    h.e2ee_required = false;
+    assert!(h.make_folder(&root, "Secret").is_ok(), "the policy lifted");
+}

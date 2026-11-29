@@ -253,6 +253,13 @@ impl Hearth {
         })
     }
 
+    /// Whether the entry is the root of the person's home mount (contract
+    /// (p): where an "end-to-end required" policy refuses a plain folder).
+    pub(crate) fn is_home_root(&self, e: &Ent) -> bool {
+        self.mount_of(e)
+            .is_some_and(|m| m.kind == "home" && m.root == e.id)
+    }
+
     /// The present mount placed in `folder` under `name`, if any
     /// (changelog (o): a mount's path is a name in the folder that holds
     /// it).
@@ -574,6 +581,12 @@ impl Hearth {
     /// 9.4: two devices making one folder make one folder.
     pub(crate) fn make_folder(&mut self, parent: &RemoteId, name: &str) -> RemoteResult<Entry> {
         let p = self.create_checks(parent, name, WriteKind::Place, 0)?;
+        // Contract (p): under an "end-to-end required" policy a plain
+        // folder directly in the person's home root is refused; one inside
+        // another folder, or in a share, is not. Nothing changes.
+        if self.e2ee_required && self.is_home_root(&p) {
+            return Err(refuse0(403, "e2ee_required"));
+        }
         let now = self.time.now_us();
         Ok(self.commit_create(&p, name, Kind::Folder, Vec::new(), now, false))
     }

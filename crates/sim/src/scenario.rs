@@ -262,6 +262,10 @@ pub enum Admin {
     Wait(u64),
     /// sim: the account's quota, in bytes.
     Quota(u64),
+    /// The person's organisation requires new top folders end to end
+    /// encrypted (contract (p)), or no longer does: `POST /sync/folders`
+    /// directly in home's root is 403 `e2ee_required` while it stands.
+    E2eeRequired(bool),
     /// sim: a file changed on the storage behind Hearth's back (hash
     /// unknown until `hash-all`).
     BackendChange(String, String),
@@ -1085,6 +1089,8 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["maintenance", "on"] => Admin::Maintenance(true),
             ["maintenance", "off"] => Admin::Maintenance(false),
             ["quota", n] => Admin::Quota(n.parse().map_err(|_| format!("bad quota {n:?}"))?),
+            ["e2ee-required", "on"] => Admin::E2eeRequired(true),
+            ["e2ee-required", "off"] => Admin::E2eeRequired(false),
             ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), content_token(c)?),
             ["hash-all"] => Admin::HashAll,
             ["backend-edit", p, c] => Admin::BackendEdit((*p).to_owned(), content_token(c)?),
@@ -1251,6 +1257,9 @@ pub fn op_text(op: &Op) -> String {
             }
             Admin::Wait(n) => format!("wait {n}"),
             Admin::Quota(n) => format!("admin quota {n}"),
+            Admin::E2eeRequired(on) => {
+                format!("admin e2ee-required {}", if *on { "on" } else { "off" })
+            }
             Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
             Admin::HashAll => "admin hash-all".into(),
             Admin::BackendDelete(p) => format!("admin backend-delete {}", quote(p)),

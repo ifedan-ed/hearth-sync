@@ -2644,6 +2644,10 @@ impl<'r> World<'r> {
             }
             Admin::ShareMove(from, to) => h.move_share(from, to),
             Admin::SharePerms(p, perms) => h.set_share_perms(p, *perms),
+            Admin::E2eeRequired(on) => {
+                h.e2ee_required = *on;
+                true
+            }
             Admin::Maintenance(on) => {
                 h.service = if *on {
                     Service::Maintenance
