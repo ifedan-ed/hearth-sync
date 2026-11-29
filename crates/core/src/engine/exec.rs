@@ -629,11 +629,13 @@ impl<S: Store> Engine<S> {
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
-        // R24 (c): between its swap and its check an operation does not
-        // leave the journal while anything is under its temporary name. If
+        // R24 (c): from its swap until it is done an operation does not
+        // leave the journal while anything is under its temporary name
+        // (also in R52's `Trashing` and `Restoring`: review 2026-11-29,
+        // finding 7). If
         // that name cannot be cleared now, the operation stays and is
         // tried again, listed so the person sees what sync waits for.
-        if super::startup::is_in_window(&op)
+        if super::startup::may_hold_under_temp(&op)
             && matches!(f.failure, Failure::WaitForChange(..) | Failure::Replan)
             && !self.clear_window_temp(env, &op)?
         {
@@ -1886,6 +1888,16 @@ impl<S: Store> Engine<S> {
         } else {
             match env.fs.exchange(&temp, &target) {
                 Ok(()) => {
+                    // The exchange is durable before it is recorded
+                    // (finding 2): a power cut could otherwise undo it
+                    // under a journal that says `Swapped`, and the check
+                    // would take the download under the temporary name
+                    // for the replaced file. Should the flush fail, the
+                    // journal still says `Swapping`, whose step asks the
+                    // file ids where each file is.
+                    if let Err(e) = flush_rename(env, &temp, &target) {
+                        return fail(Fail::fs(&e));
+                    }
                     // R24 (b): the replaced file is examined in the same
                     // step, waiting for nothing: no request, no timer, no
                     // other operation comes between the swap and step 5.
@@ -1995,6 +2007,15 @@ impl<S: Store> Engine<S> {
                 a
             }
             (None, None) => return fail(Fail::replan().rescan(l.parent)),
+            (Some(om), _) if Some(om.file_id) == t.new_file_id => {
+                // The download itself is under the temporary name: the
+                // swap is not there (finding 2). The journal is never
+                // trusted over the file ids: the replace goes back before
+                // its swap, which looks at the target again and swaps.
+                let mut op = op;
+                op.state = OpState::Verified;
+                return Ok(Outcome::Continue(vec![Write::PutOp(op)]));
+            }
             (Some(om), _) => {
                 // The same file as checked before the swap: identity, size
                 // and modification time (the swap itself moves the change
@@ -2126,13 +2147,14 @@ impl<S: Store> Engine<S> {
     }
 
     /// The replaced file, examined and found to be the synced content (or
-    /// the very content that replaced it), is taken away (3.7, R52): the
-    /// swap is made durable first; then it is removed where Hearth keeps
+    /// the very content that replaced it), is taken away (3.7, R52): it is
+    /// removed where Hearth keeps
     /// what it replaced (a mount with versions; an identical replacement
     /// loses nothing; the person's Remove of a `no_trash` listing for this
     /// very content, `taken`), and otherwise moved to the computer's trash
     /// (`Trashing`). The person's Remove leaves the store in the batch
-    /// that uses it or finds it was for another content.
+    /// that uses it or finds it was for another content. The swap was made
+    /// durable before it was recorded (`download_swap`).
     fn download_take_away(
         &mut self,
         env: &mut Env<'_>,
@@ -2147,9 +2169,8 @@ impl<S: Store> Engine<S> {
         else {
             return fail(Fail::replan());
         };
-        if let Err(e) = flush_rename(env, &temp, &target) {
-            return fail(Fail::fs(&e));
-        }
+        // The swap is durable already: it was flushed before it was
+        // recorded `Swapped`, and nothing reaches this step before that.
         let (approved, approval) = self.removal_approval(op.node, taken)?;
         if mount.versions || identical || approved {
             if let Err(e) = remove_temp_durably(env, &temp) {
@@ -2246,18 +2267,26 @@ impl<S: Store> Engine<S> {
             Ok(x) => x,
             Err(e) => return fail(Fail::fs(&e)),
         };
-        if at_target.is_some() && at_target == t.new_file_id {
-            if at_temp.is_none() {
-                // The old file is no longer under the temporary name: it
-                // left by the trash after all, and the new file stays.
-                return match self.download_done_writes(env, op, rec, &l, &target) {
-                    Ok(w) => Ok(Outcome::Done(w)),
-                    Err(e) => fail(Fail::fs(&e)),
-                };
-            }
-            if let Err(e) = env.fs.exchange(&temp, &target) {
-                return fail(Fail::fs(&e));
-            }
+        let swapped = at_target.is_some() && at_target == t.new_file_id;
+        if swapped && at_temp.is_none() {
+            // The old file is no longer under the temporary name: it left
+            // by the trash after all, and the new file stays.
+            return match self.download_done_writes(env, op, rec, &l, &target) {
+                Ok(w) => Ok(Outcome::Done(w)),
+                Err(e) => fail(Fail::fs(&e)),
+            };
+        }
+        if !swapped && at_temp.is_some() && at_temp != t.new_file_id {
+            // The target no longer holds the download (the person saved
+            // over it or removed it since the swap), and the old file is
+            // still under the temporary name: it is put back as a removal's
+            // is, at its name when that is free, else beside it as a
+            // conflict copy, and never left there (review 2026-11-29,
+            // finding 1; I2).
+            return self.delete_put_back(env, op, &l, &target, l.hash);
+        }
+        if swapped && let Err(e) = env.fs.exchange(&temp, &target) {
+            return fail(Fail::fs(&e));
         }
         if let Err(e) = flush_rename(env, &temp, &target) {
             return fail(Fail::fs(&e));
@@ -2271,11 +2300,19 @@ impl<S: Store> Engine<S> {
         }
         // The old file is at its name with its content; the swaps moved its
         // change time, which its picture follows, so the scan sees nothing.
+        // Only the old file itself, unchanged, is recorded so: a file the
+        // person put at the name since is read by the scanner instead.
         let mut b = Vec::new();
-        if let Ok(fresh) =
-            self.fresh_local(env, op.node, l.parent, &l.name, &target, Kind::File, l.hash)
+        let unchanged = env.fs.stat(&target).ok().flatten().is_some_and(|m| {
+            m.file_id == l.file_id && m.size == l.size && m.mtime_ns == l.mtime_ns
+        });
+        if unchanged
+            && let Ok(fresh) =
+                self.fresh_local(env, op.node, l.parent, &l.name, &target, Kind::File, l.hash)
         {
             b.push(Write::PutLocal(fresh));
+        } else if let Some(p) = l.parent {
+            self.scan_queue.entry(p).or_insert(false);
         }
         if let Some((kind, why)) = self.after_abort.remove(&op.id) {
             return Ok(Outcome::Listed(b, kind, why));
@@ -3800,8 +3837,13 @@ impl<S: Store> Engine<S> {
         } else if let Some(p) = l.parent {
             self.scan_queue.entry(p).or_insert(false);
         }
+        // The refusal that turned the step back is listed only when the file
+        // is back at its own name: beside it, as a conflict copy, it waits
+        // for nothing, and the file now at the name is planned anew.
+        let reason = self.after_abort.remove(&op.id);
         if op.state == OpState::Restoring
-            && let Some((kind, why)) = self.after_abort.remove(&op.id)
+            && &place == path
+            && let Some((kind, why)) = reason
         {
             return Ok(Outcome::Listed(b, kind, why));
         }

@@ -169,7 +169,7 @@ impl<S: Store> Engine<S> {
             self.hash_file(env, n)?;
             return Ok(true);
         }
-        self.settle_missing(env.clock.now_ns())
+        self.settle_missing(env)
     }
 
     /// When the first missing item's quiet period ends, for the host's
@@ -933,7 +933,8 @@ impl<S: Store> Engine<S> {
     /// so does everything below them, deepest first; a mount's root below
     /// is kept (and its mount left alone), and so are the folders above.
     /// True when something was settled or a full scan was queued.
-    fn settle_missing(&mut self, now: i64) -> EngineResult<bool> {
+    fn settle_missing(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
+        let now = env.clock.now_ns();
         let quiet = secs(self.cfg.missing_confirm_s);
         let mut gone = Vec::new();
         let mut undecided = false;
@@ -956,6 +957,16 @@ impl<S: Store> Engine<S> {
         }
         if gone.is_empty() {
             return Ok(undecided);
+        }
+        // I6: what a read missed is taken as gone only from the root set
+        // up. A read of a subfolder never looks at the marker, so a root
+        // replaced meanwhile (a restored copy without the item) would
+        // otherwise drop pictures the real root still holds, and the next
+        // plan would delete them on Hearth (review 2026-11-29, finding 3).
+        // On a root that is not ours the engine pauses, the missing items
+        // kept as they are.
+        if !self.root_is_ours(env)? {
+            return Ok(true);
         }
         let mut batch = Vec::new();
         let mut removed = BTreeSet::new();

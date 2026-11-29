@@ -622,6 +622,19 @@ pub(super) fn is_in_window(op: &crate::tree::OpRow) -> bool {
     matches!(op.kind, OpKind::Download | OpKind::DeleteLocal) && WINDOW_STATES.contains(&op.state)
 }
 
+/// Whether an operation may hold something under its temporary name that
+/// is not its own download: R24's window, and R52's trash step and its
+/// undoing (`Trashing`, `Restoring`), where the examined old file waits
+/// there. Such an operation never leaves the journal before that name is
+/// clear (review 2026-11-29, finding 7).
+pub(super) fn may_hold_under_temp(op: &crate::tree::OpRow) -> bool {
+    matches!(op.kind, OpKind::Download | OpKind::DeleteLocal)
+        && matches!(
+            op.state,
+            OpState::Swapping | OpState::Swapped | OpState::Trashing | OpState::Restoring
+        )
+}
+
 /// The states of R24's window (`is_in_window`), as the store is asked for
 /// them.
 pub(super) const WINDOW_STATES: [OpState; 2] = [OpState::Swapping, OpState::Swapped];
