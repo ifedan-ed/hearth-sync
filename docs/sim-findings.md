@@ -51,8 +51,9 @@ none differed. The model judged 120 of the quick set's 200 runs.
   for `mount_place_taken`, found I8, I10 and I1 at the folder. On
   model-fix f16485a it takes the device folder's listing; the engine's
   second listing, on Hearth's side at the mount's root (core-fix
-  81d155f: "both are listed"), is still its I10. Back with the model's
-  author.
+  81d155f: "both are listed"), was still its I10 (also quick 73).
+  Fixed on model-fix 735ee60 (both ends); the scenario and quick 73
+  pass and are off the lists.
   `rulings/e49-a-private-folder-at-a-shares-place-is-listed-and-sends-nothing`.
 - E50 (new, engine): a mount moved off a home name at Hearth's start
   (`Team` to `Team (2)`, home's own `Team` now beside it): Lap lists
