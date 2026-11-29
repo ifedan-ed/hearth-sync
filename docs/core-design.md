@@ -163,6 +163,15 @@ the cell into its first step and checks that step's preconditions:
   with the entry of exactly that name first and with one of the same
   name under the volume's rules only when none has it exactly, on both
   sides alike (R42);
+- a folder Hearth deleted that stays here for what it holds, and is made
+  again on Hearth where Hearth now has a file of its name, waits for that
+  file to step aside on Hearth (E38). The file may have decided earlier,
+  while everything in the folder was being taken away, to wait for the
+  folder to go; nothing in the file's rows changes when the folder's
+  answer does (an edit kept by a removal's look). So the folder, finding
+  the file parked on it, wakes it to decide again before it waits for it
+  (E48); it fires only while the file is parked, so it cannot repeat
+  without a new change;
 - the device can hold Hearth's name, Hearth accepts the local name; a
   name Hearth gives an item the device keeps at its base's place, that
   another item here holds under the volume's rules (not exactly) and

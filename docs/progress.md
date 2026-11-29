@@ -2,6 +2,26 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29 (night): E48, E49, the checks left open, speed change 2 (core-fix, after 8bb7177)
+
+Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
+`CONTRACT` not moved. One commit per item, each pushed.
+
+1. E48 (simulator, seed e48-a-folder-the-web-retyped-holding-a-kept-edit-
+   is-stuck), by the E10 and E38 ruling. The device renamed `d1` to
+   `f10.txt`, the web made `f10.txt` a file; the device took the folder's
+   children away and a program wrote into the second under its temporary
+   name, so the look put it back. Hearth's file had decided, while both
+   children were leaving, to wait for the folder to go; the folder, now
+   staying, waited for the file to step aside; nothing in the file's rows
+   changed to wake it, and both were listed `Stuck`. Now the folder, when
+   it finds the file parked on it, wakes it to decide again
+   (`Planner::check_remote_target`, R51's arm): it steps aside on Hearth
+   as a conflict copy and the edit goes up. Test
+   `faults::e48_a_folder_the_web_retyped_holding_a_kept_edit_syncs` (ext4
+   and NTFS rules; fails without the wake). The seed passes on sim-fix
+   0649fec merged with this branch, with the model. No public change.
+
 ## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
 
 Built against the same plan and contract (Hearth 8cf3ad8e, through (m));

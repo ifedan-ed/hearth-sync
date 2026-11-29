@@ -2872,6 +2872,20 @@ impl<'a> Planner<'a> {
                 }
                 let me_folder = rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
                 if me_folder && or.kind == Kind::File {
+                    // E48: the file may have decided while this folder was
+                    // leaving (everything in it was being taken away), and
+                    // waits for it to go. Since then something below the
+                    // folder stayed (an edit kept by a removal's look), so
+                    // the folder stays and is made on Hearth, and the file
+                    // is to step aside instead. Nothing in the file's own
+                    // rows changed to wake it, and each would wait for the
+                    // other for good: the file decides again first. This
+                    // fires only while the file is parked on this folder;
+                    // once woken it is dirty, so it cannot repeat without
+                    // a new change.
+                    if self.store.waiters_on(rec.node)?.contains(&o) {
+                        return Ok(Target::Instead(Decision::Record(vec![Write::MarkDirty(o)])));
+                    }
                     return Ok(Target::Wait(Some(o)));
                 }
                 return Ok(Target::Instead(Decision::Op(PlannedOp::new(
