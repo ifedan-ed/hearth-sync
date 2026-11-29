@@ -1293,8 +1293,14 @@ fn planned_again_after_exists(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<
 /// item's new place, by hash. A delete first would leave the person's
 /// file on one device alone, and on an outside storage the delete is
 /// final.
+///
+/// "Already" is at the moment of the delete, not at the end of its step:
+/// a step may send the delete and then the copy, and Hearth as the step
+/// left it would hold the content at the new place by then. What Hearth
+/// held there when the delete was carried out is read from the step's
+/// end back through the step's later writes (`there_when`).
 fn copy_before_delete_across_the_edge(f: &StepFacts<'_>, out: &mut Vec<Found>) {
-    for l in f.requests {
+    for (i, l) in f.requests.iter().enumerate() {
         if !matches!(
             l.write,
             Some(WriteFacts::DeleteFolder | WriteFacts::DeleteFile)
@@ -1308,13 +1314,7 @@ fn copy_before_delete_across_the_edge(f: &StepFacts<'_>, out: &mut Vec<Found>) {
             continue;
         }
         let at_nfc: String = at.nfc().collect();
-        let there: BTreeSet<Hash> = f
-            .hearth_now
-            .person_tree()
-            .into_iter()
-            .filter(|(p, _)| within(p, &at_nfc))
-            .filter_map(|(_, v)| v.map(|x| x.0))
-            .collect();
+        let there = there_when(f, i, &at_nfc);
         for r in &l.removed {
             if !there.contains(&r.hash) {
                 out.push(found(
@@ -1328,6 +1328,55 @@ fn copy_before_delete_across_the_edge(f: &StepFacts<'_>, out: &mut Vec<Found>) {
             }
         }
     }
+}
+
+/// The contents Hearth held among its current files at or below `at`
+/// (in NFC) when the step's request `i` was carried out: what it holds
+/// there now, less what the step's later requests that Hearth carried
+/// out put there (a file made, replaced, copied or moved in), with what
+/// they took away from there (a replaced content, a delete's, a file
+/// moved out) given back, last request first. Exact
+/// for the writes a step sends; a later write that put back a content
+/// that was there already is read as new, which can only report a
+/// delete that was in order, never pass one that was not.
+fn there_when(f: &StepFacts<'_>, i: usize, at: &str) -> BTreeSet<Hash> {
+    let mut there: BTreeSet<Hash> = f
+        .hearth_now
+        .person_tree()
+        .into_iter()
+        .filter(|(p, _)| within(p, at))
+        .filter_map(|(_, v)| v.map(|x| x.0))
+        .collect();
+    let inside = |p: &str| within(&p.nfc().collect::<String>(), at);
+    for later in f.requests.iter().skip(i + 1).rev() {
+        if !matches!(later.outcome, Outcome::Done | Outcome::AnswerLost) {
+            continue;
+        }
+        let from_inside = later.path.as_deref().is_some_and(inside);
+        match &later.write {
+            Some(WriteFacts::CreateFile | WriteFacts::Replace) if from_inside => {
+                if let Some(c) = later.content {
+                    there.remove(&c);
+                }
+            }
+            // A file's move: `before` is the content it moved.
+            Some(WriteFacts::Move(to)) => {
+                if let Some(c) = later.before {
+                    if inside(to) {
+                        there.remove(&c);
+                    }
+                    if from_inside {
+                        there.insert(c);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for r in later.removed.iter().filter(|r| inside(&r.path)) {
+            there.insert(r.hash);
+        }
+    }
+    there
 }
 
 /// R52 for storage outside the primary store (plan 3.17: "outside

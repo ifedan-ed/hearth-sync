@@ -282,3 +282,39 @@ fn an_outside_file_removed_without_the_trash_is_found() {
         broken.summary(5)
     );
 }
+
+/// The judge `edge` (`copy_before_delete_across_the_edge`): a file the
+/// person moves from home into an external mount is a copy there and a
+/// delete here (plan 4.3, contract 9.5). A delete of the home half sent
+/// before Hearth holds the content in the external mount is found, though
+/// home's trash keeps the bytes (so I1 says nothing): an engine that
+/// deletes first leaves the person's file on one device alone, and the
+/// reverse move's delete, on the outside storage, is final.
+#[test]
+fn a_delete_across_the_edge_before_the_copy_is_found() {
+    let sc = Scenario::parse(
+        "hearth-sync-scenario 2\nseed 3\ndevice \"Lap\" ext4 +0\n\
+         mount \"Ext\" kind=external trash=no versions=no perms=31 at-start=yes\n---\n\
+         web create \"a.txt\" c1\nweb create \"Ext/e.txt\" c2\nsettle\n\
+         \"Lap\" allow-mount \"Ext\"\nsettle\n\
+         \"Lap\" rename \"a.txt\" \"Ext/a.txt\"\nsettle\n\
+         expect hearth \"Ext/a.txt\" file c1\nexpect hearth \"a.txt\" absent\n",
+    )
+    .expect("the test's scenario parses");
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    let broken = play(
+        &sc,
+        Some(Sabotage::DeleteBeforeCopy(
+            "a.txt".into(),
+            "Ext/a.txt".into(),
+        )),
+    );
+    let first = broken.findings.first().expect("the breach is found");
+    assert_eq!(
+        (first.guarantee.as_str(), first.judge, first.path.as_deref()),
+        ("edge", Judge::World, Some("a.txt")),
+        "{}",
+        broken.summary(5)
+    );
+}

@@ -9,7 +9,10 @@
 //! changing while it is read), mixed with people's changes on every side,
 //! the nasty names of docs/sync.md 7.7, names the default ignore rules
 //! match (so that items are made under, renamed into and renamed out of
-//! ignored names on every side: R21) and several mounts.
+//! ignored names on every side: R21) and several mounts: a share, and
+//! in some runs a storage outside the primary store (`external` or
+//! `remote`, allowed by most devices' people, its far side renamed and
+//! scanned), with folders a device may read and not write.
 //!
 //! The model's generator (crates/model, `generate`) is the other source of
 //! scenarios; both write the same text format.
@@ -18,6 +21,10 @@
 //!
 //! - The scenario for a seed depends on the seed and the settings alone:
 //!   the same seed gives the same scenario on every machine (I13).
+//! - The outside storage and the read-only places are drawn from a
+//!   stream of their own (`Gen::extra`): a seed that draws neither is the
+//!   scenario it was before they were added, so a seed's earlier class
+//!   still holds for it.
 //! - A generated scenario ends every round with `settle`, confirms every
 //!   pause it provokes on purpose; the `settle` itself lifts what a
 //!   device or its network lost (docs/sim.md, "How a run goes", 4). The
@@ -171,6 +178,10 @@ pub struct GenConfig {
     pub corpus_percent: u64,
     /// Percent of ops that are faults.
     pub fault_percent: u64,
+    /// Percent of runs with a storage outside the primary store.
+    pub outside_percent: u64,
+    /// Percent of rounds that begin with a read-only place on a device.
+    pub read_only_percent: u64,
 }
 
 /// The scenarios the rulings ask for that are one scenario per point of
@@ -350,16 +361,27 @@ impl GenConfig {
             max_ops: 12,
             corpus_percent: 25,
             fault_percent: 30,
+            outside_percent: 15,
+            read_only_percent: 10,
         }
     }
 }
 
 struct Gen {
     rng: SimRng,
+    /// The stream of the outside storage and the read-only places, apart
+    /// from `rng` (the module's invariants).
+    extra: SimRng,
     cfg: GenConfig,
     corpus: Vec<String>,
     devices: Vec<String>,
+    /// The shares (the operator's acts on a mount take the first).
     mounts: Vec<String>,
+    /// The outside storage's path, when the run has one.
+    outside: Option<String>,
+    /// Names the far side's renames give (`far1`, `far2`, ...), counted
+    /// apart from `next_name` so that the main stream's names stay.
+    next_far: u32,
     /// Paths believed to exist (files and folders), by the generator's
     /// rough idea; acts on missing paths are skipped by the runner.
     files: BTreeSet<String>,
@@ -374,10 +396,13 @@ struct Gen {
 pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
     let mut g = Gen {
         rng: SimRng::split(seed, "generate"),
+        extra: SimRng::split(seed, "generate:extra"),
         cfg: cfg.clone(),
         corpus: corpus_names(),
         devices: Vec::new(),
         mounts: Vec::new(),
+        outside: None,
+        next_far: 0,
         files: BTreeSet::new(),
         folders: BTreeSet::new(),
         next_name: 0,
@@ -423,11 +448,42 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
             g.folders.insert("Team".into());
         }
     }
+    // Storage outside the primary store (sync-api.md 4, plan 4.3): no
+    // trash, no versions, moves across its edge a copy and a delete, its
+    // far side seen only at Hearth's scan. Hearth says to ask about it;
+    // most devices' people allow it after the first settle, some never.
+    if g.extra.chance(cfg.outside_percent) {
+        let kind = if g.extra.chance(50) {
+            StorageKind::External
+        } else {
+            StorageKind::Remote
+        };
+        mounts.push(MountSpec {
+            path: "Ext".into(),
+            kind,
+            trash: false,
+            versions: false,
+            perms: 31,
+            at_start: true,
+        });
+        g.outside = Some("Ext".into());
+        g.folders.insert("Ext".into());
+    }
     // A few things on Hearth to start from.
     for _ in 0..g.rng.range(0, 4) {
         g.web_seed();
     }
     g.ops.push(Op::Settle);
+    if let Some(ext) = g.outside.clone() {
+        for d in g.devices.clone() {
+            if g.extra.chance(80) {
+                g.ops.push(Op::AllowMount {
+                    device: d,
+                    path: ext.clone(),
+                });
+            }
+        }
+    }
     let rounds = g.rng.range(1, cfg.max_rounds.max(1) as u64);
     for _ in 0..rounds {
         g.round();
@@ -540,7 +596,7 @@ impl Gen {
             .files
             .iter()
             .chain(self.folders.iter())
-            .filter(|p| !self.mounts.contains(p))
+            .filter(|p| !self.mounts.contains(p) && self.outside.as_ref() != Some(*p))
             .cloned()
             .collect();
         self.rng.pick(&v).cloned()
@@ -567,6 +623,7 @@ impl Gen {
                 fault: Fault::Offline,
             });
         }
+        self.read_only_place();
         let n = self.rng.range(1, self.cfg.max_ops as u64);
         for _ in 0..n {
             if self.rng.chance(self.cfg.fault_percent) {
@@ -575,11 +632,69 @@ impl Gen {
                 self.act();
             }
         }
+        self.far_side();
         for d in offline {
             self.ops.push(Op::Fault {
                 device: d,
                 fault: Fault::Online,
             });
+        }
+    }
+
+    /// In some rounds, from the extra stream: a place on one device that
+    /// may be read and not written (`fault read-only`: a folder without
+    /// write permission, a volume mounted read-only; `Fs::may_write_in`
+    /// answers false there), for the round; the settle lifts it.
+    fn read_only_place(&mut self) {
+        if !self.extra.chance(self.cfg.read_only_percent) {
+            return;
+        }
+        let items: Vec<String> = self.files.iter().chain(&self.folders).cloned().collect();
+        let (Some(d), Some(p)) = (
+            self.extra.pick(&self.devices).cloned(),
+            self.extra.pick(&items).cloned(),
+        ) else {
+            return;
+        };
+        self.ops.push(Op::Fault {
+            device: d,
+            fault: Fault::ReadOnly(p),
+        });
+    }
+
+    /// At the end of a round of a run with an outside storage, from the
+    /// extra stream: an item in it renamed on its far side, behind
+    /// Hearth's back (sync-api.md 4), and sometimes Hearth's scan before
+    /// the settle (which scans as well), so that the devices meet the
+    /// far side's change in the middle of their work.
+    fn far_side(&mut self) {
+        let Some(ext) = self.outside.clone() else {
+            return;
+        };
+        let inside: Vec<String> = self
+            .files
+            .iter()
+            .chain(&self.folders)
+            .filter(|p| p.starts_with(&format!("{ext}/")))
+            .cloned()
+            .collect();
+        if self.extra.chance(30)
+            && let Some(from) = self.extra.pick(&inside).cloned()
+        {
+            self.next_far += 1;
+            let parent = from.rsplit_once('/').map_or("", |(a, _)| a);
+            let to = Gen::join(parent, &format!("far{}", self.next_far));
+            let was_folder = self.folders.contains(&from);
+            self.forget(&from);
+            if was_folder {
+                self.folders.insert(to.clone());
+            } else {
+                self.files.insert(to.clone());
+            }
+            self.ops.push(Op::Admin(Admin::BackendRename(from, to)));
+        }
+        if self.extra.chance(30) {
+            self.ops.push(Op::Admin(Admin::Scan));
         }
     }
 

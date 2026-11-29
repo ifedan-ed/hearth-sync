@@ -360,7 +360,10 @@ Rules of the judging that the review of 2026-11-27 asked for:
   gives (I10), one losing version copied twice on Hearth (I9), a synced
   file's byte changed with its size and times kept (I5), a person's
   move put back on the device and on Hearth alike (the undone-move rule
-  of I8).
+  of I8), a synced file of an external mount taken off the disk without
+  the computer's trash (R52 outside), and the delete of a file moved
+  from home into an external mount sent before Hearth holds it there
+  (`edge`: home's trash keeps the bytes, so I1 says nothing).
 
 ### Where each guarantee is checked
 
@@ -380,7 +383,7 @@ Rules of the judging that the review of 2026-11-27 asked for:
 | I12 | | the step after a deleted database is judged with nothing recorded as synced | no transfer of content both sides hold |
 | I13 | | tests/determinism.rs, `hearth-sim determinism` | `check_i13` |
 | pause | | a paused engine makes no request, changes nothing and stays paused (two steps after every pause); a mass-change pause names something over R1's thresholds; every step: no more than R1's thresholds of a mount's synced files removed or replaced on one side between two confirmations (or since the engine's first start) without a pause, a settled point not ending the count (the lead's ruling R1W), the plan a confirmation approved excepted, but for an approved item whose content or place a person changed since the confirmation, which counts afresh (the lead's ruling on MQ12); at least 86,400 s of elapsed time with nothing counted on that mount and side ends the count (the owner's option (b)), a clock's skew or jump never does | a device paused at a settled point |
-| edge | | every delete Hearth carries out of the half an item left when the person moved it into or out of an `external` or `remote` mount: each content it takes is already among Hearth's current files at the item's new place, by hash (9.5, plan 4.3: the copy first) | |
+| edge | | every delete Hearth carries out of the half an item left when the person moved it into or out of an `external` or `remote` mount: each content it takes is already among Hearth's current files at the item's new place, by hash, when the delete was carried out (Hearth at the step's end, read back through the step's later writes: a step may send the delete before the copy) (9.5, plan 4.3: the copy first) | |
 | R52 outside | | every step: an item last at a real name inside an `external` or `remote` mount that the engine takes off the disk is in the computer's trash by its own content (stricter than I1, which a copy elsewhere satisfies), unless the person pressed "Remove" | |
 | F | | settle: a folder this device's person deleted (also by a retype or a rename into an ignored name) keeps on Hearth, by its entry wherever it now is, only what another side made, wrote, restored or moved into it since the last settled point, and the folders leading there (plan 3.5 F, R8; the lead's rule after E45); not judged where a refusal, a missing right, a listing or the person's own new item stands there | |
 | exists | | after a new file's write refused 409 `exists`, no create, copy or upload start for that path before the device reads Hearth again (14: "8.5, else plan"; E43) | |
@@ -605,7 +608,14 @@ Where they come from:
   root by default (review N17),
   sometimes a share, people's changes on every side, names from the
   corpus and names the ignore rules match (so items are renamed into
-  and out of ignored names: R21), and the world-level faults.
+  and out of ignored names: R21), and the world-level faults. From a
+  stream of their own (`Gen::extra`, so a seed that draws neither is the
+  scenario it was): in 15 runs of 100 a mount `Ext` of kind `external`
+  or `remote` (no trash, no versions; most devices' people allow it after
+  the first settle, some never), which the people's moves cross like any
+  folder, with its far side renamed behind Hearth's back and Hearth's
+  scan in some rounds; and in 10 rounds of 100 a place on one device
+  that may be read and not written (`fault read-only`).
 - The reference model's generator (feature `model`): every other seed.
 
 ## Running
