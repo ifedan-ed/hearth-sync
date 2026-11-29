@@ -78,12 +78,19 @@ part 3).
    Hearth's at the name and the local one as a conflict copy (A); a
    move against a delete applies the delete (D), except that an item
    one side took out of a folder the other side deleted survives at its
-   new place when it was deleted only with its folder (R8).
+   new place when it was deleted only with its folder (R8). On Hearth's
+   side "only with its folder" is read from the feed: an entry removed
+   by a marker of its own before its folder went was deleted by itself,
+   and row D applies (`DeviceContext::removed_alone`; the lead's ruling
+   on seed 26800, below).
 3. Rights (3.5, Permissions): a local edit in a mount without the update
    right is undone and kept as a conflict copy (uploaded where the
    person may create, else on the device only, listed); a local delete
    without the delete right is undone; a local create without the
-   create right stays local; a local edit of a file Hearth deleted
+   create right stays local, the right judged where the create lands,
+   its folder at that folder's place in the outcome (a folder moved
+   into a read-only mount goes back by R18, and what the person made in
+   it goes up with it: seed 25047); a local edit of a file Hearth deleted
    stays local where the person may not create, whatever the right to
    update (R9); with the right to create it is uploaded again (B). Each
    of these is listed. A local move out of, within or into a folder
@@ -130,7 +137,13 @@ part 3).
    the clash, listed: one that is not on the device waits on Hearth, one
    that is here under another name keeps that name while its content
    goes on syncing (R10, R42); if no item holds the name yet, any one
-   may arrive first. An item outside sync that is on the disk holds its
+   may arrive first. But a new file of the disk and a new file of
+   Hearth's, unknown to the synced tree, under one name as the volume
+   compares names and with equal content, are one file, Hearth's, at
+   Hearth's spelling (3.8: "the same name in another form is the same
+   file, never a new one"; 3.5: "equal hash: adopt as one node"; seed
+   20536, the lead's ruling below); with different contents they stay
+   the clash (the lead's ruling on the simulator's seed 43). An item outside sync that is on the disk holds its
    name there like any other (`Thumbs.db` against a `thumbs.db` from
    Hearth on NTFS).
 9. Last, whatever the outcome keeps on the device keeps the folders
@@ -192,8 +205,12 @@ outcome is a set. The model describes it by versions:
   once: it is known by Hearth's entry (R50; the review's finding 2, two
   spellings of one path, seed 14340), for a device's file the entry of
   the oldest place the person moved it from since the last settled
-  point (seed 3744). What a rule let stay is live from the settled point as often as it is
-  visible, outside sync on a disk included (seed 2178). At each settled point the counts
+  point (seed 3744), or the Hearth place it stands for through a pair
+  of listings (seed 24168). What a rule let stay is live from the
+  settled point as often as it is visible, outside sync on a disk
+  included (seed 2178), and as often as one disk holds it (seed 9733:
+  a copy that stays local beside Hearth's file come down again is a
+  file of its own). At each settled point the counts
   are brought down to what is visible, since two equal files made apart
   may have become one ("equal hash: adopt as one node"). A restore
   makes live exactly what is on any disk (a disk whose root is away as
@@ -225,9 +242,20 @@ outcome is a set. The model describes it by versions:
   goes up as a copy; a copy of a content the device no longer holds
   stays a finding; one copy per losing version: each device at most as
   many copies of a content in the window as its disk held files of it
-  when the step began, the review of 2026-11-28, finding 6). Such an allowance lasts to the
+  when the step began, the review of 2026-11-28, finding 6). A file a
+  person moved out of a leaving share, not yet sent, goes up from where
+  it is with the content it has, also an older one than another person
+  gave the share's entry meanwhile (seed 7525's rule; seeds 21271 and
+  25597). An unsent change follows the engine's moves of its folders as
+  well as its person's (seed 25353: held at the denied path the move
+  took it to). Such an allowance lasts to the
   next settled point and no longer (the review's finding 12): what is on
-  Hearth by a rule at that point is from then on an ordinary live file.
+  Hearth by a rule at that point is from then on an ordinary live file;
+  except for a file the resync after a restore met in use (3.10) and so
+  left undecided: its allowance lasts to the first settled point at
+  which it is no longer listed `in_use` (seed 10467). At a replaced
+  root, a file of Hearth's that another device's person replaced, not
+  yet sent, keeps no content the old root held alive (seed 22932).
 - At every settled point, every live content is on Hearth, or on a
   device as a listed item or under a name outside sync, or in
   `.hearthsync/recovered/` listed `recovered` (I1; R24 (e)). The
@@ -261,7 +289,7 @@ step, device, path, what was expected and what was found.
 | I7 | Per device (the review's note 26), after `Settled` until an event gives that device something to do (its person's act, a fault on it, its confirmation or "Remove", any change on Hearth): only `/sync/wait`, at most one `/sync/ack` per mount, at most one token rotation, and the slow retry of an item listed `refused:locked`, `refused:quota` or `refused:scan_unavailable` or `in_use` (3.10; for an item in use its download and the disk's refusal are one attempt), at most once per period of the slow timer (once more for a lock's `until`), a retry refused again followed by no other request for it until a wait, one answered 404, 409 or 412 ending the quiet (R25, R46); no read of the feed, the tree or the mounts, no download, no disk change. A recorded network change gives a device nothing to do. A death (`EngineAction::Died`) ends the device's quiet until the next settled point: the new life's start-up is allowed and counts against the bound. Requests are judged by `Trace::held` (MI3). The settle took at most the bound of engine steps; the runner did not give up (`Event::Stuck`). The exact outcome where fixed; no superseded content back on Hearth. | `check_i7_quiescence`, `outcome` |
 | I8 | At `Settled`: Hearth's names in NFC; every item on a device on Hearth with the same content at the path it stands for (its own in NFC, or through the pair of an item kept under another name, R10, R42), never two device items for one Hearth item (R4); every Hearth item on the device so, or listed: by its own listing, or, for the new content of a replace that waits, by the `no_trash` listing on the device's item of that entry (one listing per item, the lead's ruling E35; a listing on another item explains nothing); names outside sync left out on both sides (R16, R21); the synced tree recording each; and the synced tree holding nothing else: every file row on Hearth by its id and on the device with its content, or the row of a listed item (the review's finding 18). A device whose root is away or that the scenario does not name is reported as the runner's slip (note 29). The only differences allowed are those a listing explains by its own rule. | `check_i8`, `listing` |
 | I9 | At `Settled`: no content on Hearth more often than it is live and let stay by a rule (with the versions); engine-made conflict names well formed with a device of the run. | `outcome::check_versions`, `check_i9` |
-| I10 | At every settled point every listing is true of its item, on the side it belongs to; no name outside sync is listed, except that every entry on Hearth with an engine name must be listed `engine_name` (R21 part 1); a folder the device's person deleted that is back on the device, empty, while Hearth holds in it something outside sync, a name the device cannot hold or the second of a name clash, is listed `kept_for_ignored` from the delete until the folder is no longer empty there, the database is lost or the mount resynced without history (R21 part 3, R49); every content in `recovered/` is listed `recovered`; every name on Hearth and on each device is one a person gave, a conflict copy name, or a transient swap name its device lists `swap_interrupted` (R15, R53; on devices: the review's note 41; an arriving share's names are its owner's: finding 21). At every engine step: a listed device item is exactly as it was (for R10 and R42 its kind: the content syncs, and it may follow Hearth's move under its own name; a folder kept for Hearth's sake is on both sides and syncs like any folder); a Hearth item that waits for its name is not written by the device that lists it while the listing is true, unless it steps aside as a conflict copy for an item that device moves onto its very name (3.5 creation rows, R11, R51; once the clash is gone, 3.5's creation row applies at the exact name: the lead's ruling on the simulator's seed 43); nothing leaves `recovered/`; a departed share's folder on the device stays exactly as it was until the share returns or the person deletes it, moves it away or makes it a file; an act inside it releases nothing else in it (R6; the review of 2026-11-28, finding 10; the review's finding 14); nothing outside sync is uploaded, downloaded, deleted, moved or overwritten on either side (R14, R16, R21 part 2); a folder newly listed `no_longer_shared` is that of a mount that left (R6, R31). | `check_i10`, `listing` |
+| I10 | At every settled point every listing is true of its item, on the side it belongs to; no name outside sync is listed, except that every entry on Hearth with an engine name must be listed `engine_name` (R21 part 1); a folder the device's person deleted that is back on the device, empty, while Hearth holds in it something outside sync, a name the device cannot hold or the second of a name clash, is listed `kept_for_ignored` from the delete until the folder is no longer empty there, the database is lost or the mount resynced without history, known by the entry the person deleted (another entry Hearth has at that path since is another folder: seed 19568) (R21 part 3, R49); every content in `recovered/` is listed `recovered`; every name on Hearth and on each device is one a person gave, a conflict copy name, or a transient swap name its device lists `swap_interrupted` (R15, R53; on devices: the review's note 41; an arriving share's names are its owner's: finding 21). At every engine step: a listed device item is exactly as it was (for R10 and R42 its kind: the content syncs, and it may follow Hearth's move under its own name; a folder kept for Hearth's sake is on both sides and syncs like any folder); a Hearth item that waits for its name is not written by the device that lists it while the listing is true, unless it steps aside as a conflict copy for an item that device moves onto its very name (3.5 creation rows, R11, R51; once the clash is gone, 3.5's creation row applies at the exact name: the lead's ruling on the simulator's seed 43); nothing leaves `recovered/`; a departed share's folder on the device stays exactly as it was until the share returns or the person deletes it, moves it away or makes it a file; an act inside it releases nothing else in it, and nothing in it is uploaded or written anywhere (R6; the review of 2026-11-28, finding 10; the review's finding 14; seed 24671); nothing outside sync is uploaded, downloaded, deleted, moved or overwritten on either side (R14, R16, R21 part 2); a folder newly listed `no_longer_shared` is that of a mount that left (R6, R31). | `check_i10`, `listing` |
 | I11 | No upload repeated after one was answered and Hearth holds it; no download repeated after one is in place; both since the last restore (`admin restore`, `admin restore-found`: R22, nothing held of the mount is used again; the simulator's quick seed 131). | `check_i11` |
 | I2, 3.10 | A file the disk reports in use (`fault <device> in-use <path>`, while the disk has a file there and until `in-use-end`) keeps its content at its path at every engine step: "A retry never writes a download into a file in use" (Hearth main c609e721). Its listing `in_use` is true only after two `EngineAction::DiskRefused { reason: "in_use" }` for that file; it explains the item on both sides as a denied path does, and the folder R44 keeps for it; its slow retry once settled (a download, the disk's refusal) is R46's. | `check_in_use`, `listing`, `check_i7_quiescence` |
 | I1, I2, 3.7 | A program's write into a file the engine has just moved to its temporary name (`fault <device> edit-after-rename <n> <content>`) is that device's saved content from the fault on: live for the settled outcome, known to I4 and I5, held by I1 wherever it goes. At an engine step that takes it out of the temporary place it is at a real name of the device afterwards (back at its name, or a conflict copy) or in `recovered/`; no settled point finds it still there (3.7 step 5: "if it differs it is kept"; mutant `RemovesTemporaryUnchecked`, the simulator's `local-delete-unchecked`). | `check_edit_under_temporary`, `check_i1` |
@@ -710,6 +738,63 @@ ignored names, so the rename read as a move on Hearth against a delete
 on the device. A window's synced tree is now Hearth's without its
 ignored names, as every device's is at a clean settled point
 (`outcome::Window::from`; regressions `sim_e46_*` both ways).
+
+### Seed 26800, R8 against row D (2026-11-29)
+
+"A move by one person beside a delete of the same unchanged file by
+another is row D of 3.5, or its mirror. The delete applies, and the file
+goes to Hearth's trash. The one exception is R8: the file survives only
+if the other side moved it out of a folder being deleted. A rename or
+move within the deleted folder does not count." Built in the merge: on
+Hearth's side an entry removed by a marker of its own (sync-api 6.10)
+was deleted by itself, whatever went of its folder after
+(`DeviceContext::removed_alone`, `IdTree::removed_by_themselves`); the
+version check already read it so (`with_folder`). Regressions
+`seed_26800_*` both ways, `seed_18115_*`; decision table
+`r8_a_file_hearth_removed_before_its_folder_stays_d`.
+
+### Seed 20536, one name on the volume and one content (2026-11-29)
+
+The lead, answering the model's question: "When a file appears both on
+the disk and on Hearth, unknown to the synced tree, with one name under
+the volume's rules and equal content, it is one file (3.8, and 3.5's
+creation row 'equal hash: adopt'). The file is Hearth's entry, and the
+disk takes Hearth's spelling. Making it a case-only rename on the device
+is right, since it is the same item. With different contents, the seed
+43 rule stands: Hearth's file waits as name_clash, and the disk's file
+goes up as a new entry." Built in the merge's stage 8
+(`adopted_spelling`) and the stand-in (`adopt_identities` finds the
+disk's file as the volume finds a name). Regressions `seed_20536_*` both
+ways; decision table
+`creations_one_name_on_the_volume_and_equal_content_adopt_as_one` both
+ways.
+
+### A folder at a new mount's place, `mount_place_taken` (2026-11-29)
+
+The lead: the engine lists `mount_place_taken`, "a folder of yours
+stands where <mount> would go". "A folder at a new mount's place
+becomes that mount's root only if the device knew it as that mount's
+folder before, or if it is empty, or holds only ignored or engine
+names. A folder the person made, with content of their own, is listed
+and left untouched, and nothing in it is uploaded. The exception is a
+mount that left (R6), which takes the folder, listed no_longer_shared."
+And: an upload from such a folder into the mount is I3's ("a write the
+device must not make"); any loss on Hearth stays I1's. Built in
+`listing` (the reason, true in exactly those cases; it keeps the folder
+and the mount back on both sides), `check::check_mount_place_taken`
+(I3), and the stand-in (`take_mount_places` lists and shuts the folder
+out when the device meets the mount; the person's move of it away frees
+the place). Regressions `ruling_mount_place_taken_*` both ways.
+
+With it, contract (o) (Hearth main f6fb4f35, sync-api 4, "A mount's
+name"): a mount's path is a name in its folder; a write onto it is 409
+`exists`; an arriving mount never takes a name a home entry holds and
+is placed under the first free numbered name ("Team (2)"). The
+stand-in's Hearth places it so (`free_mount_place`; a returning mount
+keeps its place where it is free), and its one tree never holds a home
+entry beside a mount of that name. The checkers read a mount's place
+from the snapshots (`outcome::mount_placed`), never from the act's
+name. Regression `contract_o_a_mount_arrives_under_the_first_free_numbered_name`.
 
 ### Two more (2026-11-28)
 
