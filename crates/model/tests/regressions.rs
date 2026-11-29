@@ -8530,3 +8530,41 @@ fn seed_25597_companion_held_in_a_departed_folder_a_second_copy_is_reported() {
         "c2",
     );
 }
+
+/// Seed 25597 a third time (I7, the proof on 635ae82): Lap's person moved
+/// `Team/n3` out of the team folder while Desk's person, offline too,
+/// edited it and moved it out; the team folder then left. Both files are
+/// their persons' own and go up from where they are; Lap's holds `c2`,
+/// which Desk's unsent edit had replaced. A moved-out file's content may
+/// stay once whenever it is no longer live, whether the other person's
+/// edit was sent or not (`moved_out_contents`). The companion: a second
+/// copy is reported.
+const SEED_25597_BOTH_MOVED_OUT: &str = r#"hearth-sync-scenario 2
+seed 25597
+device "Lap" fat +3600
+device "Desk" ntfs +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web mkdir "d1"
+web create "Team/n3" c2
+fault "Lap" offline
+fault "Desk" offline
+"Lap" rename "Team/n3" "n4"
+"Desk" edit "Team/n3" c7
+"Desk" rename "Team/n3" "d1/n5"
+admin share-leave "Team"
+settle
+"#;
+
+#[test]
+fn seed_25597_a_file_moved_out_whose_content_another_person_replaced_unsent() {
+    passes_text(SEED_25597_BOTH_MOVED_OUT);
+}
+
+#[test]
+fn seed_25597_companion_both_moved_out_a_second_copy_is_reported() {
+    extra_copy_is_reported_in(
+        &Scenario::parse(SEED_25597_BOTH_MOVED_OUT).expect("the scenario"),
+        "c2",
+    );
+}

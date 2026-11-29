@@ -667,17 +667,11 @@ fn outside_sync_files(trace: &Trace, after: &Snapshot) -> BTreeMap<Hash, usize> 
 }
 
 /// The contents of the files the devices' persons moved out of `folder`,
-/// a share leaving at `before`, that stand for Hearth's entry `id` in it
-/// and hold an older content than its present `h`: each a device whose
-/// synced row of that entry is inside the folder with a content other
-/// than `h`, and whose disk holds that content outside the folder at a
-/// path its synced tree does not record so (moved out, not yet sent).
-fn moved_out_older(
-    before: &Snapshot,
-    folder: &str,
-    id: crate::tree::EntryId,
-    h: &Hash,
-) -> Vec<Hash> {
+/// a share leaving at `before`, that stand for Hearth's entry `id` in it:
+/// each a device whose synced row of that entry is inside the folder, and
+/// whose disk holds that row's content outside the folder at a path its
+/// synced tree does not record so (moved out, not yet sent).
+fn moved_out_contents(before: &Snapshot, folder: &str, id: crate::tree::EntryId) -> Vec<Hash> {
     let mut out = Vec::new();
     for d in before.devices.values() {
         let Some(row) = d.synced.path_of(id) else {
@@ -686,7 +680,7 @@ fn moved_out_older(
         let Some(old) = d.synced.hash_at(row) else {
             continue;
         };
-        if old == h || !is_within(&nfc_path(row), folder) {
+        if !is_within(&nfc_path(row), folder) {
             continue;
         }
         let outside = d.tree.entries.iter().any(|(q, k)| {
@@ -1326,21 +1320,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         retire(&mut live, h);
                     }
                 }
-                // Such a file may hold an older content than the share's
-                // entry: another person edited the entry in the share
-                // before it left (seeds 21271 and 25597). The person's
-                // file is theirs all the same, and goes up from where it
-                // is with the content it has (R6, seed 7525's rule): let
-                // stay, once per such file, the content another person
-                // had replaced there.
-                for (p, k) in &before.server.tree.entries {
-                    let (Some(id), Some(h)) = (before.server.tree.id_at(p), k.hash()) else {
+                // Such a file may hold a content another person replaced:
+                // an edit of the entry in the share, sent before it left
+                // (seeds 21271 and 25597) or still unsent on that person's
+                // device (seed 25597 on 635ae82). The person's file is
+                // theirs all the same, and goes up from where it is with
+                // the content it has (R6, seed 7525's rule): let stay, once
+                // per such file, a content no longer live.
+                for p in before.server.tree.entries.keys() {
+                    let Some(id) = before.server.tree.id_at(p) else {
                         continue;
                     };
                     if !is_within(p, &folder) {
                         continue;
                     }
-                    for old in moved_out_older(before, &folder, id, h) {
+                    for old in moved_out_contents(before, &folder, id) {
                         if !live.contains_key(&old) {
                             let n = may.get(&old).copied().unwrap_or(0) + 1;
                             may.insert(old, n);
