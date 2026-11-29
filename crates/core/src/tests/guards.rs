@@ -222,6 +222,43 @@ fn unselecting_a_folder_takes_it_off_the_disk_keeping_no_copy() {
     assert_converged(&w, &e);
 }
 
+/// Review 2026-11-29 finding 9: unselecting a folder takes its files off
+/// the disk without a copy only when Hearth, asked at that moment, holds
+/// the content (I1: "at that moment"). Here the web replaced the file on a
+/// mount without versions after the last feed page the device read, so the
+/// device's copy is the only one left: it goes to the computer's trash.
+/// Before, the remote picture's stale hash alone let it be unlinked.
+#[test]
+fn finding_9_unselecting_asks_hearth_before_it_unlinks() {
+    let (mut w, mut e) = synced(
+        791,
+        VolumeRules::LINUX,
+        &[(&["big", "x"], b"x"), (&["keep"], b"k")],
+    );
+    w.remote.home_mut().versions = false;
+    let big = e
+        .observe()
+        .expect("ok")
+        .nodes
+        .iter()
+        .find(|n| n.remote.as_ref().is_some_and(|r| r.name == "big"))
+        .expect("the folder")
+        .node;
+    e.unselect(big).expect("ok");
+    w.remote.client_write(&["big", "x"], b"y");
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["big", "x"]));
+    assert_eq!(
+        w.fs.trash
+            .iter()
+            .map(|t| t.bytes.clone())
+            .collect::<Vec<_>>(),
+        vec![b"x".to_vec()],
+        "the only copy left goes to the computer's trash"
+    );
+    assert_nothing_lost(&w, &[b"x", b"y"]);
+}
+
 #[test]
 fn a_corrupted_download_is_retried_from_zero_then_listed_never_placed() {
     // Once corrupted: the retry from zero gets it whole.

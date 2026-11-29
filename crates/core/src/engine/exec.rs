@@ -3674,7 +3674,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
-        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, content) {
+        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec) {
             true
         } else {
             match Self::a_current_file_holds(env, rec, content) {
@@ -3700,27 +3700,27 @@ impl<S: Store> Engine<S> {
         self.delete_to_trash(env, op, rec, l, path)
     }
 
-    /// Whether Hearth keeps the content a removal from the disk takes, so
-    /// that the device's copy is unlinked rather than moved to the
-    /// computer's trash (3.7, R52): Hearth's trash took the entry (a
-    /// `trashed` marker, R37; never the mount's flag), or a current file
-    /// of the entry holds this very content (the person stopped syncing
-    /// the folder, 3.13). Every other removal (a `deleted` marker, a mount
+    /// Whether Hearth keeps the content a removal from the disk takes, by
+    /// the pictures alone, so that the device's copy is unlinked rather
+    /// than moved to the computer's trash (3.7, R52): Hearth's trash took
+    /// the entry (a `trashed` marker, R37; never the mount's flag). That a
+    /// current file holds the content (the person stopped syncing the
+    /// folder, 3.13) is asked of Hearth at that moment instead
+    /// (`a_current_file_holds`): the remote picture is as of the last feed
+    /// page, and a replace on a mount without versions since then leaves the
+    /// device's copy the only one (I1 "at that moment"; review 2026-11-29
+    /// finding 9). Every other removal (a `deleted` marker, a mount
     /// without a trash, a listing that lacked the entry) goes to the trash,
     /// unless the person chose Remove for it (`removal_approval`).
-    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, content: Option<Hash>) -> bool {
-        let trashed = rec.synced.as_ref().is_some_and(|s| s.trashed.is_some());
-        let current = rec
-            .remote
-            .as_ref()
-            .is_some_and(|r| r.hash.is_some() && r.hash == content);
-        trashed || current
+    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord) -> bool {
+        rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
     }
 
     /// Whether one of Hearth's current files in the node's mount holds this
     /// content, asked of Hearth (the hash check, section 12: current files
     /// only), for a removal that the pictures alone would send to the
-    /// computer's trash (E34). A file the web renamed into a name the
+    /// computer's trash (E34), and for every removal of a folder the person
+    /// stopped syncing (finding 9). A file the web renamed into a name the
     /// device ignores is such a case: its entry left this node for one of
     /// its own (R21 part 2), and Hearth's current file holds the content,
     /// so nothing is lost by unlinking it (I1: "among Hearth's current
