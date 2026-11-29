@@ -45,6 +45,17 @@ Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
      mount then arrives becomes that mount's root, its contents synced
      into the mount by content (3.5's folder pairing), as the scanner
      already did when it found the folder after the mount.
+3. What the entry before left unverified, now run:
+   - Finding 5's regression
+     (`props::regression_a_file_moved_out_of_a_share_in_a_folder_moved_into_it`)
+     fails on dc8b88e (the core-fix-base worktree, its own volume): the
+     disk ends without `Team/moved/g.txt`, which Hearth keeps.
+   - Findings 12 and 13: with `engine/exec/swap.rs` as it was at 1789f25
+     (before 2b9aa93) and everything else as on this branch,
+     `r53::r53_an_interrupted_member_edited_on_the_web_stays_the_operations`
+     fails ("a transient base") and
+     `r53::r53_a_circles_answer_of_another_kind_is_not_applied` fails ("an
+     answer that cannot be true was applied"). Both pass with the fix.
 
 ## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
 
