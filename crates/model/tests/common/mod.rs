@@ -3025,16 +3025,21 @@ impl World {
                     s.base.nodes.remove(&gone);
                 }
                 // (A mount's root that waits for a folder of the person's
-                // at its place is explained by that folder's listing,
-                // `mount_place_taken`: one listing, the engine's.)
+                // at its place is listed `mount_place_taken` too: the
+                // engine lists both ends.)
                 let taken = hearth.as_ref().is_some_and(|h| {
                     listed.iter().any(|(at, why)| {
                         why == "mount_place_taken"
                             && matches!(at, ListedAt::Device(p) if volume_key(volume, &nfc(p)) == volume_key(volume, h))
                     })
                 });
-                if let (Some(h), false) = (hearth, taken) {
-                    listed.insert(ListedAt::Hearth(h), "name_clash".into());
+                if let Some(h) = hearth {
+                    let why = if taken {
+                        "mount_place_taken"
+                    } else {
+                        "name_clash"
+                    };
+                    listed.insert(ListedAt::Hearth(h), why.into());
                 }
                 continue;
             };
