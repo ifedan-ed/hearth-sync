@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{ConflictId, FileId, Hash, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::names::NameKey;
-use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write};
+use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write, WriteAbout};
 use crate::tree::{
     ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow,
     OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
@@ -67,48 +67,10 @@ pub struct MemStore {
     witness: Option<DurabilityWitness>,
 }
 
-/// What a test kit's disk and Hearth ask the store at each call the engine
-/// makes, to check docs/core-design.md's "durability boundary" from
-/// outside the engine: a call is allowed when no batch waits to be
-/// durable, or when it is a download's step on its own temporary file, or
-/// Hearth's read of that download's entry, and the download's durable row
-/// names the file (`Transferring`, `Verified`).
-#[derive(Clone, Debug, Default)]
-pub struct DurabilityWitness(std::sync::Arc<std::sync::Mutex<WitnessState>>);
+mod witness;
 
-/// A download's temporary file and the entry it reads from Hearth.
-type TempFile = (crate::names::LocalPath, Option<RemoteId>);
-
-/// The witness's view: what is durable, and the operations written since,
-/// folded in when they become durable.
-#[derive(Debug, Default)]
-struct WitnessState {
-    /// Batches applied since the store was last durable.
-    unsynced: usize,
-    /// The downloads whose durable row names their temporary file: the
-    /// file, and the entry they read from Hearth.
-    temps: BTreeMap<OpId, TempFile>,
-    /// The operations written since the store was last durable, in order:
-    /// what `temps` becomes for each once they are durable (`None`: not a
-    /// download on its temporary file, or removed).
-    pending: Vec<(OpId, Option<TempFile>)>,
-}
-
-impl DurabilityWitness {
-    /// Whether a call is allowed now: `temp` is the path a disk call is on
-    /// when it may be a download's step on its temporary file, `read` the
-    /// entry of Hearth's read.
-    #[must_use]
-    pub fn allows(&self, temp: Option<&crate::names::LocalPath>, read: Option<&RemoteId>) -> bool {
-        let w = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        w.unsynced == 0
-            || temp.is_some_and(|p| w.temps.values().any(|(t, _)| t == p))
-            || read.is_some_and(|r| w.temps.values().any(|(_, x)| x.as_ref() == Some(r)))
-    }
-}
+pub use witness::{DiskCall, DurabilityWitness, HearthCall};
+use witness::{TempFile, Touched, WitnessState};
 
 /// What one primitive change replaced, to undo it.
 #[derive(Clone, Debug)]
@@ -170,17 +132,8 @@ impl MemStore {
             // store opened again): its downloads on their files are known.
             let mut st = WitnessState::default();
             for o in self.ops.values() {
-                if o.kind == OpKind::Download
-                    && matches!(o.state, OpState::Transferring | OpState::Verified)
-                {
-                    let read = self.nodes.get(&o.node).and_then(|n| n.remote.as_ref());
-                    st.temps.insert(
-                        o.id,
-                        (
-                            crate::fs::layout::temp_for(o.id),
-                            read.map(|r| r.id.clone()),
-                        ),
-                    );
+                if let Some(t) = self.temp_of(o) {
+                    st.temps.insert(o.id, t);
                 }
             }
             self.witness = Some(DurabilityWitness(std::sync::Arc::new(
@@ -190,60 +143,126 @@ impl MemStore {
         self.witness.clone().unwrap_or_default()
     }
 
-    /// Tells the witness what a batch just applied wrote of the journal,
-    /// and whether the store is durable with it.
-    fn tell_witness(&self, batch: &Batch, durable: bool) {
+    /// The temporary file a download's row names (`Transferring`,
+    /// `Verified`), with the entry it reads.
+    fn temp_of(&self, o: &OpRow) -> Option<TempFile> {
+        (o.kind == OpKind::Download && matches!(o.state, OpState::Transferring | OpState::Verified))
+            .then(|| {
+                let read = self.nodes.get(&o.node).and_then(|n| n.remote.as_ref());
+                (
+                    crate::fs::layout::temp_for(o.id),
+                    read.map(|r| r.id.clone()),
+                )
+            })
+    }
+
+    /// What a batch writes, as the outside names it (the witness's
+    /// module): read before it applies and again after (`after`), so that
+    /// both the places it leaves and those it gives count. An operation it
+    /// names that is not in the journal before it applies (nor written by
+    /// it) is unknown, and makes it wide; after, a removed one is not.
+    fn touched(&self, batch: &Batch, after: bool) -> Touched {
+        let mut t = Touched::default();
+        let mut nodes = BTreeSet::new();
+        for w in batch {
+            match w.about() {
+                WriteAbout::Node(n) => {
+                    nodes.insert(n);
+                }
+                WriteAbout::Nodes(a, b) => {
+                    nodes.extend([a, b]);
+                }
+                WriteAbout::Op(id) => {
+                    let written = batch.iter().find_map(|x| match x {
+                        Write::PutOp(o) if o.id == id => Some(o.clone()),
+                        _ => None,
+                    });
+                    match written.or_else(|| self.ops.get(&id).cloned()) {
+                        Some(o) => {
+                            nodes.insert(o.node);
+                            if o.kind == OpKind::Download {
+                                t.paths.insert(crate::fs::layout::temp_for(id).0);
+                            }
+                        }
+                        None => t.wide |= !after,
+                    }
+                }
+                WriteAbout::Counter => {}
+                WriteAbout::Everything => t.wide = true,
+            }
+            if let Write::PutOp(o) = w
+                && o.kind == OpKind::Download
+            {
+                t.paths.insert(crate::fs::layout::temp_for(o.id).0);
+            }
+        }
+        let remote_id = |n: Option<NodeId>| {
+            n.and_then(|n| self.nodes.get(&n))
+                .and_then(|r| r.remote.as_ref())
+                .map(|r| r.id.clone())
+        };
+        for n in nodes {
+            let Some(rec) = self.nodes.get(&n) else {
+                continue;
+            };
+            if let Ok(Some(p)) = crate::view::local_path(self, n) {
+                t.paths.insert(p.0);
+            }
+            if let Some(r) = &rec.remote {
+                t.ids.insert(r.id.clone());
+                if let Some(p) = &r.parent {
+                    t.places.insert((p.clone(), r.name.clone()));
+                }
+            }
+            if let Some(l) = &rec.local
+                && let (Some(p), Some(name)) = (remote_id(l.parent), l.name.as_str())
+            {
+                t.places.insert((p, crate::names::to_nfc(name)));
+            }
+            if let Some(s) = &rec.synced
+                && let Some(p) = remote_id(s.parent)
+            {
+                t.places.insert((p, s.name.clone()));
+            }
+        }
+        t
+    }
+
+    /// Tells the witness what a batch just applied wrote, and whether the
+    /// store is durable with it.
+    fn tell_witness(&self, batch: &Batch, before: Touched, durable: bool) {
         let Some(w) = &self.witness else {
             return;
         };
+        let after = self.touched(batch, true);
         let mut st =
             w.0.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         for wr in batch {
             match wr {
                 Write::PutOp(o) => {
-                    let temp = (o.kind == OpKind::Download
-                        && matches!(o.state, OpState::Transferring | OpState::Verified))
-                    .then(|| {
-                        let read = self.nodes.get(&o.node).and_then(|n| n.remote.as_ref());
-                        (
-                            crate::fs::layout::temp_for(o.id),
-                            read.map(|r| r.id.clone()),
-                        )
-                    });
-                    st.pending.push((o.id, temp));
+                    let temp = self.temp_of(o);
+                    st.pending_temps.push((o.id, temp));
                 }
-                Write::DelOp(id) => st.pending.push((*id, None)),
+                Write::DelOp(id) => st.pending_temps.push((*id, None)),
                 _ => {}
             }
         }
         if durable {
-            Self::witness_durable(&mut st);
+            st.durable();
         } else {
             st.unsynced += 1;
-        }
-    }
-
-    /// Everything applied is durable: the operations written since take
-    /// their place in the witness's view.
-    fn witness_durable(st: &mut WitnessState) {
-        st.unsynced = 0;
-        for (id, temp) in std::mem::take(&mut st.pending) {
-            match temp {
-                Some(t) => st.temps.insert(id, t),
-                None => st.temps.remove(&id),
-            };
+            st.pending.extend(before);
+            st.pending.extend(after);
         }
     }
 
     /// The witness after a power cut: what was not durable is gone.
     fn witness_cut(&self) {
         if let Some(w) = &self.witness {
-            let mut st =
-                w.0.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.pending.clear();
-            st.unsynced = 0;
+            w.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cut();
         }
     }
 
@@ -1006,22 +1025,28 @@ impl Store for MemStore {
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {
-        let told = self.witness.is_some().then(|| batch.clone());
+        let told = self
+            .witness
+            .is_some()
+            .then(|| (batch.clone(), self.touched(&batch, false)));
         self.apply_whole(batch)?;
         // Durable, and with it every batch before it.
         self.unsynced.clear();
-        if let Some(b) = told {
-            self.tell_witness(&b, true);
+        if let Some((b, before)) = told {
+            self.tell_witness(&b, before, true);
         }
         Ok(())
     }
 
     fn apply_unsynced(&mut self, batch: Batch) -> StoreResult<()> {
-        let told = self.witness.is_some().then(|| batch.clone());
+        let told = self
+            .witness
+            .is_some()
+            .then(|| (batch.clone(), self.touched(&batch, false)));
         let undo = self.apply_whole(batch)?;
         self.unsynced.push(undo);
-        if let Some(b) = told {
-            self.tell_witness(&b, false);
+        if let Some((b, before)) = told {
+            self.tell_witness(&b, before, false);
         }
         Ok(())
     }
@@ -1029,12 +1054,9 @@ impl Store for MemStore {
     fn sync(&mut self) -> StoreResult<()> {
         self.unsynced.clear();
         if let Some(w) = &self.witness {
-            Self::witness_durable(
-                &mut w
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+            w.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .durable();
         }
         Ok(())
     }

@@ -441,8 +441,18 @@ impl<S: Store> Engine<S> {
     }
 
     /// One step of one operation, and what its outcome means for the
-    /// journal and the pictures.
+    /// journal and the pictures. A file's transfer carries its footprint
+    /// through the step, so its calls may go ahead of batches about other
+    /// items (`durable`, the boundary's rule).
     pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
+        self.begin_step(&op)?;
+        let done = self.run_op_step(env, op);
+        self.end_step();
+        done
+    }
+
+    /// `run_op`'s step itself.
+    fn run_op_step(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         if op.state == OpState::Aborting {
             if op.kind == OpKind::Download {
                 return self.step_clear_temp(env, op);

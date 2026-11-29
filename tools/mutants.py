@@ -93,8 +93,8 @@ MUTANTS = {
     "blind-retry-after-412": (
         "a replace refused 412 is sent again at once with the etag the refusal carried (R27)",
         ["I3"],
-        [(EXEC, "            env.remote\n                .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)\n        };",
-                "            match env.remote.replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs) {\n                Err(e) if e.code() == Some(&ErrorCode::Precondition) => {\n                    match e.entry().and_then(|x| x.etag.clone()) {\n                        Some(etag) => env.remote.replace_content(\n                            &r.id,\n                            &FileCondition::IfMatch(etag),\n                            &body,\n                            expect,\n                            mtime_us,\n                            &epochs,\n                        ),\n                        None => Err(e),\n                    }\n                }\n                other => other,\n            }\n        };")],
+        [(EXEC, "            self.outside(env)?\n                .remote\n                .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)\n        };",
+                "            let env = self.outside(env)?;\n            match env.remote.replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs) {\n                Err(e) if e.code() == Some(&ErrorCode::Precondition) => {\n                    match e.entry().and_then(|x| x.etag.clone()) {\n                        Some(etag) => env.remote.replace_content(\n                            &r.id,\n                            &FileCondition::IfMatch(etag),\n                            &body,\n                            expect,\n                            mtime_us,\n                            &epochs,\n                        ),\n                        None => Err(e),\n                    }\n                }\n                other => other,\n            }\n        };")],
     ),
     "synced-from-the-feed": (
         "what Hearth reports for a file is taken as the synced content without a download (R27, second rule)",
@@ -113,7 +113,7 @@ MUTANTS = {
     "no-fsync-before-swap": (
         "a download is renamed into place without flushing its bytes first",
         ["I4", "I1", "I8"],
-        [(EXEC, "if let Err(e) = env.fs.sync_file(&temp) {\n                    return fail(Fail::fs(&e));\n                }\n",
+        [(EXEC, "if let Err(e) = self.outside_for_temp(env, op.id)?.fs.sync_file(&temp) {\n                    return fail(Fail::fs(&e));\n                }\n",
                 "")],
     ),
     "skip-upload-rehash": (
@@ -136,14 +136,14 @@ MUTANTS = {
     "unlink-instead-of-trash": (
         "a delete where Hearth keeps nothing unlinks the file instead of moving it to the computer's trash (R52)",
         ["I1"],
-        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(env, &temp) {",
-                "        if true || kept {\n            if let Err(e) = remove_temp_durably(env, &temp) {")],
+        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {",
+                "        if true || kept {\n            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {")],
     ),
     "keep-a-copy": (
         "a delete keeps what it takes away in the engine's folder (the retired holding area) instead of removing it (R52)",
         ["R52"],
-        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(env, &temp) {",
-                "        if kept {\n            let _ = env.fs.mkdir(&crate::fs::layout::old_held_dir());\n            let kept = crate::fs::layout::old_held_dir().join(&crate::names::LocalName(op.id.0.to_string().into_bytes()));\n            if let Err(e) = env.fs.rename_noreplace(&temp, &kept) {")],
+        [(EXEC, "        if kept {\n            if let Err(e) = remove_temp_durably(self.outside(env)?, &temp) {",
+                "        if kept {\n            let _ = self.outside(env)?.fs.mkdir(&crate::fs::layout::old_held_dir());\n            let kept = crate::fs::layout::old_held_dir().join(&crate::names::LocalName(op.id.0.to_string().into_bytes()));\n            if let Err(e) = self.outside(env)?.fs.rename_noreplace(&temp, &kept) {")],
     ),
     "base-at-current-place": (
         "a new file's base after its upload is the local row's present place, not the place sent"
@@ -161,17 +161,21 @@ MUTANTS = {
                 "            (_, OpKind::UploadNew) => match l {\n                Some(l) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),\n                None => return fail(Fail::replan()),\n            },")],
     ),
     "not-durable-before-outside": (
-        "the engine calls the disk and Hearth with its batches not yet durable (the durability boundary of core-fix 04239cb gone): a power cut takes back the record of acts the outside has seen",
+        "the engine calls the disk and Hearth with its batches not yet durable (the durability boundary gone): a power cut takes back the record of acts the outside has seen",
         # The simulator's power cut loses a suffix of the unsynced batches
-        # since sim-fix 1306f0b (`SimStore::power_cut`); before, no cut
-        # could lose a committed batch and this defect was invisible.
+        # since sim-fix 1306f0b (`SimStore::power_cut`), and the boundary
+        # is judged at every call since 802008a (`BoundaryWatch`, I11).
         ["I11", "I1", "I2", "I3", "I5"],
         [("crates/core/src/engine/durable.rs",
-          "    ) -> EngineResult<&'e mut Env<'w>> {\n        self.make_durable()?;\n        Ok(env)",
-          "    ) -> EngineResult<&'e mut Env<'w>> {\n        Ok(env)"),
-         ("crates/core/src/engine/durable.rs",
-          "        if !self.durability.temp_durable.contains(&op) {\n            self.make_durable()?;\n        }",
-          "        let _ = op;")],
+          "        if self.durability.unsynced && !self.durability.step_goes_ahead() {\n            self.make_durable()?;\n        }\n        Ok(env)",
+          "        Ok(env)")],
+    ),
+    "transfer-ahead-of-everything": (
+        "a file's transfer goes ahead of every pending batch, its footprint and the wide batches ignored (the grouping of core-fix 8be9cba without its condition)",
+        ["I11", "I1", "I2", "I3", "I5"],
+        [("crates/core/src/engine/durable.rs",
+          "            !self.pending_wide\n                && self.pending_nodes.is_disjoint(&f.nodes)\n                && self.pending_places.is_disjoint(&f.places)",
+          "            f.nodes.len() < usize::MAX")],
     ),
     "transient-base": (
         "every answered move of a swap of names is recorded as the member's base, the step aside to the transient name included (R53 point 3)",

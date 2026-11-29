@@ -387,7 +387,8 @@ fn engine_first_sync() {
     let (per_file, per_step) = (secs * 1e3 / files as f64, secs * 1e6 / steps as f64);
     println!(
         "engine, first sync of {files} files: {secs:.1} s, {steps} steps, \
-         {per_file:.2} ms per file, {per_step:.0} us per step"
+         {per_file:.2} ms per file, {per_step:.0} us per step, {} flushes",
+        e.flushes()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

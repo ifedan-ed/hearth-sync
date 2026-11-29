@@ -2,6 +2,39 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-29, night: core-fix 8be9cba merged (grouped flushes); the watch judges the ruled rule; the mutants brought up to the engine (sim-fix)
+
+Engine: core-fix 8be9cba. Model: model-fix 635ae82. Contract (o) in
+the simulated Hearth; `CONTRACT` not moved.
+
+1. core-fix merged to 8be9cba: one flush for many transfers, as the lead
+   ruled (a call is made with its own intent rows and every row its
+   recovery reads durable).
+2. The watch (`BoundaryWatch`) judges exactly that rule. The simulator
+   describes every call itself, from its own disk and its own Hearth,
+   and asks the store's witness (`allows_disk`, `allows_hearth`; it
+   reads only the store's rows). For a disk call that is the paths it
+   names (compared as the volume compares names), whether it changes the
+   disk, and whether it moves or removes a folder. For a request it is
+   the entries, with every folder above them, and the places it writes
+   at. An upload session's requests name the session's target, kept from
+   its start. Checked against the plan's I11, the rule says the next
+   start must find a state some recovery expects. The sim does not take
+   that on the engine's word: the `db-cut` family and the generated cuts
+   test it, since what they take is judged by I1 to I5, I8 and the
+   model.
+3. The sets on this tree: named 3 of 460 failing, all listed (MR16, R21,
+   MQ3); quick 0 of 200; determinism 30 seeds, none differed; no call
+   crossed the boundary. Power cuts that took batches from the database:
+   named 20 in 20 runs, quick 7 in 7 (was 16 and 2 before the grouping:
+   the window is wider).
+4. tools/mutants.py: four mutants had gone stale with the engine's
+   `self.outside(env)` (blind-retry-after-412, no-fsync-before-swap,
+   unlink-instead-of-trash, keep-a-copy). They now match the code as it
+   stands. `not-durable-before-outside` now removes `outside`'s flush.
+   The new `transfer-ahead-of-everything` lets a transfer go ahead of
+   every pending batch, ignoring its footprint.
+
 ## 2026-11-29, evening: core-fix 0a9dc8f merged (E50 passes); the database cut inside the window; the boundary judged at every call (sim-fix)
 
 Built against contract (o) at Hearth f6fb4f35 in the simulated Hearth;
@@ -467,6 +500,58 @@ Built against the plan and contract at Hearth f6fb4f35 (through (o));
    passed before it only the first way. The simulator cannot replay it on this
    branch's head (sim-fix does not yet build against the `Store` methods
    of 04239cb); sim-fix's merge does that.
+
+4. Speed change 3, the lead's ruling on grouping (docs/core-design.md,
+   "The durability boundary", rules 2 and 3; docs/decisions.md,
+   2026-11-29, "one flush for many transfers"). No group is planned
+   ahead and the scheduler's order is untouched (the steps are the same,
+   25,117 for the benchmark's 5,000 files before and after); only where
+   the flushes fall moved.
+   - A step of a file's transfer (download, upload; the node a file in
+     every picture) carries its footprint, read at its start
+     (`Engine::begin_step`, `end_step` around `run_op`): its node, the
+     folder it goes into, every folder above either (disk, Hearth, base),
+     and the places it names (its own name and the one it goes to, on the
+     disk and on Hearth). Its calls go ahead without a flush when every
+     batch pending wrote single items only and none on the footprint, and
+     gave or took none of its places (engine/durable.rs:
+     `pending_nodes`, `pending_places`, `pending_wide`).
+   - What a write is about, in one exhaustive match: `Write::about`,
+     `WriteAbout` (`Node`, `Nodes`, `Op`, `Counter`, `Everything`). The id
+     counters count as nothing (`Counter`): written in the batch whose
+     rows use their ids.
+   - The root check's two reads (marker, volume) go ahead of item batches
+     (`Engine::outside_to_read_root`): each planning pass that planned a
+     download flushed for them.
+   - Flushes in the benchmark (5,000 files, 1,000 in flight): 29,111 on
+     279fb1b, 13,231 with the footprint alone, about one a file with the
+     counters and the root reads (2,075 for 2,000 files). What remains is
+     each download's own `Swapping` row before its rename, written and
+     used in one step (R24 keeps the look at the target and the swap
+     together); splitting that step is the next saving, not done here.
+   - The witness (crates/core/src/memstore/witness.rs, new module of
+     memstore): told by the store what each batch wrote as the outside
+     names it (paths before and after, entries, places, a download's
+     temporary file, or wide), asked by the test kit's disk and Hearth at
+     every call with what the call names (`DiskCall`, `HearthCall`;
+     `DurabilityWitness::allows_disk`, `allows_hearth` replace `allows`).
+     Shown to catch a violation, each by undoing one condition in the
+     engine: footprint nodes ignored, 345 of 407 core tests fail on the
+     witness (the disk's `create`, Hearth's `read`, `rename_noreplace`);
+     wide batches ignored, 162 fail (`read_marker`, `replace_content`);
+     places ignored, only the rule's own unit test fails
+     (`engine::durable::tests::a_transfer_waits_for_a_place_it_names_given_or_taken`):
+     no end-to-end test reaches that case, since the planner plans a step
+     onto a name only after the batch that freed it, and its own rows come
+     after (the witness's path rule would catch it if one did).
+   - Tests: `engine::durable::tests` (six: another item's rows, its own
+     rows, a folder above, a place given or taken, a wide batch, a
+     folder's step and a start). The whole core suite, the power-cut
+     property and the kill tests pass with the witness on every call.
+   - Public changes: `Write::about`, `WriteAbout`; `Engine::flushes` (the
+     benchmark prints it); `memstore::{DiskCall, HearthCall}`,
+     `DurabilityWitness::allows_disk` and `allows_hearth` (`allows` is
+     gone); the test kit's `FakeFs` and `FakeRemote` ask per call.
 
 ## 2026-11-29 (night, last): ready for the delta review (core-fix)
 

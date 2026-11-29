@@ -2,6 +2,39 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-29: one flush for many transfers (the lead's ruling on grouping)
+
+- The lead's ruling: flushes may be grouped, one durable sync covering a
+  group of calls to the outside, provided I11's purpose holds: every
+  call's own intent rows, and whatever its recovery depends on, are
+  durable before the call is made.
+- How it is built: no group is formed ahead and the scheduler's order is
+  untouched (I13: every simulated run steps the same operations in the
+  same order as before; only where the flushes fall moved). A step of a
+  file's transfer (download, upload) carries its footprint: its node and
+  the folders up from it and from the folder it goes into. Its calls go
+  ahead without a flush when every batch pending wrote rows of single
+  items only and none on the footprint; any other call flushes first, as
+  before. With many transfers in flight the scheduler steps one after
+  another, each step's results are pending when the next one's calls go
+  out, and a flush comes when a step meets its own rows still pending,
+  covering everything since: with 1,000 in flight about one flush in
+  every few dozen steps.
+- Why not a group planned ahead (intent rows of n operations, one sync,
+  then n calls): it would change the order in which operations are
+  stepped, and with it every simulated run, for the same saving.
+- Why only transfers of files: their calls change one file, which is on
+  no other item's footprint, so the results they go ahead of are never
+  read by their recovery, nor theirs by others'. A step that moves or
+  removes a folder, a circle on Hearth, a scan, a feed page, a listing,
+  and every call of the person or the host flush first, as before.
+- What it costs: the footprint is read at each transfer's step (a few
+  rows), and each batch's written nodes are noted (an operation's node is
+  read when a batch names only the operation).
+- Checked from outside the engine by the store's witness (paths, entries
+  and places, docs/core-design.md); a mutant that lets a transfer's calls
+  go ahead of a batch on its footprint is caught by it.
+
 ## 2026-11-29: a mount's root holding a home entry's exact name is a clash (E50, contract (o))
 
 - Before (o) Hearth could hold a home entry and a mount at one path. A

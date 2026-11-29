@@ -68,6 +68,7 @@ use std::rc::Rc;
 
 use hearth_sync_core::guarantees::{Violation, i3_condition_seen};
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
+use hearth_sync_core::memstore::HearthCall;
 use hearth_sync_core::remote::{
     ApiError, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
     FinishAnswer, GoneReason, HaveHash, Hello, Mounts, MoveCondition, MoveRequest, ReadAnswer,
@@ -78,6 +79,10 @@ use hearth_sync_core::tree::Condition;
 
 use crate::hearth::{Answer, Caller, Hearth, JoinDone, Picture, Request};
 use crate::rng::SimRng;
+
+/// What a request names for the durability boundary: entries, and places
+/// (a folder's entry and a name).
+type Named = (Vec<RemoteId>, Vec<(RemoteId, String)>);
 
 /// A fault at a numbered request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -405,6 +410,9 @@ pub struct Link {
     pub root_away: Rc<Cell<bool>>,
     fired: Vec<&'static str>,
     sessions: BTreeSet<String>,
+    /// Each upload session's target, from its start: what a later request
+    /// on the session writes at, for the durability boundary.
+    session_targets: BTreeMap<String, UploadTarget>,
     seen_etags: BTreeSet<(RemoteId, Etag)>,
     seen_hashes: BTreeSet<(RemoteId, Hash)>,
     i3: Vec<Violation>,
@@ -463,6 +471,7 @@ impl Link {
             log: Vec::new(),
             fired: Vec::new(),
             sessions: BTreeSet::new(),
+            session_targets: BTreeMap::new(),
             seen_etags: BTreeSet::new(),
             seen_hashes: BTreeSet::new(),
             i3: Vec::new(),
@@ -814,13 +823,85 @@ impl Link {
     /// The durability boundary at one request: a download's read of its
     /// entry may go ahead of the batches written since its row that names
     /// the temporary file became durable (`BoundaryWatch::check`).
-    fn check_boundary(&self, req: &Request) {
-        let read = match req {
-            Request::Read { id, .. } => Some(id),
-            _ => None,
+    ///
+    /// The request is described from the simulator's own Hearth: the
+    /// entries it names with every folder above them (a place's folder
+    /// too), the places it writes at, the entry a download reads, whether
+    /// it changes Hearth, and whether it moves or removes a folder. A
+    /// request on an upload session names the session's target, kept from
+    /// its start; one on a session never started names nothing, and so
+    /// waits for everything, as `ack` does.
+    fn check_boundary(&mut self, req: &Request) {
+        if let Request::UploadStart(s) = req {
+            self.session_targets.insert(s.id.clone(), s.target.clone());
+        }
+        let none = || (Vec::new(), Vec::new());
+        let session = |s: &str| match self.session_targets.get(s) {
+            Some(UploadTarget::Create { parent, name }) => {
+                (Vec::new(), vec![(parent.clone(), name.clone())])
+            }
+            Some(UploadTarget::Replace { file, .. }) => (vec![file.clone()], Vec::new()),
+            None => none(),
         };
-        self.boundary
-            .check(None, read, || format!("the request {}", req.name()));
+        let one = |id: &RemoteId| (vec![id.clone()], Vec::new());
+        let at = |p: &RemoteId, n: &str| (Vec::new(), vec![(p.clone(), n.to_owned())]);
+        let ((ids, places), changes, read): (Named, bool, Option<RemoteId>) = match req {
+            Request::Hello
+            | Request::Mounts
+            | Request::Changes { .. }
+            | Request::Tree { .. }
+            | Request::Wait { .. }
+            | Request::HashesHave { .. } => (none(), false, None),
+            Request::Entry(id) => (one(id), false, None),
+            Request::Ack(_) => (none(), true, None),
+            Request::Read { id, .. } => (one(id), false, Some(id.clone())),
+            Request::CreateFile { parent, name, .. } | Request::MakeFolder { parent, name } => {
+                (at(parent, name), true, None)
+            }
+            Request::Replace { id, .. }
+            | Request::DeleteFile { id, .. }
+            | Request::DeleteFolder { id, .. } => (one(id), true, None),
+            Request::Move { id, req } => (
+                (
+                    vec![id.clone()],
+                    vec![(req.parent.clone(), req.name.clone())],
+                ),
+                true,
+                None,
+            ),
+            Request::Copy {
+                id, parent, name, ..
+            } => (
+                (vec![id.clone()], vec![(parent.clone(), name.clone())]),
+                true,
+                None,
+            ),
+            Request::UploadStart(s) => (session(&s.id), true, None),
+            Request::UploadChunk { id, .. }
+            | Request::UploadFinish(id)
+            | Request::UploadAbort(id) => (session(id), true, None),
+            Request::UploadStatus(id) => (session(id), false, None),
+        };
+        let h = self.hearth.borrow();
+        let named: Vec<&RemoteId> = ids.iter().chain(places.iter().map(|(p, _)| p)).collect();
+        let chain = h.with_folders_above(&named);
+        let folder = changes
+            && match req {
+                Request::DeleteFolder { .. } => true,
+                Request::Move { id, .. } => h.is_folder_entry(id),
+                _ => false,
+            };
+        drop(h);
+        let call = HearthCall {
+            ids: &chain,
+            places: &places,
+            read: read.as_ref(),
+            changes,
+            folder,
+        };
+        self.boundary.check_hearth(&call, || {
+            format!("the request {} on {ids:?} {places:?}", req.name())
+        });
     }
 
     /// Sends one request through the faults to Hearth.

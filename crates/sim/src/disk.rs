@@ -91,7 +91,8 @@ use hearth_sync_core::Clock;
 use hearth_sync_core::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta, TrashPlace};
 use hearth_sync_core::guarantees::DiskFile;
 use hearth_sync_core::ids::{FileId, Hash};
-use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath, TEMP_SUFFIX};
+use hearth_sync_core::memstore::DiskCall;
+use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath, NameKey, TEMP_SUFFIX};
 
 use crate::clock::SimClock;
 use crate::rng::SimRng;
@@ -1498,16 +1499,49 @@ impl SimDisk {
         matches!(self.cur.inodes.get(&dir).map(|n| &n.body), Some(Body::Dir(d)) if d.contains_key(key))
     }
 
+    /// The durability boundary at one engine call (`BoundaryWatch`),
+    /// asked before the call counts: `name` the call, `paths` what it
+    /// names, `temp` its path when it may be a download's step on its own
+    /// temporary file, `changes` when it changes the disk, `folder` when it
+    /// moves or removes a folder. A dead process makes no call to judge.
+    fn boundary_at(
+        &self,
+        name: &str,
+        paths: &[&LocalPath],
+        temp: Option<&LocalPath>,
+        changes: bool,
+        folder: bool,
+    ) {
+        if self.dead.get() {
+            return;
+        }
+        let call = DiskCall {
+            paths,
+            temp,
+            changes,
+            folder,
+        };
+        let kind = self.kind;
+        // The witness compares names as this volume does.
+        let key = move |n: &LocalName| {
+            Some(NameKey(
+                String::from_utf8_lossy(&kind.key(&n.0)).into_owned(),
+            ))
+        };
+        self.boundary.check_disk(&call, &key, || {
+            format!(
+                "the disk's `{name}` on {:?}",
+                paths.iter().map(|p| p.display()).collect::<Vec<_>>()
+            )
+        });
+    }
+
     /// Counts one engine call and applies the faults that fire on it.
     fn enter(&mut self, path: Option<&LocalPath>, access: Access) -> FsResult<()> {
         let writes = access != Access::Read;
         if self.dead.get() {
             return Err(FsError::Io(KILLED.into()));
         }
-        self.boundary.check(path, None, || match path {
-            Some(p) => format!("a disk call on {:?}", p.display()),
-            None => "a disk call".to_owned(),
-        });
         self.calls += 1;
         if let Some(death) = self.faults.kill_at.remove(&self.calls) {
             self.dead.set(true);
@@ -1609,11 +1643,13 @@ impl SimDisk {
 
 impl Fs for SimDisk {
     fn volume(&mut self) -> FsResult<u64> {
+        self.boundary_at("volume", &[], None, false, false);
         self.enter(None, Access::Read)?;
         Ok(self.volume_now())
     }
 
     fn read_marker(&mut self) -> FsResult<Option<String>> {
+        self.boundary_at("read_marker", &[], None, false, false);
         self.enter(None, Access::Read)?;
         let p = LocalPath::from_strs(&[ENGINE_DIR, "root"]);
         Ok(self
@@ -1622,6 +1658,7 @@ impl Fs for SimDisk {
     }
 
     fn write_marker(&mut self, marker: &str) -> FsResult<()> {
+        self.boundary_at("write_marker", &[], None, true, false);
         self.enter(None, Access::Grow)?;
         let dir = LocalPath::from_strs(&[ENGINE_DIR]);
         if self.lookup(&dir).is_none() {
@@ -1660,6 +1697,7 @@ impl Fs for SimDisk {
     }
 
     fn list_dir(&mut self, dir: &LocalPath) -> FsResult<Vec<DirEntry>> {
+        self.boundary_at("list_dir", &[dir], None, false, false);
         self.enter(Some(dir), Access::Read)?;
         let ino = self.dir_ino(dir)?;
         let Some(Body::Dir(d)) = self.cur.inodes.get(&ino).map(|n| &n.body) else {
@@ -1679,6 +1717,7 @@ impl Fs for SimDisk {
     /// denied folder (or one below a denied place) cannot be looked at, a
     /// read-only one may not be written in.
     fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool> {
+        self.boundary_at("may_write_in", &[dir], None, false, false);
         self.enter(Some(dir), Access::Read)?;
         let Some(ino) = self.lookup(dir) else {
             return Err(FsError::NotFound);
@@ -1694,6 +1733,7 @@ impl Fs for SimDisk {
     }
 
     fn stat(&mut self, path: &LocalPath) -> FsResult<Option<Meta>> {
+        self.boundary_at("stat", &[path], Some(path), false, false);
         self.enter(Some(path), Access::Read)?;
         match path.parent() {
             Some(p) if self.lookup(&p).is_none() => return Ok(None),
@@ -1703,6 +1743,7 @@ impl Fs for SimDisk {
     }
 
     fn read(&mut self, path: &LocalPath, offset: u64, len: u64) -> FsResult<Vec<u8>> {
+        self.boundary_at("read", &[path], Some(path), false, false);
         self.enter(Some(path), Access::Read)?;
         self.reads += 1;
         self.change_between_reads(path);
@@ -1723,11 +1764,13 @@ impl Fs for SimDisk {
     }
 
     fn create(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.boundary_at("create", &[path], None, true, false);
         self.enter(Some(path), Access::Grow)?;
         self.do_create(path, Body::File(Vec::new()), By::Engine)
     }
 
     fn write_at(&mut self, path: &LocalPath, offset: u64, data: &[u8]) -> FsResult<()> {
+        self.boundary_at("write_at", &[path], Some(path), true, false);
         self.enter(Some(path), Access::Grow)?;
         // Also a write far beyond the end: the volume has no room for the
         // file it would make, and the simulator's memory is not the
@@ -1759,6 +1802,7 @@ impl Fs for SimDisk {
     }
 
     fn truncate(&mut self, path: &LocalPath, len: u64) -> FsResult<()> {
+        self.boundary_at("truncate", &[path], None, true, false);
         self.enter(Some(path), Access::Grow)?;
         if len > self.capacity {
             return Err(FsError::NoSpace);
@@ -1777,6 +1821,7 @@ impl Fs for SimDisk {
     }
 
     fn set_meta(&mut self, path: &LocalPath, mtime_ns: i64, exec: bool) -> FsResult<()> {
+        self.boundary_at("set_meta", &[path], Some(path), true, false);
         self.enter(Some(path), Access::Change)?;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         let ctime_ns = self.clock.now_ns();
@@ -1790,6 +1835,7 @@ impl Fs for SimDisk {
     }
 
     fn sync_file(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.boundary_at("sync_file", &[path], Some(path), false, false);
         self.enter(Some(path), Access::Read)?;
         let ino = self.lookup(path).ok_or(FsError::NotFound)?;
         self.flush_file(ino);
@@ -1797,6 +1843,7 @@ impl Fs for SimDisk {
     }
 
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.boundary_at("sync_dir", &[path], None, false, false);
         self.enter(Some(path), Access::Read)?;
         let dir = self.dir_ino(path)?;
         self.flush_dir(dir);
@@ -1804,6 +1851,13 @@ impl Fs for SimDisk {
     }
 
     fn rename_noreplace(&mut self, from: &LocalPath, to: &LocalPath) -> FsResult<()> {
+        self.boundary_at(
+            "rename_noreplace",
+            &[from, to],
+            None,
+            true,
+            self.is_folder(from),
+        );
         self.enter(Some(from), Access::Change)?;
         self.enter_path_only(to)?;
         self.do_rename(from, to, By::Engine)?;
@@ -1817,6 +1871,13 @@ impl Fs for SimDisk {
     }
 
     fn exchange(&mut self, a: &LocalPath, b: &LocalPath) -> FsResult<()> {
+        self.boundary_at(
+            "exchange",
+            &[a, b],
+            None,
+            true,
+            self.is_folder(a) || self.is_folder(b),
+        );
         self.enter(Some(a), Access::Change)?;
         self.enter_path_only(b)?;
         let (ia, ib) = (
@@ -1851,11 +1912,13 @@ impl Fs for SimDisk {
     }
 
     fn mkdir(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.boundary_at("mkdir", &[path], None, true, false);
         self.enter(Some(path), Access::Grow)?;
         self.do_create(path, Body::Dir(BTreeMap::new()), By::Engine)
     }
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.boundary_at("remove_empty_dir", &[path], None, true, true);
         self.enter(Some(path), Access::Change)?;
         let ino = self.dir_ino(path)?;
         if ino == self.cur.root {
@@ -1872,6 +1935,7 @@ impl Fs for SimDisk {
     }
 
     fn remove_temp(&mut self, path: &LocalPath) -> FsResult<()> {
+        self.boundary_at("remove_temp", &[path], None, true, self.is_folder(path));
         self.enter(Some(path), Access::Change)?;
         let allowed = SimDisk::in_engine_dir(path, "tmp")
             || path
@@ -1899,6 +1963,13 @@ impl Fs for SimDisk {
         temp: &LocalPath,
         original: &LocalPath,
     ) -> FsResult<TrashPlace> {
+        self.boundary_at(
+            "move_to_system_trash",
+            &[temp, original],
+            None,
+            true,
+            self.is_folder(temp),
+        );
         let next = self.calls + 1;
         if !self.dead.get() && self.faults.kill_at.contains_key(&next) && next.is_multiple_of(2) {
             // The system finished the move; the process died before it
@@ -1911,6 +1982,7 @@ impl Fs for SimDisk {
     }
 
     fn free_space(&mut self) -> FsResult<u64> {
+        self.boundary_at("free_space", &[], None, false, false);
         self.enter(None, Access::Read)?;
         if self.faults.full {
             return Ok(0);
