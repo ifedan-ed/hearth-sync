@@ -36,6 +36,7 @@
 //! docs/core-design.md, "What a host must do", is the host's side of this.
 
 mod choose;
+mod durable;
 mod exec;
 mod overlay;
 mod plan_pass;
@@ -261,6 +262,8 @@ struct OpRuntime {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Engine<S: Store> {
     store: S,
+    /// Which committed batches are durable yet (`durable`).
+    durability: durable::Durability,
     cfg: Config,
     device: String,
     ignore: IgnoreRules,
@@ -448,6 +451,7 @@ impl<S: Store> Engine<S> {
             ignored: BTreeMap::new(),
             ignored_names: BTreeMap::new(),
             with_problem: BTreeSet::new(),
+            durability: durable::Durability::at_start(),
             blocked_on: BTreeMap::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
@@ -533,19 +537,22 @@ impl<S: Store> Engine<S> {
             Stage::Hello => self.start_hello(env)?,
             Stage::Running => self.run(env)?,
         };
+        if worked && self.pause.is_none() {
+            return Ok(StepOutcome::Worked);
+        }
+        if self.pause.is_none() && self.stage == Stage::Running {
+            self.count_ahead_again_if_settled()?;
+        }
+        // Paused or idle, the host may sleep or stop for long: what was
+        // committed is made durable now, not at the next act
+        // (docs/core-design.md, "The durability boundary").
+        self.make_durable()?;
         if let Some(p) = &self.pause {
             return Ok(StepOutcome::Paused(p.clone()));
         }
-        if worked {
-            Ok(StepOutcome::Worked)
-        } else {
-            if self.stage == Stage::Running {
-                self.count_ahead_again_if_settled()?;
-            }
-            Ok(StepOutcome::Idle {
-                wake_at: self.next_wake(env.clock.now_ns())?,
-            })
-        }
+        Ok(StepOutcome::Idle {
+            wake_at: self.next_wake(env.clock.now_ns())?,
+        })
     }
 
     /// R1 with R52 ("the pause comes before the plan's first removal"),
@@ -651,6 +658,7 @@ impl<S: Store> Engine<S> {
     pub fn confirm_new_instance(&mut self) -> EngineResult<()> {
         if let Some(PauseReason::InstanceChanged { now, .. }) = self.pause.clone() {
             self.forget_remote_history(Some(now))?;
+            self.make_durable()?;
             self.pause = None;
             self.stage = Stage::Root;
         }
@@ -701,7 +709,7 @@ impl<S: Store> Engine<S> {
         b.push(Write::DelProblem(Subject::Node(gone.root_node)));
         b.push(Write::DelMount(gone.id.clone()));
         self.with_problem.remove(&gone.root_node);
-        self.commit(b)?;
+        self.commit_now(b)?;
         self.queue_full_scan();
         Ok(())
     }
@@ -728,7 +736,10 @@ impl<S: Store> Engine<S> {
             env.random.next_u64(),
             env.random.next_u64()
         );
-        let volume = match (env.fs.write_marker(&marker), env.fs.volume()) {
+        let volume = match (
+            self.outside(env)?.fs.write_marker(&marker),
+            self.outside(env)?.fs.volume(),
+        ) {
             (Ok(()), Ok(v)) => v.to_string(),
             _ => return Ok(()),
         };
@@ -764,7 +775,7 @@ impl<S: Store> Engine<S> {
         }
         b.push(Write::PutMeta(MetaKey::RootMarker, marker));
         b.push(Write::PutMeta(MetaKey::Volume, volume));
-        self.commit(b)?;
+        self.commit_now(b)?;
         self.runtime.clear();
         self.pause = None;
         self.stage = Stage::Root;
@@ -783,7 +794,7 @@ impl<S: Store> Engine<S> {
         for n in self.subtree(folder)? {
             b.push(Write::MarkDirty(n));
         }
-        self.commit(b)
+        self.commit_now(b)
     }
 
     /// The person's "Remove" on an item listed `no_trash` (3.7, R52): the
@@ -817,7 +828,7 @@ impl<S: Store> Engine<S> {
         // The listing stays until the removal is done (E35): until then the
         // old file is still at its name and, for a replace, Hearth's new
         // content still waits, and a judge at any moment must find why.
-        self.commit(vec![
+        self.commit_now(vec![
             Write::PutRemovalApproval(node, content),
             Write::MarkDirty(node),
         ])
@@ -833,7 +844,7 @@ impl<S: Store> Engine<S> {
         for n in self.subtree(folder)? {
             b.push(Write::MarkDirty(n));
         }
-        self.commit(b)?;
+        self.commit_now(b)?;
         self.queue_full_scan();
         Ok(())
     }
@@ -849,7 +860,7 @@ impl<S: Store> Engine<S> {
         };
         m.selected = selected;
         let root = m.root_node;
-        self.commit(vec![Write::PutMount(m), Write::MarkDirty(root)])?;
+        self.commit_now(vec![Write::PutMount(m), Write::MarkDirty(root)])?;
         self.wake.insert(mount.clone());
         Ok(())
     }
@@ -1026,7 +1037,7 @@ impl<S: Store> Engine<S> {
             .iter()
             .filter(|w| matches!(w, Write::MarkDirty(_)))
             .count();
-        self.store.apply(batch)?;
+        self.apply_batch(batch)?;
         self.ids.changed = false;
         self.dirty_marks = self.dirty_marks.wrapping_add(marks);
         for n in placed {
@@ -1090,6 +1101,25 @@ impl<S: Store> Engine<S> {
             }
         }
         Ok(out)
+    }
+
+    /// Whether one node is in flight, as `nodes_in_flight` says of the
+    /// whole journal, read by the store's indexes of the journal's nodes
+    /// and the circles' members (no whole read of the journal).
+    fn in_flight(&self, n: NodeId) -> EngineResult<bool> {
+        if !self.store.ops_of_node(n)?.is_empty() {
+            return Ok(true);
+        }
+        for id in self.store.swaps_holding(n)? {
+            if self
+                .store
+                .op(id)?
+                .is_some_and(|o| o.kind == OpKind::SwapRemote && o.state != OpState::Interrupted)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn alloc_op(&mut self) -> OpId {
@@ -1182,17 +1212,24 @@ impl<S: Store> Engine<S> {
         if self.orphan_temps_pending {
             take(self.orphan_retry_ns);
         }
-        let ops = self.store.ops()?;
-        if !ops.is_empty() || self.wants_feed()? {
+        // The journal by its indexes: its earliest retry, and the retry of
+        // each hash mismatch whose download or upload waits to be tried
+        // again (`Planned`); no whole read of the journal.
+        if self.store.op_count()? > 0 || self.wants_feed()? {
             // A mount held back matters only while something waits for it.
             for h in self.mount_holds.values() {
                 take(Some(h.until_ns));
             }
         }
-        for op in ops {
-            take(op.next_try_ns);
-            if op.state == OpState::Planned {
-                take(self.mismatches.get(&op.node).map(|m| m.retry_at_ns));
+        take(self.store.earliest_retry_after(now)?);
+        for (n, m) in &self.mismatches {
+            if self
+                .store
+                .ops_of_node(*n)?
+                .iter()
+                .any(|o| o.state == OpState::Planned)
+            {
+                take(Some(m.retry_at_ns));
             }
         }
         Ok(t)

@@ -290,7 +290,7 @@ fn many_synced(
 ) -> (World, Engine<MemStore>, Vec<String>) {
     let names: Vec<String> = (0..n).map(|i| format!("f{i:05}.txt")).collect();
     let mut w = World::new(seed, VolumeRules::LINUX);
-    let mut e = Engine::new(MemStore::new(), cfg).expect("valid settings");
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
     for nm in &names {
         w.remote.client_write(&[nm.as_str()], nm.as_bytes());
     }
@@ -773,7 +773,7 @@ fn an_unreadable_temp_folder_after_a_lost_database_never_costs_an_edit() {
         if let Some(k) = fail_list {
             w.fs.fail_at = Some((k, crate::fs::FsError::Io("unreadable once".into())));
         }
-        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+        let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
         // An unreadable temp folder pauses (finding 10 as ruled); the
         // person's resume reads it again.
         loop {
@@ -829,7 +829,7 @@ fn f10_an_unreadable_temp_folder_pauses_with_the_reason() {
     drop(e);
     w.remote.client_write(&["n.txt"], b"new");
     w.fs.denied = vec![crate::fs::layout::tmp_dir()];
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
         Settled::Paused(crate::engine::PauseReason::TempFolderUnreadable(why)) => {
             assert!(why.contains("temporary folder"), "{why}");
@@ -1842,7 +1842,7 @@ fn e13_an_upload_altered_twice_after_an_earlier_failure_is_sent_again() {
         cfg.small_file_max = 16;
         cfg.chunk_size = 16;
         let mut w = World::new(seed, VolumeRules::LINUX);
-        let mut e = Engine::new(MemStore::new(), cfg).expect("ok");
+        let mut e = Engine::new(new_store(&mut w), cfg).expect("ok");
         settle(&mut w, &mut e);
         let body = vec![b'u'; size];
         w.fs.write(&["u.bin"], &body);
@@ -1928,7 +1928,7 @@ fn f4_disk_fills(seed: u64) -> (World, Engine<MemStore>) {
     let mut cfg = World::config(VolumeRules::LINUX);
     cfg.disk_reserve_bytes = 10;
     let mut w = World::new(seed, VolumeRules::LINUX);
-    let mut e = Engine::new(MemStore::new(), cfg).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("ok");
     settle(&mut w, &mut e);
     w.fs.capacity = w.fs.used_bytes() + 10 + 3 * 20 + 5;
     for i in 0..F4_FILES {
@@ -2608,11 +2608,15 @@ fn e27_a_file_moved_out_of_a_share_before_it_leaves_is_uploaded_where_it_sits() 
 /// The engine's own temp folder as the fake disk holds it now.
 fn temp_folder(w: &mut World) -> Vec<String> {
     use crate::fs::Fs;
-    Fs::list_dir(&mut w.fs, &crate::fs::layout::tmp_dir()).map_or_default(|es| {
+    // The test's look, not the engine's: not held to its durability.
+    let witness = w.fs.durability.take();
+    let names = Fs::list_dir(&mut w.fs, &crate::fs::layout::tmp_dir()).map_or_default(|es| {
         es.into_iter()
             .map(|e| String::from_utf8_lossy(&e.name.0).into_owned())
             .collect()
-    })
+    });
+    w.fs.durability = witness;
+    names
 }
 
 /// E29 (quick seeds 13 and 147): a download given up before its swap
@@ -2725,7 +2729,7 @@ fn mq9_after_a_lost_database_an_empty_temp_is_removed_and_a_full_one_listed() {
         }
         assert_eq!(temp_folder(&mut w).len(), 1, "{ranges}: the temp file");
         drop(e);
-        let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+        let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
         settle(&mut w, &mut e);
         assert_converged(&w, &e);
         assert!(
@@ -2852,7 +2856,7 @@ fn e10_a_long_folder_name_after_a_lost_database_is_uploaded() {
     w.remote.mount_mut("share:1").trash = false;
     settle(&mut w, &mut e);
     drop(e);
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::WINDOWS)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::WINDOWS)).expect("ok");
     w.remote.client_mkdir(&["Team", "n1.md"]);
     let long = "a".repeat(255);
     w.fs.mkdir_all(&["Team", long.as_str(), "n3"]);

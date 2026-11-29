@@ -223,7 +223,7 @@ fn e30_a_session_started_before_a_restore_is_aborted_not_finished() {
     cfg.small_file_max = 8;
     cfg.chunk_size = 4;
     let mut w = World::new(3006, VolumeRules::LINUX);
-    let mut e = Engine::new(MemStore::new(), cfg).expect("valid settings");
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
     w.remote.client_write(&["big.bin"], b"the first content");
     settle(&mut w, &mut e);
     w.fs.write(&["big.bin"], b"the device's later content");
@@ -317,7 +317,7 @@ fn e30_every_write_carries_the_mounts_epoch() {
     cfg.chunk_size = 4;
     cfg.copy_check_min = 1;
     let mut w = World::new(3008, VolumeRules::LINUX);
-    let mut e = Engine::new(MemStore::new(), cfg).expect("valid settings");
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
     settle(&mut w, &mut e);
     w.fs.write(&["small"], b"s");
     w.fs.write(&["big.bin"], b"more than eight bytes");
@@ -408,7 +408,7 @@ fn e30_the_header_is_never_dropped_once_sent() {
 fn e30_without_the_feature_no_epochs_are_sent() {
     let mut w = World::new(3010, VolumeRules::LINUX);
     w.remote.epoch_writes = false;
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     w.remote.client_write(&["a.txt"], b"a");
     settle(&mut w, &mut e);
     w.fs.write(&["a.txt"], b"a2");
@@ -474,7 +474,7 @@ fn e30_after_a_lost_database_only_epochs_applied_since_are_sent() {
     w.remote.epoch_writes = false;
     w.remote.new_epoch("e2");
     w.fs.write(&["b.txt"], b"b");
-    let mut e = Engine::new(MemStore::new(), World::config(VolumeRules::LINUX)).expect("ok");
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     w.fs.write(&["b.txt"], b"b2");
     changed_root(&mut e);

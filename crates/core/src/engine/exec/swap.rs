@@ -337,7 +337,11 @@ impl<S: Store> Engine<S> {
         };
         let answer = match (m.step, &rec.remote) {
             (SwapStep::Make, None) if dest.at == SwapAt::To => {
-                match env.remote.make_folder(&parent, &dest.name, epochs) {
+                match self
+                    .outside(env)?
+                    .remote
+                    .make_folder(&parent, &dest.name, epochs)
+                {
                     // A folder of that name made meanwhile, or by this very
                     // request whose answer was lost: the two new folders are
                     // one (3.5, "folder and folder").
@@ -362,7 +366,7 @@ impl<S: Store> Engine<S> {
                     name: dest.name.clone(),
                     condition,
                 };
-                env.remote.move_entry(&r.id, &req, epochs)
+                self.outside(env)?.remote.move_entry(&r.id, &req, epochs)
             }
             _ => return Ok(Err(Sent::Fail(Box::new(Fail::replan())))),
         };
@@ -448,7 +452,7 @@ impl<S: Store> Engine<S> {
             m.verify = false;
             return Ok(Outcome::Continue(vec![Write::PutSwapMember(m)]));
         };
-        let entry = match env.remote.entry(&id) {
+        let entry = match self.outside(env)?.remote.entry(&id) {
             Ok(info) => Some(info.entry),
             Err(e) => match classify_remote(&e) {
                 Failure::Retry { .. } | Failure::Stop(_) => return fail(Fail::remote(&e)),
@@ -662,7 +666,7 @@ impl<S: Store> Engine<S> {
         let Some(epochs) = self.write_epochs(op)? else {
             return fail(Fail::replan());
         };
-        match env.remote.move_entry(&r.id, &req, &epochs) {
+        match self.outside(env)?.remote.move_entry(&r.id, &req, &epochs) {
             Ok(entry) => {
                 let mut b = Vec::new();
                 if !self.remote_answer_writes(&rec, &entry, &mut b)? {
@@ -698,7 +702,7 @@ impl<S: Store> Engine<S> {
                 (_, Some(ErrorCode::Precondition)) => {
                     let present = match e.entry() {
                         Some(x) => Some(x.clone()),
-                        None => match env.remote.entry(&r.id) {
+                        None => match self.outside(env)?.remote.entry(&r.id) {
                             Ok(info) => Some(info.entry),
                             Err(e) => match classify_remote(&e) {
                                 Failure::Retry { .. } | Failure::Stop(_) => {

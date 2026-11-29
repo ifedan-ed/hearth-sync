@@ -84,6 +84,68 @@ Built against the same plan and contract (Hearth 8cf3ad8e, through (m));
      folder, so a share's folder still holding files is listed rather than
      resynced by content until the person moves it away (nothing is
      lost).
+5. Speed change 2: fewer durable commits (docs/core-design.md, "The
+   durability boundary", which says the rule and why it keeps I11).
+   Items 5 to 7 are one commit: the test kit's disk carries the
+   boundary's check and the counter in the same calls, and the store's
+   new reads came with the new writes.
+   - `Store::apply_unsynced` (a batch whole, not yet durable: a power cut
+     loses only a suffix of those since the last flush) and `Store::sync`
+     (everything durable). SQLite commits the first under
+     `synchronous=NORMAL` and flushes the log in `sync` by a commit of its
+     own row under `FULL` (`durable_mark`, read by no one; no schema
+     change). `MemStore` keeps the undo lists of the batches since the last
+     `sync`; `MemStore::lose_unsynced(keep)` is the power cut.
+   - The engine commits every batch unsynced and makes everything durable
+     before any call to the outside (`Engine::outside`, engine/durable.rs),
+     the one exception a download's step on its own temporary file once
+     its row naming the file is durable (`Engine::outside_for_temp`); the
+     person's and host's calls that commit are durable before they
+     return, and so is everything when a step answers idle or paused; a
+     new engine counts the store as not durable until its first call out.
+   - The test kit checks the rule from outside the engine: the store's
+     witness (`MemStore::witness`, `DurabilityWitness`) is held by the
+     test kit's disk and Hearth (`FakeFs::durability`,
+     `FakeRemote::durability`), which fail the test on any call made with
+     a batch pending, but rule 2's. Every core test runs with it
+     (`tests::setup`, `tests::new_store` for a lost database). Mutant: with
+     `Engine::outside` not syncing, 30 of the r52 and power-cut tests fail
+     on it.
+   - Tests: `props::random_changes_with_power_cuts_lose_nothing` (power
+     cuts of the disk and of a random suffix of the unsynced batches at up
+     to three random steps; I1, I4, I5 after every step, I3 on every
+     planned write, convergence and nothing lost at the end);
+     `memstore::tests::a_power_cut_loses_a_suffix_of_the_unsynced_batches`;
+     the conformance suite's random batches now go in durable or not, with
+     syncs between (both stores, compared with the reference); the crash
+     test kills a writer of unsynced batches too.
+   - For crates/sim, crates/fs, crates/cli and anyone implementing
+     `Store`: `apply_unsynced` and `sync` are required. A host that wants
+     its power cuts to lose what a real one would calls
+     `MemStore::lose_unsynced`; a simulator that does nothing keeps the
+     old meaning (a cut loses nothing committed).
+6. Item 4: the test kit's free space. `FakeFs::used_bytes` walked every
+   file at each call (each write of a download asks for free space), so
+   a first sync of n files cost n times the tree. It is now a running
+   counter kept at every change of a file's content and of what a folder
+   holds (`FakeFs::link`, `unlink_name`, `set_file`, write and truncate),
+   with the walk kept as `used_bytes_walked`. Tests
+   `testkit::fs::tests::the_used_bytes_counter_is_the_walk` (every kind
+   of change, a power cut among them) and the power-cut property, which
+   compares the two after every step.
+7. The remaining whole-journal reads, indexed where a step makes them
+   often: an idle engine's next wake (`Engine::next_wake`: the earliest
+   retry after now, `Store::earliest_retry_after`, index `op_retry`, and
+   each hash mismatch's node, `Store::ops_of_node`, index `op_node`) and
+   the three answers that asked whether one node was in flight
+   (`Engine::in_flight`: `ops_of_node` and `Store::swaps_holding`, index
+   `swap_member_node`). New `Store` methods `ops_of_node`,
+   `swaps_holding`, `earliest_retry_after`, in both stores and the
+   conformance suite. Still whole: the planning pass (it needs every node
+   in flight, every name an operation is about to take and every
+   creation's possible echo, which is the journal), and the rare reads at
+   a start, a resync, a replaced root, a clock set back, a scan's moving
+   names and a folder's delete on Hearth.
 
 ## 2026-11-29 (later): findings 5, 9 to 13 and 15 (core-fix, after d17e1ee)
 

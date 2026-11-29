@@ -224,7 +224,7 @@ impl<S: Store> Engine<S> {
         let mut batch = Vec::new();
         let path = if dir == root {
             // The root's own picture: the scan is what makes it.
-            match env.fs.stat(&LocalPath::root()) {
+            match self.outside(env)?.fs.stat(&LocalPath::root()) {
                 Ok(Some(m)) if m.kind == EntryKind::Folder => {
                     let row = LocalRow {
                         node: dir,
@@ -261,7 +261,7 @@ impl<S: Store> Engine<S> {
             // is in it belongs to another node: reading it as this node's
             // would take this node's own children for deleted. The folder
             // above says which folder is where; it reads both through.
-            let here = match env.fs.stat(&p) {
+            let here = match self.outside(env)?.fs.stat(&p) {
                 Err(FsError::RootUnavailable) => {
                     self.root_away_keeping(dir, recursive);
                     return Ok(());
@@ -287,7 +287,7 @@ impl<S: Store> Engine<S> {
             self.root_away_keeping(dir, recursive);
             return Ok(());
         }
-        let entries = match env.fs.list_dir(&path) {
+        let entries = match self.outside(env)?.fs.list_dir(&path) {
             Ok(e) => e,
             Err(FsError::NotFound | FsError::NotAFolder) if dir != root => {
                 // The folder went; its own folder says where (a move).
@@ -838,7 +838,7 @@ impl<S: Store> Engine<S> {
                 true
             } else {
                 match view::local_path(&self.store, c)? {
-                    Some(p) => match env.fs.stat(&p) {
+                    Some(p) => match self.outside(env)?.fs.stat(&p) {
                         Ok(Some(m)) => m.file_id != meta.file_id,
                         Ok(None) => true,
                         Err(_) => false,
@@ -911,12 +911,12 @@ impl<S: Store> Engine<S> {
         }) else {
             return Ok(false);
         };
-        let Ok(entries) = env.fs.list_dir(&dir_path) else {
+        let Ok(entries) = self.outside(env)?.fs.list_dir(&dir_path) else {
             return Ok(false);
         };
         for e in entries {
             if e.meta.file_id == meta.file_id
-                && let Ok(inside) = env.fs.list_dir(&dir_path.join(&e.name))
+                && let Ok(inside) = self.outside(env)?.fs.list_dir(&dir_path.join(&e.name))
                 && inside.iter().any(|x| known.contains(&x.meta.file_id))
             {
                 return Ok(true);
@@ -1090,7 +1090,7 @@ impl<S: Store> Engine<S> {
             return Ok(());
         };
         let now = env.clock.now_ns();
-        let before = match env.fs.stat(&path) {
+        let before = match self.outside(env)?.fs.stat(&path) {
             Ok(Some(m)) if m.kind == EntryKind::File => m,
             Ok(_) | Err(FsError::NotFound) => {
                 if let Some(p) = l.parent {
@@ -1108,7 +1108,7 @@ impl<S: Store> Engine<S> {
                 return Ok(());
             }
         };
-        let hash = match read_hash(env, &path, before.size, self.cfg.range_size) {
+        let hash = match read_hash(self.outside(env)?, &path, before.size, self.cfg.range_size) {
             Ok(h) => h,
             Err(FsError::RootUnavailable) => {
                 self.root_away_hashing(n);
@@ -1121,7 +1121,7 @@ impl<S: Store> Engine<S> {
                 return Ok(());
             }
         };
-        let after = env.fs.stat(&path).ok().flatten();
+        let after = self.outside(env)?.fs.stat(&path).ok().flatten();
         if after.as_ref() != Some(&before) {
             self.retry_hash(n, now)?;
             return Ok(());
@@ -1256,7 +1256,7 @@ impl<S: Store> Engine<S> {
             let Some(place) = self.denied_place(n)? else {
                 continue;
             };
-            if place_open(env, &place) {
+            if place_open(self.outside(env)?, &place) {
                 batch.push(Write::MarkDirty(n));
             }
         }

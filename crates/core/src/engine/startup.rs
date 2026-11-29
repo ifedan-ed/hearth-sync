@@ -44,7 +44,7 @@ impl<S: Store> Engine<S> {
         if self.remote_retry_at.is_some_and(|t| t > env.clock.now_ns()) {
             return Ok(false);
         }
-        let hello = match env.remote.hello() {
+        let hello = match self.outside(env)?.remote.hello() {
             Ok(h) => h,
             Err(e) => {
                 // Offline at start: tried again after a backoff (3.10,
@@ -96,7 +96,7 @@ impl<S: Store> Engine<S> {
             layout::tmp_dir(),
             layout::recovered_dir(),
         ] {
-            match super::exec::mkdir_durably(env, &dir) {
+            match super::exec::mkdir_durably(self.outside(env)?, &dir) {
                 Ok(()) | Err(FsError::Exists) => {}
                 Err(_) => {
                     self.pause = Some(PauseReason::RootUnavailable);
@@ -118,7 +118,7 @@ impl<S: Store> Engine<S> {
     /// are for the next start.
     fn take_stock_of_recovered(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         let rows = self.store.recovered()?;
-        if let Ok(old) = files_below(env, &layout::old_held_dir()) {
+        if let Ok(old) = files_below(self.outside(env)?, &layout::old_held_dir()) {
             for (path, _) in old {
                 let row = rows.iter().find(|r| r.place == path);
                 let original = row.map_or_else(|| path.clone(), |r| r.original.clone());
@@ -130,11 +130,11 @@ impl<S: Store> Engine<S> {
                     "kept by an older version of sync in its holding area; moved here",
                 )?;
             }
-            remove_empty_folders(env, &layout::old_held_dir());
+            remove_empty_folders(self.outside(env)?, &layout::old_held_dir());
         }
         let mut b = Vec::new();
         for r in self.store.recovered()? {
-            if matches!(env.fs.stat(&r.place), Ok(None)) {
+            if matches!(self.outside(env)?.fs.stat(&r.place), Ok(None)) {
                 b.push(Write::DelRecovered(r.id));
                 b.push(Write::DelProblem(crate::tree::Subject::Path(r.place)));
             }
@@ -146,7 +146,7 @@ impl<S: Store> Engine<S> {
             .into_iter()
             .map(|r| r.place)
             .collect();
-        let Ok(found) = files_below(env, &layout::recovered_dir()) else {
+        let Ok(found) = files_below(self.outside(env)?, &layout::recovered_dir()) else {
             return Ok(());
         };
         let now = env.clock.now_ns();
@@ -155,7 +155,9 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             let id = self.alloc_recovered();
-            let hash = super::scan::read_hash(env, &path, meta.size, self.cfg.range_size).ok();
+            let hash =
+                super::scan::read_hash(self.outside(env)?, &path, meta.size, self.cfg.range_size)
+                    .ok();
             let w = vec![
                 Write::PutRecovered(crate::tree::RecoveredRow {
                     id,
@@ -180,11 +182,11 @@ impl<S: Store> Engine<S> {
     /// Checks (and on a first start, writes) the root marker and volume.
     /// False when the root is not available: the engine is then paused.
     pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let Ok(found) = env.fs.read_marker() else {
+        let Ok(found) = self.outside(env)?.fs.read_marker() else {
             self.pause = Some(PauseReason::RootUnavailable);
             return Ok(false);
         };
-        let Ok(volume) = env.fs.volume().map(|v| v.to_string()) else {
+        let Ok(volume) = self.outside(env)?.fs.volume().map(|v| v.to_string()) else {
             self.pause = Some(PauseReason::RootUnavailable);
             return Ok(false);
         };
@@ -215,7 +217,7 @@ impl<S: Store> Engine<S> {
                     env.random.next_u64(),
                     env.random.next_u64()
                 );
-                if env.fs.write_marker(&marker).is_err() {
+                if self.outside(env)?.fs.write_marker(&marker).is_err() {
                     self.pause = Some(PauseReason::RootUnavailable);
                     return Ok(false);
                 }
@@ -337,7 +339,7 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 batch.push(Write::PutOp(op));
-            } else if !Self::downloaded_temp_cleared(env, &op) {
+            } else if !Self::downloaded_temp_cleared(self.outside(env)?, &op) {
                 // A temp file of a download that had not started, whose
                 // removal could not be made durable: the operation stays
                 // until it is (E29).
@@ -430,25 +432,32 @@ impl<S: Store> Engine<S> {
         replaces: Option<crate::ids::RecoveredId>,
         why: &str,
     ) -> EngineResult<bool> {
-        let Ok(Some(meta)) = env.fs.stat(place) else {
+        let Ok(Some(meta)) = self.outside(env)?.fs.stat(place) else {
             return Ok(false);
         };
         let Some(name) = place.file_name().cloned() else {
             return Ok(false);
         };
+        self.make_durable()?;
         let Ok((id, kept)) = self.recovered_place(env, &name) else {
             return Ok(false);
         };
-        if env.fs.rename_noreplace(place, &kept).is_err() {
+        if self
+            .outside(env)?
+            .fs
+            .rename_noreplace(place, &kept)
+            .is_err()
+        {
             return Ok(false);
         }
         // Flushed before it is recorded (E28). A failed flush does not stop
         // the record: the file is in `recovered/` now, and a power cut that
         // undoes the rename puts it back where it was, which the next start
         // takes in again. Either way it is kept and listed, never removed.
-        let _ = super::exec::flush_rename(env, place, &kept);
+        let _ = super::exec::flush_rename(self.outside(env)?, place, &kept);
         let now = env.clock.now_ns();
-        let hash = super::scan::read_hash(env, &kept, meta.size, self.cfg.range_size).ok();
+        let hash =
+            super::scan::read_hash(self.outside(env)?, &kept, meta.size, self.cfg.range_size).ok();
         let mut b = Vec::new();
         if let Some(old) = replaces {
             b.push(Write::DelRecovered(old));
@@ -499,12 +508,12 @@ impl<S: Store> Engine<S> {
             .filter(|o| o.state != OpState::Planned)
             .map(|o| layout::temp_for(o.id))
             .collect();
-        let entries = match env.fs.list_dir(&layout::tmp_dir()) {
+        let entries = match self.outside(env)?.fs.list_dir(&layout::tmp_dir()) {
             Ok(e) => e,
             // Gone (someone removed it): nothing of an earlier life is in
             // it. It is made again for the temp files to come.
             Err(FsError::NotFound) => {
-                if let Err(e) = super::exec::mkdir_durably(env, &layout::tmp_dir())
+                if let Err(e) = super::exec::mkdir_durably(self.outside(env)?, &layout::tmp_dir())
                     && e != FsError::Exists
                 {
                     self.orphan_retry(env, now);
@@ -537,7 +546,7 @@ impl<S: Store> Engine<S> {
                 // of a download begun and stopped before its first range,
                 // most often). It is removed, durably, and not listed:
                 // `recovered` is for content someone saved.
-                all_moved &= super::exec::remove_temp_durably(env, &p).is_ok();
+                all_moved &= super::exec::remove_temp_durably(self.outside(env)?, &p).is_ok();
                 continue;
             }
             all_moved &= self.hold_recovered(
@@ -569,17 +578,17 @@ impl<S: Store> Engine<S> {
     pub(super) fn recover_stray_moving(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         let why = "found under sync's own name for an item on its way after a restart; kept here";
         for place in std::mem::take(&mut self.stray_moving) {
-            match env.fs.stat(&place) {
+            match self.outside(env)?.fs.stat(&place) {
                 Ok(Some(m)) if m.kind == crate::fs::EntryKind::File => {
                     self.hold_recovered(env, &place, place.clone(), None, why)?;
                 }
                 Ok(Some(m)) if m.kind == crate::fs::EntryKind::Folder => {
-                    if let Ok(files) = files_below(env, &place) {
+                    if let Ok(files) = files_below(self.outside(env)?, &place) {
                         for (path, _) in files {
                             self.hold_recovered(env, &path, path.clone(), None, why)?;
                         }
                     }
-                    remove_empty_folders(env, &place);
+                    remove_empty_folders(self.outside(env)?, &place);
                 }
                 _ => {}
             }

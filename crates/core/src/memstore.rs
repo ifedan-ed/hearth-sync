@@ -10,6 +10,14 @@
 //! setter that returns what it replaced; the replaced values are kept in an
 //! undo list, and if any write of the batch fails the list is replayed
 //! backwards. Ordered maps everywhere, so no answer depends on hashing.
+//!
+//! How a power cut is played: a batch applied with `apply_unsynced` keeps
+//! its undo list until `sync` (or a durable `apply`) makes it durable.
+//! `lose_unsynced` replays the lists of the batches it loses backwards,
+//! newest first, which leaves exactly the state after the batches kept:
+//! the SQLite store's write-ahead log loses only a suffix of the commits
+//! made since its last flush, never part of one and never one without the
+//! ones after it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,9 +59,59 @@ pub struct MemStore {
     removal_approvals: BTreeMap<NodeId, Hash>,
     swap_members: BTreeMap<(OpId, u32), SwapMemberRow>,
     fail_after: Option<usize>,
+    /// The undo lists of the batches applied since the last `sync`, oldest
+    /// first: what a power cut may still take away.
+    unsynced: Vec<Vec<Undo>>,
+    /// Told what is durable, for a test kit that checks the engine's
+    /// durability boundary (`DurabilityWitness`); none unless asked for.
+    witness: Option<DurabilityWitness>,
+}
+
+/// What a test kit's disk and Hearth ask the store at each call the engine
+/// makes, to check docs/core-design.md's "durability boundary" from
+/// outside the engine: a call is allowed when no batch waits to be
+/// durable, or when it is a download's step on its own temporary file, or
+/// Hearth's read of that download's entry, and the download's durable row
+/// names the file (`Transferring`, `Verified`).
+#[derive(Clone, Debug, Default)]
+pub struct DurabilityWitness(std::sync::Arc<std::sync::Mutex<WitnessState>>);
+
+/// A download's temporary file and the entry it reads from Hearth.
+type TempFile = (crate::names::LocalPath, Option<RemoteId>);
+
+/// The witness's view: what is durable, and the operations written since,
+/// folded in when they become durable.
+#[derive(Debug, Default)]
+struct WitnessState {
+    /// Batches applied since the store was last durable.
+    unsynced: usize,
+    /// The downloads whose durable row names their temporary file: the
+    /// file, and the entry they read from Hearth.
+    temps: BTreeMap<OpId, TempFile>,
+    /// The operations written since the store was last durable, in order:
+    /// what `temps` becomes for each once they are durable (`None`: not a
+    /// download on its temporary file, or removed).
+    pending: Vec<(OpId, Option<TempFile>)>,
+}
+
+impl DurabilityWitness {
+    /// Whether a call is allowed now: `temp` is the path a disk call is on
+    /// when it may be a download's step on its temporary file, `read` the
+    /// entry of Hearth's read.
+    #[must_use]
+    pub fn allows(&self, temp: Option<&crate::names::LocalPath>, read: Option<&RemoteId>) -> bool {
+        let w = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        w.unsynced == 0
+            || temp.is_some_and(|p| w.temps.values().any(|(t, _)| t == p))
+            || read.is_some_and(|r| w.temps.values().any(|(_, x)| x.as_ref() == Some(r)))
+    }
 }
 
 /// What one primitive change replaced, to undo it.
+#[derive(Clone, Debug)]
 enum Undo {
     Meta(MetaKey, Option<String>),
     Mount(MountId, Option<MountRow>),
@@ -87,6 +145,131 @@ impl MemStore {
     #[must_use]
     pub fn new() -> MemStore {
         MemStore::default()
+    }
+
+    /// A power cut: of the batches applied since the last `sync`, the first
+    /// `keep` survive and the rest are lost, newest first (the module's
+    /// comment says why only a suffix). Returns how many were lost. What
+    /// remains counts as durable, as the database the next start opens.
+    pub fn lose_unsynced(&mut self, keep: usize) -> usize {
+        let lost = self.unsynced.split_off(keep.min(self.unsynced.len()));
+        let n = lost.len();
+        for undo in lost.into_iter().rev() {
+            self.rollback(undo);
+        }
+        self.unsynced.clear();
+        self.witness_cut();
+        n
+    }
+
+    /// The witness of this store's durability, made on first ask (a test
+    /// kit's disk and Hearth hold it, `FakeFs::durability`).
+    pub fn witness(&mut self) -> DurabilityWitness {
+        if self.witness.is_none() {
+            // Asked of a store that is durable as it is (a new one, or a
+            // store opened again): its downloads on their files are known.
+            let mut st = WitnessState::default();
+            for o in self.ops.values() {
+                if o.kind == OpKind::Download
+                    && matches!(o.state, OpState::Transferring | OpState::Verified)
+                {
+                    let read = self.nodes.get(&o.node).and_then(|n| n.remote.as_ref());
+                    st.temps.insert(
+                        o.id,
+                        (
+                            crate::fs::layout::temp_for(o.id),
+                            read.map(|r| r.id.clone()),
+                        ),
+                    );
+                }
+            }
+            self.witness = Some(DurabilityWitness(std::sync::Arc::new(
+                std::sync::Mutex::new(st),
+            )));
+        }
+        self.witness.clone().unwrap_or_default()
+    }
+
+    /// Tells the witness what a batch just applied wrote of the journal,
+    /// and whether the store is durable with it.
+    fn tell_witness(&self, batch: &Batch, durable: bool) {
+        let Some(w) = &self.witness else {
+            return;
+        };
+        let mut st =
+            w.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for wr in batch {
+            match wr {
+                Write::PutOp(o) => {
+                    let temp = (o.kind == OpKind::Download
+                        && matches!(o.state, OpState::Transferring | OpState::Verified))
+                    .then(|| {
+                        let read = self.nodes.get(&o.node).and_then(|n| n.remote.as_ref());
+                        (
+                            crate::fs::layout::temp_for(o.id),
+                            read.map(|r| r.id.clone()),
+                        )
+                    });
+                    st.pending.push((o.id, temp));
+                }
+                Write::DelOp(id) => st.pending.push((*id, None)),
+                _ => {}
+            }
+        }
+        if durable {
+            Self::witness_durable(&mut st);
+        } else {
+            st.unsynced += 1;
+        }
+    }
+
+    /// Everything applied is durable: the operations written since take
+    /// their place in the witness's view.
+    fn witness_durable(st: &mut WitnessState) {
+        st.unsynced = 0;
+        for (id, temp) in std::mem::take(&mut st.pending) {
+            match temp {
+                Some(t) => st.temps.insert(id, t),
+                None => st.temps.remove(&id),
+            };
+        }
+    }
+
+    /// The witness after a power cut: what was not durable is gone.
+    fn witness_cut(&self) {
+        if let Some(w) = &self.witness {
+            let mut st =
+                w.0.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.pending.clear();
+            st.unsynced = 0;
+        }
+    }
+
+    /// How many batches a power cut could take away now.
+    #[must_use]
+    pub fn unsynced_batches(&self) -> usize {
+        self.unsynced.len()
+    }
+
+    /// Applies a batch all or nothing, and returns its undo list.
+    fn apply_whole(&mut self, batch: Batch) -> StoreResult<Vec<Undo>> {
+        let mut undo = Vec::with_capacity(batch.len() * 2);
+        for w in batch {
+            if let Some(n) = self.fail_after.as_mut() {
+                if *n == 0 {
+                    self.rollback(undo);
+                    return Err(StoreError::Injected);
+                }
+                *n -= 1;
+            }
+            if let Err(e) = self.apply_one(w, &mut undo) {
+                self.rollback(undo);
+                return Err(e);
+            }
+        }
+        Ok(undo)
     }
 
     fn record(&mut self, n: NodeId) -> StoreResult<&mut NodeRecord> {
@@ -781,6 +964,35 @@ impl Store for MemStore {
             .collect())
     }
 
+    fn ops_of_node(&self, node: NodeId) -> StoreResult<Vec<OpRow>> {
+        Ok(self
+            .ops
+            .values()
+            .filter(|o| o.node == node)
+            .cloned()
+            .collect())
+    }
+
+    fn swaps_holding(&self, node: NodeId) -> StoreResult<Vec<OpId>> {
+        let mut v: Vec<OpId> = self
+            .swap_members
+            .iter()
+            .filter(|(_, m)| m.node == node)
+            .map(|((op, _), _)| *op)
+            .collect();
+        v.dedup();
+        Ok(v)
+    }
+
+    fn earliest_retry_after(&self, now_ns: i64) -> StoreResult<Option<i64>> {
+        Ok(self
+            .ops
+            .values()
+            .filter_map(|o| o.next_try_ns)
+            .filter(|t| *t > now_ns)
+            .min())
+    }
+
     fn swap_members(&self, op: OpId) -> StoreResult<Vec<SwapMemberRow>> {
         Ok(self
             .swap_members
@@ -794,19 +1006,35 @@ impl Store for MemStore {
     }
 
     fn apply(&mut self, batch: Batch) -> StoreResult<()> {
-        let mut undo = Vec::with_capacity(batch.len() * 2);
-        for w in batch {
-            if let Some(n) = self.fail_after.as_mut() {
-                if *n == 0 {
-                    self.rollback(undo);
-                    return Err(StoreError::Injected);
-                }
-                *n -= 1;
-            }
-            if let Err(e) = self.apply_one(w, &mut undo) {
-                self.rollback(undo);
-                return Err(e);
-            }
+        let told = self.witness.is_some().then(|| batch.clone());
+        self.apply_whole(batch)?;
+        // Durable, and with it every batch before it.
+        self.unsynced.clear();
+        if let Some(b) = told {
+            self.tell_witness(&b, true);
+        }
+        Ok(())
+    }
+
+    fn apply_unsynced(&mut self, batch: Batch) -> StoreResult<()> {
+        let told = self.witness.is_some().then(|| batch.clone());
+        let undo = self.apply_whole(batch)?;
+        self.unsynced.push(undo);
+        if let Some(b) = told {
+            self.tell_witness(&b, false);
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self) -> StoreResult<()> {
+        self.unsynced.clear();
+        if let Some(w) = &self.witness {
+            Self::witness_durable(
+                &mut w
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
         }
         Ok(())
     }
@@ -821,4 +1049,46 @@ impl Store for MemStore {
 #[must_use]
 pub fn is_local_folder(rec: &NodeRecord) -> bool {
     rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemStore;
+    use crate::ids::{MountId, NodeId};
+    use crate::store::conformance::dump;
+    use crate::store::{MetaKey, Store, Write};
+
+    /// One small batch: a node and a counter that names it.
+    fn batch(i: u64) -> Vec<Write> {
+        vec![
+            Write::PutNode(NodeId(i), MountId("home".into())),
+            Write::MarkDirty(NodeId(i)),
+            Write::PutMeta(MetaKey::NextNode, i.to_string()),
+        ]
+    }
+
+    /// A power cut keeps exactly the durable batches and the first `keep`
+    /// of the rest, at every `keep`; what remains is durable.
+    #[test]
+    fn a_power_cut_loses_a_suffix_of_the_unsynced_batches() {
+        for keep in 0..5 {
+            let mut s = MemStore::new();
+            s.apply(batch(1)).expect("ok");
+            s.apply_unsynced(batch(2)).expect("ok");
+            s.sync().expect("ok");
+            for i in 3..7 {
+                s.apply_unsynced(batch(i)).expect("ok");
+            }
+            assert_eq!(s.unsynced_batches(), 4);
+            let lost = s.lose_unsynced(keep);
+            assert_eq!(lost, 4 - keep.min(4), "keep {keep}");
+            let mut reference = MemStore::new();
+            for i in 1..3 + keep.min(4) as u64 {
+                reference.apply(batch(i)).expect("ok");
+            }
+            assert_eq!(dump(&s), dump(&reference), "keep {keep}");
+            assert_eq!(s.unsynced_batches(), 0);
+            assert_eq!(s.lose_unsynced(0), 0, "nothing left to lose");
+        }
+    }
 }
