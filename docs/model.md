@@ -269,7 +269,7 @@ step, device, path, what was expected and what was found.
 | Runner | One visible change of a disk per engine step (docs/model-needs.md): a move of one item, one item made or taken away, one item's content or kind replaced (with the conflict copy of its old content), or nothing. A step of several is the runner's slip (the review of 2026-11-28, finding 9). | `check_one_disk_change_per_step`, `disk_change` |
 | I12 | After a lost database, until settled: no transfer of a content both sides hold at one path at that moment; and the device is held to a resync without history as for I6 (R13, R48). | `check_i12`, `resync_without_history` |
 | I13 | Two runs of one seed have byte-identical logs; the property run writes per-seed digests of the scenario, every step and the findings (`MODEL_DIGESTS`) for two processes to be compared. | `check_i13`, tests/properties.rs |
-| 3.11, R1, R1W, R1 (b) | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W), or since a quiet day: at least 86,400 s of the device's elapsed time (`on_time`, else Hearth's clock) with no counted change there ends the count, and the next change starts from nothing (Maintainer's option (b), "fewer questions"; a wall-clock skew never ends one, a reboot leaves out the time the device was off). A settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path, per path on the disk and per entry on Hearth, never netted against equal content elsewhere (a move of that very item and a replace that keeps its old content as a conflict copy do not count; a content that goes to the engine's temporary name counts when it leaves it other than back to a real name; the review of 2026-11-28, finding 9; a delete is not cancelled by the same content arriving at another name at a later step, seed 1343; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is the plan it approved, the device's engine steps up to the next outside event concerning it or the settled point, not counted against the new window; another device's write that changes Hearth is such an event for every other device (new input: the plan made from it is not the one approved; the review of 2026-11-28, finding 7). Only the confirmation of a `mass_change` pause opens an approval: confirming a root or instance pause is an outside event and approves nothing (finding 8). The stand-in and the checker count with one function (`files_changed_at`, `disk_losses`, `hearth_losses`) and the same settings (`CheckConfig::plan_defaults`, `QUIET_DAY_US`), each step at its own time. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds restart from nothing, and every other count runs on with the plan's files in it (the lead, answering the model's question). And no pause where none is due: a mass-change pause confirmed with no outside event between must name at least one mount and side so read (not judged where another device's write changed Hearth before the plan's end: seed 7728). | `check_mass_change` |
+| 3.11, R1, R1W, R1 (b) | Per device, mount and side, the files deleted or overwritten since the last confirmation that named that mount and side, or since the run's start (the lead's ruling R1W), or since a quiet day: at least 86,400 s of the device's elapsed time (`on_time`, else Hearth's clock) with no counted change there ends the count, and the next change starts from nothing (Maintainer's option (b), "fewer questions"; a wall-clock skew never ends one, a reboot leaves out the time the device was off). A settled point, an operator's act, a web act, a person's act and a fault end no count. No count passes 50 and a quarter of the mount's synced files (at the start of the engine's present run, the largest number the plan may have counted against) without a pause; a file counts when its content leaves a path, per path on the disk and per entry on Hearth, never netted against equal content elsewhere (a move of that very item and a replace that keeps its old content as a conflict copy do not count; a content that goes to the engine's temporary name counts when it leaves it other than back to a real name; the review of 2026-11-28, finding 9; a delete is not cancelled by the same content arriving at another name at a later step, seed 1343; sixty deletes of one content count sixty; the review's finding 15). A confirmation counts only where the device shows a pause when it is given: one given ahead lets nothing through. What it lets go is exactly the plan it approved (the lead's ruling MQ12): each removal or overwrite of an item the pause showed, its entry, content and place unchanged since by anyone but the device's own engine (`approved_loss`, `ApprovalWatch`: on the disk, the content the pause showed where it showed it, followed back through the engine's own moves, with the same synced row, found through the person's moves, and no other writer at its entry since; on Hearth, the content the entry held, no other writer at it since, and the person's disk untouched at its synced row and above; an item with no synced row, by its path and every folder above it on the other side), until the settled point or the device's next confirmation, through any unrelated write, another device's among them. Every other removal or overwrite meanwhile counts afresh, and so does an approved item changed since: an old approval never lets a later burst through (the review of 2026-11-28, finding 7). Each approved item lets one loss go. Only the confirmation of a `mass_change` pause opens an approval: confirming a root or instance pause is an outside event and approves nothing (finding 8). The stand-in and the checker count with one function (`files_changed_at`, `disk_losses`, `hearth_losses`) and the same settings (`CheckConfig::plan_defaults`, `QUIET_DAY_US`), each step at its own time. Which mounts and sides the pause named is read from the counts until a trace carries the pause's crossings (docs/model-needs.md): those the count before the confirmation and the approved plan together take past both thresholds count from the confirmation on, what came afresh since, and every other count runs on with the plan's files and what came afresh in it (the lead, answering the model's question); that is known when the approval ends, so its steps are judged then, each at its own place. And no pause where none is due: a mass-change pause confirmed with no outside event between the pause and its approval's end must name at least one mount and side so read (not judged where one came between, another device's write that changed Hearth among them: seed 7728). | `check_mass_change` |
 
 What a listing explains, and when it is true, is one module
 (`listing`), used by I8, I10 and the version check alike. A reason
@@ -389,7 +389,7 @@ note 27) on a short scenario the unbroken sync passes:
 | deletes 60 files without pausing | mass change |
 | restarts the guard's counts at every settled point (R1W) | mass change |
 | never ends a count after a quiet day (R1 (b)) | mass change (a pause not due) |
-| takes a confirmation given where nothing waits as a standing answer, also across another device's write | mass change |
+| takes a confirmation, also one given where nothing waits, as a standing answer that lets through whatever its engine does until the settled point, not only the items its pause showed (MQ12) | mass change |
 | pauses before any round that deletes or overwrites a file | mass change (a pause not due) |
 | records as synced the content a file held before its person's last edit (MR27's sequel) | I3 (R27) |
 | records a new file's base at its present place after a lost answer, undoing the person's rename | I7 (the exact outcome) |
@@ -596,7 +596,18 @@ approved item whose content or place Hearth or a person changed since:
 that is a new decision, and it counts afresh." And: "'Unchanged' is
 decided per approved item: its entry, with the same content hash and
 the same place as when the pause showed it. An item stays approved
-while all three hold." Not yet in the model (see "What is left").
+while all three hold." Built in `check_mass_change` (`approved_loss`,
+`ApprovalWatch`) and the stand-in. Readings of the model's own, for
+what the ruling does not name, each from a seed of the run on the way:
+"changed since" means changed by anyone but the device's own engine,
+whose steps are the approved plan at work (seed 963: the device sent up
+its person's folder move, then the deletes the plan held); a synced
+row is found through the person's moves on the disk (seed 963 again);
+an item the engine itself moved as the plan asked (Hearth's rename the
+pause already showed) is followed back to where the pause showed it
+(seed 239); and an item with no entry (a file under an ignored name that
+its folder takes along) stays approved while nobody else wrote at its
+path or a folder above it (seed 3183).
 
 ### R1's quiet day (Maintainer, 2026-11-28; the plan at Hearth main 6ed0732a)
 
@@ -673,6 +684,16 @@ ended when the person deleted their file. From then on 3.5's creation
 row applies at the exact name. Make I10 end a listing when its reason
 ends, and add a test both ways." (`touched_listed_items`; regressions
 `sim_seed_43_*`.)
+
+The lead again (2026-11-29), the seed still failing on the simulator:
+"The ruling stands: a name_clash listing ends when its reason does.
+Once the person deleted their Kelvin-sign file, Hearth's `kk` stepping
+aside as a conflict copy is 3.5's creation rule." The simulator's
+engine moved `kk` aside before it sent the delete of the Kelvin-sign
+file; the reason still read Hearth's entry of that file as the clashing
+item. An entry the device synced and its person took off the disk holds
+no name there (`listing::hearth_item_clashes`; regression
+`sim_seed_43_the_clash_ends_at_the_persons_delete_whatever_is_sent_first`).
 
 ### The simulator's E46, MR-E46 (2026-11-28; its quick seed 172)
 
@@ -913,13 +934,6 @@ there. What the model does not cover is said here, so that nobody takes
 the gap for strength.
 
 Of that review's notes these remain:
-
-- MQ12 (above, under R1W) is ruled and not yet built: `check_mass_change`
-  and the stand-in still end an approval at another device's write that
-  changes Hearth (finding 7's rule). The tests it asks for: the approved
-  plan's removals pass after an unrelated write (the simulator's seed
-  61); a burst outside the plan pauses; an approved item edited before
-  its removal counts afresh.
 
 - Note 15: R4's truth reads by `name_key`, the engine's estimate of
   what a volume holds as one (R7). The lead's ruling that a clash only
