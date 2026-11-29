@@ -2203,7 +2203,11 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::SwapInterrupted
         // A folder the disk will not let the engine read: nothing below it
         // can be known either.
-        | ProblemKind::Denied => Below::Everything,
+        | ProblemKind::Denied
+        // The lead's ruling on E49: a folder of the person's own at a
+        // mount's place is left untouched and sends nothing, and the
+        // mount is not made there: neither side's subtree is the other's.
+        | ProblemKind::MountPlaceTaken => Below::Everything,
         ProblemKind::ReadOnly
         | ProblemKind::Quota
         | ProblemKind::Infected
@@ -2467,6 +2471,23 @@ fn listing_untrue(
             f.hearth.is_departed_mount_path(&any_path),
             "no mount that left was at that path",
         ),
+        // The lead's ruling on E49: a mount Hearth has at this path, where
+        // the device holds a folder of the person's own with something in
+        // it (a folder the device knew as that mount's, or an empty one,
+        // becomes its root instead; which folders the device knew is the
+        // engine's record, so only the folder's being there and holding
+        // something is judged here).
+        ProblemKind::MountPlaceTaken => {
+            let holds = local
+                .keys()
+                .any(|path| path != &any_path && within(path, &any_path));
+            untrue(
+                f.hearth.is_mount_path(&any_path)
+                    && matches!(local.get(&any_path), Some(None))
+                    && holds,
+                "no mount is at that path, or no folder of the person's with something in it stands there",
+            )
+        }
         ProblemKind::KeptForIgnored => {
             let (ignore, _) = IgnoreRules::new(&f.cfg.ignore);
             // R21 (d): the folder is kept for an ignored item in it, on

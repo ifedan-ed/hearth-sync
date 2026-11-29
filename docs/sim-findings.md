@@ -31,6 +31,23 @@ The three sets: named 3 of 439 failing, all listed (MR16 1, R21, MQ3);
 quick 2 of 200 (was 9 listed and 5 new: below); determinism 30 seeds,
 none differed. The model judged 120 of the quick set's 200 runs.
 
+- Fixed on core-fix 91a7aaf and b8e0308 (merged with c95ad0a) and off
+  the lists: E48 (quick 185) and E49 (quick 62), their seeds marked so.
+- C2 (the contract, with the lead; changelog (n) asked): may Hearth
+  create a home entry under a name where a mount sits? A share arrives
+  at `Team` while Lap's person makes a private folder `Team` with a file;
+  the engine scans before it reads the feed and sends the folder and its
+  file to home, the simulated Hearth takes both, the person's tree holds
+  two `Team`s and the engine lists them `Stuck`. The lead's reading:
+  Hearth refuses a create, move or copy under a name where a mount sits,
+  409 `exists`, `details.entry` the mount's root; then the engine meets
+  the share and lists the folder `mount_place_taken` (core-fix 81d155f),
+  sending nothing. Listed until (n) has a commit and the simulated Hearth
+  is built from it.
+  `rulings/e49-a-private-folder-at-a-shares-place-is-listed-and-sends-nothing`.
+- The world's listing judge knows `MountPlaceTaken` (core-fix 81d155f):
+  true where Hearth has a mount at the path and the device a folder there
+  holding something; nothing below it is compared.
 - Fixed and off the lists: E47 (quick 111 and its seed, core-fix
   32ebcf1), MR-E41 (quick 43 and `seeds/e41-*`, model-fix 2bbce53), MQ12
   (quick 23, 61, 85, 99, 119, 163, 165: the lead's ruling built on

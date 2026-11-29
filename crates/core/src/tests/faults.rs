@@ -3519,6 +3519,71 @@ fn e38_a_child_missing_when_its_folder_is_retyped_on_the_device_comes_down() {
     }
 }
 
+/// E48 from the simulator (seed e48-a-folder-the-web-retyped-holding-a-
+/// kept-edit-is-stuck), by the E10 and E38 ruling: the device renames the
+/// synced folder `d1` to `f10.txt`, and the web then makes `f10.txt` a
+/// file. The device takes `f10.txt/f7.txt` away for the folder's delete; a
+/// program writes into it under the temporary name, and the examination
+/// puts it back. The folder, holding that edit, stays a folder on both
+/// sides and the edit reaches Hearth; Hearth's file becomes an ordinary
+/// conflict copy beside it. Nothing is `Stuck`.
+#[test]
+fn e48_a_folder_the_web_retyped_holding_a_kept_edit_syncs() {
+    for rules in [VolumeRules::LINUX, VolumeRules::WINDOWS] {
+        let (mut w, mut e) = synced(
+            4801,
+            rules,
+            &[(&["d1", "f6.txt"], b"c5"), (&["d1", "f7.txt"], b"c6")],
+        );
+        w.fs.rename(&["d1"], &["f10.txt"]);
+        e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.remote.read_path(&["f10.txt", "f7.txt"]).as_deref(),
+            Some(&b"c6"[..]),
+            "{rules:?}: the rename reached Hearth"
+        );
+        w.remote.client_delete(&["f10.txt"]);
+        w.remote.client_write(&["f10.txt"], b"c19");
+        // Both children are planned away in one pass; the program writes
+        // into the second one taken away, after the first is gone.
+        e.notify(Event::RemoteHint);
+        let renames = |w: &World| {
+            w.fs.calls
+                .iter()
+                .filter(|c| **c == "rename_noreplace")
+                .count()
+        };
+        let before = renames(&w);
+        for _ in 0..BOUND {
+            if renames(&w) > before {
+                break;
+            }
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        assert_eq!(renames(&w), before + 1, "{rules:?}: the first child went");
+        w.fs.edit_after_call = Some(("rename_noreplace", b"c20".to_vec()));
+        settle(&mut w, &mut e);
+        assert!(w.fs.edit_after_call.is_none(), "{rules:?}: the edit landed");
+        let problems = e.observe().expect("ok").problems;
+        assert!(problems.is_empty(), "{rules:?}: {problems:#?}");
+        assert_converged(&w, &e);
+        let kept: Vec<_> = ["f6.txt", "f7.txt"]
+            .into_iter()
+            .filter_map(|f| w.remote.read_path(&["f10.txt", f]))
+            .collect();
+        assert_eq!(
+            kept,
+            vec![b"c20".to_vec()],
+            "{rules:?}: the kept edit reached Hearth"
+        );
+        let copies = conflict_copies(&w);
+        assert_eq!(copies.len(), 1, "{rules:?}: {copies:?}");
+        assert_eq!(copies.values().next().map(Vec::as_slice), Some(&b"c19"[..]));
+        assert_nothing_lost(&w, &[b"c5", b"c19", b"c20"]);
+    }
+}
+
 /// E43 from the simulator (quick 131): a new file whose content Hearth
 /// holds elsewhere goes up as a server copy (9.6), and meanwhile another
 /// device made a file of that name. The copy is refused 409 `exists`, and

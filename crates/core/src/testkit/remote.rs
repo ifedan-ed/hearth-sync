@@ -110,6 +110,9 @@ pub struct FakeMount {
     /// Its storage is down: reading and writing contents answer 503
     /// `unavailable` naming the mount (section 4, R31).
     pub down: bool,
+    /// The mount's `prompt` in the mounts answer: `always`, or `ask` for an
+    /// outside storage the person chooses to sync (section 4).
+    pub prompt: String,
 }
 
 /// One injected fault for the next request.
@@ -307,6 +310,7 @@ impl FakeRemote {
             versions: true,
             listed: true,
             down: false,
+            prompt: "always".into(),
         });
         self.mounts.len() - 1
     }
@@ -1297,7 +1301,7 @@ impl Remote for FakeRemote {
                 owner_name: m.owner_name.clone(),
                 trash: m.trash,
                 versions: m.versions,
-                prompt: "always".into(),
+                prompt: m.prompt.clone(),
             })
             .collect();
         Ok(Mounts {

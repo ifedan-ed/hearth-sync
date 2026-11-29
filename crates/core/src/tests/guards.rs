@@ -109,6 +109,67 @@ fn another_instance_pauses_and_loses_nothing_when_confirmed() {
     assert!(w.fs.exists(&["a.txt"]) && w.fs.exists(&["local-only.txt"]));
 }
 
+/// An outside storage the mounts answer says to ask about (`prompt: ask`),
+/// with a file in it, under the same mount id on both instances.
+fn add_ask_mount(r: &mut crate::testkit::FakeRemote, file: &[u8]) {
+    let i = r.add_mount("ext:1", "remote", "ext:1", "Ext", "Maintainer");
+    r.mounts[i].prompt = "ask".into();
+    r.mounts[i].trash = false;
+    r.mounts[i].versions = false;
+    r.client_write(&["Ext", "on-hearth.txt"], file);
+}
+
+/// E49 from the simulator (seed e49-an-allowed-outside-mount-is-not-synced-
+/// after-a-rebuilt-instance), by the lead's ruling: the person allowed an
+/// ask mount; Hearth is then rebuilt (a new instance with the same mount
+/// ids, new entries) and the person confirms it. The yes stands: the mount
+/// resyncs without base and ids (R22) with every other selected mount, and
+/// is not asked about again. The choice outlives a restart between the
+/// confirmation and the first mounts answer of the new instance. It was
+/// lost with the old instance's mount rows, and the mount was never synced
+/// again, with no listing and no question.
+#[test]
+fn e49_an_allowed_ask_mount_stays_allowed_across_a_confirmed_new_instance() {
+    let (mut w, mut e) = setup(4901, VolumeRules::LINUX);
+    add_ask_mount(&mut w.remote, b"old instance");
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["Ext", "on-hearth.txt"]), "asked first");
+    e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+        .expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(w.fs.exists(&["Ext", "on-hearth.txt"]));
+    // A rebuilt Hearth: a new instance, the same mounts, new entries.
+    let mut rebuilt = crate::testkit::FakeRemote::new();
+    add_ask_mount(&mut rebuilt, b"new instance");
+    w.remote = crate::testkit::Watched::new(rebuilt);
+    w.remote.instance = "instance-2".into();
+    let mut e2 = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    let r = run_to_idle(&mut e2, &mut w, BOUND).expect("ok");
+    assert!(
+        matches!(r, Settled::Paused(PauseReason::InstanceChanged { .. })),
+        "{r:?}"
+    );
+    e2.confirm_new_instance().expect("ok");
+    let mut e3 = Engine::new(e2.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e3);
+    assert_converged(&w, &e3);
+    let obs = e3.observe().expect("ok");
+    assert!(
+        obs.mounts.iter().any(|m| m.id.0 == "ext:1" && m.selected),
+        "{:#?}",
+        obs.mounts
+    );
+    assert_empty(&obs.problems);
+    // Both contents are kept: the device's as a conflict copy of Hearth's
+    // new file at the same name (no base after the resync).
+    assert_eq!(
+        w.remote.read_path(&["Ext", "on-hearth.txt"]).as_deref(),
+        Some(&b"new instance"[..])
+    );
+    assert_nothing_lost(&w, &[b"old instance", b"new instance"]);
+}
+
 #[test]
 fn a_restored_hearth_new_epoch_uploads_what_it_lacks_and_deletes_nothing() {
     let (mut w, mut e) = synced(74, VolumeRules::LINUX, &[(&["old.txt"], b"old")]);
@@ -336,4 +397,128 @@ fn finding_3_a_missing_item_under_a_replaced_root_is_never_settled_gone() {
             .any(|r| r.starts_with("delete") || r.starts_with("create") || r.starts_with("upload")),
         "{busy:?}"
     );
+}
+
+/// E49's second half: a share (an ordinary mount, `prompt: always`) across
+/// a new instance the person confirmed. The share's folder is still on the
+/// disk with its local picture when the new instance's mounts are read;
+/// it is the new mount's root, and the two contents of one name are kept
+/// (Hearth's file at its name, the device's as a conflict copy). It was a
+/// node of its own: planned as a new folder of the person's own files,
+/// made at the share's place on Hearth, while the share's root waited for
+/// that name, listed `Stuck`.
+#[test]
+fn e49_a_shares_folder_is_its_root_again_after_a_confirmed_new_instance() {
+    let share = |r: &mut crate::testkit::FakeRemote, f: &[u8]| {
+        r.add_mount("share:1", "share", "home:9", "Team", "ada");
+        r.client_write(&["Team", "on-hearth.txt"], f);
+    };
+    let (mut w, mut e) = setup(4902, VolumeRules::LINUX);
+    share(&mut w.remote, b"old instance");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "on-hearth.txt"]));
+    let mut rebuilt = crate::testkit::FakeRemote::new();
+    share(&mut rebuilt, b"new instance");
+    w.remote = crate::testkit::Watched::new(rebuilt);
+    w.remote.instance = "instance-2".into();
+    let mut e2 = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    let r = run_to_idle(&mut e2, &mut w, BOUND).expect("ok");
+    assert!(
+        matches!(r, Settled::Paused(PauseReason::InstanceChanged { .. })),
+        "{r:?}"
+    );
+    e2.confirm_new_instance().expect("ok");
+    settle(&mut w, &mut e2);
+    assert_converged(&w, &e2);
+    assert_empty(&e2.observe().expect("ok").problems);
+    assert_eq!(
+        w.remote.read_path(&["Team", "on-hearth.txt"]).as_deref(),
+        Some(&b"new instance"[..])
+    );
+    assert_eq!(conflict_copies(&w).len(), 1);
+    assert_nothing_lost(&w, &[b"old instance", b"new instance"]);
+}
+
+/// A share's place on the device, `Team`, under the lead's ruling on E49:
+/// a folder there becomes the share's root only when the device's store
+/// knew it as that share's folder, or when it holds nothing the person
+/// made. Hearth adds the share while the device holds `Team` as given.
+fn share_arrives_at_a_folder_of_the_device(
+    seed: u64,
+    mine: &[(&[&str], &[u8])],
+) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    settle(&mut w, &mut e);
+    w.fs.mkdir_all(&["Team"]);
+    for (p, b) in mine {
+        w.fs.write(p, b);
+    }
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote
+        .client_write(&["Team", "shared.txt"], b"shared by ada");
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    (w, e)
+}
+
+/// The ruling's first case: a folder of the person's, with their files in
+/// it, where a share arrives. It is never the share's root: nothing of it
+/// is uploaded (into the share, where others see it, nor anywhere), it is
+/// left untouched, and the share is listed. Once the person moves the
+/// folder away, the share is made at its place.
+#[test]
+fn a_private_folder_where_a_share_arrives_is_listed_and_nothing_is_uploaded() {
+    let (mut w, mut e) =
+        share_arrives_at_a_folder_of_the_device(4903, &[(&["Team", "mine.txt"], b"private")]);
+    let kinds: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert!(
+        kinds.contains(&(crate::tree::ProblemKind::MountPlaceTaken, "Team".into())),
+        "{kinds:?}"
+    );
+    assert!(
+        !w.remote.all_hashes().contains(&Hash::of(b"private")),
+        "nothing of the folder went to Hearth: {:?}",
+        w.remote.files()
+    );
+    assert_eq!(
+        w.fs.user_files().into_iter().collect::<Vec<_>>(),
+        vec![("Team/mine.txt".to_owned(), b"private".to_vec())],
+        "the folder is left as it was"
+    );
+    w.fs.rename(&["Team"], &["Mine"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "shared.txt"]).as_deref(),
+        Some(&b"shared by ada"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Mine", "mine.txt"]).as_deref(),
+        Some(&b"private"[..]),
+        "in the person's own files, not the share"
+    );
+}
+
+/// The ruling's second case: an empty folder where a share arrives is the
+/// share's root, and the share's files come down into it.
+#[test]
+fn an_empty_folder_where_a_share_arrives_is_its_root() {
+    let (w, e) = share_arrives_at_a_folder_of_the_device(4904, &[]);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "shared.txt"]).as_deref(),
+        Some(&b"shared by ada"[..])
+    );
+    assert_eq!(w.remote.files().len(), 1, "{:?}", w.remote.files());
 }
