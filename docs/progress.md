@@ -32,6 +32,16 @@ core-fix 0a9dc8f. Model: model-fix 635ae82.
    with the full check.
 4. tools/__pycache__ untracked and ignored (it was committed once).
 
+The three sets on 802008a: named 3 of 460 failing, all listed (MR16,
+R21, MQ3); quick 0 of 200; determinism 30 seeds, none differed. Power
+cuts that took batches from the database: named 16 in 16 runs (the
+db-cut family), quick 2 in 2 runs. No call crossed the boundary.
+
+Next: engine author 18's grouped flushes; the watch then judges the
+ruled rule (each outside call's own intent row and what its recovery
+needs durable before the call), checked against the plan's I11, not
+the engine's wording; the final sets when both branches are ready.
+
 ## 2026-11-29, afternoon: core-fix 279fb1b merged, the database's power cut, a restore onto a mount's name (sim-fix)
 
 Built against contract (m) at Hearth 8cf3ad8e with changelog (o) (Hearth

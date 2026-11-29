@@ -58,7 +58,8 @@ below.
   Fixed on model-fix 735ee60 (both ends); the scenario and quick 73
   pass and are off the lists.
   `rulings/e49-a-private-folder-at-a-shares-place-is-listed-and-sends-nothing`.
-- E50 (new, engine): a mount moved off a home name at Hearth's start
+- E50 (engine; fixed on core-fix 0a9dc8f, merged at sim-fix 802008a,
+  off the list): a mount moved off a home name at Hearth's start
   (`Team` to `Team (2)`, home's own `Team` now beside it): Lap lists
   `Team` `Stuck` for good, and home's folder never comes down (the
   world's I10 and I8). (o) says a client sees it as any change of a
