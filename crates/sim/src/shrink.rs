@@ -97,6 +97,7 @@ fn names_device(sc: &Scenario, d: &str) -> bool {
         }
         | Op::Fault { device: x, .. }
         | Op::Confirm { device: x }
+        | Op::AllowMount { device: x, .. }
         | Op::Remove { device: x, .. }
         | Op::Expect(
             Expect::Device(x, ..)
@@ -207,5 +208,21 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains('\u{e9}'), "{text}");
+    }
+
+    /// A device whose only op is its person's `allow-mount` is named by
+    /// it and kept (quick seed 30 on sim-fix after the generator made
+    /// outside mounts: a candidate without the device panicked the run).
+    #[test]
+    fn a_device_named_by_allow_mount_alone_stays() {
+        let s = Scenario::parse(
+            "hearth-sync-scenario 2\nseed 0\ndevice \"Lap\" ext4 +0\ndevice \"Work\" ext4 +0\n\
+             mount \"Ext\" kind=external trash=no versions=no perms=31 at-start=yes\n---\n\
+             settle\n\"Lap\" create \"a\" c1\n\"Work\" allow-mount \"Ext\"\nsettle\n",
+        )
+        .expect("parses");
+        let small = shrink(&s, |c| c.ops.len() == s.ops.len(), 50);
+        let names: Vec<&str> = small.devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Lap", "Work"], "Work is named by its allow-mount");
     }
 }
