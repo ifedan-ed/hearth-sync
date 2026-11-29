@@ -178,6 +178,7 @@ impl<'a> Reason<'a> {
                 | Reason::Refused(_)
                 | Reason::NoTrash
                 | Reason::SwapInterrupted
+                | Reason::MountPlaceTaken
         )
     }
 
@@ -804,26 +805,7 @@ fn device_listing_is_true(
         // the mount's root), or it is empty, or it holds only names
         // outside sync. Otherwise it is listed so. A mount that left
         // takes the folder instead (R6: `no_longer_shared`).
-        Reason::MountPlaceTaken => {
-            let key = crate::check::side_key(Some(facts.volume), path);
-            let mount =
-                facts.server.mounts.keys().find(|m| {
-                    !m.is_empty() && crate::check::side_key(Some(facts.volume), m) == key
-                });
-            let known = mount.is_some_and(|m| {
-                facts.device.synced.id_at(&nfc_path(path)).is_some()
-                    && facts.device.synced.id_at(&nfc_path(path)) == facts.server.tree.id_at(m)
-            });
-            let own_content = facts.device.tree.entries.keys().any(|q| {
-                q != path
-                    && is_within(q, path)
-                    && !crate::check::outside_sync(&facts.device.tree, q, facts.volume)
-            });
-            here.is_folder()
-                && mount.is_some_and(|m| !facts.history.left.contains(m))
-                && !known
-                && own_content
-        }
+        Reason::MountPlaceTaken => here.is_folder() && place_taken(path, facts).is_some(),
         // R6: the folder of a mount that left, at the mount's own path,
         // while that mount is gone.
         Reason::NoLongerShared => {
@@ -997,6 +979,35 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
     !still && !kept
 }
 
+/// The lead's ruling of 2026-11-29 (`mount_place_taken`): the present
+/// mount (its path on Hearth) whose place the device's folder at `path`
+/// takes. A folder at a mount's place becomes the mount's root only if
+/// the device knew it as that mount's folder before (its synced row there
+/// names the mount's root), or it is empty, or it holds only names
+/// outside sync; otherwise it takes the place. A mount that left takes
+/// its folder instead (R6: `no_longer_shared`).
+fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
+    let key = crate::check::side_key(Some(facts.volume), path);
+    let mount = facts
+        .server
+        .mounts
+        .keys()
+        .find(|m| !m.is_empty() && crate::check::side_key(Some(facts.volume), m) == key)?;
+    let row = facts.device.synced.id_at(&nfc_path(path));
+    let known = row.is_some() && row == facts.server.tree.id_at(mount);
+    let own_content = facts.device.tree.entries.keys().any(|q| {
+        q != path
+            && is_within(q, path)
+            && !crate::check::outside_sync(&facts.device.tree, q, facts.volume)
+    });
+    let folder = facts
+        .device
+        .tree
+        .get(path)
+        .is_some_and(crate::tree::Kind::is_folder);
+    (folder && !facts.history.left.contains(mount) && !known && own_content).then_some(mount)
+}
+
 /// The truth of a Hearth item's listing.
 fn hearth_listing_is_true(
     path: &str,
@@ -1044,6 +1055,17 @@ fn hearth_listing_is_true(
             .history
             .listed_in_use(facts.device_name, &all.to_device(path)),
         Reason::Refused(code) => facts.history.refuses(path, code),
+        // The mount's root that waits for the device's folder at its
+        // place (the engine lists both ends; the lead's ruling of
+        // 2026-11-29).
+        Reason::MountPlaceTaken => {
+            there.is_folder()
+                && facts.device.tree.entries.keys().any(|q| {
+                    crate::check::side_key(Some(facts.volume), q)
+                        == crate::check::side_key(Some(facts.volume), path)
+                        && place_taken(q, facts).is_some_and(|m| *m == nfc_path(path))
+                })
+        }
         // Hearth's end of a pair whose reason is on the device's side
         // (its own listing, or a folder above it whose name Hearth
         // refuses: the review's finding 19).
@@ -1107,7 +1129,6 @@ fn hearth_listing_is_true(
         | Reason::ReadOnlyCreate
         | Reason::ReadOnlyMove
         | Reason::NoLongerShared
-        | Reason::MountPlaceTaken
         | Reason::KeptForIgnored
         | Reason::Recovered
         | Reason::Transient

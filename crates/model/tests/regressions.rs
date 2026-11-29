@@ -8272,6 +8272,18 @@ fn ruling_mount_place_taken_an_empty_or_ignored_only_folder_becomes_the_root() {
             "{}",
             all_found(&wrong)
         );
+        // And Hearth's end, the mount's root, listed so: untrue too.
+        let wrong = last_settled_changed(&sc, |s| {
+            s.devices.get_mut("Lap").expect("device").listed.insert(
+                hearth_sync_model::trace::ListedAt::Hearth("Team".into()),
+                "mount_place_taken".into(),
+            );
+        });
+        assert!(
+            reported(&wrong, Guarantee::I10, "true of this item"),
+            "{}",
+            all_found(&wrong)
+        );
     }
 }
 
@@ -8419,6 +8431,13 @@ settle
             .get(&hearth_sync_model::trace::ListedAt::Device("Team".into()))
             .map(String::as_str),
         Some("mount_place_taken")
+    );
+    assert_eq!(
+        lap.listed
+            .get(&hearth_sync_model::trace::ListedAt::Hearth("Team".into()))
+            .map(String::as_str),
+        Some("mount_place_taken"),
+        "both ends are listed"
     );
     assert_eq!(
         lap.tree.hash_at("Team/mine.txt").map(String::as_str),
