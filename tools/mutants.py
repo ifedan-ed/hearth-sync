@@ -69,9 +69,17 @@ MUTANTS = {
                 "                if true || is_synced || old_hash == new_hash {\n                    return self.download_take_away(")],
     ),
     "missing-root-as-empty": (
-        "a sync root that cannot be listed is read as a folder whose contents were deleted",
+        "a sync root that cannot be listed is read as a folder whose contents were deleted, and the settle of missing items does not look at the root first",
         ["I6"],
-        [ROOT_AS_EMPTY],
+        # Two guards of one fault since core-fix 5a5cc69 (review
+        # 2026-11-29, finding 3): the scan's reading alone is undone by
+        # `settle_missing`'s look at the root, and the run on 22291db found
+        # the scan's half alone harms nothing (every judge passes). The
+        # defect is both halves; `no-root-guard` is the root check gone
+        # everywhere.
+        [ROOT_AS_EMPTY,
+         (SCAN, "        if !self.root_is_ours(env)? {\n            return Ok(true);\n        }\n        let mut batch = Vec::new();\n        let mut removed = BTreeSet::new();",
+                "        let mut batch = Vec::new();\n        let mut removed = BTreeSet::new();")],
     ),
     "no-root-guard": (
         "as missing-root-as-empty, and the check of the root's marker and volume always says the root is ours",
