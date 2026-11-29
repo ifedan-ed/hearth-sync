@@ -581,3 +581,32 @@ fn note_39_a_folder_learnt_from_a_refusal_across_mounts_is_listed() {
     );
     assert!(w.fs.trash.is_empty(), "nothing taken for deleted");
 }
+
+/// Review 2026-11-29 finding 11 (changelog (m), contract 8.1, 18.7): each
+/// storage has its own epoch, and a write is refused 412 `epoch` when any
+/// epoch it names is not that storage's present one. The device moves a
+/// file from its home into a share on another storage, planned on both
+/// mounts; the share's storage alone is restored before the move is sent.
+/// The move names the share's past epoch and is refused, though it names
+/// home's present one too, and the share is resynced; the file ends at one
+/// place and nothing is lost. A fake with one epoch for every storage took
+/// the move, since it named one present epoch.
+#[test]
+fn e30_a_move_into_a_share_restored_alone_is_refused_for_its_epoch() {
+    let (mut w, mut e) = setup(3011, VolumeRules::LINUX);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["a.txt"], b"a");
+    w.remote.client_write(&["Team", "t.txt"], b"t");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.rename(&["a.txt"], &["Team", "a.txt"]);
+    e.notify(Event::WatcherOverflow);
+    step_until_planned(&mut w, &mut e, OpKind::MoveRemote);
+    w.remote.new_storage_epoch("home:9", "r2");
+    settle(&mut w, &mut e);
+    let (_, refused) = w.remote.epoch_refusals();
+    assert!(refused >= 1, "{:?}", w.remote.write_epochs);
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"a", b"t"]);
+}

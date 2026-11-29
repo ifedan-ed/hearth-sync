@@ -133,8 +133,11 @@ pub enum Fault {
 pub struct FakeRemote {
     /// The instance id it answers with.
     pub instance: String,
-    /// The restore epoch of every storage (a restore renews all: 6.8).
+    /// The restore epoch of the home mount's storage, and the root of every
+    /// other storage's (`epoch_of`): a restore renews all at once (6.8).
     pub epoch: String,
+    /// Storages restored alone (`new_storage_epoch`), with their epochs.
+    storage_epochs: BTreeMap<String, String>,
     entries: BTreeMap<u64, FEntry>,
     /// Hearth's trash: what each trashed entry took with it, by its id.
     bin: BTreeMap<u64, Vec<FEntry>>,
@@ -222,6 +225,7 @@ impl FakeRemote {
         let mut r = FakeRemote {
             instance: "instance-1".into(),
             epoch: "e1".into(),
+            storage_epochs: BTreeMap::new(),
             entries: BTreeMap::new(),
             bin: BTreeMap::new(),
             placed: BTreeMap::new(),
@@ -502,10 +506,32 @@ impl FakeRemote {
         }
     }
 
+    /// The present epoch of one storage (section 4's `epoch`). Each storage
+    /// has its own, given to no other (6.8): the home mount's storage has
+    /// `self.epoch`, any other `self.epoch` with its name, unless it was
+    /// restored alone.
+    fn epoch_of(&self, storage: &str) -> String {
+        if let Some(e) = self.storage_epochs.get(storage) {
+            return e.clone();
+        }
+        if self.mounts.first().is_some_and(|m| m.storage == storage) {
+            self.epoch.clone()
+        } else {
+            format!("{}~{storage}", self.epoch)
+        }
+    }
+
+    /// The present epoch of a mount's storage.
+    fn mount_epoch(&self, mount: usize) -> String {
+        self.epoch_of(&self.mounts[mount].storage)
+    }
+
     /// Judges a write's epochs (8.1), first among its conditions: every
-    /// storage of this fake has the one epoch `self.epoch`, so a write
-    /// holds when it names it. Recorded in `write_epochs`, with " 412" or
-    /// " 428" after the name when refused.
+    /// epoch it names must be the present epoch of a storage (changelog
+    /// (m): an epoch is given to no other storage, so one that is no
+    /// storage's present epoch is a past one), else 412 `epoch`. Recorded
+    /// in `write_epochs`, with " 412" or " 428" after the name when
+    /// refused.
     fn judge_epochs(&mut self, name: &str, epochs: &Epochs) -> RemoteResult<()> {
         if epochs.is_empty() {
             if self.epochs_sent {
@@ -524,7 +550,12 @@ impl FakeRemote {
             return Ok(());
         }
         self.epochs_sent = true;
-        if !epochs.contains(&self.epoch) {
+        let present: BTreeSet<String> = self
+            .mounts
+            .iter()
+            .map(|m| self.epoch_of(&m.storage))
+            .collect();
+        if !epochs.as_slice().iter().all(|e| present.contains(e)) {
             self.write_epochs
                 .push((format!("{name} 412"), epochs.clone()));
             return Err(api(412, "epoch", Details::default()));
@@ -780,7 +811,7 @@ impl FakeRemote {
         if id != m.id {
             return Err(invalid());
         }
-        if epoch != self.epoch {
+        if epoch != self.epoch_of(&m.storage) {
             return Err(expired("epoch"));
         }
         let st = self.storages.get(&m.storage).cloned().unwrap_or_default();
@@ -796,20 +827,29 @@ impl FakeRemote {
     /// The mounts tag: derived from the answer (section 4), so it changes
     /// whenever a mount appears, leaves, moves, or changes rights or epoch.
     fn tag(&self) -> String {
-        let mut t = format!("m-{}", self.epoch);
+        let mut t = String::from("m");
         for m in self.mounts.iter().filter(|m| m.listed) {
             // Writing into a `String` cannot fail.
             let _ = write!(
                 t,
-                "-{}:{}:{}:{}:{}",
-                m.id, m.storage, m.root, m.path, m.perms
+                "-{}:{}:{}:{}:{}:{}",
+                m.id,
+                m.storage,
+                self.epoch_of(&m.storage),
+                m.root,
+                m.path,
+                m.perms
             );
         }
         t
     }
 
     fn cursor(&self, mount: usize, seq: u64) -> Cursor {
-        Cursor(format!("c{}|{}|{seq}", self.epoch, self.mounts[mount].id))
+        Cursor(format!(
+            "c{}|{}|{seq}",
+            self.mount_epoch(mount),
+            self.mounts[mount].id
+        ))
     }
 
     // ----- what another device or the web app does -----
@@ -1143,6 +1183,16 @@ impl FakeRemote {
     /// epoch (every cursor is then expired with reason `epoch`).
     pub fn new_epoch(&mut self, epoch: &str) {
         self.epoch = epoch.into();
+        self.storage_epochs.clear();
+    }
+
+    /// One storage restored alone, with a new epoch of its own: its
+    /// mounts' cursors expire with reason `epoch`, and a write naming its
+    /// old epoch is refused 412 `epoch` (8.1, changelog (m)), while every
+    /// other storage keeps its epoch. A real restore renews all at once
+    /// (6.8); this is the test of the per-storage rule.
+    pub fn new_storage_epoch(&mut self, storage: &str, epoch: &str) {
+        self.storage_epochs.insert(storage.into(), epoch.into());
     }
 
     /// Hearth holds the device to `X-Hearth-Epoch` as if it had sent it
@@ -1238,7 +1288,7 @@ impl Remote for FakeRemote {
                 id: MountId(m.id.clone()),
                 kind: m.kind.clone(),
                 storage: m.storage.clone(),
-                epoch: self.epoch.clone(),
+                epoch: self.epoch_of(&m.storage),
                 root: Self::rid(m.root),
                 root_type: "folder".into(),
                 path: m.path.clone(),
@@ -1314,7 +1364,7 @@ impl Remote for FakeRemote {
         // F11: with `more: false` the cursor stands at the storage's head.
         let cursor_seq = if more { last } else { st.seq };
         Ok(ChangesPage {
-            epoch: self.epoch.clone(),
+            epoch: self.mount_epoch(m),
             changes: out,
             cursor: self.cursor(m, cursor_seq),
             more,
@@ -1374,7 +1424,7 @@ impl Remote for FakeRemote {
             .collect();
         let next = (ids.len() > limit).then(|| format!("p{}:{cur}", ids[limit - 1]));
         Ok(TreePage {
-            epoch: self.epoch.clone(),
+            epoch: self.mount_epoch(m),
             root_size: Some(root_size),
             entries: slice,
             page: next,
