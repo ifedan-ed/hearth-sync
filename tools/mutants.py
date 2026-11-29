@@ -85,8 +85,8 @@ MUTANTS = {
     "blind-retry-after-412": (
         "a replace refused 412 is sent again at once with the etag the refusal carried (R27)",
         ["I3"],
-        [(EXEC, "                env.remote\n                    .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)\n            }\n        };",
-                "                match env.remote.replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs) {\n                    Err(e) if e.code() == Some(&ErrorCode::Precondition) => {\n                        match e.entry().and_then(|x| x.etag.clone()) {\n                            Some(etag) => env.remote.replace_content(\n                                &r.id,\n                                &FileCondition::IfMatch(etag),\n                                &body,\n                                expect,\n                                mtime_us,\n                                &epochs,\n                            ),\n                            None => Err(e),\n                        }\n                    }\n                    other => other,\n                }\n            }\n        };")],
+        [(EXEC, "            env.remote\n                .replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs)\n        };",
+                "            match env.remote.replace_content(&r.id, &cond, &body, expect, mtime_us, &epochs) {\n                Err(e) if e.code() == Some(&ErrorCode::Precondition) => {\n                    match e.entry().and_then(|x| x.etag.clone()) {\n                        Some(etag) => env.remote.replace_content(\n                            &r.id,\n                            &FileCondition::IfMatch(etag),\n                            &body,\n                            expect,\n                            mtime_us,\n                            &epochs,\n                        ),\n                        None => Err(e),\n                    }\n                }\n                other => other,\n            }\n        };")],
     ),
     "synced-from-the-feed": (
         "what Hearth reports for a file is taken as the synced content without a download (R27, second rule)",
