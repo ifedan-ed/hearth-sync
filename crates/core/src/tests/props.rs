@@ -1211,3 +1211,87 @@ fn regression_a_folder_moved_here_onto_a_name_hearth_moved_a_folder_to() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// Regressions, shrunk from all five random-run properties at 20,000
+/// cases (2026-11-30, later), with the witness counting a base's place on
+/// the disk at or under it: a call under a folder whose base, in a
+/// pending batch, held the folder's old name (a folder renamed aside as a
+/// conflict copy, a folder Hearth deleted and made again) was taken for a
+/// call that depends on that batch. The engine counts a base's place as a
+/// folder's node and a name (`durable::places_of`), and what lies under a
+/// place by the node of the folder holding it now; the witness now counts
+/// a base's place exactly (review 2026-11-30 delta, G2).
+#[test]
+fn regression_a_call_under_a_folder_whose_old_name_a_pending_base_held() {
+    let cases: [(&str, Result<(), TestCaseError>); 5] = [
+        (
+            "converge",
+            random_case(
+                VolumeRules::LINUX,
+                13_100_899_336_325_521_900,
+                &[Change::Write(2, 1, 0), Change::Write(0, 1, 0)],
+                &[
+                    Change::DeleteFolder(2),
+                    Change::Write(1, 1, 0),
+                    Change::Write(2, 0, 0),
+                ],
+                None,
+            ),
+        ),
+        (
+            "during a sync",
+            midway_case(
+                VolumeRules::LINUX,
+                11_916_716_275_316_749_659,
+                &[
+                    Change::Write(1, 1, 0),
+                    Change::Write(1, 0, 0),
+                    Change::Write(0, 1, 0),
+                    Change::Write(2, 0, 0),
+                ],
+                &[
+                    Change::Write(2, 1, 0),
+                    Change::DeleteFolder(0),
+                    Change::Write(0, 0, 0),
+                ],
+                &[Change::Write(0, 1, 0)],
+                15,
+            ),
+        ),
+        (
+            "case-insensitive",
+            random_case(
+                VolumeRules::WINDOWS,
+                7_879_489_523_292_986_248,
+                &[Change::MoveFolder(0, 1), Change::Delete(0, 0)],
+                &[Change::DeleteFolder(0), Change::Write(0, 0, 0)],
+                None,
+            ),
+        ),
+        (
+            "ignored name and a share",
+            mixed_case(
+                4_654_109_470_741_115_446,
+                &[Change::Write(1, 1, 0)],
+                &[
+                    Change::Write(2, 0, 0),
+                    Change::DeleteFolder(1),
+                    Change::Write(1, 0, 0),
+                ],
+                None,
+            ),
+        ),
+        (
+            "power cuts",
+            power_cut_case(
+                3_983_574_577_351_450_994,
+                &[Change::MoveFolder(0, 1)],
+                &[Change::DeleteFolder(0), Change::Write(0, 0, 0)],
+                &[(1, 0)],
+            ),
+        ),
+    ];
+    for (what, r) in cases {
+        assert!(r.is_ok(), "{what}: {r:?}");
+    }
+}

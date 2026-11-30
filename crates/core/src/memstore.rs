@@ -235,7 +235,7 @@ impl MemStore {
                 {
                     let mut p = folder.0;
                     p.push(LocalName(s.name.as_bytes().to_vec()));
-                    t.paths.insert(p);
+                    t.base_places.insert(p);
                 }
             }
         }

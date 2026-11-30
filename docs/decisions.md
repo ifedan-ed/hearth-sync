@@ -14,7 +14,14 @@ Choices with lasting effect, and why. Newest first.
   Each node is planned again from the listing, as after a restart.
 - G2, the lead's ruling (the stricter way): the witness names a base's
   place on the disk too (the base's folder's path and its name), as the
-  engine's rule counts it (`durable::places_of`). A download's rename
+  engine's rule counts it (`durable::places_of`): exactly, never what is
+  under it. What lies under a folder's old place is under whichever
+  folder holds that place now, which the engine counts by its node; the
+  first form, "at or under", failed all five random-run properties at
+  20,000 cases on calls under a folder made again at a name whose old
+  holder's base was pending (kept as
+  `regression_a_call_under_a_folder_whose_old_name_a_pending_base_held`).
+  A download's rename
   into such a name always follows its own `Swapping` row's flush, so the
   scene that reaches it is an upload's chunk read at a name whose other
   holder is a base alone (`review4_g2_...`).

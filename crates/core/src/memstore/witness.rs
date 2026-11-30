@@ -5,9 +5,9 @@
 //! (the planner's dirty marks, waits and listings too, as the engine's
 //! rule counts them: review 2026-11-29 delta, F2), described as the
 //! outside names it: the local paths of the nodes it wrote (as they were
-//! before the batch and after it), the paths their bases hold on the disk
-//! (the base's folder's path and its name: a node the person removed holds
-//! its name by its base alone, review 2026-11-30 delta, G2), their entries
+//! before the batch and after it), the places their bases hold on the
+//! disk (the base's folder's path and its name: a node the person removed
+//! holds its name by its base alone, review 2026-11-30 delta, G2), their entries
 //! on Hearth, and their places there (a folder's entry and a name); a
 //! download's own temporary file; or that it wrote more than single
 //! items. The test kit's disk and
@@ -24,7 +24,8 @@
 //! - With batches pending: never when one of them wrote more than single
 //!   items, never a call that moves or removes a folder, never a change
 //!   that names nothing (a marker, an acknowledgement); otherwise only a
-//!   call none of whose paths lies at or under a pending path, that
+//!   call none of whose paths lies at or under a pending path, or is a
+//!   pending base's place, that
 //!   changes nothing above one (a disk call), and that names no pending
 //!   entry and no pending place (a Hearth call, whose entries come with
 //!   the folders above them).
@@ -52,9 +53,16 @@ pub(super) struct Touched {
     /// More than single items (meta values, mounts, selection, listings,
     /// counts), or an operation the store does not know.
     pub(super) wide: bool,
-    /// The local paths of the nodes written, and the paths their bases
-    /// hold, as disk names.
+    /// The local paths of the nodes written, as disk names: a call at or
+    /// under one waits.
     pub(super) paths: BTreeSet<Vec<LocalName>>,
+    /// The places their bases hold on the disk (the base's folder's path
+    /// and its name): a call at exactly one waits. Only exactly, as the
+    /// engine's rule counts a base's place (`durable::places_of`, a
+    /// folder's node and a name); what is under a folder's old place is
+    /// under whichever folder holds that place now, which the engine
+    /// counts by its node (review 2026-11-30 delta, G2).
+    pub(super) base_places: BTreeSet<Vec<LocalName>>,
     /// Their entries on Hearth.
     pub(super) ids: BTreeSet<RemoteId>,
     /// Their places on Hearth: the folder's entry and the name.
@@ -66,6 +74,7 @@ impl Touched {
     pub(super) fn extend(&mut self, other: Touched) {
         self.wide |= other.wide;
         self.paths.extend(other.paths);
+        self.base_places.extend(other.base_places);
         self.ids.extend(other.ids);
         self.places.extend(other.places);
     }
@@ -190,6 +199,10 @@ impl DurabilityWitness {
                 .paths
                 .iter()
                 .any(|q| at_or_under(&p.0, q, key) || (call.changes && at_or_under(q, &p.0, key)))
+                || w.pending
+                    .base_places
+                    .iter()
+                    .any(|q| q.len() == p.0.len() && at_or_under(&p.0, q, key))
         })
     }
 
