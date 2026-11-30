@@ -417,9 +417,10 @@ impl<S: Store> Engine<S> {
     /// A transfer's footprint, from the pictures as they are now: none
     /// when its node is a folder in any picture, or the footprint is too
     /// large to be worth reading. Its own places are those its pictures
-    /// and base hold (`places_of`), and its place on Hearth also as the
-    /// disk names it (the folder's node), since a pending item's base or
-    /// local picture names that place by the folder's node.
+    /// and base hold (`places_of`); the place it goes to is named both on
+    /// the disk (the folder's node) and on Hearth (the folder's entry), so
+    /// a pending item's local picture or base at that place, which names
+    /// it by the folder's node, meets it too.
     fn footprint(&mut self, op: &OpRow) -> EngineResult<Option<Footprint>> {
         let Some(rec) = self.store.node(op.node)? else {
             return Ok(None);
@@ -436,19 +437,13 @@ impl<S: Store> Engine<S> {
         let mut folders: Vec<NodeId> = Vec::new();
         folders.extend(rec.local.as_ref().and_then(|l| l.parent));
         folders.extend(rec.synced.as_ref().and_then(|s| s.parent));
-        let mut own: Vec<Place> = self.places_of(&rec);
-        if let Some(r) = rec.remote.as_ref()
-            && let Some(p) = r.parent.as_ref()
-        {
-            let folder = match self.durability.chain_entries.get(p) {
-                Some(f) => Some(*f),
-                None => self.store.node_by_remote(p)?,
-            };
-            if let Some(f) = folder {
-                folders.push(f);
-                own.push(Place::Disk(f, key_of_str(&r.name, &self.cfg.volume)));
+        if let Some(p) = rec.remote.as_ref().and_then(|r| r.parent.as_ref()) {
+            match self.durability.chain_entries.get(p) {
+                Some(f) => folders.push(*f),
+                None => folders.extend(self.store.node_by_remote(p)?),
             }
         }
+        let own: Vec<Place> = self.places_of(&rec);
         folders.extend(op.target_parent);
         let mut places: BTreeSet<Place> = own.iter().cloned().collect();
         for f in folders {
@@ -542,16 +537,16 @@ impl<S: Store> Engine<S> {
 mod tests {
     //! The rule's conditions one by one, on a small tree: the root (1), a
     //! folder `d` (2) in it, files `a.txt` (3) and `old.txt` (4) in `d`,
-    //! and a file of Hearth's (5) that a download brings into `d` as
-    //! `new.txt`.
+    //! a file of Hearth's (5) that a download brings into `d` as
+    //! `new.txt`, and two nodes (6, 7) a test gives pictures.
 
     use super::super::Engine;
     use crate::config::Config;
-    use crate::ids::{FileId, Kind, MountId, NodeId, OpId};
+    use crate::ids::{FileId, Kind, MountId, NodeId, OpId, RemoteId};
     use crate::memstore::MemStore;
     use crate::names::{LocalName, NameKey, VolumeRules};
     use crate::store::{MetaKey, Store, Write};
-    use crate::tree::{LocalRow, OpKind, OpRow, OpState};
+    use crate::tree::{Crypt, LocalRow, OpKind, OpRow, OpState, RemoteRow, RowSource};
 
     fn local(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> Write {
         Write::PutLocal(LocalRow {
@@ -594,7 +589,7 @@ mod tests {
     fn engine(op: &OpRow) -> Engine<MemStore> {
         let mut store = MemStore::new();
         let mut b = Vec::new();
-        for n in 1..=5 {
+        for n in 1..=7 {
             b.push(Write::PutNode(NodeId(n), MountId("home".into())));
         }
         b.push(local(1, None, "", Kind::Folder));
@@ -661,6 +656,90 @@ mod tests {
         ));
     }
 
+    /// A Hearth picture of node `n` in the folder entry `parent`.
+    fn remote(n: u64, parent: Option<&str>, name: &str, kind: Kind) -> Write {
+        Write::PutRemote(RemoteRow {
+            node: NodeId(n),
+            id: RemoteId(format!("e{n}")),
+            mount: MountId("home".into()),
+            parent: parent.map(|p| RemoteId(p.into())),
+            name: name.into(),
+            kind,
+            size: 0,
+            mtime_us: 0,
+            etag: None,
+            hash: None,
+            exec: false,
+            seq: 1,
+            crypt: Crypt::None,
+            departed: None,
+            listed: 0,
+            source: RowSource::Feed,
+        })
+    }
+
+    #[test]
+    fn an_upload_waits_for_a_batch_that_gives_its_place_on_hearth() {
+        // `d` is on Hearth as `e2`; the person's new `new.txt` (6) goes up
+        // into it. Another item (7), a file only Hearth has, is given the
+        // place `new.txt` in `e2`: only the Hearth place meets it (it has
+        // no local picture, so no place on the disk).
+        let mut op = download(6, "new.txt");
+        op.kind = OpKind::UploadNew;
+        let mut e = engine(&op);
+        e.apply_batch(vec![
+            local(6, Some(2), "new.txt", Kind::File),
+            remote(2, Some("e1"), "d", Kind::Folder),
+        ])
+        .expect("applies");
+        e.make_durable().expect("flushes");
+        e.apply_batch(vec![remote(7, Some("e2"), "new.txt", Kind::File)])
+            .expect("applies");
+        e.begin_step(&op);
+        assert!(!e.step_goes_ahead().expect("reads"));
+        e.end_step();
+        // The same file given another name goes ahead.
+        let mut e = engine(&op);
+        e.apply_batch(vec![
+            local(6, Some(2), "new.txt", Kind::File),
+            remote(2, Some("e1"), "d", Kind::Folder),
+        ])
+        .expect("applies");
+        e.make_durable().expect("flushes");
+        e.apply_batch(vec![remote(7, Some("e2"), "other.txt", Kind::File)])
+            .expect("applies");
+        e.begin_step(&op);
+        assert!(e.step_goes_ahead().expect("reads"));
+        e.end_step();
+    }
+
+    #[test]
+    fn a_transfer_waits_for_a_wait_or_a_listing_on_an_item_at_its_place() {
+        // The person's own `new.txt` (6) stands where the download goes;
+        // a batch that only parks it (a wait) or lists it still meets the
+        // download's place: the rule counts every row (F2).
+        let op = download(5, "new.txt");
+        let mut e = engine(&op);
+        e.apply_batch(vec![local(6, Some(2), "new.txt", Kind::File)])
+            .expect("applies");
+        e.make_durable().expect("flushes");
+        e.apply_batch(vec![Write::Wait(NodeId(6), NodeId(5))])
+            .expect("applies");
+        e.begin_step(&op);
+        assert!(!e.step_goes_ahead().expect("reads"));
+        e.end_step();
+    }
+
+    #[test]
+    fn an_aborting_transfer_goes_ahead_of_nothing() {
+        // F1: an abort names the session's target as it was, which the
+        // pictures may no longer show.
+        let mut op = download(5, "new.txt");
+        op.kind = OpKind::Upload;
+        op.state = OpState::Aborting;
+        assert!(!goes_ahead(&op, vec![Write::MarkDirty(NodeId(3))]));
+    }
+
     #[test]
     fn a_chain_is_read_again_after_a_folder_moves() {
         // The footprint is read (and `d`'s chain kept), then `d` moves into
@@ -674,7 +753,6 @@ mod tests {
         assert!(e.step_goes_ahead().expect("reads"));
         e.end_step();
         e.apply_batch(vec![
-            Write::PutNode(NodeId(6), MountId("home".into())),
             local(6, Some(1), "e", Kind::Folder),
             local(2, Some(6), "d", Kind::Folder),
         ])

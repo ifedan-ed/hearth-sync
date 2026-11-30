@@ -264,3 +264,213 @@ fn review_an_idle_engine_has_nothing_to_lose() {
     assert_empty(&writes);
     assert_converged(&w, &e);
 }
+
+/// A world whose settings make a transfer one of many steps (a download
+/// of 64 bytes in ranges of 4, an upload of 16 KiB in chunks of 1 KiB,
+/// the fake Hearth's least), synced with a folder `d`, over a store whose
+/// durability the disk and Hearth check.
+fn small_steps(seed: u64) -> (World, Engine<MemStore>) {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.range_size = 4;
+    cfg.small_file_max = 8;
+    cfg.chunk_size = 1 << 10;
+    let mut w = World::new(seed, VolumeRules::LINUX);
+    let store = new_store(&mut w);
+    w.remote.client_write(&["d", "keep.txt"], b"k");
+    let mut e = Engine::new(store, cfg).expect("ok");
+    settle(&mut w, &mut e);
+    (w, e)
+}
+
+/// Whether an operation of this kind is in flight in a state past its
+/// first step (its own rows durable by then, so its later steps may go
+/// ahead of other items' batches).
+fn in_flight(e: &Engine<MemStore>, kind: OpKind) -> bool {
+    e.store()
+        .ops()
+        .expect("ok")
+        .iter()
+        .any(|o| o.kind == kind && o.state >= OpState::Transferring && o.state < OpState::Aborting)
+}
+
+/// Runs `start` (which begins a transfer of `kind`), then, at each of the
+/// first `tries` offsets in turn (a fresh world each time), `k` steps into
+/// the transfer, does `meanwhile` to the world, and settles. The witness
+/// fails the run if a call of the transfer goes ahead of a batch it
+/// depends on; the engine must flush first. Returns how many runs met the
+/// transfer still in flight when `meanwhile` happened.
+fn at_each_offset(
+    seed: u64,
+    tries: u64,
+    kind: OpKind,
+    start: impl Fn(&mut World, &mut Engine<MemStore>),
+    meanwhile: impl Fn(&mut World, &mut Engine<MemStore>),
+) -> usize {
+    let mut hits = 0;
+    for k in 0..tries {
+        let (mut w, mut e) = small_steps(seed + k);
+        start(&mut w, &mut e);
+        let mut offset = 0;
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            assert!(steps < BOUND, "the transfer was not reached");
+            if in_flight(&e, kind) {
+                if offset == k {
+                    break;
+                }
+                offset += 1;
+            } else if offset > 0 {
+                // Done before the k-th offset: the later offsets add
+                // nothing.
+                return hits;
+            }
+            if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+            }
+        }
+        meanwhile(&mut w, &mut e);
+        // The batch that records what happened is committed by the steps
+        // that follow; the transfer's next call must not go ahead of it.
+        let mut more = 0;
+        while in_flight(&e, kind) && more < 200 {
+            more += 1;
+            if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+            }
+        }
+        hits += 1;
+        settle(&mut w, &mut e);
+    }
+    hits
+}
+
+/// F4, the disk's place a download goes to: while Hearth's new `d/n.bin`
+/// downloads, the person makes a file of that name, and a batch takes
+/// the place for it. The download's look at its target (its swap) must
+/// not go ahead of that batch (D3, D11).
+#[test]
+fn review_a_download_waits_for_a_batch_that_takes_its_place() {
+    let hits = at_each_offset(
+        9240,
+        24,
+        OpKind::Download,
+        |w, e| {
+            w.remote.client_write(&["d", "n.bin"], &[b'h'; 64]);
+            e.notify(Event::RemoteHint);
+        },
+        |w, e| {
+            w.fs.write(&["d", "n.bin"], b"the person's own");
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+        },
+    );
+    assert!(hits > 0);
+}
+
+/// F4, a place another item leaves: as above, and the person's file then
+/// leaves the name again, by a rename, while the download is in flight;
+/// the batch that records the rename takes the place from it, and the
+/// download's look at its target must not go ahead of it (D13).
+#[test]
+fn review_a_download_waits_for_a_batch_that_leaves_its_place() {
+    let hits = at_each_offset(
+        9270,
+        24,
+        OpKind::Download,
+        |w, e| {
+            w.remote.client_write(&["d", "n.bin"], &[b'h'; 64]);
+            e.notify(Event::RemoteHint);
+            let mut steps = 0;
+            while !in_flight(e, OpKind::Download) {
+                steps += 1;
+                assert!(steps < BOUND);
+                if step_or_wake(w, e) != StepOutcome::Worked {
+                    e.wait_remote(&mut w.env(), 0).expect("ok");
+                }
+            }
+            w.fs.write(&["d", "n.bin"], b"the person's own");
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+        },
+        |w, e| {
+            if w.fs.read_file(&["d", "n.bin"]).as_deref() == Some(&b"the person's own"[..]) {
+                w.fs.rename(&["d", "n.bin"], &["d", "m.bin"]);
+                e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+            }
+        },
+    );
+    assert!(hits > 0);
+}
+
+/// F4, Hearth's place an upload goes to: while the person's new
+/// `d/n.bin` uploads in chunks, someone on the web makes a file of that
+/// name, and the feed's batch gives it the place. The upload's next
+/// chunk names that place (the session's target) and must not go ahead
+/// of the batch (D3, D12).
+#[test]
+fn review_an_upload_waits_for_a_batch_that_takes_its_place_on_hearth() {
+    let hits = at_each_offset(
+        9300,
+        24,
+        OpKind::UploadNew,
+        |w, e| {
+            w.fs.write(&["d", "n.bin"], &[b'p'; 16 << 10]);
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+        },
+        |w, e| {
+            w.remote.client_write(&["d", "n.bin"], b"made on the web");
+            e.notify(Event::RemoteHint);
+        },
+    );
+    assert!(hits > 0);
+}
+
+/// F16 (3.13, I10): a file the person makes one folder deep inside a
+/// folder they chose not to sync is listed `not_selected`, and goes
+/// nowhere: the folder unselected is not a departed mount's (E51).
+#[test]
+fn review_a_new_file_inside_an_unselected_folder_is_listed_not_selected() {
+    let (mut w, mut e) = synced(
+        9330,
+        VolumeRules::LINUX,
+        &[(&["big", "sub", "x"], b"x"), (&["keep"], b"k")],
+    );
+    let big = e
+        .observe()
+        .expect("ok")
+        .nodes
+        .iter()
+        .find(|n| {
+            n.local
+                .as_ref()
+                .is_some_and(|l| l.name.as_str() == Some("big"))
+        })
+        .map(|n| n.node)
+        .expect("big is synced");
+    e.unselect(big).expect("ok");
+    settle(&mut w, &mut e);
+    w.fs.write(&["big", "sub", "mine.txt"], b"made here");
+    e.notify(Event::WatcherOverflow);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    let listed: Vec<(ProblemKind, String)> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert!(
+        listed.contains(&(ProblemKind::NotSelected, "big/sub/mine.txt".into())),
+        "{listed:?}"
+    );
+    assert!(
+        !w.remote.log[from..]
+            .iter()
+            .any(|r| r == "create_file" || r == "upload_start"),
+        "nothing goes up"
+    );
+    assert_eq!(
+        w.fs.read_file(&["big", "sub", "mine.txt"]).as_deref(),
+        Some(&b"made here"[..])
+    );
+}

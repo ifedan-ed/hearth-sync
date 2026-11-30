@@ -888,14 +888,17 @@ impl<'a> Planner<'a> {
         Ok(p)
     }
 
-    /// A node inside a folder the person chose not to sync (3.13): what is
-    /// on disk and synced leaves the device (R52: Hearth holds it); what is only
-    /// local is listed; what is only on Hearth stays there.
     /// Whether a node is below (not at) a folder listed `no_longer_shared`
-    /// that is shut out of sync: the folder of a mount that left.
+    /// that is shut out of sync: the folder of a mount that left. A folder
+    /// the person unselected is not one (its items are listed
+    /// `not_selected`, 3.13). The walk up is capped like the planner's
+    /// others: a cycle in the rows is the consistency checker's to report.
     fn inside_departed_folder(&self, rec: &NodeRecord) -> StoreResult<bool> {
         let mut cur = rec.local.as_ref().and_then(|l| l.parent);
-        while let Some(c) = cur {
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(false);
+            };
             if self.unselected.contains(&c)
                 && self.problems.get(&c) == Some(&ProblemKind::MountGone)
             {
@@ -910,6 +913,9 @@ impl<'a> Planner<'a> {
         Ok(false)
     }
 
+    /// A node inside a folder the person chose not to sync (3.13): what is
+    /// on disk and synced leaves the device (R52: Hearth holds it); what is only
+    /// local is listed; what is only on Hearth stays there.
     fn plan_unselected(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         match (&rec.local, &rec.remote, &rec.synced) {
             // The folder of a mount that left and whose id another mount
