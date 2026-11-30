@@ -1,6 +1,7 @@
-# found: on sim-fix 5586d33 with core-fix 29b7d20 and model-fix 5cfde52 (seed 173, the quick set, shrunk), as R-E2EE-MOVE in docs/sim-findings.md:
+# found: on sim-fix 5586d33 with core-fix 29b7d20 and model-fix 5cfde52 (seed 173, the quick set, shrunk), as R-E2EE-MOVE, then MR-E2EE-MOVE, in docs/sim-findings.md:
 # Under the end-to-end policy Lap makes a top folder d12 (refused e2ee_required, listed once as the folder) and moves its synced d2/f3.txt into it. Hearth keeps d2/f3.txt; the device has it only in d12; nothing lists or excuses d2/f3.txt, and both judges find I8. Which is right is a question for the lead: the move waits with the folder (and d2/f3.txt is excused), or the file is not moved into the refused folder.
-# outcome: I8[World]+I8 equal after convergence[Model] @"d2/f3.txt"
+# ruled: the move waits with the folder (the lead); the world passes on sim-fix after 1c23cde, the model does not follow the ruling yet.
+# outcome: I8 equal after convergence[Model] @"d2/f3.txt"
 # status: open
 hearth-sync-scenario 2
 seed 173
