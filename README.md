@@ -122,6 +122,16 @@ and the protocol alone.
   decision table's coverage gate on (`MODEL_REQUIRE_CELLS=1`).
 - The scenarios the plan's rulings name as their tests are played with
   the outcome each ruling states (`crates/model/tests/rulings.rs`).
+- A mount is known by its identity (the server's id, storage and root),
+  wherever the server places it: a shared folder that leaves and comes
+  back under another name, or another one placed where a departed one
+  was, is judged by which mount it is, and a person's own folder at an
+  arriving mount's place is judged from the trees, listed or not.
+- Scenarios can move a mount on the server (`admin mount-move`) and
+  switch on an organisation's encryption policy (`admin e2ee-required
+  on|off`): a plain folder made at the top of home is then refused,
+  kept on the device and listed once, tried again only when the policy
+  changes, and synced once it is lifted.
 
 See `docs/model.md`.
 
