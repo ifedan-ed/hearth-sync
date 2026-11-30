@@ -242,3 +242,46 @@ fn e53_a_listing_by_path_follows_its_item_when_the_mount_moves() {
         assert_settled_for_good(&mut w, &mut e, "moved");
     }
 }
+
+/// MR16 (simulator, `names/from-hfsplus-to-hearth`): a file whose name
+/// the disk gives in NFD (HFS+ stores names decomposed), 128 times `e`
+/// and U+0301. The engine sends NFC and judges names in NFC (sync.md 3.8,
+/// sync-api 13): in NFC the name is 128 `é`, 256 bytes, over Hearth's
+/// 250, so it is listed `too_long`, never `not_nfc`, and nothing is sent.
+#[test]
+fn mr16_an_nfd_name_too_long_in_nfc_is_listed_too_long() {
+    let (mut w, mut e) = synced(1601, VolumeRules::MACOS, &[(&["a.txt"], b"a")]);
+    let nfd = "e\u{301}".repeat(128);
+    w.fs.write(&[&nfd], b"long");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    let problems = e.observe().expect("observable").problems;
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert_eq!(problems[0].kind, ProblemKind::NameRefused, "{problems:#?}");
+    assert!(problems[0].reason.contains("too_long"), "{problems:#?}");
+    assert!(!problems[0].reason.contains("not_nfc"), "{problems:#?}");
+    let sent: Vec<_> = w.remote.log[from..]
+        .iter()
+        .filter(|r| ["create_file", "upload_start"].contains(&r.as_str()))
+        .collect();
+    assert_empty(&sent);
+}
+
+/// MR16's companion: the NFD name fits once in NFC (100 `é`, 200 bytes):
+/// the file goes up under its NFC name, and the disk keeps its own form.
+#[test]
+fn mr16_an_nfd_name_that_fits_in_nfc_goes_up_under_its_nfc_name() {
+    let (mut w, mut e) = synced(1602, VolumeRules::MACOS, &[(&["a.txt"], b"a")]);
+    let nfd = "e\u{301}".repeat(100);
+    let nfc = "\u{e9}".repeat(100);
+    w.fs.write(&[&nfd], b"fits");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("observable").problems);
+    assert_eq!(w.remote.read_path(&[&nfc]).as_deref(), Some(&b"fits"[..]));
+    assert_eq!(w.fs.read_file(&[&nfd]).as_deref(), Some(&b"fits"[..]));
+    // One name in NFC on both sides (the disk keeps its own form).
+    let v = guarantees::i8_converged(&e.observe().expect("ok"));
+    assert!(v.is_empty(), "I8: {v:#?}");
+}
