@@ -890,6 +890,57 @@ separately. That follows the plan's pattern for a held folder (R6,
 listing on the folder, and an extra listing on anything inside it
 (`check_e2ee_refusals`, `listing::e2ee_refused`).
 
+### The name refusal wins (2026-11-30; seeds 2963, 3576 and others)
+
+A top folder whose name Hearth refuses (13: blank, too long, reserved)
+under the encryption policy. The lead: "the name refusal wins. A
+folder listed for its name is never sent, so the e2ee check skips it."
+`check_e2ee_refusals` asks no `e2ee_required` listing of such a folder
+(`unlisted_refused_folders`); its `name_refused` listing is judged as
+any other. The stand-in sends no create for it, nor for a folder it
+holds back as `denied` (seed 4530).
+
+### Readings of the model's own, from the proof on af99e25 (2026-11-30)
+
+Each with its seed and regression in tests/regressions.rs; each that
+narrowed a rule has its companion.
+
+- Below a mount's place, a folder's files are compared with the
+  mount's as the engine reads names on the volume (`name_key`: NFC, and
+  case folded where the volume folds case): Q1 read with the ruling on
+  seed 20536, one name on the volume and one content is one file. The
+  place itself stays exact (contract (o)). `listing::mount_holds_below`,
+  in the checker and the stand-in (seed 7137).
+- R6's exception to `mount_place_taken` holds only for the folder a
+  mount left behind, while the disk keeps a folder at that place
+  (`History::departed_folders`); a folder the person makes there after
+  deleting or moving that one, or on a new root, is judged by the
+  ruling (seed 11212).
+- A folder shut out at a mount's place stays local as a folder Hearth
+  refused does: what the person moves into it waits with it, Hearth's
+  end of the moved item points at it (`other_name`), and a change inside
+  it, as inside a folder listed `e2ee_required`, waits with the folder
+  (`Reason::keeps_folder_local`, `outcome::local_folders_held`; seeds
+  4299, 8010).
+- A folder listed `mount_place_taken` lets go of the place when no
+  present mount holds it any more (the mount moved away), or when it no
+  longer holds a file of its own (Q1: it is then the mount's); a folder
+  the device synced is known as the mount's also once Hearth has taken
+  it away, and through a restore's resync (seeds 3937, 4440, 9157,
+  15829).
+- A file in use goes along, untouched, with the engine's move of a
+  folder above it, and stays in use there for the version check too, as
+  for `check_in_use` (seed 3669).
+- A mount that moved: a path the person deleted or retyped since the
+  last settled point holds no item of the mount's (`check_mount_moves`;
+  seed 3764).
+- Plan 4.3: an item moved across mounts is followed through its
+  person's later moves, and one moved on to a name outside sync has left
+  sync (`check_moves_between_mounts`; seed 3630).
+- MQ12's "due": a device's copy of an entry Hearth had, when the pause
+  was shown, under a name outside sync was due to go (R21 part 2;
+  `check::approved_loss`; seed 11710).
+
 ### Two more (2026-11-28)
 
 "A mount is external storage only by its contract `kind` (`external`
@@ -1150,10 +1201,9 @@ Of that review's notes these remain:
   only; the generator makes none.
 - The runs after an organisation's encryption policy is first switched
   on are not compared with the exact outcome (as after a refused path).
-- A folder at a place a mount left from is that mount's for
-  `mount_place_taken` for the rest of the run, also after the person
-  deleted it and made a new one there (the place is then judged by R6's
-  rules, not the ruling's).
+- R6's exception to `mount_place_taken` follows the departed folder by
+  its place on the disk: a folder the person moves away and back counts
+  as a new one (the disk knows no ids).
 - A program's write under a temporary name (`edit-after-rename`)
   replaces the moved file's bytes in the same step as the engine's move,
   as the simulator shows it, and the trace has no step of the program's

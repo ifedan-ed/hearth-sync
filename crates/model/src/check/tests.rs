@@ -3121,3 +3121,48 @@ fn mr_ear_a_programs_write_over_a_content_hearth_lost_is_not_the_engines() {
     assert!(reported(&trace(&start, vec![moved(vec!["c4"])])));
     assert!(reported(&trace(&start, vec![set, moved(Vec::new())])));
 }
+
+/// Seed 11710's companion (`approved_loss`): the pause showed Hearth's
+/// entry of the device's `g` under `.DS_Store/g`, a name outside sync, so
+/// the device's copy was due to go and its removal is the approved plan;
+/// an entry Hearth had only renamed to an ordinary name (the device's
+/// copy follows it by a move) was no loss due, and removing the copy
+/// counts afresh.
+#[test]
+fn seed_11710_an_entry_moved_out_of_sync_is_due_and_an_ordinary_rename_is_not() {
+    let shown = |hearth_path: &'static str| World {
+        hearth: vec![(".DS_Store", "", 1), ("h", "", 2), (hearth_path, "c3", 3)],
+        disk: vec![("g", "c3")],
+        synced: vec![("g", "c3", 3)],
+        ..World::default()
+    };
+    let loss = Loss {
+        side: "device",
+        mount: String::new(),
+        path: "g".into(),
+        hash: "c3".into(),
+    };
+    let judge = |w: World| {
+        let t = trace(
+            &w,
+            vec![(
+                Event::Confirm {
+                    device: DEVICE.into(),
+                },
+                w.clone(),
+            )],
+        );
+        let mut watch = ApprovalWatch::new(DEVICE, 0);
+        watch.catch_up(&t, t.steps.len());
+        let now = t.steps.last().map_or(&t.start, |s| &s.after);
+        approved_loss(
+            Sides::of(t.before(0), DEVICE).expect("A"),
+            Sides::of(now, DEVICE).expect("A"),
+            &watch,
+            &[],
+            &loss,
+        )
+    };
+    assert!(judge(shown(".DS_Store/g")));
+    assert!(!judge(shown("h/g")));
+}
