@@ -1,7 +1,8 @@
 # found: on sim-fix 5586d33 with core-fix 29b7d20 and model-fix 5cfde52 (seed 23, the quick set, shrunk), as E52 in docs/sim-findings.md:
 # Lap's root vanishes at its first disk call while the web edits d8/m38.txt twice and then deletes it; once the root is back and the pause answered, Lap asks Hearth for an entry (GET entry) that is gone, 404, a thousand times in a row (I7).
-# outcome: I7[World]+I7 convergence and quiescence[Model] @"loop: entry None Refused(404, \"NotFound\")"
-# status: open
+# fixed: passes every judge on core-fix 32cc9dc (merged into sim-fix with 9aade02).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 23
 device "Lap" fat +0

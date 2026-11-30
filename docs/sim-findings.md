@@ -31,12 +31,14 @@ The model's fifth stream (a third mount, the mount cases, the policy)
 reaches the quick set: 3 of 200 failing, all classed and listed; the
 named corpus 3 of 484, as before.
 
-- E52 (new, engine): Lap's root vanishes at its first disk call while
+- E52 (engine; fixed on core-fix 32cc9dc, off the list, the seed marked
+  fixed): Lap's root vanishes at its first disk call while
   the web edits a file twice and then deletes it. Once the root is back
   and the pause answered, Lap asks Hearth for an entry (GET entry) that
   is gone, answered 404, a thousand times in a row (the world's I7 and
   the model's). Quick 23, `seeds/e52-a-root-back-asks-a-deleted-entry-for-ever`.
-- E53 (new, engine): on a read-only share Lap makes a file, listed
+- E53 (engine; fixed on core-fix 32cc9dc, off the list, the seed marked
+  fixed): on a read-only share Lap makes a file, listed
   read_only_create, and the web makes another spelling of its name. The
   person then moves the mount (`admin mount-move "Club" "Club d8"`). Lap
   moves its folder with the mount, but the listing stays at the old path,
