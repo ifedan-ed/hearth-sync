@@ -4139,9 +4139,7 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
             matched.extend(listed_and_held);
             for (path, kind) in &server.entries {
                 if matched.contains(path)
-                    || outside_sync(server, path, volume)
-                    || listings.explains_hearth(path)
-                    || waits_for_remove(name, d, &listings, &history, server, path)
+                    || hearth_item_excused(name, d, &listings, &history, server, path, volume)
                 {
                     continue;
                 }
@@ -4176,6 +4174,67 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
 /// on a device item at the same path that stands for an entry Hearth no
 /// longer has (a delete that waits; a new entry of that name is another
 /// item).
+/// For [`check_i8`]: whether Hearth's item at `path` needs no counterpart
+/// on device `name`: outside sync, listed, waiting for a Remove (R52), or
+/// the old place of an item waiting in a folder kept whole (R-E2EE-MOVE,
+/// R6: [`moved_into_held_folder`]).
+fn hearth_item_excused(
+    name: &str,
+    d: &DeviceView,
+    listings: &Listings<'_>,
+    history: &History,
+    server: &PathTree,
+    path: &str,
+    volume: crate::name::Volume,
+) -> bool {
+    outside_sync(server, path, volume)
+        || listings.explains_hearth(path)
+        || waits_for_remove(name, d, listings, history, server, path)
+        || server
+            .id_at(path)
+            .and_then(|id| d.synced.path_of(id))
+            .is_some_and(|row| moved_into_held_folder(name, d, listings, history, row))
+}
+
+/// The lead's ruling R-E2EE-MOVE (2026-11-30; the simulator's seed
+/// `re2ee-a-synced-file-moved-into-a-refused-top-folder`): a synced item
+/// the person moved on the device into a top folder refused
+/// `e2ee_required` waits with the folder. Hearth's old place is left
+/// exactly as it is, not deleted, not downloaded back, not listed on its
+/// own: it is excused under I8 while the folder's one listing stands,
+/// which covers everything waiting on it. Whether the synced row at
+/// `row` (NFC) is such an item's: an item of the device inside a folder
+/// it lists `e2ee_required` had that place before the person's moves, or
+/// stood for that row's entry when moved. The same holds for an item of
+/// home moved into a share's folder that then left (R6: the folder, with
+/// what is in it, stays as it is, listed once; seed 24616).
+fn moved_into_held_folder(
+    device: &str,
+    d: &DeviceView,
+    listings: &Listings<'_>,
+    history: &History,
+    row: &str,
+) -> bool {
+    let folders: Vec<&str> = listings.folders_held_whole().collect();
+    let entry = d.synced.id_at(row);
+    !folders.is_empty()
+        && d.tree.entries.keys().any(|q| {
+            folders
+                .iter()
+                .any(|f| is_within(&nfc_path(q), &nfc_path(f)))
+                && (history.earlier_places(device, q).iter().any(|p| p == row)
+                    // By the entry, where the row has moved since (seed
+                    // 16178: the kept row went to the entry's place on
+                    // Hearth).
+                    || entry.is_some_and(|id| {
+                        history
+                            .rows_when_moved(device, q)
+                            .iter()
+                            .any(|(moved, _)| *moved == id)
+                    }))
+        })
+}
+
 fn waits_for_remove(
     device: &str,
     d: &DeviceView,
@@ -4269,7 +4328,8 @@ fn synced_rows_unexplained(
             || here.iter().any(|q| listings.explains_device(q))
             || listings.explains_hearth(row)
             || hearth_path.is_some_and(|p| listings.explains_hearth(p))
-            || no_trash_item_of_row(device, listings, history, row);
+            || no_trash_item_of_row(device, listings, history, row)
+            || moved_into_held_folder(device, d, listings, history, row);
         if !explained {
             out.push(violation(
                 Guarantee::I8,
