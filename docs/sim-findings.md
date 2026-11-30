@@ -25,6 +25,35 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix 5586d33 (core-fix 29b7d20, model-fix 5cfde52: the model's third review, contracts (o) to (q))
+
+The model's fifth stream (a third mount, the mount cases, the policy)
+reaches the quick set: 3 of 200 failing, all classed and listed; the
+named corpus 3 of 484, as before.
+
+- E52 (new, engine): Lap's root vanishes at its first disk call while
+  the web edits a file twice and then deletes it. Once the root is back
+  and the pause answered, Lap asks Hearth for an entry (GET entry) that
+  is gone, answered 404, a thousand times in a row (the world's I7 and
+  the model's). Quick 23, `seeds/e52-a-root-back-asks-a-deleted-entry-for-ever`.
+- E53 (new, engine): on a read-only share Lap makes a file, listed
+  read_only_create, and the web makes another spelling of its name. The
+  person then moves the mount (`admin mount-move "Club" "Club d8"`). Lap
+  moves its folder with the mount, but the listing stays at the old path,
+  where nothing is: untrue (the world's I10), and the item no longer
+  explained (I8). The model finds I1, I8 and I10. Quick 61,
+  `seeds/e53-a-moved-mounts-listing-stays-at-its-old-place`.
+- R-E2EE-MOVE (a question for the lead): under the end-to-end policy
+  Lap makes a top folder (refused, listed once, as the folder) and moves
+  a synced file into it. Hearth keeps the file at its old place; the
+  device has it only in the refused folder; nothing lists or excuses the
+  old place, and both judges find I8. The move waits with the folder
+  (the old place excused), or the file does not go into it. Quick 173,
+  `seeds/re2ee-a-synced-file-moved-into-a-refused-top-folder`.
+- The simulator's own, fixed: the model's listing word for
+  `e2ee_required` (it was `refused:e2ee_required`; the model's reason is
+  its own word).
+
 ## On sim-fix after 2a223aa (core-fix 8b843f3, model-fix 44043fa; contract (p) in the simulated Hearth)
 
 - E51 (engine; fixed on core-fix f293863, merged after 85a3a75, the
