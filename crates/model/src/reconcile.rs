@@ -822,9 +822,15 @@ pub fn reconcile(
         // Hearth to go back to: it stays where the person put it, listed
         // for what it is (seed 15703: a moved and edited file of a
         // read-only share that Hearth's person made a folder).
+        // The source's rights hold the item only while Hearth still has
+        // it: one Hearth deleted or made another kind leaves nothing at
+        // the old place to keep, and the person's move is a new item
+        // where it lands (seed 20841: a folder of a read-only share that
+        // Hearth made a file, moved by the person into home).
         if d.local.moves() && d.place_from == Pick::Local && !d.device_only {
             let target_perms = folder_perms(local, d.server.parent, ctx);
-            if source_perms & perms::DELETE == 0 || target_perms & perms::CREATE == 0 {
+            let source_holds = source_perms & perms::DELETE == 0 && remote.has(*id);
+            if source_holds || target_perms & perms::CREATE == 0 {
                 let back = remote.get(*id).or(base.get(*id));
                 if let Some(back) = back {
                     let key = name_key(ctx.volume, &back.name);

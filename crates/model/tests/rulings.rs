@@ -894,3 +894,132 @@ fn e36_a_b_into_b_a_moves_a_on_hearth_by_its_id() {
     assert_eq!(last.id_at("B/A"), Some(start_id));
     assert_eq!(hearth(end(&t), "B/f").as_deref(), Some("c1"));
 }
+
+/// The lead's ruling R-E2EE-MOVE (2026-11-30; the simulator's seed
+/// `re2ee-a-synced-file-moved-into-a-refused-top-folder`): a synced file
+/// moved into a top folder Hearth refused `e2ee_required`.
+/// The run from its first settled point on: what the ruling's acts made.
+fn after_first_settle(t: &Trace) -> Trace {
+    let mut out = t.clone();
+    let first = t
+        .steps
+        .iter()
+        .position(|st| matches!(st.event, Event::Settled))
+        .expect("a settled point");
+    out.steps.drain(..=first);
+    out
+}
+
+const E2EE_MOVE: &str = "web mkdir \"d2\"\nweb create \"d2/f3.txt\" c1\nsettle\n\
+                         admin e2ee-required on\n\"A\" mkdir \"d12\"\n\
+                         \"A\" rename \"d2/f3.txt\" \"d12/f3.txt\"\n";
+
+/// "Waits with the folder. It is not a delete. Hearth's old place is left
+/// exactly as it is: not deleted, not downloaded back, not listed on its
+/// own ... that listing covers everything waiting on it."
+#[test]
+fn r_e2ee_move_waits_with_the_folder() {
+    let t = play(&format!("{E2EE_MOVE}settle"));
+    let s = end(&t);
+    assert_eq!(hearth(s, "d2/f3.txt").as_deref(), Some("c1"));
+    assert_eq!(disk(s, "d12/f3.txt").as_deref(), Some("c1"));
+    assert_eq!(disk(s, "d2/f3.txt"), None);
+    assert!(!touched(&after_first_settle(&t), "d2/f3.txt"));
+    let listed: Vec<_> = s.devices[DEVICE].listed.iter().collect();
+    assert_eq!(
+        listed,
+        vec![(
+            &ListedAt::Device("d12".into()),
+            &"e2ee_required".to_string()
+        )]
+    );
+}
+
+/// "Once the folder is created, the move is sent as an ordinary
+/// conditional move that keeps the entry."
+#[test]
+fn r_e2ee_move_is_sent_once_the_folder_is_made() {
+    let t = play(&format!(
+        "{E2EE_MOVE}settle\nadmin e2ee-required off\nsettle"
+    ));
+    let first = t
+        .steps
+        .iter()
+        .find_map(|st| st.after.server.tree.id_at("d2/f3.txt"))
+        .expect("the entry");
+    let s = end(&t);
+    assert_eq!(hearth(s, "d2/f3.txt"), None);
+    assert_eq!(hearth(s, "d12/f3.txt").as_deref(), Some("c1"));
+    assert_eq!(s.server.tree.id_at("d12/f3.txt"), Some(first));
+    assert!(writes(&t).iter().any(|w| w.path == "d2/f3.txt"
+        && matches!(&w.op, WriteOp::Move(to) if to == "d12/f3.txt")
+        && w.condition.is_some()));
+}
+
+/// "If the person deletes the folder while it waits, that is their delete
+/// of its contents, by the ordinary delete rows."
+#[test]
+fn r_e2ee_move_the_folder_deleted_while_it_waits_deletes_its_contents() {
+    let t = play(&format!("{E2EE_MOVE}settle\n\"A\" delete \"d12\"\nsettle"));
+    let s = end(&t);
+    assert_eq!(hearth(s, "d2/f3.txt"), None);
+    assert!(kept(s, "c1"));
+}
+
+/// "Moved back out, nothing is sent."
+#[test]
+fn r_e2ee_move_moved_back_out_sends_nothing() {
+    let t = play(&format!(
+        "{E2EE_MOVE}settle\n\"A\" rename \"d12/f3.txt\" \"d2/f3.txt\"\nsettle"
+    ));
+    let s = end(&t);
+    assert_eq!(hearth(s, "d2/f3.txt").as_deref(), Some("c1"));
+    assert_eq!(disk(s, "d2/f3.txt").as_deref(), Some("c1"));
+    assert!(!touched(&after_first_settle(&t), "d2/f3.txt"));
+}
+
+/// The ruling's companions: a pointer listed at Hearth's old place is a
+/// listing of its own, untrue; and without the folder's listing, Hearth's
+/// old place is unexplained (I8).
+#[test]
+fn r_e2ee_move_companion_a_pointer_or_no_folder_listing_is_reported() {
+    let base = play(&format!("{E2EE_MOVE}settle"));
+    let found = |t: &Trace, g: hearth_sync_model::check::Guarantee, at: &str| {
+        check_trace(t, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == g && v.path.as_deref() == Some(at))
+    };
+    let mut pointer = base.clone();
+    let at = pointer
+        .steps
+        .iter()
+        .rposition(|st| matches!(st.event, Event::Settled))
+        .expect("a settled point");
+    pointer.steps.truncate(at + 1);
+    pointer.steps[at]
+        .after
+        .devices
+        .get_mut(DEVICE)
+        .expect("A")
+        .listed
+        .insert(
+            ListedAt::Hearth("d2/f3.txt".into()),
+            "other_name:d12/f3.txt".into(),
+        );
+    assert!(found(
+        &pointer,
+        hearth_sync_model::check::Guarantee::I10,
+        "d2/f3.txt"
+    ));
+    let mut unlisted = base.clone();
+    for st in &mut unlisted.steps {
+        if let Some(d) = st.after.devices.get_mut(DEVICE) {
+            d.listed.retain(|_, r| r != "e2ee_required");
+        }
+    }
+    assert!(found(
+        &unlisted,
+        hearth_sync_model::check::Guarantee::I8,
+        "d2/f3.txt"
+    ));
+}

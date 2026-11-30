@@ -782,10 +782,18 @@ impl World {
             .filter(|m| m.present)
             .map(|m| m.path.clone())
             .collect();
+        let home_epoch = self.epoch_of("");
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
         if d.root != RootState::Present {
+            return;
+        }
+        // Not on a past epoch: after a 412 `epoch` the device reads the
+        // feed first (sync-api 6.8, 8.1), and the round that follows sends
+        // the create (seed 24360: refused 412 for a restore, the create of
+        // the refused folder went out on the old epoch before the resync).
+        if d.epochs.get("").is_some_and(|e| *e != home_epoch) {
             return;
         }
         let tree = d.tree.to_paths();
@@ -975,6 +983,8 @@ impl World {
                         d.root = RootState::Present;
                         d.tree = IdTree::new();
                         d.base = IdTree::new();
+                        // (A new root knows no mount's folder: seed 11212.)
+                        d.known_mounts.clear();
                         d.replaced_disk = None;
                     }
                     d.paused = None;
@@ -1028,8 +1038,11 @@ impl World {
                 }
                 // What the person moves out of a departed share's folder is
                 // theirs again and syncs from where it is (R6: "until ...
-                // the person acts in it"; seed 12827). The folder itself,
-                // renamed, stays the departed share's.
+                // the person acts in it"; seed 12827). So is the folder
+                // itself, moved away: R6's watch ends there (the second
+                // review's finding 10), the listing ends, and the folder
+                // syncs as one of home (seed 24060: the departed folder
+                // renamed stayed shut out, listed at its old name).
                 if applied
                     && let Act::Rename { from, to } = act
                     && let Some(d) = self.devs.get_mut(name)
@@ -1060,6 +1073,13 @@ impl World {
                         && let Some(id) = lookup(&d.tree, ns, to)
                     {
                         d.listed.remove(&from_at);
+                        for gone in d.tree.subtree(id) {
+                            d.local_only.remove(&gone);
+                        }
+                    }
+                    if root && let Some(id) = lookup(&d.tree, ns, to) {
+                        d.listed.remove(&ListedAt::Device(from.clone()));
+                        d.departed.remove(&id);
                         for gone in d.tree.subtree(id) {
                             d.local_only.remove(&gone);
                         }
@@ -1441,7 +1461,16 @@ impl World {
         // (seed 6212: another device uploaded one of the mount's files
         // into the person's own tree, and this device's leftover copy
         // was taken for that very file).
-        let left = tree.subtree(root);
+        // Except an item of home the person moved in and whose move was
+        // not sent: it keeps its row and its id, and waits with the folder
+        // (`hold_back`), its entry left where Hearth has it (seed 24616:
+        // offline, the person moved `Café.txt` into the share, which then
+        // left; renumbered, its home row read as the person's delete).
+        let left: BTreeSet<NodeId> = tree
+            .subtree(root)
+            .into_iter()
+            .filter(|id| *id == root || !d.base.has(*id))
+            .collect();
         let renumbered = renumber(tree, &left, &mut next);
         d.local_only.extend(renumbered.values().copied());
         let kept_root = renumbered.get(&root).copied().unwrap_or(root);
@@ -2852,13 +2881,23 @@ impl World {
         // A folder of the person's shut out at a mount's place (the
         // lead's ruling `mount_place_taken`) stays local as a folder
         // Hearth refused does: what the person moves into it waits with
-        // it, on the device's side only (seed 4299: `d1` moved into the
-        // shut-out `Team` after a lost database was deleted on Hearth).
+        // it (seed 4299: `d1` moved into the shut-out `Team` after a lost
+        // database was deleted on Hearth); and the mount waiting on Hearth
+        // is not synced here at all, so what another hand moved into it
+        // waits too, the person's delete of it among them (seed 23873:
+        // nothing is written into the mount, the ruling's I3).
         blocked.extend(dev.listed.iter().filter_map(|(at, why)| match at {
             ListedAt::Device(p) if why == "mount_place_taken" => {
                 Some((nfc(p), "mount_place_taken".to_string()))
             }
             _ => None,
+        }));
+        // So does a departed share's folder (R6) for an item of home the
+        // person moved into it before it left: it waits there (seed 24616).
+        blocked.extend(dev.departed.keys().filter_map(|id| {
+            dev.tree
+                .path(*id)
+                .map(|p| (nfc(&p.join("/")), "no_longer_shared".to_string()))
         }));
         // A file in use is held back as a denied path is: nothing is put
         // into it, nothing read from it (3.10); listed `in_use`, which
@@ -2904,9 +2943,15 @@ impl World {
                     .map(|p| nfc(&p.join("/")))
                     .into_iter()
                     .collect();
+                // (A departed share's folder holds back only an item of
+                // home on the disk inside it, by its synced row: what the
+                // share's return brings is R6's, not this.)
+                let none = Vec::new();
                 let candidates = match r.as_str() {
-                    "denied" | "mount_place_taken" => &local_paths,
+                    "denied" => &local_paths,
                     "in_use" => &here,
+                    "no_longer_shared" if dev.base.has(id) => &here,
+                    "no_longer_shared" => &none,
                     _ => &paths,
                 };
                 candidates.iter().any(|p| is_within(p, b))
@@ -2957,16 +3002,30 @@ impl World {
             // place, is listed once, as the folder; what is in it is held
             // by that listing: the lead.)
             if let (true, Some(d)) = (device_in, &device)
-                && (!matches!(reason.as_str(), "e2ee_required" | "mount_place_taken")
-                    || nfc(d) == *root)
+                && (!matches!(
+                    reason.as_str(),
+                    "e2ee_required" | "mount_place_taken" | "no_longer_shared"
+                ) || nfc(d) == *root)
             {
                 listed.insert(ListedAt::Device(d.clone()), reason.clone());
             }
-            if let (true, Some(h)) = (hearth_in, &hearth) {
+            // (A mount that waits for the device's folder at its place is
+            // listed once, as its root, on Hearth's side too: what Hearth
+            // has in it is covered by that listing; seed 21272.)
+            if let (true, Some(h)) = (hearth_in, &hearth)
+                && reason != "no_longer_shared"
+                && (reason != "mount_place_taken" || nfc(h) == *root)
+            {
                 listed.insert(ListedAt::Hearth(h.clone()), reason.clone());
             }
             if let (Some(d), Some(h)) = (&device, &hearth) {
-                if device_in && !hearth_in {
+                // (Hearth's old place of an item waiting in a folder
+                // refused `e2ee_required` is listed nothing of its own:
+                // the folder's listing covers it, the lead's R-E2EE-MOVE.)
+                if device_in
+                    && !hearth_in
+                    && !matches!(reason.as_str(), "e2ee_required" | "no_longer_shared")
+                {
                     listed.insert(ListedAt::Hearth(h.clone()), format!("other_name:{d}"));
                 } else if hearth_in && !device_in {
                     listed.insert(ListedAt::Device(d.clone()), format!("other_name:{h}"));
@@ -3467,7 +3526,9 @@ impl World {
     /// would hold two rows at one path, and a tree by path shows only one
     /// of them (seeds 19530 and 23599: the kept row showed through again
     /// later and read as a row that took up a content). The kept row then
-    /// moves to the place the item has on the disk, with its old content:
+    /// moves to the place the item has on the disk (or, where the synced
+    /// tree knows no folder there, its entry's place on Hearth: seed
+    /// 16178), with its old content:
     /// Hearth no longer has the entry at the old place, so the next merge
     /// still follows Hearth's move there (row C's outcome) and still
     /// applies Hearth's delete (row D's), and the person's own edit still
@@ -3490,6 +3551,21 @@ impl World {
             let folder_known = here.parent == ROOT || s.base.has(here.parent);
             if folder_known && !taken(here.parent, &name, &s.base) {
                 s.base.insert(*id, here.parent, &name, row.kind);
+                continue;
+            }
+            // The disk's place is in a folder the synced tree has no row
+            // for (one kept local: refused `e2ee_required`, shut out at a
+            // mount's place): the row goes to the entry's place on Hearth
+            // instead, with its old content, so the next merge still reads
+            // the person's move from there (seed 16178: Lap moved `n4`
+            // into a refused folder while Phone-1 moved it on Hearth, and
+            // Lap's own rename of another file to `n4` then went up; the
+            // two rows at `d1/n4` hid the new one).
+            if let Some(there) = s.server.get(*id).cloned() {
+                let folder_known = there.parent == ROOT || s.base.has(there.parent);
+                if folder_known && !taken(there.parent, &there.name, &s.base) {
+                    s.base.insert(*id, there.parent, &there.name, row.kind);
+                }
             }
         }
     }
