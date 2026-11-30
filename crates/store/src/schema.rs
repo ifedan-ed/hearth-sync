@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 12;
+pub(crate) const CURRENT: i64 = 13;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -424,6 +424,27 @@ fn to_v12(conn: &Connection) -> StoreResult<()> {
     step(conn, 11, 12, add)
 }
 
+/// Version 13 (review 2026-11-29 delta, F6): on a base, whether Hearth's
+/// entry left by a removal marker of its own (`SyncedRow::removed_alone`,
+/// R8). A base of an earlier version is not marked, the reading R8 had
+/// before: a file it keeps is uploaded again, nothing is lost. As
+/// version 12, the step looks for the column first.
+fn to_v13(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('synced') WHERE name = 'removed_alone'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let add = if has == 0 {
+        "ALTER TABLE synced ADD COLUMN removed_alone INTEGER NOT NULL DEFAULT 0;"
+    } else {
+        ""
+    };
+    step(conn, 12, 13, add)
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -454,6 +475,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     step(conn, version, 11, V11)?;
     if version < 12 {
         to_v12(conn)?;
+    }
+    if version < 13 {
+        to_v13(conn)?;
     }
     Ok(())
 }

@@ -157,7 +157,10 @@ impl MemStore {
     }
 
     /// What a batch writes, as the outside names it (the witness's
-    /// module): read before it applies and again after (`after`), so that
+    /// module): every row counts, the planner's bookkeeping (dirty marks,
+    /// waits, listings) as much as pictures, as the engine's rule counts
+    /// them (review 2026-11-29 delta, F2); a listing about a path, not a
+    /// node, is wide. Read before it applies and again after (`after`), so that
     /// both the places it leaves and those it gives count. An operation it
     /// names that is not in the journal before it applies (nor written by
     /// it) is unknown, and makes it wide; after, a removed one is not.
@@ -165,19 +168,6 @@ impl MemStore {
         let mut t = Touched::default();
         let mut nodes = BTreeSet::new();
         for w in batch {
-            if matches!(
-                w,
-                Write::MarkDirty(_)
-                    | Write::Wait(..)
-                    | Write::ClearDirty(_)
-                    | Write::PutProblem(_)
-                    | Write::DelProblem(_)
-            ) {
-                // The planner's own bookkeeping (what to plan again, what
-                // waits for what, what is listed): no call to the outside
-                // reads it, and a cut that loses it only plans again.
-                continue;
-            }
             match w.about() {
                 WriteAbout::Node(n) => {
                     nodes.insert(n);

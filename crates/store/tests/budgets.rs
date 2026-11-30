@@ -140,6 +140,7 @@ fn rows(n: u64, folders: u64, synced: bool) -> Vec<Write> {
             local_mtime_ns: 1,
             exec: false,
             trashed: None,
+            removed_alone: false,
         }));
     }
     w

@@ -11,7 +11,8 @@
 //! `precondition` and `epoch`, 404, 409 for a place taken or of the wrong
 //! kind, 422 `hash_unknown`, and 423 `locked` (a lock's end comes with no
 //! number, 6.2, so only a read of the entry may make the request right
-//! again). Every write is watched, `upload_finish` included.
+//! again). Every write is watched, `upload_finish` included. The list is
+//! the engine's own, `failure::refuses_the_assumed_state`: one list.
 //!
 //! `Watched` wraps a `Remote` and is that remote for every other purpose
 //! (it dereferences to it), so a test reaches the fake Hearth through it
@@ -65,7 +66,10 @@ impl<R> Watched<R> {
             Ok(_) => {
                 self.refused.remove(&key);
             }
-            Err(e) if e.code().is_some_and(refuses_the_assumed_state) => {
+            Err(e)
+                if e.code()
+                    .is_some_and(crate::failure::refuses_the_assumed_state) =>
+            {
                 self.refused
                     .insert(key, names.iter().map(|&n| n.clone()).collect());
             }
@@ -103,23 +107,6 @@ fn named_by_entry(e: &Entry) -> BTreeSet<RemoteId> {
     let mut out = BTreeSet::from([e.id.clone()]);
     out.extend(e.parent.clone());
     out
-}
-
-/// The codes of a refusal for the state a request assumed (as the
-/// executor reads them).
-fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
-    matches!(
-        code,
-        ErrorCode::Precondition
-            | ErrorCode::Epoch
-            | ErrorCode::NotFound
-            | ErrorCode::Exists
-            | ErrorCode::IsFolder
-            | ErrorCode::NotFolder
-            | ErrorCode::IntoItself
-            | ErrorCode::HashUnknown
-            | ErrorCode::Locked
-    )
 }
 
 impl<R> Deref for Watched<R> {

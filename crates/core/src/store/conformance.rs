@@ -202,6 +202,7 @@ fn synced(n: u64, parent: Option<u64>, name: &str, kind: Kind) -> SyncedRow {
         exec: true,
         // Both values of the mark travel through both stores.
         trashed: (n % 2 == 1).then(|| RemoteId(format!("was-r{n}"))),
+        removed_alone: n.is_multiple_of(3),
     }
 }
 

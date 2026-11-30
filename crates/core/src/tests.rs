@@ -7,6 +7,7 @@
 //! random ones print their seed and case.
 
 mod cells;
+mod delta_review;
 mod e30;
 mod e36;
 mod e40;

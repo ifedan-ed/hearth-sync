@@ -174,7 +174,9 @@ impl Fail {
         let mut f = Fail::new(classify_remote(e));
         f.entry = e.entry().cloned();
         f.not_found = e.code() == Some(&ErrorCode::NotFound);
-        f.refusal = e.code().is_some_and(refuses_the_assumed_state);
+        f.refusal = e
+            .code()
+            .is_some_and(crate::failure::refuses_the_assumed_state);
         f.mount_down = super::remote_sync::mount_named_down(e);
         if let RemoteError::Api(a) = e {
             f.epochs_owed = a.code == ErrorCode::PreconditionRequired
@@ -205,11 +207,6 @@ impl Fail {
     }
 }
 
-/// Whether an error code says that the entry, the condition or the place
-/// a request named is not as the engine assumed: a refusal that the same
-/// request would meet again until Hearth's state is read anew (E23). Not
-/// the codes of a transfer's own life (a session gone, a range, a cursor),
-/// whose repeat is a new session or read and not the same request.
 /// Whether a server copy (9.6) was refused for its source, so that the
 /// file is uploaded instead: the source gone (404) or no longer holding
 /// the bytes (409 `hash_unknown`, 412 on its condition), a folder, on
@@ -231,19 +228,6 @@ fn copy_refused_for_its_source(e: &RemoteError) -> bool {
     )
 }
 
-pub(super) fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
-    matches!(
-        code,
-        ErrorCode::Precondition
-            | ErrorCode::NotFound
-            | ErrorCode::Exists
-            | ErrorCode::IsFolder
-            | ErrorCode::NotFolder
-            | ErrorCode::IntoItself
-            | ErrorCode::HashUnknown
-    )
-}
-
 /// Whether two operations would send the same request: the same kind,
 /// node, condition, target and content. The journal's own fields (id,
 /// state, tries, times) do not count.
@@ -260,14 +244,33 @@ fn same_request(a: &OpRow, b: &OpRow) -> bool {
 /// operation as it was planned and the node's entry id at that moment.
 #[derive(Clone, Debug)]
 pub(super) struct Refused {
-    /// The refused operation.
-    op: OpRow,
+    /// The refused operation; none for a hold a start read back from the
+    /// store (`MetaKey::RefusedEntries`), which holds every write of the
+    /// node until its entry is read.
+    op: Option<OpRow>,
     /// The node's entry on Hearth when it was refused.
     remote: Option<RemoteId>,
     /// The entry, read after the refusal, left Hearth's picture as it
     /// was: the request was sent once more, and a second refusal of it
     /// cannot be true.
     confirmed: bool,
+}
+
+impl Refused {
+    /// A hold read back from the store at a start (`Engine::load_refused`):
+    /// on every write of the node, until the entry `remote` is read.
+    pub(super) fn read_back(remote: RemoteId) -> Refused {
+        Refused {
+            op: None,
+            remote: Some(remote),
+            confirmed: false,
+        }
+    }
+
+    /// The node's entry when it was refused.
+    pub(super) fn remote(&self) -> Option<&RemoteId> {
+        self.remote.as_ref()
+    }
 }
 
 // The answer every step gives, so a step ends with `return fail(...)`.
@@ -488,7 +491,7 @@ impl<S: Store> Engine<S> {
             && self
                 .refused
                 .get(&op.node)
-                .is_some_and(|r| !r.confirmed && same_request(&r.op, &op))
+                .is_some_and(|r| !r.confirmed && r.op.as_ref().is_none_or(|o| same_request(o, &op)))
             && !self.read_before_repeating(env, &op)?
         {
             return Ok(());
@@ -814,10 +817,9 @@ impl<S: Store> Engine<S> {
                         .as_ref()
                         .and_then(|r| r.remote.as_ref())
                         .map(|r| r.id.clone());
-                    let again = self
-                        .refused
-                        .remove(&op.node)
-                        .filter(|r| r.confirmed && same_request(&r.op, &op));
+                    let again = self.refused.remove(&op.node).filter(|r| {
+                        r.confirmed && r.op.as_ref().is_some_and(|o| same_request(o, &op))
+                    });
                     if let Some(r) = again {
                         // Refused again after Hearth's state was read and
                         // explained nothing. With an entry that says the
@@ -835,7 +837,7 @@ impl<S: Store> Engine<S> {
                         self.refused.insert(
                             op.node,
                             Refused {
-                                op: op.clone(),
+                                op: Some(op.clone()),
                                 remote,
                                 confirmed: false,
                             },
@@ -913,6 +915,7 @@ impl<S: Store> Engine<S> {
             // round the refusal asked for was Hearth's news, and the
             // request goes once more.
             if let Some(r) = self.refused.get_mut(&op.node) {
+                r.op = Some(op.clone());
                 r.confirmed = true;
             }
             return Ok(true);
@@ -932,6 +935,9 @@ impl<S: Store> Engine<S> {
         let after = self.rec(op.node)?.and_then(|r| r.remote);
         if before == after {
             if let Some(r) = self.refused.get_mut(&op.node) {
+                // A hold read back at a start names no request: it is this
+                // one from now on, so a second refusal of it is known.
+                r.op = Some(op.clone());
                 r.confirmed = true;
             }
             return Ok(true);
@@ -1463,6 +1469,7 @@ impl<S: Store> Engine<S> {
             local_mtime_ns: l.mtime_ns,
             exec: l.exec,
             trashed: None,
+            removed_alone: false,
         }
     }
 
@@ -2875,6 +2882,7 @@ impl<S: Store> Engine<S> {
                 local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
                 exec: r.exec,
                 trashed: None,
+                removed_alone: false,
             };
             return Ok(Outcome::Done(vec![
                 Write::DelRemote(c),
@@ -3208,6 +3216,7 @@ impl<S: Store> Engine<S> {
             local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
             exec: entry.exec,
             trashed: None,
+            removed_alone: false,
         }));
         Ok(Outcome::Done(b))
     }
