@@ -1314,8 +1314,13 @@ fn listing_code(
                 format!("device_refused:{}", device_reason(name, volume))
             }
         }
+        // Hearth judges a name in NFC (sync-api 13: the engine sends NFC,
+        // the doors normalise), so the reason is the NFC name's: a device's
+        // NFD name too long is `too_long`, never `not_nfc` (the simulator's
+        // MR16, which was this adapter's).
         ProblemKind::NameRefused => {
-            format!("name_refused:{}", name_refusal(name).unwrap_or("unknown"))
+            let nfc: String = unicode_normalization::UnicodeNormalization::nfc(name).collect();
+            format!("name_refused:{}", name_refusal(&nfc).unwrap_or("unknown"))
         }
         ProblemKind::NameClash => "name_clash".into(),
         ProblemKind::ReadOnly => {
@@ -1669,5 +1674,29 @@ mod tests {
             assert_eq!(lap.synced.id_at(p), server.id_at(p), "synced {p}");
             assert_eq!(lap.remote_view.id_at(p), server.id_at(p), "remote {p}");
         }
+    }
+
+    /// MR16: a name_refused listing's reason is judged on the NFC name, as
+    /// Hearth judges names: a device's decomposed name too long once
+    /// composed is `too_long`, not `not_nfc`.
+    #[test]
+    fn a_refused_names_reason_is_its_nfc_names() {
+        let p = ProblemView {
+            node: None,
+            path: String::new(),
+            kind: ProblemKind::NameRefused,
+            reason: String::new(),
+            count: 1,
+        };
+        let long_nfd = "e\u{301}".repeat(300);
+        assert_eq!(
+            listing_code(&p, &long_nfd, false, None, VolumeKind::HfsPlus),
+            "name_refused:too_long"
+        );
+        assert_eq!(
+            listing_code(&p, "Cafe\u{301}", false, None, VolumeKind::HfsPlus),
+            "name_refused:unknown",
+            "a decomposed name Hearth takes once composed has no refusal"
+        );
     }
 }
