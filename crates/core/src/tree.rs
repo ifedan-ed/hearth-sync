@@ -305,6 +305,14 @@ pub struct SyncedRow {
     /// upsert of the same id, sync-api.md 6.10), which also gives the
     /// entry back to this node; gone with the base.
     pub trashed: Option<RemoteId>,
+    /// Set when Hearth's entry left by a removal marker of its own
+    /// (`trashed` or `deleted` naming its id), not only because a folder
+    /// above it left: the web deleted this item by itself. R8 keeps an
+    /// item the device moved out of a folder Hearth deleted only when the
+    /// item has no such marker; one deleted by itself stays cell D, the
+    /// delete applied (review 2026-11-29 delta, F6). Cleared when that id
+    /// comes back, as `trashed` is; gone with the base.
+    pub removed_alone: bool,
 }
 
 /// What an operation does. Each is one small state machine

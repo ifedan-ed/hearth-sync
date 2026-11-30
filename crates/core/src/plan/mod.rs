@@ -1337,8 +1337,11 @@ impl<'a> Planner<'a> {
     /// above it) out of that folder. Walks up the base: every node on the
     /// way is gone on that side; the first that the other side moved must
     /// have had, in the base, a folder that is itself gone on that side.
-    /// A node deleted by itself (its folder still there) is not covered:
-    /// cell D stands.
+    /// A node deleted by itself is not covered: cell D stands. On Hearth's
+    /// side that is read from the feed, not the pictures: when a marker of
+    /// its own removed the item, or any folder on the way up from it to
+    /// the one the device moved (`SyncedRow::removed_alone`), that was a
+    /// delete by itself, even when the folder above left after it.
     ///
     /// "Moved out" is a move into another folder that is not inside the
     /// deleted one (E45, the lead's ruling): a rename within the folder,
@@ -1353,6 +1356,12 @@ impl<'a> Planner<'a> {
                 Side::Local => cur.local.is_some(),
             };
             if present {
+                return Ok(false);
+            }
+            // Hearth's feed removed this one by a marker of its own: the
+            // web deleted it by itself, and cell D stands for it and for
+            // what is below it (review 2026-11-29 delta, F6).
+            if gone == Side::Remote && cur.synced.as_ref().is_some_and(|s| s.removed_alone) {
                 return Ok(false);
             }
             let base = view::base_place(&cur);
@@ -3388,6 +3397,7 @@ impl<'a> Planner<'a> {
                 local_mtime_ns: l.mtime_ns,
                 exec: l.exec,
                 trashed: None,
+                removed_alone: false,
             }),
             Write::MarkDirty(rec.node),
         ])

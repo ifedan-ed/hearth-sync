@@ -474,3 +474,49 @@ fn review_a_new_file_inside_an_unselected_folder_is_listed_not_selected() {
         Some(&b"made here"[..])
     );
 }
+
+/// A synced folder `F` holding `f.txt` and `g.txt`; the device moves
+/// `f.txt` out of it to the top, and meanwhile the web deletes `F`, after
+/// deleting `f.txt` by itself when `alone`. Returns the world after both
+/// sides' news settled.
+fn moved_out_of_a_folder_the_web_deleted(seed: u64, alone: bool) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = synced(
+        seed,
+        VolumeRules::LINUX,
+        &[(&["F", "f.txt"], b"f"), (&["F", "g.txt"], b"g")],
+    );
+    w.fs.rename(&["F", "f.txt"], &["f.txt"]);
+    if alone {
+        w.remote.client_delete(&["F", "f.txt"]);
+    }
+    w.remote.client_delete(&["F"]);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    (w, e)
+}
+
+/// F6, R8 both ways. The web deleted only the folder: the file the device
+/// had moved out of it survives at its new place and goes up again (R8).
+/// The web deleted the file by itself first, and its own marker says so:
+/// cell D, the delete applied, and the file is not uploaded again; its
+/// bytes stay in Hearth's trash (I1).
+#[test]
+fn review_r8_keeps_only_what_the_web_did_not_delete_by_itself() {
+    let (w, e) = moved_out_of_a_folder_the_web_deleted(9340, false);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["f.txt"]).as_deref(), Some(&b"f"[..]));
+    assert_eq!(w.remote.read_path(&["f.txt"]).as_deref(), Some(&b"f"[..]));
+    assert_eq!(w.fs.read_file(&["F", "g.txt"]), None);
+
+    let (w, e) = moved_out_of_a_folder_the_web_deleted(9341, true);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["f.txt"]),
+        None,
+        "cell D: the delete applied"
+    );
+    assert_eq!(w.remote.read_path(&["f.txt"]), None, "not uploaded again");
+    assert_eq!(w.fs.read_file(&["F", "g.txt"]), None);
+    assert_nothing_lost(&w, &[b"f", b"g"]);
+}

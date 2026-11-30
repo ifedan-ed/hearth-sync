@@ -1469,6 +1469,7 @@ impl<S: Store> Engine<S> {
             local_mtime_ns: l.mtime_ns,
             exec: l.exec,
             trashed: None,
+            removed_alone: false,
         }
     }
 
@@ -2881,6 +2882,7 @@ impl<S: Store> Engine<S> {
                 local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
                 exec: r.exec,
                 trashed: None,
+                removed_alone: false,
             };
             return Ok(Outcome::Done(vec![
                 Write::DelRemote(c),
@@ -3214,6 +3216,7 @@ impl<S: Store> Engine<S> {
             local_mtime_ns: l.map_or(0, |l| l.mtime_ns),
             exec: entry.exec,
             trashed: None,
+            removed_alone: false,
         }));
         Ok(Outcome::Done(b))
     }
