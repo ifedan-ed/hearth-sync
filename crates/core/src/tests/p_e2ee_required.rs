@@ -19,8 +19,7 @@ fn sent(w: &World, name: &str) -> usize {
 /// A plain top folder refused for the policy is listed with Hearth's
 /// reason and not sent again; a folder inside another folder, a top file
 /// and a file in a synced folder go up; the local folder is kept as it is.
-/// Once the policy is lifted, a rename of the folder brings the try that
-/// makes it.
+/// Once the policy is lifted and the feed says so, the folder is made.
 #[test]
 fn p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing() {
     let (mut w, mut e) = synced(1601, VolumeRules::LINUX, &[(&["a", "old.txt"], b"old")]);
@@ -41,7 +40,7 @@ fn p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing() {
     // (the lead's ruling, as R6 and 3.14), never listed item by item.
     assert_eq!(
         listed,
-        vec![(ProblemKind::Refused, "Plain".to_owned())],
+        vec![(ProblemKind::E2eeRequired, "Plain".to_owned())],
         "{problems:#?}"
     );
     // Hearth's own words, as the person reads them (not a code).
@@ -67,13 +66,10 @@ fn p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing() {
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
     assert_eq!(sent(&w, "make_folder"), made, "{:?}", w.remote.log);
-    // The policy lifted, and the person renames the folder: it is tried
-    // again and made, with what it holds. (Nothing tells a device that the
-    // policy changed; the slow timer does not try a `refused` item again,
-    // R25. A question for the owner: docs/progress.md.)
-    w.remote.e2ee_required = false;
-    w.fs.rename(&["Plain"], &["Plain2"]);
-    e.notify(Event::WatcherOverflow);
+    // The policy lifted, and the home mount's feed says so (contract (q)):
+    // the folder is sent once more and made, with what it holds.
+    w.remote.set_e2ee_policy("off", true);
+    e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
     assert_empty(&e.observe().expect("observable").problems);
     assert_converged(&w, &e);

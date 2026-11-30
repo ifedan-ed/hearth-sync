@@ -70,7 +70,7 @@ use hearth_sync_core::guarantees::{Violation, i3_condition_seen};
 use hearth_sync_core::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use hearth_sync_core::memstore::HearthCall;
 use hearth_sync_core::remote::{
-    ApiError, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
+    ApiError, Change, ChangesPage, Details, Entry, EntryInfo, Epochs, ErrorCode, FileCondition,
     FinishAnswer, GoneReason, HaveHash, Hello, Mounts, MoveCondition, MoveRequest, ReadAnswer,
     Remote, RemoteError, RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget,
     WaitAnswer,
@@ -419,6 +419,17 @@ pub struct Link {
     /// Requests whose announced hash was not the hash of the bytes the
     /// engine handed over (I5), by path, until taken.
     misannounced: Vec<(Option<String>, String)>,
+    /// Contract (q), 6.6 rule 10: the folders Hearth refused 403
+    /// `e2ee_required`, by parent and name, each with the sends it may
+    /// still make: one for each `policy` item of the home feed and each
+    /// listing of the home mount after the first since its refusal.
+    e2ee_held: BTreeMap<(RemoteId, String), u32>,
+    /// The home mount was listed once already: its first listing holds no
+    /// refusals, so it brings no retry.
+    home_listed: bool,
+    /// Sends of a refused folder that no `policy` item or listing allowed
+    /// (I7: nothing retries these items on its own), until taken.
+    e2ee_repeats: Vec<(Option<String>, String)>,
 }
 
 fn lost(why: &str) -> RemoteError {
@@ -476,6 +487,9 @@ impl Link {
             seen_hashes: BTreeSet::new(),
             i3: Vec::new(),
             misannounced: Vec::new(),
+            e2ee_held: BTreeMap::new(),
+            home_listed: false,
+            e2ee_repeats: Vec::new(),
             pictures: false,
             root_away: Rc::new(Cell::new(false)),
         }
@@ -495,6 +509,77 @@ impl Link {
     /// was not that of their bytes: the path, and what was found.
     pub fn take_misannounced(&mut self) -> Vec<(Option<String>, String)> {
         std::mem::take(&mut self.misannounced)
+    }
+
+    /// Takes the sends of a refused folder since the last call that no
+    /// `policy` item or listing of home allowed: the name, and what was
+    /// found.
+    pub fn take_e2ee_repeats(&mut self) -> Vec<(Option<String>, String)> {
+        std::mem::take(&mut self.e2ee_repeats)
+    }
+
+    /// 6.6 rule 10, before a request goes: a folder Hearth refused
+    /// `e2ee_required` is sent again only on a retry a trigger gave it.
+    fn e2ee_send(&mut self, req: &Request) {
+        let Request::MakeFolder { parent, name } = req else {
+            return;
+        };
+        if let Some(left) = self.e2ee_held.get_mut(&(parent.clone(), name.clone())) {
+            if *left == 0 {
+                self.e2ee_repeats.push((
+                    Some(name.clone()),
+                    "a folder refused e2ee_required sent again with no policy item or listing of home since"
+                        .to_owned(),
+                ));
+            } else {
+                *left -= 1;
+            }
+        }
+    }
+
+    /// 6.6 rule 10, after an answer: a refusal holds the folder, a made
+    /// folder is held no more, and each `policy` item of the home feed and
+    /// each listing of the home mount after the first gives every held
+    /// folder one more send.
+    fn e2ee_answer(&mut self, req: &Request, r: &RemoteResult<Answer>) {
+        let home = MountId("home".to_owned());
+        let triggers = match (req, r) {
+            (Request::MakeFolder { parent, name }, Ok(_)) => {
+                self.e2ee_held.remove(&(parent.clone(), name.clone()));
+                0
+            }
+            (Request::MakeFolder { parent, name }, Err(e))
+                if e.code() == Some(&ErrorCode::E2eeRequired) =>
+            {
+                self.e2ee_held
+                    .entry((parent.clone(), name.clone()))
+                    .or_insert(0);
+                0
+            }
+            (Request::Changes { mount, .. }, Ok(Answer::Changes(page))) if *mount == home => page
+                .changes
+                .iter()
+                .filter(|c| matches!(c, Change::Policy { .. }))
+                .count(),
+            (
+                Request::Tree {
+                    mount,
+                    root: None,
+                    page: None,
+                    ..
+                },
+                Ok(Answer::Tree(_)),
+            ) if *mount == home => {
+                let later = self.home_listed;
+                self.home_listed = true;
+                usize::from(later)
+            }
+            _ => 0,
+        };
+        let more = u32::try_from(triggers).unwrap_or(u32::MAX);
+        for left in self.e2ee_held.values_mut() {
+            *left = left.saturating_add(more);
+        }
     }
 
     /// The numbered faults that happened since the last call, by word.
@@ -977,7 +1062,9 @@ impl Link {
                 ),
             ));
         }
+        self.e2ee_send(req);
         let (r, fate) = self.deliver(n, req);
+        self.e2ee_answer(req, &r);
         // The guard found a restore by hand while Hearth served this
         // request (or a replay before it): recorded before the request,
         // with Hearth as it was at the finding.
@@ -1643,5 +1730,54 @@ mod tests {
         let sent: Vec<Option<BTreeSet<String>>> = log.iter().map(|l| l.epochs.clone()).collect();
         assert_eq!(sent, [Some(BTreeSet::from([present])), None]);
         assert!(hearth.borrow().at_path("b").is_none());
+    }
+
+    /// Contract (q), 6.6 rule 10, the judge's sabotage test: a folder
+    /// refused `e2ee_required` sent again with nothing since is found; one
+    /// send after a `policy` item and one after a second listing of home
+    /// are not; the first listing brings none.
+    #[test]
+    fn a_refused_folder_sent_again_without_a_trigger_is_found() {
+        let hearth = Rc::new(RefCell::new(Hearth::new(WorldTime::new(), 1, &[])));
+        let root = rid(hearth.borrow().at_path("").expect("the home root"));
+        let home = MountId("home".to_owned());
+        let max = hearth.borrow().page_max;
+        let mut link = Link::new(hearth.clone(), 1, "Lap", Rc::new(Cell::new(false)));
+        let listing = link
+            .tree(&home, None, None, max)
+            .expect("the first listing");
+        assert!(hearth.borrow_mut().set_e2ee_required(true));
+        assert!(
+            link.make_folder(&root, "Secret", &Epochs::none()).is_err(),
+            "refused"
+        );
+        crate::testing::assert_none(&link.take_e2ee_repeats());
+        assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
+        assert_eq!(
+            link.take_e2ee_repeats().len(),
+            1,
+            "sent again with nothing since"
+        );
+        // The policy is set again: one item in the home feed, one send.
+        assert!(hearth.borrow_mut().set_e2ee_required(false));
+        assert!(hearth.borrow_mut().set_e2ee_required(true));
+        let page = link.changes(&home, &listing.cursor, max).expect("the feed");
+        assert_eq!(
+            page.changes
+                .iter()
+                .filter(|c| matches!(c, Change::Policy { .. }))
+                .count(),
+            2
+        );
+        for _ in 0..2 {
+            assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
+        }
+        crate::testing::assert_none(&link.take_e2ee_repeats());
+        // A second listing of home: one more send.
+        link.tree(&home, None, None, max).expect("a listing");
+        assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
+        crate::testing::assert_none(&link.take_e2ee_repeats());
+        assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
+        assert_eq!(link.take_e2ee_repeats().len(), 1);
     }
 }

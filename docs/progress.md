@@ -2,6 +2,36 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-30: core-fix 27a47df merged, contract (q) in the simulated Hearth, (o) as the live server answers (sim-fix)
+
+Built against the contract at Hearth cf74324b (through (q)), which the
+merged core-fix also pins in `CONTRACT`. Engine: core-fix 27a47df.
+Model: model-fix 44043fa.
+
+1. Contract (q): the `policy` item in the person's own home mount feed
+   only, at the home storage's next number, made only when `admin
+   e2ee-required` changes the value; hello offers `policy-events`; a
+   server test. The world's I7 holds a device to 6.6 rule 10 (a refused
+   folder is sent again at most once per item or later listing of home,
+   never without one), with its sabotage test. The listing kind is
+   `e2ee_required` (the engine's, the lead's ruling); `refused` no longer
+   counts there.
+2. Scenarios `world/e2ee-required/` (the lead's list): lifted, then
+   synced after the item; set again before the device reads, no repeat; a
+   listing of home retries once; `the-policy-lifted-cut-1` to `-5` (the
+   database cut around the item; a sixth commit never comes). All pass.
+3. Contract (o) as the live server (Hearth 7a2af5b1) answers: a copy and
+   an upload (start and finish) onto a mount's name are 409 `exists`
+   naming the mount's root. 9.5 `replace` is in the simulated Hearth for
+   its own tests: onto a mount's top it is 403 `mount_root`. The
+   simulator had no old answers there. It moves a mount off a home name at
+   Hearth's restart, where the live server does it at the next mounts
+   read; the contract does not say when.
+
+Next: engine author 19's head on core-fix (the delta review's findings),
+then the model's commit; the final set and the full mutation run on
+that head.
+
 ## 2026-11-29, later: core-fix 8b843f3 merged, rulings Q1 to Q3, E51; the encryption policy exact (sim-fix)
 
 Engine: core-fix 8b843f3. Model: model-fix 44043fa.
@@ -490,6 +520,82 @@ fault, and E36's inverted pair judged to keep A's id); the model's event
 for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
+
+## 2026-11-29 (night, after f293863): contract (q), and the (o) answers of Hearth 7a2af5b1 (core-fix)
+
+Built against Hearth 30e598d8 (branch policy-events, contract (q)), whose
+docs/sync-api.md is the one on Hearth main as cf74324b (merge 04697c8d,
+live, hello lists `policy-events`). `CONTRACT` is pinned to cf74324b in
+this commit.
+
+1. Contract (q), the home mount's `policy` item (6.3, 6.6 rule 10):
+   - `Change::Policy` with `E2eePolicy` (`off`, `default`, `required`,
+     or one this version does not know). Read in the home mount's feed
+     only; it carries no entry, and the E23 watch reads it as naming
+     none.
+   - A new listing kind, `ProblemKind::E2eeRequired` (`e2ee_required`,
+     stored code 28, the lead's name; docs/observation.md), in place of
+     `refused` for 403 `e2ee_required`. Listed once, as the folder.
+   - The retry: at each `policy` item not saying `required` (the rule
+     lets that one be skipped), and after each listing of the home mount
+     but the first, every item listed `e2ee_required` loses its listing
+     and is planned again, once, in the batch that moves the cursor (or
+     ends the listing): a cut loses both or neither (I11). Refused again,
+     it is listed again and waits for the next.
+   - The hold: a folder listed `e2ee_required` at the top of home is not
+     planned again by a start, a rescan or a rename there (all the
+     policy refuses alike): `Planner::mkdir_remote`. Without it a
+     restart sent it again, and the power-cut test passed for that reason
+     alone. Moved into another folder it is not what the policy covers,
+     and syncs.
+   - The test kit's Hearth: `FakeRemote::set_e2ee_policy(e2ee, announce)`
+     (the policy, and a `policy` item with the home storage's next number
+     unless `announce` is false: a server without `policy-events`), the
+     items in its feed, dropped as markers are by `expire_markers`, and
+     `policy-events` among its features.
+   - Tests, `q_policy_events`:
+     `q_the_policy_lifted_the_item_arrives_and_the_folder_syncs`,
+     `q_the_item_arrives_but_the_policy_holds_one_retry_and_no_more`
+     (one more `make_folder`, listed again, no more over three rounds,
+     none for an item saying `required`),
+     `q_no_retry_ever_happens_without_the_item` (an old feed: the slow
+     timer four times, nothing; a rename at the top held; moved into a
+     folder, synced), `q_the_policy_item_is_retried_across_a_power_cut`
+     (a cut after each of the first eleven steps after the item),
+     `q_a_listing_of_the_home_mount_brings_the_same_retry` (a cursor
+     expired), `q_a_restart_brings_no_retry`,
+     `q_a_policy_item_in_another_mounts_feed_brings_no_retry` (a faulty
+     server's item in a share's feed is ignored: no retry, the rest of
+     the page applied; `FakeRemote::misplaced_policy`). Each fails with its code
+     undone (shown: without the feed's retry the lifted, the one-retry,
+     the power-cut and (p)'s test fail; without the listing's retry the
+     listing test; without the hold the restart and no-retry tests).
+   - `p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing`
+     lists `e2ee_required` and ends by the `policy` item.
+2. The (o) answers live at Hearth 7a2af5b1: writes onto a mount's name,
+   by parent and name, are 409 `exists` naming the mount's root (a move
+   too, no longer 403 `mount_root`; nothing is 503 there).
+   - The engine held no expectation of 403 `mount_root` or 503 at a
+     mount's top; the test kit's Hearth answers `mount_root` only to a
+     move or delete of a mount's root itself, as the contract says.
+   - Found: the person's synced folder renamed onto a mount's name sent
+     its move again after the 409 (E23's read of the entry let it): only
+     a new item at a mount's place was held. Now any item Hearth holds,
+     planned onto a mount's place, is listed `mount_place_taken` and
+     sends nothing; it is never taken as the mount's root. Test
+     `o_mount_names::o_a_409_exists_on_a_move_onto_a_mount_name_is_listed_and_not_sent_again`
+     (one `move`, the folder still `Mine` on Hearth, nothing into the
+     share, the disk as it is, listed).
+   - The case of a move with `replace` onto a mount's top cannot come
+     from this engine: `MoveRequest` has no `replace`, so it never sends
+     a replacing move. Nothing to test on the engine's side.
+
+The proof on this commit: the core's 426 tests, fmt and clippy as CI
+runs them: all pass. The 30 properties and regressions at
+PROPTEST_CASES=20000 (release, 119.7 s) and the store's suite with the
+crash test (19 and 1) pass on the same code before its last three
+clippy changes (a helper split out of `changes_page`, an `if` collapsed,
+a test's cast), which change no behaviour.
 
 ## 2026-11-29 (night, after 8b843f3): E51, and the "listed once" ruling for (p) (core-fix)
 

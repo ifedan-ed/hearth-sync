@@ -754,11 +754,18 @@ pub enum ProblemKind {
     /// when the person moves or renames the folder away; the mount is
     /// then made at its place.
     MountPlaceTaken,
+    /// Hearth refused a plain folder at the top of the home mount for the
+    /// person's encryption policy (403 `e2ee_required`, contract (p)). The
+    /// local folder stays, listed once with Hearth's words (what it holds
+    /// is held by the listing), and is sent again once at each `policy`
+    /// item of the home mount's feed and after a listing of the home
+    /// mount (contract (q), 6.6 rule 10); never by a timer.
+    E2eeRequired,
 }
 
 impl ProblemKind {
     /// Every kind, for storage.
-    pub const ALL: [ProblemKind; 28] = [
+    pub const ALL: [ProblemKind; 29] = [
         ProblemKind::NameNotHoldable,
         ProblemKind::NameRefused,
         ProblemKind::NameClash,
@@ -788,6 +795,7 @@ impl ProblemKind {
         ProblemKind::ScanUnavailable,
         ProblemKind::InUse,
         ProblemKind::MountPlaceTaken,
+        ProblemKind::E2eeRequired,
     ];
 
     /// A stable small number for storage.

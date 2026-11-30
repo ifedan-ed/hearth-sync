@@ -178,6 +178,21 @@ impl Hearth {
                 },
             ));
         }
+        // 6.3, changelog (q): `policy` items ride the person's own home
+        // mount only; a share of one of their folders on the same storage
+        // passes their numbers as changes outside its mount.
+        if m.kind == "home" {
+            for (seq, e2ee) in s.policies.iter().filter(|(q, _)| *q > facts.seq) {
+                all.push((
+                    *seq,
+                    0,
+                    Change::Policy {
+                        seq: *seq,
+                        e2ee: e2ee.clone(),
+                    },
+                ));
+            }
+        }
         for e in self.state.entries.values() {
             if e.storage != m.storage || e.trashed || e.seq <= facts.seq {
                 continue;

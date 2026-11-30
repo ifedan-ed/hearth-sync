@@ -1,0 +1,21 @@
+# As the-policy-lifted-the-folder-syncs-after-the-item, with the power cut
+# just after Lap's commit 5 of the settle that reads the `policy` item,
+# before its sync (fault db-cut): whatever the cut takes, the retry the
+# item asks for is not lost, and the folder reaches Hearth.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "Secret"
+"Lap" create "Secret/a.txt" c1
+settle
+expect listed "Lap" "Secret" E2eeRequired
+expect hearth "Secret" absent
+admin e2ee-required off
+fault "Lap" db-cut 5
+settle
+expect hearth "Secret/a.txt" file c1
+expect device "Desk" "Secret/a.txt" file c1
+expect lists-nothing "Lap"

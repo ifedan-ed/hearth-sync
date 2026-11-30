@@ -76,6 +76,10 @@ struct Storage {
     markers: Vec<Marker>,
     moves: Vec<Marker>,
     oldest_kept: u64,
+    /// The `policy` items (changelog (q)): number, policy and the mount
+    /// whose feed carries it (home's; another only from
+    /// `misplaced_policy`).
+    policies: Vec<(u64, String, String)>,
 }
 
 /// One mount of the person as the fake Hearth keeps it. The first is the
@@ -1134,6 +1138,35 @@ impl FakeRemote {
         }
     }
 
+    /// An administrator sets the person's effective encryption policy
+    /// (`off`, `default` or `required`, changelog (q)): a plain top folder
+    /// is refused while it is `required`, and the home mount's feed
+    /// carries a `policy` item with the home storage's next number. With
+    /// `announce` false the feed says nothing (a server without
+    /// `policy-events`).
+    pub fn set_e2ee_policy(&mut self, e2ee: &str, announce: bool) {
+        self.e2ee_required = e2ee == "required";
+        if announce {
+            let home = self.mounts[0].id.clone();
+            self.policy_item(&home, e2ee);
+        }
+    }
+
+    /// A faulty server: a `policy` item in the feed of another mount than
+    /// home (contract (q) says only home's carries one), without changing
+    /// any policy.
+    pub fn misplaced_policy(&mut self, mount: &str, e2ee: &str) {
+        self.policy_item(mount, e2ee);
+    }
+
+    fn policy_item(&mut self, mount: &str, e2ee: &str) {
+        let storage = self.mount_mut(mount).storage.clone();
+        let seq = self.bump(&storage);
+        if let Some(s) = self.storages.get_mut(&storage) {
+            s.policies.push((seq, e2ee.to_owned(), mount.to_owned()));
+        }
+    }
+
     /// Makes folders down a path.
     pub fn client_mkdir(&mut self, path: &[&str]) {
         self.folder_at(path);
@@ -1439,12 +1472,14 @@ impl FakeRemote {
         (missing, stale)
     }
 
-    /// Drops markers older than now, so older cursors expire (`retention`).
+    /// Drops markers (and `policy` items, kept as markers are, changelog
+    /// (q)) older than now, so older cursors expire (`retention`).
     pub fn expire_markers(&mut self) {
         for s in self.storages.values_mut() {
             s.oldest_kept = s.seq;
             s.markers.clear();
             s.moves.clear();
+            s.policies.clear();
         }
     }
 
@@ -1486,6 +1521,7 @@ impl Remote for FakeRemote {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .chain(self.epoch_writes.then(|| "epoch-writes".to_owned()))
+                .chain(std::iter::once("policy-events".to_owned()))
                 .collect(),
             limits: self.limits.clone(),
         })
@@ -1556,6 +1592,22 @@ impl Remote for FakeRemote {
                 let mut entry = self.entry_of(e);
                 entry.list = self.placed.get(&e.id).is_some_and(|s| *s > from);
                 items.push((e.seq, 1, Change::Upsert(entry)));
+            }
+        }
+        // Changelog (q): the person's policy, in the mount it was put in
+        // (home's, unless a test plays a faulty server).
+        {
+            for (seq, e2ee, _) in st.policies.iter().filter(|p| p.2 == self.mounts[m].id) {
+                if *seq > from {
+                    items.push((
+                        *seq,
+                        2,
+                        Change::Policy {
+                            seq: *seq,
+                            e2ee: crate::remote::E2eePolicy::parse(e2ee),
+                        },
+                    ));
+                }
             }
         }
         // 6.3, decided at reading time: a move inside the mount whose entry

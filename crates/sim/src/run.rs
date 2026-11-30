@@ -966,6 +966,7 @@ impl<'r> World<'r> {
         let breaches = dev.disk.take_breaches();
         let crossed = dev.disk.boundary.take();
         let misannounced = dev.link.take_misannounced();
+        let e2ee_repeats = dev.link.take_e2ee_repeats();
         let replaced = dev.disk.take_replaced();
         let written = dev.disk.take_written();
         dev.written_under_temporary = written
@@ -1054,6 +1055,16 @@ impl<'r> World<'r> {
         // seen by the store's witness whether or not a cut fell there.
         for b in crossed {
             self.find(Judge::World, Some(&name), found("I11", b));
+        }
+        // I7 under contract (q): a folder refused e2ee_required is not
+        // sent again but on a `policy` item or a listing of home.
+        for (path, detail) in e2ee_repeats {
+            let x = Found {
+                guarantee: "I7",
+                path,
+                detail,
+            };
+            self.find(Judge::World, Some(&name), x);
         }
         for (path, detail) in misannounced {
             let x = Found {
@@ -2645,7 +2656,7 @@ impl<'r> World<'r> {
             Admin::ShareMove(from, to) => h.move_share(from, to),
             Admin::SharePerms(p, perms) => h.set_share_perms(p, *perms),
             Admin::E2eeRequired(on) => {
-                h.e2ee_required = *on;
+                h.set_e2ee_required(*on);
                 true
             }
             Admin::Maintenance(on) => {

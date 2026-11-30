@@ -2,6 +2,22 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-29: `e2ee_required` waits for the home mount's `policy` item (contract (q))
+
+- The coordinator's ruling, written as contract (q) (Hearth 30e598d8):
+  no timer retries a folder refused `e2ee_required`; the home mount's
+  feed says when the person's policy changes, and the device retries
+  each such folder once then, and once after a listing of the home mount.
+  R25 stands for every other refusal. (The lead's slow-timer ruling was
+  withdrawn before it was built.)
+- Its own listing kind, `e2ee_required` (the lead), listed once, as the
+  folder. The listing is what holds the folder; the retry takes it away
+  in the batch that moves the cursor past the item.
+- A rename at the top of home is no retry: the policy refuses it alike.
+  A move into another folder is not what the policy covers, and goes.
+- An item that says `required` brings no retry (6.6 rule 10 lets it be
+  skipped): it would only be refused again.
+
 ## 2026-11-29: the lead's rulings Q1 to Q3 on a mount's place, and on the Swapping flush
 
 - Q1 (narrows the ruling on E49, below, for a lost database, I12): a
@@ -49,10 +65,9 @@ Choices with lasting effect, and why. Newest first.
 ## 2026-11-29: 403 `e2ee_required` (contract (p))
 
 - A plain folder Hearth refuses in home's root for an organisation's
-  policy is listed `refused` with Hearth's words, kept on the disk, and
-  holds nothing else; it is tried again when it changes. No new listing
-  kind: the person's remedy is the same as for any refusal (move it, or
-  ask for the policy), and the reason says which.
+  policy is listed with Hearth's words, kept on the disk, and holds
+  nothing else. (First listed `refused`; since contract (q) its own kind,
+  `e2ee_required`, above.)
 
 ## 2026-11-29: one flush for many transfers (the lead's ruling on grouping)
 

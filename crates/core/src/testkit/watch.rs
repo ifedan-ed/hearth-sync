@@ -91,6 +91,8 @@ fn named_by_changes(changes: &[Change]) -> BTreeSet<RemoteId> {
             Change::Gone { id, .. } => {
                 out.insert(id.clone());
             }
+            // It names no entry (changelog (q)).
+            Change::Policy { .. } => {}
         }
     }
     out

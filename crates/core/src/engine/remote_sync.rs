@@ -41,7 +41,7 @@ use super::{Engine, EngineResult, PauseReason, WaitOutcome};
 use crate::env::Env;
 use crate::failure::{Failure, StopReason, backoff_ms, classify_feed};
 use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
-use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
+use crate::remote::{Change, E2eePolicy, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
     Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
@@ -925,7 +925,40 @@ impl<S: Store> Engine<S> {
         if matches!(listing.reason, ListReason::Relist | ListReason::Retention) {
             self.wake_all_mounts();
         }
+        // 6.6 rule 10: a listing of the home mount passes over any `policy`
+        // item before its cursor, so it brings the same single retry (a
+        // first listing holds no refusals).
+        if Some(m.root_node) == self.root && listing.reason != ListReason::First {
+            self.retry_e2ee_refusals(&mut w)?;
+        }
         Ok(w)
+    }
+
+    /// Whether a `policy` item brings 6.6 rule 10's retry: only in the
+    /// home mount (another never carries one; one that does is no news of
+    /// the person's policy), and not where it says `required`, where a
+    /// retry would only be refused again (the rule lets it be skipped).
+    fn policy_retries(&self, m: &MountRow, e2ee: &E2eePolicy) -> bool {
+        Some(m.root_node) == self.root && *e2ee != E2eePolicy::Required
+    }
+
+    /// The single retry of 6.6 rule 10 (changelog (q)): every item listed
+    /// `e2ee_required` is planned again once. Its listing is what holds it
+    /// (`Planner::mkdir_remote`), so it is taken away in the same batch;
+    /// refused again, the folder is listed again and waits for the next
+    /// `policy` item or listing.
+    fn retry_e2ee_refusals(&mut self, w: &mut Vec<Write>) -> EngineResult<()> {
+        for p in self.store.problems()? {
+            if p.kind == ProblemKind::E2eeRequired
+                && let Subject::Node(n) = p.subject
+                && self.store.node(n)?.is_some()
+            {
+                w.push(Write::DelProblem(Subject::Node(n)));
+                w.push(Write::MarkDirty(n));
+                self.with_problem.remove(&n);
+            }
+        }
+        Ok(())
     }
 
     /// One page of a folder's listing, for a folder that came into view
@@ -1079,6 +1112,7 @@ impl<S: Store> Engine<S> {
         let mut ov = Overlay::new(&self.store);
         let mut list_folders = Vec::new();
         let mut departed = false;
+        let mut policy_changed = false;
         for c in &page.changes {
             match c {
                 Change::Upsert(e) => {
@@ -1101,10 +1135,16 @@ impl<S: Store> Engine<S> {
                     departed |= *reason == GoneReason::Moved;
                     Self::gone(&mut ov, m, id, *seq, *reason, round)?;
                 }
+                Change::Policy { e2ee, .. } => policy_changed |= self.policy_retries(m, e2ee),
             }
         }
         let mut writes = std::mem::take(&mut ov.writes);
         drop(ov);
+        if policy_changed {
+            // In the batch that moves the cursor past the item: a cut that
+            // loses one loses both, and the item is read again (I11).
+            self.retry_e2ee_refusals(&mut writes)?;
+        }
         let mut m2 = m.clone();
         m2.cursor = Some(page.cursor.clone());
         m2.caught_up = !page.more;

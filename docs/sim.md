@@ -197,15 +197,33 @@ From docs/sync-api.md:
   once the person says yes, `"<device>" allow-mount "<path>"`
   (`Engine::select_mount`). Until then a settled point does not compare
   it for that device; a lost database forgets the yes.
-- An organisation's encryption policy (contract (p), Hearth 4a7f1208):
+- An organisation's encryption policy (contract (p), Hearth 4a7f1208; the
+  simulator's reference is now cf74324b, with (q)):
   under `admin e2ee-required on`, `POST /sync/folders` directly in the
   person's home root is 403 `e2ee_required` and makes nothing; a folder
   inside another, at a share's top, or moved to the top (9.5) is not
   refused (`Hearth::e2ee_required`, `hearth::tests::e2ee_required_*`).
-  The listing judge takes `refused` there as true
-  (`Hearth::e2ee_refuses`); the model has no words for it. Scenarios
-  `world/e2ee-required/`: the folder kept and listed, no mkdir sent again
-  in the next round, everything else synced.
+  The web refuses its own plain top folder alike. The listing judge
+  takes `e2ee_required` there as true while the policy stands
+  (`Hearth::e2ee_refuses`), and any listing below such a folder as
+  untrue (it is listed once, as the folder); the model has no words for
+  it.
+- The policy's feed item (contract (q), Hearth cf74324b, 6.3 and 6.6
+  rule 10): whenever `admin e2ee-required` changes the value, the home
+  storage's feed gets `{"policy": {"seq", "e2ee"}}` at its next number,
+  delivered in the person's own home mount only, never in a share's;
+  hello offers `policy-events` (`Hearth::set_e2ee_required`,
+  `hearth::tests::a_policy_change_is_one_item_in_the_home_feed_only`).
+  The world's I7 holds a device to rule 10: a folder refused
+  `e2ee_required` is sent again at most once per `policy` item read and
+  once per listing of the home mount after the first, and never without
+  one (`Link::e2ee_send`; sabotage test
+  `link::tests::a_refused_folder_sent_again_without_a_trigger_is_found`).
+  Scenarios `world/e2ee-required/`: refused, kept and listed; lifted and
+  synced after the item, with no send before it; set again before the
+  device reads, no repeat; a listing of home retries once; the database
+  cut at each of the first five commits of the settle that reads the
+  item.
 - A mount's name (contract (o), Hearth f6fb4f35): a mount's path is a
   name in the folder that holds it. A create, folder made, move, copy or
   upload into that folder under it is 409 `exists` with the mount's root

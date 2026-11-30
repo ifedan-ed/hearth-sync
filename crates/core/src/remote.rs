@@ -166,6 +166,15 @@ pub enum GoneReason {
 pub enum Change {
     /// An entry in its present state.
     Upsert(Entry),
+    /// The person's effective encryption policy changed (changelog (q),
+    /// feature `policy-events`): in the home mount's feed only; it carries
+    /// no entry.
+    Policy {
+        /// Its number.
+        seq: u64,
+        /// The policy as it stands after the change.
+        e2ee: E2eePolicy,
+    },
     /// A removal marker.
     Gone {
         /// The entry's id.
@@ -175,6 +184,33 @@ pub enum Change {
         /// Why.
         reason: GoneReason,
     },
+}
+
+/// The person's effective encryption policy for the folders they make at
+/// the top of their own files (sync-api.md 6.3, changelog (q)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum E2eePolicy {
+    /// As they choose.
+    Off,
+    /// End to end unless they turn it off.
+    Default,
+    /// A plain folder there is refused 403 `e2ee_required`.
+    Required,
+    /// A value this version does not know.
+    Unknown(String),
+}
+
+impl E2eePolicy {
+    /// From the contract's word.
+    #[must_use]
+    pub fn parse(word: &str) -> E2eePolicy {
+        match word {
+            "off" => E2eePolicy::Off,
+            "default" => E2eePolicy::Default,
+            "required" => E2eePolicy::Required,
+            other => E2eePolicy::Unknown(other.to_owned()),
+        }
+    }
 }
 
 /// The answer of `GET /sync/changes` (sync-api.md 6.3).

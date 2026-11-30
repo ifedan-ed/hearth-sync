@@ -1996,6 +1996,18 @@ impl<'a> Planner<'a> {
         let Some(place) = self.local_place(rec) else {
             return Ok(Decision::Clean);
         };
+        // Contract (q), 6.6 rule 10: a folder Hearth refused for the
+        // person's encryption policy is sent again only at the home mount's
+        // `policy` item or after its listing (which take the listing away
+        // to let it go), never on a start, a rescan or a rename at the top
+        // of home, which the policy refuses alike. Moved below the top, it
+        // is no longer what the policy covers, and goes. The listing stays
+        // as it is (Hearth's words).
+        if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)
+            && place.parent == Some(self.root)
+        {
+            return Ok(Decision::NotReady);
+        }
         if !mount.perms.allows(Perms::CREATE) {
             return Ok(Decision::Problem(
                 ProblemKind::ReadOnly,
@@ -2860,20 +2872,40 @@ impl<'a> Planner<'a> {
         // it is that mount's to decide (`pair`), never sent into the mount
         // around it at the mount's name. A folder of the person's own with
         // content in it is listed and sends nothing (the ruling on E49).
-        if rec.remote.is_none() && rec.synced.is_none() {
-            let name = to_nfc(&place.name);
-            if let Some((_, _, root)) = self
-                .pending_mount_places()?
-                .into_iter()
-                .find(|(dir, n, _)| *dir == parent && *n == name)
-            {
-                return Ok(match self.mount_place_taken(rec, root)? {
-                    Taken::Listed(why) => {
-                        Target::Instead(Decision::Problem(ProblemKind::MountPlaceTaken, why))
-                    }
-                    Taken::Free | Taken::NotYet(_) => Target::Wait(Some(root)),
-                });
-            }
+        // An item Hearth already holds (a folder the person moved or
+        // renamed onto the mount's name) is never the mount's root: Hearth
+        // refuses the move (409 `exists` naming the mount's root, contract
+        // (o) at Hearth 7a2af5b1), and taking it as the root would carry the
+        // person's own entry into the mount. It is listed and sends nothing
+        // until the person moves it away.
+        let name = to_nfc(&place.name);
+        let at_mount_place = self
+            .pending_mount_places()?
+            .into_iter()
+            .find(|(dir, n, _)| *dir == parent && *n == name)
+            .map(|(_, _, root)| root);
+        if let Some(root) = at_mount_place
+            && (rec.remote.is_some() || rec.synced.is_some())
+            && let Some(m) = self.mounts.values().find(|m| m.root_node == root)
+        {
+            return Ok(Target::Instead(Decision::Problem(
+                ProblemKind::MountPlaceTaken,
+                format!(
+                    "a folder of yours stands where {:?} would go",
+                    m.local_path.join("/")
+                ),
+            )));
+        }
+        if rec.remote.is_none()
+            && rec.synced.is_none()
+            && let Some(root) = at_mount_place
+        {
+            return Ok(match self.mount_place_taken(rec, root)? {
+                Taken::Listed(why) => {
+                    Target::Instead(Decision::Problem(ProblemKind::MountPlaceTaken, why))
+                }
+                Taken::Free | Taken::NotYet(_) => Target::Wait(Some(root)),
+            });
         }
         let Some(prec) = self.store.node(parent)? else {
             return Ok(Target::Wait(None));
