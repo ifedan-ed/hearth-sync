@@ -2214,11 +2214,16 @@ impl<'a> Planner<'a> {
         }
         // A folder that stayed on the device only because ignored files
         // remain in it (3.14: Hearth deleted it, listed `kept_for_ignored`),
-        // and a new folder of that name on Hearth: the kept folder is that
-        // folder from now on (3.5, creations: two folders become one).
-        // Without this the new folder and everything in it would wait for
-        // a name that the kept folder never gives up.
-        if me_remote_only
+        // and a folder of that name arriving on Hearth, made there or moved
+        // there (R44, the lead's ruling of 2026-11-30): the kept folder is
+        // that folder from now on (3.5, creations: two folders become one).
+        // Without this the folder and everything in it would wait for a
+        // name that the kept folder never gives up. What the kept folder
+        // holds follows the creation rows; ignored items are never touched.
+        let moved_here = rec.synced.is_some()
+            && rec.local.is_some()
+            && view::base_place(rec).as_ref() != Some(place);
+        if (me_remote_only || moved_here)
             && orec.remote.is_none()
             && self.problems.get(&o) == Some(&ProblemKind::KeptForIgnored)
             && orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
@@ -2232,6 +2237,14 @@ impl<'a> Planner<'a> {
                 return Ok(Target::Wait(Some(*c)));
             }
             let mut w = vec![Write::DelSynced(o)];
+            if moved_here {
+                // The folder Hearth moved here still stands at its old
+                // place on the device: that folder passes to a node of its
+                // own with the base, read as deleted on Hearth, so what is
+                // in it moves into the kept folder by the ordinary rows
+                // and it goes once empty. Nothing of it is made on Hearth.
+                w.extend(self.leave_old_place(rec)?);
+            }
             w.extend(self.merge(&orec, rec)?);
             return Ok(Target::Instead(Decision::Record(w)));
         }
@@ -3434,6 +3447,108 @@ impl<'a> Planner<'a> {
         w.push(Write::DelNode(local.node));
         w.push(Write::MarkDirty(remote.node));
         Ok(w)
+    }
+
+    /// The writes that leave a synced folder's old place on the device to
+    /// nodes of their own, while the folder's node keeps only its entry, at
+    /// the place Hearth moved it to (R44 widened, the lead's ruling of
+    /// 2026-11-30: a kept folder becomes a folder Hearth moved onto its
+    /// name, and Hearth's contents come into it by the ordinary rows).
+    ///
+    /// The old folder passes to a new node with its local picture and its
+    /// base, which has no entry, so it reads as deleted on Hearth and goes
+    /// once empty; nothing of it is made on Hearth. Each item in it that
+    /// the device left as it was synced (a folder, or a file whose content
+    /// is its base's) passes the same way, its node keeping only its entry:
+    /// that entry then meets what the kept folder holds as a creation does
+    /// (equal content adopted, different content a conflict copy, nothing
+    /// there a download), and the old copy goes as an item Hearth deleted.
+    /// An item the device changed keeps its node and its entry and follows
+    /// the folder by a move on the disk, its change going up as before.
+    fn leave_old_place(&self, rec: &NodeRecord) -> StoreResult<Vec<Write>> {
+        let (Some(l), Some(_)) = (&rec.local, &rec.synced) else {
+            return Ok(Vec::new());
+        };
+        let mut w = Vec::new();
+        // Everything in it now holds the new node (`split_with_base`); an
+        // item left as synced passes once more, to meet the kept folder.
+        let old = self.split_with_base(rec, l.parent, &mut w)?;
+        for c in self.store.local_children(rec.node)? {
+            let Some(crec) = self.store.node(c)? else {
+                continue;
+            };
+            let (Some(cl), Some(cs)) = (&crec.local, &crec.synced) else {
+                continue;
+            };
+            let unchanged = cl.kind == Kind::Folder || (cl.hash.is_some() && cl.hash == cs.hash);
+            if unchanged && cs.parent == Some(rec.node) && crec.remote.is_some() {
+                self.split_with_base(&crec, Some(old), &mut w)?;
+            }
+        }
+        Ok(w)
+    }
+
+    /// Moves a node's local picture and its base to a new node under
+    /// `parent` (the base with no entry of Hearth's, so read as deleted
+    /// there), with what the picture holds; the node keeps its entry
+    /// alone. What is below follows: its local pictures, and its bases
+    /// that were in the node, now in the new one. Returns the new node.
+    fn split_with_base(
+        &self,
+        rec: &NodeRecord,
+        parent: Option<NodeId>,
+        w: &mut Vec<Write>,
+    ) -> StoreResult<NodeId> {
+        let new = NodeId(self.next_node.get());
+        self.next_node.set(new.0 + 1);
+        let mount = match parent {
+            Some(p) => self
+                .store
+                .node(p)?
+                .map(|r| r.mount)
+                .unwrap_or(rec.mount.clone()),
+            None => rec.mount.clone(),
+        };
+        w.push(Write::PutNode(new, mount));
+        if let Some(l) = &rec.local {
+            // What is in it first, then the old row, then the new one (a
+            // row with children cannot go, nor can two hold one name).
+            for c in self.store.local_children(rec.node)? {
+                let Some(crec) = self.store.node(c)? else {
+                    continue;
+                };
+                if let Some(mut cl) = crec.local {
+                    cl.parent = Some(new);
+                    w.push(Write::PutLocal(cl));
+                }
+                if let Some(mut cs) = crec.synced
+                    && cs.parent == Some(rec.node)
+                {
+                    cs.parent = Some(new);
+                    w.push(Write::PutSynced(cs));
+                }
+                w.push(Write::MarkDirty(c));
+            }
+            let mut moved = l.clone();
+            moved.node = new;
+            moved.parent = parent.or(l.parent);
+            w.push(Write::DelLocal(rec.node));
+            w.push(Write::PutLocal(moved));
+        }
+        if let Some(s) = &rec.synced {
+            let mut base = s.clone();
+            base.node = new;
+            if parent.is_some() && rec.local.as_ref().and_then(|l| l.parent) != parent {
+                base.parent = parent;
+            }
+            base.trashed = None;
+            base.removed_alone = false;
+            w.push(Write::PutSynced(base));
+            w.push(Write::DelSynced(rec.node));
+        }
+        w.push(Write::MarkDirty(new));
+        w.push(Write::MarkDirty(rec.node));
+        Ok(new)
     }
 
     /// The writes that give a node's local picture a node of its own (a
