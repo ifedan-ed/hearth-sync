@@ -113,9 +113,9 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
         ErrorCode::Quota => Failure::WaitForChange(ProblemKind::Quota, msg),
         ErrorCode::NoPermission => Failure::WaitForChange(ProblemKind::ReadOnly, msg),
         // Changelog (p): the local folder stays and is listed with Hearth's
-        // reason, as for `no_permission`; only a change (of the folder or,
-        // by the slow timer, of the policy) brings another try.
-        ErrorCode::E2eeRequired => Failure::WaitForChange(ProblemKind::Refused, msg),
+        // reason; it is tried again when it changes, and once at each
+        // `policy` item of the home mount's feed (changelog (q)).
+        ErrorCode::E2eeRequired => Failure::WaitForChange(ProblemKind::E2eeRequired, msg),
         ErrorCode::Infected => Failure::WaitForChange(ProblemKind::Infected, msg),
         // R46: listed `refused:scan_unavailable`, and tried again by the
         // slow timer alone; never a backoff loop at a settled point.

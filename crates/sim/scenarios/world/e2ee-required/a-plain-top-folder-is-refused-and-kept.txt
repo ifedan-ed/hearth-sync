@@ -2,7 +2,7 @@
 # required" policy, POST /sync/folders directly in the person's home root
 # is 403 `e2ee_required`. Lap makes a top folder "Secret" with a file in
 # it, and beside it a plain file and a folder inside one made before the
-# policy. The folder is kept on Lap and listed (I10), the engine does not
+# policy. The folder is kept on Lap and listed `e2ee_required` (I10), the engine does not
 # send it again and again (it settles, and the next round sends no mkdir:
 # I7), and nothing else waits for it: the file and the inner folder reach
 # Hearth and Desk.
@@ -27,7 +27,7 @@ expect hearth "Old/sub/x.txt" file c3
 expect device "Desk" "plain.txt" file c2
 expect device "Desk" "Old/sub/x.txt" file c3
 expect device "Desk" "Secret" absent
-expect listed "Lap" "Secret" Refused
+expect listed "Lap" "Secret" E2eeRequired
 expect hearth "Secret/a.txt" absent
 "Desk" create "later.txt" c4
 settle

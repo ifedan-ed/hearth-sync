@@ -2197,6 +2197,9 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::MountGone
         | ProblemKind::NotSelected
         | ProblemKind::E2eeUnsupported
+        // Contract (p): the refused top folder is on the device alone,
+        // listed once, with all it holds.
+        | ProblemKind::E2eeRequired
         // A folder on another volume: nothing below it can be moved
         // across either.
         | ProblemKind::OtherVolume
@@ -2431,20 +2434,26 @@ fn listing_untrue(
         ),
         // "Hearth refused for another reason": never the device's own
         // disk, whose refusals are `denied` and `in_use`.
-        // Contract (p): an organisation's "end-to-end required" policy
-        // refuses a plain folder directly in home's root (403
-        // `e2ee_required`), which a client lists as any 403.
         ProblemKind::Refused => untrue(
             refusal_seen(&[
                 Refusal::Locked,
                 Refusal::Quota,
                 Refusal::Infected,
                 Refusal::ScanUnavailable,
-            ]) || [Some(&p.path), l.as_ref(), r.as_ref()]
+            ]),
+            "Hearth refused nothing there",
+        ),
+        // Contract (p), the lead's ruling: a plain folder directly in
+        // home's root while the person's encryption policy requires end to
+        // end, listed with a reason of its own. True only while the policy
+        // stands: once it is lifted (changelog (q)) the folder syncs by the
+        // next settled point, and a listing left standing is untrue.
+        ProblemKind::E2eeRequired => untrue(
+            [Some(&p.path), l.as_ref(), r.as_ref()]
                 .into_iter()
                 .flatten()
                 .any(|x| f.hearth.e2ee_refuses(x)),
-            "Hearth refused nothing there",
+            "no encryption policy refuses a folder there",
         ),
         // The device's file system denied the engine the item (a `deny`
         // fault covered it), or held it open for another program

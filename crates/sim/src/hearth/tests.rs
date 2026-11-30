@@ -81,6 +81,7 @@ fn feed(h: &Hearth, mount: &MountId, c: &Cursor) -> (Vec<(String, String, bool)>
         out.extend(page.changes.iter().map(|c| match c {
             Change::Upsert(e) => ("upsert".to_owned(), e.id.0.clone(), e.list),
             Change::Gone { id, reason, .. } => (format!("gone {reason:?}"), id.0.clone(), false),
+            Change::Policy { seq, e2ee } => (format!("policy {e2ee:?}"), seq.to_string(), false),
         }));
         c = page.cursor;
         if !page.more {
@@ -354,6 +355,7 @@ fn the_owner_renaming_a_shares_top_changes_no_mount_and_loses_no_change() {
         .map(|c| match c {
             Change::Upsert(e) => (e.name.clone(), e.list),
             Change::Gone { .. } => panic!("the root is still in its mount: no marker"),
+            Change::Policy { .. } => panic!("a share's feed carries no policy item"),
         })
         .collect();
     assert_eq!(
@@ -2067,7 +2069,7 @@ fn e2ee_required_refuses_only_a_plain_folder_in_homes_root() {
     let mut h = hearth();
     let root = id_at(&h, "");
     let old = h.make_folder(&root, "Old").expect("no policy yet").id;
-    h.e2ee_required = true;
+    assert!(h.set_e2ee_required(true));
     let tag = h.tag();
     // The contract's word, in whatever form the engine's codes give it.
     assert_eq!(
@@ -2084,7 +2086,7 @@ fn e2ee_required_refuses_only_a_plain_folder_in_homes_root() {
     assert!(h.make_folder(&team, "new").is_ok(), "at a share's top");
     assert!(!h.web_mkdir("Plain"), "the web refuses it too");
     assert!(h.web_mkdir("Old/web"), "inside another folder");
-    h.e2ee_required = false;
+    assert!(h.set_e2ee_required(false));
     assert!(h.make_folder(&root, "Secret").is_ok(), "the policy lifted");
 }
 
@@ -2153,7 +2155,7 @@ fn c2_a_copy_and_an_upload_onto_a_mounts_name_are_exists() {
         let team = id_at(&h, "Team");
         match h.upload_finish("session-0011") {
             // A join under way (202) is judged at its commit: not this test.
-            Ok(FinishAnswer::Finishing(_)) => continue,
+            Ok(FinishAnswer::Finishing(_)) => {}
             other => {
                 assert_eq!(exists_entry(other), team, "seed {seed}");
                 finished_once = true;
@@ -2223,4 +2225,35 @@ fn a_replacing_move_onto_a_mounts_top_is_mount_root_and_onto_a_file_takes_its_pl
     assert_eq!(h.at_path("b.txt"), Some(a.0.parse().expect("an id")));
     assert_eq!(h.content_at("b.txt").as_deref(), Some(&b"a"[..]));
     assert!(h.at_path("a.txt").is_none());
+}
+
+/// Changelog (q), 6.3: a change of the person's effective encryption
+/// policy puts one `policy` item, with the new value and a number of its
+/// own, in the home mount's feed only; a change that leaves the value as
+/// it was makes none; a share's feed never carries one; hello offers
+/// `policy-events`.
+#[test]
+fn a_policy_change_is_one_item_in_the_home_feed_only() {
+    let mut h = hearth();
+    assert!(h.hello().features.iter().any(|f| f == "policy-events"));
+    let at_home = cursor(&h, &home());
+    let at_team = cursor(&h, &share());
+    assert!(h.set_e2ee_required(true));
+    assert!(!h.set_e2ee_required(true), "the same value makes none");
+    assert!(h.web_write("f.txt", b"f".to_vec(), true));
+    assert!(h.set_e2ee_required(false));
+    let (home_feed, _) = feed(&h, &home(), &at_home);
+    let kinds: Vec<&str> = home_feed.iter().map(|(k, _, _)| k.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["policy Required", "upsert", "policy Off"],
+        "{home_feed:?}"
+    );
+    let seqs: Vec<u64> = home_feed
+        .iter()
+        .filter(|(k, _, _)| k.starts_with("policy"))
+        .map(|(_, n, _)| n.parse().expect("a number"))
+        .collect();
+    assert!(seqs[0] < seqs[1], "numbers of their own, in order");
+    assert_eq!(feed(&h, &share(), &at_team).0, [], "never in a share");
 }

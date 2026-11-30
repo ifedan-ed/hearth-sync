@@ -200,6 +200,14 @@ Which listing means what, since the rulings of 2026-11-25:
   anywhere, it is left untouched, and the mount is not made. Both the
   folder and the mount's root are listed, by the folder's path. Ends when
   the person moves or renames the folder away.
+- `e2ee_required` (kind `E2eeRequired`, contract (p) and (q)): Hearth
+  refused a plain folder at the top of the person's own files for their
+  organisation's encryption policy. The reason is Hearth's own words. The
+  folder stays on the device, listed once (what it holds is held by the
+  listing), and is sent again once when the home mount's feed says the
+  policy changed, or after a listing of the home mount (6.6 rule 10);
+  never by a timer, a restart or a rename at the top of home. Moved into
+  another folder it is no longer what the policy covers, and syncs.
 
 ### RecoveredView
 

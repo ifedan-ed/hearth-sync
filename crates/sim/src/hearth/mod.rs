@@ -69,11 +69,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    ApiError, Details, Entry, EntryInfo, ErrorCode, GoneReason, Hello, Limits, MountInfo, Mounts,
-    MoveRequest, RemoteError, RemoteResult, UploadStart,
+    ApiError, Details, E2eePolicy, Entry, EntryInfo, ErrorCode, GoneReason, Hello, Limits,
+    MountInfo, Mounts, MoveRequest, RemoteError, RemoteResult, UploadStart,
 };
 
 use crate::clock::WorldTime;
+
+/// The person's own home storage: the one feed that carries `policy`
+/// items (changelog (q)).
+const HOME_STORAGE: &str = "home:1";
+
+/// The feature that says this Hearth sends `policy` items (changelog (q),
+/// section 2).
+const POLICY_FEATURE: &str = "policy-events";
 use crate::rng::SimRng;
 use crate::scenario::MountSpec;
 
@@ -446,6 +454,11 @@ pub struct Storage {
     pub markers: Vec<Marker>,
     /// Cursors below this have lost markers: expired by retention.
     pub floor: u64,
+    /// The `policy` items of this storage's feed (changelog (q), 6.3):
+    /// their numbers and the value each carries. Only the home storage has
+    /// any, and only the person's own home mount delivers them. Kept as
+    /// markers are, and dropped with them.
+    pub policies: Vec<(u64, E2eePolicy)>,
 }
 
 /// Hearth as a recorder sees it at one moment: the person's tree with
@@ -586,7 +599,8 @@ pub struct Hearth {
     /// encrypted (contract (p)): a plain folder made directly in home's
     /// root through this API is 403 `e2ee_required`. A setting of the
     /// organisation, not of the files, so a restore leaves it as it is.
-    pub e2ee_required: bool,
+    /// Changed through `set_e2ee_required`, which makes the feed's item.
+    pub(crate) e2ee_required: bool,
     /// Whether the server answers at all (14.1).
     pub service: Service,
     /// Contents removed for good (no trash, no versions kept) since the
@@ -741,6 +755,7 @@ impl Hearth {
                     head: 1,
                     markers: Vec::new(),
                     floor: 0,
+                    policies: Vec::new(),
                 },
             );
             state.entries.insert(
@@ -1015,6 +1030,7 @@ impl Hearth {
                 "copy",
                 "exec",
                 epochs::FEATURE,
+                POLICY_FEATURE,
             ]
             .iter()
             .map(|s| (*s).to_owned())
@@ -1527,6 +1543,7 @@ impl Hearth {
         for s in self.state.storages.values_mut() {
             s.floor = s.head;
             s.markers.clear();
+            s.policies.clear();
         }
     }
 
@@ -1701,6 +1718,28 @@ impl Hearth {
             .any(|m| m.present && !m.path.is_empty() && m.path == path)
     }
 
+    /// The person's effective encryption policy is set (contract (p))
+    /// or lifted. When the value changes, the home storage's feed gets a
+    /// `policy` item with the new value at its next number (changelog (q),
+    /// 6.3); a change that leaves the value as it was makes none. Returns
+    /// whether it changed.
+    pub fn set_e2ee_required(&mut self, on: bool) -> bool {
+        if self.e2ee_required == on {
+            return false;
+        }
+        self.e2ee_required = on;
+        let seq = self.next_seq(HOME_STORAGE);
+        let value = if on {
+            E2eePolicy::Required
+        } else {
+            E2eePolicy::Off
+        };
+        if let Some(s) = self.state.storages.get_mut(HOME_STORAGE) {
+            s.policies.push((seq, value));
+        }
+        true
+    }
+
     /// Whether `path` is where a share sat that has left the person's
     /// tree (R6: what a device lists as `no_longer_shared` is that
     /// folder, not what is below it).
@@ -1871,6 +1910,7 @@ impl Hearth {
             s.head = 1;
             s.markers.clear();
             s.floor = 0;
+            s.policies.clear();
         }
         self.backup = None;
         self.put_back_us = None;

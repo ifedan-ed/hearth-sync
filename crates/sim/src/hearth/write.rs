@@ -602,7 +602,9 @@ impl Hearth {
     /// The engine never sends it (the core's `MoveRequest` has no
     /// `replace`), so no request of the link reaches it; it is here so the
     /// door's answers onto a mount's top are the contract's (changelog (o):
-    /// `replace.id` a mount's root stays 403 `mount_root`).
+    /// `replace.id` a mount's root stays 403 `mount_root`). Built for the
+    /// server's tests alone, since no request of the link can carry it.
+    #[cfg(test)]
     pub(crate) fn move_replacing(
         &mut self,
         id: &RemoteId,
