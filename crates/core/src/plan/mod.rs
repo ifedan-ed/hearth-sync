@@ -65,7 +65,7 @@ use crate::names::{
     HoldRefusal, LocalPath, NameKey, RemoteRefusal, hold_refusal, key_of_str, remote_refusal,
     to_nfc,
 };
-use crate::store::{Store, StoreResult, Write};
+use crate::store::{MetaKey, Store, StoreResult, Write};
 use crate::tree::{
     Condition, MountKind, MountRow, NodeRecord, OpKind, ProblemKind, Subject, SwapAt,
     SwapMemberRow, SwapStep, SyncedRow,
@@ -247,8 +247,13 @@ enum Blocked {
 /// Whether a folder at a mount's place is that mount's (the ruling on E49
 /// and Q1, `Planner::mount_place_taken`).
 enum Taken {
-    /// It may be the mount's folder (empty, or the same as on Hearth).
+    /// It may be the mount's folder: empty, or not at a mount's place.
     Free,
+    /// It is the mount's folder after a lost database (Q1): every item in
+    /// it is the mount's at the same path, each file by the same known
+    /// hash. The pairs, each local node with its Hearth node, below the
+    /// folder itself; all are linked, with their bases, in one batch.
+    Adopt(Vec<(NodeId, NodeId)>),
     /// It holds what the person made: listed `mount_place_taken`, why.
     Listed(String),
     /// Not to be told yet: a file in it is not hashed (that file, whose
@@ -888,14 +893,17 @@ impl<'a> Planner<'a> {
         Ok(p)
     }
 
-    /// A node inside a folder the person chose not to sync (3.13): what is
-    /// on disk and synced leaves the device (R52: Hearth holds it); what is only
-    /// local is listed; what is only on Hearth stays there.
     /// Whether a node is below (not at) a folder listed `no_longer_shared`
-    /// that is shut out of sync: the folder of a mount that left.
+    /// that is shut out of sync: the folder of a mount that left. A folder
+    /// the person unselected is not one (its items are listed
+    /// `not_selected`, 3.13). The walk up is capped like the planner's
+    /// others: a cycle in the rows is the consistency checker's to report.
     fn inside_departed_folder(&self, rec: &NodeRecord) -> StoreResult<bool> {
         let mut cur = rec.local.as_ref().and_then(|l| l.parent);
-        while let Some(c) = cur {
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(false);
+            };
             if self.unselected.contains(&c)
                 && self.problems.get(&c) == Some(&ProblemKind::MountGone)
             {
@@ -910,6 +918,9 @@ impl<'a> Planner<'a> {
         Ok(false)
     }
 
+    /// A node inside a folder the person chose not to sync (3.13): what is
+    /// on disk and synced leaves the device (R52: Hearth holds it); what is only
+    /// local is listed; what is only on Hearth stays there.
     fn plan_unselected(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         match (&rec.local, &rec.remote, &rec.synced) {
             // The folder of a mount that left and whose id another mount
@@ -1331,8 +1342,11 @@ impl<'a> Planner<'a> {
     /// above it) out of that folder. Walks up the base: every node on the
     /// way is gone on that side; the first that the other side moved must
     /// have had, in the base, a folder that is itself gone on that side.
-    /// A node deleted by itself (its folder still there) is not covered:
-    /// cell D stands.
+    /// A node deleted by itself is not covered: cell D stands. On Hearth's
+    /// side that is read from the feed, not the pictures: when a marker of
+    /// its own removed the item, or any folder on the way up from it to
+    /// the one the device moved (`SyncedRow::removed_alone`), that was a
+    /// delete by itself, even when the folder above left after it.
     ///
     /// "Moved out" is a move into another folder that is not inside the
     /// deleted one (E45, the lead's ruling): a rename within the folder,
@@ -1347,6 +1361,12 @@ impl<'a> Planner<'a> {
                 Side::Local => cur.local.is_some(),
             };
             if present {
+                return Ok(false);
+            }
+            // Hearth's feed removed this one by a marker of its own: the
+            // web deleted it by itself, and cell D stands for it and for
+            // what is below it (review 2026-11-29 delta, F6).
+            if gone == Side::Remote && cur.synced.as_ref().is_some_and(|s| s.removed_alone) {
                 return Ok(false);
             }
             let base = view::base_place(&cur);
@@ -2904,7 +2924,7 @@ impl<'a> Planner<'a> {
                 Taken::Listed(why) => {
                     Target::Instead(Decision::Problem(ProblemKind::MountPlaceTaken, why))
                 }
-                Taken::Free | Taken::NotYet(_) => Target::Wait(Some(root)),
+                Taken::Free | Taken::Adopt(_) | Taken::NotYet(_) => Target::Wait(Some(root)),
             });
         }
         let Some(prec) = self.store.node(parent)? else {
@@ -3113,14 +3133,19 @@ impl<'a> Planner<'a> {
     /// A folder of the person's own with content in it is never the root:
     /// its files would go into a share, where others see them. One
     /// exception, the lead's ruling Q1 (2026-11-29), for a store that lost
-    /// what it knew (I12): a folder whose every item is the mount's at the
-    /// same path, each file with the same known hash on both sides, each
-    /// folder a folder there, is the mount's folder: taken, nothing in it
-    /// would be uploaded. Any item that differs, or that the mount lacks,
-    /// and it is listed and left as it is. This says, for the folder
-    /// `local` at the place of the mount whose root is `root`, whether it
-    /// is taken (`Taken::Free`), why not, or that it cannot be told yet (a
-    /// file not hashed, the mount's listing not whole).
+    /// what it knew (I12), and only for a mount Hearth listed at the first
+    /// answer after the loss (`MetaKey::LostDatabaseMounts`): a folder
+    /// whose every item is the mount's at the same exact (NFC) path, each
+    /// file with the same known hash on both sides, each folder a folder
+    /// there, is the mount's folder: taken, nothing in it would be
+    /// uploaded. Any item that differs, or that the mount lacks, a mount
+    /// new since the loss, or a store that lost nothing, and it is listed
+    /// and left as it is. This says, for the folder `local` at the place
+    /// of the mount whose root is `root`, whether it is free, taken by
+    /// adoption (`Taken::Adopt`, linked whole in one batch, so no edit can
+    /// come between the comparison and the link: review 2026-11-29
+    /// delta, F7), why not, or that it cannot be told yet (a file not
+    /// hashed, the mount's listing not whole).
     fn mount_place_taken(&self, local: &NodeRecord, root: NodeId) -> StoreResult<Taken> {
         let Some(m) = self
             .mounts
@@ -3133,37 +3158,53 @@ impl<'a> Planner<'a> {
         if !folder || local.node == root || self.store.local_children(local.node)?.is_empty() {
             return Ok(Taken::Free);
         }
+        let listed = Taken::Listed(format!(
+            "a folder of yours stands where {:?} would go",
+            m.local_path.join("/")
+        ));
+        let known_before_the_loss = self
+            .store
+            .meta(MetaKey::LostDatabaseMounts)?
+            .is_some_and(|ids| ids.lines().any(|id| id == m.id.0));
+        if !known_before_the_loss {
+            return Ok(listed);
+        }
         if m.listing.is_some() {
             return Ok(Taken::NotYet(None));
         }
-        Ok(match self.same_as_on_hearth(local.node, &m.root_remote)? {
-            Ok(()) => Taken::Free,
-            Err(Some(unhashed)) => Taken::NotYet(Some(unhashed)),
-            Err(None) => Taken::Listed(format!(
-                "a folder of yours stands where {:?} would go",
-                m.local_path.join("/")
-            )),
-        })
+        let mut pairs = Vec::new();
+        Ok(
+            match self.same_as_on_hearth(local.node, &m.root_remote, &mut pairs)? {
+                Ok(()) => Taken::Adopt(pairs),
+                Err(Some(unhashed)) => Taken::NotYet(Some(unhashed)),
+                Err(None) => listed,
+            },
+        )
     }
 
     /// Whether every item in the local folder `dir` is Hearth's at the same
-    /// path below the entry `on_hearth` (Q1): a file with the same known
-    /// hash, a folder that is a folder there and holds the same. `Err`
-    /// when not: with the first local file found not hashed yet, if that
-    /// is all that keeps it from being told, else nothing (an item differs
-    /// or Hearth lacks it). A hash Hearth does not know is no proof (R27):
-    /// that file differs.
+    /// path below the entry `on_hearth` (Q1): at the same exact name (NFC,
+    /// as Hearth compares names: contract (o); never the volume's key), a
+    /// file with the same known hash, a folder that is a folder there and
+    /// holds the same, each Hearth item not yet linked to anything on the
+    /// disk. `Err` when not: with the first local file found not hashed
+    /// yet, if that is all that keeps it from being told, else nothing (an
+    /// item differs or Hearth lacks it). A hash Hearth does not know is no
+    /// proof (R27): that file differs. A node busy with an operation
+    /// cannot be told yet either. `pairs` gathers each local node with
+    /// its Hearth node.
     fn same_as_on_hearth(
         &self,
         dir: NodeId,
         on_hearth: &RemoteId,
+        pairs: &mut Vec<(NodeId, NodeId)>,
     ) -> StoreResult<Result<(), Option<NodeId>>> {
-        let mut theirs: BTreeMap<NameKey, NodeRecord> = BTreeMap::new();
+        let mut theirs: BTreeMap<String, NodeRecord> = BTreeMap::new();
         for n in self.store.remote_children(on_hearth)? {
             if let Some(r) = self.store.node(n)?
                 && let Some(rr) = &r.remote
             {
-                theirs.insert(key_of_str(&rr.name, &self.cfg.volume), r.clone());
+                theirs.insert(to_nfc(&rr.name), r.clone());
             }
         }
         let mut unhashed = None;
@@ -3174,22 +3215,36 @@ impl<'a> Planner<'a> {
             let Some(l) = &rec.local else {
                 continue;
             };
-            let Some(r) = theirs.get(&l.key).and_then(|o| o.remote.as_ref()) else {
+            let Some(other) = l.name.as_str().and_then(|n| theirs.get(&to_nfc(n))) else {
                 return Ok(Err(None));
             };
+            let Some(r) = other.remote.as_ref() else {
+                return Ok(Err(None));
+            };
+            if other.local.is_some()
+                || other.synced.is_some()
+                || rec.remote.is_some()
+                || rec.synced.is_some()
+            {
+                return Ok(Err(None));
+            }
+            if self.busy(c) || self.busy(other.node) {
+                return Ok(Err(Some(c)));
+            }
             match (l.kind, r.kind) {
                 (Kind::File, Kind::File) => match (l.hash, r.hash) {
                     (None, _) => unhashed = unhashed.or(Some(c)),
                     (Some(a), Some(b)) if a == b => {}
                     _ => return Ok(Err(None)),
                 },
-                (Kind::Folder, Kind::Folder) => match self.same_as_on_hearth(c, &r.id)? {
+                (Kind::Folder, Kind::Folder) => match self.same_as_on_hearth(c, &r.id, pairs)? {
                     Ok(()) => {}
                     Err(Some(u)) => unhashed = unhashed.or(Some(u)),
                     Err(None) => return Ok(Err(None)),
                 },
                 _ => return Ok(Err(None)),
             }
+            pairs.push((c, other.node));
         }
         Ok(match unhashed {
             None => Ok(()),
@@ -3231,6 +3286,11 @@ impl<'a> Planner<'a> {
             // Decided again when the file inside is hashed, or (the
             // listing not whole) when anything is done.
             Taken::NotYet(on) => return Ok(Decision::Wait(on)),
+            Taken::Adopt(pairs) => {
+                return Ok(Decision::Record(
+                    self.adopt_mount_folder(local, remote, &pairs)?,
+                ));
+            }
             Taken::Free => {}
         }
         match (l.kind, r.kind) {
@@ -3277,6 +3337,77 @@ impl<'a> Planner<'a> {
             Some(c) => Decision::Op(PlannedOp::new(OpKind::ConflictAsideRemote).cond(c)),
             None => Decision::Wait(None),
         }
+    }
+
+    /// Q1's adoption, whole: the folder `local` and every item below it
+    /// (`pairs`, each local node with its Hearth node, as compared) become
+    /// the Hearth nodes they equal, each with its base (the content both
+    /// sides hold, by the hash compared), in one batch. Nothing is left
+    /// for a later pass to pair, so an edit made after the comparison is
+    /// an edit of a synced file, never a create on both sides whose
+    /// conflict copy would go up into the share (review 2026-11-29 delta,
+    /// F7). Children before their folder: a local picture is moved onto
+    /// its Hearth node under the folder's Hearth node, then the local node
+    /// is forgotten.
+    fn adopt_mount_folder(
+        &self,
+        local: &NodeRecord,
+        remote: &NodeRecord,
+        pairs: &[(NodeId, NodeId)],
+    ) -> StoreResult<Vec<Write>> {
+        let to: BTreeMap<NodeId, NodeId> = pairs.iter().copied().collect();
+        let mut w = Vec::new();
+        self.adopt_one(local.node, remote.node, None, &to, &mut w)?;
+        Ok(w)
+    }
+
+    /// `adopt_mount_folder` for one pair, and first for what the local
+    /// node holds: `parent` is the Hearth node its local picture goes
+    /// under (none: where it is, for the folder at the mount's place).
+    fn adopt_one(
+        &self,
+        l: NodeId,
+        r: NodeId,
+        parent: Option<NodeId>,
+        to: &BTreeMap<NodeId, NodeId>,
+        w: &mut Vec<Write>,
+    ) -> StoreResult<()> {
+        for c in self.store.local_children(l)? {
+            if let Some(&cr) = to.get(&c) {
+                self.adopt_one(c, cr, Some(r), to, w)?;
+            }
+        }
+        let (Some(lrec), Some(rrec)) = (self.store.node(l)?, self.store.node(r)?) else {
+            return Ok(());
+        };
+        let (Some(lp), Some(rp)) = (lrec.local, rrec.remote) else {
+            return Ok(());
+        };
+        let mut moved = lp.clone();
+        moved.node = r;
+        if parent.is_some() {
+            moved.parent = parent;
+        }
+        let name = lp.name.as_str().map_or_else(|| rp.name.clone(), to_nfc);
+        w.push(Write::DelLocal(l));
+        w.push(Write::PutLocal(moved.clone()));
+        w.push(Write::DelNode(l));
+        w.push(Write::PutSynced(SyncedRow {
+            node: r,
+            parent: moved.parent,
+            name,
+            kind: lp.kind,
+            size: lp.size,
+            hash: lp.hash,
+            remote_etag: rp.etag.clone(),
+            local_file_id: lp.file_id,
+            local_mtime_ns: lp.mtime_ns,
+            exec: lp.exec,
+            trashed: None,
+            removed_alone: false,
+        }));
+        w.push(Write::MarkDirty(r));
+        Ok(())
     }
 
     /// The writes that make a local-only node and a Hearth-only node one:
@@ -3382,6 +3513,7 @@ impl<'a> Planner<'a> {
                 local_mtime_ns: l.mtime_ns,
                 exec: l.exec,
                 trashed: None,
+                removed_alone: false,
             }),
             Write::MarkDirty(rec.node),
         ])

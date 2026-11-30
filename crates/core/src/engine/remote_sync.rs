@@ -21,6 +21,10 @@
 //! - A node arriving from another mount takes the arriving state and
 //!   number, whatever number it held (rule 4, R23): numbers of two
 //!   storages are never compared.
+//! - A base is marked removed by itself (`SyncedRow::removed_alone`, R8)
+//!   only at a `trashed` or `deleted` marker naming its own entry, never
+//!   for what such a marker takes from below it; both marks go when the
+//!   id comes back.
 //! - A base is marked "in Hearth's trash" only when a `trashed` marker
 //!   removes its entry (R37), and the mark goes when the entry comes back.
 //! - A mounts answer without the home mount changes nothing (R31).
@@ -319,6 +323,12 @@ impl<S: Store> Engine<S> {
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
         // E49: the mounts of the instance the person replaced by confirming
         // a new one. This answer uses them and they are dropped with it.
+        // Q1: the first mounts answer after a lost database names the
+        // mounts the device synced before the loss.
+        if self.store.meta(MetaKey::LostDatabaseMounts)?.as_deref() == Some("") {
+            let ids: Vec<&str> = ans.mounts.iter().map(|m| m.id.0.as_str()).collect();
+            batch.push(Write::PutMeta(MetaKey::LostDatabaseMounts, ids.join("\n")));
+        }
         let forgotten = match self.store.meta(MetaKey::ForgottenMounts)? {
             Some(v) => {
                 batch.push(Write::DelMeta(MetaKey::ForgottenMounts));
@@ -1298,9 +1308,15 @@ impl<S: Store> Engine<S> {
                         ov.set_mount(n, m.id.clone())?;
                     }
                     // The entry is back on Hearth (restored from the
-                    // trash): it is not in the trash any more (R37).
-                    if let Some(mut s) = rec.synced.clone().filter(|s| s.trashed.is_some()) {
+                    // trash): it is not in the trash any more (R37), nor
+                    // removed by itself (R8).
+                    if let Some(mut s) = rec
+                        .synced
+                        .clone()
+                        .filter(|s| s.trashed.is_some() || s.removed_alone)
+                    {
                         s.trashed = None;
+                        s.removed_alone = false;
                         ov.put_synced(s)?;
                     }
                     ov.put_remote(row(n, 0))?;
@@ -1397,12 +1413,17 @@ impl<S: Store> Engine<S> {
                     // R37: only a `trashed` marker says the content is in
                     // Hearth's trash; the mount's `trash` flag does not.
                     let mark = (reason == GoneReason::Trashed).then(|| row.id.clone());
+                    // R8 (review 2026-11-29 delta, F6): the marker's own
+                    // entry was removed by itself; what is below it went
+                    // only because it did.
+                    let alone = node == n;
                     if let Some(mut s) = ov
                         .node(node)?
                         .and_then(|rec| rec.synced)
-                        .filter(|s| s.trashed != mark)
+                        .filter(|s| s.trashed != mark || s.removed_alone != alone)
                     {
                         s.trashed = mark;
+                        s.removed_alone = alone;
                         ov.put_synced(s)?;
                     }
                     ov.del_remote(node)?;

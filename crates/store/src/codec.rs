@@ -442,12 +442,12 @@ pub(crate) fn read_local(r: &Row<'_>) -> rusqlite::Result<StoreResult<LocalRow>>
 // ----- synced -----
 
 /// The columns read for a base.
-pub(crate) const SYNCED_COLS: &str = "node, parent, name, is_dir, size, hash, remote_etag, local_volume, local_file_id, local_mtime_ns, exec, trashed";
+pub(crate) const SYNCED_COLS: &str = "node, parent, name, is_dir, size, hash, remote_etag, local_volume, local_file_id, local_mtime_ns, exec, trashed, removed_alone";
 
 /// Writes a base.
 pub(crate) fn put_synced(tx: &Transaction<'_>, x: &SyncedRow) -> StoreResult<()> {
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO synced({SYNCED_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        "INSERT OR REPLACE INTO synced({SYNCED_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -463,6 +463,7 @@ pub(crate) fn put_synced(tx: &Transaction<'_>, x: &SyncedRow) -> StoreResult<()>
         x.local_mtime_ns,
         x.exec,
         x.trashed.as_ref().map(|t| t.0.clone()),
+        x.removed_alone,
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -481,6 +482,7 @@ pub(crate) fn read_synced(r: &Row<'_>) -> rusqlite::Result<StoreResult<SyncedRow
     let mtime: i64 = r.get(9)?;
     let exec: bool = r.get(10)?;
     let trashed: Option<String> = r.get(11)?;
+    let removed_alone: bool = r.get(12)?;
     Ok((|| {
         Ok(SyncedRow {
             node: NodeId(uint(node, "node")?),
@@ -494,6 +496,7 @@ pub(crate) fn read_synced(r: &Row<'_>) -> rusqlite::Result<StoreResult<SyncedRow
             local_mtime_ns: mtime,
             exec,
             trashed: trashed.map(RemoteId),
+            removed_alone,
         })
     })())
 }

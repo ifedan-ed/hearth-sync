@@ -331,10 +331,17 @@ pub struct Engine<S: Store> {
     /// most a few more transfers before the item is listed.
     mismatches: BTreeMap<NodeId, exec::Mismatch>,
     /// The last request of a node that Hearth refused for the state it
-    /// assumed (412, 404, 409: E23). The same request is not sent again
-    /// before the entry is read. In memory: a start reads every mount's
-    /// feed before it plans, which a refusal asks for too.
+    /// assumed (412, 404, 409, 422, 423: E23). The same request is not
+    /// sent again before the entry is read. Those of nodes with an entry
+    /// are kept in the store too (`MetaKey::RefusedEntries`, written by
+    /// `commit` whenever the set changes), and a start reads them back as
+    /// holds on every write of the node: a feed that brings no news of the
+    /// entry (an answer that cannot be true) must not let a restart send
+    /// the request again unread (review 2026-11-29 delta, F3).
     refused: BTreeMap<NodeId, exec::Refused>,
+    /// `MetaKey::RefusedEntries` as the store holds it (or will, once the
+    /// batches applied are durable).
+    refused_stored: String,
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
@@ -449,6 +456,7 @@ impl<S: Store> Engine<S> {
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
+            refused_stored: String::new(),
             ignored: BTreeMap::new(),
             ignored_names: BTreeMap::new(),
             with_problem: BTreeSet::new(),
@@ -1024,6 +1032,10 @@ impl<S: Store> Engine<S> {
         if self.ids.changed {
             batch.extend(self.counter_writes());
         }
+        let refused = self.refused_entries();
+        if !batch.is_empty() {
+            batch.extend(self.refused_write(&refused));
+        }
         if batch.is_empty() {
             return Ok(());
         }
@@ -1040,6 +1052,7 @@ impl<S: Store> Engine<S> {
             .count();
         self.apply_batch(batch)?;
         self.ids.changed = false;
+        self.refused_stored = refused;
         self.dirty_marks = self.dirty_marks.wrapping_add(marks);
         for n in placed {
             self.missing.remove(&n);
@@ -1062,6 +1075,54 @@ impl<S: Store> Engine<S> {
             Write::PutMeta(MetaKey::FeedRound, ids.round.to_string()),
             Write::PutMeta(MetaKey::NextGeneration, ids.generation.to_string()),
         ]
+    }
+
+    /// The refusals of nodes with an entry, as `MetaKey::RefusedEntries`
+    /// stores them.
+    fn refused_entries(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for (n, r) in &self.refused {
+            if let Some(id) = r.remote() {
+                let _ = writeln!(out, "{}\t{}", n.0, id.0);
+            }
+        }
+        out
+    }
+
+    /// The write that brings `MetaKey::RefusedEntries` to `refused`, when
+    /// the store does not hold that already.
+    fn refused_write(&self, refused: &str) -> Option<Write> {
+        if refused == self.refused_stored {
+            return None;
+        }
+        Some(if refused.is_empty() {
+            Write::DelMeta(MetaKey::RefusedEntries)
+        } else {
+            Write::PutMeta(MetaKey::RefusedEntries, refused.to_owned())
+        })
+    }
+
+    /// At a start: the refusals the life before held (`refused`), as holds
+    /// on every write of their nodes until the entry is read.
+    fn load_refused(&mut self) -> EngineResult<()> {
+        let stored = self
+            .store
+            .meta(MetaKey::RefusedEntries)?
+            .unwrap_or_default();
+        self.refused.clear();
+        for line in stored.lines() {
+            let Some((n, id)) = line.split_once('\t') else {
+                continue;
+            };
+            let Ok(n) = n.parse::<u64>() else {
+                continue;
+            };
+            self.refused
+                .insert(NodeId(n), exec::Refused::read_back(RemoteId(id.to_owned())));
+        }
+        self.refused_stored = stored;
+        Ok(())
     }
 
     fn load_counters(&mut self) -> EngineResult<()> {
