@@ -4874,9 +4874,10 @@ fn outside_sync_entries(
 /// and R14 says the same of the engine's own names on Hearth. What
 /// engine step `i` of `dev` did against that:
 ///
-/// - a request about a path outside sync for this device: a download,
-///   an upload or a write there, or a move to there (a local rename to
-///   an ignored name is a delete for Hearth, never a move);
+/// - a request Hearth carried out about a path outside sync for this
+///   device: a download, an upload or a write there, or a move to there
+///   (a local rename to an ignored name is a delete for Hearth, never a
+///   move);
 /// - a change of what Hearth holds outside sync for this device (a
 ///   folder's delete that takes such an entry along is this, and R21
 ///   part 3 by I3 too);
@@ -4892,7 +4893,15 @@ fn outside_sync_touched(trace: &Trace, i: usize, dev: &str) -> Vec<Violation> {
     };
     let mut out = Vec::new();
     let expected = "names outside sync never uploaded, downloaded, deleted, moved or overwritten (3.17, R14, R16, R21)";
-    if let Some((_, r)) = request(&step.event) {
+    // Only a request Hearth carried out: one that failed or was refused
+    // touched nothing, and a device that has not read the feed names an
+    // entry by the place it last knew, which Hearth may have renamed to
+    // a name outside sync meanwhile (the simulator's R21 test (c): the
+    // web renamed `report.txt` to `report.tmp` while Lap, offline, tried
+    // to send its edit; refused 412, the edit went up as a new file).
+    if let Some((_, r)) = request(&step.event)
+        && matches!(r.outcome, Outcome::Done | Outcome::AnswerLost)
+    {
         let paths: Vec<&str> = match &r.kind {
             RequestKind::Download { path, .. } | RequestKind::Upload { path, .. } => vec![path],
             RequestKind::Write(w) => match &w.op {

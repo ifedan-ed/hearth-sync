@@ -11885,7 +11885,10 @@ fn seed_3272_b_what_hearth_has_in_a_waiting_folders_old_place_is_covered() {
 
 #[test]
 fn seed_3272_b_companion_without_the_folders_listing_it_is_reported() {
-    let mut wrong = run(&Scenario::parse(SEED_3272_B).expect("the scenario"), Mutant::None);
+    let mut wrong = run(
+        &Scenario::parse(SEED_3272_B).expect("the scenario"),
+        Mutant::None,
+    );
     for step in &mut wrong.steps {
         if let Some(dev) = step.after.devices.get_mut("Lap") {
             dev.listed.retain(|_, r| r != "e2ee_required");

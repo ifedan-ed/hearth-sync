@@ -1297,7 +1297,10 @@ impl World {
             // put there stays in the record (R52: "whatever its retention
             // did afterwards").
             AdminOp::CursorExpire => self.devs.values_mut().for_each(|d| d.e2ee_retry = true),
-            AdminOp::Restart | AdminOp::EmptyTrash => {}
+            // The owner's rename of a shared top changes nothing of the
+            // recipient's (R30): only the feed has news, read at the next
+            // round.
+            AdminOp::Restart | AdminOp::EmptyTrash | AdminOp::ShareTopRename { .. } => {}
             AdminOp::Refuse { path, code } => {
                 self.refused.insert(nfc(path), code.clone());
             }
