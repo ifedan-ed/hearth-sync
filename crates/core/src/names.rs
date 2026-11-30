@@ -92,6 +92,18 @@ impl LocalPath {
         self.0.last()
     }
 
+    /// Where this path is once the folder `from` has moved to `to`: the
+    /// same components below `to`; none when it is not at or below
+    /// `from`. For what the engine keeps by path (a listing of an item it
+    /// holds no node for), so it follows a folder the engine moved.
+    #[must_use]
+    pub fn moved(&self, from: &LocalPath, to: &LocalPath) -> Option<LocalPath> {
+        let rest = self.0.strip_prefix(from.0.as_slice())?;
+        let mut v = to.0.clone();
+        v.extend_from_slice(rest);
+        Some(LocalPath(v))
+    }
+
     /// A path from text components (tests, the engine's own folders).
     #[must_use]
     pub fn from_strs(parts: &[&str]) -> LocalPath {

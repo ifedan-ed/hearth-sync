@@ -532,6 +532,65 @@ fn r46_slow_retry() {
     assert_eq!(asked.first().map(String::as_str), Some("create_file"));
     assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
     assert!(kinds(&e).is_empty(), "{:?}", reasons(&e));
+    // Each attempt was the slow retry R46 allows, never a repeat (E23).
+    assert_empty(&w.remote.repeated);
+}
+
+/// Steps the engine until it is idle and Hearth's wait says nothing is
+/// new, with the clock where it is: unlike `settle`, it never jumps to a
+/// timer, so a tick or a due time ahead stays ahead.
+fn idle_in_place(w: &mut World, e: &mut Engine<MemStore>) {
+    use crate::engine::StepOutcome;
+    for _ in 0..BOUND {
+        if let StepOutcome::Idle { .. } = e.step(&mut w.env()).expect("ok") {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+            if let StepOutcome::Idle { .. } = e.step(&mut w.env()).expect("ok") {
+                return;
+            }
+        }
+    }
+    panic!("not idle within the bound");
+}
+
+/// R46, "each listed item at most once per period of the slow timer":
+/// the period counts from the item's own refusal, not from the timer's
+/// last tick. A file refused 423 three quarters of a period after the
+/// engine started: the tick a quarter of a period later sends nothing
+/// for it; a whole period after the refusal, the one upload goes. Before,
+/// the tick tried every listed item, so this one went again a quarter of
+/// a period after it was refused (the watch counts that as a repeat).
+#[test]
+fn r46_the_period_counts_from_the_items_refusal() {
+    let (mut w, mut e) = synced(4604, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
+    let period = i64::try_from(e.config().problem_retry_s).expect("small") * 1_000_000_000;
+    // The engine started at the setup's time; its timer ticks a period on.
+    w.clock.advance(period / 4 * 3);
+    refuse_creates(&mut w, 2, 423, "locked", &Details::default());
+    w.fs.write(&["n.txt"], b"new");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    idle_in_place(&mut w, &mut e);
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    // Half a period after the refusal the timer has ticked: no upload.
+    let from = w.remote.log.len();
+    w.clock.advance(period / 2);
+    idle_in_place(&mut w, &mut e);
+    assert_empty(&w.remote.busy_requests_since(from));
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    // A whole period after the refusal: the one upload, refused again.
+    let from = w.remote.log.len();
+    w.clock.advance(period / 2 + 1);
+    idle_in_place(&mut w, &mut e);
+    assert_eq!(
+        w.remote.busy_requests_since(from),
+        vec!["create_file".to_owned()]
+    );
+    assert_eq!(listed_at(&e, "n.txt"), vec![ProblemKind::Locked]);
+    assert_empty(&w.remote.repeated);
+    // A period after that one: it goes up.
+    let asked = after_a_slow_period(&mut w, &mut e);
+    assert_eq!(asked.first().map(String::as_str), Some("create_file"));
+    assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+    assert_empty(&w.remote.repeated);
 }
 
 /// R46: a lock's `until` brings one more attempt at that time, before the
@@ -583,6 +642,8 @@ fn r46_a_lock_is_tried_again_at_its_until() {
         "{asked:?}"
     );
     assert_eq!(w.remote.read_path(&["n.txt"]).as_deref(), Some(&b"new"[..]));
+    // The attempt at the lock's end is R46's, not a repeat (E23).
+    assert_empty(&w.remote.repeated);
 }
 
 /// R46: an upload refused 503 `scan_unavailable` is listed with that

@@ -521,6 +521,132 @@ for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
 
+## 2026-11-30: ready for the delta review (core-fix, 27a47df to 9c3afb4)
+
+The commits after 27a47df, the delta review's fixes (docs/reviews/
+2026-11-29-core-delta.md on review-core3) and what came after:
+
+- 701c3a2: F1 to F3 (no go-ahead in `Aborting`; the witness counts every
+  row again and the engine the same; one list of E23's refusals; a start
+  does not plan a locked, quota or scan item again, the E23 hold kept in
+  the store).
+- d8ff7a7: F4, F16, F17 (scenes for the place condition; `not_selected`
+  below an unselected folder; the doc comment back).
+- 29b7d20: F6 (R8 reads the feed's own removal marker, schema 13).
+- 6090a1a: F7, F18, F8 and the D8 branch (Q1 only after a lost database,
+  exact names, one batch; R53's read by id; the temp exception follows
+  the operation's rows).
+- c9dc327: F18's restore test checks the page's own epoch; the docs of
+  the boundary as built.
+- 9c3afb4 (this session):
+  1. R46 (the predecessor's note on the watch): the watch had no clock
+     and counted R46's own slow retry of a 423 as an E23 repeat, so the
+     tests could only count it by hand. Checking the engine against the
+     plan found a real gap: the slow timer ticked a period from the start
+     and tried every listed item at each tick, so an item refused just
+     before a tick went again at once (a quarter of a period later in the
+     new test). Now an item listed for a lock, a full quota or a scan is
+     tried only a whole period after its last refusal, and the engine
+     wakes then (`next_slow_retry_ns`); the watch is given the time at
+     each step and the period, and accepts a locked write again with no
+     news only a period after its refusal or at the lock's `until`.
+     `r46_the_period_counts_from_the_items_refusal` (fails with the
+     engine's change undone: the upload at the tick); the r46 tests and
+     `review_a_locked_refusal_across_a_power_cut` now assert the watch
+     empty. docs/decisions.md, 2026-11-30.
+  2. E52 (simulator quick 23): a hold read back at a start asked Hearth
+     for the entry before the node's next write; the web had deleted it,
+     the 404 left the hold, and the read went out at every pass, for
+     ever. A 404 to that read ends the hold (it is the read the hold
+     waited for); the feed explains the 404 as for any request.
+     `review_e52_a_hold_whose_entry_is_gone_is_read_once` (did not settle
+     with the fix undone). The seed passes on the simulator of sim-fix
+     1c23cde with this core.
+  3. E53 (simulator quick 61): what is listed by path inside a folder
+     the engine moves (a second spelling, here in a read-only share) now
+     moves with it, in the batch that records the move
+     (`LocalPath::moved`). `e40::e53_a_listing_by_path_follows_its_item_when_the_mount_moves`,
+     both orders of discovery (fails with the fix undone); the seed passes.
+  4. R-E2EE-MOVE (the lead's ruling, decisions 2026-11-30): the engine
+     already did it; `p_e2ee_required::re2ee_...` (waits with the folder,
+     then `make_folder` and an ordinary `move` keeping the entry; moved
+     back out, nothing sent; the folder deleted, `delete_file`, which goes
+     to Hearth's trash). On the simulator the world's judge passes; the
+     model's I8 still flags the old place, for the model.
+  5. Mutant X3 (below) showed the temp exception wider than the grouped-
+     flush ruling: a transfer row recording the place a download's file
+     goes aside to (3.10) is what a crash after that rename needs, yet a
+     call on the temp could go ahead of it. Engine and witness now end
+     the exception at such a row; `durable::tests::a_call_on_the_temp_waits_for_the_place_it_goes_aside_to`
+     (fails with the rule undone; also kills F8a).
+  6. Mutant D16: `review_an_idle_engine_has_nothing_to_lose` now checks
+     the step that answers idle before the host's wait (whose request
+     flushed, hiding it); fails with D16 applied (2 batches unsynced).
+  7. Open, not fixed: a property case found at 20,000 cases, the same on
+     c9dc327. The device moves `a` (holding an ignored `x.tmp`) to
+     `Team/moved` while Hearth moves `b` there and deletes `a`: `a` stays
+     `kept_for_ignored`, and `b` is listed `name_clash` for ever (the
+     rule that makes a kept folder the new folder of its name covers a
+     folder new on Hearth, not one Hearth moved there). Kept as
+     `props::regression_a_folder_moved_here_onto_a_name_hearth_moved_a_folder_to`,
+     ignored, for a ruling on how the two folders become one.
+
+The mutant table: all 56, each applied alone to c9dc327 and the whole
+core library suite run (core19-out/mut, results.txt). Caught, by the
+first failing test of each:
+
+| Mutants | Caught by |
+| --- | --- |
+| D1, D3, D7, D8, D11, D12, D13, D14 | `durable::tests` (D1 own rows, D3/D11/D13 places, D7 a new engine, D8 an unknown operation, D12 a Hearth place, D14 a chain) and, for D3, D7, D11, D13, end-to-end scenes too |
+| D2 (17), D4 (44), D5 (151), D6 (351), D9 (175), X4 (13) | the witness across the suite |
+| D10 | `review_the_persons_choice_is_durable_when_it_returns` |
+| N1, N2, F3a, F3c | `review_a_locked_refusal_across_a_power_cut` (and the restart tests) |
+| F3b | `review_every_refusal_of_the_assumed_state_across_a_restart` |
+| P1, P2, P3 | `p_a_top_folder_refused_e2ee_required_...` and the q tests (8 each) |
+| M12, M13, M14 | the r1_quiet tests |
+| M15, M16 | the root-check and r52 stop-at-any-call tests |
+| M17 | the e36 tests |
+| M18 | `review_a_restore_before_any_page_of_a_listing_removes_nothing` |
+| M19 | 5 r53 tests |
+| M20 | `review_r53_a_lost_answer_is_fetched_by_id_before_the_next_move` |
+| E51a, Q3a | `e51_...` and `q3_...` |
+| E51b | `review_a_new_file_inside_an_unselected_folder_is_listed_not_selected` |
+| Q1a to Q1j | the review_q1 and q1 tests (Q1c, Q1d, Q1f, Q1i, Q1j each by its own) |
+| Q2a | `q2_an_unsynced_team_where_a_mount_team_arrives_goes_up_into_home` |
+| F1a | `durable::tests::an_aborting_transfer_goes_ahead_of_nothing` |
+| F2a | `durable::tests::a_transfer_waits_for_a_wait_or_a_listing_on_an_item_at_its_place` |
+| F6a, F6b | `review_r8_keeps_only_what_the_web_did_not_delete_by_itself` |
+
+Survived on c9dc327, and what was done:
+
+- D16 (idle does not flush): killed on 9c3afb4 (item 6).
+- F8a (the engine's temp exception ignores rows since): killed on
+  9c3afb4 by item 5's unit test (shown, the whole suite: 1 failure).
+- X3 (the conflict copy's rename on the temp exception): a real gap,
+  fixed (item 5); with the fix the exception flushes there, so X3 itself
+  is now equivalent to the code.
+- X1, X2 (a replace's exchange, a new file's rename on the temp
+  exception): equivalent since F8. Both calls follow the `Swapping` row,
+  which names no temp file; while it is pending `outside_for_temp` falls
+  through to `outside` and flushes, exactly as the code does.
+- D15 (`Swapping` counted as naming the temp): equivalent. Only
+  `outside_for_temp` reads that, and every call after `Swapping` (the
+  rename, the exchange, the check) goes through `outside`, which flushes
+  whatever the rows say.
+
+The proof on 9c3afb4: the core's 458 tests (1 ignored, item 7), the
+store's 20 and the crash test, fmt and clippy as CI runs them: all
+pass; the 30 properties and regressions at PROPTEST_CASES=20000
+(release): all pass, 111.2 s. The three simulator seeds replayed on
+sim-fix 1c23cde with this core: E52 and E53 pass; R-E2EE-MOVE passes the
+world's judge.
+
+Speed (docs/performance.md, 2026-11-30): 27a47df against c9dc327, one
+sitting, twice round: on disk and in memory at 1,000 in flight the same
+within the noise (on disk 4.68/4.88 against 4.32/5.79 ms a file); in
+memory at 50 in flight about 0.1 ms a file slower (0.68/0.76 against
+0.81/0.88), the cost of F2's stricter rule, kept.
+
 ## 2026-11-29 (night, after f293863): contract (q), and the (o) answers of Hearth 7a2af5b1 (core-fix)
 
 Built against Hearth 30e598d8 (branch policy-events, contract (q)), whose

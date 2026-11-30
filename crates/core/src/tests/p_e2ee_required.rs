@@ -74,3 +74,139 @@ fn p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing() {
     assert_empty(&e.observe().expect("observable").problems);
     assert_converged(&w, &e);
 }
+
+/// The writes a run sent, by name: what R-E2EE-MOVE's scenes count.
+fn writes_since(w: &World, from: usize) -> Vec<String> {
+    w.remote.log[from..]
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.as_str(),
+                "move"
+                    | "delete_file"
+                    | "delete_folder"
+                    | "create_file"
+                    | "upload_start"
+                    | "read"
+                    | "make_folder"
+                    | "replace_content"
+                    | "copy"
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// A world where `a/f.txt` is synced and the person, under the policy,
+/// has made the top folder `Plain` (refused, listed) and moved the file
+/// into it. Returns the file's entry and the request count at the move.
+fn moved_into_a_refused_folder(
+    seed: u64,
+) -> (World, Engine<MemStore>, crate::ids::RemoteId, usize) {
+    let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
+    let id = w.remote.id_at(&["a", "f.txt"]).expect("synced");
+    w.remote.e2ee_required = true;
+    w.fs.mkdir_all(&["Plain"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    let from = w.remote.log.len();
+    w.fs.rename(&["a", "f.txt"], &["Plain", "f.txt"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "a",
+    ])));
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "Plain",
+    ])));
+    settle(&mut w, &mut e);
+    (w, e, id, from)
+}
+
+/// R-E2EE-MOVE (the lead's ruling; simulator seed 173,
+/// `re2ee-a-synced-file-moved-into-a-refused-top-folder`): a synced file
+/// the person moves into a top folder Hearth refused `e2ee_required`
+/// waits with the folder. It is not a delete: Hearth's old place is left
+/// as it is (not deleted, not downloaded back, not listed by itself), the
+/// folder's one listing covers it; once the policy is lifted the folder is
+/// made and the file goes there by an ordinary move that keeps its entry.
+#[test]
+fn re2ee_a_synced_file_moved_into_a_refused_top_folder_waits_with_it() {
+    let (mut w, mut e, id, from) = moved_into_a_refused_folder(1611);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id));
+    assert_eq!(
+        w.remote.read_path(&["a", "f.txt"]).as_deref(),
+        Some(&b"f"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Plain", "f.txt"]).as_deref(),
+        Some(&b"f"[..])
+    );
+    assert!(!w.fs.exists(&["a", "f.txt"]), "not downloaded back");
+    let listed: Vec<_> = e
+        .observe()
+        .expect("observable")
+        .problems
+        .iter()
+        .map(|p| (p.kind, p.path.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![(ProblemKind::E2eeRequired, "Plain".to_owned())]
+    );
+    // The policy lifted: the folder is made and the file moved into it,
+    // the same entry, no upload.
+    let from = w.remote.log.len();
+    w.remote.set_e2ee_policy("off", true);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(writes_since(&w, from), vec!["make_folder", "move"]);
+    assert_eq!(w.remote.id_at(&["Plain", "f.txt"]).as_ref(), Some(&id));
+    assert!(w.remote.id_at(&["a", "f.txt"]).is_none());
+    assert_empty(&e.observe().expect("observable").problems);
+    assert_converged(&w, &e);
+}
+
+/// R-E2EE-MOVE: the person's delete of the waiting folder is their delete
+/// of what it holds, by the ordinary rows: the synced file is deleted on
+/// Hearth, and the folder's listing goes with the folder.
+#[test]
+fn re2ee_the_waiting_folder_deleted_deletes_the_moved_file() {
+    let (mut w, mut e, _, _) = moved_into_a_refused_folder(1612);
+    let from = w.remote.log.len();
+    w.fs.remove(&["Plain"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(writes_since(&w, from), vec!["delete_file"]);
+    assert!(w.remote.id_at(&["a", "f.txt"]).is_none());
+    assert_empty(&e.observe().expect("observable").problems);
+    assert_converged(&w, &e);
+}
+
+/// R-E2EE-MOVE: the file moved back out of the waiting folder to where it
+/// was: nothing is sent, and only the folder stays listed.
+#[test]
+fn re2ee_moved_back_out_sends_nothing() {
+    let (mut w, mut e, id, _) = moved_into_a_refused_folder(1613);
+    let from = w.remote.log.len();
+    w.fs.rename(&["Plain", "f.txt"], &["a", "f.txt"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "a",
+    ])));
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "Plain",
+    ])));
+    settle(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id));
+    let listed: Vec<_> = e
+        .observe()
+        .expect("observable")
+        .problems
+        .iter()
+        .map(|p| (p.kind, p.path.clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![(ProblemKind::E2eeRequired, "Plain".to_owned())]
+    );
+}

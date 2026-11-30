@@ -212,6 +212,14 @@ impl<S: Store> Engine<S> {
                 Write::DelOp(id) => {
                     self.durability.temp_pending.insert(*id, false);
                 }
+                // A transfer row that records the place a download's file
+                // goes aside to (a conflict copy's, 3.10) is what a crash
+                // after that rename needs: no call on the temporary file
+                // goes ahead of it (X3 of the delta review's mutants; its
+                // witness counts the same).
+                Write::PutTransfer(t) if t.aside.is_some() => {
+                    self.durability.temp_pending.insert(t.op, false);
+                }
                 _ => {}
             }
             match w.about() {
@@ -618,6 +626,51 @@ mod tests {
         let ahead = e.step_goes_ahead().expect("reads");
         e.end_step();
         ahead
+    }
+
+    /// The temp exception (rule 3): a call on a download's temporary file
+    /// goes ahead of the batches written since its row was durable,
+    /// unless one of them records where the file goes aside (a conflict
+    /// copy's place, 3.10), which a crash after that rename needs: then it
+    /// flushes first. Mutant X3 of the delta review routed the conflict
+    /// copy's rename through the exception, and nothing saw it.
+    #[test]
+    fn a_call_on_the_temp_waits_for_the_place_it_goes_aside_to() {
+        let mut op = download(5, "new.txt");
+        op.state = OpState::Transferring;
+        let row = |aside: Option<&str>, done: u64| crate::tree::TransferRow {
+            op: op.id,
+            temp: Some(crate::names::LocalPath::from_strs(&[".hearthsync", "t"])),
+            upload_id: None,
+            total: 8,
+            chunk_size: 0,
+            done,
+            expect_etag: None,
+            new_file_id: None,
+            aside: aside.map(|a| crate::names::LocalPath::from_strs(&["d", a])),
+        };
+        let mut w = crate::testkit::World::new(1, VolumeRules::LINUX);
+        for (pending, flushes) in [
+            (row(None, 4), false),
+            (row(Some("new (conflict).txt"), 8), true),
+        ] {
+            let mut e = engine(&op);
+            e.apply_batch(vec![
+                Write::PutOp(op.clone()),
+                Write::PutTransfer(row(None, 0)),
+            ])
+            .expect("applies");
+            e.make_durable().expect("flushes");
+            e.apply_batch(vec![Write::PutTransfer(pending)])
+                .expect("applies");
+            let mut env = w.env();
+            e.outside_for_temp(&mut env, op.id).expect("ok");
+            assert_eq!(
+                e.store().unsynced_batches() == 0,
+                flushes,
+                "aside: {flushes}"
+            );
+        }
     }
 
     #[test]
