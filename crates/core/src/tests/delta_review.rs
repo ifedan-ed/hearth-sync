@@ -809,10 +809,11 @@ fn review_q1_the_adoption_links_the_whole_folder_at_once() {
 
 /// F18 (M18): a restore of Hearth between two pages of one listing, at
 /// every page in turn, the last among them. The page under the new epoch
-/// is not applied (`restored_under`): taken over, the last page would end
-/// the listing with the restored server's lack of `e.txt` read as a
-/// delete, before the mounts answer (whose tag the restore changed) is
-/// read again. Nothing leaves either side.
+/// is not applied (`restored_under`): the mount is resynced under the new
+/// epoch at that page. (The page's changed mounts tag would have the
+/// mounts read again before anything is planned, which also ends in a
+/// resync: so the test checks the page's own effect, the epoch taken at
+/// once.) Nothing leaves either side.
 #[test]
 fn review_a_restore_before_any_page_of_a_listing_removes_nothing() {
     for pages in 1..=5_usize {
@@ -856,6 +857,34 @@ fn review_a_restore_before_any_page_of_a_listing_removes_nothing() {
         w.remote.new_epoch("e2");
         w.remote.dishonest_vanish(&["e.txt"]);
         let start = w.remote.log.len();
+        // The next page carries the new epoch: it is not applied, and the
+        // mount is resynced under that epoch at once, by the page's own
+        // epoch (6.8), not later by the mounts answer its changed tag asks
+        // for (the layer that would otherwise catch it).
+        let mut steps = 0;
+        while !w.remote.log[start..].iter().any(|r| r == "tree") {
+            if let StepOutcome::Idle { .. } = e.step(&mut w.env()).expect("ok") {
+                let _ = e.wait_remote(&mut w.env(), 0);
+            }
+            steps += 1;
+            assert!(steps < BOUND);
+        }
+        assert!(
+            !w.remote.log[start..].iter().any(|r| r == "mounts"),
+            "{pages}: the page came first"
+        );
+        let epoch = e
+            .observe()
+            .expect("ok")
+            .mounts
+            .iter()
+            .find(|m| m.id.0 == "home")
+            .map(|m| m.epoch.clone());
+        assert_eq!(
+            epoch.as_deref(),
+            Some("e2"),
+            "{pages}: resynced by the page's epoch"
+        );
         settle(&mut w, &mut e);
         let asked = w.remote.busy_requests_since(start);
         assert!(

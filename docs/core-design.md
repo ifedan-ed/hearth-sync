@@ -521,7 +521,11 @@ recovery reads, durable. In practice:
    handed it by their caller through it), unless rule 2, 3 or 4 lets the
    call go ahead.
 2. A file's transfer goes ahead of batches about other items. A step of
-   a download or an upload (`Engine::run_op`), whose node is a file in
+   a download or an upload (`Engine::run_op`) in a state that moves its
+   bytes (not `Aborting`: an abort names the session's target as it was
+   when the session began, which a resync may since have given another
+   node, so its footprint, read from the pictures, would not name it;
+   review 2026-11-29 delta, F1), whose node is a file in
    every picture, carries its footprint (`Engine::begin_step`), read
    when its first call meets batches pending, from the pictures as they
    are then (a folder's chain up is kept in memory until a batch writes
@@ -530,10 +534,15 @@ recovery reads, durable. In practice:
    Its calls are made without a flush when every batch pending wrote rows
    of single items only (`Write::about`: no meta value, mount, selection,
    listing, count or recovered file), none of those items is on the
-   footprint, and none of those batches gave or took a place the step
-   names: its node's name in its folder, and the name it goes to, on the
-   disk and on Hearth (a file stepping aside from a name a download then
-   takes is another item, but the download depends on its going). Its own rows from an earlier step are on it, so they are
+   footprint, and no item those batches wrote any row of held, before
+   the batch or after it, a place the step names: its node's name in its
+   folder, and the name it goes to, on the disk and on Hearth (a file
+   stepping aside from a name a download then takes is another item, but
+   the download depends on its going). Every row counts, the planner's
+   bookkeeping too (a dirty mark, a wait, a listing of a node; a listing
+   of a path is wide): the witness below counts the same rows, so the
+   rule and its outside check are one rule (review 2026-11-29 delta, F2;
+   docs/decisions.md). Its own rows from an earlier step are on it, so they are
    durable before its first call; anything it commits during the step is
    on it too, so a later call of the same step flushes first.
    An id counter written with a batch (`MetaKey::NextNode` and its kin,
@@ -554,10 +563,19 @@ recovery reads, durable. In practice:
    again and checks its hash before it is visible (I4, I5), and the
    download's own row being durable keeps the file from being found as an
    orphan (`recovered`).
+   Not once a row of the download written since names another state:
+   the exception follows the operation's present row, in the engine and
+   in the witness (F8).
    A step whose write Hearth refused for the state it assumed (the codes
-   of E23) ends with everything durable (`engine::noting`): the refusal's
-   handling must not be lost to a cut, or the next start sends the same
-   request again with no news between.
+   of E23, `failure::refuses_the_assumed_state`, the one list the
+   executor, `engine::noting` and the test kit's watch read) ends with
+   everything durable: the refusal's handling must not be lost to a cut,
+   or the next start sends the same request again with no news between.
+   What holds the request across a start is durable too: the E23 hold on
+   a node with an entry (`MetaKey::RefusedEntries`, read back as a hold
+   on every write of the node until its entry is read), and the listing
+   of an item refused for a lock, a full quota or a scan, which a start
+   does not plan again (it waits for R46's slow retry or a change; F3).
 5. A call of the person or the host that commits (select, unselect,
    approve, confirm a new instance or a replaced root, keep in my files,
    remove without trash) is durable before it returns, and so is
@@ -589,7 +607,7 @@ How it is checked, from outside the engine: the store's witness
 witness.rs) is told what each batch wrote as the outside names it (the
 local paths of the nodes it wrote, before and after, their entries on
 Hearth and their places there, a download's temporary file, or that it
-wrote more than single items), and the test kit's disk and Hearth ask it
+wrote more than single items; every row counts, as in rule 2), and the test kit's disk and Hearth ask it
 at every call with the paths, entries (with the folders above them) and
 places the call names (`DiskCall`, `HearthCall`, `FakeFs::durability`,
 `FakeRemote::durability`). With batches pending a call fails the test

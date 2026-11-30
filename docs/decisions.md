@@ -2,6 +2,54 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-30: the delta review's rulings, as built (F1 to F7)
+
+- The witness counts every row again (F2). At 2b41769 the witness stopped
+  counting dirty marks, waits and listings to pass the property failure
+  `regression_a_stat_with_a_batch_pending_on_its_path`, where a
+  download's `stat` of `b/g.txt` went ahead of a batch that only parked
+  the person's new `b/g.txt` (`Wait`). That made the witness weaker than
+  the rule, and on a listing of a path (wide for the engine) weaker than
+  the engine. The stricter way was taken: the witness counts every row as
+  `Write::about` says, and the engine counts the same rows, noting the
+  places of every item a pending batch wrote any row of (its local
+  picture's, its base's and its remote picture's). The regression now
+  passes because the engine flushes before that `stat`, which the witness
+  checks; it fails with the engine's old reading (shown).
+- An upload or download in `Aborting` gets no go-ahead (F1). Of the two
+  ways the review gave, this one: the transfer row does not record the
+  session's target, and an abort is rare. The footprint's other states
+  name only their node's own entry or the place they go to: a session's
+  target is replaced only by a resync, which turns the upload `Aborting`.
+- A start does not plan again an item listed for a lock, a full quota or
+  a scan Hearth could not make (F3): R46 allows one write per slow period
+  for such an item, and nothing Hearth can tell ends a lock; planning it
+  at a start sent the refused write again at once, after any stop. The
+  E23 hold (the entry read before the refused request goes again) is kept
+  in the store for nodes with an entry, and read back at a start as a
+  hold on every write of the node: answers that cannot be true bring no
+  news through the feed, so the start's feed round could not stand for
+  the read. One list of the codes (`failure::refuses_the_assumed_state`),
+  412 `epoch` and 423 `locked` with the rest.
+- R8 reads the feed (F6): a `trashed` or `deleted` marker naming an
+  item's own entry marks its base (`SyncedRow::removed_alone`, schema
+  13); such an item, or one whose folder on the way up was so marked, is
+  cell D. A base of an older schema is unmarked, which keeps the item (R8
+  as before): nothing is lost by the upgrade.
+- Q1 as ruled (F7): only after a lost database, only for the mounts of
+  the first mounts answer after it (`MetaKey::LostDatabaseMounts`, written
+  empty at the start that found the marker without a store, filled by
+  that answer); names compared exactly in NFC; the folder and everything
+  in it linked with their bases in one batch, so the comparison and the
+  link cannot be split by an edit.
+- No end-to-end scene reaches the Hearth place of an upload (D12): every
+  batch that gives or takes a Hearth place is the feed's or a listing's
+  (wide, as they move a cursor), or an answer to one of the engine's own
+  writes, which the planner orders against the upload. The condition is
+  kept as a guard and checked by its unit case
+  (`an_upload_waits_for_a_batch_that_gives_its_place_on_hearth`). The
+  disk's places (D3, D11, D13) are reached end to end.
+
 ## 2026-11-29: `e2ee_required` waits for the home mount's `policy` item (contract (q))
 
 - The coordinator's ruling, written as contract (q) (Hearth 30e598d8):
