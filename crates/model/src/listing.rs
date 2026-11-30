@@ -165,6 +165,19 @@ impl<'a> Reason<'a> {
         )
     }
 
+    /// Whether the reason keeps a device folder local with what the
+    /// person moves into it, so that an item inside it waits there and
+    /// Hearth's end of it points at it: a folder whose name Hearth refuses
+    /// (M21, the review's finding 19), one Hearth refused to create under
+    /// the encryption policy (contract (p)), or one shut out at a mount's
+    /// place (the lead's `mount_place_taken`; seed 4299).
+    fn keeps_folder_local(self) -> bool {
+        matches!(
+            self,
+            Reason::NameRefused(_) | Reason::E2eeRequired | Reason::MountPlaceTaken
+        )
+    }
+
     /// Whether the reason is about a folder alone and never about what
     /// is in it: the folder is kept for its contents' sake, and each of
     /// those answers for itself.
@@ -220,6 +233,15 @@ pub struct History {
     /// later is "something else" (R6), never the departed one's return
     /// (the third review's finding 6).
     left: std::collections::BTreeMap<String, BTreeSet<String>>,
+    /// (device, place in NFC) of each folder a device listed
+    /// `no_longer_shared` (R6), for as long as its disk keeps a folder
+    /// at that place: the folder a mount left behind there. Once the
+    /// person deletes or moves it, or a new root without it is confirmed,
+    /// a folder made there later is the person's own, and the lead's
+    /// `mount_place_taken` judges it when a mount is there (seed 11212:
+    /// after a replaced root, the person's new `Team` met the returning
+    /// share).
+    departed_folders: BTreeSet<(String, String)>,
     /// (device, mount identity) of every mount whose root the device's
     /// synced tree held at the mount's place: the device knows its folder
     /// as that mount's, also through a restore's resync (R22 part 2 drops
@@ -278,6 +300,7 @@ impl History {
     /// to a day before the share was given).
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.note_mounts(event, before, after);
+        self.note_departed_folders(after);
         self.note_in_use_places(event, before, after);
         match event {
             Event::Admin(AdminOp::Refuse { path, code }) => {
@@ -366,6 +389,38 @@ impl History {
             Event::Engine { device, .. } => self.note_engine_moves(device, before, after),
             _ => {}
         }
+    }
+
+    /// The departed folders' part of [`History::note`]: each folder a
+    /// device lists `no_longer_shared`, kept while its disk has a folder
+    /// at that place (a root that is away hides its disk; the folder is
+    /// not gone).
+    fn note_departed_folders(&mut self, after: &Snapshot) {
+        for (name, d) in &after.devices {
+            for (at, why) in &d.listed {
+                if let ListedAt::Device(p) = at
+                    && why == "no_longer_shared"
+                {
+                    self.departed_folders.insert((name.clone(), nfc_path(p)));
+                }
+            }
+        }
+        self.departed_folders.retain(|(name, place)| {
+            after.devices.get(name).is_some_and(|d| {
+                d.root != RootState::Present
+                    || d.tree
+                        .entries
+                        .iter()
+                        .any(|(q, k)| k.is_folder() && nfc_path(q) == *place)
+            })
+        });
+    }
+
+    /// Whether `device`'s folder at `place` (NFC) is the one a mount left
+    /// behind there (R6), still on its disk.
+    fn holds_departed_folder(&self, device: &str, place: &str) -> bool {
+        self.departed_folders
+            .contains(&(device.to_string(), place.to_string()))
     }
 
     /// The files in use' part of [`History::note`]: where each still is.
@@ -665,9 +720,14 @@ impl<'a> Listings<'a> {
     /// it is, as for a rename to a refused name: the review's finding 19,
     /// contract-questions M21).
     fn device_end_kept(&self, device: &str) -> bool {
+        // A folder above the device's end that stays local keeps it, as
+        // the truth rule of `other_name` reads it (seed 8010: the person
+        // edited the file after moving it into a folder refused
+        // `e2ee_required`, and Hearth's end, with the old content, is the
+        // pair's other end all the same).
         self.device.iter().any(|(d, r)| {
             (*d == device && r.explains_device_item())
-                || (*d != device && is_within(device, d) && matches!(r, Reason::NameRefused(_)))
+                || (*d != device && is_within(device, d) && r.keeps_folder_local())
         })
     }
 
@@ -1096,9 +1156,12 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
 ///   would be uploaded; Q1, also after a lost database): empty, or with
 ///   only names outside sync, it is so too. A folder with a file that
 ///   differs, or that the mount lacks, takes the place.
-/// - A folder at a place a mount left from is that mount's folder (R6:
-///   `no_longer_shared`): its own return takes it back, and another mount
-///   placed there is "something else" that waits, `name_clash`.
+/// - The folder a mount left behind at its place, still on the disk, is
+///   that mount's folder (R6: `no_longer_shared`): its own return takes
+///   it back, and another mount placed there is "something else" that
+///   waits, `name_clash`. A folder the person made there after deleting
+///   or moving that one, or on a new root, is judged as any other (seed
+///   11212).
 #[must_use]
 pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
     let at = nfc_path(path);
@@ -1118,7 +1181,9 @@ pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
         .id_at(&at)
         .is_some_and(|id| facts.server.tree.path_of(id).is_some());
     let known = facts.history.knows_mount(facts.device_name, &view.id);
-    if !folder || synced_live || known || facts.history.has_left(mount) {
+    let departed = facts.history.has_left(mount)
+        && facts.history.holds_departed_folder(facts.device_name, &at);
+    if !folder || synced_live || known || departed {
         return None;
     }
     // (The place below the folder is read only of what is in it.)
@@ -1132,10 +1197,47 @@ pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
         {
             return false;
         }
-        let on_hearth = format!("{mount}{}", &nfc_path(q)[at.len()..]);
-        facts.server.tree.hash_at(&on_hearth) != Some(hash)
+        !mount_holds_below(
+            &facts.server.tree,
+            mount,
+            &q[path.len()..],
+            hash,
+            facts.volume,
+        )
     });
     own_content.then_some(mount)
+}
+
+/// Whether the mount at `mount` holds a file with content `hash` at the
+/// place `rel` (a device path below the mount's folder, starting with
+/// `/`) as the engine compares names on the volume (`name_key`: NFC, and
+/// case folded where the volume folds case): below the mount's place a
+/// file of the disk and one of Hearth's under one name there, with equal
+/// content, are one file (the lead's ruling on seed 20536, as 3.8 reads
+/// names; seed 7137: after a lost database `Club/F4.TXT` on NTFS is the
+/// mount's `Club/f4.txt`). The mount's place itself is compared exactly
+/// (contract (o)), by the caller.
+#[must_use]
+pub fn mount_holds_below(
+    hearth: &PathTree,
+    mount: &str,
+    rel: &str,
+    hash: &Hash,
+    volume: Volume,
+) -> bool {
+    let key = |p: &str| -> Vec<String> {
+        p.split('/')
+            .filter(|c| !c.is_empty())
+            .map(|c| name_key(volume, c))
+            .collect()
+    };
+    let want = key(rel);
+    hearth.entries.iter().any(|(p, k)| {
+        k.hash() == Some(hash)
+            && is_within(p, mount)
+            && p.len() > mount.len()
+            && key(&p[mount.len()..]) == want
+    })
 }
 
 /// Contract (p) (Hearth 4a7f1208): a device item listed `e2ee_required`
@@ -1239,14 +1341,9 @@ fn hearth_listing_is_true(
                                 | Reason::Refused(_)
                                 | Reason::ReadOnlyMove
                         ))
-                        // A folder above it that stays local: one whose
-                        // name Hearth refuses (M21, the review's finding
-                        // 19), or one Hearth refused to create under the
-                        // encryption policy (contract (p): the person's
-                        // move into it waits with the folder).
-                        || (*listed != device
-                            && is_within(device, listed)
-                            && matches!(r, Reason::NameRefused(_) | Reason::E2eeRequired))
+                        // A folder above it that stays local, with the
+                        // person's move into it.
+                        || (*listed != device && is_within(device, listed) && r.keeps_folder_local())
                 })
         }
         // R52: a replace waits where the device keeps its old content

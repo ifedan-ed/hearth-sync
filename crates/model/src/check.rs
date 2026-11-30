@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::listing::{Facts, History, Listings, Reason};
-use crate::name::nfc;
+use crate::name::{hearth_refuses_local, nfc};
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
 use crate::trace::{
     Condition, DeviceView, EngineAction, Event, ListedAt, Outcome, Request, RequestKind, RootState,
@@ -473,6 +473,13 @@ fn unlisted_refused_folders(
         else {
             continue;
         };
+        // The name refusal wins (the lead, 2026-11-30, seeds 2963 and
+        // 3576): a folder whose name Hearth refuses (13) is listed
+        // `name_refused` and never sent; that listing's truth is the
+        // listing checker's, not this rule's.
+        if hearth_refuses_local(base_name(spelled)).is_some() {
+            continue;
+        }
         let listed = d.listed.get(&ListedAt::Device(spelled.clone()));
         if at.server.tree.get(path).is_none() && listed.map(String::as_str) != Some("e2ee_required")
         {
@@ -568,7 +575,10 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
 ///
 /// - no delete of an entry that was inside the mount when it moved, while
 ///   the disk still has its item, at the old place or the new (I1: the
-///   person's own delete in it is theirs);
+///   person's own delete in it is theirs, and so is a change of kind: a
+///   path the person deleted or retyped since the last settled point,
+///   before the move or after it, holds no item of the mount's any more,
+///   whatever stands there now; seed 3764);
 /// - no upload of a new file into the mount's new place with a content the
 ///   mount held at that very place below its root when it moved (I9: a
 ///   second copy of what it already holds).
@@ -579,11 +589,25 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
 pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut moved: Vec<MountMoved> = Vec::new();
+    // Per device, the paths (in NFC) its person deleted or retyped since
+    // the last settled point.
+    let mut gone: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
-        if matches!(step.event, Event::Settled) {
-            moved.clear();
-            continue;
+        match &step.event {
+            Event::Settled => {
+                moved.clear();
+                gone.clear();
+                continue;
+            }
+            Event::Person {
+                side: Side::Device(d),
+                act: Act::Delete { path } | Act::Retype { path, .. },
+                applied: true,
+            } => {
+                gone.entry(d.as_str()).or_default().insert(nfc_path(path));
+            }
+            _ => {}
         }
         moved.extend(mounts_moved(before, &step.after));
         let Some((dev, r)) = request(&step.event) else {
@@ -595,6 +619,7 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
         let Some(disk) = before.device(dev).map(|d| &d.tree) else {
             continue;
         };
+        let persons_gone = gone.get(dev);
         let on_disk = |top: &str, rel: &str| {
             let want = if rel.is_empty() {
                 top.to_string()
@@ -602,6 +627,7 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
                 format!("{top}/{rel}")
             };
             disk.entries.keys().any(|q| nfc_path(q) == want)
+                && !persons_gone.is_some_and(|g| g.iter().any(|q| is_within(&want, q)))
         };
         for m in moved.iter().filter(|m| m.devices.contains(dev)) {
             match &r.kind {
@@ -668,13 +694,16 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
 ///   person deleted or made another kind before the move, since the last
 ///   settled point, moved nowhere, whatever new item stands at its path
 ///   now: seed 1544. And a move to a name outside sync is none: R21
-///   part 2 deletes the item on Hearth; seeds 12350, 15233.)
+///   part 2 deletes the item on Hearth; seeds 12350, 15233. The item is
+///   followed through its person's later moves, and one of them to a
+///   name outside sync ends this too: seed 3630.)
 #[must_use]
 pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
     // Per device, the entries its person moved across primary mounts,
-    // each with the mount it went to.
-    let mut moved: BTreeMap<String, BTreeMap<EntryId, String>> = BTreeMap::new();
+    // each with the mount it went to and where the person's moves have
+    // put it on the disk since (in NFC).
+    let mut moved: BTreeMap<String, BTreeMap<EntryId, (String, String)>> = BTreeMap::new();
     // Per device, the paths (in NFC) its person deleted or made another
     // kind since the last settled point: a row there stands for an item
     // that is gone.
@@ -697,18 +726,24 @@ pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
                 act: Act::Rename { from, to },
                 applied: true,
             } => {
+                let out_of_sync = moved_out_of_sync(trace, &step.after, d, to);
+                if let Some(items) = moved.get_mut(d.as_str()) {
+                    follow_moved_items(items, from, to, out_of_sync);
+                }
                 if let (Some((a, va)), Some((b, vb))) = (mount(from), mount(to))
                     && a != b
-                    && !moved_out_of_sync(trace, &step.after, d, to)
+                    && !out_of_sync
                     && !crate::scenario::is_external_kind(&va.kind)
                     && !crate::scenario::is_external_kind(&vb.kind)
                     && let Some(dv) = before.device(d)
                 {
-                    let ids = rows_moved_with(dv, from, gone.get(d.as_str()));
-                    moved
-                        .entry(d.clone())
-                        .or_default()
-                        .extend(ids.into_iter().map(|id| (id, b.clone())));
+                    let (from_n, to_n) = (nfc_path(from), nfc_path(to));
+                    let rows = rows_moved_with(dv, from, gone.get(d.as_str()));
+                    moved.entry(d.clone()).or_default().extend(
+                        rows.into_iter().map(|(id, p)| {
+                            (id, (b.clone(), format!("{to_n}{}", &p[from_n.len()..])))
+                        }),
+                    );
                 }
             }
             Event::Person {
@@ -772,6 +807,28 @@ pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
     out
 }
 
+/// For [`check_moves_between_mounts`]: the person's move of `from` to `to`
+/// on a device, applied to the items it moved across mounts (each with
+/// the mount it went to and its place on the disk). An item it moves to a
+/// name outside sync (`out_of_sync`) leaves sync: its delete on Hearth is
+/// R21's, part 2, whatever mount it is in (seed 3630: `Club/n5` back to
+/// `d1/n5`, sent by id, then renamed `d1/Thumbs.db`). Any other is
+/// followed to its new place.
+fn follow_moved_items(
+    items: &mut BTreeMap<EntryId, (String, String)>,
+    from: &str,
+    to: &str,
+    out_of_sync: bool,
+) {
+    let (from, to) = (nfc_path(from), nfc_path(to));
+    items.retain(|_, (_, at)| !(out_of_sync && is_within(at, &from)));
+    for (_, at) in items.values_mut() {
+        if is_within(at, &from) {
+            *at = format!("{to}{}", &at[from.len()..]);
+        }
+    }
+}
+
 /// The finding of a delete on Hearth, at step `i` by `device`, of an
 /// entry its person moved across two mounts of the primary store
 /// (`moved`, each entry with the mount it went to): the move by id was
@@ -781,11 +838,11 @@ fn deleted_after_a_move(
     i: usize,
     device: &str,
     w: &Write,
-    moved: Option<&BTreeMap<EntryId, String>>,
+    moved: Option<&BTreeMap<EntryId, (String, String)>>,
     before: &Snapshot,
 ) -> Option<Violation> {
     let id = w.entry?;
-    let to = moved?.get(&id)?;
+    let (to, _) = moved?.get(&id)?;
     before.server.mounts.contains_key(to).then(|| {
         violation(
             Guarantee::I3,
@@ -811,14 +868,18 @@ fn moved_out_of_sync(trace: &Trace, after: &Snapshot, d: &str, to: &str) -> bool
     })
 }
 
-/// The synced rows (their entry ids) a person's move of `from` on the
-/// device `dv` takes along: the rows at and below it of what the disk
+/// The synced rows (their entry ids and paths, in NFC) a person's move
+/// of `from` on the device `dv` takes along: the rows at and below it of what the disk
 /// holds there. A row whose item its person already deleted (its delete
 /// still to be sent) moved nowhere (seed 3430), and so does one at or
 /// below a path in `gone`, which the person deleted or made another kind
 /// since the last settled point, whatever new item stands there now
 /// (seed 1544).
-fn rows_moved_with(dv: &DeviceView, from: &str, gone: Option<&BTreeSet<String>>) -> Vec<EntryId> {
+fn rows_moved_with(
+    dv: &DeviceView,
+    from: &str,
+    gone: Option<&BTreeSet<String>>,
+) -> Vec<(EntryId, String)> {
     let from = nfc_path(from);
     let on_disk: BTreeSet<String> = dv.tree.entries.keys().map(|p| nfc_path(p)).collect();
     dv.synced
@@ -829,7 +890,7 @@ fn rows_moved_with(dv: &DeviceView, from: &str, gone: Option<&BTreeSet<String>>)
                 && on_disk.contains(*p)
                 && !gone.is_some_and(|g| g.iter().any(|q| is_within(p, q)))
         })
-        .map(|(_, id)| *id)
+        .map(|(p, id)| (*id, p.clone()))
         .collect()
 }
 

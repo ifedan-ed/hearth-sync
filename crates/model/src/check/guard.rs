@@ -238,8 +238,9 @@ fn tree_changes(before: &PathTree, after: &PathTree) -> Vec<(String, Vec<EntryId
 ///   the same synced row then and now, no write by another device, the
 ///   web or the operator touched that row's entry since, and the loss was
 ///   due when the pause was shown: Hearth then no longer had the row's
-///   entry or held another content in it (an item with no row: Hearth
-///   then held no file of that content at its path).
+///   entry, held another content in it, or had it under a name outside
+///   sync (R21 part 2: it has left sync; seed 11710) (an item with no row:
+///   Hearth then held no file of that content at its path).
 /// - A loss on Hearth is approved when the entry held that content when
 ///   the pause was shown, no such write touched the entry since, the
 ///   person changed nothing on the disk at the entry's synced row, nor at
@@ -301,11 +302,15 @@ pub fn approved_loss(
         }
         match id_now {
             Some(id) => {
-                let hearth_then = shown
-                    .hearth
-                    .path_of(id)
-                    .and_then(|p| shown.hearth.hash_at(p));
-                hearth_then != Some(&loss.hash) && !watch.entries.contains(&id)
+                // Due also where Hearth then had the entry under a name
+                // outside sync: it has left sync, and the device's copy
+                // goes (R21 part 2; seed 11710: the web renamed a folder
+                // of sixty files to `.DS_Store`, and the confirmed plan
+                // never counted as the one shown).
+                let at_then = shown.hearth.path_of(id);
+                let hearth_then = at_then.and_then(|p| shown.hearth.hash_at(p));
+                let left_sync = at_then.is_some_and(|p| super::ignored_path(shown.hearth, p));
+                (hearth_then != Some(&loss.hash) || left_sync) && !watch.entries.contains(&id)
             }
             None => {
                 shown.hearth.hash_at(&nfc_path(&then)) != Some(&loss.hash)

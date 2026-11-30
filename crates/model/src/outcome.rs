@@ -53,8 +53,23 @@ use crate::listing::Listings;
 use crate::name::name_key;
 use crate::reconcile::{DeviceContext, MountRule, Settled, perms, reconcile};
 use crate::scenario::{Act, AdminOp, FaultOp, Side};
-use crate::trace::{Event, RootState, Shared, Snapshot, Trace};
+use crate::trace::{Event, ListedAt, RootState, Shared, Snapshot, Trace};
 use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
+
+/// The folders device `d` keeps local and lists so, in NFC: refused
+/// `e2ee_required` (contract (p)) or shut out at a mount's place (the
+/// lead's `mount_place_taken`). What its person changed inside one is not
+/// sent while it is listed.
+fn local_folders_held(d: &crate::trace::DeviceView) -> Vec<String> {
+    d.listed
+        .iter()
+        .filter(|(_, why)| *why == "e2ee_required" || *why == "mount_place_taken")
+        .filter_map(|(at, _)| match at {
+            ListedAt::Device(p) => Some(nfc_path(p)),
+            _ => None,
+        })
+        .collect()
+}
 
 /// Runs the settled-outcome checks over a trace.
 #[must_use]
@@ -1635,15 +1650,27 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // takes the change along on the disk (seed 25353: Hearth renamed
             // the folder, the device followed, and the edited file came to
             // a path its disk denies; the change was then held there).
-            if let (Some(b), Some(a), Some(changes)) = (
-                before.device(dev),
-                step.after.device(dev),
-                unsent.get_mut(dev),
-            ) && let crate::check::DiskChange::Moved { from, to } =
-                crate::check::disk_change(&b.tree, &a.tree)
+            if let (Some(b), Some(a)) = (before.device(dev), step.after.device(dev))
+                && let crate::check::DiskChange::Moved { from, to } =
+                    crate::check::disk_change(&b.tree, &a.tree)
             {
-                let volume = trace.scenario.device(dev).map(|spec| spec.volume);
-                changes.renamed(volume, &from, &to);
+                if let Some(changes) = unsent.get_mut(dev) {
+                    let volume = trace.scenario.device(dev).map(|spec| spec.volume);
+                    changes.renamed(volume, &from, &to);
+                }
+                // A file in use goes along too, untouched, and stays in
+                // use where it is now (3.10, as `check_in_use` follows it;
+                // seed 3669: Hearth renamed `d3` to `D3`, the device
+                // followed, and the person's edit of the file in use
+                // waited at its new path).
+                if let Some(paths) = in_use.get_mut(dev) {
+                    let (from, to) = (nfc_path(&from), nfc_path(&to));
+                    for p in paths.iter_mut() {
+                        if is_within(p, &from) && *p != from {
+                            *p = format!("{to}{}", &p[from.len()..]);
+                        }
+                    }
+                }
             }
             // The engine observes its disk: a deleted file whose folder it
             // sees still there is known as deleted on its own (cell D).
@@ -1743,6 +1770,16 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             if let Some(paths) = denied.get(device) {
                 pending.extend(changes.under(paths));
             }
+            // A change inside a folder kept local (a top folder Hearth
+            // refused under the encryption policy, one shut out at a
+            // mount's place) waits with the folder while it is listed so
+            // (contract (p): the person's move into it waits, and an edit
+            // after the move with it; seeds 8010, 6480, 3272).
+            let held: Vec<String> = step
+                .after
+                .device(device)
+                .map_or_else(Vec::new, local_folders_held);
+            pending.extend(changes.under(&held));
             if let Some(paths) = in_use.get_mut(device) {
                 // (Only while the disk has the file: 3.10.)
                 if let Some(d) = step.after.device(device)
