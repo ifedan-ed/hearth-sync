@@ -27,7 +27,10 @@ pub enum Failure {
     },
     /// Locked, over quota, refused, infected, a name Hearth refuses: list
     /// the item and leave it until it, its lock, the quota or the rights
-    /// change (or the slow timer).
+    /// change. The slow timer tries again only what waits for a lock, a
+    /// full quota or an unavailable scan (R25, R46,
+    /// `ProblemKind::retried_by_slow_timer`); a refusal (`refused`,
+    /// `e2ee_required`) waits for a change, never for the timer.
     WaitForChange(ProblemKind, String),
     /// 412, 404, 409 and the like: Hearth or the disk is not what was
     /// assumed. Drop the operation, take in what the answer says, plan
@@ -179,6 +182,35 @@ pub fn classify_remote(e: &RemoteError) -> Failure {
             }
         }
     }
+}
+
+/// Whether an error code says that the entry, the condition, the place or
+/// the lock a request met is not as the engine assumed when it sent it: a
+/// refusal the same request would meet again until Hearth's state is read
+/// anew (E23). 412 `precondition` and `epoch`, 404, 409 for a place taken
+/// or of the wrong kind, 422 `hash_unknown`, and 423 `locked` (a lock's
+/// end comes with no number, 6.2). Not the codes of a transfer's own life
+/// (a session gone, a range, a cursor), whose repeat is a new session or
+/// read and not the same request.
+///
+/// The one list: the executor holds such a request until the entry is
+/// read again, a step that met one ends durable (`engine::noting`), and
+/// the test kit's watch counts a repeat of one (review 2026-11-29 delta,
+/// F3 and F13: two copies of the list had drifted apart).
+#[must_use]
+pub fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::Precondition
+            | ErrorCode::Epoch
+            | ErrorCode::NotFound
+            | ErrorCode::Exists
+            | ErrorCode::IsFolder
+            | ErrorCode::NotFolder
+            | ErrorCode::IntoItself
+            | ErrorCode::HashUnknown
+            | ErrorCode::Locked
+    )
 }
 
 /// The answer for a failed disk call.

@@ -88,6 +88,7 @@ impl<S: Store> Engine<S> {
     /// adopts the marker it finds (I12).
     pub(super) fn start_root(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         self.load_counters()?;
+        self.load_refused()?;
         if !self.root_is_ours(env)? {
             return Ok(true);
         }
@@ -359,11 +360,18 @@ impl<S: Store> Engine<S> {
         }
         // Every listed item is planned again at a start: what the engine
         // kept in memory about why it waits (the node holding its name, an
-        // owner's full quota) is gone, and the plan finds it again.
+        // owner's full quota) is gone, and the plan finds it again. Not an
+        // item listed for a lock, a full quota or a scan Hearth could not
+        // make (R46's slow retry): its write went out and was refused,
+        // nothing Hearth can tell says the refusal is over, and planning it
+        // now would send the same write again with no news between (E23;
+        // review 2026-11-29 delta, F3). It waits, durably listed, for the
+        // slow timer's period from this start, or for a change of the item
+        // on either side, as it did before the start.
         for p in self.store.problems()? {
             if let crate::tree::Subject::Node(n) = p.subject {
                 self.with_problem.insert(n);
-                if self.store.node(n)?.is_some() {
+                if !p.kind.waits_for_the_slow_retry() && self.store.node(n)?.is_some() {
                     batch.push(Write::MarkDirty(n));
                 }
             }

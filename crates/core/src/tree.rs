@@ -836,6 +836,18 @@ impl ProblemKind {
                 | ProblemKind::HashMismatch
         )
     }
+
+    /// Whether the item's write was refused by Hearth for a reason only
+    /// time ends, and only R46's slow retry sends it again: a lock, a full
+    /// quota, a scan Hearth could not make. A start does not plan such an
+    /// item again (E23).
+    #[must_use]
+    pub fn waits_for_the_slow_retry(self) -> bool {
+        matches!(
+            self,
+            ProblemKind::Locked | ProblemKind::Quota | ProblemKind::ScanUnavailable
+        )
+    }
 }
 
 /// What a problem is about: a node, or (for items the engine keeps no node

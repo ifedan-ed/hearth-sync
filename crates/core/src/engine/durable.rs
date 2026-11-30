@@ -11,20 +11,31 @@
 //! Which calls go ahead with batches pending (the rule, I11's purpose
 //! kept):
 //!
-//! - The calls of a step of a file's transfer (a download, an upload),
-//!   when every batch pending is about single items (no meta value, mount,
-//!   selection, listing or count) and none of those items is on the
-//!   step's footprint: the file's node, the folder it goes into, and every
+//! - The calls of a step of a file's transfer (a download, an upload) in a
+//!   state that moves its bytes (not `Aborting`: see below), when every
+//!   batch pending is about single items (no meta value, mount, selection,
+//!   listing or count) and none of those items is on the step's
+//!   footprint: the file's node, the folder it goes into, and every
 //!   folder above either, on the disk, on Hearth and in the base, and the
 //!   places its calls name (its name in its folder and the one it goes to,
-//!   on the disk and on Hearth), which no pending batch may have given or
-//!   taken from any item. Such a step reads and writes nothing those
+//!   on the disk and on Hearth), which no item a pending batch wrote any
+//!   row of (its pictures, its base, its operation, its dirty mark, its
+//!   wait or its listing) held before that batch or holds after it. Such a step reads and writes nothing those
 //!   batches changed, and its calls change no folder; the batches it goes ahead of are other items'
 //!   results, whose recovery reads nothing the step changes. Its own rows,
 //!   written by an earlier step, are on the footprint, so they are durable
 //!   before its first call. So many transfers in flight share one flush:
 //!   one flush covers the results of the calls before it and the rows of
-//!   the calls after it (the lead's grouping, 2026-11-29).
+//!   the calls after it (the lead's grouping, 2026-11-29). Every row a
+//!   batch writes counts, the planner's bookkeeping included: the test
+//!   kit's witness counts the same rows (review 2026-11-29 delta, F2), so
+//!   the rule and its outside check are one rule.
+//! - Not an upload in `Aborting`: its call (`upload_abort`) names the
+//!   session's target as it was when the session began, which a resync
+//!   may since have given to another node (a 412 `epoch`, R26); the
+//!   pictures that make a footprint no longer show it (review 2026-11-29
+//!   delta, F1). Nor a download in `Aborting`, which only clears its
+//!   temporary file. Both are rare and flush first.
 //! - A download's step on its own temporary file (its read from Hearth,
 //!   its writes into the file, the hash read of it, its times, flush and
 //!   look), once the operation's row that names the file is durable. That
@@ -51,16 +62,17 @@
 //!   by `sync`.
 //! - `step` is set only while `Engine::run_op` steps a file's transfer;
 //!   its footprint is read when a call of the step first meets batches
-//!   pending, from the pictures as they are then (`footprint` and
+//!   pending, from the pictures and the base as they are then (`footprint` and
 //!   `footprint_read` hold it for the rest of the step).
 //! - `chains` holds, for folders, the folder and every folder above it,
 //!   and the folder's entry on Hearth, as the store had them when read;
 //!   `chain_entries` finds those folders by their entry; `chained` is
 //!   every node in them. A batch that writes a node in `chained` empties
 //!   all three, so no chain is ever read from rows that changed since.
-//! - `noted` holds the nodes whose present places are in `pending_places`
-//!   (written since the last `sync`): their earlier places need not be
-//!   read again.
+//! - `noted` holds the nodes a batch since the last `sync` wrote any row
+//!   of; the places each held before the first such batch, and every place
+//!   a picture or base written since gives it, are in `pending_places`:
+//!   their earlier places need not be read again.
 //! - `temp_durable` holds exactly the downloads whose durable row names
 //!   their temporary file (`Transferring`, `Verified`): it is updated from
 //!   the rows written since the last `sync` (`temp_pending`) only when
@@ -187,6 +199,7 @@ impl<S: Store> Engine<S> {
     /// Applies a batch that need not be durable yet: it will be before the
     /// next call to the outside that could depend on it.
     pub(super) fn apply_batch(&mut self, batch: Batch) -> EngineResult<()> {
+        let mut about = Vec::with_capacity(batch.len());
         for w in &batch {
             match w {
                 Write::PutOp(o) => {
@@ -200,61 +213,69 @@ impl<S: Store> Engine<S> {
                 _ => {}
             }
             match w.about() {
-                WriteAbout::Node(n) => self.durability.note_node(n),
-                WriteAbout::Nodes(a, b) => {
-                    self.durability.note_node(a);
-                    self.durability.note_node(b);
-                }
+                WriteAbout::Node(n) => about.push(n),
+                WriteAbout::Nodes(a, b) => about.extend([a, b]),
                 WriteAbout::Op(id) => match self.node_of_op(id, &batch)? {
-                    Some(n) => self.durability.note_node(n),
+                    Some(n) => about.push(n),
+                    // An operation neither the journal nor the batch knows:
+                    // which item it is about cannot be told, so it counts
+                    // as wide (the witness does the same).
                     None => self.durability.pending_wide = true,
                 },
                 WriteAbout::Counter => {}
                 WriteAbout::Everything => self.durability.pending_wide = true,
             }
         }
-        self.note_places(&batch)?;
+        for &n in &about {
+            self.durability.note_node(n);
+        }
+        self.note_places(&batch, &about)?;
         self.store.apply_unsynced(batch)?;
         self.durability.unsynced = true;
         Ok(())
     }
 
-    /// Notes the places a batch gives to or takes from items: each changed
-    /// picture's place before it (read now, before the batch applies, for a
-    /// node not written since the last `sync`; otherwise it is noted
-    /// already) and after it (from the row written).
-    fn note_places(&mut self, batch: &Batch) -> EngineResult<()> {
+    /// Notes the places of the items a batch writes any row of (`about`):
+    /// the places each held before it (read now, before the batch applies,
+    /// for a node not written since the last `sync`; otherwise they are
+    /// noted already), and the place each picture or base it writes gives
+    /// (from the row written). A dirty mark or a wait changes no place, but
+    /// the item's present place counts all the same: the rule counts every
+    /// row (the module's comment), as its witness does.
+    fn note_places(&mut self, batch: &Batch, about: &[NodeId]) -> EngineResult<()> {
         if self.durability.pending_wide {
             // No step goes ahead until the next `sync`, which forgets the
             // places: they need not be read.
             return Ok(());
         }
-        for w in batch {
-            let (n, new) = match w {
-                Write::PutLocal(l) => (l.node, l.parent.map(|p| Place::Disk(p, l.key.clone()))),
-                Write::PutRemote(r) => (
-                    r.node,
-                    r.parent.clone().map(|p| Place::Hearth(p, r.name.clone())),
-                ),
-                Write::DelLocal(n) | Write::DelRemote(n) | Write::DelNode(n) => (*n, None),
-                _ => continue,
-            };
-            if self.durability.noted.insert(n) {
-                // The step's own node: its places were read with its
-                // footprint, and nothing wrote it since (it would be
-                // noted).
-                let d = &mut self.durability;
-                match (&d.step, &d.footprint) {
-                    (Some(op), Some(f)) if op.node == n => {
-                        d.pending_places.extend(f.own.iter().cloned());
-                    }
-                    _ => {
-                        if let Some(rec) = self.store.node(n)? {
-                            self.durability.pending_places.extend(places_of(&rec));
-                        }
+        for &n in about {
+            if !self.durability.noted.insert(n) {
+                continue;
+            }
+            // The step's own node: its places were read with its footprint,
+            // and nothing wrote it since (it would be noted).
+            let d = &mut self.durability;
+            match (&d.step, &d.footprint) {
+                (Some(op), Some(f)) if op.node == n => {
+                    d.pending_places.extend(f.own.iter().cloned());
+                }
+                _ => {
+                    if let Some(rec) = self.store.node(n)? {
+                        let held = self.places_of(&rec);
+                        self.durability.pending_places.extend(held);
                     }
                 }
             }
+        }
+        for w in batch {
+            let new = match w {
+                Write::PutLocal(l) => l.parent.map(|p| Place::Disk(p, l.key.clone())),
+                Write::PutRemote(r) => r.parent.clone().map(|p| Place::Hearth(p, r.name.clone())),
+                Write::PutSynced(s) => s
+                    .parent
+                    .map(|p| Place::Disk(p, key_of_str(&s.name, &self.cfg.volume))),
+                _ => continue,
+            };
             self.durability.pending_places.extend(new);
         }
         Ok(())
@@ -383,18 +404,22 @@ impl<S: Store> Engine<S> {
     /// `end_step`.
     pub(super) fn begin_step(&mut self, op: &OpRow) {
         let d = &mut self.durability;
-        d.step = matches!(
+        // Not `Aborting`: the module's rule says why.
+        d.step = (matches!(
             op.kind,
             OpKind::Download | OpKind::Upload | OpKind::UploadNew
-        )
-        .then(|| op.clone());
+        ) && op.state != OpState::Aborting)
+            .then(|| op.clone());
         d.footprint = None;
         d.footprint_read = false;
     }
 
     /// A transfer's footprint, from the pictures as they are now: none
     /// when its node is a folder in any picture, or the footprint is too
-    /// large to be worth reading.
+    /// large to be worth reading. Its own places are those its pictures
+    /// and base hold (`places_of`), and its place on Hearth also as the
+    /// disk names it (the folder's node), since a pending item's base or
+    /// local picture names that place by the folder's node.
     fn footprint(&mut self, op: &OpRow) -> EngineResult<Option<Footprint>> {
         let Some(rec) = self.store.node(op.node)? else {
             return Ok(None);
@@ -411,14 +436,20 @@ impl<S: Store> Engine<S> {
         let mut folders: Vec<NodeId> = Vec::new();
         folders.extend(rec.local.as_ref().and_then(|l| l.parent));
         folders.extend(rec.synced.as_ref().and_then(|s| s.parent));
-        if let Some(p) = rec.remote.as_ref().and_then(|r| r.parent.as_ref()) {
-            match self.durability.chain_entries.get(p) {
-                Some(f) => folders.push(*f),
-                None => folders.extend(self.store.node_by_remote(p)?),
+        let mut own: Vec<Place> = self.places_of(&rec);
+        if let Some(r) = rec.remote.as_ref()
+            && let Some(p) = r.parent.as_ref()
+        {
+            let folder = match self.durability.chain_entries.get(p) {
+                Some(f) => Some(*f),
+                None => self.store.node_by_remote(p)?,
+            };
+            if let Some(f) = folder {
+                folders.push(f);
+                own.push(Place::Disk(f, key_of_str(&r.name, &self.cfg.volume)));
             }
         }
         folders.extend(op.target_parent);
-        let own: Vec<Place> = places_of(&rec).collect();
         let mut places: BTreeSet<Place> = own.iter().cloned().collect();
         for f in folders {
             let Some((chain, entry)) = self.chain(f)? else {
@@ -486,17 +517,25 @@ impl<S: Store> Engine<S> {
     }
 }
 
-/// The places a node's pictures hold now, on the disk and on Hearth.
-fn places_of(rec: &NodeRecord) -> impl Iterator<Item = Place> + '_ {
-    let disk = rec
-        .local
-        .as_ref()
-        .and_then(|l| l.parent.map(|p| Place::Disk(p, l.key.clone())));
-    let hearth = rec
-        .remote
-        .as_ref()
-        .and_then(|r| r.parent.clone().map(|p| Place::Hearth(p, r.name.clone())));
-    disk.into_iter().chain(hearth)
+impl<S: Store> Engine<S> {
+    /// The places a node's pictures and base hold now: its local picture's
+    /// and its base's on the disk (by the folder's node and the volume's
+    /// key of the name), its remote picture's on Hearth.
+    fn places_of(&self, rec: &NodeRecord) -> Vec<Place> {
+        let disk = rec
+            .local
+            .as_ref()
+            .and_then(|l| l.parent.map(|p| Place::Disk(p, l.key.clone())));
+        let base = rec.synced.as_ref().and_then(|s| {
+            s.parent
+                .map(|p| Place::Disk(p, key_of_str(&s.name, &self.cfg.volume)))
+        });
+        let hearth = rec
+            .remote
+            .as_ref()
+            .and_then(|r| r.parent.clone().map(|p| Place::Hearth(p, r.name.clone())));
+        disk.into_iter().chain(base).chain(hearth).collect()
+    }
 }
 
 #[cfg(test)]

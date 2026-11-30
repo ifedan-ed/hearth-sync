@@ -1,6 +1,6 @@
 //! Hearth as one operation's step sees it: every request and answer passes
 //! through unchanged, and a write that Hearth refused for the state it
-//! assumed (the codes of E23, `exec::refuses_the_assumed_state`) is noted,
+//! assumed (the codes of E23, `failure::refuses_the_assumed_state`) is noted,
 //! so that the step ends with what it made of the refusal durable.
 //!
 //! Why: batches commit unsynced (docs/core-design.md, "The durability
@@ -43,7 +43,8 @@ impl<'r> Noting<'r> {
     /// Notes a write's answer.
     fn note<T>(&mut self, answer: RemoteResult<T>) -> RemoteResult<T> {
         if let Err(e) = &answer
-            && e.code().is_some_and(super::exec::refuses_the_assumed_state)
+            && e.code()
+                .is_some_and(crate::failure::refuses_the_assumed_state)
         {
             self.refused = true;
         }

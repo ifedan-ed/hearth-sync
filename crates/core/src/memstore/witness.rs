@@ -1,9 +1,10 @@
 //! The test kit's check of the engine's durability boundary, from outside
 //! the engine (docs/core-design.md, "The durability boundary").
 //!
-//! The store tells the witness what each batch wrote (but the planner's
-//! bookkeeping: dirty marks, waits, listings, which no call reads),
-//! described as the outside names it: the local paths of the nodes it wrote (as they were
+//! The store tells the witness what each batch wrote, every row of it
+//! (the planner's dirty marks, waits and listings too, as the engine's
+//! rule counts them: review 2026-11-29 delta, F2), described as the
+//! outside names it: the local paths of the nodes it wrote (as they were
 //! before the batch and after it), their entries on Hearth, and their
 //! places there (a folder's entry and a name); a download's own temporary
 //! file; or that it wrote more than single items. The test kit's disk and

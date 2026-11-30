@@ -80,11 +80,19 @@ pub enum MetaKey {
     /// when the folder is still at its place, and selects an allowed ask
     /// mount again.
     ForgottenMounts,
+    /// The requests Hearth refused for the state they assumed (E23) and
+    /// not yet sent again after a read of their entry: one line per node
+    /// with an entry, the node's id and the entry's id, tab between.
+    /// Written with the batches that change the set, so that a start (a
+    /// power cut, a stop) holds what the life before held: the entry is
+    /// read before any write of the node goes out (review 2026-11-29
+    /// delta, F3). Absent when the set is empty.
+    RefusedEntries,
 }
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 16] = [
+    pub const ALL: [MetaKey; 17] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::SessionTag,
@@ -101,6 +109,7 @@ impl MetaKey {
         MetaKey::RootNode,
         MetaKey::EpochWrites,
         MetaKey::ForgottenMounts,
+        MetaKey::RefusedEntries,
     ];
 
     /// The key's name in the table.
@@ -123,6 +132,7 @@ impl MetaKey {
             MetaKey::RootNode => "root_node",
             MetaKey::EpochWrites => "epoch_writes",
             MetaKey::ForgottenMounts => "forgotten_mounts",
+            MetaKey::RefusedEntries => "refused_entries",
         }
     }
 }
