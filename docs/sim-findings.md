@@ -51,9 +51,9 @@ named corpus 3 of 484, as before.
   that keeps the entry; a move back out sends nothing; deleting the
   folder is the person's delete. Scenarios `rulings/e2ee-move-*` (three)
   pass the world and their `expect` lines.
-  MR-E2EE-MOVE (new, the model): the model's I8 still finds the old
-  place, in those three and in quick 173; listed, for the model's
-  author. As first found: under the end-to-end policy
+  MR-E2EE-MOVE (the model): its I8 found the old place, in those three
+  and in quick 173. Fixed on model-fix 8a37b8e; off the lists, the seed
+  marked fixed. As first found: under the end-to-end policy
   Lap makes a top folder (refused, listed once, as the folder) and moves
   a synced file into it. Hearth keeps the file at its old place; the
   device has it only in the refused folder; nothing lists or excuses the
