@@ -147,6 +147,10 @@ const MOUNT: &str = "Team";
 /// The second share (the review's note 36): R1's count per mount across
 /// two shares, and moves between two mounts.
 const SECOND_MOUNT: &str = "Club";
+/// A third share, named as contract (o) numbers a mount placed where home
+/// holds `Team`: a departed folder of it may meet `Team` arriving at its
+/// place (the third review's finding 6).
+const NUMBERED_MOUNT: &str = "Team (2)";
 
 /// The generator's working state.
 struct Gen {
@@ -173,6 +177,13 @@ struct Gen {
     /// that (`root-vanish-at`, `edit-after-rename`), so that adding them
     /// left every other choice of a scenario as it was.
     fourth: Rng,
+    /// A stream of its own for the mount rulings and the contract changes
+    /// taken in after that (the third review's finding 12: a home entry
+    /// holding a mount's name, a device's folder at an arriving mount's
+    /// place, a mount's change of path, a departed folder meeting another
+    /// mount; contract (p)'s policy), so that adding them left every other
+    /// choice of a scenario as it was.
+    fifth: Rng,
     /// Files made in use in this round, (device, path): each ends before
     /// the round's `settle` or lasts on, by a draw of `third`.
     in_use_now: Vec<(String, String)>,
@@ -205,6 +216,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         second: Rng::new(seed ^ 0x5ec0_0d00_c1b0),
         third: Rng::new(seed ^ 0x0001_15e0_f11e),
         fourth: Rng::new(seed ^ 0x00f0_0e7e_d1a7),
+        fifth: Rng::new(seed ^ 0x0f1f_7e5e_a5e5),
         in_use_now: Vec::new(),
         away: Vec::new(),
         offline_now: std::collections::BTreeSet::new(),
@@ -262,6 +274,21 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         g.mounts.push((SECOND_MOUNT.into(), at_start));
         if at_start {
             g.track_mount(SECOND_MOUNT);
+        }
+    }
+    if !mounts.is_empty() && g.fifth.chance(15) {
+        let at_start = g.fifth.chance(70);
+        mounts.push(MountSpec {
+            path: NUMBERED_MOUNT.into(),
+            trash: g.fifth.chance(70),
+            versions: g.fifth.chance(70),
+            perms: 31,
+            at_start,
+            kind: "share".into(),
+        });
+        g.mounts.push((NUMBERED_MOUNT.into(), at_start));
+        if at_start {
+            g.track_mount(NUMBERED_MOUNT);
         }
     }
     g.setup();
@@ -469,6 +496,9 @@ impl Gen {
                 After::RootBack(d) => self.away.push(d),
             }
         }
+        if self.fifth.chance(14) {
+            self.mount_places();
+        }
         for d in offline {
             self.fault(&d, FaultOp::Online);
         }
@@ -479,6 +509,207 @@ impl Gen {
             let d = self.device();
             self.fault(&d, FaultOp::NetworkChange);
             self.settle();
+        }
+    }
+
+    /// One of the cases of the mount rulings and contracts (o) and (p),
+    /// from the fifth stream (the third review's finding 12):
+    ///
+    /// - home holds a mount's name, in its spelling or another case: a
+    ///   mount arriving then is placed under a numbered name (contract
+    ///   (o)); one there already refuses the name (409), and `team` is
+    ///   another name;
+    /// - a device's person, offline, makes a folder with a file of its
+    ///   own at an absent mount's place, and the mount arrives meanwhile
+    ///   (the lead's `mount_place_taken`, and R42 for another case);
+    /// - a mount's change of path (`admin mount-move`, contract (o));
+    /// - a departed folder meets another mount: `Team (2)` leaves, home
+    ///   takes `Team`, and `Team` arrives at `Team (2)` (R6);
+    /// - an organisation's encryption policy (contract (p)): a device's
+    ///   new folder directly in the root is refused, one inside another
+    ///   is not; the policy is lifted again half the time.
+    fn mount_places(&mut self) {
+        let names: Vec<String> = self.mounts.iter().map(|(m, _)| m.clone()).collect();
+        let absent: Vec<String> = self
+            .mounts
+            .iter()
+            .filter(|(_, present)| !*present)
+            .map(|(m, _)| m.clone())
+            .collect();
+        let present: Vec<String> = self
+            .mounts
+            .iter()
+            .filter(|(_, present)| *present)
+            .map(|(m, _)| m.clone())
+            .collect();
+        match self.fifth.below(5) {
+            0 if !names.is_empty() => self.home_at_a_mounts_name(&names, &absent),
+            1 if !absent.is_empty() && !self.devices.is_empty() => {
+                self.folder_at_an_arriving_mount(&absent);
+            }
+            2 if !present.is_empty() => self.move_a_mount(&present),
+            3 if present.iter().any(|m| m == NUMBERED_MOUNT)
+                && absent.iter().any(|m| m == MOUNT) =>
+            {
+                self.departed_folder_meets_another_mount();
+            }
+            _ if !self.devices.is_empty() => self.encryption_policy(),
+            _ => {}
+        }
+    }
+
+    /// A mount's name as a person spells a folder at its place: as it is,
+    /// or in lower case now and then (another name to Hearth, one name to
+    /// a volume that folds case: R42).
+    fn spelled(&mut self, mount: &str) -> String {
+        if self.fifth.chance(30) {
+            mount.to_lowercase()
+        } else {
+            mount.to_string()
+        }
+    }
+
+    /// Home makes a folder with a file at a mount's name; the first absent
+    /// mount then arrives (contract (o): numbered where home holds its
+    /// name).
+    fn home_at_a_mounts_name(&mut self, names: &[String], absent: &[String]) {
+        let m = self.fifth.pick(names).cloned().unwrap_or_default();
+        let path = self.spelled(&m);
+        let file = format!("{path}/{}", self.plain_name(false));
+        let content = self.content();
+        self.ops.push(Op::Person {
+            side: Side::Web,
+            act: Act::Mkdir { path },
+        });
+        self.ops.push(Op::Person {
+            side: Side::Web,
+            act: Act::Create {
+                path: file,
+                content,
+            },
+        });
+        if let Some(i) = absent
+            .first()
+            .and_then(|a| names.iter().position(|n| n == a))
+        {
+            self.mounts[i].1 = true;
+            self.ops.push(Op::Admin(AdminOp::ShareArrive {
+                path: names[i].clone(),
+            }));
+        }
+    }
+
+    /// A device's person, offline, makes a folder with a file at an absent
+    /// mount's place, and the mount arrives meanwhile, with a file of its
+    /// own (the lead's `mount_place_taken`).
+    fn folder_at_an_arriving_mount(&mut self, absent: &[String]) {
+        let m = self.fifth.pick(absent).cloned().unwrap_or_default();
+        let d = self.fifth.pick(&self.devices).cloned().unwrap_or_default();
+        let path = self.spelled(&m);
+        if !self.offline_now.contains(&d) {
+            self.fault(&d, FaultOp::Offline);
+        }
+        let file = format!("{path}/{}", self.plain_name(false));
+        let content = self.content();
+        self.ops.push(Op::Person {
+            side: Side::Device(d.clone()),
+            act: Act::Mkdir { path },
+        });
+        self.ops.push(Op::Person {
+            side: Side::Device(d),
+            act: Act::Create {
+                path: file,
+                content,
+            },
+        });
+        if let Some(i) = self.mounts.iter().position(|(n, _)| *n == m) {
+            self.mounts[i].1 = true;
+        }
+        self.ops
+            .push(Op::Admin(AdminOp::ShareArrive { path: m.clone() }));
+        let theirs = format!("{m}/{}", self.plain_name(false));
+        let content = self.content();
+        self.ops.push(Op::Person {
+            side: Side::Web,
+            act: Act::Create {
+                path: theirs,
+                content,
+            },
+        });
+    }
+
+    /// A mount's change of path (contract (o)).
+    fn move_a_mount(&mut self, present: &[String]) {
+        let m = self.fifth.pick(present).cloned().unwrap_or_default();
+        let to = format!("{m} {}", self.plain_name(true));
+        let mut next = self.next_id;
+        apply_act(
+            &mut self.world,
+            Namespace::Hearth,
+            &Act::Rename {
+                from: m.clone(),
+                to: to.clone(),
+            },
+            0,
+            &mut next,
+        );
+        self.next_id = next;
+        self.ops
+            .push(Op::Admin(AdminOp::MountMove { mount: m, to }));
+    }
+
+    /// `Team (2)` leaves, home takes `Team`, and `Team` arrives at `Team
+    /// (2)`, the departed folder's place (R6: "something else").
+    fn departed_folder_meets_another_mount(&mut self) {
+        for (m, now) in &mut self.mounts {
+            if m == NUMBERED_MOUNT || m == MOUNT {
+                *now = !*now;
+            }
+        }
+        self.ops.push(Op::Admin(AdminOp::ShareLeave {
+            path: NUMBERED_MOUNT.into(),
+        }));
+        self.ops.push(Op::Person {
+            side: Side::Web,
+            act: Act::Mkdir { path: MOUNT.into() },
+        });
+        self.ops
+            .push(Op::Admin(AdminOp::ShareArrive { path: MOUNT.into() }));
+        let file = format!("{NUMBERED_MOUNT}/{}", self.plain_name(false));
+        let content = self.content();
+        self.ops.push(Op::Person {
+            side: Side::Web,
+            act: Act::Create {
+                path: file,
+                content,
+            },
+        });
+    }
+
+    /// The encryption policy (contract (p)): a device's new folder
+    /// directly in the root, a file in it, and a folder inside another;
+    /// lifted again half the time.
+    fn encryption_policy(&mut self) {
+        let d = self.fifth.pick(&self.devices).cloned().unwrap_or_default();
+        self.ops.push(Op::Admin(AdminOp::E2eeRequired { on: true }));
+        let top = self.plain_name(true);
+        let inner = self.folder();
+        let made = [
+            Act::Mkdir { path: top.clone() },
+            Act::Create {
+                path: format!("{top}/{}", self.plain_name(false)),
+                content: self.content(),
+            },
+            Act::Mkdir {
+                path: crate::tree::join(&inner, &self.plain_name(true)),
+            },
+        ];
+        for act in made {
+            self.push(Side::Device(d.clone()), act);
+        }
+        if self.fifth.chance(50) {
+            self.ops
+                .push(Op::Admin(AdminOp::E2eeRequired { on: false }));
         }
     }
 
@@ -1197,6 +1428,57 @@ mod tests {
             }
         }
         assert!(used > ended && ended > 0, "in use {used}, let go {ended}");
+    }
+
+    /// The third review's finding 12: the mount rulings and contracts (o)
+    /// and (p) are generated: a home entry at a mount's name (both
+    /// spellings), a device's folder at an absent mount's place made
+    /// offline with the arrival after it, a mount's change of path, a
+    /// departed `Team (2)` meeting `Team`, and the encryption policy.
+    #[test]
+    fn mount_rulings_and_contracts_o_and_p_are_generated() {
+        let (mut home_names, mut taken, mut moved, mut met, mut policy) = (0, 0, 0, 0, 0);
+        let mut spellings = std::collections::BTreeSet::new();
+        for seed in 0..3000 {
+            let sc = generate(seed, &GenConfig::small());
+            let names: Vec<&str> = sc.mounts.iter().map(|m| m.path.as_str()).collect();
+            for (i, op) in sc.ops.iter().enumerate() {
+                match op {
+                    Op::Person {
+                        side,
+                        act: Act::Mkdir { path },
+                    } if names.iter().any(|m| m.eq_ignore_ascii_case(path)) => {
+                        spellings.insert(path.clone());
+                        match side {
+                            Side::Web => home_names += 1,
+                            Side::Device(_) => taken += 1,
+                        }
+                    }
+                    Op::Admin(AdminOp::MountMove { .. }) => moved += 1,
+                    Op::Admin(AdminOp::ShareLeave { path }) if path == NUMBERED_MOUNT => {
+                        if matches!(sc.ops.get(i + 2), Some(Op::Admin(AdminOp::ShareArrive { path })) if path == MOUNT)
+                        {
+                            met += 1;
+                        }
+                    }
+                    Op::Admin(AdminOp::E2eeRequired { on: true }) => policy += 1,
+                    _ => {}
+                }
+            }
+        }
+        for (what, n) in [
+            ("a home entry at a mount's name", home_names),
+            ("a device's folder at a mount's place", taken),
+            ("a mount's change of path", moved),
+            ("a departed folder meeting another mount", met),
+            ("the encryption policy", policy),
+        ] {
+            assert!(n > 0, "{what} never generated");
+        }
+        assert!(
+            spellings.contains("team") && spellings.contains("Team"),
+            "{spellings:?}"
+        );
     }
 
     /// The simulator's two words (a root that goes inside a step, a

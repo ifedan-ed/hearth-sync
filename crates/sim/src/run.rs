@@ -2659,6 +2659,7 @@ impl<'r> World<'r> {
                 h.set_e2ee_required(*on);
                 true
             }
+            Admin::MountMove(m, to) => h.mount_move(m, to),
             Admin::Maintenance(on) => {
                 h.service = if *on {
                     Service::Maintenance

@@ -919,3 +919,24 @@ fn i2_removes_a_temporary_file_unchecked() {
         &edit_after_the_move_to_the_temporary_name(),
     );
 }
+
+/// The lead's ruling `mount_place_taken` (the third review's finding 5):
+/// a sync that merges a person's folder at an arriving mount's place
+/// into the mount, unlisted, uploads the person's own files into it. The
+/// checker judges it from the trees, not from the engine's listing: the
+/// writes into the mount (I3). (Once merged the folder is the mount's;
+/// a folder left alone but not listed is the I10 rule's, shown in
+/// tests/regressions.rs, `review3_finding_5_*`.)
+#[test]
+fn i3_merges_a_persons_folder_into_an_arriving_mount() {
+    bites(
+        Mutant::MergesFolderIntoArrivingMount,
+        Guarantee::I3,
+        "takes a mount's place",
+        &scenario(
+            ONE,
+            "mount \"Team\" trash=yes versions=yes perms=31 at-start=no",
+            "fault \"A\" offline\n\"A\" mkdir \"Team\"\n\"A\" create \"Team/n1\" c3\nadmin share-arrive \"Team\"\nweb create \"Team/m1\" c4\nfault \"A\" online\nsettle",
+        ),
+    );
+}

@@ -197,6 +197,15 @@ From docs/sync-api.md:
   once the person says yes, `"<device>" allow-mount "<path>"`
   (`Engine::select_mount`). Until then a settled point does not compare
   it for that device; a lost database forgets the yes.
+- A mount moved by the person (contract (o); the model's word with its
+  third review): `admin mount-move "<mount>" "<to>"`, the mount named by
+  the scenario's name, moves it to `to` in home's root, keeping its id,
+  storage, root and contents; a taken place, a refused name or a place
+  inside a folder changes nothing. The web's rename of a mount's top is
+  the same move (`Hearth::mount_move`, `web_rename`). `share-arrive` and
+  `share-leave` name a mount by the scenario's name too, wherever it sits.
+  The trace's `MountView::id` is the mount's `id`, `storage` and `root`
+  together.
 - An organisation's encryption policy (contract (p), Hearth 4a7f1208; the
   simulator's reference is now cf74324b, with (q)):
   under `admin e2ee-required on`, `POST /sync/folders` directly in the

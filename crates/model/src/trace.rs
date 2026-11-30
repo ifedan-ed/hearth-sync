@@ -154,6 +154,15 @@ pub struct MountView {
     /// each mount is one storage; a restore gives every storage a new
     /// epoch, and nothing else changes one. Compared only for equality.
     pub epoch: String,
+    /// The mount's identity: the contract's `id`, `storage` and `root`
+    /// together (sync-api 4, and 6.6 rule 5: a mount of a later answer is
+    /// the one held only if all three are), as one value compared only for
+    /// equality. Its path may change (contract (o): a numbered place, a
+    /// move by the person); its identity does not. R6's departure and
+    /// return, and which folder a device knew as a mount's, are judged by
+    /// it, never by the place (the third review's finding 6). New with
+    /// that review: a runner fills it from the mounts answer.
+    pub id: String,
 }
 
 /// Whether a device's sync root is there (sync.md 3.11).
@@ -494,6 +503,14 @@ impl ServerView {
             .iter()
             .filter(|(mount, _)| crate::tree::is_within(path, mount))
             .max_by_key(|(mount, _)| mount.len())
+    }
+
+    /// The present mount whose identity is `id` (`MountView::id`), with
+    /// its place: a mount is known by its identity, wherever Hearth placed
+    /// it (contract (o)).
+    #[must_use]
+    pub fn mount_by_id(&self, id: &str) -> Option<(&String, &MountView)> {
+        self.mounts.iter().find(|(_, m)| m.id == id)
     }
 }
 

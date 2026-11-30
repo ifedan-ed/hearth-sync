@@ -215,6 +215,30 @@ pub enum AdminOp {
         /// The new file's content (unused when a file becomes a folder).
         content: String,
     },
+    /// A mount's path changes on Hearth (contract (o), sync-api 4: "A
+    /// mount's path, once placed, stays until the person moves it"; a
+    /// mount Hearth finds on a home entry's name is moved the same way,
+    /// "which a client sees as any change of a mount's path"). The mount
+    /// keeps its identity and everything in it; a device sees its path
+    /// change in the mounts answer. Refused, changing nothing, where `to`
+    /// is a name an entry or a mount holds, or its folder is missing (409
+    /// `exists`), and where the mount is not there.
+    MountMove {
+        /// The mount, by its scenario name.
+        mount: String,
+        /// Its new path in the person's tree.
+        to: String,
+    },
+    /// An organisation's encryption policy is switched on or off
+    /// (contract (p), Hearth 4a7f1208): while on, Hearth refuses a plain
+    /// folder made directly in home's root through the sync API (POST
+    /// /sync/folders, 403 `e2ee_required`) and the web. A folder inside
+    /// another, in a share's top, or moved to the top (a move, not a new
+    /// folder) is not refused.
+    E2eeRequired {
+        /// Whether the policy is on.
+        on: bool,
+    },
 }
 
 /// A fault on one device. "At n" means: at the device's n-th request (or
@@ -515,6 +539,12 @@ pub fn op_text(op: &Op) -> String {
             AdminOp::BackendRetype { path, content } => {
                 format!("admin backend-retype {} {content}", quote(path))
             }
+            AdminOp::MountMove { mount, to } => {
+                format!("admin mount-move {} {}", quote(mount), quote(to))
+            }
+            AdminOp::E2eeRequired { on } => {
+                format!("admin e2ee-required {}", if *on { "on" } else { "off" })
+            }
         },
         Op::Fault { device, fault } => {
             let d = quote(device);
@@ -655,6 +685,12 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
                 path: (*p).to_string(),
                 content: (*c).to_string(),
             },
+            ["mount-move", m, to] => AdminOp::MountMove {
+                mount: (*m).to_string(),
+                to: (*to).to_string(),
+            },
+            ["e2ee-required", "on"] => AdminOp::E2eeRequired { on: true },
+            ["e2ee-required", "off"] => AdminOp::E2eeRequired { on: false },
             _ => return Err(format!("unknown admin op {rest:?}")),
         }),
         (Some("fault"), ["fault", d, rest @ ..]) if quoted(1) => Op::Fault {

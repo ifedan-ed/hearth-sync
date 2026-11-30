@@ -133,7 +133,6 @@ fn no_words(op: &Op) -> Option<&'static str> {
             Admin::RestoreUnseen => Some("a restore the guard never finds"),
             Admin::Unrefuse(_) => Some("a refusal lifted"),
             Admin::Quota(_) => Some("a quota"),
-            Admin::E2eeRequired(_) => Some("an organisation's encryption policy"),
             // A file's bytes changed on the backend, its hash unknown
             // until the hashing job runs: the model has delete and retype
             // for the backend's acts (docs/model-needs.md), no word for
@@ -731,6 +730,9 @@ fn model_admin(a: &Admin) -> Option<ms::AdminOp> {
         Admin::BackendEdit(path, content) => ms::AdminOp::BackendEdit { path, content },
         Admin::BackendDelete(path) => ms::AdminOp::BackendDelete { path },
         Admin::BackendRetype(path, content) => ms::AdminOp::BackendRetype { path, content },
+        // The model's words of its third review (contracts (o) and (p)).
+        Admin::MountMove(mount, to) => ms::AdminOp::MountMove { mount, to },
+        Admin::E2eeRequired(on) => ms::AdminOp::E2eeRequired { on },
         _ => return None,
     })
 }
@@ -914,6 +916,11 @@ fn snapshot(
                 // invariant); one per storage, and one storage per mount
                 // here.
                 epoch: h.epochs[&m.storage].clone(),
+                // The mount's identity, as the mounts answer names it: its
+                // `id`, `storage` and `root` together (sync-api 4, 6.6
+                // rule 5). It stays when the mount's path changes or the
+                // mount comes back.
+                id: format!("{}|{}|{}", m.id, m.storage, m.root),
             },
         );
     }
