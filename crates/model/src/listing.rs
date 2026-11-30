@@ -168,14 +168,13 @@ impl<'a> Reason<'a> {
     /// Whether the reason keeps a device folder local with what the
     /// person moves into it, so that an item inside it waits there and
     /// Hearth's end of it points at it: a folder whose name Hearth refuses
-    /// (M21, the review's finding 19), one Hearth refused to create under
-    /// the encryption policy (contract (p)), or one shut out at a mount's
-    /// place (the lead's `mount_place_taken`; seed 4299).
+    /// (M21, the review's finding 19), or one shut out at a mount's place
+    /// (the lead's `mount_place_taken`; seed 4299). Not a folder refused
+    /// `e2ee_required`: there Hearth's old place is listed nothing of its
+    /// own, the folder's one listing covers what waits on it (the lead's
+    /// R-E2EE-MOVE; `check::moved_into_refused_folder`).
     fn keeps_folder_local(self) -> bool {
-        matches!(
-            self,
-            Reason::NameRefused(_) | Reason::E2eeRequired | Reason::MountPlaceTaken
-        )
+        matches!(self, Reason::NameRefused(_) | Reason::MountPlaceTaken)
     }
 
     /// Whether the reason is about a folder alone and never about what
@@ -242,11 +241,25 @@ pub struct History {
     /// after a replaced root, the person's new `Team` met the returning
     /// share).
     departed_folders: BTreeSet<(String, String)>,
+    /// Per place (NFC), the number of the step at which a mount last left
+    /// from it (`seen` then).
+    left_at: std::collections::BTreeMap<String, usize>,
+    /// Per (device, place in NFC), the mount (its identity) whose root the
+    /// device's synced tree held there when the mount left, and the number
+    /// of that step: a device that did not see Hearth move the mount knows
+    /// its folder where it last synced it (seed 28987: offline, Lap held
+    /// the share at `n2` while Desk moved it into `d1`, and it left from
+    /// there).
+    left_on_devices: std::collections::BTreeMap<(String, String), (String, usize)>,
+    /// How many steps have been noted: each rename and departure carries
+    /// its number, so that a rule can tell which came first.
+    seen: usize,
     /// (device, mount identity) of every mount whose root the device's
     /// synced tree held at the mount's place: the device knows its folder
     /// as that mount's, also through a restore's resync (R22 part 2 drops
     /// what it held from Hearth, not which local folder is the mount's).
-    /// A lost database forgets it (the lead's Q1).
+    /// A lost database forgets it (the lead's Q1), and so does a replaced
+    /// root its person confirmed (seed 11212).
     known_mounts: BTreeSet<(String, String)>,
     /// The devices that lost their database at some point.
     lost_database: BTreeSet<String>,
@@ -291,6 +304,8 @@ struct Rename {
     /// at its old place (seed 927: Hearth's folder that replaced the file
     /// is synced there while the file waits elsewhere, listed `no_trash`).
     rows: Vec<(String, EntryId, Hash)>,
+    /// The number of the step that made it (`History::seen` then).
+    at: usize,
 }
 
 impl History {
@@ -299,6 +314,7 @@ impl History {
     /// and not after, whatever took it (a share withdrawn, or a restore
     /// to a day before the share was given).
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
+        self.seen += 1;
         self.note_mounts(event, before, after);
         self.note_departed_folders(after);
         self.note_in_use_places(event, before, after);
@@ -384,6 +400,7 @@ impl History {
                     from,
                     to: nfc_path(&to),
                     rows,
+                    at: self.seen,
                 });
             }
             Event::Engine { device, .. } => self.note_engine_moves(device, before, after),
@@ -470,12 +487,30 @@ impl History {
                     .entry(nfc_path(place))
                     .or_default()
                     .insert(mount.id.clone());
+                self.left_at.insert(nfc_path(place), self.seen);
+                let root = before.server.tree.id_at(place);
+                for (name, d) in &before.devices {
+                    if let Some(row) = root.and_then(|id| d.synced.path_of(id)) {
+                        self.left_on_devices
+                            .insert((name.clone(), nfc_path(row)), (mount.id.clone(), self.seen));
+                    }
+                }
             }
         }
         if let Event::Fault {
             device,
             fault: FaultOp::DbDeleted,
         } = event
+        {
+            self.known_mounts.retain(|(d, _)| d != device);
+        }
+        // So does a replaced root its person confirmed: the new, empty
+        // root starts with an empty synced tree (seed 11212).
+        if let Event::Confirm { device } = event
+            && before
+                .devices
+                .get(device)
+                .is_some_and(|d| d.root == RootState::Replaced)
         {
             self.known_mounts.retain(|(d, _)| d != device);
         }
@@ -521,6 +556,7 @@ impl History {
             from,
             to,
             rows,
+            at: self.seen,
         });
     }
 
@@ -584,6 +620,48 @@ impl History {
                 .get(path)
                 .is_none_or(|now| !ids.contains(&now.id))
         })
+    }
+
+    /// Whether the device folder at `path` is the folder a mount left
+    /// behind (R6): at the place the mount left from (on Hearth, or where
+    /// this device last synced its root), or moved there from
+    /// that place by its person's renames, all made before the mount left
+    /// (seed 22635: offline, the person renamed the mount's folder, and
+    /// the share then left; the folder at its new name is the departed
+    /// share's). A move after the departure ends R6's watch (the second
+    /// review's finding 10): the folder is then the person's own.
+    #[must_use]
+    pub fn departed_folder(&self, device: &str, path: &str, server: &ServerView) -> bool {
+        // The step at which a mount left from `at` for this device, if its
+        // folder there is that mount's still: from the place on Hearth, or
+        // from where the device's synced tree held its root.
+        let left_here = |at: &str| -> Option<usize> {
+            let on_hearth = self
+                .departed_at(at, server)
+                .then(|| self.left_at.get(at).copied())
+                .flatten();
+            let on_device = self
+                .left_on_devices
+                .get(&(device.to_string(), at.to_string()))
+                .filter(|(id, _)| server.mounts.get(at).is_none_or(|now| now.id != *id))
+                .map(|(_, step)| *step);
+            on_hearth.max(on_device)
+        };
+        let mut at = nfc_path(path);
+        if left_here(&at).is_some() {
+            return true;
+        }
+        let mut latest = 0usize;
+        for r in self.renames.iter().rev() {
+            if r.device == device && is_within(&at, &r.to) {
+                at = format!("{}{}", r.from, &at[r.to.len()..]);
+                latest = latest.max(r.at);
+                if let Some(left) = left_here(&at) {
+                    return latest < left;
+                }
+            }
+        }
+        false
     }
 
     /// Whether `device` knows a folder as mount `id`'s (`known_mounts`).
@@ -668,6 +746,16 @@ impl<'a> Listings<'a> {
             }
         }
         out
+    }
+
+    /// The device folders listed once for everything in them, with what
+    /// the person moved in waiting there: refused `e2ee_required`
+    /// (contract (p), R-E2EE-MOVE) or left by a share (R6).
+    pub fn folders_held_whole(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.device
+            .iter()
+            .filter(|(_, r)| matches!(r, Reason::E2eeRequired | Reason::NoLongerShared))
+            .map(|(path, _)| *path)
     }
 
     /// The device items listed `no_trash` (sync.md 3.7, R52).
@@ -968,8 +1056,13 @@ fn device_listing_is_true(
         // By the mount's identity: another mount Hearth placed there
         // since is "something else" and does not end it (R6; contract
         // (o) moves places; the third review's finding 6).
+        // Or moved there by its person before the mount left (seed
+        // 22635: `History::departed_folder`).
         Reason::NoLongerShared => {
-            here.is_folder() && facts.history.departed_at(&nfc_path(path), facts.server)
+            here.is_folder()
+                && facts
+                    .history
+                    .departed_folder(facts.device_name, path, facts.server)
         }
         // R21 part 3 and 3.14: a folder kept for what sync leaves alone
         // in it. Either the device alone has it, holding something
@@ -1034,7 +1127,7 @@ fn device_listing_is_true(
                 .tree
                 .get(hearth)
                 .is_some_and(|k| k.is_folder() == here.is_folder())
-                && matches!(
+                && (matches!(
                     all.hearth_reason(hearth),
                     Some(
                         Reason::DeviceRefused(_)
@@ -1045,6 +1138,14 @@ fn device_listing_is_true(
                             | Reason::SwapInterrupted
                     )
                 )
+                    // Or Hearth moved the item into a mount that waits
+                    // for this device's folder at its place: the mount's
+                    // listing covers what is in it (seed 21272).
+                    || all.hearth.iter().any(|(listed, r)| {
+                        matches!(r, Reason::MountPlaceTaken)
+                            && *listed != hearth
+                            && is_within(hearth, listed)
+                    }))
         }
         Reason::NoTrash => no_trash_on_device(path, here, all, facts),
         Reason::DeviceRefused(_)

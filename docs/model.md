@@ -900,6 +900,30 @@ folder listed for its name is never sent, so the e2ee check skips it."
 any other. The stand-in sends no create for it, nor for a folder it
 holds back as `denied` (seed 4530).
 
+### R-E2EE-MOVE (2026-11-30; the simulator's seed `re2ee-a-synced-file-moved-into-a-refused-top-folder`)
+
+The lead: "A synced item moved on the device into a top folder refused
+e2ee_required waits with the folder. It is not a delete; R21's
+ignored-name rule does not apply. Hearth's old place is left exactly as
+it is: not deleted, not downloaded back, not listed on its own. It is
+excused under I8 while the folder's one e2ee_required listing stands, and
+that listing covers everything waiting on it. Once the folder is created,
+the move is sent as an ordinary conditional move that keeps the entry,
+and an edit on Hearth follows the ordinary rows. If the person deletes
+the folder while it waits, that is their delete of its contents, by the
+ordinary delete rows. Moved back out, nothing is sent."
+
+Built in `check::moved_into_held_folder` (I8 and the synced rows: an
+item inside a folder listed `e2ee_required` that had the row's place, or
+stood for its entry, before the person's moves), `other_name` on Hearth's
+old place is now untrue (`Reason::keeps_folder_local` no longer names
+`e2ee_required`), and the stand-in lists nothing there. The same reading
+holds for an item of home the person moved into a share's folder before
+the share left (R6, seed 24616). Tests `r_e2ee_move_*` in
+tests/rulings.rs: it waits, then moves by id; moved back out, nothing
+sent; the folder deleted, its contents deleted; and the companion (a
+pointer, or no folder listing, reported).
+
 ### Readings of the model's own, from the proof on af99e25 (2026-11-30)
 
 Each with its seed and regression in tests/regressions.rs; each that
@@ -940,6 +964,24 @@ narrowed a rule has its companion.
 - MQ12's "due": a device's copy of an entry Hearth had, when the pause
   was shown, under a name outside sync was due to go (R21 part 2;
   `check::approved_loss`; seed 11710).
+- A mount that waits for a device's folder at its place
+  (`mount_place_taken`) is not synced on that device at all: what another
+  hand moved into it waits, the person's delete of it too, the device's
+  item pointing into the mount; the mount is listed once, as its root, on
+  both sides (seeds 21272, 23873).
+- A folder shut out at a mount's place holds files of the person's own:
+  moved out, or the folder let go when the mount moved away, each goes up
+  as a version of its own (seeds 21452, 22805).
+- R6's departed folder is where the device knew it: renamed by its
+  person before the share left, or where it last synced the mount's root
+  (`History::departed_folder`, seeds 22635, 28987); renamed after, it is
+  the person's own (seed 24060).
+- R8's deleted folder is every place it stands for, on either side
+  (`folder_places`; seed 32975).
+- R18: a read-only source holds a moved item only while Hearth has it
+  (the merge, stage 3; seed 20841).
+- A replaced root its person confirmed knows no mount's folder (seed
+  11212).
 
 ### Two more (2026-11-28)
 
@@ -1201,9 +1243,9 @@ Of that review's notes these remain:
   only; the generator makes none.
 - The runs after an organisation's encryption policy is first switched
   on are not compared with the exact outcome (as after a refused path).
-- R6's exception to `mount_place_taken` follows the departed folder by
-  its place on the disk: a folder the person moves away and back counts
-  as a new one (the disk knows no ids).
+- R6's departed folder is followed through its person's renames made
+  before the share left; one moved away after, and back, counts as a
+  folder of the person's own (the disk knows no ids).
 - A program's write under a temporary name (`edit-after-rename`)
   replaces the moved file's bytes in the same step as the engine's move,
   as the simulator shows it, and the trace has no step of the program's

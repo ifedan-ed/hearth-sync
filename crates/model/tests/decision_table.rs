@@ -1633,3 +1633,29 @@ fn permissions_a_create_is_judged_where_its_folder_lands() {
     assert_eq!(s.listed.get(&41), Some(&Listing::ReadOnlyCreate));
     assert!(!files(&s.server).iter().any(|(p, _)| p.ends_with("new.txt")));
 }
+
+/// Seed 20841 (a fault of the merge, R18): the source's rights hold a
+/// moved item only while Hearth still has it. Hearth deleted `x.txt`
+/// (in 20841: made the folder a file), so there is nothing at the old
+/// place to keep, and the person's move out of the read-only folder is
+/// neither undone nor listed `read_only_move`. While Hearth has it, the
+/// move stays listed (the test above), and with the old name free it is
+/// undone (`permissions_read_only_move_out_undone`).
+#[test]
+fn permissions_a_move_out_of_a_read_only_folder_of_an_item_hearth_deleted() {
+    let mut local = base();
+    local.insert(X, E, "x.txt", file("c0"));
+    local.insert(30, D, "x.txt", file("c9"));
+    let mut remote = base();
+    remote.nodes.remove(&X);
+    let s = reconcile(
+        &base(),
+        &local,
+        &remote,
+        &ctx(Volume::Ext4, read_only()),
+        100,
+    )
+    .expect("ok");
+    assert_ne!(s.listed.get(&X), Some(&Listing::ReadOnlyMove));
+    assert!(!s.moved_back.contains(&X));
+}

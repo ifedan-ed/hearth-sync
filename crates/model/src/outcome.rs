@@ -390,9 +390,10 @@ impl Unsent {
 
     /// The contents Hearth holds, at this moment, under one of `blocked`
     /// (paths in NFC): the person's change of a file of Hearth's that sits
-    /// at a refused path cannot be sent, wherever the person moved the
-    /// file on the device first (seed 3563: renamed, then deleted; the
-    /// rename is listed `other_name` and the delete waits with it).
+    /// at a refused path, or at one the device's disk denies, cannot be
+    /// sent, wherever the person moved the file on the device first (seed
+    /// 3563: renamed, then deleted; the rename is listed `other_name` and
+    /// the delete waits with it; seed 17825).
     fn held_under<'a>(
         &'a self,
         blocked: &'a [String],
@@ -533,6 +534,48 @@ pub(crate) fn superseded(
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// For R8: the places (NFC) a folder that `act` deletes or retypes stands
+/// for, as either side may name them: its path on the acting side and, of
+/// it and each folder in it, the place Hearth has its entry at, found
+/// through the person's moves (`item_places`). Empty for any other act.
+fn folder_places(
+    side: &Side,
+    act: &Act,
+    before: &Snapshot,
+    made: Option<&Made>,
+    volume: Option<crate::name::Volume>,
+) -> Vec<String> {
+    let (Act::Delete { path } | Act::Retype { path, .. }) = act else {
+        return Vec::new();
+    };
+    let tree = match side {
+        Side::Web => &before.server.tree,
+        Side::Device(d) => match before.device(d) {
+            Some(dv) => &dv.tree,
+            None => return Vec::new(),
+        },
+    };
+    let folder = nfc_path(path);
+    let mut out = vec![folder.clone()];
+    for (q, k) in &tree.entries {
+        if !k.is_folder() || !is_within(&nfc_path(q), &folder) {
+            continue;
+        }
+        for place in item_places(side, q, before, made, volume) {
+            let at = match place {
+                Place::Entry(id) => before.server.tree.path_of(id).map(|p| nfc_path(p)),
+                Place::Path(p) => Some(p),
+            };
+            if let Some(at) = at
+                && !out.contains(&at)
+            {
+                out.push(at);
+            }
+        }
+    }
+    out
 }
 
 /// How many more files of each content than are live may be on Hearth
@@ -991,7 +1034,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // whose person deleted it). R8 names an item, so they are known by
     // entry, never by content (seed 32975: the deleting side had edited
     // the file first).
-    let mut with_folder: Vec<(BTreeSet<Place>, String, Side)> = Vec::new();
+    let mut with_folder: Vec<(BTreeSet<Place>, Vec<String>, Side)> = Vec::new();
     // Every file a person's rename or move took somewhere else since the
     // last settled point: (whose person, content, the item's entries,
     // from, to; paths in NFC), each once per move, for R8.
@@ -1058,6 +1101,34 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         for (name, d) in &before.devices {
             if d.root == RootState::Present {
                 last_disk.insert(name.clone(), d.tree.clone());
+            }
+        }
+        // A folder of the person's shut out at a mount's place that the
+        // place lets go of because no mount is there any more (it moved
+        // away) is a folder of home from then on, and every file in it a
+        // version of the person's own, beside whatever of that content
+        // Hearth holds (seed 22805: after a lost database `Club` held a
+        // copy of the share's file and a file of its own; the share moved
+        // to `Club d5`, and the folder went up with both).
+        for (name, a) in &step.after.devices {
+            let Some(b) = before.device(name) else {
+                continue;
+            };
+            for (at, why) in &b.listed {
+                let ListedAt::Device(p) = at else { continue };
+                let place = nfc_path(p);
+                if why == "mount_place_taken"
+                    && !a.listed.contains_key(at)
+                    && !step.after.server.mounts.contains_key(&place)
+                {
+                    for (q, k) in &a.tree.entries {
+                        if let Some(h) = k.hash()
+                            && is_within(&nfc_path(q), &place)
+                        {
+                            *live.entry(h.clone()).or_insert(0) += 1;
+                        }
+                    }
+                }
             }
         }
         // A database lost while the root was away: counted at the step
@@ -1132,6 +1203,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 ),
                 Side::Web => (None, None),
             };
+            // The places the folder this act deletes stands for, for R8:
+            // its own path and, of each folder in it, the place Hearth
+            // has its entry at (seed 32975: the person moved `d2` into
+            // `d1` and made `d1` a file, while the web moved `d2/n3` into
+            // a share; on Hearth the folder deleted with it is `d2`).
+            let deleted_folders = folder_places(&side, &act, before, made_here, volume);
             for file in superseded(&trace.scenario.devices, &act, &side, before) {
                 // A file in a departed share's folder on a device is shut
                 // out of sync (R6). A content the share held when it left
@@ -1162,7 +1239,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     ));
                 }
                 match file.with_folder {
-                    Some(folder) => with_folder.push((item, nfc_path(&folder), side.clone())),
+                    Some(_) => with_folder.push((item, deleted_folders.clone(), side.clone())),
                     None => {
                         if let (Side::Device(d), Act::Delete { .. }) = (&side, &act) {
                             unseen_alone
@@ -1188,7 +1265,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 let folder = nfc_path(path);
                 for (item, p) in files {
                     if is_within(&nfc_path(p), &folder) && nfc_path(p) != folder {
-                        with_folder.push((item.clone(), folder.clone(), side.clone()));
+                        with_folder.push((item.clone(), deleted_folders.clone(), side.clone()));
                     }
                 }
             }
@@ -1226,6 +1303,37 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         {
                             let e = live.entry(h.clone()).or_insert(0);
                             *e = (*e).max(1);
+                        }
+                    }
+                }
+                // A file the person moves out of their folder shut out at
+                // a mount's place (the lead's `mount_place_taken`: their
+                // own, untouched, nothing in it uploaded) goes up from
+                // where it lands as a file of its own: one more version
+                // a person has, beside whatever of that content Hearth
+                // holds (seed 21452: after a lost database Lap's `Team`
+                // held its copy of a file Desk had since made a conflict
+                // copy; moved out, it went up beside that copy).
+                if let Act::Rename { from, to } = &act
+                    && let (Some(was), Some(dv)) = (before.device(d), step.after.device(d))
+                {
+                    let shut_out: Vec<String> = was
+                        .listed
+                        .iter()
+                        .filter_map(|(at, why)| match at {
+                            ListedAt::Device(p) if why == "mount_place_taken" => Some(nfc_path(p)),
+                            _ => None,
+                        })
+                        .collect();
+                    let inside = |p: &str| shut_out.iter().any(|f| is_within(p, f));
+                    let (from_n, to_n) = (nfc_path(from), nfc_path(to));
+                    if inside(&from_n) && !inside(&to_n) {
+                        for (q, k) in &dv.tree.entries {
+                            if let Some(h) = k.hash()
+                                && is_within(&nfc_path(q), &to_n)
+                            {
+                                *live.entry(h.clone()).or_insert(0) += 1;
+                            }
                         }
                     }
                 }
@@ -1769,6 +1877,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             pending.extend(changes.under_refused_names());
             if let Some(paths) = denied.get(device) {
                 pending.extend(changes.under(paths));
+                // And a change of a file Hearth has moved to a place the
+                // device's disk denies: the item waits there, Hearth's
+                // end listed `denied` and the device's pointing at it, as
+                // at a refused path (seed 17825: offline, Lap edited
+                // `d2/n2` while Desk moved it to `d2/n4`, which Lap's disk
+                // denies).
+                pending.extend(changes.held_under(paths, &step.after.server.tree));
             }
             // A change inside a folder kept local (a top folder Hearth
             // refused under the encryption policy, one shut out at a
@@ -1780,6 +1895,22 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 .device(device)
                 .map_or_else(Vec::new, local_folders_held);
             pending.extend(changes.under(&held));
+            // And a change of a file Hearth has inside a mount that waits
+            // for such a folder at its place: that mount is not synced on
+            // this device while it waits, and nothing is written into it
+            // (the lead's `mount_place_taken`; seed 23873: the person
+            // deleted their file another device had moved into the mount).
+            let waiting_mounts: Vec<String> =
+                step.after.device(device).map_or_else(Vec::new, |d| {
+                    d.listed
+                        .iter()
+                        .filter_map(|(at, why)| match at {
+                            ListedAt::Device(p) if why == "mount_place_taken" => Some(nfc_path(p)),
+                            _ => None,
+                        })
+                        .collect()
+                });
+            pending.extend(changes.held_under(&waiting_mounts, &step.after.server.tree));
             if let Some(paths) = in_use.get_mut(device) {
                 // (Only while the disk has the file: 3.10.)
                 if let Some(d) = step.after.device(device)
@@ -1811,11 +1942,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // elsewhere (the review of 2026-11-28, finding 5: any copy outside
         // the folder let the folder's delete be undone).
         for (mover, h, item, from, to) in &moved {
-            let survives = with_folder.iter().any(|(gone, folder, deleter)| {
+            let survives = with_folder.iter().any(|(gone, folders, deleter)| {
                 !gone.is_disjoint(item)
                     && deleter != mover
-                    && is_within(from, folder)
-                    && !is_within(to, folder)
+                    && folders.iter().any(|f| is_within(from, f))
+                    && !folders.iter().any(|f| is_within(to, f))
             });
             if survives {
                 held_back.push(h.clone());
