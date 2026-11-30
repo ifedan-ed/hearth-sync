@@ -3166,3 +3166,86 @@ fn seed_11710_an_entry_moved_out_of_sync_is_due_and_an_ordinary_rename_is_not() 
     assert!(judge(shown(".DS_Store/g")));
     assert!(!judge(shown("h/g")));
 }
+
+/// The simulator's MQ3 (`rulings/r30-owner-renames-a-shared-top`): the
+/// owner's rename of a shared top changes nothing the recipient's
+/// snapshot shows, but Hearth publishes it in the share's feed, and the
+/// device reads it after its settled point. With the act in the trace
+/// (`admin share-top-rename`, an outside event) the read is the news it
+/// answers; without it, a feed read once settled is I7's finding.
+#[test]
+fn mq3_a_feed_read_after_the_owner_renames_a_shared_top() {
+    let w = synced_f();
+    let changes = sends(RequestKind::Changes);
+    let with_act = trace(
+        &w,
+        vec![
+            (Event::Settled, w.clone()),
+            (
+                Event::Admin(AdminOp::ShareTopRename {
+                    share: "Team".into(),
+                    name: "Budget 2027".into(),
+                }),
+                w.clone(),
+            ),
+            (changes.clone(), w.clone()),
+        ],
+    );
+    clean(&with_act, Guarantee::I7);
+    let without = trace(&w, vec![(Event::Settled, w.clone()), (changes, w.clone())]);
+    one(&without, Guarantee::I7, "only the wait");
+}
+
+/// The simulator's R21 test (c) (`rulings/r21c-web-renames-into-an-ignored-name-edit-not-sent`):
+/// the web renamed `f` to `f.tmp`, an ignored name, while the device,
+/// offline, tried to send its edit of `f` to the entry by id. A request
+/// that failed or was refused touched nothing, and the device could not
+/// know Hearth's new name: no finding. One Hearth carried out writes into
+/// an item outside sync: still I10's.
+#[test]
+fn r21c_only_a_request_carried_out_touches_a_name_outside_sync() {
+    let w = World {
+        hearth: vec![("f.tmp", "c1", 1)],
+        disk: vec![("f", "c3")],
+        synced: vec![("f", "c1", 1)],
+        ..World::default()
+    };
+    let replace = |outcome| {
+        sends_with(
+            write(
+                WriteOp::Replace,
+                "f.tmp",
+                Some(1),
+                Some(version("c1")),
+                Some("c1"),
+            ),
+            outcome,
+        )
+    };
+    let failed = trace(&w, vec![(replace(Outcome::Failed), w.clone())]);
+    assert!(
+        !found(&failed, Guarantee::I10)
+            .iter()
+            .any(|v| v.expected.contains("names outside sync")),
+        "{:#?}",
+        found(&failed, Guarantee::I10)
+    );
+    let refused = trace(
+        &w,
+        vec![(
+            replace(Outcome::Refused(412, "Precondition".into())),
+            w.clone(),
+        )],
+    );
+    assert!(
+        !found(&refused, Guarantee::I10)
+            .iter()
+            .any(|v| v.expected.contains("names outside sync"))
+    );
+    let done = trace(&w, vec![(replace(Outcome::Done), w.clone())]);
+    assert!(
+        found(&done, Guarantee::I10)
+            .iter()
+            .any(|v| v.expected.contains("names outside sync"))
+    );
+}

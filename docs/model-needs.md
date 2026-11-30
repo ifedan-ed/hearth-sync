@@ -318,7 +318,12 @@ device tries every create it holds refused `e2ee_required` once more
 (6.6 rule 10), as it does once after listing home again (a lost
 database, a restore, an expired cursor); a step that leaves the policy
 as it was makes no item. Both words are new with the model's third review: a format change of version 2 that
-older texts never use. `admin restore` restores Hearth to its state at the previous
+older texts never use. `admin share-top-rename <share> <name>` is the
+owner's rename of a shared top (R30): the recipient's mount keeps its
+place and name and nothing in its snapshot changes, but the step is an
+outside event of its own in the trace (`Event::Admin`), the cause of the
+feed read that follows a settled point (the simulator's MQ3); a runner
+records it, never leaves it out. `admin restore` restores Hearth to its state at the previous
 `settle` and changes the epoch; `admin restore-found` changes every
 storage's epoch and nothing else (MQ11). `wait <seconds>` moves
 Hearth's clock (and every device's `on_time`) on by that much and does

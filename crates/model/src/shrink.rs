@@ -123,6 +123,7 @@ pub fn shrink(
                         AdminOp::ShareArrive { .. }
                             | AdminOp::ShareLeave { .. }
                             | AdminOp::MountMove { .. }
+                            | AdminOp::ShareTopRename { .. }
                     )
                 )
             });

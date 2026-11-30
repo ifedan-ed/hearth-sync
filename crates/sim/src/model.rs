@@ -177,16 +177,14 @@ fn no_words(op: &Op) -> Option<&'static str> {
 /// step"): a restore is `admin restore` whether the server notices it or
 /// not; an act on the backend behind Hearth's back is the model's own
 /// `backend-delete` or `backend-retype` (R37, R52: nothing of what it
-/// removed is in what Hearth's writes kept); a storage that is down, the
-/// owner's rename of a shared top and time passing change nothing a
-/// snapshot shows and are no event.
+/// removed is in what Hearth's writes kept); a storage that is down and
+/// time passing change nothing a snapshot shows and are no event. The
+/// owner's rename of a shared top is the model's own `share-top-rename`
+/// (docs/model-needs.md; the simulator's MQ3).
 fn model_op(a: &Admin) -> Option<Admin> {
     Some(match a {
         Admin::RestoreByHand => Admin::Restore,
-        Admin::StorageDown(_)
-        | Admin::StorageUp(_)
-        | Admin::ShareTopRename(..)
-        | Admin::Wait(_) => return None,
+        Admin::StorageDown(_) | Admin::StorageUp(_) | Admin::Wait(_) => return None,
         other => other.clone(),
     })
 }
@@ -733,6 +731,7 @@ fn model_admin(a: &Admin) -> Option<ms::AdminOp> {
         // The model's words of its third review (contracts (o) and (p)).
         Admin::MountMove(mount, to) => ms::AdminOp::MountMove { mount, to },
         Admin::E2eeRequired(on) => ms::AdminOp::E2eeRequired { on },
+        Admin::ShareTopRename(share, name) => ms::AdminOp::ShareTopRename { share, name },
         _ => return None,
     })
 }

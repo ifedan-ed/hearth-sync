@@ -11855,3 +11855,48 @@ settle
 fn seed_20841_a_move_out_of_a_read_only_share_of_what_hearth_retyped() {
     passes_text(SEED_20841);
 }
+
+/// Seed 3272, second shape (I10; a stand-in fault and a checker gap of
+/// R-E2EE-MOVE): on NTFS Lap's new `d1/KK` (a Kelvin sign) and the web's
+/// `d1/kk` clashed, and Lap then moved `d1` into a folder refused
+/// `e2ee_required`. The merge's `name_clash` of Hearth's `kk` stayed. What
+/// Hearth has in the old place of a folder that waits is covered by the
+/// folder's one listing: the stand-in gives it no listing of the merge's
+/// (`held_whole`), and I8 excuses it by the folder above it
+/// (`hearth_item_excused`). The companion drops the folder's listing at
+/// every step, and Hearth's `d1/kk` is reported.
+const SEED_3272_B: &str = r#"hearth-sync-scenario 2
+seed 3272
+device "Lap" ntfs +3600
+---
+web mkdir "d1"
+admin e2ee-required on
+"Lap" mkdir "d9"
+"Lap" create "d1/K\u{212a}" c19
+web create "d1/kk" c20
+"Lap" rename "d1" "d9/d14"
+settle
+"#;
+
+#[test]
+fn seed_3272_b_what_hearth_has_in_a_waiting_folders_old_place_is_covered() {
+    passes_text(SEED_3272_B);
+}
+
+#[test]
+fn seed_3272_b_companion_without_the_folders_listing_it_is_reported() {
+    let mut wrong = run(
+        &Scenario::parse(SEED_3272_B).expect("the scenario"),
+        Mutant::None,
+    );
+    for step in &mut wrong.steps {
+        if let Some(dev) = step.after.devices.get_mut("Lap") {
+            dev.listed.retain(|_, r| r != "e2ee_required");
+        }
+    }
+    assert!(
+        reported(&wrong, Guarantee::I8, "the device to hold Hearth's"),
+        "{}",
+        all_found(&wrong)
+    );
+}

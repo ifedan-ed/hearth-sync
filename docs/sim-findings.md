@@ -25,6 +25,19 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix after cb91cee (model-fix 26f1ec1)
+
+- R21 (`rulings/r21c-web-renames-into-an-ignored-name-edit-not-sent`):
+  the model's (it judged requests that never took effect), fixed on
+  model-fix 26f1ec1; passes, off the list.
+- MQ3 (`rulings/r30-owner-renames-a-shared-top`): a gap in the trace,
+  the simulator's own, closed. The owner's rename of a shared top is now
+  the model's `Event::Admin(ShareTopRename)` (its word since 26f1ec1),
+  no longer left out. Passes, off the list.
+- MR16 (`names/from-hfsplus-to-hearth`): the engine's (it lists not_nfc
+  where it should normalise first and give too_long, the lead), with
+  engine author 20; still listed.
+
 ## On sim-fix 5586d33 (core-fix 29b7d20, model-fix 5cfde52: the model's third review, contracts (o) to (q))
 
 The model's fifth stream (a third mount, the mount cases, the policy)
