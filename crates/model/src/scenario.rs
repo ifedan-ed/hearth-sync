@@ -229,6 +229,21 @@ pub enum AdminOp {
         /// Its new path in the person's tree.
         to: String,
     },
+    /// The owner of a share renames or moves its top folder on their side
+    /// (R30, sync.md 3.17: "an owner's rename of the shared top is not
+    /// seen by recipients as a rename"). The recipient's mount keeps its
+    /// place and name and loses nothing; Hearth only publishes the change
+    /// in the share's feed, which a device reads like any other news. An
+    /// outside event of its own, so that a feed read after a settled
+    /// point has its cause in the trace (the simulator's MQ3,
+    /// `rulings/r30-owner-renames-a-shared-top`). The format and trace
+    /// word for runners: docs/model-needs.md.
+    ShareTopRename {
+        /// The share, by its scenario name.
+        share: String,
+        /// The top folder's new name on the owner's side.
+        name: String,
+    },
     /// An organisation's encryption policy is switched on or off
     /// (contract (p), Hearth 4a7f1208): while on, Hearth refuses a plain
     /// folder made directly in home's root through the sync API (POST
@@ -545,6 +560,9 @@ pub fn op_text(op: &Op) -> String {
             AdminOp::E2eeRequired { on } => {
                 format!("admin e2ee-required {}", if *on { "on" } else { "off" })
             }
+            AdminOp::ShareTopRename { share, name } => {
+                format!("admin share-top-rename {} {}", quote(share), quote(name))
+            }
         },
         Op::Fault { device, fault } => {
             let d = quote(device);
@@ -688,6 +706,10 @@ fn parse_op(words: &[Word], sc: &Scenario) -> Result<Op, String> {
             ["mount-move", m, to] => AdminOp::MountMove {
                 mount: (*m).to_string(),
                 to: (*to).to_string(),
+            },
+            ["share-top-rename", m, name] => AdminOp::ShareTopRename {
+                share: (*m).to_string(),
+                name: (*name).to_string(),
             },
             ["e2ee-required", "on"] => AdminOp::E2eeRequired { on: true },
             ["e2ee-required", "off"] => AdminOp::E2eeRequired { on: false },

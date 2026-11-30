@@ -849,7 +849,8 @@ should know:
   | `fault no-trash` | the same | `Event::Fault(NoTrash)`: the disk's trash refuses everything from then on |
   | `fault no-trash <path>` (a place without a trash) | the model has no words | the run is not judged by the model |
   | `remove <device> <path>` | the same | `Event::Remove`: pressed on the item listed `NoTrash` there (`Engine::remove_without_trash`); with no such listing a named scenario's `remove` is `scenario[Run]` |
-  | `admin storage-down`, `storage-up`, `share-top-rename` | left out | no event: nothing a snapshot shows changes |
+  | `admin storage-down`, `storage-up` | left out | no event: nothing a snapshot shows changes |
+  | `admin share-top-rename` | the same | `Event::Admin(ShareTopRename)` (the model's word since model-fix 26f1ec1; MQ3) |
   | `wait <seconds>` (one spelling for both readers) | the same | no event: the time in the next snapshot has moved (R1's quiet day) |
   | `confirm <device>` | the same | `Event::Confirm` at each pause it answers, which may be later than the line (a "go on" said before the pause waits for it); one that meets no pause up to the next settle is no event |
   | `fault power-cut`, `store-cut`, `db-cut`, `kill-at-request` | `fault crash` | `Event::Fault(Crash)` |
