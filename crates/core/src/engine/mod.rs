@@ -401,6 +401,13 @@ pub struct Engine<S: Store> {
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
+    /// The earliest time an item listed for a lock, a full quota or a scan
+    /// (`waits_for_the_slow_retry`) comes due for its slow retry, when the
+    /// slow timer last fired before it was due: R46 allows each such item
+    /// one write per period, counted from its last refusal (the listing's
+    /// `last_ns`), so the timer's tick alone never sends one sooner. In
+    /// memory: a start sets the timer a full period on.
+    next_slow_retry_ns: Option<i64>,
     /// When free space is measured again for the items listed as waiting
     /// for space (`ProblemKind::NoSpace`); none while nothing waits. In
     /// memory: a start plans every listed item again, which measures.
@@ -478,6 +485,7 @@ impl<S: Store> Engine<S> {
             dirty_marks: 0,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
+            next_slow_retry_ns: None,
             next_space_check_ns: None,
             last_now_ns: None,
             retry_ops_now: false,
@@ -1267,6 +1275,7 @@ impl<S: Store> Engine<S> {
         };
         take(self.next_rescan_ns);
         take(self.next_problem_retry_ns);
+        take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
         take(self.next_missing_confirm_ns());
         take(self.remote_retry_at);
@@ -1320,7 +1329,9 @@ impl<S: Store> Engine<S> {
             }
             self.commit(b)?;
         }
-        if self.next_problem_retry_ns.is_some_and(|t| t <= now) {
+        let tick = self.next_problem_retry_ns.is_some_and(|t| t <= now);
+        let item_due = self.next_slow_retry_ns.is_some_and(|t| t <= now);
+        if tick {
             self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
             // The mass-change counts' quiet periods are read and stored
             // (R1), so a reboot loses at most one period of quiet time.
@@ -1333,19 +1344,50 @@ impl<S: Store> Engine<S> {
             // place on the disk alone finds it open (E39, E47).
             self.quota_full.clear();
             self.read_unread_again();
-            let mut b = Vec::new();
-            for p in self.store.problems()? {
-                if let Subject::Node(n) = p.subject
-                    && p.kind.retried_by_slow_timer()
-                    && self.store.node(n)?.is_some()
-                {
-                    b.push(Write::MarkDirty(n));
-                }
-            }
+        }
+        if tick || item_due {
+            let b = self.slow_retries_due(now, tick)?;
             self.commit(b)?;
+        }
+        if tick {
             self.wake_denied_writes(env)?;
         }
         Ok(())
+    }
+
+    /// The dirty marks of the slow timer (R25, R46): at its tick, every
+    /// listed item it tries again; an item listed for a lock, a full quota
+    /// or a scan only once a whole period has passed since its last
+    /// refusal ("each listed item at most once per period of the slow
+    /// timer", counting the write that was refused), the others' due time
+    /// kept in `next_slow_retry_ns`. Between ticks (`tick` false), only
+    /// those that came due. A listing written later than `now` (the clock
+    /// was set back) is due: an early retry costs one request, as
+    /// `mind_the_clock` says.
+    fn slow_retries_due(&mut self, now: i64, tick: bool) -> EngineResult<Batch> {
+        let period = secs(self.cfg.problem_retry_s);
+        let mut next: Option<i64> = None;
+        let mut b = Vec::new();
+        for p in self.store.problems()? {
+            let Subject::Node(n) = p.subject else {
+                continue;
+            };
+            if !p.kind.retried_by_slow_timer() || self.store.node(n)?.is_none() {
+                continue;
+            }
+            if p.kind.waits_for_the_slow_retry() {
+                let due = p.last_ns.saturating_add(period);
+                if due > now && p.last_ns <= now {
+                    next = Some(next.map_or(due, |x| x.min(due)));
+                    continue;
+                }
+            } else if !tick {
+                continue;
+            }
+            b.push(Write::MarkDirty(n));
+        }
+        self.next_slow_retry_ns = next;
+        Ok(b)
     }
 }
 
@@ -1367,6 +1409,7 @@ impl<S: Store> Engine<S> {
             for t in [
                 &mut self.next_rescan_ns,
                 &mut self.next_problem_retry_ns,
+                &mut self.next_slow_retry_ns,
                 &mut self.next_space_check_ns,
                 &mut self.orphan_retry_ns,
             ] {

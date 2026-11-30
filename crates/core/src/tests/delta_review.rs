@@ -154,8 +154,8 @@ fn review_a_locked_refusal_across_a_power_cut() {
             .collect();
         assert_eq!(listed, vec![ProblemKind::Locked], "cut {cut}");
         // R46's slow retry: once in the period, the write the trees call
-        // for (the watch, which has no clock, counts it as a repeat; R46
-        // allows it, and only it).
+        // for; the watch allows it, a whole period after the refusal, and
+        // only it.
         let period = i64::try_from(e.config().problem_retry_s).expect("small");
         let from = w.remote.log.len();
         w.clock.advance(period * 1_000_000_000 + 1);
@@ -165,6 +165,7 @@ fn review_a_locked_refusal_across_a_power_cut() {
             .filter(|r| *r == "replace_content")
             .count();
         assert_eq!(sent, 1, "cut {cut}: one slow retry");
+        assert_empty(&w.remote.repeated);
         assert_converged(&w, &e);
     }
 }
@@ -263,6 +264,25 @@ fn review_an_idle_engine_has_nothing_to_lose() {
         .collect();
     assert_empty(&writes);
     assert_converged(&w, &e);
+    // The step that answers idle is durable by itself, before the host's
+    // wait (whose request would flush anyway, which is why the settle
+    // above cannot tell): a local file removed, its delete on Hearth sent,
+    // and the step after it answers idle with nothing pending.
+    w.fs.remove(&["b.txt"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let mut steps = 0;
+    while !matches!(
+        e.step(&mut w.env()).expect("ok"),
+        crate::engine::StepOutcome::Idle { .. }
+    ) {
+        steps += 1;
+        assert!(steps < BOUND);
+    }
+    assert_eq!(
+        e.store().unsynced_batches(),
+        0,
+        "the idle answer is durable"
+    );
 }
 
 /// A world whose settings make a transfer one of many steps (a download
@@ -1100,4 +1120,39 @@ fn review_q1_the_planner_compares_only_with_a_whole_listing() {
         "{:?}",
         share_root_decision(false)
     );
+}
+
+/// E52 from the simulator (quick seed 23,
+/// `e52-a-root-back-asks-a-deleted-entry-for-ever`): a write refused for
+/// the state it assumed leaves a hold on the node, kept across a start
+/// (F3); before the next write the entry is read by its id. Here the web
+/// deletes the file meanwhile, so that read is answered 404, after the
+/// feed has brought the removal. The 404 is the read the hold waited for:
+/// it is asked once, and the edit goes up as a new file. Before, the hold
+/// stayed, the node was planned again, and the same read went out at every
+/// pass, for ever (I7).
+#[test]
+fn review_e52_a_hold_whose_entry_is_gone_is_read_once() {
+    for (seed, status, code) in [(9240, 412, "precondition"), (9241, 423, "locked")] {
+        let (mut w, e) = edit_refused(seed, status, code);
+        let mut e = restart(e);
+        w.remote.client_delete(&["a.txt"]);
+        e.notify(Event::RemoteHint);
+        let from = w.remote.log.len();
+        settle(&mut w, &mut e);
+        let reads = w.remote.log[from..]
+            .iter()
+            .filter(|r| *r == "entry")
+            .count();
+        assert!(reads <= 1, "{code}: the entry asked {reads} times");
+        assert_empty(&w.remote.repeated);
+        if status == 412 {
+            assert_eq!(
+                w.remote.read_path(&["a.txt"]).as_deref(),
+                Some(&b"a edited here"[..]),
+                "the edit went up"
+            );
+            assert_converged(&w, &e);
+        }
+    }
 }

@@ -248,6 +248,9 @@ impl MemStore {
                     st.pending_temps.push((o.id, temp));
                 }
                 Write::DelOp(id) => st.pending_temps.push((*id, None)),
+                // The place a download's file goes aside to, written before
+                // the rename: the temp exception ends (the engine's rule).
+                Write::PutTransfer(t) if t.aside.is_some() => st.pending_temps.push((t.op, None)),
                 _ => {}
             }
         }

@@ -14,6 +14,18 @@
 //! again). Every write is watched, `upload_finish` included. The list is
 //! the engine's own, `failure::refuses_the_assumed_state`: one list.
 //!
+//! R46's slow retry is the one exception the plan makes: a write refused
+//! 423 `locked` may go out again unchanged, with no news, once a whole
+//! slow period has passed since it was refused, and once more at the
+//! lock's `until` where the refusal gave one ("each listed item at most
+//! once per period of the slow timer, and once more at a lock's until").
+//! The watch is told the time by the world at each step (`World::env`)
+//! and holds the engine's period (`slow_period_ns`); a repeat of a locked
+//! write sooner than that is a repeat. The other codes of R46's slow
+//! retry, 507 `quota` and 503 `scan_unavailable`, assume nothing of the
+//! state, so they are not watched here; their once a period is tested by
+//! the r46 tests.
+//!
 //! `Watched` wraps a `Remote` and is that remote for every other purpose
 //! (it dereferences to it), so a test reaches the fake Hearth through it
 //! as before.
@@ -24,29 +36,75 @@ use std::ops::{Deref, DerefMut};
 use crate::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use crate::remote::{
     Change, ChangesPage, Entry, EntryInfo, Epochs, ErrorCode, FileCondition, FinishAnswer,
-    GoneReason, HaveHash, Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteResult, TreePage,
-    UploadSession, UploadStart, UploadTarget, WaitAnswer,
+    GoneReason, HaveHash, Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteError,
+    RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget, WaitAnswer,
 };
 
 /// A remote whose conditioned requests are watched for repeats.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Watched<R> {
     inner: R,
-    /// The requests refused with no news about them since, each with the
-    /// entries it names.
-    refused: BTreeMap<String, BTreeSet<RemoteId>>,
+    /// The requests refused with no news about them since.
+    refused: BTreeMap<String, Refused>,
     /// Every request sent again in a row after its refusal.
     pub repeated: Vec<String>,
+    /// The wall clock at the present step (ns), as `World::env` gives it.
+    now_ns: i64,
+    /// The engine's slow period (ns), `Config::problem_retry_s` of the
+    /// test kit's settings (`World::config`); a test that runs its engine
+    /// with another sets this to match.
+    pub slow_period_ns: i64,
+}
+
+/// One refused request, as the watch keeps it.
+#[derive(Debug)]
+struct Refused {
+    /// The entries it names: news about one of them may make it right.
+    names: BTreeSet<RemoteId>,
+    /// For a 423 `locked`: when it was refused (ns), and the lock's end
+    /// (ns) if the refusal gave one still ahead: R46's slow retry.
+    locked: Option<(i64, Option<i64>)>,
+}
+
+impl<R: Default> Default for Watched<R> {
+    fn default() -> Watched<R> {
+        Watched::new(R::default())
+    }
 }
 
 impl<R> Watched<R> {
     /// Watches a remote.
     pub fn new(inner: R) -> Watched<R> {
+        // The period of the test kit's settings, which its engines run
+        // with (the slow timer's does not depend on the volume's rules).
+        let period_s = super::World::config(crate::names::VolumeRules::LINUX).problem_retry_s;
         Watched {
             inner,
             refused: BTreeMap::new(),
             repeated: Vec::new(),
+            now_ns: 0,
+            slow_period_ns: i64::try_from(period_s)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000_000_000),
         }
+    }
+
+    /// The wall clock at the step about to run (`World::env`).
+    pub fn at(&mut self, now_ns: i64) {
+        self.now_ns = now_ns;
+    }
+
+    /// Whether a refused request may go again with no news: only R46's
+    /// slow retry of a locked write, a whole period after its refusal or
+    /// at the lock's end (or after the clock was set back before the
+    /// refusal: the engine's timers then come early by one request, by
+    /// design, `mind_the_clock`).
+    fn slow_retry(&self, r: &Refused) -> bool {
+        let Some((at, until)) = r.locked else {
+            return false;
+        };
+        let now = self.now_ns;
+        now < at || now >= at.saturating_add(self.slow_period_ns) || until.is_some_and(|u| now >= u)
     }
 
     /// Sends one conditioned request, named by `key` (its kind, target,
@@ -58,7 +116,9 @@ impl<R> Watched<R> {
         names: &[&RemoteId],
         call: impl FnOnce(&mut R) -> RemoteResult<T>,
     ) -> RemoteResult<T> {
-        if self.refused.contains_key(&key) {
+        if let Some(r) = self.refused.get(&key)
+            && !self.slow_retry(r)
+        {
             self.repeated.push(key.clone());
         }
         let answer = call(&mut self.inner);
@@ -70,8 +130,26 @@ impl<R> Watched<R> {
                 if e.code()
                     .is_some_and(crate::failure::refuses_the_assumed_state) =>
             {
-                self.refused
-                    .insert(key, names.iter().map(|&n| n.clone()).collect());
+                // A lock's end already past brings no further retry.
+                let locked = match e {
+                    RemoteError::Api(a) if a.code == ErrorCode::Locked => Some((
+                        self.now_ns,
+                        a.details
+                            .lock
+                            .as_ref()
+                            .and_then(|l| l.until_us)
+                            .map(|u| u.saturating_mul(1_000))
+                            .filter(|u| *u > self.now_ns),
+                    )),
+                    _ => None,
+                };
+                self.refused.insert(
+                    key,
+                    Refused {
+                        names: names.iter().map(|&n| n.clone()).collect(),
+                        locked,
+                    },
+                );
             }
             Err(_) => {}
         }
@@ -81,7 +159,7 @@ impl<R> Watched<R> {
     /// News about the entries `about` (and what is in them): every refused
     /// request naming one of them may be right again.
     fn news(&mut self, about: &BTreeSet<RemoteId>) {
-        self.refused.retain(|_, names| names.is_disjoint(about));
+        self.refused.retain(|_, r| r.names.is_disjoint(about));
     }
 }
 

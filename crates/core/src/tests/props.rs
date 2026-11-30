@@ -1193,3 +1193,23 @@ fn regression_a_refused_create_sent_again_after_power_cuts() {
     );
     assert!(r.is_ok(), "{r:?}");
 }
+
+/// Regression, shrunk from `random_changes_with_an_ignored_name_and_a_share`
+/// (2026-11-30, at 20,000 cases): a folder written into and moved here
+/// while Hearth moved another folder onto that name and deleted the first.
+/// The device's folder stays for its ignored file (`kept_for_ignored`), and
+/// Hearth's moved folder `b` is listed `name_clash` there for ever: the
+/// rule that makes a kept folder the new folder of its name covers a
+/// folder new on Hearth, not one Hearth moved there. Open (the same on
+/// c9dc327); docs/progress.md, 2026-11-30.
+#[test]
+#[ignore = "open: a kept_for_ignored folder meets a folder Hearth moved onto its name"]
+fn regression_a_folder_moved_here_onto_a_name_hearth_moved_a_folder_to() {
+    let r = mixed_case(
+        0,
+        &[Change::Write(0, 2, 0), Change::MoveFolder(0, 2)],
+        &[Change::MoveFolder(1, 2), Change::DeleteFolder(0)],
+        None,
+    );
+    assert!(r.is_ok(), "{r:?}");
+}

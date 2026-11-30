@@ -923,7 +923,17 @@ impl<S: Store> Engine<S> {
         let info = match self.outside(env)?.remote.entry(&id) {
             Ok(i) => i,
             Err(e) => {
-                // A 404 is the feed's to explain (rule 8); the hold stays.
+                // A 404 is the read the hold waited for: Hearth no longer
+                // holds the entry, so the hold ends here and the fetch is
+                // answered once (E52: kept, it held the node's next plan
+                // too, and the fetch went again at every pass, for ever,
+                // once the feed had already brought the removal). What the
+                // 404 means is the feed's to explain (rule 8): `fail_op`
+                // notes it as for any request, and once the feed has (the
+                // node's picture no longer names the entry) nothing waits.
+                if e.code() == Some(&ErrorCode::NotFound) {
+                    self.refused.remove(&op.node);
+                }
                 let mut f = Fail::remote(&e);
                 f.refusal = false;
                 self.fail_op(env, op.clone(), f)?;
@@ -3340,6 +3350,24 @@ impl<S: Store> Engine<S> {
             // (E28): both folders, when it crossed from one to another.
             if let Err(e) = flush_rename(me.outside(env)?, &from, &to) {
                 return fail(Fail::fs(&e));
+            }
+            // What is listed by path inside a moved folder (an item with
+            // no node: a second spelling, a name refused, a link) moves
+            // with it, in the batch that records the move: a listing
+            // follows its item (E53, a mount the person moved in the web
+            // app, whose folder this is; I10).
+            if l.kind == Kind::Folder {
+                for p in me.store.problems()? {
+                    if let Subject::Path(at) = &p.subject
+                        && let Some(now_at) = at.moved(&from, &to)
+                    {
+                        b.push(Write::DelProblem(p.subject.clone()));
+                        b.push(Write::PutProblem(ProblemRow {
+                            subject: Subject::Path(now_at),
+                            ..p
+                        }));
+                    }
+                }
             }
             // A folder leaving a moving name was not read while it waited
             // there (`scan_folder`): it is read through now.
