@@ -448,9 +448,10 @@ impl<S: Store> Engine<S> {
     /// through the step, so its calls may go ahead of batches about other
     /// items (`durable`, the boundary's rule).
     ///
-    /// A step whose write Hearth refused for the state it assumed ends
-    /// with what it made of that durable (`noting`): a power cut must not
-    /// make the next start send the refused request again unchanged (E23).
+    /// A step whose write Hearth refused for the state it assumed, or for
+    /// R46's slow retry, ends with what it made of that durable
+    /// (`noting`): a power cut must not make the next start send the
+    /// refused request again unchanged (E23), nor sooner than R46's period.
     pub(super) fn run_op(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         self.begin_step(&op);
         let mut hearth = super::noting::Noting::new(&mut *env.remote);
@@ -3357,17 +3358,7 @@ impl<S: Store> Engine<S> {
             // follows its item (E53, a mount the person moved in the web
             // app, whose folder this is; I10).
             if l.kind == Kind::Folder {
-                for p in me.store.problems()? {
-                    if let Subject::Path(at) = &p.subject
-                        && let Some(now_at) = at.moved(&from, &to)
-                    {
-                        b.push(Write::DelProblem(p.subject.clone()));
-                        b.push(Write::PutProblem(ProblemRow {
-                            subject: Subject::Path(now_at),
-                            ..p
-                        }));
-                    }
-                }
+                me.move_path_listings(&from, &to, &mut b)?;
             }
             // A folder leaving a moving name was not read while it waited
             // there (`scan_folder`): it is read through now.

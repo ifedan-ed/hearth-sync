@@ -645,6 +645,49 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// Q1's marker, mount by mount: a mount whose root holds its place on
+    /// the device as synced (taken by Q1's adoption, or made by a download
+    /// where nothing stood) needs the marker no more, and its line goes;
+    /// with the last line the marker itself goes. Kept, it let a folder
+    /// equal by hash at a mount's later place ((o) b, Q3) be adopted months
+    /// after the loss, and what the person added there go into the share
+    /// (review 2026-11-30 delta, G11). Read once a planning pass; a store
+    /// that lost nothing has no marker and reads one meta value.
+    pub(super) fn settle_lost_database_mounts(&mut self) -> EngineResult<()> {
+        let Some(lines) = self.store.meta(MetaKey::LostDatabaseMounts)? else {
+            return Ok(());
+        };
+        // Still waiting for the first mounts answer after the loss.
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let mounts = self.store.mounts()?;
+        let mut left = Vec::new();
+        for id in lines.lines() {
+            // The home mount's place is the sync root, which no folder of
+            // the person's can stand at.
+            let rooted = match mounts.iter().find(|m| m.id.0 == id) {
+                Some(m) if m.local_path.is_empty() => true,
+                Some(m) => self
+                    .store
+                    .node(m.root_node)?
+                    .is_some_and(|r| r.local.is_some() && r.synced.is_some()),
+                None => false,
+            };
+            if !rooted {
+                left.push(id);
+            }
+        }
+        if left.len() == lines.lines().count() {
+            return Ok(());
+        }
+        self.commit(vec![if left.is_empty() {
+            Write::DelMeta(MetaKey::LostDatabaseMounts)
+        } else {
+            Write::PutMeta(MetaKey::LostDatabaseMounts, left.join("\n"))
+        }])
+    }
+
     /// Drops what the engine held of a mount from Hearth: the remote
     /// pictures, the bases (and with them the held ids) and the operations
     /// in flight (sync-api.md 6.8; R22 part 2). The disk's pictures
@@ -656,6 +699,19 @@ impl<S: Store> Engine<S> {
     /// stays, since dropping it would leave a file between two places; an
     /// upload whose session exists aborts it first (R26); every other one
     /// is dropped.
+    ///
+    /// Holds: every hold the engine keeps on a node of the mount because
+    /// of something Hearth answered goes too, in memory and, for the E23
+    /// hold of a node with an entry, in the store (`MetaKey::
+    /// RefusedEntries`, rewritten by `commit` with `batch`). A refusal's
+    /// hold names an entry id of the past: kept, it had the next start
+    /// read that id while the listing was untrusted (review 2026-11-30
+    /// delta, G1). The same goes for a lock's end, a move refused for
+    /// rights, a circle's step-aside choice and a count of failed hashes
+    /// (which names Hearth's etag); and, for each operation of the mount,
+    /// the reason it was to be listed for after its abort, its circle's
+    /// refusal and its wait for the feed's echo. Each node is planned
+    /// again from what the listing says, as after a restart.
     fn drop_held_of_mount(
         &mut self,
         env: &mut Env<'_>,
@@ -675,12 +731,20 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::DelSynced(*n));
             }
             batch.push(Write::MarkDirty(*n));
+            self.refused.remove(n);
+            self.lock_ends.remove(n);
+            self.refused_moves.remove(n);
+            self.swap_refused.remove(n);
+            self.mismatches.remove(n);
         }
         for op in self.store.ops()? {
             let members = self.nodes_in_flight(std::slice::from_ref(&op))?;
             if members.is_disjoint(&nodes) {
                 continue;
             }
+            self.after_abort.remove(&op.id);
+            self.swap_refusal.remove(&op.id);
+            self.awaiting_echo.remove(&op.id);
             if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
                 continue;
             }
@@ -1309,7 +1373,13 @@ impl<S: Store> Engine<S> {
                     }
                     // The entry is back on Hearth (restored from the
                     // trash): it is not in the trash any more (R37), nor
-                    // removed by itself (R8).
+                    // removed by itself (R8). A node is found here by its
+                    // trash mark (or as a mount's root), so `trashed` is
+                    // set whenever the second mark is; the test of both
+                    // says the rule, "both marks go when the id comes
+                    // back", and holds if a later way in finds a node by
+                    // another key (review 2026-11-30 delta, G4: V11 is
+                    // equivalent today for that reason).
                     if let Some(mut s) = rec
                         .synced
                         .clone()

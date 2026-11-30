@@ -67,6 +67,12 @@
 //! like any entry. A folder under one is not read inside until it arrives.
 //! One that nothing names is queued for `.hearthsync/recovered/`
 //! (`Engine::stray_moving`).
+//!
+//! What is listed by its path inside a folder (an item with no node: a
+//! name that is not UTF-8, a link, a second spelling) follows the folder
+//! when a read finds the folder moved by the person, in the batch that
+//! records the move, as it follows a folder the engine moves (E53): never
+//! listed where nothing is (I10; review 2026-11-30 delta, G12).
 
 use std::collections::BTreeSet;
 
@@ -619,6 +625,12 @@ impl<S: Store> Engine<S> {
                     parked.key = crate::names::NameKey(format!("\u{0}{}", n.0));
                     batch.push(Write::PutLocal(parked));
                 }
+                if folder_changed_place
+                    && (row.parent != l.parent || row.name != l.name)
+                    && let Some(from) = view::local_path(&self.store, n)?
+                {
+                    self.move_path_listings(&from, &path.join(&e.name), &mut finals)?;
+                }
                 finals.push(Write::PutLocal(row));
                 batch.push(Write::MarkDirty(n));
             } else if kind == Kind::File && l.hash.is_none() {
@@ -1161,6 +1173,32 @@ impl<S: Store> Engine<S> {
     fn root_away_hashing(&mut self, n: NodeId) {
         self.hash_queue.insert(n);
         self.pause = Some(PauseReason::RootUnavailable);
+    }
+
+    /// The writes that move what is listed by path at or below the folder
+    /// place `from` to the same place below `to`, for a folder that moved
+    /// there: by the engine (E53, `op_move_local`) or by the person, as a
+    /// read finds it (G12). A listing follows its item (I10); the read of
+    /// the folder at `to`, queued with the move, lists what it finds there
+    /// afresh.
+    pub(super) fn move_path_listings(
+        &self,
+        from: &LocalPath,
+        to: &LocalPath,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        for p in self.store.problems()? {
+            if let Subject::Path(at) = &p.subject
+                && let Some(now_at) = at.moved(from, to)
+            {
+                batch.push(Write::DelProblem(p.subject.clone()));
+                batch.push(Write::PutProblem(crate::tree::ProblemRow {
+                    subject: Subject::Path(now_at),
+                    ..p
+                }));
+            }
+        }
+        Ok(())
     }
 
     /// The system refused the engine reading a file (E22): it is listed at

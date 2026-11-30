@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{ConflictId, FileId, Hash, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
-use crate::names::NameKey;
+use crate::names::{LocalName, NameKey};
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write, WriteAbout};
 use crate::tree::{
     ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow,
@@ -222,10 +222,21 @@ impl MemStore {
             {
                 t.places.insert((p, crate::names::to_nfc(name)));
             }
-            if let Some(s) = &rec.synced
-                && let Some(p) = remote_id(s.parent)
-            {
-                t.places.insert((p, s.name.clone()));
+            if let Some(s) = &rec.synced {
+                if let Some(p) = remote_id(s.parent) {
+                    t.places.insert((p, s.name.clone()));
+                }
+                // The base's place on the disk, which the engine's rule
+                // counts as the node's (`durable::places_of`): a node the
+                // person removed, or one mid-move, holds a name there by
+                // its base alone (review 2026-11-30 delta, G2).
+                if let Some(parent) = s.parent
+                    && let Ok(Some(folder)) = crate::view::local_path(self, parent)
+                {
+                    let mut p = folder.0;
+                    p.push(LocalName(s.name.as_bytes().to_vec()));
+                    t.paths.insert(p);
+                }
             }
         }
         t

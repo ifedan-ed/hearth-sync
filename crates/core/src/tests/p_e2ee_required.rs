@@ -210,3 +210,37 @@ fn re2ee_moved_back_out_sends_nothing() {
         vec![(ProblemKind::E2eeRequired, "Plain".to_owned())]
     );
 }
+
+/// R-E2EE-MOVE (review 2026-11-30 delta, G10, the reviewer's scene): the
+/// person edits the moved file while it waits inside the refused folder.
+/// Nothing is sent, and Hearth's old place keeps the old content: an
+/// edit of an item waiting for E2EE never goes up unencrypted to the
+/// place it left. Once the policy is lifted, the file moves and its edit
+/// goes up into the new folder.
+#[test]
+fn re2ee_an_edit_while_waiting_leaves_the_old_place() {
+    let (mut w, mut e, id, _) = moved_into_a_refused_folder(1614);
+    let from = w.remote.log.len();
+    w.clock.advance(5_000_000_000);
+    w.fs.write(&["Plain", "f.txt"], b"edited inside the refused folder");
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "Plain",
+    ])));
+    settle(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(
+        w.remote.read_path(&["a", "f.txt"]).as_deref(),
+        Some(&b"f"[..]),
+        "the old place is untouched"
+    );
+    w.remote.set_e2ee_policy("off", true);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.id_at(&["Plain", "f.txt"]).as_ref(), Some(&id));
+    assert_eq!(
+        w.remote.read_path(&["Plain", "f.txt"]).as_deref(),
+        Some(&b"edited inside the refused folder"[..])
+    );
+    assert!(w.remote.id_at(&["a", "f.txt"]).is_none());
+    assert_converged(&w, &e);
+}
