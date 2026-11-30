@@ -520,3 +520,555 @@ fn review_r8_keeps_only_what_the_web_did_not_delete_by_itself() {
     assert_eq!(w.fs.read_file(&["F", "g.txt"]), None);
     assert_nothing_lost(&w, &[b"f", b"g"]);
 }
+
+/// The writes Hearth was sent after `from` in its log.
+fn writes_since(w: &World, from: usize) -> Vec<String> {
+    w.remote.log[from..]
+        .iter()
+        .filter(|l| {
+            [
+                "create_file",
+                "replace_content",
+                "make_folder",
+                "move",
+                "copy",
+                "upload_start",
+                "upload_finish",
+                "delete_file",
+                "delete_folder",
+            ]
+            .contains(&l.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
+/// The listings, as kind and path.
+fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
+    e.observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect()
+}
+
+/// A share `Team` synced on the device (`a.txt`, `d/b.txt`), then the
+/// device's database lost and a new store, with these settings, started
+/// over the same disk; `before` runs on the world first (while Hearth is
+/// as it was synced).
+fn share_then_lost_database(
+    seed: u64,
+    rules: VolumeRules,
+    cfg: crate::config::Config,
+    before: impl FnOnce(&mut World),
+) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, rules);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["Team", "a.txt"], b"a by ada");
+    w.remote.client_write(&["Team", "d", "b.txt"], b"b by ada");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    drop(e);
+    before(&mut w);
+    let e = Engine::new(new_store(&mut w), cfg).expect("ok");
+    (w, e)
+}
+
+/// Asserts the share's folder was left as it is and listed: nothing sent,
+/// the disk unchanged, Hearth's files as ada wrote them.
+#[track_caller]
+fn assert_listed_untouched(w: &mut World, e: &mut Engine<MemStore>, what: &str) {
+    let from = w.remote.log.len();
+    let before = w.fs.user_files();
+    settle(w, e);
+    assert!(
+        listed(e).contains(&(ProblemKind::MountPlaceTaken, "Team".into())),
+        "{what}: {:?}",
+        listed(e)
+    );
+    assert_empty(&writes_since(w, from));
+    assert_eq!(w.fs.user_files(), before, "{what}: the folder is untouched");
+    assert_eq!(
+        w.remote.read_path(&["Team", "d", "b.txt"]).as_deref(),
+        Some(&b"b by ada"[..]),
+        "{what}"
+    );
+}
+
+/// F7, Q1 only after a lost database: the person's own `Team`, a copy of
+/// the share's files made before the share came, on a store that lost
+/// nothing, is the person's folder: listed, nothing in it uploaded.
+#[test]
+fn review_q1_a_copy_of_the_share_on_a_store_that_lost_nothing_is_listed() {
+    let (mut w, mut e) = setup(9350, VolumeRules::LINUX);
+    settle(&mut w, &mut e);
+    w.fs.write(&["Team", "a.txt"], b"a by ada");
+    w.fs.write(&["Team", "d", "b.txt"], b"b by ada");
+    e.notify(Event::WatcherOverflow);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["Team", "a.txt"], b"a by ada");
+    w.remote.client_write(&["Team", "d", "b.txt"], b"b by ada");
+    e.notify(Event::RemoteHint);
+    assert_listed_untouched(&mut w, &mut e, "not lost");
+}
+
+/// F7, Q1 only for a mount known at the loss: after a lost database, a
+/// share that arrives later is new to the device, and a folder of the
+/// same files at its place is the person's.
+#[test]
+fn review_q1_a_share_new_since_the_loss_does_not_take_a_folder() {
+    let (mut w, mut e) = setup(9351, VolumeRules::LINUX);
+    settle(&mut w, &mut e);
+    drop(e);
+    let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    w.fs.write(&["Team", "a.txt"], b"a by ada");
+    w.fs.write(&["Team", "d", "b.txt"], b"b by ada");
+    e.notify(Event::WatcherOverflow);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["Team", "a.txt"], b"a by ada");
+    w.remote.client_write(&["Team", "d", "b.txt"], b"b by ada");
+    e.notify(Event::RemoteHint);
+    assert_listed_untouched(&mut w, &mut e, "new since the loss");
+}
+
+/// F7 (Q1c): after a lost database, a file whose hash Hearth does not know
+/// is no proof (R27): the folder is listed, nothing uploaded.
+#[test]
+fn review_q1_a_hash_hearth_does_not_know_is_no_proof() {
+    let (mut w, mut e) = share_then_lost_database(
+        9352,
+        VolumeRules::LINUX,
+        World::config(VolumeRules::LINUX),
+        |w| {
+            w.remote
+                .client_set_hash(&["Team", "d", "b.txt"], false, false);
+        },
+    );
+    assert_listed_untouched(&mut w, &mut e, "hash unknown");
+}
+
+/// F7 (Q1d): after a lost database, the share listed in pages of one
+/// entry: the folder is compared once the listing is whole, and adopted
+/// (a comparison against part of it would list the folder for what the
+/// later pages hold).
+#[test]
+fn review_q1_the_folder_is_compared_with_the_whole_listing() {
+    let (mut w, mut e) = share_then_lost_database(
+        9353,
+        VolumeRules::LINUX,
+        World::config(VolumeRules::LINUX),
+        |w| w.remote.limits.page_max = 1,
+    );
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_empty(&writes_since(&w, from));
+    assert_converged(&w, &e);
+    assert!(conflict_copies(&w).is_empty());
+}
+
+/// F7: after a lost database, a file edited on the device before the
+/// start is compared by its new hash: it differs, and the folder is
+/// listed with nothing uploaded.
+#[test]
+fn review_q1_a_file_edited_before_the_start_is_compared_by_its_new_hash() {
+    let (mut w, mut e) = share_then_lost_database(
+        9354,
+        VolumeRules::LINUX,
+        World::config(VolumeRules::LINUX),
+        |w| w.fs.write(&["Team", "d", "b.txt"], b"b edited here"),
+    );
+    assert_listed_untouched(&mut w, &mut e, "edited");
+}
+
+/// F7 (Q1f): after a lost database, a file the system will not let the
+/// engine read has no hash (planning waits for every file it can read to
+/// be hashed, so a file left unhashed is one it cannot): the folder is
+/// never taken for the share's on a file nobody compared. It stays as it
+/// is, the share waits, and nothing is uploaded.
+#[test]
+fn review_q1_a_file_not_hashed_is_never_taken_as_equal() {
+    let (mut w, mut e) = share_then_lost_database(
+        9358,
+        VolumeRules::LINUX,
+        World::config(VolumeRules::LINUX),
+        |w| {
+            w.fs.write(&["Team", "d", "b.txt"], b"b edited here");
+            w.fs.denied
+                .push(LocalPath::from_strs(&["Team", "d", "b.txt"]));
+        },
+    );
+    let from = w.remote.log.len();
+    let before = w.fs.user_files();
+    settle(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    assert_eq!(w.fs.user_files(), before, "the folder is untouched");
+    let root = e
+        .store()
+        .mounts()
+        .expect("ok")
+        .into_iter()
+        .find(|m| m.id.0 == "share:1")
+        .map(|m| m.root_node)
+        .expect("the share is known");
+    assert!(
+        e.store()
+            .node(root)
+            .expect("ok")
+            .is_some_and(|r| r.local.is_none()),
+        "not taken: {:?}",
+        listed(&e)
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "d", "b.txt"]).as_deref(),
+        Some(&b"b by ada"[..])
+    );
+}
+
+/// F7, exact names: on a case-folding disk, a file the share holds as
+/// `A.txt` and the device as `a.txt` is not at the same path (Hearth
+/// compares names exactly, contract (o)): listed, nothing uploaded.
+#[test]
+fn review_q1_names_are_compared_exactly() {
+    for (seed, rules) in [(9355, VolumeRules::MACOS), (9356, VolumeRules::WINDOWS)] {
+        let (mut w, mut e) = share_then_lost_database(seed, rules, World::config(rules), |w| {
+            w.fs.rename(&["Team", "a.txt"], &["Team", "A.txt"]);
+        });
+        assert_listed_untouched(&mut w, &mut e, "case");
+    }
+}
+
+/// F7, no window: when the share's folder is taken after a lost
+/// database, every item in it is linked with its base in the same batch
+/// as the folder, so an edit made right after is an edit of a synced
+/// file, never a create on both sides (whose conflict copy would go up
+/// into the share).
+#[test]
+fn review_q1_the_adoption_links_the_whole_folder_at_once() {
+    let (mut w, mut e) = share_then_lost_database(
+        9357,
+        VolumeRules::LINUX,
+        World::config(VolumeRules::LINUX),
+        |_| {},
+    );
+    let root = |e: &Engine<MemStore>| {
+        e.store()
+            .mounts()
+            .expect("ok")
+            .into_iter()
+            .find(|m| m.id.0 == "share:1")
+            .map(|m| m.root_node)
+    };
+    let mut steps = 0;
+    loop {
+        if let Some(r) = root(&e)
+            && e.store()
+                .node(r)
+                .expect("ok")
+                .is_some_and(|x| x.local.is_some())
+        {
+            break;
+        }
+        steps += 1;
+        assert!(steps < BOUND, "the share's folder was never taken");
+        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    let r = root(&e).expect("known");
+    for n in e.observe().expect("ok").nodes {
+        let under_team = n.local.as_ref().is_some_and(|_| {
+            crate::view::local_path(e.store(), n.node)
+                .ok()
+                .flatten()
+                .is_some_and(|p| p.0.first().and_then(|x| x.as_str()) == Some("Team"))
+        });
+        if under_team {
+            assert!(
+                n.synced.is_some(),
+                "linked with its base: {n:?} (root {r:?})"
+            );
+        }
+    }
+    w.fs.write(&["Team", "d", "b.txt"], b"b edited right after");
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert!(conflict_copies(&w).is_empty());
+    assert_eq!(
+        w.remote.read_path(&["Team", "d", "b.txt"]).as_deref(),
+        Some(&b"b edited right after"[..]),
+        "an edit of a synced file"
+    );
+    assert_converged(&w, &e);
+}
+
+/// F18 (M18): a restore of Hearth between two pages of one listing, at
+/// every page in turn, the last among them. The page under the new epoch
+/// is not applied (`restored_under`): taken over, the last page would end
+/// the listing with the restored server's lack of `e.txt` read as a
+/// delete, before the mounts answer (whose tag the restore changed) is
+/// read again. Nothing leaves either side.
+#[test]
+fn review_a_restore_before_any_page_of_a_listing_removes_nothing() {
+    for pages in 1..=5_usize {
+        let (mut w, mut e) = synced(
+            9360 + u64::try_from(pages).expect("small"),
+            VolumeRules::LINUX,
+            &[
+                (&["a.txt"], b"a"),
+                (&["b.txt"], b"b"),
+                (&["c.txt"], b"c"),
+                (&["d.txt"], b"d"),
+                (&["e.txt"], b"e"),
+            ],
+        );
+        w.remote.limits.page_max = 2;
+        w.remote.client_write(&["z.txt"], b"z");
+        w.remote.expire_markers();
+        e.notify(Event::RemoteHint);
+        let before = w.remote.log.len();
+        let mut steps = 0;
+        let mut finished = false;
+        while w.remote.log[before..]
+            .iter()
+            .filter(|r| *r == "tree")
+            .count()
+            < pages
+        {
+            if let StepOutcome::Idle { .. } = e.step(&mut w.env()).expect("ok") {
+                if w.remote.log[before..].iter().any(|r| r == "tree") {
+                    finished = true;
+                    break;
+                }
+                let _ = e.wait_remote(&mut w.env(), 0);
+            }
+            steps += 1;
+            assert!(steps < BOUND);
+        }
+        if finished {
+            break;
+        }
+        w.remote.new_epoch("e2");
+        w.remote.dishonest_vanish(&["e.txt"]);
+        let start = w.remote.log.len();
+        settle(&mut w, &mut e);
+        let asked = w.remote.busy_requests_since(start);
+        assert!(
+            !asked.iter().any(|r| r.starts_with("delete")),
+            "{pages}: {asked:?}"
+        );
+        assert_eq!(
+            w.fs.read_file(&["e.txt"]).as_deref(),
+            Some(&b"e"[..]),
+            "{pages}"
+        );
+        assert!(
+            e.observe().expect("ok").recovered.is_empty() && w.fs.trash.is_empty(),
+            "{pages}: nothing left the disk"
+        );
+        assert_converged(&w, &e);
+    }
+}
+
+/// F18 (M20, R53 point 5): two folders swapped on the device, carried
+/// through on Hearth as one circle; the answer to its first move is lost
+/// (the move took effect). Before the circle's next move the member is
+/// fetched by id, so the lost answer is learned and not guessed; the run
+/// settles with the names swapped and the ids kept.
+#[test]
+fn review_r53_a_lost_answer_is_fetched_by_id_before_the_next_move() {
+    let (mut w, mut e) = synced(
+        9370,
+        VolumeRules::LINUX,
+        &[(&["x", "in-x"], b"x"), (&["y", "in-y"], b"y")],
+    );
+    let x = w.remote.id_at(&["x"]).expect("on Hearth");
+    let y = w.remote.id_at(&["y"]).expect("on Hearth");
+    w.fs.rename(&["x"], &["t"]);
+    w.fs.rename(&["y"], &["x"]);
+    w.fs.rename(&["t"], &["y"]);
+    e.notify(Event::WatcherOverflow);
+    // Up to the circle in the journal, before its first request.
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("ok")
+        .iter()
+        .any(|o| o.kind == OpKind::SwapRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the circle was never journalled");
+        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
+    let lost_at = w.remote.log.len();
+    w.remote.faults.push_back(Fault::LostAfter);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.log[lost_at], "move",
+        "the first move's answer was lost"
+    );
+    let after: Vec<&str> = w.remote.log[lost_at + 1..]
+        .iter()
+        .map(String::as_str)
+        .filter(|r| *r == "move" || *r == "entry")
+        .collect();
+    assert_eq!(after.first(), Some(&"entry"), "{after:?}");
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.id_at(&["y"]), Some(x));
+    assert_eq!(w.remote.id_at(&["x"]), Some(y));
+}
+
+/// The planner's decision for the root of a share at `Team`, after a lost
+/// database that knew the share (`MetaKey::LostDatabaseMounts`), where the
+/// disk holds a folder `Team` with `a.txt` equal to the share's `a.txt`,
+/// and the share's listing in progress or whole.
+// One fixed set of rows, written out field by field so the test reads as
+// the state it sets up; splitting it would hide that state.
+#[allow(clippy::too_many_lines)]
+fn share_root_decision(listing: bool) -> crate::plan::Decision {
+    use crate::ids::{Cursor, Etag, FileId, Kind, MountId, NodeId, Perms, RemoteId};
+    use crate::names::{LocalName, NameKey};
+    use crate::store::{MetaKey, Write};
+    use crate::tree::{
+        Crypt, ListReason, Listing, LocalRow, MountKind, MountRow, RemoteRow, RowSource,
+    };
+    let cfg = World::config(VolumeRules::LINUX);
+    let h = Hash::of(b"a by ada");
+    let mount = |id: &str, kind: MountKind, root: u64, path: Vec<String>| MountRow {
+        id: MountId(id.into()),
+        kind,
+        storage: format!("{id}:1"),
+        epoch: "e1".into(),
+        root_remote: RemoteId(format!("r{root}")),
+        root_node: NodeId(root),
+        local_path: path,
+        perms: Perms(31),
+        owner: id.into(),
+        owner_name: id.into(),
+        trash: true,
+        versions: true,
+        prompt_ask: false,
+        selected: true,
+        cursor: Some(Cursor("c1".into())),
+        listing: None,
+        caught_up: true,
+        caught_up_round: 1,
+    };
+    let local = |n: u64, parent: Option<u64>, name: &str, kind: Kind, hash| LocalRow {
+        node: NodeId(n),
+        parent: parent.map(NodeId),
+        name: LocalName(name.as_bytes().to_vec()),
+        key: NameKey(name.into()),
+        kind,
+        file_id: FileId {
+            volume: 1,
+            id: u128::from(n),
+        },
+        size: 8,
+        mtime_ns: 1,
+        ctime_ns: 1,
+        exec: false,
+        hash,
+        birth_ns: None,
+    };
+    let remote = |n: u64, parent: Option<&str>, name: &str, kind: Kind, hash| RemoteRow {
+        node: NodeId(n),
+        id: RemoteId(format!("r{n}")),
+        mount: MountId("share".into()),
+        parent: parent.map(|p| RemoteId(p.into())),
+        name: name.into(),
+        kind,
+        size: 8,
+        mtime_us: 1,
+        etag: Some(Etag(format!("t{n}"))),
+        hash,
+        exec: false,
+        seq: 1,
+        crypt: Crypt::None,
+        departed: None,
+        listed: 0,
+        source: RowSource::Listing,
+    };
+    let home = mount("home", MountKind::Home, 1, vec![]);
+    let mut share = mount("share", MountKind::Share, 2, vec!["Team".into()]);
+    if listing {
+        share.listing = Some(Listing {
+            reason: ListReason::First,
+            page: Some("p2".into()),
+            cursor: None,
+            generation: 1,
+        });
+    }
+    let mut store = MemStore::new();
+    store
+        .apply(vec![
+            Write::PutMeta(MetaKey::LostDatabaseMounts, "home\nshare".into()),
+            Write::PutMount(home.clone()),
+            Write::PutMount(share.clone()),
+            Write::PutNode(NodeId(1), home.id.clone()),
+            Write::PutNode(NodeId(2), share.id.clone()),
+            Write::PutNode(NodeId(3), home.id.clone()),
+            Write::PutNode(NodeId(4), home.id.clone()),
+            Write::PutNode(NodeId(5), share.id.clone()),
+            Write::PutLocal(local(1, None, "", Kind::Folder, None)),
+            Write::PutLocal(local(3, Some(1), "Team", Kind::Folder, None)),
+            Write::PutLocal(local(4, Some(3), "a.txt", Kind::File, Some(h))),
+            Write::PutRemote(remote(2, None, "Team", Kind::Folder, None)),
+            Write::PutRemote(remote(5, Some("r2"), "a.txt", Kind::File, Some(h))),
+        ])
+        .expect("rows");
+    let mounts = [(home.id.clone(), home), (share.id.clone(), share)].into();
+    let none = BTreeSet::new();
+    let problems = BTreeMap::new();
+    let ignore = crate::ignore::IgnoreRules::new(&cfg.ignore).0;
+    let next = std::cell::Cell::new(10);
+    let no_ignored = BTreeMap::new();
+    let planner = crate::plan::Planner::new(
+        &store,
+        &cfg,
+        &mounts,
+        &none,
+        &none,
+        &none,
+        &ignore,
+        &no_ignored,
+        BTreeSet::new(),
+        &none,
+        250,
+        &problems,
+        &none,
+        NodeId(1),
+        &next,
+        BTreeMap::new(),
+        0,
+    );
+    planner.plan(NodeId(2)).expect("planned")
+}
+
+/// F7 (Q1d): the share's folder is compared only with the share's whole
+/// listing. With a listing in progress the root waits; once it is whole
+/// the same folder is adopted. (The engine plans nothing while a selected
+/// mount is listed, `ready_to_plan`; the planner's own check is what
+/// holds where that is not so, and is checked here on its own.)
+#[test]
+fn review_q1_the_planner_compares_only_with_a_whole_listing() {
+    use crate::plan::Decision;
+    assert!(
+        matches!(share_root_decision(true), Decision::Wait(_)),
+        "{:?}",
+        share_root_decision(true)
+    );
+    assert!(
+        matches!(share_root_decision(false), Decision::Record(_)),
+        "{:?}",
+        share_root_decision(false)
+    );
+}

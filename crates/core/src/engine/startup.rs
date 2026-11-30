@@ -211,9 +211,13 @@ impl<S: Store> Engine<S> {
                 Ok(false)
             }
             (None, Some(f)) => {
+                // A lost database (I12): the mounts of the first answer
+                // after it are the ones whose folders may be taken for
+                // being the same as on Hearth (Q1).
                 let mut tag = self.session_tag_write(env)?;
                 tag.push(Write::PutMeta(MetaKey::RootMarker, f));
                 tag.push(Write::PutMeta(MetaKey::Volume, volume));
+                tag.push(Write::PutMeta(MetaKey::LostDatabaseMounts, String::new()));
                 self.commit(tag)?;
                 Ok(true)
             }

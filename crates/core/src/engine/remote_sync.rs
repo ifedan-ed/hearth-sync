@@ -323,6 +323,12 @@ impl<S: Store> Engine<S> {
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
         // E49: the mounts of the instance the person replaced by confirming
         // a new one. This answer uses them and they are dropped with it.
+        // Q1: the first mounts answer after a lost database names the
+        // mounts the device synced before the loss.
+        if self.store.meta(MetaKey::LostDatabaseMounts)?.as_deref() == Some("") {
+            let ids: Vec<&str> = ans.mounts.iter().map(|m| m.id.0.as_str()).collect();
+            batch.push(Write::PutMeta(MetaKey::LostDatabaseMounts, ids.join("\n")));
+        }
         let forgotten = match self.store.meta(MetaKey::ForgottenMounts)? {
             Some(v) => {
                 batch.push(Write::DelMeta(MetaKey::ForgottenMounts));

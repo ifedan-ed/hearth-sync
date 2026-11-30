@@ -16,7 +16,8 @@
 //!
 //! - With nothing pending, any call.
 //! - A download's step on its own temporary file whose durable row names
-//!   it (`Transferring`, `Verified`), and Hearth's read for it.
+//!   it (`Transferring`, `Verified`), and Hearth's read for it, while no
+//!   row of that download written since names another state.
 //! - With batches pending: never when one of them wrote more than single
 //!   items, never a call that moves or removes a folder, never a change
 //!   that names nothing (a marker, an acknowledgement); otherwise only a
@@ -140,6 +141,24 @@ fn at_or_under(
     inner.len() >= outer.len() && outer.iter().zip(inner).all(|(a, b)| key(a) == key(b))
 }
 
+impl WitnessState {
+    /// Whether `path` is the temporary file of a download whose durable
+    /// row names it, and no row of that download written since says
+    /// otherwise (review 2026-11-29 delta, F8: the exception follows the
+    /// operation, not the path alone).
+    fn durable_temp(&self, found: impl Fn(&TempFile) -> bool) -> bool {
+        self.temps.iter().any(|(id, t)| {
+            found(t)
+                && self
+                    .pending_temps
+                    .iter()
+                    .rev()
+                    .find(|(i, _)| i == id)
+                    .is_none_or(|(_, now)| now.as_ref() == Some(t))
+        })
+    }
+}
+
 impl DurabilityWitness {
     fn state(&self) -> std::sync::MutexGuard<'_, WitnessState> {
         self.0
@@ -156,11 +175,7 @@ impl DurabilityWitness {
         key: &dyn Fn(&LocalName) -> Option<NameKey>,
     ) -> bool {
         let w = self.state();
-        if w.unsynced == 0
-            || call
-                .temp
-                .is_some_and(|p| w.temps.values().any(|(t, _)| t == p))
-        {
+        if w.unsynced == 0 || call.temp.is_some_and(|p| w.durable_temp(|(t, _)| t == p)) {
             return true;
         }
         if w.pending.wide || call.folder || (call.changes && call.paths.is_empty()) {
@@ -181,7 +196,7 @@ impl DurabilityWitness {
         if w.unsynced == 0
             || call
                 .read
-                .is_some_and(|r| w.temps.values().any(|(_, x)| x.as_ref() == Some(r)))
+                .is_some_and(|r| w.durable_temp(|(_, x)| x.as_ref() == Some(r)))
         {
             return true;
         }

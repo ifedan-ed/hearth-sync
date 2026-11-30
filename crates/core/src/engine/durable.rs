@@ -42,7 +42,9 @@
 //!   file is known to nothing but that row, and whatever the row says
 //!   after a cut (an earlier count of bytes, `Transferring` instead of
 //!   `Verified`), the next step reads the file again or resumes it and
-//!   checks the hash before anything is visible (I4, I5).
+//!   checks the hash before anything is visible (I4, I5). Not once a row
+//!   of the download written since names another state (its swap, its
+//!   abort): the exception follows the operation's present row.
 //! - The root check's two reads (the root's marker and its volume), when
 //!   every batch pending is about single items: a read changes nothing
 //!   outside, so no recovery depends on it, and what the engine learns
@@ -393,7 +395,11 @@ impl<S: Store> Engine<S> {
         env: &'e mut Env<'w>,
         op: OpId,
     ) -> EngineResult<&'e mut Env<'w>> {
-        if self.durability.temp_durable.contains(&op) {
+        // The durable row names the file, and no row written since says
+        // otherwise (its witness checks the same, F8).
+        if self.durability.temp_durable.contains(&op)
+            && self.durability.temp_pending.get(&op) != Some(&false)
+        {
             return Ok(env);
         }
         self.outside(env)
@@ -728,6 +734,13 @@ mod tests {
         e.begin_step(&op);
         assert!(!e.step_goes_ahead().expect("reads"));
         e.end_step();
+    }
+
+    #[test]
+    fn a_transfer_waits_for_a_write_about_an_operation_nobody_knows() {
+        // Which item it is about cannot be told: it counts as wide (F15).
+        let op = download(5, "new.txt");
+        assert!(!goes_ahead(&op, vec![Write::DelOp(OpId(99))]));
     }
 
     #[test]

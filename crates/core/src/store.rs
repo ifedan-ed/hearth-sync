@@ -88,11 +88,20 @@ pub enum MetaKey {
     /// read before any write of the node goes out (review 2026-11-29
     /// delta, F3). Absent when the set is empty.
     RefusedEntries,
+    /// Written at a start that found the root's marker but a store that
+    /// knew nothing (a lost database, I12): empty until the first mounts
+    /// answer after it, which writes the ids of the mounts in it, one per
+    /// line. Only a folder at the place of one of those mounts may be taken
+    /// as the mount's folder for being the same as on Hearth (the lead's
+    /// ruling Q1; review 2026-11-29 delta, F7): a mount that arrives later
+    /// is new to the device, and a folder at its place is the person's
+    /// (E49). Kept for the store's life: it only ever narrows.
+    LostDatabaseMounts,
 }
 
 impl MetaKey {
     /// Every key, for storage and dumps.
-    pub const ALL: [MetaKey; 17] = [
+    pub const ALL: [MetaKey; 18] = [
         MetaKey::InstanceId,
         MetaKey::RootMarker,
         MetaKey::SessionTag,
@@ -110,6 +119,7 @@ impl MetaKey {
         MetaKey::EpochWrites,
         MetaKey::ForgottenMounts,
         MetaKey::RefusedEntries,
+        MetaKey::LostDatabaseMounts,
     ];
 
     /// The key's name in the table.
@@ -133,6 +143,7 @@ impl MetaKey {
             MetaKey::EpochWrites => "epoch_writes",
             MetaKey::ForgottenMounts => "forgotten_mounts",
             MetaKey::RefusedEntries => "refused_entries",
+            MetaKey::LostDatabaseMounts => "lost_database_mounts",
         }
     }
 }
