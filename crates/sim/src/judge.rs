@@ -2158,6 +2158,26 @@ fn listings(
                     }
                 };
                 set.extend(mine);
+                // The lead's ruling on R-E2EE-MOVE: a synced item the
+                // device moved into a top folder refused e2ee_required waits
+                // with the folder, held by the folder's one listing; Hearth
+                // keeps it at its old place, which the comparison leaves
+                // out (with what is below it) exactly while the listing is
+                // true.
+                if listed_kind == ProblemKind::E2eeRequired
+                    && let Some(top) = l.as_ref()
+                {
+                    let inside = format!("{top}/");
+                    for n in &f.obs.nodes {
+                        let (nl, nr) = node_paths(Some(n));
+                        if let (Some(nl), Some(nr)) = (nl, nr)
+                            && nl.starts_with(&inside)
+                            && !nr.starts_with(&inside)
+                        {
+                            ex.paths.insert(key(kind, &nr));
+                        }
+                    }
+                }
             }
         }
     }

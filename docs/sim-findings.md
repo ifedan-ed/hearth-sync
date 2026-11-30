@@ -43,7 +43,17 @@ named corpus 3 of 484, as before.
   where nothing is: untrue (the world's I10), and the item no longer
   explained (I8). The model finds I1, I8 and I10. Quick 61,
   `seeds/e53-a-moved-mounts-listing-stays-at-its-old-place`.
-- R-E2EE-MOVE (a question for the lead): under the end-to-end policy
+- R-E2EE-MOVE, ruled by the lead: the move waits with the folder. The
+  folder's one e2ee_required listing covers what was moved into it.
+  Hearth's item stays exactly as it is, and the world's I8 leaves its
+  old place out for exactly as long as the listing is true (judge.rs,
+  `listings`). Once the folder is made the move is an ordinary move
+  that keeps the entry; a move back out sends nothing; deleting the
+  folder is the person's delete. Scenarios `rulings/e2ee-move-*` (three)
+  pass the world and their `expect` lines.
+  MR-E2EE-MOVE (new, the model): the model's I8 still finds the old
+  place, in those three and in quick 173; listed, for the model's
+  author. As first found: under the end-to-end policy
   Lap makes a top folder (refused, listed once, as the folder) and moves
   a synced file into it. Hearth keeps the file at its old place; the
   device has it only in the refused folder; nothing lists or excuses the
