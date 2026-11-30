@@ -567,15 +567,23 @@ recovery reads, durable. In practice:
    the exception follows the operation's present row, in the engine and
    in the witness (F8).
    A step whose write Hearth refused for the state it assumed (the codes
-   of E23, `failure::refuses_the_assumed_state`, the one list the
-   executor, `engine::noting` and the test kit's watch read) ends with
-   everything durable: the refusal's handling must not be lost to a cut,
-   or the next start sends the same request again with no news between.
+   of E23, `failure::refuses_the_assumed_state`, the list the executor
+   and `engine::noting` read; the test kit's watch keeps its own, from
+   the contract, and a test holds the two equal: G3) or for R46's slow
+   retry (a lock, a full quota, a scan Hearth could not make,
+   `failure::waits_for_the_slow_retry`: G5) ends with everything
+   durable: the refusal's handling must not be lost to a cut, or the
+   next start sends the same request again with no news between, or
+   sooner than R46's period.
    What holds the request across a start is durable too: the E23 hold on
    a node with an entry (`MetaKey::RefusedEntries`, read back as a hold
    on every write of the node until its entry is read), and the listing
    of an item refused for a lock, a full quota or a scan, which a start
-   does not plan again (it waits for R46's slow retry or a change; F3).
+   does not plan again (it waits for R46's slow retry, a whole period
+   after its own refusal, or a change; F3, G9). A resync of the mount
+   (`drop_held_of_mount`) drops the E23 holds of its nodes, in memory and
+   in the store, with every other hold a refusal of Hearth's past set
+   (R22; G1).
 5. A call of the person or the host that commits (select, unselect,
    approve, confirm a new instance or a replaced root, keep in my files,
    remove without trash) is durable before it returns, and so is
@@ -605,8 +613,9 @@ recovery expects.
 How it is checked, from outside the engine: the store's witness
 (`MemStore::witness`, engine-independent, crates/core/src/memstore/
 witness.rs) is told what each batch wrote as the outside names it (the
-local paths of the nodes it wrote, before and after, their entries on
-Hearth and their places there, a download's temporary file, or that it
+local paths of the nodes it wrote, before and after, the paths their
+bases hold on the disk (G2), their entries on Hearth and their places
+there, a download's temporary file, or that it
 wrote more than single items; every row counts, as in rule 2), and the test kit's disk and Hearth ask it
 at every call with the paths, entries (with the folders above them) and
 places the call names (`DiskCall`, `HearthCall`, `FakeFs::durability`,

@@ -2,6 +2,54 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-30 (later): the delta review of 32cc9dc (review-core4, G1 to G12)
+
+- G1, R22: a resync of a mount (`drop_held_of_mount`) drops every hold a
+  refusal of Hearth's past set on the mount's nodes: the E23 hold, in
+  memory and in `MetaKey::RefusedEntries` (written by `commit` with the
+  resync's batch), a lock's end, a move refused for rights, a circle's
+  step-aside choice, a count of failed hashes (it names an etag), and,
+  for each operation of the mount, the reason it was to be listed for
+  after its abort, its circle's refusal and its wait for the feed's echo.
+  Each node is planned again from the listing, as after a restart.
+- G2, the lead's ruling (the stricter way): the witness names a base's
+  place on the disk too (the base's folder's path and its name), as the
+  engine's rule counts it (`durable::places_of`). A download's rename
+  into such a name always follows its own `Swapping` row's flush, so the
+  scene that reaches it is an upload's chunk read at a name whose other
+  holder is a base alone (`review4_g2_...`).
+- G3: the E23 watch keeps its own list of codes, written from the
+  contract's table (sync-api.md 14.2), and a test holds it equal to the
+  engine's over every word of the contract. One shared list ended the
+  drift but made the outside check blind to the engine's own mistakes.
+- G5: a step whose write met one of R46's codes (423, 507 `quota`, 503
+  `scan_unavailable`) ends durable, as an E23 code does: the listing is
+  what keeps the item to one write a period across a start, and a power
+  cut that took it made the next start send the write again at once.
+  Refusals are rare; the flush costs nothing that counts.
+- G6: the aside arm of the temp exception stays, as a guard for a state
+  the engine does not reach today (an aside place is written only after
+  `Swapping`, which already ends the exception); said at the arm.
+- G9: a start sets R46's per-item timer from the listings (`last_ns`
+  plus the period), so an item listed for a lock, a quota or a scan is
+  tried a whole period after its own refusal, not a period after the
+  start. A lock's `until` is kept in memory only; after a start that
+  retry comes at the period instead: later, never sooner.
+- G11: Q1's marker (`MetaKey::LostDatabaseMounts`) loses a mount's line
+  once that mount's root holds its place on the device as synced (Q1's
+  adoption, or a download that made the folder), checked once a
+  planning pass; with the last line the marker goes (the home mount's
+  line goes at once: its place is the sync root). A folder at a mount's
+  later place is then the person's, as on a store that lost nothing.
+- G12: what is listed by path inside a folder the person moves follows
+  the folder in the batch of the read that finds the move, as it follows
+  a folder the engine moves (E53).
+- V11 (F6's second mark cleared at a restore) is equivalent: a node is
+  found again by a returning id only through its trash mark (or as a
+  mount's root), so `trashed` is set whenever `removed_alone` is; a
+  `deleted` marker's id never returns. The test of both marks stays as
+  the rule's statement, with that reason beside it.
+
 ## 2026-11-30: a kept folder becomes a folder Hearth moved onto its name (R44 widened, the lead's ruling)
 
 - The case (property `random_changes_with_an_ignored_name_and_a_share`

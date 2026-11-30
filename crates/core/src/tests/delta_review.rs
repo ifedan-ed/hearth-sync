@@ -21,20 +21,26 @@ use crate::testkit::Fault;
 use crate::tree::{OpKind, OpState, ProblemKind};
 
 /// The engine over the same store, as the host starts it again.
-fn restart(e: Engine<MemStore>) -> Engine<MemStore> {
+pub(super) fn restart(e: Engine<MemStore>) -> Engine<MemStore> {
     Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok")
 }
 
 /// A power cut now: every batch not yet durable is lost; the host starts
 /// the engine again over what is left.
-fn power_cut(e: Engine<MemStore>) -> Engine<MemStore> {
+pub(super) fn power_cut(e: Engine<MemStore>) -> Engine<MemStore> {
     let mut store = e.into_store();
     store.lose_unsynced(0);
     Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok")
 }
 
 /// Steps until Hearth's log holds `name` `k` times since `from`.
-fn step_until_sent(w: &mut World, e: &mut Engine<MemStore>, from: usize, name: &str, k: usize) {
+pub(super) fn step_until_sent(
+    w: &mut World,
+    e: &mut Engine<MemStore>,
+    from: usize,
+    name: &str,
+    k: usize,
+) {
     let mut steps = 0;
     while w.remote.log[from..].iter().filter(|r| *r == name).count() < k {
         steps += 1;
@@ -112,7 +118,7 @@ fn review_resync_from_a_transfer_step_clears_others_temps() {
 
 /// A synced `a.txt` edited on the device, its replace refused with this
 /// code once; returns the world and the engine just after the refusal.
-fn edit_refused(seed: u64, status: u16, code: &str) -> (World, Engine<MemStore>) {
+pub(super) fn edit_refused(seed: u64, status: u16, code: &str) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
     w.fs.write(&["a.txt"], b"a edited here");
     e.notify(Event::WatcherOverflow);
@@ -289,7 +295,7 @@ fn review_an_idle_engine_has_nothing_to_lose() {
 /// of 64 bytes in ranges of 4, an upload of 16 KiB in chunks of 1 KiB,
 /// the fake Hearth's least), synced with a folder `d`, over a store whose
 /// durability the disk and Hearth check.
-fn small_steps(seed: u64) -> (World, Engine<MemStore>) {
+pub(super) fn small_steps(seed: u64) -> (World, Engine<MemStore>) {
     let mut cfg = World::config(VolumeRules::LINUX);
     cfg.range_size = 4;
     cfg.small_file_max = 8;
@@ -305,7 +311,7 @@ fn small_steps(seed: u64) -> (World, Engine<MemStore>) {
 /// Whether an operation of this kind is in flight in a state past its
 /// first step (its own rows durable by then, so its later steps may go
 /// ahead of other items' batches).
-fn in_flight(e: &Engine<MemStore>, kind: OpKind) -> bool {
+pub(super) fn in_flight(e: &Engine<MemStore>, kind: OpKind) -> bool {
     e.store()
         .ops()
         .expect("ok")
@@ -319,7 +325,7 @@ fn in_flight(e: &Engine<MemStore>, kind: OpKind) -> bool {
 /// fails the run if a call of the transfer goes ahead of a batch it
 /// depends on; the engine must flush first. Returns how many runs met the
 /// transfer still in flight when `meanwhile` happened.
-fn at_each_offset(
+pub(super) fn at_each_offset(
     seed: u64,
     tries: u64,
     kind: OpKind,
@@ -577,7 +583,7 @@ fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
 /// device's database lost and a new store, with these settings, started
 /// over the same disk; `before` runs on the world first (while Hearth is
 /// as it was synced).
-fn share_then_lost_database(
+pub(super) fn share_then_lost_database(
     seed: u64,
     rules: VolumeRules,
     cfg: crate::config::Config,
@@ -979,10 +985,21 @@ fn review_r53_a_lost_answer_is_fetched_by_id_before_the_next_move() {
 /// database that knew the share (`MetaKey::LostDatabaseMounts`), where the
 /// disk holds a folder `Team` with `a.txt` equal to the share's `a.txt`,
 /// and the share's listing in progress or whole.
+fn share_root_decision(listing: bool) -> crate::plan::Decision {
+    share_root_decision_with(listing, Vec::new(), BTreeSet::new())
+}
+
+/// `share_root_decision` with `extra` rows written over that state (nodes
+/// 3 and 4 are the device's `Team` and `a.txt`, 2 and 5 the share's), and
+/// the nodes `in_flight` busy with an operation.
 // One fixed set of rows, written out field by field so the test reads as
 // the state it sets up; splitting it would hide that state.
 #[allow(clippy::too_many_lines)]
-fn share_root_decision(listing: bool) -> crate::plan::Decision {
+pub(super) fn share_root_decision_with(
+    listing: bool,
+    extra: Vec<crate::store::Write>,
+    in_flight: BTreeSet<crate::ids::NodeId>,
+) -> crate::plan::Decision {
     use crate::ids::{Cursor, Etag, FileId, Kind, MountId, NodeId, Perms, RemoteId};
     use crate::names::{LocalName, NameKey};
     use crate::store::{MetaKey, Write};
@@ -1074,6 +1091,7 @@ fn share_root_decision(listing: bool) -> crate::plan::Decision {
             Write::PutRemote(remote(5, Some("r2"), "a.txt", Kind::File, Some(h))),
         ])
         .expect("rows");
+    store.apply(extra).expect("extra rows");
     let mounts = [(home.id.clone(), home), (share.id.clone(), share)].into();
     let none = BTreeSet::new();
     let problems = BTreeMap::new();
@@ -1089,7 +1107,7 @@ fn share_root_decision(listing: bool) -> crate::plan::Decision {
         &none,
         &ignore,
         &no_ignored,
-        BTreeSet::new(),
+        in_flight,
         &none,
         250,
         &problems,

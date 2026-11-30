@@ -215,8 +215,15 @@ impl<S: Store> Engine<S> {
                 // A transfer row that records the place a download's file
                 // goes aside to (a conflict copy's, 3.10) is what a crash
                 // after that rename needs: no call on the temporary file
-                // goes ahead of it (X3 of the delta review's mutants; its
-                // witness counts the same).
+                // goes ahead of it (its witness counts the same). A guard
+                // for a state not reached today: the engine writes an
+                // aside place only after the `Swapping` row (a download's
+                // replace, `MoveLocal`'s two-step rename, `DeleteLocal`'s
+                // put-back), which already ends the exception, so only
+                // the unit case reaches this arm (review 2026-11-30 delta,
+                // G6). It is kept so that a later step writing an aside
+                // place while the temp exception holds cannot go ahead of
+                // it.
                 Write::PutTransfer(t) if t.aside.is_some() => {
                     self.durability.temp_pending.insert(t.op, false);
                 }

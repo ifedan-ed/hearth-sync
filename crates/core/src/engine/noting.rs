@@ -1,7 +1,9 @@
 //! Hearth as one operation's step sees it: every request and answer passes
 //! through unchanged, and a write that Hearth refused for the state it
-//! assumed (the codes of E23, `failure::refuses_the_assumed_state`) is noted,
-//! so that the step ends with what it made of the refusal durable.
+//! assumed (the codes of E23, `failure::refuses_the_assumed_state`), or for
+//! a cause R46's slow retry waits out (a lock, a full quota, a scan Hearth
+//! could not make: `failure::waits_for_the_slow_retry`), is noted, so that
+//! the step ends with what it made of the refusal durable.
 //!
 //! Why: batches commit unsynced (docs/core-design.md, "The durability
 //! boundary"), and the engine's promise not to send a refused request
@@ -11,10 +13,12 @@
 //! (the power-cut property, 2026-11-29: a `create_file` answered 409
 //! `exists` with its own bytes, settled by 8.5, the settling lost, sent a
 //! third time). A refusal is rare; one flush after it costs nothing that
-//! counts.
+//! counts. The same holds for R46's listing of a quota or a scan refusal:
+//! lost in a power cut, the next start sent the same write again at once,
+//! where R46 allows one a period (review 2026-11-30 delta, G5).
 //!
 //! What it keeps true: `refused` is true exactly when a write of this step
-//! was refused for the state it assumed.
+//! was refused for the state it assumed or for R46's slow retry.
 
 use crate::ids::{Cursor, Etag, Hash, MountId, RemoteId};
 use crate::remote::{
@@ -27,7 +31,8 @@ use crate::remote::{
 pub(super) struct Noting<'r> {
     /// The host's Hearth.
     inner: &'r mut dyn Remote,
-    /// A write of this step was refused for the state it assumed.
+    /// A write of this step was refused for the state it assumed, or for
+    /// R46's slow retry.
     pub(super) refused: bool,
 }
 
@@ -43,8 +48,10 @@ impl<'r> Noting<'r> {
     /// Notes a write's answer.
     fn note<T>(&mut self, answer: RemoteResult<T>) -> RemoteResult<T> {
         if let Err(e) = &answer
-            && e.code()
-                .is_some_and(crate::failure::refuses_the_assumed_state)
+            && e.code().is_some_and(|c| {
+                crate::failure::refuses_the_assumed_state(c)
+                    || crate::failure::waits_for_the_slow_retry(c)
+            })
         {
             self.refused = true;
         }

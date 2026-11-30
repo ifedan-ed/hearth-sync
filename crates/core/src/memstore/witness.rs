@@ -5,9 +5,12 @@
 //! (the planner's dirty marks, waits and listings too, as the engine's
 //! rule counts them: review 2026-11-29 delta, F2), described as the
 //! outside names it: the local paths of the nodes it wrote (as they were
-//! before the batch and after it), their entries on Hearth, and their
-//! places there (a folder's entry and a name); a download's own temporary
-//! file; or that it wrote more than single items. The test kit's disk and
+//! before the batch and after it), the paths their bases hold on the disk
+//! (the base's folder's path and its name: a node the person removed holds
+//! its name by its base alone, review 2026-11-30 delta, G2), their entries
+//! on Hearth, and their places there (a folder's entry and a name); a
+//! download's own temporary file; or that it wrote more than single
+//! items. The test kit's disk and
 //! Hearth ask the witness at every call, with the paths, entries and
 //! places the call names, whether it may be made now. The witness reads
 //! none of the engine's own reasoning; only the store's rows.
@@ -49,7 +52,8 @@ pub(super) struct Touched {
     /// More than single items (meta values, mounts, selection, listings,
     /// counts), or an operation the store does not know.
     pub(super) wide: bool,
-    /// The local paths of the nodes written, as disk names.
+    /// The local paths of the nodes written, and the paths their bases
+    /// hold, as disk names.
     pub(super) paths: BTreeSet<Vec<LocalName>>,
     /// Their entries on Hearth.
     pub(super) ids: BTreeSet<RemoteId>,
