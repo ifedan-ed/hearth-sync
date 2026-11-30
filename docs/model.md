@@ -982,6 +982,18 @@ narrowed a rule has its companion.
   (the merge, stage 3; seed 20841).
 - A replaced root its person confirmed knows no mount's folder (seed
   11212).
+- What Hearth has in the old place of a folder that waits (R-E2EE-MOVE,
+  R6), also what arrived there since, is covered by the folder's one
+  listing (seed 3272, second shape).
+- A request about a name outside sync is judged only where Hearth
+  carried it out: a device that has not read the feed names an entry by
+  the place it last knew (the simulator's R21 test (c)).
+- The owner's rename of a shared top is an outside event of its own,
+  `admin share-top-rename` (R30; the simulator's MQ3): the recipient's
+  snapshot does not change, but the feed read after it has its cause.
+- What a rule lets stay of a content that waits in a folder kept local
+  lasts until it can go up, past a settled point (seed 33273: a restore's
+  copies held by the encryption policy).
 
 ### Two more (2026-11-28)
 

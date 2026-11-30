@@ -764,8 +764,8 @@ impl World {
         }
     }
 
-    /// Contracts (p) and (q), at the start of each round of device
-    /// `name`: under the policy, each folder of its disk directly in the
+    /// Contracts (p) and (q), in each round of device `name`, once it has
+    /// read the feed (on the epochs the feed gives): under the policy, each folder of its disk directly in the
     /// root that Hearth does not have (not a mount's place, not shut out
     /// already, never synced) is sent once as a create, refused 403
     /// `e2ee_required`, and from then on kept, listed and held back
@@ -782,18 +782,10 @@ impl World {
             .filter(|m| m.present)
             .map(|m| m.path.clone())
             .collect();
-        let home_epoch = self.epoch_of("");
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
         if d.root != RootState::Present {
-            return;
-        }
-        // Not on a past epoch: after a 412 `epoch` the device reads the
-        // feed first (sync-api 6.8, 8.1), and the round that follows sends
-        // the create (seed 24360: refused 412 for a restore, the create of
-        // the refused folder went out on the old epoch before the resync).
-        if d.epochs.get("").is_some_and(|e| *e != home_epoch) {
             return;
         }
         let tree = d.tree.to_paths();
@@ -2009,7 +2001,6 @@ impl World {
             d.let_go_of_files_gone();
         }
         self.take_mount_places(name);
-        self.refuse_top_folders(name);
         self.forget_identities(name);
         self.base_at_current_place(name);
         if let Some(d) = self.devs.get_mut(name) {
@@ -2024,6 +2015,11 @@ impl World {
         if let Some(d) = self.devs.get_mut(name) {
             d.epochs = epochs;
         }
+        // After the feed, on the epochs it gives: after a 412 `epoch` the
+        // device reads the feed first (sync-api 6.8, 8.1; seed 24360: the
+        // create of a refused folder went out on the old epoch before the
+        // resync), and the create is still refused under the policy (seed
+        // 16717: a round that skipped it made the folder unrefused).
         let server_paths = self.server.to_paths_with_ids();
         if dev.remote_view != server_paths {
             if let Some(d) = self.devs.get_mut(name) {
@@ -2031,6 +2027,10 @@ impl World {
             }
             self.request(name, RequestKind::Changes, Outcome::Done);
         }
+        self.refuse_top_folders(name);
+        let Some(dev) = self.devs.get(name).cloned() else {
+            return false;
+        };
         let ctx = self.context(&dev);
         let mut local = dev.tree.clone();
         let shut_out = dev.shut_out();
