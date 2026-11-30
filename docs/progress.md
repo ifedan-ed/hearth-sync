@@ -2596,6 +2596,42 @@ For the owners of crates/remote and crates/sim (public changes):
   answers 412 `epoch` and 428 with `condition`; `write_epochs`,
   `epoch_refusals`, `device_sent_epochs`, `hold_device_to_epochs`.
 
+## 2026-11-29: the third review's findings (sync-model, branch model-fix, not merged, in progress)
+
+Continued from 44043fa. Answers docs/reviews/2026-11-29-model.md on
+origin/review-model3 (341d3fc). Built against Hearth main: the plan as
+before (51f503fc with 517c4d97, 6ed0732a, c609e721, 79c1a8ac); the
+contract through (o) (f6fb4f35), (p) (4a7f1208) and (q) (cf74324b). `CONTRACT` is not moved here.
+
+| Finding | Test |
+| --- | --- |
+| 1 (blocks), seed 32831: a removal the device still holds back at a settled point (its row there, the item or something in it listed) stays the person's after it (`check_folder_deletes`, `held_back`) | `seed_32831_a_held_delete_outlives_the_settled_point`; companion `seed_32831_companion_a_delete_nothing_held_is_reported` |
+| 2 (blocks), seed 33940: each entry's item is followed on the disk from its synced row through every move on the disk once, the person's and the engine's; a row the engine records adds its own path (`EntryPlaces`) | `seed_33940_renames_are_not_replayed_over_rows_already_moved`; companion `seed_33940_companion_a_folder_the_person_kept_is_reported` |
+| 3 (blocks), seed 32975: R8 keyed by the item's entries, not its content (`item_places`); the moved file's content may stay once per move | `seed_32975_r8_is_keyed_by_the_item_not_its_content`; companion `seed_32975_companion_the_deleting_sides_own_move_earns_no_r8` (also finding 10: kills M2) |
+| 4 (blocks) and Q2: `place_taken` compares a mount's place exactly (NFC; contract (o)); a folder whose synced row names an entry Hearth has holds its name by R42; the stand-in the same | `review3_finding_4_a_home_folder_differing_in_case_keeps_its_name` (both ends untrue), `review3_q2_a_new_folder_differing_in_case_goes_up_into_home` |
+| Q1: a folder whose every file equals the mount's is the mount's; one with a file of its own takes the place, also after a lost database; a device knows a mount's folder until it loses its database (`History::knows_mount`), a restore's resync keeps that | `review3_q1_after_a_lost_database_an_equal_folder_is_the_mounts`, `review3_q1_after_a_lost_database_a_folder_with_its_own_file_is_listed` |
+| 5 (blocks): `check_mount_place_taken` judged from the trees: nothing sent into the mount (I3, any write and any upload: also M3), and the folder listed by the settled point (I10) | mutant `i3_merges_a_persons_folder_into_an_arriving_mount` (`MergesFolderIntoArrivingMount`); `review3_finding_5_an_unlisted_folder_at_a_mounts_place_is_reported` |
+| 6 (blocks) and Q3: R6's departure, return and watch, and the settled outcome's departed shares, keyed by the mount's identity (`MountView::id`, a trace change: docs/model-needs.md); the stand-in takes back only the folder that very mount left, at the place it is back at | `review3_finding_6_another_mount_at_a_departed_folder_is_something_else` and its companion; `review3_q3_a_departed_mount_returns_at_another_place` and its companion |
+| 13, M7: the truth rule of `no_longer_shared` alone | `review3_m7_no_longer_shared_needs_a_mount_that_left` |
+| 7, MQ12: an approved loss must have been due when the pause was shown (on the disk, the entry gone from Hearth or holding another content then; on Hearth, the row gone or changed on the disk then) (`approved_loss`) | `review3_finding_7_an_approval_covers_only_the_plan_shown` (probe p4) |
+| 13, M4: an approved item another side moved away and back since the pause counts afresh | `review3_m4_an_approved_item_moved_by_another_counts_afresh` (both ways) |
+| 8: a mount's change of path, `admin mount-move <mount> <to>` (a format change), and a web rename of a mount's top: the stand-in's mount follows its root; `check_mount_moves`: no delete of the mount's entries, nothing of it sent again | `review3_finding_8_a_mount_that_moves_is_followed` (probes p5, p5b), `review3_finding_8_companion_a_moved_mount_is_not_deleted_or_sent_again` |
+| 9, M1: the content condition of Remove | `review3_finding_9_*` |
+| 10, M2: R8 only for another side's move | `seed_32975_companion_the_deleting_sides_own_move_earns_no_r8` |
+| 11, plan 3.10: the watch of a file in use ends only at the person's act or `in-use-end`; an engine step that takes it away or moves it is reported (`check_in_use`, `History`) | `review3_finding_11_a_download_into_a_file_in_use_in_two_steps` (probe p6, both shapes) |
+| 12: the generator's fifth stream: a third share `Team (2)`; home at a mount's name (both spellings); a device's folder at an arriving mount's place made offline; `admin mount-move`; a departed `Team (2)` meeting `Team`; the encryption policy | generator `mount_rulings_and_contracts_o_and_p_are_generated` |
+| Contracts (p) and (q) (cf74324b) and the lead's rulings (listed once, as the folder; one retry per policy item or listing of home; synced once lifted): `admin e2ee-required on|off` (a format change); the stand-in refuses a plain top folder once, keeps and lists it `e2ee_required`, never sends it again; `check_e2ee_refusals` (I7); the listing's truth (`listing::e2ee_refused`) | `contract_p_a_plain_top_folder_is_refused_kept_and_not_sent_again`, `contract_p_companion_a_repeat_or_a_missing_listing_is_reported` |
+| A span of 2,000 seeds on this work, before the proof: seeds 1553, 1367, 532 (I2, stand-in: it held a file in use by its old path after its own engine moved the folder above it, and downloaded into it; it now follows its engine's folder moves); 173, 1741, 833 (I10, I8: a move into a top folder refused `e2ee_required` waits with it; Hearth's pointer is true through the folder's listing, as for M21; a row stands for its entry through a pair at the entry's present place); 1001, 1938, 1971 (I3, a checker fault: epochs judged by the mount's identity, not its place); 1938 (I1, a checker fault older than this work: a content the departed share never took away is retired by the person's edit in its folder, `kept_for_return`); 182, 428, 660, 1377, 1461 (I10, stand-in: no create of a top folder outside sync under the policy); `place_taken` read the place below a folder of every path (a panic) | `seed_1553_*`, `seed_1367_*`, `seed_532_*`, `seed_173_*` and its companion, `seed_1741_*`, `seed_833_*` and its companion, `seed_1001_*`, `seed_1938_*` and its companion, `seed_182_*`, `review3_place_taken_*` (both ways) |
+| Notes: 14 (the header names (o) and (p)), 15 (the three comments), 16 (the guard is `check/guard.rs`; the place bound once), 18 (MQ10's bound counts only files that differ from Hearth's at their path), 19 (docs/model-needs.md: what a runner's server keeps) | |
+
+Format and trace changes for the simulator (docs/model-needs.md):
+`MountView::id` (the mount's id, storage and root as one value); the
+scenario words `admin mount-move <mount> <to>` and `admin e2ee-required
+on|off`; a write refused `e2ee_required` is `Outcome::Refused(403,
+"e2ee_required")`, and the folder is listed `e2ee_required` once, as the folder; an `admin e2ee-required`
+step that changes the policy is the home feed's policy item (contract
+(q)), on which each refused create is tried once more.
+
 ## 2026-11-29: the second review's findings fixed, plan 3.10 and 4.3, the lead's rulings in full, MQ12, mount_place_taken and contract (o), the clean proof on 4bb4dde (sync-model, branch model-fix, not merged, ready for a second look)
 
 Continued from 0322205. Answers docs/reviews/2026-11-28-model.md on

@@ -137,7 +137,7 @@ world per step.
 | `time` | Hearth's simulated clock, microseconds since 1970 UTC. The slow timer's period is judged against it (R46). |
 | `server.tree` | The person's tree on Hearth: home with every present mount at its path, by path, names as stored (NFC). Files with content hash and mtime, folders. Every entry with its id (`PathTree::ids`, R50). |
 | `server.kept` | Per entry id, every content Hearth's own writes put into that entry's versions or its trash: a replace on a mount with `versions`, a delete on a mount with `trash` (sync-api 8.3), the versions of a trashed file going with it. Retention does not take a content out of this record (R52: "whatever its retention did afterwards"): an emptied trash and thinned versions are still in it. A restore puts back the record of the backup's day. A backend act behind Hearth's back puts nothing in it (R37). I1 is judged by this record for the entry the device held, never by a mount's flag. What the simulated server must do to fill it, and nothing more: key it by the entry id the trace uses (R50); count every write Hearth carries out, a web person's as much as any engine's; take the mount's flags at the entry's place just before the write; a content that leaves its entry while the entry stays (a replace, or a file made a folder) goes in on a mount with `versions`, an entry that leaves (a delete, a move onto it that replaces it) on a mount with `trash`, and a folder's delete puts in every file inside it, each under its own id; a move alone, an unchanged content and a mount that leaves put nothing in and take nothing out. |
-| `server.mounts` | Present mounts by path (`""` is home): `trash`, `versions`, `perms`, and `epoch`, the present epoch of the mount's storage (sync-api 4, 6.8; new with changelog (l)). A runner whose mounts share one storage gives them one epoch; a restore gives every storage a new one, and nothing else changes it. And `kind`, as the contract's mounts answer gives it (`home`, `share`, `team`, `library`, `external`, `remote`; new for plan 4.3 at Hearth main 79c1a8ac): a move between two mounts of the primary store is one move by id naming both epochs, to or from `external` or `remote` a copy and a delete; never read from `trash` or `versions`. |
+| `server.mounts` | Present mounts by path (`""` is home): `trash`, `versions`, `perms`, and `epoch`, the present epoch of the mount's storage (sync-api 4, 6.8; new with changelog (l)). A runner whose mounts share one storage gives them one epoch; a restore gives every storage a new one, and nothing else changes it. And `kind`, as the contract's mounts answer gives it (`home`, `share`, `team`, `library`, `external`, `remote`; new for plan 4.3 at Hearth main 79c1a8ac): a move between two mounts of the primary store is one move by id naming both epochs, to or from `external` or `remote` a copy and a delete; never read from `trash` or `versions`. And `id` (new with the model's third review, finding 6): the mount's identity, its `id`, `storage` and `root` from the mounts answer together, as one value compared only for equality (sync-api 4, 6.6 rule 5: a later answer's mount is the one held only if all three are). It stays the same while the mount's path changes (a numbered place, contract (o); a move by the person) and when a mount that left comes back; R6's departure, return and watch, and which folder a device knew as a mount's (`mount_place_taken`), are judged by it, never by the place. A runner fills it from the simulated server's mount rows (the stand-in uses the scenario's name of the mount). |
 | `devices[name].tree` | The synced folder as a person sees it, names exactly as on disk (never merged by NFC: two local spellings of one name are two entries, sync.md 3.17 R4), without `.hearthsync/` at the root and without the engine's own `*.hearthtmp` files (those a journal operation names: they are `temporary`). A person's own file at an engine name that no journal operation names stays in the tree (the lead's ruling MQ5): it follows R21 (outside sync, never sent, never listed), and I1 holds for it: it stays on the device or, an orphan in the engine's temporary place, goes to `recovered/`. Ignored names (3.14) are included: the checkers leave them out of every comparison (R16). No ids: a disk knows none of Hearth's. Empty while the root is missing or replaced. |
 | `devices[name].temporary` | Every content under a temporary name that an operation in the journal names: `.hearthsync/tmp/<op id>`, or `.<name>.<op id>.hearthtmp` beside a target (a download being written; a file being replaced or deleted between its swap and its check, 3.7 steps 4 and 5). A replaced file waiting there is still on the device (R17); I2 lets an unsynced file wait only here, and not at `Settled` (R24). A content there that the disk never held at a real name is a download, not a saved file (the review's finding 10). |
 | `devices[name].recovered` | Every content under `.hearthsync/recovered/`: what a crash and a lost database left in the temporary places that Hearth does not have (R17, R24 (e)). Each is listed `recovered` and never removed by the engine (R52: the one place of the engine's own that keeps a content). |
@@ -202,6 +202,16 @@ the answer never arrived), `Failed` (nothing happened on Hearth). A
 write refused for its epochs is `Refused(412, "epoch")`, and like every
 refusal it changes nothing: not Hearth's tree, not `server.kept`.
 
+### What a runner's server must keep, so that a trace never shows it
+
+The model judges engines; the simulated server's own conformance is the
+simulator's to test (the third review's note 19). A runner's server
+keeps contracts (o) and (p), and no checker looks for the server
+breaking them: no snapshot shows a mount and a home entry at one path,
+no write onto a mount's name is carried out, an arriving mount takes the
+first free numbered name, and only a plain folder directly in home's
+root is refused `e2ee_required`, only while the policy is on.
+
 ## Listing reason codes
 
 Each listing is about one item on one side. The codes, the side each
@@ -218,6 +228,7 @@ point; crates/model/src/listing.rs is the rule):
 | `read_only_create` | device | A new item where the mount lacks the right to create. |
 | `read_only_move` | device | A move the rights refuse that could not be undone (R18): Hearth still has the item at its old place (listed there `other_name:<this path>`), the old place may not lose it or the new one may not take it, and the old name is taken on the device. |
 | `refused:<code>` | either | Hearth refuses writes at the item's path (`locked`, `quota`, `virus`, `forbidden`, `scan_unavailable`: the scanner is down, sync-api 14.2). |
+| `e2ee_required` | device | Contract (p) and the lead's reason of its own ("your organisation requires end-to-end folders here"): a folder directly in home's root that Hearth refused to create under an organisation's encryption policy (403 `e2ee_required`), while Hearth has nothing of that name there and the policy is on. Listed once, as the folder: what is in it is held by that listing and not listed itself, and a listing inside it is untrue. Tried once more on each policy item of the home feed and after a listing of home (contract (q), 6.6 rule 10), never on the slow timer; once the policy is lifted it syncs. |
 | `denied` | either | The device's file system denies access at the item's path. |
 | `no_longer_shared` | device | The folder of a mount that left (R6), at the mount's path, while that mount is gone. Judged at the step it is first listed too: no mount has left that path, and the listing is untrue then and there (R31: a mount is never missing because something failed). |
 | `mount_place_taken` | device | A folder of the person's, with content of their own (anything but names outside sync), at the place of a mount that is there and never left, which the device did not know as that mount's folder (its synced row there is not the mount's root): "a folder of yours stands where <mount> would go" (the lead, 2026-11-29). The folder and the mount are kept back on both sides; nothing in the folder is uploaded (I3). Listed at both ends: the device's folder, and Hearth's mount root waiting for it (`Hearth(<mount>)`, the same code), each true only with the other's truth. |
@@ -229,11 +240,11 @@ point; crates/model/src/listing.rs is the rule):
 | `swap_interrupted` | Hearth | An item of this device's swap of names that Hearth still has under the swap's transient name (`<stem> (swap <device>, <time>)<.ext>`), because going back was itself refused (R53, point 6). At a settled point a transient name on Hearth is allowed only so listed. |
 | `transient:<kind>` | either | A problem that passes on its own (a hash mismatch being retried); accepted at any step, explains nothing at `Settled`. |
 
-No change of the scenario format for contract (o): `admin share-arrive`
-and `share-leave` name a mount by its scenario name; the place Hearth
-gives it (a numbered name where home holds that name) is what the
-trace's `ServerView::mounts` shows, keyed by that place, and every
-checker reads it there.
+For contract (o): `admin share-arrive` and `share-leave` name a mount
+by its scenario name; the place Hearth gives it (a numbered name where
+home holds that name) is what the trace's `ServerView::mounts` shows,
+keyed by that place, with the mount's identity in `MountView::id`, and
+every checker reads both there.
 
 Names outside sync are never listed (R16, R21): ignored names on
 either side, and the engine's own names on a device. The folder that
@@ -288,7 +299,26 @@ count the device's requests or disk calls from the moment the fault op
 is played. Content tokens (`c17`) become whatever bytes the runner
 likes, the same bytes for the same token; their hash is the token's
 hash everywhere in the trace (the model compares hashes for equality
-only). `admin restore` restores Hearth to its state at the previous
+only). `admin mount-move <mount> <to>` moves a mount's top on Hearth: the
+mount keeps its identity (`MountView::id`) and everything in it, and
+the snapshot's `server.mounts` shows it at `to` from that step; where
+`to` is taken (a home entry or another mount there) or its folder
+missing, nothing changes (409 `exists`). A web rename of a mount's top,
+or a device's move of it that Hearth carries out, is the same change of
+path, and the runner's `server.mounts` follows it. `admin e2ee-required
+on|off` switches an organisation's encryption policy (contract (p)):
+while on, a plain folder made directly in home's root is refused, by
+the sync API with 403 `e2ee_required` (the trace's `Outcome::Refused(403,
+"e2ee_required")`) and by the web (its act not applied); a folder
+inside another, at a share's top or moved to the top is made. A step
+of it that changes the policy is also the home feed's `policy` item
+(contract (q), Hearth main cf74324b, feature `policy-events`): the runner's
+server puts that item in the home mount's feed then, and on it each
+device tries every create it holds refused `e2ee_required` once more
+(6.6 rule 10), as it does once after listing home again (a lost
+database, a restore, an expired cursor); a step that leaves the policy
+as it was makes no item. Both words are new with the model's third review: a format change of version 2 that
+older texts never use. `admin restore` restores Hearth to its state at the previous
 `settle` and changes the epoch; `admin restore-found` changes every
 storage's epoch and nothing else (MQ11). `wait <seconds>` moves
 Hearth's clock (and every device's `on_time`) on by that much and does

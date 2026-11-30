@@ -119,7 +119,11 @@ pub fn shrink(
             c.ops.retain(|op| {
                 !matches!(
                     op,
-                    Op::Admin(AdminOp::ShareArrive { .. } | AdminOp::ShareLeave { .. })
+                    Op::Admin(
+                        AdminOp::ShareArrive { .. }
+                            | AdminOp::ShareLeave { .. }
+                            | AdminOp::MountMove { .. }
+                    )
                 )
             });
             progress |= try_one(c, &mut best, &mut tries);
@@ -233,7 +237,8 @@ fn rename_everywhere(s: &Scenario, from: &str, to: &str) -> Scenario {
                 AdminOp::Refuse { path, .. }
                 | AdminOp::BackendEdit { path, .. }
                 | AdminOp::BackendDelete { path }
-                | AdminOp::BackendRetype { path, .. },
+                | AdminOp::BackendRetype { path, .. }
+                | AdminOp::MountMove { to: path, .. },
             )
             | Op::Remove { path, .. } => fix(path),
             _ => {}

@@ -2257,3 +2257,37 @@ fn a_policy_change_is_one_item_in_the_home_feed_only() {
     assert!(seqs[0] < seqs[1], "numbers of their own, in order");
     assert_eq!(feed(&h, &share(), &at_team).0, [], "never in a share");
 }
+
+/// Contract (o): the person moves a mount (`admin mount-move`, or the web
+/// renaming its top): it keeps its id and all it holds, the mounts answer
+/// changes; a taken place, a place inside a folder or a refused name
+/// changes nothing. The scenario's name still names it afterwards.
+#[test]
+fn a_mount_moved_by_the_person_keeps_its_identity() {
+    let mut h = hearth();
+    assert!(h.web_write("Team/in.txt", b"s".to_vec(), true));
+    assert!(h.web_mkdir("Home"));
+    let root = id_at(&h, "Team");
+    let tag = h.tag();
+    assert!(!h.mount_move("Team", "Home"), "taken by a home entry");
+    assert!(!h.mount_move("Team", "Home/inner"), "inside a folder");
+    assert!(!h.mount_move("Team", ".htaccess"), "a refused name");
+    assert_eq!(h.tag(), tag);
+    assert!(h.mount_move("Team", "Team elsewhere"));
+    assert!(h.is_mount_path("Team elsewhere"));
+    assert_eq!(id_at(&h, "Team elsewhere"), root);
+    assert_eq!(
+        h.content_at("Team elsewhere/in.txt").as_deref(),
+        Some(&b"s"[..])
+    );
+    assert_ne!(h.tag(), tag);
+    assert!(
+        h.web_rename("Team elsewhere", "Team again"),
+        "the web's rename of its top"
+    );
+    assert!(h.is_mount_path("Team again"));
+    assert!(
+        h.set_share_present("Team", false),
+        "still named by the scenario's name"
+    );
+}

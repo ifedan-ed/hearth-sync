@@ -73,6 +73,8 @@ use hearth_sync_core::remote::{
     MountInfo, Mounts, MoveRequest, RemoteError, RemoteResult, UploadStart,
 };
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::clock::WorldTime;
 
 /// The person's own home storage: the one feed that carries `policy`
@@ -489,6 +491,10 @@ pub struct Picture {
 pub struct MountDef {
     /// Its id.
     pub id: String,
+    /// The scenario's name of it (`mount "<name>"`): where it was set
+    /// up. `admin share-arrive`, `share-leave` and `mount-move` name it so,
+    /// wherever it sits now (contract (o) may place it elsewhere).
+    pub name: String,
     /// `home`, `share`, `external` or `remote` (4).
     pub kind: String,
     /// Its storage (one mount per storage here).
@@ -779,6 +785,7 @@ impl Hearth {
             );
             state.mounts.push(MountDef {
                 id: id.to_owned(),
+                name: path.to_owned(),
                 kind: kind.to_owned(),
                 storage: storage.to_owned(),
                 root,
@@ -1709,6 +1716,40 @@ impl Hearth {
         true
     }
 
+    /// The mount named `name` (the scenario's name) is moved to `to` by
+    /// the person (contract (o): "a mount's path, once placed, stays until
+    /// the person moves it"); it keeps its id, storage, root and all it
+    /// holds, and a client sees the change of its path in the mounts
+    /// answer (its tag). Nothing changes, and false is returned, where
+    /// `to` is taken (an entry of home or another mount there), its folder
+    /// is missing, its name is one Hearth refuses, or the mount is not
+    /// present. A mount's place is directly in home's root here (docs/
+    /// sim.md, "Not simulated": mounts below a folder of home), so a `to`
+    /// inside a folder is refused too.
+    pub fn mount_move(&mut self, name: &str, to: &str) -> bool {
+        let to: String = to.nfc().collect();
+        let Some(i) = self
+            .state
+            .mounts
+            .iter()
+            .position(|m| m.name == name && m.present && !m.path.is_empty())
+        else {
+            return false;
+        };
+        let (holder, last) = write::split_last(&to);
+        if !holder.is_empty() || write::name_refusal(last).is_some() {
+            return false;
+        }
+        let Some(root) = self.at_path("") else {
+            return false;
+        };
+        if self.name_holder(root, last).is_some() {
+            return false;
+        }
+        self.state.mounts[i].path = to;
+        true
+    }
+
     /// Whether a present mount other than home sits at this path.
     #[must_use]
     pub fn is_mount_path(&self, path: &str) -> bool {
@@ -1781,7 +1822,7 @@ impl Hearth {
             .state
             .mounts
             .iter()
-            .position(|m| m.path == path && m.kind == "share")
+            .position(|m| m.name == path && m.kind == "share")
         else {
             return false;
         };

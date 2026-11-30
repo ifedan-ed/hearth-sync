@@ -86,6 +86,7 @@ impl World {
             perms: perms::ALL,
             epoch: self.epoch.into(),
             kind: "home".into(),
+            id: "home".into(),
         };
         let mut mounts = BTreeMap::from([(String::new(), all.clone())]);
         if let Some((trash, versions)) = self.team {
@@ -97,6 +98,7 @@ impl World {
                     perms: perms::ALL,
                     epoch: self.team_epoch.unwrap_or(self.epoch).into(),
                     kind: self.team_kind.unwrap_or("share").into(),
+                    id: "team".into(),
                 },
             );
         }
@@ -1490,9 +1492,13 @@ fn deletes_on_hearth(home: usize, team: usize, same: bool, confirm_after: Option
     let files = |e: &[Entry]| -> Vec<(&'static str, &'static str)> {
         e.iter().map(|(p, c, _)| (*p, *c)).collect()
     };
+    // The person deleted the home files on the disk before the run: the
+    // plan a pause shows is their deletes going to Hearth, due when it is
+    // shown (MQ12: an approval covers only what was due; the third
+    // review's finding 7).
     let start = World {
         hearth: entries.clone(),
-        disk: files(&entries),
+        disk: files(&entries[home..]),
         synced: entries.clone(),
         team: Some((true, true)),
         ..World::default()

@@ -896,16 +896,19 @@ impl Hearth {
     }
 
     /// The web user renames or moves (also between mounts, keeping the id).
+    /// A mount's top renamed is the person moving the mount (contract (o),
+    /// `mount_move`): the same change of its path as `admin mount-move`.
     pub fn web_rename(&mut self, from: &str, to: &str) -> bool {
         let to: String = to.nfc().collect();
         let Some(id) = self.at_path(from) else {
             return false;
         };
-        if self
+        if let Some(m) = self
             .mount_of(&self.state.entries[&id])
-            .is_some_and(|m| m.root == id)
+            .filter(|m| m.root == id)
+            .map(|m| m.name.clone())
         {
-            return false;
+            return !from.is_empty() && self.mount_move(&m, &to);
         }
         let (parent_path, name) = split_last(&to);
         let Some(pid) = self.at_path(parent_path) else {
