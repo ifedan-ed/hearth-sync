@@ -557,7 +557,13 @@ fn folder_places(
             None => return Vec::new(),
         },
     };
-    let folder = nfc_path(path);
+    // The folder as the tree stores it: the person names it as the volume
+    // finds it (seed 14398: `D1` deleted on APFS is the disk's `d1`).
+    let want = side_key(volume, path);
+    let Some(stored) = tree.entries.keys().find(|p| side_key(volume, p) == want) else {
+        return vec![nfc_path(path)];
+    };
+    let folder = nfc_path(stored);
     let mut out = vec![folder.clone()];
     for (q, k) in &tree.entries {
         if !k.is_folder() || !is_within(&nfc_path(q), &folder) {

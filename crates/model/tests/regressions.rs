@@ -11800,9 +11800,31 @@ web rename "d2/n3" "Club/n5"
 settle
 "#;
 
+/// Seed 14398 (I7 reported wrongly; a fault of that very change): the
+/// person deleted `D1` on APFS, which is the disk's `d1`; the folder's
+/// places must start from the folder as the disk stores it.
+const SEED_14398: &str = r#"hearth-sync-scenario 2
+seed 14398
+device "Lap" apfs +3600
+device "Desk" ntfs +0
+device "Phone-1" hfsplus +0
+mount "Club" trash=yes versions=no perms=31 at-start=yes kind=share
+mount "Team (2)" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "n2" c5
+"Phone-1" copy "n2" "d1/n3"
+fault "Lap" offline
+"Desk" rename "d1/n3" "Team (2)/n3"
+"Lap" delete "n2"
+"Lap" delete "D1"
+settle
+"#;
+
 #[test]
 fn seed_32975_b_r8_knows_the_deleted_folder_by_its_place_on_hearth() {
     passes_text(SEED_32975_B);
+    passes_text(SEED_14398);
 }
 
 #[test]
