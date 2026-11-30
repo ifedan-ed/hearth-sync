@@ -11922,3 +11922,68 @@ fn seed_3272_b_companion_without_the_folders_listing_it_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// Seeds 16717 and 17014, second shapes (the proof on 8a37b8e): the
+/// stand-in now makes its refused creates after the round has read the
+/// feed, on the epochs it gives, and with the round's own copy of the
+/// device brought up to date (16717: after a restore a round that skipped
+/// the refusal made the folder unrefused under the policy); and a refused
+/// folder Hearth made later is an ordinary one, also where the person's
+/// file made in it ended the retry count first (17014). With them, seed
+/// 33273 waits across a settled point after a restore, and the copies the
+/// restore allows of what waits in a refused folder last until it goes up
+/// (`check_versions`); its companion: copies beyond those are reported.
+const SEED_16717: &str = r#"hearth-sync-scenario 2
+seed 16717
+device "Lap" fat +46800
+device "Phone-1" ntfs +3600
+---
+web mkdir "d1"
+fault "Lap" stall 1
+admin e2ee-required on
+fault "Phone-1" offline
+admin restore
+settle
+"#;
+const SEED_17014_B: &str = r#"hearth-sync-scenario 2
+seed 17014
+device "Lap" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "d9"
+"Lap" create "d9/n2" c15
+admin e2ee-required off
+web rename "d9" "trailing "
+admin e2ee-required on
+settle
+"#;
+
+#[test]
+fn seed_16717_a_refused_create_waits_for_the_feed_and_is_refused() {
+    passes_text(SEED_16717);
+    passes_text(SEED_17014_B);
+    passes_text(SEED_33273);
+}
+
+#[test]
+fn seed_16717_companion_more_copies_after_the_restore_are_reported() {
+    // (Copies beyond every disk's and the restored Hearth's.)
+    let wrong = last_settled_changed(&Scenario::parse(SEED_33273).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |tree| {
+            for name in ["third.txt", "fourth.txt", "fifth.txt"] {
+                tree.entries.insert(
+                    name.into(),
+                    Kind::File {
+                        hash: "c8".into(),
+                        mtime: 0,
+                    },
+                );
+            }
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "content c8 on Hearth at most"),
+        "{}",
+        all_found(&wrong)
+    );
+}

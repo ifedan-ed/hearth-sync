@@ -1740,7 +1740,24 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     *n = (*n).min(seen.get(h).copied().unwrap_or(0)).max(1);
                 }
                 retired.clear();
-                may.retain(|h, _| waiting.contains(h));
+                // What waits in a folder kept local (refused
+                // `e2ee_required`, shut out at a mount's place) has not
+                // gone up yet: an allowance a rule gave its content lasts
+                // until it can (seed 33273: after a restore both devices'
+                // copies waited for the policy to lift, past the window).
+                let held_files: BTreeSet<&Hash> = after
+                    .devices
+                    .values()
+                    .flat_map(|d| {
+                        let held = local_folders_held(d);
+                        d.tree
+                            .entries
+                            .iter()
+                            .filter(move |(p, _)| held.iter().any(|f| is_within(&nfc_path(p), f)))
+                            .filter_map(|(_, k)| k.hash())
+                    })
+                    .collect();
+                may.retain(|h, _| waiting.contains(h) || held_files.contains(h));
                 undecided = in_use_undecided(after, restored, &undecided);
                 for (_, h) in &undecided {
                     let n = may.get(h).copied().unwrap_or(0) + 1;

@@ -440,13 +440,16 @@ pub fn check_e2ee_refusals(trace: &Trace) -> Vec<Violation> {
                 *allowed -= 1;
             }
             if matches!(r.outcome, Outcome::Done | Outcome::AnswerLost) {
-                // Made on Hearth at last: from here on an ordinary folder
-                // of Hearth's, judged as any other, also after Hearth
-                // moves it away (seed 17014: renamed on the web to a name
-                // the device cannot hold, it was the end of a pair).
-                ever.remove(&key);
                 refused.remove(&key);
             }
+        }
+        // Made on Hearth at last: from here on an ordinary folder of
+        // Hearth's, judged as any other, also after Hearth moves it away
+        // (seed 17014: renamed on the web to a name the device cannot
+        // hold, it was the end of a pair; its second shape: the person's
+        // file made in it had ended the retry count first).
+        if matches!(r.outcome, Outcome::Done | Outcome::AnswerLost) {
+            ever.remove(&key);
         }
         if r.outcome == Outcome::Refused(403, "e2ee_required".into()) {
             ever.insert(key.clone());
