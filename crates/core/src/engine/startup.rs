@@ -390,6 +390,14 @@ impl<S: Store> Engine<S> {
         let now = env.clock.now_ns();
         self.next_rescan_ns = Some(now + super::secs(self.cfg.rescan_interval_s));
         self.next_problem_retry_ns = Some(now + super::secs(self.cfg.problem_retry_s));
+        // R46 across a start: an item listed for a lock, a full quota or a
+        // scan is tried a whole period after its own refusal (the
+        // listing's `last_ns`), as before the start, not only at the first
+        // tick a period after the start (review 2026-11-30 delta, G9). A
+        // lock's `until`, kept in memory only, is not known after a start:
+        // that retry comes at the period instead, later, never sooner.
+        let due = self.slow_retries_due(now, false)?;
+        self.commit(due)?;
         Ok(true)
     }
 

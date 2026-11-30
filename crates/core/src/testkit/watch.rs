@@ -11,8 +11,12 @@
 //! `precondition` and `epoch`, 404, 409 for a place taken or of the wrong
 //! kind, 422 `hash_unknown`, and 423 `locked` (a lock's end comes with no
 //! number, 6.2, so only a read of the entry may make the request right
-//! again). Every write is watched, `upload_finish` included. The list is
-//! the engine's own, `failure::refuses_the_assumed_state`: one list.
+//! again). Every write is watched, `upload_finish` included. The watch
+//! keeps its own list (`WATCHED_CODES`), written from the contract's
+//! table of write errors (sync-api.md 14.2), and not the engine's: an
+//! outside check that asked the engine which codes count would drop a code
+//! with it (review 2026-11-30 delta, G3). A test holds the two lists equal
+//! (`watched_codes_are_the_engines`), so a drift fails it and is seen.
 //!
 //! R46's slow retry is the one exception the plan makes: a write refused
 //! 423 `locked` may go out again unchanged, with no news, once a whole
@@ -39,6 +43,33 @@ use crate::remote::{
     GoneReason, HaveHash, Hello, Mounts, MoveRequest, ReadAnswer, Remote, RemoteError,
     RemoteResult, TreePage, UploadSession, UploadStart, UploadTarget, WaitAnswer,
 };
+
+/// The refusals for the state a request assumed, as the contract words
+/// them (sync-api.md 14.2: each says the request was planned on a state
+/// Hearth no longer has, so the same request with no news between can
+/// only be refused again): 412 `precondition` and `epoch`, 404
+/// `not_found`, 409 `exists`, `is_folder`, `not_folder`, `into_itself`
+/// and `hash_unknown`, and 423 `locked`.
+pub const WATCHED_CODES: [&str; 9] = [
+    "precondition",
+    "epoch",
+    "not_found",
+    "exists",
+    "is_folder",
+    "not_folder",
+    "into_itself",
+    "hash_unknown",
+    "locked",
+];
+
+/// Whether a refusal with this code is one the watch counts a repeat of
+/// (`WATCHED_CODES`).
+fn watched(code: &ErrorCode) -> bool {
+    // The status does not matter for these words: each names one code.
+    WATCHED_CODES
+        .iter()
+        .any(|w| ErrorCode::parse(w, 0) == *code)
+}
 
 /// A remote whose conditioned requests are watched for repeats.
 #[derive(Debug)]
@@ -126,10 +157,7 @@ impl<R> Watched<R> {
             Ok(_) => {
                 self.refused.remove(&key);
             }
-            Err(e)
-                if e.code()
-                    .is_some_and(crate::failure::refuses_the_assumed_state) =>
-            {
+            Err(e) if e.code().is_some_and(watched) => {
                 // A lock's end already past brings no further retry.
                 let locked = match e {
                     RemoteError::Api(a) if a.code == ErrorCode::Locked => Some((
@@ -415,5 +443,91 @@ impl<R: Remote> Remote for Watched<R> {
 
     fn hashes_have(&mut self, mount: &MountId, hashes: &[Hash]) -> RemoteResult<Vec<HaveHash>> {
         self.inner.hashes_have(mount, hashes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WATCHED_CODES, watched};
+    use crate::remote::ErrorCode;
+
+    /// Every error word of the contract's tables (sync-api.md 14.1 to
+    /// 14.4), with the status it comes with.
+    const CONTRACT_CODES: [(u16, &str); 48] = [
+        (400, "bad_request"),
+        (400, "sync_api_required"),
+        (400, "sync_api_unsupported"),
+        (400, "device_required"),
+        (400, "cursor_invalid"),
+        (400, "page_invalid"),
+        (401, "unauthorized"),
+        (401, "device_revoked"),
+        (403, "forbidden"),
+        (403, "client_refused"),
+        (403, "account_disabled"),
+        (403, "no_permission"),
+        (403, "mount_root"),
+        (403, "e2ee_required"),
+        (404, "not_found"),
+        (404, "upload_gone"),
+        (409, "exists"),
+        (409, "is_folder"),
+        (409, "not_folder"),
+        (409, "into_itself"),
+        (409, "cross_storage"),
+        (409, "hash_unknown"),
+        (409, "crypt_boundary"),
+        (409, "crypt_counter"),
+        (409, "upload_mismatch"),
+        (409, "upload_incomplete"),
+        (409, "upload_finished"),
+        (410, "cursor_expired"),
+        (411, "length_required"),
+        (412, "precondition"),
+        (412, "epoch"),
+        (413, "too_large"),
+        (416, "range"),
+        (422, "invalid"),
+        (422, "name_refused"),
+        (422, "hash_mismatch"),
+        (422, "chunk_range"),
+        (422, "chunk_size"),
+        (422, "infected"),
+        (423, "locked"),
+        (428, "precondition_required"),
+        (429, "throttled"),
+        (500, "error"),
+        (503, "maintenance"),
+        (503, "draining"),
+        (503, "unavailable"),
+        (503, "scan_unavailable"),
+        (507, "quota"),
+    ];
+
+    /// G3 (review 2026-11-30 delta): the watch's own list and the engine's
+    /// (`failure::refuses_the_assumed_state`) name the same codes, word by
+    /// word over the whole contract, and every word of the watch's list is
+    /// one of the contract's. A code taken off either list fails here,
+    /// where before it was taken off the check along with the engine.
+    #[test]
+    fn watched_codes_are_the_engines() {
+        for w in WATCHED_CODES {
+            assert!(
+                CONTRACT_CODES.iter().any(|(_, c)| *c == w),
+                "{w} is not a word of the contract"
+            );
+        }
+        for (status, word) in CONTRACT_CODES {
+            let code = ErrorCode::parse(word, status);
+            assert!(
+                !matches!(code, ErrorCode::Unknown(_)),
+                "{word}: a word of the contract the engine does not know"
+            );
+            assert_eq!(
+                watched(&code),
+                crate::failure::refuses_the_assumed_state(&code),
+                "{status} {word}: the watch and the engine disagree"
+            );
+        }
     }
 }

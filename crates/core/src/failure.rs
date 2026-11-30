@@ -213,6 +213,21 @@ pub fn refuses_the_assumed_state(code: &ErrorCode) -> bool {
     )
 }
 
+/// Whether a refusal lists the item for R46's slow retry: 423 `locked`,
+/// 507 `quota` and 503 `scan_unavailable`, each tried again at most once a
+/// period (and a lock once more at its `until`). The listing is what holds
+/// the item to that across a start, so a step that met one ends durable
+/// (`engine::noting`), as a step that met a code of E23 does: lost in a
+/// power cut, the next start sent the same write again at once (review
+/// 2026-11-30 delta, G5).
+#[must_use]
+pub fn waits_for_the_slow_retry(code: &ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::Locked | ErrorCode::Quota | ErrorCode::ScanUnavailable
+    )
+}
+
 /// The answer for a failed disk call.
 #[must_use]
 pub fn classify_fs(e: &FsError) -> Failure {

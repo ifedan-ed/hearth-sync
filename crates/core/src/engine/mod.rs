@@ -406,7 +406,7 @@ pub struct Engine<S: Store> {
     /// slow timer last fired before it was due: R46 allows each such item
     /// one write per period, counted from its last refusal (the listing's
     /// `last_ns`), so the timer's tick alone never sends one sooner. In
-    /// memory: a start sets the timer a full period on.
+    /// memory: a start sets it again from the listings (G9).
     next_slow_retry_ns: Option<i64>,
     /// When free space is measured again for the items listed as waiting
     /// for space (`ProblemKind::NoSpace`); none while nothing waits. In

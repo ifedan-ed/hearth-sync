@@ -162,6 +162,7 @@ impl<S: Store> Engine<S> {
         let Some(root) = self.root else {
             return Ok(false);
         };
+        self.settle_lost_database_mounts()?;
         let ops = self.store.ops()?;
         let in_flight = self.nodes_in_flight(&ops)?;
         let echoes = self.possible_own_echoes(&ops)?;
