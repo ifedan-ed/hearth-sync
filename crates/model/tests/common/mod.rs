@@ -2091,7 +2091,8 @@ impl World {
         Self::adopt_identities(name, &mut self.devs, &mut dev, &s);
         self.mutate(&dev, &mut s);
         let mut listed: BTreeMap<ListedAt, String> = BTreeMap::new();
-        let mut kept_back = self.hold_back(&dev, &mut s, &mut listed);
+        let mut held_whole = BTreeSet::new();
+        let mut kept_back = self.hold_back(&dev, &mut s, &mut listed, &mut held_whole);
         self.refused_in_use(name, &dev, &listed);
         // The merge's listings, by the paths the items have once what is
         // kept back is kept back (a conflict copy that is not made is not
@@ -2121,6 +2122,21 @@ impl World {
                 // name the device cannot hold is listed `denied`, not as
                 // a name left behind whose content goes on syncing).
                 if kept_back.contains(id) && listed.contains_key(&at) {
+                    continue;
+                }
+                // Nor does an item held by a folder listed once for all it
+                // holds get a listing of the merge's (R-E2EE-MOVE: "that
+                // listing covers everything waiting on it"; seed 3272,
+                // second shape: a name clash in the waiting folder).
+                // (Or by a folder above it so held, on Hearth's side: an
+                // item Hearth has in the old place of a folder that waits.)
+                let mut up = Some(*id);
+                let mut covered = false;
+                while let Some(at) = up.filter(|at| *at != ROOT) {
+                    covered |= held_whole.contains(&at);
+                    up = s.server.get(at).map(|n| n.parent);
+                }
+                if covered {
                     continue;
                 }
                 if other_there {
@@ -2857,7 +2873,8 @@ impl World {
     /// Items under a path Hearth refuses or the device may not touch keep
     /// their state on both sides and are listed (I10).
     ///
-    /// Returns the nodes kept back.
+    /// Returns the nodes kept back; `held_whole` gets those held by a
+    /// folder listed once for all it holds.
     // One pass over the outcome, in the order the comments give; each
     // part reads what the one before it kept back.
     #[allow(clippy::too_many_lines)]
@@ -2866,6 +2883,7 @@ impl World {
         dev: &Dev,
         s: &mut Settled,
         listed: &mut BTreeMap<ListedAt, String>,
+        held_whole: &mut BTreeSet<NodeId>,
     ) -> Vec<NodeId> {
         let mut blocked: Vec<(String, String)> = self
             .refused
@@ -2981,6 +2999,14 @@ impl World {
                 None => s.base.nodes.remove(&id),
             };
             blocked_nodes.push(id);
+            // (A folder listed once for all in it holds the rest without
+            // listings of their own: `held_whole`, for the merge's.)
+            if matches!(
+                reason.as_str(),
+                "e2ee_required" | "mount_place_taken" | "no_longer_shared"
+            ) {
+                held_whole.insert(id);
+            }
             blocked_why.push((id, root.clone(), reason.clone()));
         }
         self.newcomers_wait_on_hearth(dev, s, listed, &blocked_nodes);
@@ -3468,6 +3494,13 @@ impl World {
             holders.insert(id);
             let hearth = s.server.path(id).map(|p| p.join("/"));
             let Some(here) = dev.tree.get(id).cloned() else {
+                // (Where it would land in a folder refused `e2ee_required`,
+                // it waits with that folder, covered by its one listing:
+                // R-E2EE-MOVE; seed 3272, second shape.)
+                let in_refused = s.device.path(id).is_some_and(|p| {
+                    let p = nfc(&p.join("/"));
+                    dev.e2ee_refused.iter().any(|f| is_within(&p, f))
+                });
                 // Not here yet: it stays on Hearth, with all it holds.
                 for gone in s.device.subtree(id) {
                     s.device.nodes.remove(&gone);
@@ -3482,7 +3515,7 @@ impl World {
                             && matches!(at, ListedAt::Device(p) if volume_key(volume, &nfc(p)) == volume_key(volume, h))
                     })
                 });
-                if let Some(h) = hearth {
+                if let Some(h) = hearth.filter(|_| !in_refused) {
                     let why = if taken {
                         "mount_place_taken"
                     } else {

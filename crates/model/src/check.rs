@@ -4187,13 +4187,24 @@ fn hearth_item_excused(
     path: &str,
     volume: crate::name::Volume,
 ) -> bool {
+    // (The old place of a folder that waits covers what Hearth has in it,
+    // also what arrived there since: seed 3272, second shape.)
+    let waits_with_a_held_folder = |p: &str| {
+        server
+            .id_at(p)
+            .and_then(|id| d.synced.path_of(id))
+            .is_some_and(|row| moved_into_held_folder(name, d, listings, history, row))
+    };
+    let mut up = path;
+    let mut held = false;
+    while !up.is_empty() && !held {
+        held = waits_with_a_held_folder(up);
+        up = parent_path(up);
+    }
     outside_sync(server, path, volume)
         || listings.explains_hearth(path)
         || waits_for_remove(name, d, listings, history, server, path)
-        || server
-            .id_at(path)
-            .and_then(|id| d.synced.path_of(id))
-            .is_some_and(|row| moved_into_held_folder(name, d, listings, history, row))
+        || held
 }
 
 /// The lead's ruling R-E2EE-MOVE (2026-11-30; the simulator's seed
