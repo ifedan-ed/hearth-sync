@@ -1344,8 +1344,8 @@ fn listing_code(
         // "Hearth refused for another reason (its code is in the text)":
         // the device's own refusal is `Denied` since core-fix b160360.
         ProblemKind::Refused => "refused:forbidden".into(),
-        // Contract (p), the lead's word for the model.
-        ProblemKind::E2eeRequired => "refused:e2ee_required".into(),
+        // Contract (p): a reason of its own (docs/model-needs.md).
+        ProblemKind::E2eeRequired => "e2ee_required".into(),
         ProblemKind::Denied => "denied".into(),
         ProblemKind::InUse => "in_use".into(),
         ProblemKind::ScanUnavailable => "refused:scan_unavailable".into(),
