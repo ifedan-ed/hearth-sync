@@ -11198,3 +11198,110 @@ fn seed_15829_a_device_knows_a_mount_it_synced_since_its_lost_database() {
     passes_text(SEED_15829);
     passes_text(SEED_15013);
 }
+
+// The proof on 5cfde52, span 16000.
+
+/// Seed 17014 (I10 reported wrongly; a checker fault of contract (p)):
+/// Lap's `d9` was refused `e2ee_required`, made on Hearth once the policy
+/// was lifted, and then renamed on the web to a name NTFS refuses, so
+/// Lap kept it as one end of a pair. The check still wanted the folder
+/// listed `e2ee_required` when the policy came back: a refused create
+/// that Hearth has since carried out is an ordinary folder of Hearth's
+/// (`check_e2ee_refusals`). The rule narrowed; a refused folder never
+/// made, unlisted, is still reported
+/// (`contract_p_companion_a_repeat_or_a_missing_listing_is_reported`).
+const SEED_17014: &str = r#"hearth-sync-scenario 2
+seed 17014
+device "Lap" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "d9"
+admin e2ee-required off
+web rename "d9" "trailing "
+admin e2ee-required on
+settle
+"#;
+
+#[test]
+fn seed_17014_a_refused_folder_hearth_made_later_is_an_ordinary_folder() {
+    passes_text(SEED_17014);
+}
+
+/// Seed 17825 (I7 reported wrongly; a checker gap): offline, Lap's person
+/// edited `d2/n2` while Desk moved it to `d2/n4`, a place Lap's disk
+/// denies. The item waits: Lap keeps its edit at `d2/n2` pointing at
+/// Hearth's `d2/n4`, listed `denied`, as at a refused path. The version
+/// check now lets the edit wait where Hearth holds the replaced content
+/// under a path the device denies (`Unsent::held_under`). The rule
+/// narrowed: without the denied path the edit goes up, and Hearth
+/// keeping the old content is reported.
+const SEED_17825: &str = r#"hearth-sync-scenario 2
+seed 17825
+device "Lap" ntfs +19800
+device "Desk" ext4 -18000
+---
+web mkdir "d2"
+web create "d2/n2" c3
+fault "Lap" offline
+"Desk" rename "d2/n2" "d2/n3"
+"Desk" rename "d2/n3" "d2/n4"
+fault "Lap" deny "d2/n4"
+"Lap" edit "d2/n2" c15
+settle
+"#;
+
+#[test]
+fn seed_17825_an_edit_of_a_file_hearth_moved_to_a_denied_place_waits() {
+    passes_text(SEED_17825);
+}
+
+#[test]
+fn seed_17825_companion_without_the_denied_place_the_old_content_is_reported() {
+    let text = SEED_17825.replace("fault \"Lap\" deny \"d2/n4\"\n", "");
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |tree| {
+            if let Some(k) = tree.entries.get_mut("d2/n4") {
+                *k = Kind::File {
+                    hash: "c3".into(),
+                    mtime: 0,
+                };
+            }
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I7, "content c3 gone"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 16178 (I8; a stand-in fault): Lap moved `d1/n4` into a top folder
+/// refused `e2ee_required` while Phone-1 moved it on Hearth; Lap's person
+/// then renamed another file to `d1/n4`, which went up. The kept row of
+/// the held-back item stayed at `d1/n4`, where the synced tree has no
+/// folder of the item's new place to take it, and hid the new row. It
+/// now goes to the entry's place on Hearth (`held_rows_give_way`). No
+/// rule changed.
+const SEED_16178: &str = r#"hearth-sync-scenario 2
+seed 16178
+device "Lap" hfsplus +46800
+device "Phone-1" ext4 +46800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d1/n3" c1
+web create "d1/n4" c3
+admin e2ee-required on
+"Lap" mkdir "d7"
+"Lap" rename "d1/n4" "d7/n6"
+"Phone-1" rename "d1/n4" "d2/n7"
+"Lap" rename "d1/n3" "d1/n8"
+"Lap" rename "d1/n8" "d1/n4"
+settle
+"#;
+
+#[test]
+fn seed_16178_a_kept_row_gives_way_to_hearths_place_of_its_entry() {
+    passes_text(SEED_16178);
+}

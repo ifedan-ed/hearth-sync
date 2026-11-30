@@ -3467,7 +3467,9 @@ impl World {
     /// would hold two rows at one path, and a tree by path shows only one
     /// of them (seeds 19530 and 23599: the kept row showed through again
     /// later and read as a row that took up a content). The kept row then
-    /// moves to the place the item has on the disk, with its old content:
+    /// moves to the place the item has on the disk (or, where the synced
+    /// tree knows no folder there, its entry's place on Hearth: seed
+    /// 16178), with its old content:
     /// Hearth no longer has the entry at the old place, so the next merge
     /// still follows Hearth's move there (row C's outcome) and still
     /// applies Hearth's delete (row D's), and the person's own edit still
@@ -3490,6 +3492,21 @@ impl World {
             let folder_known = here.parent == ROOT || s.base.has(here.parent);
             if folder_known && !taken(here.parent, &name, &s.base) {
                 s.base.insert(*id, here.parent, &name, row.kind);
+                continue;
+            }
+            // The disk's place is in a folder the synced tree has no row
+            // for (one kept local: refused `e2ee_required`, shut out at a
+            // mount's place): the row goes to the entry's place on Hearth
+            // instead, with its old content, so the next merge still reads
+            // the person's move from there (seed 16178: Lap moved `n4`
+            // into a refused folder while Phone-1 moved it on Hearth, and
+            // Lap's own rename of another file to `n4` then went up; the
+            // two rows at `d1/n4` hid the new one).
+            if let Some(there) = s.server.get(*id).cloned() {
+                let folder_known = there.parent == ROOT || s.base.has(there.parent);
+                if folder_known && !taken(there.parent, &there.name, &s.base) {
+                    s.base.insert(*id, there.parent, &there.name, row.kind);
+                }
             }
         }
     }

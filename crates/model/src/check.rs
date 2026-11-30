@@ -440,6 +440,11 @@ pub fn check_e2ee_refusals(trace: &Trace) -> Vec<Violation> {
                 *allowed -= 1;
             }
             if matches!(r.outcome, Outcome::Done | Outcome::AnswerLost) {
+                // Made on Hearth at last: from here on an ordinary folder
+                // of Hearth's, judged as any other, also after Hearth
+                // moves it away (seed 17014: renamed on the web to a name
+                // the device cannot hold, it was the end of a pair).
+                ever.remove(&key);
                 refused.remove(&key);
             }
         }

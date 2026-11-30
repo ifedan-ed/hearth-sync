@@ -390,9 +390,10 @@ impl Unsent {
 
     /// The contents Hearth holds, at this moment, under one of `blocked`
     /// (paths in NFC): the person's change of a file of Hearth's that sits
-    /// at a refused path cannot be sent, wherever the person moved the
-    /// file on the device first (seed 3563: renamed, then deleted; the
-    /// rename is listed `other_name` and the delete waits with it).
+    /// at a refused path, or at one the device's disk denies, cannot be
+    /// sent, wherever the person moved the file on the device first (seed
+    /// 3563: renamed, then deleted; the rename is listed `other_name` and
+    /// the delete waits with it; seed 17825).
     fn held_under<'a>(
         &'a self,
         blocked: &'a [String],
@@ -1769,6 +1770,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             pending.extend(changes.under_refused_names());
             if let Some(paths) = denied.get(device) {
                 pending.extend(changes.under(paths));
+                // And a change of a file Hearth has moved to a place the
+                // device's disk denies: the item waits there, Hearth's
+                // end listed `denied` and the device's pointing at it, as
+                // at a refused path (seed 17825: offline, Lap edited
+                // `d2/n2` while Desk moved it to `d2/n4`, which Lap's disk
+                // denies).
+                pending.extend(changes.held_under(paths, &step.after.server.tree));
             }
             // A change inside a folder kept local (a top folder Hearth
             // refused under the encryption policy, one shut out at a
