@@ -6,6 +6,35 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-11-30: the delta review's fixes (core-fix, c9dc327 against 27a47df)
+
+How: `engine_first_sync` as below (release, the capped container: 4
+CPUs; 5,000 files in folders of 100, Hearth's listing in, the disk
+empty, run to idle), on 27a47df (before the fixes F1 to F18) and on
+c9dc327 (after), each in its own worktree and build volume, alternating
+in one sitting on the shared build server, twice round; the load
+average is given per run (a mutant run of the core shared the server
+throughout). 25,117 steps and the same flushes in every run of a
+configuration: the fixes moved no flush in this run.
+
+| database, in flight | 27a47df | c9dc327 | flushes | load |
+| --- | --- | --- | --- | --- |
+| on disk, 1,000 | 4.68, 4.88 ms a file (23.4, 24.4 s) | 4.32, 5.79 ms (21.6, 28.9 s) | 5,131 | 16-19 |
+| on disk, 50 | 2.80, 2.73 ms (14.0, 13.6 s) | 2.94, 2.48 ms (14.7, 12.4 s) | 6,052 | 16-20 |
+| in memory, 1,000 | 1.99, 2.08 ms (9.9, 10.4 s) | 2.17, 2.02 ms (10.8, 10.1 s) | 5,131 | 16-20 |
+| in memory, 50 | 0.68, 0.76 ms (3.4, 3.8 s) | 0.81, 0.88 ms (4.1, 4.4 s) | 6,052 | 16-29 |
+
+On disk the two columns overlap within the server's spread (4.32 and
+5.79 for the same tree). In memory at 1,000 in flight they overlap too.
+In memory at 50 in flight c9dc327 is slower in both pairs, by about
+0.1 ms a file (0.68 to 0.81, 0.76 to 0.88; the second "after" ran as the
+load rose to 29): the cost of the stricter rule (F2: every row a pending
+batch wrote holds its item's places, its base's among them, read for
+each transfer step that meets one). It stays; the safety is the point,
+and it is well inside 7.9's 6 ms a file. 9c3afb4 after it changes no
+step of this run (the slow timer, a 404's hold, a folder's path
+listings, a conflict copy's aside row) and was not measured apart.
+
 ## 2026-11-29 (afternoon): one flush for many transfers (core-fix, 652b564 against 0a9dc8f)
 
 How: `engine_first_sync` as before (release, the capped container: 4
