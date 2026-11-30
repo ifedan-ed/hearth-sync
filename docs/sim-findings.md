@@ -34,9 +34,13 @@ quick set's classes below are this tree's own.
   the simulator's own, closed. The owner's rename of a shared top is now
   the model's `Event::Admin(ShareTopRename)` (its word since 26f1ec1),
   no longer left out. Passes, off the list.
-- MR16 (`names/from-hfsplus-to-hearth`): the engine's (it lists not_nfc
-  where it should normalise first and give too_long, the lead), with
-  engine author 20; still listed.
+- MR16 (`names/from-hfsplus-to-hearth`): the simulator's own, in its
+  model adapter, fixed (engine author 20 replayed it and found the cause
+  here). The engine lists name_refused (too_long), judging names in NFC
+  as Hearth does. The adapter recomputed the reason by applying Hearth's
+  `name_refusal` to the device's own NFD name, which gave not_nfc. It now
+  judges the NFC name (`model::tests::a_refused_names_reason_is_its_nfc_names`).
+  Passes, off the list. The named corpus lists nothing now.
 
 ## On sim-fix 5586d33 (core-fix 29b7d20, model-fix 5cfde52: the model's third review, contracts (o) to (q))
 

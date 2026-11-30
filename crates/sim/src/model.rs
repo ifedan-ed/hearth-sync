@@ -1676,7 +1676,7 @@ mod tests {
         }
     }
 
-    /// MR16: a name_refused listing's reason is judged on the NFC name, as
+    /// MR16: a `name_refused` listing's reason is judged on the NFC name, as
     /// Hearth judges names: a device's decomposed name too long once
     /// composed is `too_long`, not `not_nfc`.
     #[test]
