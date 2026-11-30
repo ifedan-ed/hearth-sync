@@ -613,8 +613,8 @@ recovery expects.
 How it is checked, from outside the engine: the store's witness
 (`MemStore::witness`, engine-independent, crates/core/src/memstore/
 witness.rs) is told what each batch wrote as the outside names it (the
-local paths of the nodes it wrote, before and after, the paths their
-bases hold on the disk (G2), their entries on Hearth and their places
+local paths of the nodes it wrote, before and after, the places their
+bases hold on the disk, counted exactly (G2), their entries on Hearth and their places
 there, a download's temporary file, or that it
 wrote more than single items; every row counts, as in rule 2), and the test kit's disk and Hearth ask it
 at every call with the paths, entries (with the folders above them) and
@@ -623,6 +623,7 @@ places the call names (`DiskCall`, `HearthCall`, `FakeFs::durability`,
 when one of them was wide, when it moves or removes a folder, when it is
 a change that names nothing (a marker, an acknowledgement), when one of
 its paths is at or under a pending path or, for a change, above one, or
+is a pending base's place, or
 when it names a pending entry or place; rule 4's calls pass, and so do
 reads that name nothing (rule 3's) when nothing wide is pending. Every core
 test runs so. The property `random_changes_with_power_cuts_lose_nothing`
