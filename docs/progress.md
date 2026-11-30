@@ -2,6 +2,59 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-11-30 (later): the lead's R44 ruling, MR16, and the delta review's G list still open (core-fix)
+
+Not a "ready" entry: the delta review of 27a47df..32cc9dc (review-core4
+7cb78aa, docs/reviews/2026-11-30-core-delta.md) came in after this work
+began, and its G1 to G13 are still to do (below).
+
+1. R44 widened (the lead's ruling, docs/decisions.md 2026-11-30): a
+   folder kept for its ignored files becomes the folder Hearth moved
+   onto its name, not only one Hearth made there.
+   `Planner::leave_old_place` and `split_with_base`: the folder's old
+   place on the device passes to a node of its own with the base and no
+   entry (read as deleted on Hearth, goes once empty, nothing of it made
+   on Hearth); each item in it the device left as synced passes the same
+   way, its node keeping only its entry, so it meets the kept folder's
+   contents as a creation (equal content adopted, different a conflict
+   copy, nothing there a download); a changed item keeps its node and
+   follows by a move. `props::regression_a_folder_moved_here_onto_a_name_hearth_moved_a_folder_to`
+   is no longer ignored; companion
+   `r42_r51::r44_a_kept_folder_becomes_a_folder_hearth_moved_onto_its_name`
+   (equal and different content in the kept folder; the ignored file
+   untouched, the old place gone, Hearth's entry kept, nothing listed).
+2. MR16 (`names/from-hfsplus-to-hearth`): the engine already lists the
+   name `name_refused` with `too_long` (it judges names in NFC,
+   `names::remote_refusal`) and sends nothing; a name that fits in NFC
+   goes up under its NFC name. Regressions
+   `e40::mr16_an_nfd_name_too_long_in_nfc_is_listed_too_long` and
+   `e40::mr16_an_nfd_name_that_fits_in_nfc_goes_up_under_its_nfc_name`.
+   The `not_nfc` comes from the simulator's adapter: crates/sim
+   src/model.rs `listing_code` recomputes a `name_refused` listing's word
+   from the device's own (NFD) name with Hearth's `name_refusal`, instead
+   of from the NFC name or the engine's reason. That is the simulator's
+   to fix (not edited here).
+3. Correction (review G6): item 5 of the entry below calls X3 "a real
+   gap". It was not: X3 was already equivalent, since the conflict copy's
+   rename goes through `outside`. The aside guard stays as a stricter
+   guard, and only its unit test
+   (`a_call_on_the_temp_waits_for_the_place_it_goes_aside_to`) reaches it.
+
+The proof on this commit: the core's 462 tests (none ignored), the
+store's 20 and the crash test, fmt and clippy as CI runs them: all pass;
+the 31 properties and regressions at PROPTEST_CASES=20000 (release): all
+pass, 165.1 s.
+
+Open, for the next author (review-core4 7cb78aa): G1 (blocks: drop a
+mount's E23 holds, in memory and `MetaKey::RefusedEntries`, inside
+`drop_held_of_mount`; the reviewer's scene as a regression), G2 (the
+witness names base places; a scene that reaches it), G3 (the watch's own
+list of E23 codes from the contract, and a test that it equals the
+engine's), G4 (tests killing V13, V14, V11), G5 (quota and scan cases of
+F3's start rule, killing V20), G7 to G12 as judged, and G13 (the
+benchmark again on the final head against 27a47df, more runs a cell, at
+a lower load, with the spread).
+
 ## 2026-11-30: ready for the delta review (core-fix, 27a47df to 9c3afb4)
 
 The commits after 27a47df, the delta review's fixes (docs/reviews/

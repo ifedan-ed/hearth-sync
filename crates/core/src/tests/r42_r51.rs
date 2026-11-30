@@ -165,6 +165,69 @@ fn r43_kept_folder_returns() {
     assert_eq!(on_hearth, vec!["build/a.txt".to_owned()]);
 }
 
+/// R44 widened (the lead's ruling of 2026-11-30): the kept folder
+/// `build/` (an ignored `Thumbs.db`, Hearth deleted the folder) meets a
+/// folder Hearth *moved* onto its name, `src` with `a.txt`, while the
+/// person puts a file of their own, not ignored, into the kept folder.
+/// The kept folder becomes Hearth's folder at that place: `a.txt` comes
+/// into it, `Thumbs.db` is untouched, the device's old `src` goes, the
+/// person's file follows the creation rows (equal to Hearth's: adopted;
+/// different: a conflict copy, both kept), nothing is listed, and the
+/// folder keeps the entry Hearth moved.
+#[test]
+fn r44_a_kept_folder_becomes_a_folder_hearth_moved_onto_its_name() {
+    for (seed, mine) in [(4411, &b"a"[..]), (4412, &b"mine"[..])] {
+        let (mut w, mut e) = synced(
+            seed,
+            VolumeRules::LINUX,
+            &[(&["build", "old.txt"], b"o"), (&["src", "a.txt"], b"a")],
+        );
+        w.fs.write(&["build", "Thumbs.db"], b"thumbs");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["build"])));
+        settle(&mut w, &mut e);
+        w.remote.client_delete(&["build"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            kinds(&e),
+            vec![ProblemKind::KeptForIgnored],
+            "{:?}",
+            reasons(&e)
+        );
+        let src = w.remote.id_at(&["src"]).expect("synced");
+        w.remote.client_move(&["src"], &["build"]);
+        w.fs.write(&["build", "a.txt"], mine);
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["build"])));
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert!(kinds(&e).is_empty(), "{seed}: {:?}", reasons(&e));
+        assert_eq!(
+            w.fs.read_file(&["build", "Thumbs.db"]).as_deref(),
+            Some(&b"thumbs"[..]),
+            "the ignored file is untouched"
+        );
+        assert!(!w.fs.exists(&["src"]), "{seed}: the old place is gone");
+        assert_eq!(
+            w.remote.id_at(&["build"]),
+            Some(src),
+            "{seed}: Hearth's entry kept"
+        );
+        let copies = conflict_copies(&w);
+        if mine == b"a" {
+            assert!(copies.is_empty(), "{seed}: equal, adopted: {copies:?}");
+        } else {
+            assert_eq!(copies.len(), 1, "{seed}: different, a conflict copy");
+            assert_nothing_lost(&w, &[b"a", b"mine", b"thumbs"]);
+        }
+        // Converged but for the ignored file, which stays on the device.
+        let mut local = w.fs.user_files();
+        local.remove("build/Thumbs.db");
+        assert_eq!(local, w.remote.files(), "{seed}: disk and Hearth");
+        let v = guarantees::i8_converged(&e.observe().expect("ok"));
+        assert!(v.is_empty(), "{seed}: I8: {v:#?}");
+    }
+}
+
 /// R43 kept-folder-file: the web instead creates a file `build`: it is on
 /// Hearth under that name, listed `name_clash` on the device, never
 /// renamed, and the folder is as it was.

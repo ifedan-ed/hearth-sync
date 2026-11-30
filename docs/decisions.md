@@ -2,6 +2,29 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-30: a kept folder becomes a folder Hearth moved onto its name (R44 widened, the lead's ruling)
+
+- The case (property `random_changes_with_an_ignored_name_and_a_share`
+  at 20,000 cases): a folder kept on the device for its ignored files
+  (`kept_for_ignored`, Hearth deleted it) and a folder Hearth moved onto
+  its name. R44's merge covered only a folder made there, so the moved
+  one was listed `name_clash` for ever.
+- The lead's ruling: R44's merge applies whenever a folder arrives at
+  that name on Hearth, made there or moved there. The device's kept
+  folder becomes Hearth's folder at that place; Hearth's contents come
+  into it by the ordinary rows; ignored items are never touched (R16);
+  the `kept_for_ignored` listing ends and nothing is listed `name_clash`;
+  anything else in the kept folder that is not ignored follows the
+  creation rows (equal content adopted, different content a conflict
+  copy).
+- As built (`Planner::leave_old_place`): the folder's old place on the
+  device passes to a node of its own with the base and no entry, so it
+  reads as deleted on Hearth and goes once empty, and nothing of it is
+  made on Hearth. Each item in it the device left as synced passes the
+  same way, its node keeping only its entry, so it meets the kept
+  folder's contents as a creation does; an item the device changed keeps
+  its node and follows the folder by a move, its change going up.
+
 ## 2026-11-30: a synced item moved into a refused top folder waits with it (R-E2EE-MOVE)
 
 - The lead's ruling on the simulator's seed 173
