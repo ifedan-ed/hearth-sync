@@ -157,6 +157,8 @@ impl World {
 
     /// The environment to lend to one call of the engine.
     pub fn env(&mut self) -> Env<'_> {
+        // The watch judges R46's slow retry by the time (watch.rs).
+        self.remote.at(self.clock.now_ns());
         Env {
             fs: &mut self.fs,
             remote: &mut self.remote,

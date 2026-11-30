@@ -193,3 +193,52 @@ fn e40_on_a_volume_holding_one_spelling_the_devices_file_stays_and_hearths_is_li
         }
     }
 }
+
+/// E53 from the simulator (seed 61,
+/// `e53-a-moved-mounts-listing-stays-at-its-old-place`): in a read-only
+/// share the device's `Ångström` is listed `read_only_create` by its path
+/// beside Hearth's spelling; then the person moves the share in the web
+/// app ("Club" to "Club d8"). The engine moves the share's folder, and the
+/// listing must move with its item: before, it stayed at `Club/Ångström`,
+/// where nothing was (I10), and the item it explained was left unexplained
+/// (I8).
+#[test]
+fn e53_a_listing_by_path_follows_its_item_when_the_mount_moves() {
+    for device_first in [true, false] {
+        let (mut w, mut e) = setup(5301, VolumeRules::LINUX);
+        w.remote
+            .add_mount("share:1", "share", "home:9", "Club", "ada");
+        w.remote.mount_mut("share:1").perms = 1;
+        settle(&mut w, &mut e);
+        w.fs.write(&["Club", DEVICE], b"the device's");
+        if device_first {
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["Club"])));
+            settle(&mut w, &mut e);
+        }
+        w.remote.client_write(&["Club", HEARTH], b"the web's");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Club"])));
+        settle(&mut w, &mut e);
+        let at = |place: &str| vec![(ProblemKind::ReadOnly, format!("{place}/{DEVICE}"), false)];
+        assert_eq!(listings(&e), at("Club"));
+        w.remote.mount_mut("share:1").path = "Club d8".into();
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.fs.read_file(&["Club d8", DEVICE]).as_deref(),
+            Some(&b"the device's"[..]),
+            "the folder moved with the person's file"
+        );
+        assert_eq!(
+            w.fs.read_file(&["Club d8", HEARTH]).as_deref(),
+            Some(&b"the web's"[..])
+        );
+        assert!(!w.fs.exists(&["Club"]));
+        assert_eq!(listings(&e), at("Club d8"), "the listing followed its item");
+        let obs = e.observe().expect("observable");
+        let v = guarantees::i8_converged(&obs);
+        assert!(v.is_empty(), "I8: {v:#?}");
+        assert_settled_for_good(&mut w, &mut e, "moved");
+    }
+}

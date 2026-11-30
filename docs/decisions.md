@@ -2,6 +2,43 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-11-30: a synced item moved into a refused top folder waits with it (R-E2EE-MOVE)
+
+- The lead's ruling on the simulator's seed 173
+  (`re2ee-a-synced-file-moved-into-a-refused-top-folder`): a synced item
+  the person moves on the device into a top folder Hearth refused
+  `e2ee_required` waits with the folder.
+- It is not a delete: Hearth's old place is left as it is, not deleted,
+  not downloaded back, and not listed on its own. The folder's one
+  `e2ee_required` listing covers it.
+- When the folder is made (the policy lifted, contract (q)), the move
+  goes as an ordinary conditional move that keeps the entry.
+- The person's delete of the waiting folder is their delete of what it
+  holds, by the ordinary rows. Moved back out, nothing is sent.
+- The engine already did this (the move waits for its parent folder's
+  entry, 3.5); the regressions in tests/p_e2ee_required.rs (`re2ee_...`)
+  hold it.
+
+## 2026-11-30: R46's period counts from the item's refusal
+
+- R46 allows each item listed for a lock, a full quota or a scan one
+  write per period of the slow timer, and one more at a lock's `until`.
+  The slow timer ticked a period from the engine's start and tried every
+  such item at each tick, so an item refused just before a tick went
+  again at once: a quarter of a period after its refusal in
+  `r46_the_period_counts_from_the_items_refusal`.
+- Now such an item is tried only once a whole period has passed since
+  its last refusal (the listing's `last_ns`), and the engine wakes at
+  that time (`next_slow_retry_ns`), so no item waits longer than a
+  period either. Other items the slow timer tries (in use, a hash
+  mismatch) keep the tick.
+- The test kit's watch (E23) allowed no repeat of a 423 at all, and
+  counted R46's own retry as one. It now has the clock and the period,
+  and accepts a locked write again with no news only as R46's retry: a
+  whole period after its refusal, or at the lock's `until`. Sooner is a
+  repeat. 507 `quota` and 503 `scan_unavailable` assume nothing of the
+  state and stay outside the watch; the r46 tests count them.
+
 ## 2026-11-30: the delta review's rulings, as built (F1 to F7)
 
 - The witness counts every row again (F2). At 2b41769 the witness stopped
