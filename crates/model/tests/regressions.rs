@@ -11825,6 +11825,7 @@ settle
 fn seed_32975_b_r8_knows_the_deleted_folder_by_its_place_on_hearth() {
     passes_text(SEED_32975_B);
     passes_text(SEED_14398);
+    passes_text(SEED_32975_C);
 }
 
 #[test]
@@ -11983,6 +11984,68 @@ fn seed_16717_companion_more_copies_after_the_restore_are_reported() {
     });
     assert!(
         reported(&wrong, Guarantee::I9, "content c8 on Hearth at most"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 32975, third shape (I7 reported wrongly; the proof on 914c1b5):
+/// the web also renamed `d2` to `d10` after moving `d2/n3` out of it, so
+/// the deleted folder's place on Hearth no longer named the folder the
+/// file had left. R8 now knows the folders at both ends of a move by
+/// their entries as well as their paths (`places_above`, `folder_places`).
+const SEED_32975_C: &str = r#"hearth-sync-scenario 2
+seed 32975
+device "Desk" ntfs +46800
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/n3" c2
+fault "Desk" offline
+web rename "d2/n3" "Club/n5"
+web rename "d2" "d10"
+"Desk" rename "d2" "d1/d11"
+"Desk" retype "d1" c70
+settle
+"#;
+
+/// Seed 28085 (I10 reported wrongly; a checker gap of the lead's
+/// `mount_place_taken`): the web made an engine-named folder in a mount
+/// that waits for Desk's folder at its place. That mount is not synced on
+/// Desk, and its one listing covers what is in it
+/// (`unlisted_engine_names`). The rule narrowed: without the mount's
+/// listing on Hearth's side, the engine name is reported unlisted.
+const SEED_28085: &str = r#"hearth-sync-scenario 2
+seed 28085
+device "Desk" ext4 +19800
+mount "Team" trash=yes versions=yes perms=5 at-start=no kind=team
+---
+fault "Desk" offline
+"Desk" mkdir "Team"
+"Desk" create "Team/n2" c71
+admin share-arrive "Team"
+web mkdir "Team/x.hearthtmp"
+settle
+"#;
+
+#[test]
+fn seed_28085_a_waiting_mounts_listing_covers_an_engine_name_in_it() {
+    passes_text(SEED_28085);
+}
+
+#[test]
+fn seed_28085_companion_without_the_mounts_listing_the_engine_name_is_reported() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_28085).expect("the scenario"), |s| {
+        s.devices
+            .get_mut("Desk")
+            .expect("device")
+            .listed
+            .retain(|at, _| !matches!(at, hearth_sync_model::trace::ListedAt::Hearth(_)));
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "listed as engine_name"),
         "{}",
         all_found(&wrong)
     );

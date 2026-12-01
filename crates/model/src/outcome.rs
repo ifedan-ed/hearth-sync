@@ -536,50 +536,86 @@ pub(crate) fn superseded(
     }
 }
 
-/// For R8: the places (NFC) a folder that `act` deletes or retypes stands
-/// for, as either side may name them: its path on the acting side and, of
-/// it and each folder in it, the place Hearth has its entry at, found
-/// through the person's moves (`item_places`). Empty for any other act.
+/// For R8, one file a person's rename or move took somewhere else since
+/// the last settled point: whose person, its content, the item's entries,
+/// and the folders above the moved item before and after (`places_above`).
+type Moved = (
+    Side,
+    Hash,
+    BTreeSet<Place>,
+    BTreeSet<Place>,
+    BTreeSet<Place>,
+);
+
+/// For R8: what a folder that `act` deletes or retypes stands for, it and
+/// each folder in it: its path on the acting side and its entry, found
+/// through the person's moves (`item_places`), so that either side knows
+/// it whatever it has been renamed to. Empty for any other act.
 fn folder_places(
     side: &Side,
     act: &Act,
     before: &Snapshot,
     made: Option<&Made>,
     volume: Option<crate::name::Volume>,
-) -> Vec<String> {
+) -> BTreeSet<Place> {
     let (Act::Delete { path } | Act::Retype { path, .. }) = act else {
-        return Vec::new();
+        return BTreeSet::new();
     };
     let tree = match side {
         Side::Web => &before.server.tree,
         Side::Device(d) => match before.device(d) {
             Some(dv) => &dv.tree,
-            None => return Vec::new(),
+            None => return BTreeSet::new(),
         },
     };
     // The folder as the tree stores it: the person names it as the volume
     // finds it (seed 14398: `D1` deleted on APFS is the disk's `d1`).
     let want = side_key(volume, path);
     let Some(stored) = tree.entries.keys().find(|p| side_key(volume, p) == want) else {
-        return vec![nfc_path(path)];
+        return BTreeSet::from([Place::Path(nfc_path(path))]);
     };
     let folder = nfc_path(stored);
-    let mut out = vec![folder.clone()];
+    let mut out = BTreeSet::from([Place::Path(folder.clone())]);
     for (q, k) in &tree.entries {
-        if !k.is_folder() || !is_within(&nfc_path(q), &folder) {
-            continue;
+        if k.is_folder() && is_within(&nfc_path(q), &folder) {
+            out.insert(Place::Path(nfc_path(q)));
+            out.extend(item_places(side, q, before, made, volume));
         }
-        for place in item_places(side, q, before, made, volume) {
-            let at = match place {
-                Place::Entry(id) => before.server.tree.path_of(id).map(|p| nfc_path(p)),
-                Place::Path(p) => Some(p),
-            };
-            if let Some(at) = at
-                && !out.contains(&at)
-            {
-                out.push(at);
-            }
-        }
+    }
+    out
+}
+
+/// For R8: the folders above `path` on `side` before the act, each as its
+/// path and its entry (`item_places`, through the person's moves), so
+/// that a folder is known whatever either side has renamed it to since
+/// (seed 32975, third shape: the web renamed `d2` to `d10` after moving
+/// the file out of it).
+fn places_above(
+    side: &Side,
+    path: &str,
+    before: &Snapshot,
+    made: Option<&Made>,
+    volume: Option<crate::name::Volume>,
+) -> BTreeSet<Place> {
+    let tree = match side {
+        Side::Web => &before.server.tree,
+        Side::Device(d) => match before.device(d) {
+            Some(dv) => &dv.tree,
+            None => return BTreeSet::new(),
+        },
+    };
+    let mut out = BTreeSet::new();
+    let mut up = crate::tree::parent_path(path);
+    while !up.is_empty() {
+        let want = side_key(volume, up);
+        let stored = tree
+            .entries
+            .keys()
+            .find(|p| side_key(volume, p) == want)
+            .map_or(up, String::as_str);
+        out.insert(Place::Path(nfc_path(stored)));
+        out.extend(item_places(side, stored, before, made, volume));
+        up = crate::tree::parent_path(up);
     }
     out
 }
@@ -1036,15 +1072,14 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // point.
     let mut made: BTreeMap<String, Made> = BTreeMap::new();
     // Files deleted only with their folder since the last settled point:
-    // (the item's entries, `item_places`; the folder's path on Hearth,
-    // whose person deleted it). R8 names an item, so they are known by
+    // (the item's entries, `item_places`; the deleted folder and the
+    // folders in it, `folder_places`; whose person deleted it). R8 names an item, so they are known by
     // entry, never by content (seed 32975: the deleting side had edited
     // the file first).
-    let mut with_folder: Vec<(BTreeSet<Place>, Vec<String>, Side)> = Vec::new();
+    let mut with_folder: Vec<(BTreeSet<Place>, BTreeSet<Place>, Side)> = Vec::new();
     // Every file a person's rename or move took somewhere else since the
-    // last settled point: (whose person, content, the item's entries,
-    // from, to; paths in NFC), each once per move, for R8.
-    let mut moved: Vec<(Side, Hash, BTreeSet<Place>, String, String)> = Vec::new();
+    // last settled point, each once per move, for R8 (`Moved`).
+    let mut moved: Vec<Moved> = Vec::new();
     // Per device, the files its person deleted by themselves since the
     // last settled point that its engine has not yet observed gone from a
     // folder still there: (content, path as the device spells it). Their
@@ -1281,15 +1316,24 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     Side::Web => Some(&*before.server.tree),
                     Side::Device(d) => before.device(d).map(|dv| &*dv.tree),
                 };
-                let (from, to) = (nfc_path(from), nfc_path(to));
+                // Where the move took it from and to, as the folders above
+                // the moved item at each end (their entries, and paths).
+                let from_up = places_above(&side, from, before, made_here, volume);
+                let to_up = places_above(&side, to, before, made_here, volume);
+                let from = nfc_path(from);
                 for (stored, k) in tree.map(|t| t.entries.iter()).into_iter().flatten() {
                     let p = nfc_path(stored);
                     if let Some(h) = k.hash()
                         && is_within(&p, &from)
                     {
-                        let dest = format!("{to}{}", &p[from.len()..]);
                         let item = item_places(&side, stored, before, made_here, volume);
-                        moved.push((side.clone(), h.clone(), item, p, dest));
+                        moved.push((
+                            side.clone(),
+                            h.clone(),
+                            item,
+                            from_up.clone(),
+                            to_up.clone(),
+                        ));
                     }
                 }
             }
@@ -1964,12 +2008,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         // no such allowance (cell D), nor one whose content merely exists
         // elsewhere (the review of 2026-11-28, finding 5: any copy outside
         // the folder let the folder's delete be undone).
-        for (mover, h, item, from, to) in &moved {
+        for (mover, h, item, from_up, to_up) in &moved {
             let survives = with_folder.iter().any(|(gone, folders, deleter)| {
                 !gone.is_disjoint(item)
                     && deleter != mover
-                    && folders.iter().any(|f| is_within(from, f))
-                    && !folders.iter().any(|f| is_within(to, f))
+                    && !folders.is_disjoint(from_up)
+                    && folders.is_disjoint(to_up)
             });
             if survives {
                 held_back.push(h.clone());

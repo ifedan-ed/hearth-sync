@@ -2808,6 +2808,35 @@ For the owners of crates/remote and crates/sim (public changes):
   answers 412 `epoch` and 428 with `condition`; `write_epochs`,
   `epoch_refusals`, `device_sent_epochs`, `hold_device_to_epochs`.
 
+## 2026-12-01: the proof's seeds after the third review (sync-model, branch model-fix, not merged, in progress)
+
+Continued from af99e25. Not ready yet: the whole proof runs on 7211042
+(`.scratch/runs17/spans.sh` in this worktree, the proof worktree
+`model-fix-proof`, volumes `hearth-sync-target-model-proof13a` and
+`-proof13b`; progress in `.scratch/runs17/done.txt`). The "ready" entry
+follows only on an all-clean result.
+
+What changed since af99e25, each seed fixed at the root with its
+regression (tests/regressions.rs, tests/rulings.rs, tests/decision_table.rs,
+src/check/tests.rs) and a companion where a rule narrowed; docs/model.md
+has the readings ("Readings of the model's own, from the proof on
+af99e25", "R-E2EE-MOVE", "The name refusal wins"):
+
+- The proof on af99e25 (spans 0 to 15999), 47 seeds: 5cfde52.
+- The proof on 5cfde52: 64bd5fa (17014, 17825, 16178) and 8a37b8e (the
+  lead's R-E2EE-MOVE and about 25 seeds in 9 families; R18 in the merge,
+  seed 20841).
+- The proof on 8a37b8e: fac59b4 (3272 second shape), 860b987 (14398),
+  8fc8ab3 (16717, 17014 second shape, 33273).
+- The simulator's listed failures (26f1ec1): R21 test (c) was a model
+  fault, now fixed; MQ3 needs the new word `admin share-top-rename`
+  (docs/model-needs.md), and the simulator has to record it; MR16 is an
+  engine fault (it lists an HFS+ NFD name `not_nfc` instead of
+  normalising it; the right reason is `too_long`). Reported to the lead.
+- The proof on 914c1b5 (runs16): 15 of 17 spans clean, both determinism
+  pairs the same (366ed691..., 6d08fdae...); seeds 28085 and 32975
+  (third shape) fixed in 7211042.
+
 ## 2026-11-29: the third review's findings (sync-model, branch model-fix, not merged, in progress)
 
 Continued from 44043fa. Answers docs/reviews/2026-11-29-model.md on
