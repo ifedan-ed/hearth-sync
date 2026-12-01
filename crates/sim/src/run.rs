@@ -3099,6 +3099,7 @@ impl<'r> World<'r> {
                     scheduler: &mut dev.sched,
                 };
                 failed = e.confirm_replaced_root(&mut env).err();
+                dev.witness.history_dropped();
             }
             Some(_) => e.resume(),
             None => {}

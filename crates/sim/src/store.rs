@@ -34,17 +34,19 @@
 //!   `NORMAL` for `apply_unsynced`). The real store is not what runs here
 //!   (docs/sim.md, "Not simulated").
 //! - The durability boundary is judged where it is kept, from outside the
-//!   engine (`BoundaryWatch`): at every call of the engine to the disk or
-//!   to Hearth the store's witness, which reads only the store's rows, is
-//!   asked whether a batch the call may depend on waits to be durable (the
-//!   lead's ruling on grouping: a call is made with its own intent rows
-//!   and every row its recovery reads durable). The simulator describes
-//!   each call itself, from its own disk and its own Hearth: the paths,
-//!   entries (with the folders above them) and places it names, and
-//!   whether it changes something or moves or removes a folder. A call
-//!   made across the boundary is an I11 breach, whether or not a cut falls
-//!   there; the `db-cut` cuts and the judges after them check the rule's
-//!   claim that what such a cut takes is only ever work done again.
+//!   engine (`BoundaryWatch`), by two judges side by side at every call of
+//!   the engine to the disk or to Hearth: the world's own (`boundary.rs`,
+//!   from this wrapper's record of every batch not yet durable,
+//!   `Pending`) and the core's witness (which reads only the store's
+//!   rows). The simulator describes each call itself, from its own disk
+//!   and its own Hearth. A call either finds made across the boundary is
+//!   an I11 breach of that judge, whether or not a cut falls there; where
+//!   the two differ, the disagreement is reported. The cuts and the judges
+//!   after them check the rule's claim that what a cut takes is only ever
+//!   work done again.
+//! - `Pending` holds exactly the batches the inner store has not made
+//!   durable: recorded at `apply_unsynced`, cleared at `apply` and `sync`,
+//!   cut to the survivors at `power_cut`.
 //! - A process killed loses nothing of the database (the system keeps its
 //!   buffers); only `power_cut` takes batches away, and only unsynced ones.
 
