@@ -1,0 +1,22 @@
+# E61 (docs/sim-findings.md), generated seed 7122 on 2f0eff8, shrunk by
+# hand. A share keeps a trash and no versions. The web makes n1 (c2) and
+# both devices hold it. Work edits n1 to c7 and replaces it on Hearth,
+# which keeps no version of c2. The web then deletes n1: Hearth's trash
+# holds c7. Desk learns only that n1 was trashed, and its c2 is now the
+# last copy anywhere. The lead's ruling on 7122: I1 puts a file in the
+# computer's trash whenever Hearth keeps nothing of what leaves; a
+# `trashed` removal on a mount without versions goes there too, unless
+# the device can show Hearth's trash holds the very content it removes.
+# So Desk's c2 must be in its computer's trash (the world's I1).
+hearth-sync-scenario 2
+seed 7122
+device "Desk" hfsplus +0
+device "Work" nfs +46800
+mount "Team" trash=yes versions=no perms=7 at-start=yes kind=share
+---
+web create "Team/n1" c2
+settle
+"Work" edit "Team/n1" c7
+web delete "Team/n1"
+settle
+expect device "Desk" "Team/n1" absent

@@ -1925,7 +1925,9 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     // A mount Hearth said to ask about and this person has not allowed is
     // not synced here (4, `prompt: ask`): its folder and what is in it are
     // left out of the comparison. Whatever the device has there is still
-    // compared, as anything the device holds that Hearth does not.
+    // compared, as anything the device holds that Hearth does not, unless
+    // it is listed `NotSelected` (the plan's 3.13), which `listings`
+    // judges and excuses with all below it.
     for m in f
         .hearth
         .state
@@ -2721,14 +2723,32 @@ fn listing_untrue(
             w.restarted,
             "the process never died and the database was never lost",
         ),
-        // No scenario makes a special file, an end-to-end folder or a
-        // choice not to sync; `Stuck` is by its own definition a fault of
-        // the engine ("found no way forward"), never a reason the plan
-        // gives a person.
-        ProblemKind::Special
-        | ProblemKind::E2eeUnsupported
-        | ProblemKind::NotSelected
-        | ProblemKind::Stuck => Some("nothing in this world gives that reason".to_owned()),
+        // The plan's 3.13: a local item at a place this device does not
+        // sync "is not uploaded silently and not deleted: it is listed".
+        // The one such place in this world is a mount Hearth said to ask
+        // about (sync-api.md 4, `prompt: ask`) that this device's person
+        // has not allowed, or whose yes a lost database forgot: what the
+        // device holds there is a choice not to sync. Anywhere else the
+        // reason is untrue (no scenario unselects a folder). E54.
+        ProblemKind::NotSelected => {
+            let not_allowed = f
+                .hearth
+                .state
+                .mounts
+                .iter()
+                .filter(|m| m.present && m.is_outside())
+                .any(|m| !w.allowed_mounts.contains(&m.path) && within(&any_path, &m.path));
+            untrue(
+                not_allowed && local.contains_key(&any_path),
+                "nothing in this world gives that reason: the item is not on the device inside a mount this device's person has not allowed",
+            )
+        }
+        // No scenario makes a special file or an end-to-end folder;
+        // `Stuck` is by its own definition a fault of the engine ("found
+        // no way forward"), never a reason the plan gives a person.
+        ProblemKind::Special | ProblemKind::E2eeUnsupported | ProblemKind::Stuck => {
+            Some("nothing in this world gives that reason".to_owned())
+        }
     }
 }
 
@@ -4337,6 +4357,43 @@ mod tests {
             listing_found(&h, "Other", ProblemKind::MountGone).0.len(),
             1
         );
+    }
+
+    /// The plan's 3.13 for a mount Hearth said to ask about (4, `prompt:
+    /// ask`): what the device holds at the place of one its person has not
+    /// allowed (never, or before a lost database forgot the yes) is a
+    /// choice not to sync, listed `NotSelected` with all below it (quick
+    /// seed 20040, E54: the world called that reason untrue anywhere).
+    #[test]
+    fn not_selected_is_true_only_on_the_device_in_a_mount_not_allowed() {
+        let h = Hearth::new(
+            crate::clock::WorldTime::new(),
+            1,
+            &[crate::scenario::MountSpec {
+                path: "Ext".to_owned(),
+                kind: crate::scenario::StorageKind::Remote,
+                trash: false,
+                versions: false,
+                perms: 31,
+                at_start: true,
+            }],
+        );
+        let mut d = disk();
+        d.person_mkdir(&p("Ext")).expect("made");
+        d.person_mkdir(&p("mine")).expect("made");
+        let sel = ProblemKind::NotSelected;
+        let not_allowed = Witness::default();
+        let (found, ex) = listing_found_with(&not_allowed, &d, &h, "Ext", sel);
+        assert_none(&found);
+        assert!(covered(&ex.paths, "Ext/n1"));
+        // Not on the device: nothing there to choose about.
+        assert_eq!(listing_found_with(&not_allowed, &d, &h, "Ext/gone", sel).0.len(), 1);
+        // Not in such a mount: no scenario unselects a folder.
+        assert_eq!(listing_found_with(&not_allowed, &d, &h, "mine", sel).0.len(), 1);
+        // The person said yes: the mount is synced here.
+        let mut allowed = Witness::default();
+        allowed.allowed_mounts.insert("Ext".to_owned());
+        assert_eq!(listing_found_with(&allowed, &d, &h, "Ext", sel).0.len(), 1);
     }
 
     #[test]

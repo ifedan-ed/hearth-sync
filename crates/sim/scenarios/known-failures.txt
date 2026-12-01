@@ -1,0 +1,2 @@
+regressions/e56-a-shares-folder-made-again-after-a-replaced-root E56 I10[World]+I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
+regressions/e61-a-trashed-file-on-a-mount-without-versions-goes-to-the-computers-trash E61 I1[World] @"Team/n1"
