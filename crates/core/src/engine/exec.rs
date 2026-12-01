@@ -921,6 +921,23 @@ impl<S: Store> Engine<S> {
             }
             return Ok(true);
         };
+        // The feed brought news of the entry since the refusal: the node's
+        // picture no longer holds it (removed, or the node now holds
+        // another). That is the read the hold waited for, so it ends
+        // without a request, and the node is planned again from the
+        // picture as it is now (as when a read changes it, below). Read
+        // anyway, an entry the feed had removed answered 404, taken for
+        // the request this operation makes (a create's folder), which no
+        // later feed explains, and the mount was resynced whole for
+        // nothing (found with mutant V9 of the delta review of
+        // 2026-11-30).
+        let held_now = self.rec(op.node)?.and_then(|r| r.remote).map(|r| r.id);
+        if held_now.as_ref() != Some(&id) {
+            self.refused.remove(&op.node);
+            self.runtime.remove(&op.id);
+            self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)])?;
+            return Ok(false);
+        }
         let info = match self.outside(env)?.remote.entry(&id) {
             Ok(i) => i,
             Err(e) => {

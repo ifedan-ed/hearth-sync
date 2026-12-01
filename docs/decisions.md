@@ -51,6 +51,16 @@ Choices with lasting effect, and why. Newest first.
 - G12: what is listed by path inside a folder the person moves follows
   the folder in the batch of the read that finds the move, as it follows
   a folder the engine moves (E53).
+- E52 again (found when mutant V9 survived on f764c66): a hold read back
+  at a start ends without a request when the feed has already brought
+  news of its entry (the node's picture no longer holds that id), and
+  the node is planned again from the picture as it is. Read anyway, the
+  gone entry answered 404, which `fail_op` took for the new request's
+  folder; no feed explains that, and the mount was resynced whole for
+  nothing (it was so since E52's fix; `review_e52_...` now also counts no
+  listing). V9 (the hold kept after a 404 to the read) then only costs
+  reads until the feed's removal arrives, which ends the hold: bounded,
+  and no test can tell it apart.
 - V11 (F6's second mark cleared at a restore) is equivalent: a node is
   found again by a returning id only through its trash mark (or as a
   mount's root), so `trashed` is set whenever `removed_alone` is; a
