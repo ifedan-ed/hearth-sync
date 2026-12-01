@@ -8,10 +8,10 @@
 //! no news about it (review 2026-11-29 finding 10).
 //!
 //! The refusals watched are those for the state a request assumed: 412
-//! `precondition` and `epoch`, 404, 409 for a place taken or of the wrong
-//! kind, 422 `hash_unknown`, and 423 `locked` (a lock's end comes with no
-//! number, 6.2, so only a read of the entry may make the request right
-//! again). Every write is watched, `upload_finish` included. The watch
+//! `precondition` and `epoch`, 404, 409 for a place taken, of the wrong
+//! kind or into itself, 409 `hash_unknown`, and 423 `locked` (a lock's
+//! end comes with no number, 6.2, so only a read of the entry may make the
+//! request right again). Every write is watched, `upload_finish` included. The watch
 //! keeps its own list (`WATCHED_CODES`), written from the contract's
 //! table of write errors (sync-api.md 14.2), and not the engine's: an
 //! outside check that asked the engine which codes count would drop a code

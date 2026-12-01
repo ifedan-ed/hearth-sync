@@ -89,7 +89,6 @@ impl<S: Store> Engine<S> {
     pub(super) fn start_root(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         self.load_counters()?;
         self.load_refused()?;
-        self.lost_database_marker = self.store.meta(MetaKey::LostDatabaseMounts)?.is_some();
         if !self.root_is_ours(env)? {
             return Ok(true);
         }
@@ -220,7 +219,6 @@ impl<S: Store> Engine<S> {
                 tag.push(Write::PutMeta(MetaKey::Volume, volume));
                 tag.push(Write::PutMeta(MetaKey::LostDatabaseMounts, String::new()));
                 self.commit(tag)?;
-                self.lost_database_marker = true;
                 Ok(true)
             }
             (None, None) => {

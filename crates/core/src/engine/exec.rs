@@ -3375,7 +3375,7 @@ impl<S: Store> Engine<S> {
             // follows its item (E53, a mount the person moved in the web
             // app, whose folder this is; I10).
             if l.kind == Kind::Folder {
-                me.move_path_listings(&from, &to, &mut b)?;
+                me.move_path_listings(&[(from.clone(), to.clone())], &mut b)?;
             }
             // A folder leaving a moving name was not read while it waited
             // there (`scan_folder`): it is read through now.
