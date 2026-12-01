@@ -1,0 +1,22 @@
+# Review 2026-12-01 P2 and P5, the reviewer's probe: a listing
+# `e2ee_required` is true only of a folder at the top of home that Hearth
+# lacks, while the policy stands. Here the policy stands and a top file
+# Hearth holds is locked (423) while Lap edits it: the right listing is
+# `locked`, retried on its timer once the lock is lifted, and the edit reaches Hearth.
+# An engine that listed the file `e2ee_required` (so never retried it)
+# leaves Hearth at c1, which the world's judges find (r-locked-listed-as-e2ee).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web create "f.txt" c1
+settle
+admin e2ee-required on
+admin refuse "f.txt" locked
+"Lap" edit "f.txt" c2
+settle
+admin unrefuse "f.txt"
+wait 3600
+settle
+expect hearth "f.txt" file c2
+expect lists-nothing "Lap"

@@ -270,6 +270,12 @@ pub enum Admin {
     /// encrypted (contract (p)), or no longer does: `POST /sync/folders`
     /// directly in home's root is 403 `e2ee_required` while it stands.
     E2eeRequired(bool),
+    /// The person's effective policy becomes `default` (changelog (q),
+    /// 6.3: end to end unless they turn it off): a value that refuses
+    /// nothing, so a plain top folder is made, and the home feed carries a
+    /// `policy` item saying `default` (review 2026-12-01 P10). Back to
+    /// `off` or on to `required` with `e2ee-required`.
+    E2eeDefault,
     /// sim: a file changed on the storage behind Hearth's back (hash
     /// unknown until `hash-all`).
     BackendChange(String, String),
@@ -415,6 +421,9 @@ pub enum Fault {
     /// sim: the process is killed at the n-th request (half the time
     /// after Hearth acted).
     KillAtRequest(u32),
+    /// sim: the power is cut at the n-th request (half the time after
+    /// Hearth acted): a kill whose death takes what was not durable.
+    PowerCutAtRequest(u32),
     /// sim: 429 at the n-th request.
     Throttle(u32),
     /// sim: 500 at the n-th request, after Hearth acted.
@@ -582,6 +591,7 @@ impl Fault {
             Fault::StoreCut(_) => "store-cut",
             Fault::DbCut(_) => "db-cut",
             Fault::KillAtRequest(_) => "kill-at-request",
+            Fault::PowerCutAtRequest(_) => "power-cut-at-request",
             Fault::Throttle(_) => "throttle",
             Fault::ServerError(_) => "server-error",
             Fault::Unavailable(_) => "unavailable",
@@ -1096,6 +1106,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
             ["mount-move", m, to] => Admin::MountMove((*m).to_owned(), (*to).to_owned()),
             ["e2ee-required", "on"] => Admin::E2eeRequired(true),
             ["e2ee-required", "off"] => Admin::E2eeRequired(false),
+            ["e2ee-default"] => Admin::E2eeDefault,
             ["backend-change", p, c] => Admin::BackendChange((*p).to_owned(), content_token(c)?),
             ["hash-all"] => Admin::HashAll,
             ["backend-edit", p, c] => Admin::BackendEdit((*p).to_owned(), content_token(c)?),
@@ -1137,6 +1148,7 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["store-cut", n] => Fault::StoreCut(num(n)?),
                 ["db-cut", n] => Fault::DbCut(num(n)?),
                 ["kill-at-request", n] => Fault::KillAtRequest(num(n)?),
+                ["power-cut-at-request", n] => Fault::PowerCutAtRequest(num(n)?),
                 ["throttle", n] => Fault::Throttle(num(n)?),
                 ["server-error", n] => Fault::ServerError(num(n)?),
                 ["unavailable", n] => Fault::Unavailable(num(n)?),
@@ -1265,6 +1277,7 @@ pub fn op_text(op: &Op) -> String {
             Admin::E2eeRequired(on) => {
                 format!("admin e2ee-required {}", if *on { "on" } else { "off" })
             }
+            Admin::E2eeDefault => "admin e2ee-default".to_owned(),
             Admin::MountMove(m, to) => format!("admin mount-move {} {}", quote(m), quote(to)),
             Admin::BackendChange(p, c) => format!("admin backend-change {} {c}", quote(p)),
             Admin::HashAll => "admin hash-all".into(),
@@ -1308,6 +1321,7 @@ pub fn op_text(op: &Op) -> String {
                 Fault::StoreCut(n) => format!("fault {d} store-cut {n}"),
                 Fault::DbCut(n) => format!("fault {d} db-cut {n}"),
                 Fault::KillAtRequest(n) => format!("fault {d} kill-at-request {n}"),
+                Fault::PowerCutAtRequest(n) => format!("fault {d} power-cut-at-request {n}"),
                 Fault::Throttle(n) => format!("fault {d} throttle {n}"),
                 Fault::ServerError(n) => format!("fault {d} server-error {n}"),
                 Fault::Unavailable(n) => format!("fault {d} unavailable {n}"),

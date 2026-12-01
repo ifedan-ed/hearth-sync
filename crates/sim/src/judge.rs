@@ -227,6 +227,20 @@ pub struct Witness {
     /// changed in content or place since this device's last confirmation
     /// of a mass change (`mass_change_window`, MQ12).
     changed_since_confirmed: BTreeSet<String>,
+    /// The lead's ruling on R-E2EE-MOVE (review 2026-12-01 P11): the
+    /// synced items this device moved into a top folder refused
+    /// `e2ee_required`, as the last settled point found them waiting, by
+    /// the engine's node: Hearth's entry and its path there. While the item
+    /// still waits, the entry stays exactly where it was on Hearth unless
+    /// somebody else acted on it (`e2ee_moves_kept`).
+    e2ee_waiting: BTreeMap<u64, (u64, String)>,
+    /// Paths (NFC) somebody other than this device's person acted on
+    /// since the last settled point: the web's person and the other
+    /// devices' (`others_acted`); `others_acted_everywhere` for an
+    /// operator's act, which may touch anything.
+    others_acted: BTreeSet<String>,
+    /// An operator's act since the last settled point.
+    others_acted_everywhere: bool,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
     /// rename's target, a retype.
@@ -386,6 +400,18 @@ impl Witness {
         self.changed_since_confirmed.insert(path.nfc().collect());
     }
 
+    /// Somebody other than this device's person (the web, another device)
+    /// acted on the item at this path, or, with `None`, an operator acted
+    /// (`e2ee_moves_kept` then judges nothing of this period).
+    pub fn others_acted(&mut self, path: Option<&str>) {
+        match path {
+            Some(p) => {
+                self.others_acted.insert(p.nfc().collect());
+            }
+            None => self.others_acted_everywhere = true,
+        }
+    }
+
     /// A person's act on the device took the item at this path away
     /// (deleted it, moved or renamed it from there, changed its kind).
     pub fn person_took_away(&mut self, path: &str) {
@@ -426,6 +452,8 @@ impl Witness {
         self.taken_away.clear();
         self.moved_from.clear();
         self.put.clear();
+        self.others_acted.clear();
+        self.others_acted_everywhere = false;
         // The windows of before the settled point were judged there
         // (`settled`); the double fault's allowance ends with them.
         self.lost_after_crash = false;
@@ -1893,6 +1921,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     }
     let (untrue, excused) = listings(w, f, &tree);
     out.extend(untrue);
+    out.extend(e2ee_moves_kept(w, f, &excused));
     out.extend(i8_trees_equal(f, &tree, &excused));
     out.extend(folder_deletes_keep_what_f_keeps(w, f));
     let kind = f.disk.kind();
@@ -2079,6 +2108,11 @@ struct Excused {
     /// which another item of a name clash shares, R42) to the device's
     /// comparison key, for one item under two paths and what is below it.
     renamed: Vec<(String, String)>,
+    /// R-E2EE-MOVE (review P11): Hearth's side only, at Hearth's path (as
+    /// Hearth spells it) and below, and only while the entry there is
+    /// this one: the old place of a synced item the device moved into a
+    /// refused top folder, which Hearth keeps as it is while it waits.
+    hearth_entry: Vec<(String, u64)>,
 }
 
 /// The two paths of a listed node: on the device and on Hearth.
@@ -2164,17 +2198,21 @@ fn listings(
                 // keeps it at its old place, which the comparison leaves
                 // out (with what is below it) exactly while the listing is
                 // true.
+                // Followed by Hearth's entry, not by the path alone (review
+                // P11): only Hearth's side is left out, and only while the
+                // entry at that path is the item's own.
                 if listed_kind == ProblemKind::E2eeRequired
                     && let Some(top) = l.as_ref()
                 {
                     let inside = format!("{top}/");
                     for n in &f.obs.nodes {
                         let (nl, nr) = node_paths(Some(n));
-                        if let (Some(nl), Some(nr)) = (nl, nr)
+                        let entry = n.remote.as_ref().and_then(|v| v.id.0.parse::<u64>().ok());
+                        if let (Some(nl), Some(nr), Some(entry)) = (nl, nr, entry)
                             && nl.starts_with(&inside)
                             && !nr.starts_with(&inside)
                         {
-                            ex.paths.insert(key(kind, &nr));
+                            ex.hearth_entry.push((nr.nfc().collect(), entry));
                         }
                     }
                 }
@@ -2182,6 +2220,68 @@ fn listings(
         }
     }
     (out, ex)
+}
+
+/// The lead's ruling on R-E2EE-MOVE as a world rule (review 2026-12-01
+/// P11): a synced item the device moved into a top folder refused
+/// `e2ee_required` waits with the folder, and Hearth's entry stays
+/// exactly as it is: not deleted, trashed, moved or brought back. Judged
+/// by the entry at each settled point for the items that waited at the
+/// last one and wait still (the engine's node still under a listed top
+/// folder), unless somebody else acted on that place since (the web, an
+/// operator, another device). Then the items waiting now are kept for
+/// the next settled point.
+fn e2ee_moves_kept(w: &mut Witness, f: &SettledFacts<'_>, ex: &Excused) -> Vec<Found> {
+    let mut out = Vec::new();
+    let waiting_now: BTreeMap<u64, (u64, String)> = f
+        .obs
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let (_, nr) = node_paths(Some(n));
+            let nr: String = nr?.nfc().collect();
+            ex.hearth_entry
+                .iter()
+                .find(|(at, _)| *at == nr)
+                .map(|(at, id)| (n.node.0, (*id, at.clone())))
+        })
+        .collect();
+    let still_listed = |node: u64| {
+        f.obs.nodes.iter().any(|n| {
+            n.node.0 == node
+                && n.local_path.as_ref().is_some_and(|lp| {
+                    let lp = lp.display();
+                    f.obs.problems.iter().any(|p| {
+                        p.kind == ProblemKind::E2eeRequired
+                            && lp.starts_with(&format!("{}/", p.path))
+                    })
+                })
+        })
+    };
+    let touched = |at: &str| {
+        w.others_acted_everywhere
+            || w
+                .others_acted
+                .iter()
+                .any(|o| within(at, o) || within(o, at))
+    };
+    for (node, (entry, at)) in &w.e2ee_waiting {
+        if !still_listed(*node) || touched(at) {
+            continue;
+        }
+        let now = f.hearth.path_of(*entry).map(|p| p.nfc().collect::<String>());
+        if now.as_deref() != Some(at.as_str()) {
+            out.push(found(
+                "I8",
+                Some(at.clone()),
+                format!(
+                    "an item moved into a top folder refused e2ee_required waits, and Hearth's entry at its old place is no longer there (now {now:?}): it must stay exactly as it is"
+                ),
+            ));
+        }
+    }
+    w.e2ee_waiting = waiting_now;
+    out
 }
 
 /// What a true listing of a kind excuses below its item.
@@ -2217,9 +2317,6 @@ fn excused_below(k: ProblemKind) -> Below {
         | ProblemKind::MountGone
         | ProblemKind::NotSelected
         | ProblemKind::E2eeUnsupported
-        // Contract (p): the refused top folder is on the device alone,
-        // listed once, with all it holds.
-        | ProblemKind::E2eeRequired
         // A folder on another volume: nothing below it can be moved
         // across either.
         | ProblemKind::OtherVolume
@@ -2235,7 +2332,11 @@ fn excused_below(k: ProblemKind) -> Below {
         // mount's place is left untouched and sends nothing, and the
         // mount is not made there: neither side's subtree is the other's.
         | ProblemKind::MountPlaceTaken => Below::Everything,
-        ProblemKind::ReadOnly
+        // Contract (p), as ruled (review P2): the refused top folder is on
+        // the device alone (a true listing says Hearth lacks it), and it
+        // excuses only its own contents waiting with it there.
+        ProblemKind::E2eeRequired
+        | ProblemKind::ReadOnly
         | ProblemKind::Quota
         | ProblemKind::Infected
         | ProblemKind::ScanUnavailable => Below::DeviceOnly,
@@ -2468,12 +2569,17 @@ fn listing_untrue(
         // end, listed with a reason of its own. True only while the policy
         // stands: once it is lifted (changelog (q)) the folder syncs by the
         // next settled point, and a listing left standing is untrue.
+        // True only of the item itself (review P2, N3): a folder on the
+        // device, directly in home's root, that Hearth lacks (a refused
+        // mkdir makes nothing), while the policy stands there.
         ProblemKind::E2eeRequired => untrue(
-            [Some(&p.path), l.as_ref(), r.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|x| f.hearth.e2ee_refuses(x)),
-            "no encryption policy refuses a folder there",
+            [Some(&p.path), l.as_ref()].into_iter().flatten().any(|x| {
+                let nfc: String = x.nfc().collect();
+                local.get(x) == Some(&None)
+                    && f.hearth.e2ee_refuses(&nfc)
+                    && f.hearth.at_path(&nfc).is_none()
+            }),
+            "no encryption policy refuses a folder there, the item is no folder on the device at the top of home, or Hearth has it",
         ),
         // The device's file system denied the engine the item (a `deny`
         // fault covered it), or held it open for another program
@@ -2752,8 +2858,18 @@ fn i8_trees_equal(
             }
         }
     }
+    let held_entry = |p: &str| {
+        let nfc: String = p.nfc().collect();
+        ex.hearth_entry
+            .iter()
+            .any(|(at, id)| within(&nfc, at) && f.hearth.at_path(at) == Some(*id))
+    };
     for (k, (p, h, _)) in &remote {
-        if covered(&ex.paths, k) || ex.exact.contains(k) || ignored(p, h.is_none()) {
+        if covered(&ex.paths, k)
+            || ex.exact.contains(k)
+            || held_entry(p)
+            || ignored(p, h.is_none())
+        {
             continue;
         }
         match local.get(k) {
@@ -4072,7 +4188,16 @@ mod tests {
     /// given rights, an empty ext4 disk, and an observation listing one
     /// path (no node) with the kind.
     fn listing_found(hearth: &Hearth, path: &str, kind: ProblemKind) -> (Vec<Found>, Excused) {
-        let disk = disk();
+        listing_found_on(&disk(), hearth, path, kind)
+    }
+
+    /// As `listing_found`, on a given disk.
+    fn listing_found_on(
+        disk: &SimDisk,
+        hearth: &Hearth,
+        path: &str,
+        kind: ProblemKind,
+    ) -> (Vec<Found>, Excused) {
         let mut o = obs(&[]);
         o.problems.push(ProblemView {
             node: None,
@@ -4085,7 +4210,7 @@ mod tests {
         let names = BTreeSet::new();
         let f = SettledFacts {
             device: "Lap",
-            disk: &disk,
+            disk,
             obs: &o,
             cfg: &cfg,
             hearth,
@@ -4093,6 +4218,37 @@ mod tests {
         };
         let tree = hearth.person_tree();
         listings(&Witness::default(), &f, &tree)
+    }
+
+    /// Review 2026-12-01 P2: `e2ee_required` is true of a folder on the
+    /// device at the top of home that Hearth lacks, while the policy
+    /// stands; untrue of a file there, of a folder Hearth holds, of a
+    /// folder below the top, and once the policy is lifted. A true one
+    /// excuses the folder and what the device holds below it only.
+    #[test]
+    fn e2ee_required_is_true_only_of_a_top_folder_hearth_lacks() {
+        let mut h = with_share(31);
+        assert!(h.set_e2ee_required(true));
+        assert!(h.web_write("held.txt", b"x".to_vec(), true));
+        assert!(h.set_e2ee_required(false));
+        assert!(h.web_mkdir("Held"));
+        assert!(h.set_e2ee_required(true));
+        let mut d = disk();
+        d.person_mkdir(&p("Secret")).expect("made");
+        d.person_mkdir(&p("Held")).expect("made");
+        d.person_mkdir(&p("Held/in")).expect("made");
+        d.person_write(&p("top.txt"), b"t", 0).expect("written");
+        d.person_write(&p("held.txt"), b"x", 0).expect("written");
+        let e2ee = ProblemKind::E2eeRequired;
+        let (untrue, ex) = listing_found_on(&d, &h, "Secret", e2ee);
+        assert_none(&untrue);
+        assert!(ex.exact.contains("Secret") && ex.device_only_below.contains("Secret"));
+        assert!(!covered(&ex.paths, "Secret/x"), "Hearth's side below is compared");
+        for wrong in ["top.txt", "held.txt", "Held", "Held/in", "Absent"] {
+            assert_eq!(listing_found_on(&d, &h, wrong, e2ee).0.len(), 1, "{wrong}");
+        }
+        assert!(h.set_e2ee_required(false));
+        assert_eq!(listing_found_on(&d, &h, "Secret", e2ee).0.len(), 1, "lifted");
     }
 
     fn with_share(perms: u32) -> Hearth {

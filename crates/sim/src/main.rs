@@ -220,6 +220,10 @@ fn named(args: &[String], model: bool) -> Result<(), Failed> {
     for (name, sc) in &all {
         let r = judged(sc, &cfg, model);
         st.count(&r);
+        // The two judges of the durability boundary, where they differ.
+        for d in &r.disagreements {
+            st.disagreements.push(format!("{name}: {d}"));
+        }
         if r.failed() {
             println!("FAILED {name}: {}\n{}", r.outcome(), r.summary(3));
         }

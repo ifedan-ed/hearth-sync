@@ -256,6 +256,29 @@ fn a_persons_move_put_back_is_found() {
     );
 }
 
+/// Review 2026-12-01 P7: the same rule for a move made in the web app
+/// (N33's own case). The person renames a synced file on the web, and at
+/// the settled point the device and Hearth both have it back at its old
+/// name, so the trees agree. Only the rule on web moves, by Hearth's
+/// entry, sees it.
+#[test]
+fn a_web_move_put_back_is_found() {
+    let sc = scenario("web create \"a.txt\" c1\nsettle\nweb rename \"a.txt\" \"b.txt\"\nsettle\n");
+    let clean = play(&sc, None);
+    assert!(!clean.failed(), "{}", clean.summary(5));
+    let broken = play(
+        &sc,
+        Some(Sabotage::UndoMove("a.txt".into(), "b.txt".into())),
+    );
+    assert!(
+        broken.findings.iter().any(|f| f.guarantee == "I8"
+            && f.judge == Judge::World
+            && f.detail.contains("in the web app")),
+        "{}",
+        broken.summary(5)
+    );
+}
+
 /// R52 for storage outside the primary store (`outside_removals_trashed`):
 /// a synced file of an external mount taken off the disk without going to
 /// the computer's trash is found, though Hearth holds the same bytes in

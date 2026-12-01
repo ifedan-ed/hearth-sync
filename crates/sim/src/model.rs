@@ -84,6 +84,7 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         | Fault::StoreCut(n)
         | Fault::DbCut(n)
         | Fault::KillAtRequest(n)
+        | Fault::PowerCutAtRequest(n)
         | Fault::CrashDbLost(n) => vec![Fault::Crash((*n).max(1))],
         Fault::Throttle(n) | Fault::Unavailable(n) | Fault::Draining(n) => vec![Fault::Drop(*n)],
         Fault::ServerError(n) => vec![Fault::LoseAnswer(*n)],
@@ -128,6 +129,9 @@ fn no_words(op: &Op) -> Option<&'static str> {
         },
         Op::Admin(a) => match a {
             Admin::NewInstance | Admin::NewInstanceEmpty => Some("a rebuilt instance"),
+            // Changelog (q)'s value `default` (review 2026-12-01 P10): the
+            // model's words have `required` and `off` only.
+            Admin::E2eeDefault => Some("the encryption policy `default`"),
             // The model's `restore` makes new epochs; a restore the guard
             // never finds has no word there.
             Admin::RestoreUnseen => Some("a restore the guard never finds"),

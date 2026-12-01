@@ -605,8 +605,10 @@ pub struct Hearth {
     /// encrypted (contract (p)): a plain folder made directly in home's
     /// root through this API is 403 `e2ee_required`. A setting of the
     /// organisation, not of the files, so a restore leaves it as it is.
-    /// Changed through `set_e2ee_required`, which makes the feed's item.
-    pub(crate) e2ee_required: bool,
+    /// Changed through `set_e2ee_policy`, which makes the feed's item.
+    /// `default` refuses nothing (6.3: end to end unless the person turns
+    /// it off; only `required` refuses a plain folder, 9.4).
+    pub(crate) e2ee: E2eePolicy,
     /// Whether the server answers at all (14.1).
     pub service: Service,
     /// Contents removed for good (no trash, no versions kept) since the
@@ -835,7 +837,7 @@ impl Hearth {
             revoked: BTreeMap::new(),
             quota: None,
             left_from: BTreeSet::new(),
-            e2ee_required: false,
+            e2ee: E2eePolicy::Off,
             service: Service::Up,
             gone_for_good: Vec::new(),
             outside_changed: Vec::new(),
@@ -1604,7 +1606,7 @@ impl Hearth {
     #[must_use]
     pub fn e2ee_refuses(&self, path: &str) -> bool {
         let (holder, name) = write::split_last(path);
-        self.e2ee_required
+        self.e2ee_required()
             && holder.is_empty()
             && !name.is_empty()
             && self
@@ -1765,20 +1767,32 @@ impl Hearth {
     /// 6.3); a change that leaves the value as it was makes none. Returns
     /// whether it changed.
     pub fn set_e2ee_required(&mut self, on: bool) -> bool {
-        if self.e2ee_required == on {
-            return false;
-        }
-        self.e2ee_required = on;
-        let seq = self.next_seq(HOME_STORAGE);
-        let value = if on {
+        self.set_e2ee_policy(if on {
             E2eePolicy::Required
         } else {
             E2eePolicy::Off
-        };
+        })
+    }
+
+    /// The person's effective encryption policy becomes `value` (6.3:
+    /// `off`, `default` or `required`); as `set_e2ee_required`.
+    pub fn set_e2ee_policy(&mut self, value: E2eePolicy) -> bool {
+        if self.e2ee == value {
+            return false;
+        }
+        self.e2ee = value.clone();
+        let seq = self.next_seq(HOME_STORAGE);
         if let Some(s) = self.state.storages.get_mut(HOME_STORAGE) {
             s.policies.push((seq, value));
         }
         true
+    }
+
+    /// Whether the policy that stands is `required` (contract (p)): the
+    /// one value that refuses a plain folder at the top of home.
+    #[must_use]
+    pub fn e2ee_required(&self) -> bool {
+        self.e2ee == E2eePolicy::Required
     }
 
     /// Whether `path` is where a share sat that has left the person's

@@ -61,11 +61,17 @@ use hearth_sync_core::tree::{
     ProblemRow, RecoveredRow, Side, SwapMemberRow, TransferRow,
 };
 
+use crate::boundary::Pending;
 use crate::rng::SimRng;
 
-/// The durability boundary seen from the disk and the link: the store's
-/// witness (`MemStore::witness`) and the calls found made across it. One
-/// per device, shared by its disk, its link and the run; the witness is
+/// The durability boundary seen from the disk and the link, by two
+/// judges side by side (review 2026-12-01 P3 and P4): the world's own
+/// (`boundary.rs`, from the simulator's record of the batches waiting and
+/// its own description of each call) and the core's test-kit witness
+/// (`MemStore::witness`, the engine author's encoding of the rule). Each
+/// call is judged by both; what either finds is a breach of its judge,
+/// and a call the two judge differently is a disagreement, reported as
+/// such. One per device, shared by its disk, its link and the run;
 /// attached again when the database is replaced.
 #[derive(Clone, Debug, Default)]
 pub struct BoundaryWatch(Rc<RefCell<WatchState>>);
@@ -74,13 +80,27 @@ pub struct BoundaryWatch(Rc<RefCell<WatchState>>);
 #[derive(Debug, Default)]
 struct WatchState {
     witness: Option<DurabilityWitness>,
-    breaches: Vec<String>,
+    pending: Option<Pending>,
+    found: Crossed,
+}
+
+/// The calls found made across the boundary since the last `take`.
+#[derive(Debug, Default)]
+pub struct Crossed {
+    /// By the world's judge (`boundary.rs`).
+    pub world: Vec<String>,
+    /// By the core's witness.
+    pub witness: Vec<String>,
+    /// Calls the two judged differently.
+    pub disagreements: Vec<String>,
 }
 
 impl BoundaryWatch {
     /// Watches the store `s` from now on.
     pub fn attach(&self, s: &mut SimStore) {
-        self.0.borrow_mut().witness = Some(s.inner.witness());
+        let mut st = self.0.borrow_mut();
+        st.witness = Some(s.inner.witness());
+        st.pending = Some(s.pending.clone());
     }
 
     /// One call of the engine to the disk, described as the boundary's
@@ -101,39 +121,100 @@ impl BoundaryWatch {
             .witness
             .as_ref()
             .is_none_or(|w| w.allows_disk(call, key));
-        if !allowed {
-            self.found(&what());
-        }
+        let depends = self
+            .0
+            .borrow()
+            .pending
+            .as_ref()
+            .and_then(|p| p.disk_depends(call.paths, call.changes, key));
+        self.judged(allowed, depends, what);
     }
 
-    /// One request of the engine to Hearth (`HearthCall`: the entries it
-    /// names with the folders above them, the places it writes at, the
-    /// entry a download reads, whether it changes Hearth, whether it moves
-    /// or removes a folder); as `check_disk`.
-    pub fn check_hearth(&self, call: &HearthCall<'_>, what: impl FnOnce() -> String) {
+    /// One request of the engine to Hearth: `call` as the witness takes
+    /// it (the entries it names with the folders above them, the places it
+    /// writes at, the entry a download reads, whether it changes Hearth,
+    /// whether it moves or removes a folder) and `mine` as the world's
+    /// judge takes it; as `check_disk`.
+    pub fn check_hearth(
+        &self,
+        call: &HearthCall<'_>,
+        mine: &RequestSeen<'_>,
+        what: impl FnOnce() -> String,
+    ) {
         let allowed = self
             .0
             .borrow()
             .witness
             .as_ref()
             .is_none_or(|w| w.allows_hearth(call));
-        if !allowed {
-            self.found(&what());
+        let depends = self.0.borrow().pending.as_ref().and_then(|p| {
+            p.hearth_depends(
+                mine.ids,
+                call.places,
+                mine.sessions,
+                call.changes,
+                mine.ack,
+                mine.unknown,
+                mine.above,
+            )
+        });
+        self.judged(allowed, depends, what);
+    }
+
+    /// Records the two verdicts on one call: a breach for each judge that
+    /// found one, and a disagreement when they differ.
+    fn judged(
+        &self,
+        witness_allows: bool,
+        world_finds: Option<String>,
+        what: impl FnOnce() -> String,
+    ) {
+        if witness_allows && world_finds.is_none() {
+            return;
+        }
+        let what = what();
+        let mut st = self.0.borrow_mut();
+        if !witness_allows {
+            st.found.witness.push(format!(
+                "{what} while a batch it may depend on was not yet durable (the durability boundary, by the core's witness)"
+            ));
+        }
+        if let Some(row) = &world_finds {
+            st.found.world.push(format!(
+                "{what} while a row its recovery depends on was not yet durable ({row}; the durability boundary, by the world's judge)"
+            ));
+        }
+        if witness_allows != world_finds.is_none() {
+            let (yes, no) = if witness_allows {
+                ("the world's judge", "the core's witness")
+            } else {
+                ("the core's witness", "the world's judge")
+            };
+            st.found.disagreements.push(format!(
+                "durability boundary: {yes} finds {what} across it, {no} does not"
+            ));
         }
     }
 
-    /// Records a call made across the boundary.
-    fn found(&self, what: &str) {
-        self.0.borrow_mut().breaches.push(format!(
-            "{what} while a batch it may depend on was not yet durable (the durability boundary)"
-        ));
-    }
-
-    /// The breaches found since the last call.
+    /// What was found since the last call.
     #[must_use]
-    pub fn take(&self) -> Vec<String> {
-        std::mem::take(&mut self.0.borrow_mut().breaches)
+    pub fn take(&self) -> Crossed {
+        std::mem::take(&mut self.0.borrow_mut().found)
     }
+}
+
+/// A request as the world's judge of the boundary takes it (`boundary.rs`).
+pub struct RequestSeen<'a> {
+    /// The entries it names directly.
+    pub ids: &'a [RemoteId],
+    /// The upload sessions it names.
+    pub sessions: &'a [String],
+    /// It acknowledges the feed.
+    pub ack: bool,
+    /// It names a session the simulator never saw start.
+    pub unknown: bool,
+    /// An entry with every folder above it on Hearth now.
+    pub above: &'a dyn Fn(&RemoteId) -> Vec<RemoteId>,
 }
 
 /// The in-memory store with a kill switch.
@@ -148,6 +229,9 @@ pub struct SimStore {
     cut_in: Option<u32>,
     /// The cut of `cut_in` happened and the run has not yet played it.
     cut_fired: bool,
+    /// The simulator's own record of the batches not yet durable, for the
+    /// world's judge of the boundary (`boundary.rs`).
+    pending: Pending,
 }
 
 impl SimStore {
@@ -159,6 +243,7 @@ impl SimStore {
             commits: 0,
             cut_in: None,
             cut_fired: false,
+            pending: Pending::default(),
         }
     }
 
@@ -193,6 +278,7 @@ impl SimStore {
         // `usize` to `u64` and back: a count of batches in memory fits both.
         let keep = usize::try_from(rng.range(0, waiting as u64)).unwrap_or(waiting);
         let lost = self.inner.lose_unsynced(keep);
+        self.pending.cut(keep);
         (
             format!("database: of {waiting} batches not yet durable {keep} kept, {lost} lost"),
             lost,
@@ -326,6 +412,7 @@ impl Store for SimStore {
             return Err(StoreError::Injected);
         }
         self.inner.apply(batch)?;
+        self.pending.flushed();
         self.commits += 1;
         Ok(())
     }
@@ -333,8 +420,11 @@ impl Store for SimStore {
         if self.dead.get() {
             return Err(StoreError::Injected);
         }
-        self.inner.apply_unsynced(batch)?;
+        let before = Pending::touches(&self.inner, &batch);
+        self.inner.apply_unsynced(batch.clone())?;
+        let after = Pending::touches(&self.inner, &batch);
         self.commits += 1;
+        self.pending.record(self.commits, before, after);
         if let Some(n) = self.cut_in.as_mut() {
             *n -= 1;
             if *n == 0 {
@@ -351,7 +441,9 @@ impl Store for SimStore {
         if self.dead.get() {
             return Err(StoreError::Injected);
         }
-        self.inner.sync()
+        self.inner.sync()?;
+        self.pending.flushed();
+        Ok(())
     }
     fn fail_writes_after(&mut self, n: Option<usize>) {
         self.inner.fail_writes_after(n);
