@@ -180,6 +180,12 @@ pub struct FakeFs {
     /// read of one of them, or of anything below, is refused `InUse`, as
     /// are its renames and exchanges, until it is taken out again.
     pub locked: Vec<LocalPath>,
+    /// Whether a file held open (`in_use`, `locked`) also pins every folder
+    /// above it: a rename or exchange of such a folder is refused `InUse`,
+    /// as NTFS refuses it with a sharing violation (a file opened without
+    /// `FILE_SHARE_DELETE`). Set by `new` for a volume with Windows' rules;
+    /// other systems move a folder whatever is open in it.
+    pub open_files_pin_folders: bool,
     /// Whether the volume reports birth times (`Meta::birth_ns`): true,
     /// as on the usual systems; false for one that keeps none, where the
     /// engine falls back to the known-child test (3.4 rule 3).
@@ -244,6 +250,7 @@ impl FakeFs {
             read_only: Vec::new(),
             in_use: Vec::new(),
             locked: Vec::new(),
+            open_files_pin_folders: rules.windows_names,
             birth_times: true,
             unflushed: Vec::new(),
             trash: Vec::new(),
@@ -461,6 +468,23 @@ impl FakeFs {
             .iter()
             .chain(&self.locked)
             .any(|d| path.0.starts_with(&d.0))
+        {
+            return Err(FsError::InUse);
+        }
+        Ok(())
+    }
+
+    /// `check_in_use` for a rename or an exchange of `path`: also refused
+    /// when a file held open lies below it and open files pin their
+    /// folders (`open_files_pin_folders`, NTFS).
+    fn check_move_in_use(&self, path: &LocalPath) -> FsResult<()> {
+        self.check_in_use(path)?;
+        if self.open_files_pin_folders
+            && self
+                .in_use
+                .iter()
+                .chain(&self.locked)
+                .any(|d| d.0.starts_with(&path.0))
         {
             return Err(FsError::InUse);
         }
@@ -1054,7 +1078,7 @@ impl Fs for FakeFs {
         self.check_fault("rename_noreplace")?;
         self.check_writable(from)?;
         self.check_writable(to)?;
-        self.check_in_use(from)?;
+        self.check_move_in_use(from)?;
         self.check_same_volume(from, to)?;
         let (fp, fname) = self.parent_of(from)?;
         let (real, i) = self.lookup(fp, &fname).ok_or(FsError::NotFound)?;
@@ -1106,8 +1130,8 @@ impl Fs for FakeFs {
         self.check_fault("exchange")?;
         self.check_writable(a)?;
         self.check_writable(b)?;
-        self.check_in_use(a)?;
-        self.check_in_use(b)?;
+        self.check_move_in_use(a)?;
+        self.check_move_in_use(b)?;
         self.check_same_volume(a, b)?;
         let (ap, an) = self.parent_of(a)?;
         let (bp, bn) = self.parent_of(b)?;

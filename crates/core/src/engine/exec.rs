@@ -201,8 +201,18 @@ impl Fail {
         f
     }
 
+    /// Reads the folder `n` before the node is planned again: the step
+    /// failed in a way that may mean the disk is not as the tree says.
+    /// Not after an in-use refusal: the disk then refused the step whole,
+    /// and moved nothing to learn about. A read of the folder is also a
+    /// hint that tries an item listed in use again at once (3.10), so a
+    /// read asked for here tried the refused step again at every pass, for
+    /// ever: a folder holding a file open on NTFS, whose move the disk
+    /// refused (the lead's ruling of 2026-12-01; `tests::in_use`).
     fn rescan(mut self, n: Option<NodeId>) -> Fail {
-        self.rescan.extend(n);
+        if !self.in_use {
+            self.rescan.extend(n);
+        }
         self
     }
 }
