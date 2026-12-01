@@ -10,14 +10,20 @@ decision table and conflict copies; 3.7, putting a file in place and
 taking one away; 3.8, names; 3.10, errors and the slow timer; 3.11, the
 guards; 3.14, the ignore rules; 3.17, the rulings R1 to R53; 7.2 and
 7.3, the tests; 4.3, mounts) and the contract (docs/sync-api.md,
-version 1 through changelog (q): sections 4, 5, 6.6, 6.7, 6.8, 8, 9,
+version 1 through changelog (r): sections 4, 5, 6.6, 6.7, 6.8, 8, 9,
 13, 14, 17). Built against the Hearth repository's main: the plan at
 51f503fc, with 3.4 rule 3 at 517c4d97, R1's quiet day at 6ed0732a, 3.10's
 file in use at c609e721 and 4.3's moves between mounts at 79c1a8ac; the
 contract through (m) at 8cf3ad8e (R52 as Maintainer decided it, and the
 points of section 12, answer 8, that he confirmed there), (n)'s mount
 kinds, (o) at f6fb4f35 (a mount's name; numbered places; a mount's
-change of path), (p) at 4a7f1208 (`e2ee_required`) and (q) at cf74324b (the feed's policy item). `CONTRACT`
+change of path), (p) at 4a7f1208 (`e2ee_required`), (q) at cf74324b (the feed's policy
+item) and (r) at 48b8c555 (the restored name's form, `<stem> (restored
+YYYY-MM-DD HH.MM)<ext>`, and a second clash refused 409 `exists`). No
+checker and no part of the stand-in relies on the restored name: a
+restore from the trash is a door of the web API only, and the scenario
+format has no word for it (docs/model-needs.md says what a runner that
+adds one needs). `CONTRACT`
 still names the older pin until the engine and the simulated server
 build these. The lead's
 rulings are in their own words below ("Rulings of the lead").

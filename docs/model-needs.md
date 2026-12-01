@@ -377,3 +377,16 @@ section 4 suggests it): the model depends on no crate of the workspace,
 so that its judgement stays independent of the engine's. The simulator
 may run both and report both; a guarantee one side finds broken and the
 other does not is a bug in one of the two checkers.
+
+## A restore from the trash (contract (r), Hearth main 48b8c555)
+
+The scenario format has no word for a web restore from the trash, so no
+trace the model judges holds one, and nothing in the model relies on
+the restored name. A runner that adds one needs a scenario word for it
+(the entry restored, by its path in the trash) first; the model then
+accepts, as a name nobody typed, exactly `<stem> (restored YYYY-MM-DD
+HH.MM)<ext>` for that entry where its own name was held (sync-api 4: the
+extension split for files only, from the last dot when it is not the
+first character; the minute in the server's local time), and a second
+clash refused 409 `exists` with nothing changed. Today such a name is
+reported by the I10 rule on invented names (R15).
