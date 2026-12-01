@@ -212,11 +212,16 @@ From docs/sync-api.md:
   person's home root is 403 `e2ee_required` and makes nothing; a folder
   inside another, at a share's top, or moved to the top (9.5) is not
   refused (`Hearth::e2ee_required`, `hearth::tests::e2ee_required_*`).
-  The web refuses its own plain top folder alike. The listing judge
-  takes `e2ee_required` there as true while the policy stands
-  (`Hearth::e2ee_refuses`), and any listing below such a folder as
-  untrue (it is listed once, as the folder); the model has no words for
-  it.
+  The web refuses its own plain top folder alike: the lead's ruling,
+  from Hearth's O4 (2c34aab2), which refuses a plain top folder by the
+  web, WebDAV and this API alike (the contract names this API and
+  WebDAV). The listing judge takes `e2ee_required` as true only of a
+  folder on the device at the top of home that Hearth lacks, while the
+  policy stands (review P2), and any listing below such a folder as
+  untrue (it is listed once, as the folder). `admin e2ee-default` sets
+  the value `default` (6.3), which refuses nothing and makes its own
+  item (review P10); the model has no words for `default`, so those
+  runs are judged by the world and the engine.
 - The policy's feed item (contract (q), Hearth cf74324b, 6.3 and 6.6
   rule 10): whenever `admin e2ee-required` changes the value, the home
   storage's feed gets `{"policy": {"seq", "e2ee"}}` at its next number,
@@ -239,12 +244,20 @@ From docs/sync-api.md:
   as `details.entry`, and the web's doors refuse it too
   (`Hearth::name_holder`); names compare in NFC. An arriving share takes
   the first free numbered name ("Team (2)"); a mount found on a home
-  entry's name is moved to one at Hearth's start. A web restore from
-  the trash onto a mount's name takes its "restored" name beside the
-  mount ("Team (restored)", then "Team (restored 2)"; the contract names
-  the rule, not the form, so the engine may depend on no form), its own id
-  and all it held kept (`Hearth::restored_name`); onto an entry's name it
-  is refused, as before (o).
+  entry's name is moved to one at Hearth's start. A move with `replace`
+  onto a mount's name is 409 `exists` naming the mount's root, as any
+  move there (o), not 412 (review P10). A web restore from the trash
+  whose own name is held, by an entry or a mount, takes its restored name
+  in the same folder (contract (r), Hearth 48b8c555, section 4):
+  `<stem> (restored YYYY-MM-DD HH.MM)<ext>`, the extension split for
+  files only, from a last dot that is not the first character; if that
+  name is held too it is refused 409 `exists` and changes nothing
+  (`Hearth::web_restore`, `restored_name`). The minute is written in
+  UTC, the zone of the coming (s); the world's clock makes it the same
+  every run. A restore whose folder is gone is not simulated (the web
+  refuses it here; (r) makes the folders again). `details.entry` is
+  always given on a mount's 409: one person in the world, who may read
+  every mount's root.
 - Moves of the sync API into or out of it answer 409 `cross_storage`
   (9.5), and so does any copy touching it (9.6). The web app's own move
   across the edge is Hearth's copy with new ids and a removal (6.10:
@@ -315,14 +328,33 @@ caught by what the next start finds: a record of what it did on the disk
 or Hearth gone, judged by I1, I2, I3 and I11 as any other.
 
 The boundary itself is judged at every call, cut or not
-(`BoundaryWatch`), by the lead's rule on grouping: a call is made with
-its own intent rows and every row its recovery reads durable. The
-simulator describes each call from its own disk and Hearth (the paths
-it names, compared as the volume compares names; the entries with every
-folder above them and the places a request writes at; whether it
-changes something; whether it moves or removes a folder) and asks the
-store's witness (`MemStore::witness`, which reads only the store's
-rows). A call made across the boundary is the world's I11.
+(`BoundaryWatch`), by the lead's rule on grouping: one flush may cover a
+group of outside calls only when each call's own intent row, and
+anything its recovery depends on, is durable before that call. Two
+judges ask it side by side (review 2026-12-01 P3, P4):
+
+- The world's own (`boundary.rs`), written from the rule alone: the
+  store wrapper records what each unsynced batch wrote (every row named,
+  read against the store before and after the batch), and the simulator
+  describes each call from its own disk and Hearth. A call that changes
+  the outside depends on every waiting row about an item at a place it
+  names, above one or below one; an operation's rows are read whole (its
+  node, where it goes, every member of a swap with both places, its
+  transfer's temporary file and session); a mount's row binds a call at
+  its place and an acknowledgement of the feed; any other value of the
+  root binds every changing call. Not depended on: a read, progress
+  rows (a transfer row whose file and session a durable row names, an
+  operation row changing only its attempt or retry time), the planner's
+  bookkeeping (dirty marks, waits, listings, counts, problems), id
+  counters. A breach is the world's I11.
+- The core's test-kit witness (`MemStore::witness`), the engine author's
+  encoding of the same rule. A breach is I11 by the engine's judge.
+
+A call the two judge differently is a disagreement, printed with the
+set's (`JUDGES DISAGREE`) and counted by `--disagreements-at-most`.
+`not-durable-before-outside` with the witness silenced
+(`not-durable-witness-off` in tools/mutants.py) is caught by the world's
+judge alone.
 
 A cut at a disk call meets the window between a commit and its `sync`
 only where the engine broke the boundary, so `fault db-cut <n>` cuts the
@@ -331,8 +363,14 @@ then loses a random suffix of what waits (at least the last batch may
 go). The generator draws it for half of its database faults, from a
 stream of its own (generate.rs). The family `world/db-cut/after-commit-<n>`
 cuts a settle that downloads, uploads, edits, renames and deletes at
-each of its first commits and asks that every content end where the
-people put it. The sets print how many cuts took batches, in how many
+each of its first 20 commits and asks that every content end where the
+people put it. `fault power-cut-at-request <n>` cuts the power at the
+n-th request, half the time after Hearth acted (review P8: the moment
+Hearth has acted and the batch before may not yet be durable, which a
+kill, keeping every batch, never meets); the family
+`world/power-cut-at-request/request-<n>` cuts the same settle at each of
+its first 24 requests, and the generator draws it for half its deaths
+at a request. The sets print how many cuts took batches, in how many
 runs.
 
 ## Not simulated, or not yet
@@ -510,7 +548,33 @@ item by item (I1 and I2 guard the bytes; the model checks the item). R24
 operation's number, against the operations of the observation.
 
 A finding by the model that the others do not make, or the reverse, is
-reported with the set (`JUDGES DISAGREE`).
+reported with the set (`JUDGES DISAGREE`), and so is a call the two
+judges of the durability boundary judge differently.
+
+Where each judge lives (review P12): `judge.rs` (the settled point's
+and every step's world rules, listings, I1, I2, I8, I9, I10, F, edge,
+R52); `run.rs` (a person's move undone, on a device and in the web app;
+I7's settle bound and quiet steps; the pause); `link.rs` (I3, I5's
+announcements, rule 10's retries); `store.rs` and `boundary.rs` (I11's
+boundary, both judges).
+
+Since review 2026-12-01:
+
+- `e2ee_required` (P2) is true only of a folder on the device directly
+  in home's root that Hearth lacks, while the policy `required` stands;
+  it excuses that folder and what the device holds below it only.
+- R-E2EE-MOVE (P11): a synced item the device moved into a refused top
+  folder excuses Hearth's side at its old place only, and only while
+  the entry there is the item's own (by entry id); a world rule holds
+  that entry where it was while the item waits, unless somebody else
+  acted there.
+- Web moves (P7): an entry the person moved in the web app since the
+  last settled point is not back at its old place on Hearth at the next,
+  by entry, unless a device's move, delete or retype or an operator's
+  act may have moved it.
+- Rule 10's retries (P9): a `policy` item or a later listing of home
+  allows each held folder one send; allowances never add up, and lapse
+  at the engine's next long wait.
 
 ## Scenarios
 
@@ -526,6 +590,8 @@ words, which the model does not know:
     admin e2ee-required on|off              the organisation requires new top
                                             folders end to end encrypted
                                             (contract (p)), or no longer does
+    admin e2ee-default                      the policy value `default` (6.3):
+                                            refuses nothing
     admin backend-change <path> <content>
     admin hash-all
     fault "<device>" power-cut <n>          at the n-th disk call
@@ -535,6 +601,9 @@ words, which the model does not know:
                                             (`apply_unsynced`), before the next
                                             `sync` or call to the outside
     fault "<device>" kill-at-request <n>
+    fault "<device>" power-cut-at-request <n>
+                                            the power cut at the n-th request,
+                                            half the time after Hearth acted
     fault "<device>" throttle|server-error|unavailable|duplicate <n>
     fault "<device>" bitrot <n>             the n-th local read
     fault "<device>" in-use <path>
@@ -732,6 +801,11 @@ scenarios.
     ci/cargo.sh run -p hearth-sync-sim --features model --release -- seeds 17 --model --from-model --tail 30
     ci/cargo.sh run -p hearth-sync-sim --features model --release -- determinism --count 50 --model
     tools/mutants.py                         the mutation check
+
+A readiness claim runs the quick set twice: seeds 0 to 199 against its
+list, and a fresh range of at least 400 that the branch was never run on
+(`quick --model --first <n> --count 400`), with every failure classed
+(review 2026-12-01 P1: seeds tuned against for a week say little).
 
 The sets and their budgets:
 

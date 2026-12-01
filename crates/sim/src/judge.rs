@@ -241,6 +241,14 @@ pub struct Witness {
     others_acted: BTreeSet<String>,
     /// An operator's act since the last settled point.
     others_acted_everywhere: bool,
+    /// Paths (NFC) this device's person took away (deleted, moved from,
+    /// retyped) since the device's history last began: kept across
+    /// settled points, dropped with the history (a lost database, a
+    /// replaced root confirmed: R5, I12), when something is put back
+    /// there. What `MountRootMissing` stands on: a mount's folder the
+    /// person removed, which the device holds as synced and leaves
+    /// removed (the lead's ruling after E56).
+    removed_since_history: BTreeSet<String>,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
     /// rename's target, a retype.
@@ -359,6 +367,7 @@ impl Witness {
             // The person's yes to an outside mount was in the database:
             // the new one asks again (4, `prompt: ask`).
             self.allowed_mounts.clear();
+            self.removed_since_history.clear();
         } else {
             self.crashed = true;
         }
@@ -400,6 +409,12 @@ impl Witness {
         self.changed_since_confirmed.insert(path.nfc().collect());
     }
 
+    /// The device's history began again (R5's replaced root confirmed):
+    /// what its person removed before is no longer known to it.
+    pub fn history_dropped(&mut self) {
+        self.removed_since_history.clear();
+    }
+
     /// Somebody other than this device's person (the web, another device)
     /// acted on the item at this path, or, with `None`, an operator acted
     /// (`e2ee_moves_kept` then judges nothing of this period).
@@ -415,12 +430,15 @@ impl Witness {
     /// A person's act on the device took the item at this path away
     /// (deleted it, moved or renamed it from there, changed its kind).
     pub fn person_took_away(&mut self, path: &str) {
+        self.removed_since_history.insert(path.nfc().collect());
         self.taken_away.insert(path.nfc().collect());
     }
 
     /// A person's act on the device put an item at this path.
     pub fn person_put(&mut self, path: &str) {
-        self.put.insert(path.nfc().collect());
+        let nfc: String = path.nfc().collect();
+        self.removed_since_history.remove(&nfc);
+        self.put.insert(nfc);
     }
 
     /// A person's move or rename on the device took the item at this
@@ -2622,10 +2640,24 @@ fn listing_untrue(
                 .is_some_and(|x| f.disk.is_symlink_text(x)),
             "no symbolic link is there",
         ),
-        ProblemKind::MountRootMissing => untrue(
-            !local.contains_key(&any_path) && tree.contains_key(&any_path),
-            "the mount's folder is on the disk, or the mount is not on Hearth",
-        ),
+        // True only where the device has a reason to leave the folder
+        // removed: its person took it away (or a folder above it) while
+        // the device's history held it as synced, and nothing put it back.
+        // After a lost database or a confirmed replaced root (I12, R5) the
+        // device has no such history and makes the folder again (the
+        // lead's ruling after E56).
+        ProblemKind::MountRootMissing => {
+            let nfc: String = any_path.nfc().collect();
+            untrue(
+                !local.contains_key(&any_path)
+                    && tree.contains_key(&any_path)
+                    && w
+                        .removed_since_history
+                        .iter()
+                        .any(|r| within(&nfc, r)),
+                "the mount's folder is on the disk, the mount is not on Hearth, or the device's person did not remove it since its history began",
+            )
+        }
         // R6: a mount that left; its folder stays and is listed once, as
         // the folder: an item below it is not a mount that left (review
         // N3).
@@ -4198,6 +4230,17 @@ mod tests {
         path: &str,
         kind: ProblemKind,
     ) -> (Vec<Found>, Excused) {
+        listing_found_with(&Witness::default(), disk, hearth, path, kind)
+    }
+
+    /// As `listing_found_on`, with what the witness knows.
+    fn listing_found_with(
+        w: &Witness,
+        disk: &SimDisk,
+        hearth: &Hearth,
+        path: &str,
+        kind: ProblemKind,
+    ) -> (Vec<Found>, Excused) {
         let mut o = obs(&[]);
         o.problems.push(ProblemView {
             node: None,
@@ -4217,7 +4260,28 @@ mod tests {
             person_names: &names,
         };
         let tree = hearth.person_tree();
-        listings(&Witness::default(), &f, &tree)
+        listings(w, &f, &tree)
+    }
+
+    /// The lead's ruling after E56: `MountRootMissing` is true only where
+    /// the device's person removed the mount's folder while the device's
+    /// history held it; not where it is merely missing, and not once that
+    /// history is dropped (a confirmed replaced root, R5) or the folder is
+    /// put back.
+    #[test]
+    fn mount_root_missing_is_true_only_of_a_folder_the_person_removed() {
+        let h = with_share(31);
+        let d = disk();
+        let missing = ProblemKind::MountRootMissing;
+        let mut w = Witness::default();
+        assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "merely missing");
+        w.person_took_away("Team");
+        assert_none(&listing_found_with(&w, &d, &h, "Team", missing).0);
+        w.history_dropped();
+        assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "after R5");
+        w.person_took_away("Team");
+        w.person_put("Team");
+        assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "put back");
     }
 
     /// Review 2026-12-01 P2: `e2ee_required` is true of a folder on the
