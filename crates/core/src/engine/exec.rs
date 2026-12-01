@@ -934,8 +934,7 @@ impl<S: Store> Engine<S> {
         let held_now = self.rec(op.node)?.and_then(|r| r.remote).map(|r| r.id);
         if held_now.as_ref() != Some(&id) {
             self.refused.remove(&op.node);
-            self.runtime.remove(&op.id);
-            self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)])?;
+            self.drop_planned_op(op)?;
             return Ok(false);
         }
         let info = match self.outside(env)?.remote.entry(&id) {
@@ -970,9 +969,22 @@ impl<S: Store> Engine<S> {
             }
             return Ok(true);
         }
-        self.runtime.remove(&op.id);
-        self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)])?;
+        self.drop_planned_op(op)?;
         Ok(false)
+    }
+
+    /// Drops an operation still `Planned` (nothing of it was done on
+    /// either side) and plans again every node it had in flight. A
+    /// `SwapRemote` holds every member of its circle (R53): marking its
+    /// own node alone left the other members unplanned until something
+    /// else marked them, and the circle did not settle (I7; review
+    /// 2026-12-01 delta, H5).
+    fn drop_planned_op(&mut self, op: &OpRow) -> EngineResult<()> {
+        let members = self.nodes_in_flight(std::slice::from_ref(op))?;
+        self.runtime.remove(&op.id);
+        let mut b = vec![Write::DelOp(op.id)];
+        b.extend(members.into_iter().map(Write::MarkDirty));
+        self.commit(b)
     }
 
     /// A transfer of `what` whose bytes failed their hash check (I5 holds:

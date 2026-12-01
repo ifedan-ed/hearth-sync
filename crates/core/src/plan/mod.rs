@@ -52,6 +52,16 @@
 //! known hash, so nothing of the person's ever goes into a mount; and a
 //! mount's place is its exact name, so a case twin of it here is R42's
 //! clash (Q2).
+//!
+//! A folder kept on the device only for ignored items it holds (R44) never
+//! blocks a folder of Hearth's that comes to its name: one Hearth made
+//! there, or (R44 widened, the lead's ruling of 2026-11-30) a synced
+//! folder Hearth moved onto it. The kept folder becomes that folder, and
+//! Hearth's contents come into it by the creation rows. A moved folder's
+//! old place on the device passes to a node of its own with the base and
+//! no entry, so it reads as deleted on Hearth and goes once empty
+//! (`leave_old_place`); nothing of it is made on Hearth, and nothing the
+//! device changed in it is lost.
 
 pub mod table;
 

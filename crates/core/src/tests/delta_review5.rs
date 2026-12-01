@@ -22,6 +22,7 @@ use super::delta_review::{at_each_offset, in_flight, small_steps};
 use super::*;
 use crate::engine::{Event, StepOutcome};
 use crate::names::LocalPath;
+use crate::store::Store;
 use crate::tree::ProblemKind;
 
 fn listings(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
@@ -445,4 +446,65 @@ fn review5_h1_a_listing_inside_a_removed_folder_goes() {
     settle(&mut w, &mut e);
     assert_eq!(listings(&e), Vec::new());
     assert_converged(&w, &e);
+}
+
+/// Whether the journal holds a planned operation of this kind.
+fn planned(e: &Engine<MemStore>, kind: crate::tree::OpKind) -> bool {
+    e.store()
+        .ops()
+        .expect("ok")
+        .iter()
+        .any(|o| o.kind == kind && o.state == crate::tree::OpState::Planned)
+}
+
+/// H5: a hold of E23 read back at a start names no request, so it holds
+/// any operation of its node, a circle's among them. Here the person
+/// edits `a.txt`, its replace is refused 412, and the engine stops; then
+/// the person swaps the names `a.txt` and `b.txt`, and the web moves
+/// Hearth's `a.txt` to `c.txt` after the swap was planned. The read before
+/// the circle goes out finds the entry moved and drops the operation:
+/// every member of the circle is planned again, and the run settles, `b`
+/// going to the name `a.txt` that is free on Hearth now (I7). Before, only
+/// the operation's own node was planned again, and `b.txt` stayed where
+/// it was on Hearth for good.
+#[test]
+fn review5_h5_a_circle_dropped_by_a_hold_is_planned_again_whole() {
+    let mut dropped = 0;
+    for seed in 9530..9540 {
+        let (mut w, mut e) = synced(
+            seed,
+            VolumeRules::LINUX,
+            &[(&["a.txt"], b"a"), (&["b.txt"], b"b")],
+        );
+        w.fs.write(&["a.txt"], b"a edited here");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        w.remote.faults.push_back(crate::testkit::Fault::RefuseRequest(
+            "replace_content".into(),
+            412,
+            "precondition".into(),
+        ));
+        let from = w.remote.log.len();
+        super::delta_review::step_until_sent(&mut w, &mut e, from, "replace_content", 1);
+        let mut e = super::delta_review::restart(e);
+        w.fs.rename(&["a.txt"], &["t"]);
+        w.fs.rename(&["b.txt"], &["a.txt"]);
+        w.fs.rename(&["t"], &["b.txt"]);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        let mut steps = 0;
+        while !planned(&e, crate::tree::OpKind::SwapRemote) {
+            steps += 1;
+            if steps > 200 || step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                break;
+            }
+        }
+        if !planned(&e, crate::tree::OpKind::SwapRemote) {
+            continue;
+        }
+        dropped += 1;
+        w.remote.client_move(&["a.txt"], &["c.txt"]);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_nothing_lost(&w, &[b"a edited here", b"b"]);
+    }
+    assert!(dropped > 0, "no circle was planned");
 }
