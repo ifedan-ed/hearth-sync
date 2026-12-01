@@ -357,9 +357,9 @@ fn taken_places<'f>(facts: &Facts<'f>) -> Vec<(String, &'f String)> {
 ///
 /// - I7, at every create a device sends at a path Hearth refused it
 ///   `e2ee_required`: it is a retry one of those items allows, at most
-///   one per item, unless its person acted at or inside the folder since
-///   (a folder deleted and made again, or moved away and back, is a new
-///   folder, and its create is new).
+///   one per item, unless its person acted at the folder or above it
+///   since (a folder deleted and made again, or moved away and back, is a
+///   new folder, and its create is new); an act inside it is no such act.
 /// - I10, at every settled point: a folder so refused that is still on
 ///   the disk with nothing of that name on Hearth is listed
 ///   `e2ee_required` on the device, once, as the folder (the
@@ -408,13 +408,21 @@ pub fn check_e2ee_refusals(trace: &Trace) -> Vec<Violation> {
             applied: true,
         } = &step.event
         {
-            let touched: Vec<String> = act_paths(act).iter().map(|p| nfc_path(p)).collect();
-            refused.retain(|(dev, path), _| {
-                dev != d
-                    || !touched
-                        .iter()
-                        .any(|t| is_within(t, path) || is_within(path, t))
-            });
+            // Only an act at the folder or above it makes it a new
+            // folder (deleted and made again, moved away and back); an
+            // act inside it (a new file, an edit, a copy out) leaves the
+            // same folder, refused, and allows no retry: "Nothing else
+            // retries these items" (6.6 rule 10; the fourth review's
+            // finding 3, probes E and E2: an engine that retried at every
+            // change inside passed).
+            // (A copy leaves its source as it was: only its target can
+            // make a folder anew.)
+            let touched: Vec<String> = match act {
+                Act::Copy { to, .. } => vec![nfc_path(to)],
+                _ => act_paths(act).iter().map(|p| nfc_path(p)).collect(),
+            };
+            refused
+                .retain(|(dev, path), _| dev != d || !touched.iter().any(|t| is_within(path, t)));
         }
         let Some((dev, r)) = request(&step.event) else {
             continue;
@@ -4163,20 +4171,6 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
     out
 }
 
-/// The lead's ruling E35: one listing per item names the item and its
-/// reason. A `no_trash` listing on a device item explains both sides of
-/// a replace that waits (sync.md 3.7, R52: "A replace there: the old
-/// content stays, the new one waits"): the device's old content staying,
-/// and Hearth's new content of that same entry not yet held, both until
-/// the person's Remove. The item is Hearth's entry (R50): Hearth's item
-/// at `path` is explained when its entry's synced row stands where a
-/// device item listed `no_trash` stands for (`Listings::to_hearth`), at
-/// its present place or at one its person moved it from
-/// (`History::earlier_places`, as the listing's own rule reads it: seed
-/// 7525). A listing on another item explains nothing here, also not one
-/// on a device item at the same path that stands for an entry Hearth no
-/// longer has (a delete that waits; a new entry of that name is another
-/// item).
 /// For [`check_i8`]: whether Hearth's item at `path` needs no counterpart
 /// on device `name`: outside sync, listed, waiting for a Remove (R52), or
 /// the old place of an item waiting in a folder kept whole (R-E2EE-MOVE,
@@ -4249,6 +4243,20 @@ fn moved_into_held_folder(
         })
 }
 
+/// The lead's ruling E35: one listing per item names the item and its
+/// reason. A `no_trash` listing on a device item explains both sides of
+/// a replace that waits (sync.md 3.7, R52: "A replace there: the old
+/// content stays, the new one waits"): the device's old content staying,
+/// and Hearth's new content of that same entry not yet held, both until
+/// the person's Remove. The item is Hearth's entry (R50): Hearth's item
+/// at `path` is explained when its entry's synced row stands where a
+/// device item listed `no_trash` stands for (`Listings::to_hearth`), at
+/// its present place or at one its person moved it from
+/// (`History::earlier_places`, as the listing's own rule reads it: seed
+/// 7525). A listing on another item explains nothing here, also not one
+/// on a device item at the same path that stands for an entry Hearth no
+/// longer has (a delete that waits; a new entry of that name is another
+/// item).
 fn waits_for_remove(
     device: &str,
     d: &DeviceView,
@@ -4464,7 +4472,6 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
     for (i, step) in trace.steps.iter().enumerate() {
         let before = trace.before(i);
         deleted.note(trace, i);
-        departed.note(trace, i);
         if let Event::Person { act, .. } = &step.event {
             let paths: Vec<&String> = match act {
                 Act::Create { path, .. }
@@ -4493,6 +4500,7 @@ pub fn check_i10(trace: &Trace) -> Vec<Violation> {
             }
         }
         history.note(&step.event, before, &step.after);
+        departed.note(trace, i, &history);
         if matches!(step.event, Event::Settled) {
             out.extend(invented_names(
                 i,
@@ -4677,22 +4685,34 @@ struct DepartedShares {
 }
 
 impl DepartedShares {
-    /// Takes note of step `i`.
-    fn note(&mut self, trace: &Trace, i: usize) {
+    /// Takes note of step `i`, with `history` noted to it.
+    fn note(&mut self, trace: &Trace, i: usize, history: &History) {
         let before = trace.before(i);
         let after = &trace.steps[i].after;
-        // Known by the mount's identity, at the place it had (contract
-        // (o) moves places: another mount placed at a departed folder's
-        // path is "something else", R6, and ends nothing; nor does the
-        // mount's return elsewhere, the lead's Q3).
+        // Known by the mount's identity, where each device knew its folder
+        // (`History::departed_folder`, as the listing's truth reads it: at
+        // the place on Hearth, or where the device last synced the root,
+        // followed through its person's renames before the departure; the
+        // fourth review's finding 6, probe J). Contract (o) moves places:
+        // another mount placed at a departed folder's path is "something
+        // else", R6, and ends nothing; nor does the mount's return
+        // elsewhere, the lead's Q3.
         for (mount, view) in &before.server.mounts {
             if mount.is_empty() || after.server.mount_by_id(&view.id).is_some() {
                 continue;
             }
             for (device, d) in &after.devices {
-                if let Some(here) = d.tree.entries.keys().find(|p| nfc_path(p) == *mount) {
-                    self.watched
-                        .insert((device.clone(), here.clone(), view.id.clone()));
+                let Some(spec) = trace.scenario.device(device) else {
+                    continue;
+                };
+                for (here, kind) in &d.tree.entries {
+                    if kind.is_folder()
+                        && history.departed_folder(device, here, &after.server, spec.volume)
+                            == Some(view.id.clone())
+                    {
+                        self.watched
+                            .insert((device.clone(), here.clone(), view.id.clone()));
+                    }
                 }
             }
         }

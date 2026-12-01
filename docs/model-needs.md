@@ -47,7 +47,12 @@ runner records a step for:
   file is in use by another program (sync.md 3.10, Hearth main
   c609e721), as `EngineAction::DiskRefused { path, reason: "in_use" }`
   at that engine's step, path as on the disk: the listing "in use" is
-  true only after two of them in a row for that file, and a settled
+  true only after two of them in a row for that file. A refused move of
+  a folder that holds a file in use (NTFS, a sharing violation) is
+  recorded the same way with the folder's path, and counts for every
+  file in use at or below it (the lead's ruling of 2026-12-01: the move
+  waits and is tried again later; the device lists its folder
+  `other_name:<Hearth's place>` and Hearth's folder `in_use`). A settled
   device's slow retry of it (its download, then the refusal) is judged
   as R46's. The scenario's `fault <device> in-use <path>` and
   `in-use-end <path>` say when the disk reports the file in use; only a

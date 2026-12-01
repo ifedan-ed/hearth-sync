@@ -834,15 +834,24 @@ three things the model had answered on its own. The lead:
   Home's `Team` waits as a name clash on that old folder (R6: 'something
   else on Hearth later wants that name') until the person acts."
 
-Built in `listing::place_taken` (exact place; a folder whose synced row
-names an entry Hearth has, or at the place of a mount the device knew,
-`History::knows_mount`, takes none; every file equal to the mount's is
-the mount's), the tree-based `check::check_mount_place_taken`, and the
-stand-in (`take_mount_places`, `share_back_on`). A device knows a
-mount's folder from the moment its synced tree holds the mount's root
-there until it loses its database: a restore's resync (R22 part 2)
-drops what the device held from Hearth, not which local folder is the
-mount's, so after a restore the folder is merged by R22, not shut out.
+Built in `listing::place_taken` (exact place; the folder a synced row
+there was made for, naming an entry Hearth has, `History::folder_stands_for`,
+or the folder the device knew as the mount's, `History::knows_folder`,
+takes none; every file equal to the mount's is the mount's), the
+tree-based `check::check_mount_place_taken`, and the stand-in
+(`take_mount_places`, `share_back_on`). The knowledge is of the folder,
+not of the mount (the fourth review's finding 1): a folder becomes known
+at the step its synced tree comes to hold the mount's root at the
+mount's place (or at the run's start), never at a later step where the
+row merely stays; it is followed through every move of it on its disk,
+the person's and the engine's, but not through Hearth's move of the
+mount; it ends when the disk no longer holds a folder at its place
+(deleted, made a file), when the device loses its database and when its
+person confirms a replaced root. A restore's resync (R22 part 2) drops
+what the device held from Hearth, not which local folder is the mount's,
+so after a restore the folder is merged by R22, not shut out. The
+stand-in knows the same folders by their nodes (`Dev::known_mounts`).
+Regressions `review4_finding_1_*` (probes A and B, both ways).
 Regressions `review3_q1_*`, `review3_q2_*`, `review3_q3_*`, both ways.
 
 ### Contract (p), the organisation's encryption policy (2026-11-29)
@@ -875,20 +884,29 @@ database (that device), a restore, a restore found and an expired
 cursor (every device). The contract adds: "Where `e2ee` is `required` the
 retry would only be refused again, and a client may skip it", so none
 or one retry per item is accepted. The contract names no listing reason
-of its own ("keep the local folder and report it"). The lead ruled
-one: `e2ee_required`, "a reason of its own, not
-`e2ee_required`. The person needs a distinct reason ('your
-organisation requires end-to-end folders here') rather than a generic
-refusal." The engine's author writes it into docs/observation.md.
+of its own ("keep the local folder and report it"). The lead ruled a
+reason of its own, `e2ee_required`, rather than a generic `refused:`
+code: "The person needs a distinct reason ('your organisation requires
+end-to-end folders here') rather than a generic refusal." The engine's
+author writes it into docs/observation.md.
 
-The lead on its listing (2026-11-29): "A folder refused with
-e2ee_required is listed once, as the folder ...", with the reason of
-its own ruled after it, `e2ee_required`.
-The items inside it are held by that one listing and are NOT listed
-separately. That follows the plan's pattern for a held folder (R6,
-3.14, kept_for_ignored: 'listed once')." The checker reports a missing
-listing on the folder, and an extra listing on anything inside it
-(`check_e2ee_refusals`, `listing::e2ee_refused`).
+The lead on its listing (2026-11-29; the reason named as ruled after
+it): "A folder refused with e2ee_required is listed once, as the
+folder. The items inside it are held by that one listing and are NOT
+listed separately. That follows the plan's pattern for a held folder
+(R6, 3.14, kept_for_ignored: 'listed once')." The checker reports a
+missing listing on the folder (`check_e2ee_refusals`), and any listing
+on an item inside a folder listed `e2ee_required` or `no_longer_shared`,
+whatever its reason, a name Hearth refuses among them
+(`listing::is_true`, `Listings::inside_folder_held_whole`; the fourth
+review's finding 4). The stand-in lists only the folder (`listed_once`).
+
+Contract (q)'s retry count is reset only by a person's act at the
+refused folder or above it (deleted and made again, moved away and
+back: a new folder, whose create is new); an act inside it (a new
+file, an edit, a copy out) leaves the same folder, refused, and allows
+no retry: "Nothing else retries these items" (the fourth review's
+finding 3).
 
 ### The name refusal wins (2026-11-30; seeds 2963, 3576 and others)
 
@@ -897,7 +915,10 @@ under the encryption policy. The lead: "the name refusal wins. A
 folder listed for its name is never sent, so the e2ee check skips it."
 `check_e2ee_refusals` asks no `e2ee_required` listing of such a folder
 (`unlisted_refused_folders`); its `name_refused` listing is judged as
-any other. The stand-in sends no create for it, nor for a folder it
+any other, and an `e2ee_required` listing of it is untrue: Hearth never
+answered it so (`listing::e2ee_refused`; the fourth review's finding 7,
+`review4_finding_7_the_name_refusal_wins_both_ways`, which also holds
+the skip where an engine sent the create all the same). The stand-in sends no create for it, nor for a folder it
 holds back as `denied` (seed 4530).
 
 ### R-E2EE-MOVE (2026-11-30; the simulator's seed `re2ee-a-synced-file-moved-into-a-refused-top-folder`)
@@ -924,6 +945,78 @@ tests/rulings.rs: it waits, then moves by id; moved back out, nothing
 sent; the folder deleted, its contents deleted; and the companion (a
 pointer, or no folder listing, reported).
 
+### Probe C, a mount's folder deleted and made again (2026-12-01; the fourth review's note 12)
+
+The case: offline, the person deletes the synced mount folder and makes
+a new folder of the same name with a file of their own, before the
+device observes anything. The lead: "The engine detects moves by file
+identity, so the new folder is not the folder the device knew. It is
+listed mount_place_taken, left untouched, with nothing uploaded into
+the share. The old folder's disappearance follows the plan's existing
+rules for a mount's folder deleted on the device; judge it by those,
+add nothing new. The checker must accept exactly that."
+
+Built in `listing::place_taken` (the synced row at the place was made
+for the old folder, `History::folder_stands_for`, and the device never
+knew the new one, `History::knows_folder`), `check_mount_place_taken`
+(the upload into the share reported, I3; the folder unlisted at a
+settled point reported, I10), and the settled outcome: the merge knows
+nothing of a mount's place and would read the new folder as the mount's
+root, so a window whose device holds, at a present mount's place, a
+folder other than the one the window began with is not exact
+(`outcome::mount_folder_replaced`); the general statement judges the
+old folder's delete as for any mount's folder deleted on the device.
+The delete alone stays exact. Regressions
+`review4_probe_c_a_mount_folder_deleted_and_made_again_is_the_persons`
+and its companion. The generator's fifth stream makes the case, and
+probe A's (the share away between the delete and the new folder).
+
+### NTFS and a file in use (2026-12-01; seed 3669's reading, the fourth review's note 12)
+
+The lead: "The engine may attempt a move of a folder that holds a file
+in use. Where the system refuses the move (a sharing violation), the
+move waits as plan 3.10 says for in-use items, and is tried again
+later. It is never forced. The model must accept both outcomes: the
+folder moved with the file, where the system allows it, or the move
+waiting while the file is in use. It must report any outcome where the
+file in use is changed, lost or overwritten."
+
+Built in `listing`: an `EngineAction::DiskRefused { reason: "in_use" }`
+at a folder counts for every file in use at or below it
+(`History::note`), and Hearth's end of a pair whose device end holds a
+file listed in use (two refusals) is truly listed `in_use`: the moved
+folder waits, `other_name` on the device's folder, `in_use` on Hearth's.
+`check_in_use` reports a change or loss of the file in use either way.
+Regressions `ruling_in_use_a_folder_move_either_goes_with_the_file_or_waits`
+(the stand-in's run, and the run with the move refused twice and
+waiting) and its companion (the file changed, the file lost).
+
+### Readings of the model's own, from the fourth review (2026-12-01)
+
+Each with its regression; each that narrowed a rule has its companion.
+
+- R6's departed folder is never one under a name outside sync, now or
+  at any place its person's renames took it through: such a name is
+  never listed (R16, R21), and the folder left sync before the share
+  left. `History::departed_folder` stops there, and the stand-in lists
+  nothing (seed 52979).
+- R6's listing ends with the folder: the person deletes it, makes it a
+  file, or moves it or a folder above it away, and what is left is the
+  person's own (the stand-in's `let_go_of_departed_moved`; seed 53819).
+- R6's upload watch starts where the device knew the departed folder,
+  as the listing's truth reads it: on Hearth's place, or where the device
+  last synced the root, followed through its person's renames before the
+  departure (`DepartedShares::note`; the fourth review's finding 6,
+  probe J).
+- R52's `no_trash`: the synced row of the device's item is looked for
+  through the pair that covers its place and at the place itself, where
+  the device last synced it before Hearth renamed a folder above it to a
+  name the volume cannot hold (seed 53875).
+- A mount moved by Hearth onto a folder of the person's (probe B): the
+  folder the device knew stays where it was, one end of a pair whose
+  Hearth end is the mount's root, listed `mount_place_taken` with the
+  person's folder (`listing`, the device's `other_name`).
+
 ### Readings of the model's own, from the proof on af99e25 (2026-11-30)
 
 Each with its seed and regression in tests/regressions.rs; each that
@@ -939,7 +1032,8 @@ narrowed a rule has its companion.
   mount left behind, while the disk keeps a folder at that place
   (`History::departed_folders`); a folder the person makes there after
   deleting or moving that one, or on a new root, is judged by the
-  ruling (seed 11212).
+  ruling (seed 11212; since the fourth review also for the device's
+  knowledge of the folder, `History::knows_folder`, probe A).
 - A folder shut out at a mount's place stays local as a folder Hearth
   refused does: what the person moves into it waits with it, Hearth's
   end of the moved item points at it (`other_name`), and a change inside
@@ -954,7 +1048,9 @@ narrowed a rule has its companion.
   15829).
 - A file in use goes along, untouched, with the engine's move of a
   folder above it, and stays in use there for the version check too, as
-  for `check_in_use` (seed 3669).
+  for `check_in_use` (seed 3669). The lead has since ruled that the move
+  may also wait while the file is in use ("NTFS and a file in use"
+  above); both outcomes are accepted.
 - A mount that moved: a path the person deleted or retyped since the
   last settled point holds no item of the mount's (`check_mount_moves`;
   seed 3764).
