@@ -51,6 +51,11 @@ SCAN = "crates/core/src/engine/scan.rs"
 STARTUP = "crates/core/src/engine/startup.rs"
 OVERLAY = "crates/core/src/engine/overlay.rs"
 SWAP = "crates/core/src/engine/exec/swap.rs"
+NOT_DURABLE = (
+    "crates/core/src/engine/durable.rs",
+    "        if self.durability.unsynced && !self.step_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
+    "        Ok(env)",
+)
 ROOT_AS_EMPTY = (
     SCAN,
     "Err(FsError::RootUnavailable | FsError::NotFound | FsError::NotAFolder) => {\n                self.root_away_keeping(dir, recursive);\n                return Ok(());",
@@ -159,7 +164,9 @@ MUTANTS = {
         # undone rename converges; the world's rule that a person's move
         # is not undone (run.rs `undone_moves`, I8) sees it, and the
         # scenario's `expect` lines (docs/sim-findings.md, N35).
-        ["I8", "I7", "expect"],
+        # Never `expect` (review 2026-12-01 P6): an expect line alone never
+        # satisfies a mutant (AGENTS.md).
+        ["I8", "I7"],
         [(EXEC, "            (_, OpKind::UploadNew) => match &op.target_name {\n                Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),\n                _ => return fail(Fail::replan()),\n            },",
                 "            (_, OpKind::UploadNew) => match l {\n                Some(l) => (l.parent, to_nfc(l.name.as_str().unwrap_or_default())),\n                None => return fail(Fail::replan()),\n            },")],
     ),
@@ -169,9 +176,17 @@ MUTANTS = {
         # since sim-fix 1306f0b (`SimStore::power_cut`), and the boundary
         # is judged at every call since 802008a (`BoundaryWatch`, I11).
         ["I11", "I1", "I2", "I3", "I5"],
-        [("crates/core/src/engine/durable.rs",
-          "        if self.durability.unsynced && !self.step_goes_ahead()? {\n            self.make_durable()?;\n        }\n        Ok(env)",
-          "        Ok(env)")],
+        [NOT_DURABLE],
+    ),
+    "not-durable-witness-off": (
+        "as not-durable-before-outside, with the core's witness silenced: only the world's own judge of the boundary"
+        " (crates/sim/src/boundary.rs) and the judges after the power cuts can see it (review 2026-12-01 P3, P4)",
+        # Caught by the world's I11 alone: the witness's verdict is the
+        # engine's judge (I11[Engine]), silenced here.
+        ["I11"],
+        [NOT_DURABLE,
+         ("crates/sim/src/store.rs", ".is_none_or(|w| w.allows_disk(call, key));", ".is_none_or(|_| true);"),
+         ("crates/sim/src/store.rs", ".is_none_or(|w| w.allows_hearth(call));", ".is_none_or(|_| true);")],
     ),
     "transfer-ahead-of-everything": (
         "a file's transfer goes ahead of every pending batch, its footprint and the wide batches ignored (the grouping of core-fix 8be9cba without its condition)",
@@ -191,6 +206,21 @@ MUTANTS = {
         [("crates/core/src/engine/durable.rs",
           "            d.pending_nodes.is_disjoint(&f.nodes) && d.pending_places.is_disjoint(&f.places)",
           "            d.pending_nodes.is_disjoint(&f.nodes)")],
+    ),
+    "r-e2ee-held-below-the-top": (
+        "a folder refused e2ee_required stays held after the person moves it below the top of home (the review's"
+        " mutant, 2026-12-01 P5: the condition on its place taken out)",
+        ["I8", "I10"],
+        [("crates/core/src/plan/mod.rs",
+          "        if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired)\n            && place.parent == Some(self.root)\n        {",
+          "        if self.problems.get(&rec.node) == Some(&ProblemKind::E2eeRequired) {")],
+    ),
+    "r-locked-listed-as-e2ee": (
+        "a 423 locked is listed e2ee_required, so never retried (the review's mutant, 2026-12-01 P5)",
+        ["I8", "I10"],
+        [("crates/core/src/failure.rs",
+          "            Failure::WaitForChange(ProblemKind::Locked, who)",
+          "            Failure::WaitForChange(ProblemKind::E2eeRequired, who)")],
     ),
     "transient-base": (
         "every answered move of a swap of names is recorded as the member's base, the step aside to the transient name included (R53 point 3)",
@@ -226,6 +256,15 @@ REQUIRED = {
     # the file right after its move there (the lead, the same day); the
     # world's I1 sees the edit lost within the step (`written_meanwhile`).
     "local-delete-unchecked": ["races/edit-after-the-move-to-the-temporary-name"],
+    # Review 2026-12-01 P5 and P6: the reviewer's probes, now in the corpus.
+    "r-e2ee-held-below-the-top": [
+        "world/e2ee-required/a-refused-folder-moved-below-the-top-syncs",
+        "world/e2ee-required/a-refused-folder-moved-into-a-share-syncs",
+    ],
+    "r-locked-listed-as-e2ee": ["world/e2ee-required/e2ee-listing-on-a-locked-top-file"],
+    # P4: the boundary taken away with the witness silent is seen by the
+    # world's own judge in the database-cut family.
+    "not-durable-witness-off": [re.compile(r"world/db-cut/after-commit-\d+")],
 }
 
 
@@ -263,7 +302,7 @@ def hunt(work, count, *args):
     env = dict(os.environ, HS_TARGET=os.environ.get("MUTANT_TARGET", "hearth-sync-target-mutants"))
     out = subprocess.run(
         [os.path.join(work, "ci", "cargo.sh"), "run", "-q", "--release", "-p", "hearth-sync-sim",
-         "--features", "model", "--", "hunt", "--model", "--count", count, *args],
+         "--features", "model", "--locked", "--", "hunt", "--model", "--count", count, *args],
         capture_output=True, text=True, env=env)
     # The exit status goes with stderr: a run the container's memory cap
     # killed (137) prints nothing else, and FAILED TO RUN must say why.
