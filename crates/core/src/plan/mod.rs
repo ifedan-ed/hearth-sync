@@ -1264,6 +1264,9 @@ impl<'a> Planner<'a> {
                 if self.under_whole_delete(rec)? {
                     return Ok(Decision::Wait(None));
                 }
+                if let Some(copy) = self.moved_copy_not_sent(rec)? {
+                    return Ok(Decision::Wait(Some(copy)));
+                }
                 let Some(cond) = rec.remote.as_ref().and_then(file_condition) else {
                     return Ok(Decision::Wait(None));
                 };
@@ -1799,6 +1802,7 @@ impl<'a> Planner<'a> {
                 return Ok(false);
             }
             let ok = match crr.kind {
+                Kind::File if self.moved_copy_not_sent(&cr)?.is_some() => false,
                 Kind::File => match crr.hash {
                     Some(h) => Some(h) == cs.hash,
                     None => crr.etag == cs.remote_etag,
@@ -1810,6 +1814,42 @@ impl<'a> Planner<'a> {
             }
         }
         Ok(true)
+    }
+
+    /// The node holding this synced file's local copy elsewhere on the
+    /// device, while that copy has not reached Hearth (no base of its own):
+    /// the person moved the file where Hearth cannot follow by a move (out
+    /// of or into external or remote storage, `split_local`), so Hearth is
+    /// to get it as an upload there and a delete here, in that order
+    /// (contract 9.5; plan 4.3). The delete waits for that node: sent
+    /// first, it left the bytes on the device alone, and on a mount with no
+    /// trash a crash before the upload lost them from Hearth for good (I1;
+    /// E58). Found by the file's identity on the disk (the base's file id,
+    /// now another node's), so a renamed copy is found too; a number the
+    /// volume reused for another file only delays the delete until that
+    /// file is sent.
+    fn moved_copy_not_sent(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
+        let Some(s) = &rec.synced else {
+            return Ok(None);
+        };
+        if rec.local.is_some() || s.kind != Kind::File {
+            return Ok(None);
+        }
+        for c in self.store.nodes_by_file_id(s.local_file_id)? {
+            if c == rec.node {
+                continue;
+            }
+            if let Some(crec) = self.store.node(c)?
+                && crec.synced.is_none()
+                && crec
+                    .local
+                    .as_ref()
+                    .is_some_and(|l| l.kind == Kind::File && l.file_id == s.local_file_id)
+            {
+                return Ok(Some(c));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether a folder above this node (on Hearth) will be deleted in one

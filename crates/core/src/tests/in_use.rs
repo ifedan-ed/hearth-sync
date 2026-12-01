@@ -215,15 +215,28 @@ fn in_use_a_folder_holding_an_open_file_waits_to_move_and_is_never_forced() {
         "the slow timer tries the move again"
     );
     assert_eq!(kinds(&e), vec![(ProblemKind::InUse, "d".into())]);
-    assert_eq!(w.fs.read_file(&["d", "f.txt"]).as_deref(), Some(&b"open"[..]));
-    assert_eq!(w.fs.file_id_at(&["d", "f.txt"]), f_id, "the file in use is the same file");
-    assert!(!w.fs.exists(&["e"]), "nothing made at the new place meanwhile");
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"open"[..])
+    );
+    assert_eq!(
+        w.fs.file_id_at(&["d", "f.txt"]),
+        f_id,
+        "the file in use is the same file"
+    );
+    assert!(
+        !w.fs.exists(&["e"]),
+        "nothing made at the new place meanwhile"
+    );
     assert_eq!(w.remote.log.iter().filter(|r| *r == "read").count(), reads);
     let asked = w.remote.busy_requests_since(from);
     assert!(asked.is_empty(), "nothing sent while it waits: {asked:?}");
     w.fs.in_use.clear();
     after_the_slow_timer(&mut w, &mut e);
-    assert_eq!(w.fs.read_file(&["e", "f.txt"]).as_deref(), Some(&b"open"[..]));
+    assert_eq!(
+        w.fs.read_file(&["e", "f.txt"]).as_deref(),
+        Some(&b"open"[..])
+    );
     assert_eq!(w.fs.file_id_at(&["e", "f.txt"]), f_id, "moved, not copied");
     assert!(!w.fs.exists(&["d"]));
     assert!(kinds(&e).is_empty(), "{:?}", kinds(&e));

@@ -965,3 +965,137 @@ fn review5_h3_a_folder_inside_follows_whole_with_its_ignored_items() {
     local.remove("build/sub/Thumbs.db");
     assert_eq!(local, w.remote.files());
 }
+
+/// A remote storage with no trash and no versions, allowed on the device,
+/// holding `Ext/n5.txt` (and, when `folder`, `Ext/f/a.txt` and
+/// `Ext/f/b.txt`), synced.
+fn outside_mount_synced(seed: u64, folder: bool) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    let i = w
+        .remote
+        .add_mount("ext:1", "remote", "ext:1", "Ext", "Maintainer");
+    w.remote.mounts[i].trash = false;
+    w.remote.mounts[i].versions = false;
+    w.remote.client_write(&["Ext", "n5.txt"], b"only copy n5");
+    if folder {
+        w.remote
+            .client_write(&["Ext", "f", "a.txt"], b"only copy a");
+        w.remote
+            .client_write(&["Ext", "f", "b.txt"], b"only copy b");
+    }
+    settle(&mut w, &mut e);
+    e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+        .expect("ok");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Ext", "n5.txt"]));
+    (w, e)
+}
+
+/// Whether Hearth holds these bytes in any file.
+fn hearth_holds(w: &World, body: &[u8]) -> bool {
+    w.remote.files().values().any(|v| v.as_slice() == body)
+}
+
+/// E58 from the simulator (generated seed 7007): the person moves a synced
+/// file out of a remote storage with no trash into home. Hearth cannot
+/// move it across, so it is an upload there and a delete here (contract
+/// 9.5), in that order: the delete waits for the upload, so Hearth holds
+/// the bytes after every step. The power is cut after each step in turn
+/// (disk and store), the engine started again and settled: nothing is
+/// lost, on the device or on Hearth. Before, the delete went first, and
+/// a crash before the upload left the bytes on the device alone.
+#[test]
+fn e58_a_file_moved_out_of_a_remote_mount_goes_up_before_its_delete() {
+    for k in 0..40 {
+        let (mut w, mut e) = outside_mount_synced(9600 + k, false);
+        w.fs.rename(&["Ext", "n5.txt"], &["n8.md"]);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Ext"])));
+        let mut done = false;
+        for _ in 0..k {
+            if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                done = true;
+                break;
+            }
+            assert!(hearth_holds(&w, b"only copy n5"), "k={k}: Hearth lost it");
+        }
+        let mut store = e.into_store();
+        store.lose_unsynced(0);
+        w.fs.power_cut();
+        let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+        settle(&mut w, &mut e);
+        assert!(hearth_holds(&w, b"only copy n5"), "k={k}");
+        assert_eq!(
+            w.remote.read_path(&["n8.md"]).as_deref(),
+            Some(&b"only copy n5"[..]),
+            "k={k}"
+        );
+        assert!(w.remote.read_path(&["Ext", "n5.txt"]).is_none(), "k={k}");
+        assert_nothing_lost(&w, &[b"only copy n5"]);
+        assert_converged(&w, &e);
+        if done {
+            break;
+        }
+    }
+}
+
+/// E58 for a folder moved out of the remote storage: each file in it goes
+/// up before its delete, and the folder goes from the storage after them;
+/// at no step is a file's only copy on the device alone.
+#[test]
+fn e58_a_folder_moved_out_of_a_remote_mount_goes_up_before_its_delete() {
+    let (mut w, mut e) = outside_mount_synced(9650, true);
+    w.fs.rename(&["Ext", "f"], &["f"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Ext"])));
+    for _ in 0..BOUND {
+        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+            break;
+        }
+        for b in [&b"only copy a"[..], b"only copy b"] {
+            assert!(
+                hearth_holds(&w, b),
+                "Hearth lost {:?}",
+                String::from_utf8_lossy(b)
+            );
+        }
+    }
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["f", "a.txt"]).as_deref(),
+        Some(&b"only copy a"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["f", "b.txt"]).as_deref(),
+        Some(&b"only copy b"[..])
+    );
+    assert!(w.remote.read_path(&["Ext", "f", "a.txt"]).is_none());
+    assert_converged(&w, &e);
+}
+
+/// E58 the other way: a synced file of home moved into the remote storage
+/// goes up there before home's copy is deleted, so Hearth holds the bytes
+/// after every step.
+#[test]
+fn e58_a_file_moved_into_a_remote_mount_goes_up_before_its_delete() {
+    let (mut w, mut e) = outside_mount_synced(9660, false);
+    w.fs.write(&["h.txt"], b"only copy h");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.fs.rename(&["h.txt"], &["Ext", "h.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Ext"])));
+    for _ in 0..BOUND {
+        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+            break;
+        }
+        assert!(hearth_holds(&w, b"only copy h"), "Hearth lost it");
+    }
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Ext", "h.txt"]).as_deref(),
+        Some(&b"only copy h"[..])
+    );
+    assert!(w.remote.read_path(&["h.txt"]).is_none());
+    assert_converged(&w, &e);
+}
