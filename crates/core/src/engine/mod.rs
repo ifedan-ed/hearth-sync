@@ -342,6 +342,13 @@ pub struct Engine<S: Store> {
     /// `MetaKey::RefusedEntries` as the store holds it (or will, once the
     /// batches applied are durable).
     refused_stored: String,
+    /// Whether the store may hold Q1's marker (`MetaKey::
+    /// LostDatabaseMounts`): read at a start, set when a start after a
+    /// lost database writes it, cleared when the marker goes. Planning
+    /// reads the marker only while this is set, so a store that lost
+    /// nothing pays no read a pass (`settle_lost_database_mounts`; docs/
+    /// performance.md, 2026-12-01).
+    lost_database_marker: bool,
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
@@ -464,6 +471,7 @@ impl<S: Store> Engine<S> {
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
             refused_stored: String::new(),
+            lost_database_marker: false,
             ignored: BTreeMap::new(),
             ignored_names: BTreeMap::new(),
             with_problem: BTreeSet::new(),
