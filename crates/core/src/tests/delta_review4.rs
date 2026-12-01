@@ -395,3 +395,51 @@ fn review4_g9_the_slow_period_counts_from_the_refusal_across_a_start() {
     assert_empty(&w.remote.repeated);
     assert_converged(&w, &e);
 }
+
+/// G11 with V16 of the delta review: while a mount known at the loss
+/// still has its line (its place is taken by a folder that differs, so it
+/// is listed), Q1's marker is not filled again by a later mounts answer.
+/// A share that arrives after the loss is new to the device, and a folder
+/// of the same files at its place is the person's: listed, nothing in it
+/// uploaded into the share.
+#[test]
+fn review4_g11_a_share_new_after_the_loss_takes_no_folder_while_the_marker_stays() {
+    let (mut w, mut e) = share_then_lost_database(
+        9451,
+        VolumeRules::LINUX,
+        World::config(VolumeRules::LINUX),
+        |w| w.fs.write(&["Team", "d", "b.txt"], b"b edited here"),
+    );
+    settle(&mut w, &mut e);
+    assert!(
+        e.store()
+            .meta(MetaKey::LostDatabaseMounts)
+            .expect("ok")
+            .is_some_and(|m| m.lines().any(|l| l == "share:1")),
+        "the listed share keeps its line"
+    );
+    let from = w.remote.log.len();
+    w.fs.write(&["Club", "c.txt"], b"c by bo");
+    w.remote
+        .add_mount("share:2", "share", "home:9", "Club", "bo");
+    w.remote.client_write(&["Club", "c.txt"], b"c by bo");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let sent: Vec<&String> = w.remote.log[from..]
+        .iter()
+        .filter(|r| ["create_file", "upload_start", "make_folder"].contains(&r.as_str()))
+        .collect();
+    assert_empty(&sent);
+    let listed: Vec<(ProblemKind, String)> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert!(
+        listed.contains(&(ProblemKind::MountPlaceTaken, "Club".into())),
+        "{listed:?}"
+    );
+}

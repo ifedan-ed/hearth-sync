@@ -1163,6 +1163,11 @@ fn review_e52_a_hold_whose_entry_is_gone_is_read_once() {
             .filter(|r| *r == "entry")
             .count();
         assert!(reads <= 1, "{code}: the entry asked {reads} times");
+        // The feed's removal ended the hold: no read of the gone entry,
+        // and no whole listing for a 404 nothing explains (V9 of the
+        // delta review of 2026-11-30 found the resync).
+        let listings = w.remote.log[from..].iter().filter(|r| *r == "tree").count();
+        assert_eq!(listings, 0, "{code}: the mount was listed again");
         assert_empty(&w.remote.repeated);
         if status == 412 {
             assert_eq!(
