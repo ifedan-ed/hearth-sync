@@ -1,0 +1,23 @@
+# As a-refused-folder-moved-below-the-top-syncs, into a share (review
+# 2026-12-01 P5, a second catcher of r-e2ee-held-below-the-top): a folder
+# in a share is not what the policy covers (contract (p): not refused in a
+# share). Lap's refused top folder "Secret", moved into the share "Team",
+# reaches Hearth and Desk there.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes
+---
+web create "Team/t.txt" c2
+settle
+admin e2ee-required on
+"Lap" mkdir "Secret"
+"Lap" create "Secret/a.txt" c1
+settle
+expect listed "Lap" "Secret" E2eeRequired
+"Lap" rename "Secret" "Team/Secret"
+settle
+expect hearth "Team/Secret/a.txt" file c1
+expect device "Desk" "Team/Secret/a.txt" file c1
+expect lists-nothing "Lap"
