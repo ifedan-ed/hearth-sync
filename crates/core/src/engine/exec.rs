@@ -931,6 +931,13 @@ impl<S: Store> Engine<S> {
         // later feed explains, and the mount was resynced whole for
         // nothing (found with mutant V9 of the delta review of
         // 2026-11-30).
+        // "Holds another" cannot be told from "holds none" today (mutant
+        // R-E52a of the review of 2026-12-01 is equivalent): a node takes
+        // a new id only with no entry before it, and then by its own
+        // creation's answer or echo, a request that went through and so
+        // ended the hold, or by its trash mark, which brings the same id
+        // back. The test says the rule, the entry no longer the node's,
+        // and holds if a later way gives a node a new id.
         let held_now = self.rec(op.node)?.and_then(|r| r.remote).map(|r| r.id);
         if held_now.as_ref() != Some(&id) {
             self.refused.remove(&op.node);

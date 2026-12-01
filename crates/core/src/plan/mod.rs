@@ -60,8 +60,10 @@
 //! Hearth's contents come into it by the creation rows. A moved folder's
 //! old place on the device passes to a node of its own with the base and
 //! no entry, so it reads as deleted on Hearth and goes once empty
-//! (`leave_old_place`); nothing of it is made on Hearth, and nothing the
-//! device changed in it is lost.
+//! (`leave_old_place`): files left as synced pass with it and meet the
+//! kept folder as creations; a changed file and a folder follow by a move
+//! on the disk; an item the person put in it keeps the folder there (made
+//! again on Hearth, as any folder Hearth deleted that still holds one).
 
 pub mod table;
 
@@ -3467,14 +3469,25 @@ impl<'a> Planner<'a> {
     ///
     /// The old folder passes to a new node with its local picture and its
     /// base, which has no entry, so it reads as deleted on Hearth and goes
-    /// once empty; nothing of it is made on Hearth. Each item in it that
-    /// the device left as it was synced (a folder, or a file whose content
-    /// is its base's) passes the same way, its node keeping only its entry:
-    /// that entry then meets what the kept folder holds as a creation does
-    /// (equal content adopted, different content a conflict copy, nothing
-    /// there a download), and the old copy goes as an item Hearth deleted.
-    /// An item the device changed keeps its node and its entry and follows
-    /// the folder by a move on the disk, its change going up as before.
+    /// once empty. Each file in it that the device left as it was synced
+    /// (its content its base's) passes the same way, its node keeping only
+    /// its entry: that entry then meets what the kept folder holds as a
+    /// creation does (equal content adopted, different content a conflict
+    /// copy, nothing there a download), and the old copy goes as an item
+    /// Hearth deleted. Every other item keeps its node and its entry and
+    /// follows by a move on the disk (review 2026-12-01 delta, H3, each
+    /// case tested in tests/delta_review5.rs):
+    ///
+    /// - a file the device changed: its change goes up as the entry's next
+    ///   version, as with no move (passed on, it met Hearth's unchanged
+    ///   copy as a creation and went up beside it as a conflict copy);
+    /// - a folder: it moves whole, with what is in it, ignored items
+    ///   among them, as any folder Hearth moves does (passed on, its
+    ///   ignored items stayed behind at the old place, listed, and each
+    ///   file in it moved on its own);
+    /// - an item the person moved into the folder (its base elsewhere):
+    ///   it is not the folder's, and the person's move stands (passed on,
+    ///   its base was rewritten into the old folder and the move undone).
     fn leave_old_place(&self, rec: &NodeRecord) -> StoreResult<Vec<Write>> {
         let (Some(l), Some(_)) = (&rec.local, &rec.synced) else {
             return Ok(Vec::new());
@@ -3490,8 +3503,8 @@ impl<'a> Planner<'a> {
             let (Some(cl), Some(cs)) = (&crec.local, &crec.synced) else {
                 continue;
             };
-            let unchanged = cl.kind == Kind::Folder || (cl.hash.is_some() && cl.hash == cs.hash);
-            if unchanged && cs.parent == Some(rec.node) && crec.remote.is_some() {
+            let unchanged_file = cl.kind == Kind::File && cl.hash.is_some() && cl.hash == cs.hash;
+            if unchanged_file && cs.parent == Some(rec.node) && crec.remote.is_some() {
                 self.split_with_base(&crec, Some(old), &mut w)?;
             }
         }
@@ -3551,6 +3564,13 @@ impl<'a> Planner<'a> {
             if parent.is_some() && rec.local.as_ref().and_then(|l| l.parent) != parent {
                 base.parent = parent;
             }
+            // The new node holds no entry, so nothing of Hearth's marks
+            // the copy as kept in Hearth's trash: what leaves the disk of
+            // it goes by I1's rule for an item Hearth keeps nothing of.
+            // (A node with an entry has neither mark today: they are set
+            // where its entry goes and cleared where its id comes back,
+            // remote_sync.rs; R-R44d is equivalent for that reason. The
+            // writes say the rule for the new node.)
             base.trashed = None;
             base.removed_alone = false;
             w.push(Write::PutSynced(base));

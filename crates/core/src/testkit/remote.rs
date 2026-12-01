@@ -1266,15 +1266,40 @@ impl FakeRemote {
 
     /// Restores a trashed entry, with everything it took with it, to where
     /// it was: the same ids, one new number for the entry itself (6.2,
-    /// 6.10).
+    /// 6.10). Where its name is held now, under its restored name
+    /// (`restored_name`); where that is held too, not at all (409
+    /// `exists`, contract (r)).
     pub fn client_restore(&mut self, id: &RemoteId) {
         let Some(top) = Self::parse_id(id) else {
             return;
         };
+        let Some(taken) = self.bin.get(&top) else {
+            return;
+        };
+        // Contract (r), section 4: an item whose own name is held comes
+        // back under its restored name in the same folder; if that is
+        // held too, the restore is refused 409 `exists` and changes
+        // nothing. (The folders above are never gone in these tests.)
+        let mut name = None;
+        if let Some(e) = taken.iter().find(|e| e.id == top)
+            && let Some(p) = e.parent
+            && self.name_holder(p, &e.name).is_some()
+        {
+            let restored = restored_name(&e.name, e.kind, RESTORE_MINUTE);
+            if self.name_holder(p, &restored).is_some() {
+                return;
+            }
+            name = Some(restored);
+        }
         let Some(taken) = self.bin.remove(&top) else {
             return;
         };
-        for e in taken {
+        for mut e in taken {
+            if e.id == top
+                && let Some(n) = &name
+            {
+                e.name.clone_from(n);
+            }
             self.entries.insert(e.id, e);
         }
         let storage = self.storage_of(top);
@@ -2269,5 +2294,24 @@ mod tests {
             format!("{:?}", one_by_one.storages),
             format!("{:?}", bulk.storages)
         );
+    }
+}
+
+/// The minute the fake takes every restore at, written as the contract
+/// writes it (section 4: Go's layout "2006-01-02 15.04").
+pub const RESTORE_MINUTE: &str = "2026-12-02 10.00";
+
+/// A restored item's name when its own is held (contract (r), section 4):
+/// `<stem> (restored <minute>)<ext>`, the extension split for a file only,
+/// from its last dot when that dot is not the first character.
+#[must_use]
+pub fn restored_name(name: &str, kind: Kind, minute: &str) -> String {
+    let split = match kind {
+        Kind::File => name.rfind('.').filter(|i| *i > 0),
+        Kind::Folder => None,
+    };
+    match split {
+        Some(i) => format!("{} (restored {minute}){}", &name[..i], &name[i..]),
+        None => format!("{name} (restored {minute})"),
     }
 }
