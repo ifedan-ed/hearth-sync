@@ -5101,10 +5101,24 @@ fn unlisted_engine_names(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
         return Vec::new();
     }
     let hearth = &facts.server.tree;
+    // A mount that waits for this device's folder at its place is not
+    // synced here at all, and its one listing covers what is in it (the
+    // lead's `mount_place_taken`; seed 28085: the web made an engine-named
+    // folder in it).
+    let waiting: Vec<String> = facts
+        .device
+        .listed
+        .iter()
+        .filter_map(|(at, why)| match at {
+            ListedAt::Hearth(p) if why == "mount_place_taken" => Some(nfc_path(p)),
+            _ => None,
+        })
+        .collect();
     hearth
         .entries
         .keys()
         .filter(|path| engine_name_top(hearth, path, facts.volume))
+        .filter(|path| !waiting.iter().any(|m| is_within(path, m)))
         .filter(|path| {
             facts
                 .device
