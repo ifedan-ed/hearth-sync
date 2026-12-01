@@ -140,7 +140,7 @@ fn review5_r44_an_edit_inside_a_subfolder_of_the_moved_folder() {
         9510,
         &[(&["src", "sub", "f.txt"], b"f"), (&["src", "a.txt"], b"a")],
         |w| {
-            w.fs.write(&["src", "sub", "f.txt"], b"f edited on the device")
+            w.fs.write(&["src", "sub", "f.txt"], b"f edited on the device");
         },
     );
     settle(&mut w, &mut e);
@@ -212,7 +212,7 @@ fn review5_r44_power_cut_at_each_step() {
 }
 
 /// S5 (MR16) on a Linux volume: an NFD name too long in NFC is listed
-/// too_long, never not_nfc, and nothing is sent.
+/// `too_long`, never `not_nfc`, and nothing is sent.
 #[test]
 fn review5_mr16_on_linux() {
     let (mut w, mut e) = synced(9520, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
@@ -695,7 +695,7 @@ fn next_wake(w: &mut World, e: &mut Engine<MemStore>) -> Option<i64> {
         match e.step(&mut w.env()).expect("no store failure") {
             StepOutcome::Worked => {}
             StepOutcome::Idle { wake_at } => return wake_at,
-            other => panic!("not idle: {other:?}"),
+            other @ StepOutcome::Paused(_) => panic!("not idle: {other:?}"),
         }
     }
     panic!("never idle")

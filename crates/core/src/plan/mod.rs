@@ -3516,7 +3516,7 @@ impl<'a> Planner<'a> {
     /// copy, nothing there a download), and the old copy goes as an item
     /// Hearth deleted. Every other item keeps its node and its entry and
     /// follows by a move on the disk (review 2026-12-01 delta, H3, each
-    /// case tested in tests/delta_review5.rs):
+    /// case tested in `tests/delta_review5.rs`):
     ///
     /// - a file the device changed: its change goes up as the entry's next
     ///   version, as with no move (passed on, it met Hearth's unchanged

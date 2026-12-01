@@ -2261,6 +2261,25 @@ impl Remote for FakeRemote {
     }
 }
 
+/// The minute the fake takes every restore at, written as the contract
+/// writes it (section 4: Go's layout "2006-01-02 15.04").
+pub const RESTORE_MINUTE: &str = "2026-12-02 10.00";
+
+/// A restored item's name when its own is held (contract (r), section 4):
+/// `<stem> (restored <minute>)<ext>`, the extension split for a file only,
+/// from its last dot when that dot is not the first character.
+#[must_use]
+pub fn restored_name(name: &str, kind: Kind, minute: &str) -> String {
+    let split = match kind {
+        Kind::File => name.rfind('.').filter(|i| *i > 0),
+        Kind::Folder => None,
+    };
+    match split {
+        Some(i) => format!("{} (restored {minute}){}", &name[..i], &name[i..]),
+        None => format!("{name} (restored {minute})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! The bulk writer for benchmarks builds the world `client_write`
@@ -2294,24 +2313,5 @@ mod tests {
             format!("{:?}", one_by_one.storages),
             format!("{:?}", bulk.storages)
         );
-    }
-}
-
-/// The minute the fake takes every restore at, written as the contract
-/// writes it (section 4: Go's layout "2006-01-02 15.04").
-pub const RESTORE_MINUTE: &str = "2026-12-02 10.00";
-
-/// A restored item's name when its own is held (contract (r), section 4):
-/// `<stem> (restored <minute>)<ext>`, the extension split for a file only,
-/// from its last dot when that dot is not the first character.
-#[must_use]
-pub fn restored_name(name: &str, kind: Kind, minute: &str) -> String {
-    let split = match kind {
-        Kind::File => name.rfind('.').filter(|i| *i > 0),
-        Kind::Folder => None,
-    };
-    match split {
-        Some(i) => format!("{} (restored {minute}){}", &name[..i], &name[i..]),
-        None => format!("{name} (restored {minute})"),
     }
 }
