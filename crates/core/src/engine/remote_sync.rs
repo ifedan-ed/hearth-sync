@@ -651,14 +651,10 @@ impl<S: Store> Engine<S> {
     /// with the last line the marker itself goes. Kept, it let a folder
     /// equal by hash at a mount's later place ((o) b, Q3) be adopted months
     /// after the loss, and what the person added there go into the share
-    /// (review 2026-11-30 delta, G11). Read once a planning pass, and only
-    /// while the store may hold the marker (`lost_database_marker`).
+    /// (review 2026-11-30 delta, G11). Read once a planning pass; a store
+    /// that lost nothing has no marker and reads one meta value.
     pub(super) fn settle_lost_database_mounts(&mut self) -> EngineResult<()> {
-        if !self.lost_database_marker {
-            return Ok(());
-        }
         let Some(lines) = self.store.meta(MetaKey::LostDatabaseMounts)? else {
-            self.lost_database_marker = false;
             return Ok(());
         };
         // Still waiting for the first mounts answer after the loss.
@@ -684,9 +680,6 @@ impl<S: Store> Engine<S> {
         }
         if left.len() == lines.lines().count() {
             return Ok(());
-        }
-        if left.is_empty() {
-            self.lost_database_marker = false;
         }
         self.commit(vec![if left.is_empty() {
             Write::DelMeta(MetaKey::LostDatabaseMounts)

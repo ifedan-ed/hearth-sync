@@ -71,8 +71,12 @@
 //! What is listed by its path inside a folder (an item with no node: a
 //! name that is not UTF-8, a link, a second spelling) follows the folder
 //! when a read finds the folder moved by the person, in the batch that
-//! records the move, as it follows a folder the engine moves (E53): never
-//! listed where nothing is (I10; review 2026-11-30 delta, G12).
+//! records the move, as it follows a folder the engine moves (E53; review
+//! 2026-11-30 delta, G12). Where one read finds several folders moved that
+//! cover one listing, it follows the deepest of them. And whatever left a
+//! listing behind, a folder read drops every listing below a name the
+//! folder no longer holds as a folder. So nothing stays listed where
+//! nothing is (I10; review 2026-12-01 delta, H1).
 
 use std::collections::BTreeSet;
 
@@ -335,14 +339,32 @@ impl<S: Store> Engine<S> {
             batch.push(Write::DelProblem(Subject::Node(dir)));
             self.with_problem.remove(&dir);
         }
-        // Path problems of this folder are listed afresh.
+        // Path problems of this folder are listed afresh. One deeper down
+        // stays only while the folder it is in can still be there: a
+        // listing below a name this folder no longer holds as a folder
+        // lies where nothing is, and goes, whatever left it there (I10;
+        // review 2026-12-01 delta, H1). A folder that comes back has a new
+        // change time from its move, so it is read through and lists its
+        // items again; one that came back with nothing changed is listed
+        // again by the next full scan.
+        let folders_here: BTreeSet<&LocalName> = entries
+            .iter()
+            .filter(|e| e.meta.kind == EntryKind::Folder)
+            .map(|e| &e.name)
+            .collect();
         let mut listed_by_path_before = BTreeSet::new();
         for p in self.store.problems()? {
-            if let Subject::Path(pp) = &p.subject
-                && pp.parent().as_ref() == Some(&path)
-            {
+            let Subject::Path(pp) = &p.subject else {
+                continue;
+            };
+            if pp.parent().as_ref() == Some(&path) {
                 batch.push(Write::DelProblem(p.subject.clone()));
                 listed_by_path_before.insert(pp.clone());
+            } else if pp.0.len() > path.0.len() + 1
+                && pp.0.starts_with(&path.0)
+                && !folders_here.contains(&pp.0[path.0.len()])
+            {
+                batch.push(Write::DelProblem(p.subject.clone()));
             }
         }
         let existing = self.store.local_children(dir)?;
@@ -585,6 +607,9 @@ impl<S: Store> Engine<S> {
         // node that leaves a name here has let go of it.
         let mut later = Vec::new();
         let mut finals = Vec::new();
+        // The folders this read finds moved, by their old and new places:
+        // what is listed by path inside them follows, all moves at once.
+        let mut moved_folders = Vec::new();
         for (i, (e, key, kind)) in cands.into_iter().enumerate() {
             let Some(n) = claimed[i] else {
                 later.push((e, key, kind));
@@ -629,7 +654,7 @@ impl<S: Store> Engine<S> {
                     && (row.parent != l.parent || row.name != l.name)
                     && let Some(from) = view::local_path(&self.store, n)?
                 {
-                    self.move_path_listings(&from, &path.join(&e.name), &mut finals)?;
+                    moved_folders.push((from, path.join(&e.name)));
                 }
                 finals.push(Write::PutLocal(row));
                 batch.push(Write::MarkDirty(n));
@@ -640,6 +665,7 @@ impl<S: Store> Engine<S> {
                 self.scan_queue.insert(n, true);
             }
         }
+        self.move_path_listings(&moved_folders, &mut batch)?;
         batch.extend(finals);
         // 3.10's "in use": a read of the folder is a hint for what is
         // listed in use in it, which is tried again now (a download kept
@@ -1175,20 +1201,34 @@ impl<S: Store> Engine<S> {
         self.pause = Some(PauseReason::RootUnavailable);
     }
 
-    /// The writes that move what is listed by path at or below the folder
-    /// place `from` to the same place below `to`, for a folder that moved
-    /// there: by the engine (E53, `op_move_local`) or by the person, as a
-    /// read finds it (G12). A listing follows its item (I10); the read of
-    /// the folder at `to`, queued with the move, lists what it finds there
+    /// The writes that move what is listed by path below folders that
+    /// moved, each `(from, to)` a folder's old place and its new one: one
+    /// moved by the engine (E53, `op_move_local`), or those one read finds
+    /// moved by the person (G12). A listing follows its item (I10). Where
+    /// several moves cover one listing (a folder moved, and in the same
+    /// moment a folder inside it moved out), the deepest folder's move is
+    /// the item's: the listing goes where that folder is now, once (review
+    /// 2026-12-01 delta, H1: each move applied on its own left a copy of it
+    /// below the outer folder's new place, where nothing is). The read of
+    /// each folder at `to`, queued with its move, lists what it finds there
     /// afresh.
     pub(super) fn move_path_listings(
         &self,
-        from: &LocalPath,
-        to: &LocalPath,
+        moves: &[(LocalPath, LocalPath)],
         batch: &mut Vec<Write>,
     ) -> EngineResult<()> {
+        if moves.is_empty() {
+            return Ok(());
+        }
         for p in self.store.problems()? {
-            if let Subject::Path(at) = &p.subject
+            let Subject::Path(at) = &p.subject else {
+                continue;
+            };
+            let deepest = moves
+                .iter()
+                .filter(|(from, _)| at.0.starts_with(&from.0))
+                .max_by_key(|(from, _)| from.0.len());
+            if let Some((from, to)) = deepest
                 && let Some(now_at) = at.moved(from, to)
             {
                 batch.push(Write::DelProblem(p.subject.clone()));
