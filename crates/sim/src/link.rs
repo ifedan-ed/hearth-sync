@@ -99,6 +99,12 @@ pub enum NetFault {
     Draining,
     /// The process dies here.
     Kill,
+    /// The power is cut here: as `Kill`, half the time before Hearth acts
+    /// and half after, and the run plays the death as a power cut, which
+    /// takes what the database and the disk had not made durable (review
+    /// 2026-12-01 P8: the moment Hearth has acted on a request while the
+    /// batch before it may not yet be durable).
+    Cut,
     /// 500 after Hearth acted.
     Error,
     /// Answer lost after Hearth acted.
@@ -118,6 +124,7 @@ impl NetFault {
             NetFault::Unavailable => "unavailable",
             NetFault::Draining => "draining",
             NetFault::Kill => "kill-at-request",
+            NetFault::Cut => "power-cut-at-request",
             NetFault::Error => "server-error",
             NetFault::Lose => "lose-answer",
             NetFault::Duplicate => "duplicate",
@@ -413,6 +420,8 @@ pub struct Link {
     /// Each upload session's target, from its start: what a later request
     /// on the session writes at, for the durability boundary.
     session_targets: BTreeMap<String, UploadTarget>,
+    /// `power-cut-at-request` fired since the run last asked (`take_cut`).
+    cut_fired: bool,
     seen_etags: BTreeSet<(RemoteId, Etag)>,
     seen_hashes: BTreeSet<(RemoteId, Hash)>,
     i3: Vec<Violation>,
@@ -420,10 +429,15 @@ pub struct Link {
     /// engine handed over (I5), by path, until taken.
     misannounced: Vec<(Option<String>, String)>,
     /// Contract (q), 6.6 rule 10: the folders Hearth refused 403
-    /// `e2ee_required`, by parent and name, each with the sends it may
-    /// still make: one for each `policy` item of the home feed and each
-    /// listing of the home mount after the first since its refusal.
-    e2ee_held: BTreeMap<(RemoteId, String), u32>,
+    /// `e2ee_required`, by parent and name, each with whether it may be
+    /// sent once more: a `policy` item of the home feed or a listing of
+    /// the home mount after the first allows one retry, and the allowance
+    /// lapses at the engine's next long wait (it went idle without the
+    /// retry) or when used. Allowances never add up (review 2026-12-01
+    /// P9: a retry the engine skipped at one item, as rule 10 lets it when
+    /// the item says `required`, must not let a later send on the slow
+    /// timer or at a restart pass).
+    e2ee_held: BTreeMap<(RemoteId, String), bool>,
     /// The home mount was listed once already: its first listing holds no
     /// refusals, so it brings no retry.
     home_listed: bool,
@@ -482,6 +496,7 @@ impl Link {
             log: Vec::new(),
             fired: Vec::new(),
             sessions: BTreeSet::new(),
+            cut_fired: false,
             session_targets: BTreeMap::new(),
             seen_etags: BTreeSet::new(),
             seen_hashes: BTreeSet::new(),
@@ -525,24 +540,29 @@ impl Link {
             return;
         };
         if let Some(left) = self.e2ee_held.get_mut(&(parent.clone(), name.clone())) {
-            if *left == 0 {
+            if !std::mem::take(left) {
                 self.e2ee_repeats.push((
                     Some(name.clone()),
                     "a folder refused e2ee_required sent again with no policy item or listing of home since"
                         .to_owned(),
                 ));
-            } else {
-                *left -= 1;
             }
         }
     }
 
     /// 6.6 rule 10, after an answer: a refusal holds the folder, a made
-    /// folder is held no more, and each `policy` item of the home feed and
-    /// each listing of the home mount after the first gives every held
-    /// folder one more send.
+    /// folder is held no more, a `policy` item of the home feed or a
+    /// listing of the home mount after the first allows every held folder
+    /// one send (however many items a page carries), and the engine's
+    /// long wait lapses every allowance it left unused.
     fn e2ee_answer(&mut self, req: &Request, r: &RemoteResult<Answer>) {
         let home = MountId("home".to_owned());
+        if matches!(req, Request::Wait { .. }) {
+            for left in self.e2ee_held.values_mut() {
+                *left = false;
+            }
+            return;
+        }
         let triggers = match (req, r) {
             (Request::MakeFolder { parent, name }, Ok(_)) => {
                 self.e2ee_held.remove(&(parent.clone(), name.clone()));
@@ -551,9 +571,7 @@ impl Link {
             (Request::MakeFolder { parent, name }, Err(e))
                 if e.code() == Some(&ErrorCode::E2eeRequired) =>
             {
-                self.e2ee_held
-                    .entry((parent.clone(), name.clone()))
-                    .or_insert(0);
+                self.e2ee_held.insert((parent.clone(), name.clone()), false);
                 0
             }
             (Request::Changes { mount, .. }, Ok(Answer::Changes(page))) if *mount == home => page
@@ -576,10 +594,17 @@ impl Link {
             }
             _ => 0,
         };
-        let more = u32::try_from(triggers).unwrap_or(u32::MAX);
-        for left in self.e2ee_held.values_mut() {
-            *left = left.saturating_add(more);
+        if triggers > 0 {
+            for left in self.e2ee_held.values_mut() {
+                *left = true;
+            }
         }
+    }
+
+    /// Whether an armed `power-cut-at-request` has killed the process
+    /// since the last ask: the run then plays the death as a power cut.
+    pub fn take_cut(&mut self) -> bool {
+        std::mem::take(&mut self.cut_fired)
     }
 
     /// The numbered faults that happened since the last call, by word.
@@ -967,16 +992,37 @@ impl Link {
             | Request::UploadAbort(id) => (session(id), true, None),
             Request::UploadStatus(id) => (session(id), false, None),
         };
+        // The world's judge (`boundary.rs`) takes the entries named
+        // directly, the sessions, and whether the request is an
+        // acknowledgement or names a session never seen to start.
+        let (sessions, unknown): (Vec<String>, bool) = match req {
+            Request::UploadStart(s) => (vec![s.id.clone()], false),
+            Request::UploadChunk { id, .. }
+            | Request::UploadFinish(id)
+            | Request::UploadAbort(id)
+            | Request::UploadStatus(id) => {
+                (vec![id.clone()], !self.session_targets.contains_key(id))
+            }
+            _ => (Vec::new(), false),
+        };
+        let ack = matches!(req, Request::Ack(_));
         let h = self.hearth.borrow();
         let named: Vec<&RemoteId> = ids.iter().chain(places.iter().map(|(p, _)| p)).collect();
         let chain = h.with_folders_above(&named);
+        let above = |id: &RemoteId| h.with_folders_above(&[id]);
+        let mine = crate::store::RequestSeen {
+            ids: &ids,
+            sessions: &sessions,
+            ack,
+            unknown,
+            above: &above,
+        };
         let folder = changes
             && match req {
                 Request::DeleteFolder { .. } => true,
                 Request::Move { id, .. } => h.is_folder_entry(id),
                 _ => false,
             };
-        drop(h);
         let call = HearthCall {
             ids: &chain,
             places: &places,
@@ -984,7 +1030,7 @@ impl Link {
             changes,
             folder,
         };
-        self.boundary.check_hearth(&call, || {
+        self.boundary.check_hearth(&call, &mine, || {
             format!("the request {} on {ids:?} {places:?}", req.name())
         });
     }
@@ -1268,7 +1314,8 @@ impl Link {
             Some(NetFault::Draining) => return unreached(api(503, "draining", Some(1))),
             _ => {}
         }
-        let killed = fault == Some(NetFault::Kill);
+        let killed = matches!(fault, Some(NetFault::Kill | NetFault::Cut));
+        self.cut_fired |= fault == Some(NetFault::Cut);
         if killed && self.rng.chance(50) {
             self.dead.set(true);
             if duplicate {
@@ -1769,15 +1816,23 @@ mod tests {
                 .count(),
             2
         );
-        for _ in 0..2 {
-            assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
-        }
+        // Two items, one retry: allowances do not add up (review P9).
+        assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
         crate::testing::assert_none(&link.take_e2ee_repeats());
+        assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
+        assert_eq!(link.take_e2ee_repeats().len(), 1, "the second item gave none");
         // A second listing of home: one more send.
         link.tree(&home, None, None, max).expect("a listing");
         assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
         crate::testing::assert_none(&link.take_e2ee_repeats());
         assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
         assert_eq!(link.take_e2ee_repeats().len(), 1);
+        // An allowance left unused lapses at the long wait: a send after
+        // it, with no item or listing between, is on the slow timer.
+        link.tree(&home, None, None, max).expect("a listing");
+        let tag = hearth.borrow().tag();
+        let _ = link.wait(&[(home.clone(), listing.cursor.clone())], &tag, 1);
+        assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
+        assert_eq!(link.take_e2ee_repeats().len(), 1, "lapsed at the wait");
     }
 }

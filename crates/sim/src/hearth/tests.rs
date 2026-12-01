@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    Change, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest,
+    Change, E2eePolicy, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest,
     RemoteError, UploadStart, UploadState, UploadTarget,
 };
 
@@ -1987,9 +1987,11 @@ fn c2_an_arriving_share_takes_the_first_free_numbered_name() {
 
 /// A restore from the trash onto a name a mount now holds is not refused
 /// (changelog (o), section 4): the entry comes back beside the mount under
-/// its "restored" name, with all it held, as one upsert of its own id; the
-/// mount keeps its name. A second such restore takes the next free one. A
-/// name an entry holds still refuses the restore.
+/// its restored name (contract (r): `<stem> (restored YYYY-MM-DD HH.MM)<ext>`,
+/// the minute in UTC), with all it held, as one upsert of its own id; the
+/// mount keeps its name. A name an entry holds gives the restored name
+/// too; a restored name that is held as well refuses the restore with
+/// nothing changed, and no further name is tried.
 #[test]
 fn c2_a_restore_onto_a_mounts_name_takes_its_restored_name() {
     let mut h = Hearth::new(
@@ -2011,14 +2013,16 @@ fn c2_a_restore_onto_a_mounts_name_takes_its_restored_name() {
         h.state.mounts
     );
     let seq = h.state.entries[&id].seq;
+    let minute = super::write::minute_text(h.time.now_us());
+    let team_back = format!("Team (restored {minute})");
     assert!(h.web_restore("Team"));
     assert_eq!(
-        h.at_path("Team (restored)"),
+        h.at_path(&team_back),
         Some(id),
         "the same id, renamed"
     );
     assert_eq!(
-        h.content_at("Team (restored)/mine.txt").as_deref(),
+        h.content_at(&format!("{team_back}/mine.txt")).as_deref(),
         Some(&b"m"[..])
     );
     assert!(h.is_mount_path("Team"), "the mount keeps its name");
@@ -2026,17 +2030,37 @@ fn c2_a_restore_onto_a_mounts_name_takes_its_restored_name() {
         h.state.entries[&id].seq > seq,
         "the restore is a change of its own"
     );
-    // The next one onto the same mount's name takes the next free name,
-    // "Team (restored)" being held now.
-    let dir = h.at_path("").expect("home's root");
-    assert_eq!(h.restored_name(dir, "Team"), "Team (restored 2)");
-    assert_eq!(h.restored_name(dir, "a.txt"), "a (restored).txt");
-    // A name an entry holds refuses it, as before (o).
-    assert!(h.web_write("b.txt", b"1".to_vec(), true));
-    assert!(h.web_delete("b.txt"));
-    assert!(h.web_write("b.txt", b"2".to_vec(), true));
-    assert!(!h.web_restore("b.txt"));
-    assert_eq!(h.content_at("b.txt").as_deref(), Some(&b"2"[..]));
+    // The forms of (r)'s examples.
+    let at = |n: &str, k: Kind| h.restored_name(k, n);
+    assert_eq!(at("Notes.txt", Kind::File), format!("Notes (restored {minute}).txt"));
+    assert_eq!(at("a.tar.gz", Kind::File), format!("a.tar (restored {minute}).gz"));
+    assert_eq!(at(".env", Kind::File), format!(".env (restored {minute})"));
+    assert_eq!(at("Team.d", Kind::Folder), format!("Team.d (restored {minute})"));
+    // A name an entry holds gives the restored name; a second restore of
+    // the same name within the minute finds that held too: refused,
+    // nothing changed.
+    for c in [b"1", b"2"] {
+        assert!(h.web_write("b.txt", c.to_vec(), true));
+        assert!(h.web_delete("b.txt"));
+    }
+    assert!(h.web_write("b.txt", b"3".to_vec(), true));
+    assert!(h.web_restore("b.txt"), "the newest, at its restored name");
+    let b_back = format!("b (restored {minute}).txt");
+    assert_eq!(h.content_at(&b_back).as_deref(), Some(&b"2"[..]));
+    let tag = h.tag();
+    assert!(!h.web_restore("b.txt"), "the restored name is held too");
+    assert_eq!(h.tag(), tag, "nothing changed");
+    assert_eq!(h.content_at("b.txt").as_deref(), Some(&b"3"[..]));
+}
+
+/// Contract (r): the minute of a restore as Go's layout "2006-01-02
+/// 15.04" writes it, in UTC.
+#[test]
+fn the_restore_minute_is_written_as_the_contract_says() {
+    assert_eq!(super::write::minute_text(0), "1970-01-01 00.00");
+    // 2026-11-29 14:05:59 UTC.
+    assert_eq!(super::write::minute_text(1_795_961_159_000_000), "2026-11-29 14.05");
+    assert_eq!(super::write::minute_text(951_825_600_000_000), "2000-02-29 12.00");
 }
 
 /// A mount found on a home entry's name (data made before changelog (o):
@@ -2166,7 +2190,8 @@ fn c2_a_copy_and_an_upload_onto_a_mounts_name_are_exists() {
 }
 
 /// 9.5 with `replace`: onto a mount's top it stays 403 `mount_root`
-/// (changelog (o) leaves it so); onto a file it takes the file's place,
+/// (changelog (o) leaves it so); onto a mount's name with another
+/// `replace.id`, 409 `exists` naming the root (o); onto a file it takes the file's place,
 /// the occupant to the trash, under the occupant's condition; the wrong
 /// occupant is 412 `replace.id`, and a folder cannot be replaced.
 #[test]
@@ -2194,6 +2219,14 @@ fn a_replacing_move_onto_a_mounts_top_is_mount_root_and_onto_a_file_takes_its_pl
         exists_entry(h.move_entry(&a, &team_req)),
         team,
         "without replace"
+    );
+    // With `replace` naming another file, onto the mount's name: (o)'s
+    // 409 `exists` naming the mount's root, not 412 (review P10).
+    let b_id = id_at(&h, "b.txt");
+    assert_eq!(
+        exists_entry(h.move_replacing(&a, &team_req, &b_id, &FileCondition::IfHash(Hash::of(b"b")))),
+        team,
+        "replace onto a mount's name"
     );
     assert_eq!(h.tag(), tag, "nothing changed");
     let b_req = req("b.txt");
@@ -2256,6 +2289,33 @@ fn a_policy_change_is_one_item_in_the_home_feed_only() {
         .collect();
     assert!(seqs[0] < seqs[1], "numbers of their own, in order");
     assert_eq!(feed(&h, &share(), &at_team).0, [], "never in a share");
+}
+
+/// Review 2026-12-01 P10: the policy value `default` is reachable. It
+/// refuses nothing (6.3: end to end unless the person turns it off; only
+/// `required` refuses, 9.4), so a plain top folder is made, and each
+/// change to or from it is one `policy` item saying the new value.
+#[test]
+fn the_default_policy_refuses_nothing_and_is_one_item() {
+    let mut h = hearth();
+    let at_home = cursor(&h, &home());
+    assert!(h.set_e2ee_policy(E2eePolicy::Default));
+    assert!(!h.set_e2ee_policy(E2eePolicy::Default), "the same value makes none");
+    assert!(!h.e2ee_required());
+    assert!(h.web_mkdir("Plain"), "default refuses no plain folder");
+    assert!(h.set_e2ee_required(true));
+    assert!(h.set_e2ee_policy(E2eePolicy::Default));
+    let (home_feed, _) = feed(&h, &home(), &at_home);
+    let kinds: Vec<&str> = home_feed
+        .iter()
+        .map(|(k, _, _)| k.as_str())
+        .filter(|k| k.starts_with("policy"))
+        .collect();
+    assert_eq!(
+        kinds,
+        ["policy Default", "policy Required", "policy Default"],
+        "{home_feed:?}"
+    );
 }
 
 /// Contract (o): the person moves a mount (`admin mount-move`, or the web

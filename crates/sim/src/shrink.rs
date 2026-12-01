@@ -130,6 +130,7 @@ fn earlier_fault(sc: &Scenario, i: usize) -> Option<Scenario> {
         Fault::StoreCut(n) => Fault::StoreCut(n.checked_sub(1).filter(|_| *n > 0)?),
         Fault::DbCut(n) => Fault::DbCut(one(n)?),
         Fault::KillAtRequest(n) => Fault::KillAtRequest(one(n)?),
+        Fault::PowerCutAtRequest(n) => Fault::PowerCutAtRequest(one(n)?),
         _ => return None,
     };
     let mut cand = sc.clone();

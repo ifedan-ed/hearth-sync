@@ -203,6 +203,9 @@ pub fn campaign(cfg: &CampaignConfig, mut progress: impl FnMut(&Stats, u64)) -> 
 
 fn note_disagreement(st: &mut Stats, seed: u64, r: &RunReport) {
     use crate::run::Judge;
+    for d in &r.disagreements {
+        st.disagreements.push(format!("seed {seed}: {d}"));
+    }
     let model = r.findings.iter().any(|f| f.judge == Judge::Model);
     let other = r
         .findings

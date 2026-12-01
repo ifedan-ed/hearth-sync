@@ -44,6 +44,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod boundary;
 pub mod campaign;
 pub mod clock;
 pub mod corpus;

@@ -1,0 +1,27 @@
+# Contract (q), 6.3 (review 2026-12-01 P10): the policy value `default`
+# ("end to end unless they turn it off") refuses nothing; only `required`
+# refuses a plain folder at the top of home (9.4). The home feed carries
+# the `default` item; Lap's top folder made under it syncs as any folder,
+# and one made under `required` is refused until the policy goes back to
+# `default`, whose item is the retry (6.6 rule 10).
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +0
+---
+admin e2ee-default
+"Lap" mkdir "Plain"
+"Lap" create "Plain/a.txt" c1
+settle
+expect hearth "Plain/a.txt" file c1
+expect device "Desk" "Plain/a.txt" file c1
+admin e2ee-required on
+"Lap" mkdir "Secret"
+settle
+expect listed "Lap" "Secret" E2eeRequired
+expect hearth "Secret" absent
+admin e2ee-default
+settle
+expect hearth "Secret" folder
+expect device "Desk" "Secret" folder
+expect lists-nothing "Lap"

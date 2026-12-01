@@ -75,6 +75,7 @@ use crate::scenario::{
     Side, content_bytes, op_text, race_content,
 };
 use crate::store::{BoundaryWatch, SimStore};
+use unicode_normalization::UnicodeNormalization;
 
 /// A deliberate breach of a guarantee by the world itself, for the tests
 /// that show the judges see it (tests/judges.rs). Never set by a set of
@@ -202,6 +203,10 @@ pub struct RunReport {
     pub model_judged: Option<bool>,
     /// What was found.
     pub findings: Vec<Finding>,
+    /// Calls the two judges of the durability boundary judged differently
+    /// (`store::Crossed::disagreements`): reported with the set's
+    /// disagreements, whatever the run's outcome.
+    pub disagreements: Vec<String>,
     /// The log, for people and for I13.
     pub log: Vec<String>,
 }
@@ -545,6 +550,16 @@ pub struct World<'r> {
     /// I9 tells a conflict of a file people named like a copy from a copy
     /// of the engine's own copy by it.
     person_names: BTreeSet<String>,
+    /// The person's moves and renames in the web app since the last
+    /// settled point, by Hearth's entry: (where it was, where the person
+    /// put it). The latest move of an entry stands; a web delete or
+    /// retype at or above where it went drops it (`undone_web_moves`,
+    /// review 2026-12-01 P7).
+    web_moves: BTreeMap<u64, (String, String)>,
+    /// Since the last settled point somebody other than the web's person
+    /// may have moved Hearth's items: a device's move, delete or retype,
+    /// or an operator's act. Then no web move is judged until the next.
+    web_moves_excused: bool,
     tick: u64,
 }
 
@@ -702,6 +717,8 @@ impl<'r> World<'r> {
             settle_tally: BTreeMap::new(),
             races_armed: 0,
             person_names: BTreeSet::new(),
+            web_moves: BTreeMap::new(),
+            web_moves_excused: false,
             pause_allowance: 2 * (u32::try_from(sc.mounts.len()).unwrap_or(u32::MAX / 4) + 1),
             tick: 0,
         };
@@ -945,9 +962,12 @@ impl<'r> World<'r> {
         if db_cut {
             *dev.fired.entry("db-cut").or_default() += 1;
         }
+        // `fault power-cut-at-request`: the link killed the process at a
+        // request; a power cut, not a kill (review P8).
+        let request_cut = dev.link.take_cut();
         let death = match (dev.disk.take_death(), dev.dead.get(), store_cut) {
             (Some(death), _, _) => Some(death),
-            (None, true, _) if db_cut => Some(Death::PowerCut),
+            (None, true, _) if db_cut || request_cut => Some(Death::PowerCut),
             (None, true, _) => Some(Death::Kill),
             (None, false, true) => Some(Death::PowerCut),
             (None, false, false) => None,
@@ -1051,11 +1071,23 @@ impl<'r> World<'r> {
         for b in breaches {
             self.find(Judge::World, Some(&name), found("I1", b));
         }
-        // I11: a call to the outside made with a batch not yet durable,
-        // seen by the store's witness whether or not a cut fell there.
-        for b in crossed {
+        // I11: a call to the outside made with a row its recovery depends
+        // on not yet durable, whether or not a cut fell there: by the
+        // world's own judge (`boundary.rs`) and by the core's witness
+        // beside it (review 2026-12-01 P3, P4); where the two differ, the
+        // disagreement is reported with the run.
+        for b in crossed.world {
             self.find(Judge::World, Some(&name), found("I11", b));
         }
+        for b in crossed.witness {
+            self.find(Judge::Engine, Some(&name), found("I11", b));
+        }
+        self.report.disagreements.extend(
+            crossed
+                .disagreements
+                .into_iter()
+                .map(|d| format!("{name}, step {}: {d}", self.report.steps)),
+        );
         // I7 under contract (q): a folder refused e2ee_required is not
         // sent again but on a `policy` item or a listing of home.
         for (path, detail) in e2ee_repeats {
@@ -1808,6 +1840,7 @@ impl<'r> World<'r> {
                 if applied {
                     self.person_names.extend(judge::person_file_name(act));
                     self.excuse_moves(op);
+                    self.note_web_move(side, act);
                     self.note_item_changed(side, act);
                 }
                 self.record(SimEvent::Person {
@@ -1822,6 +1855,10 @@ impl<'r> World<'r> {
                 self.log(format!("  applied {applied}"));
                 if applied {
                     self.excuse_moves(op);
+                    self.web_moves_excused = true;
+                    for dev in &mut self.devices {
+                        dev.witness.others_acted(None);
+                    }
                 }
                 self.note_hearth_contents();
                 self.record(SimEvent::Admin {
@@ -1887,6 +1924,12 @@ impl<'r> World<'r> {
             _ => return,
         };
         for dev in &mut self.devices {
+            let own = matches!(side, Side::Device(n) if *n == dev.spec.name);
+            if !own {
+                for p in &paths {
+                    dev.witness.others_acted(Some(p));
+                }
+            }
             if matches!(side, Side::Device(n) if *n != dev.spec.name) {
                 continue;
             }
@@ -2462,6 +2505,62 @@ impl<'r> World<'r> {
         }
     }
 
+    /// Keeps the account `undone_web_moves` judges: a web move or rename
+    /// recorded by the entry it moved (the latest stands), a web delete or
+    /// retype at or above where an entry went drops it, and a device's
+    /// move, delete or retype excuses every web move until the next
+    /// settled point (that person may have moved the same items).
+    fn note_web_move(&mut self, side: &Side, act: &Act) {
+        match (side, act) {
+            (Side::Web, Act::Rename { from, to }) => {
+                let at = self.hearth.borrow().at_path(to);
+                if let Some(id) = at {
+                    self.web_moves.insert(id, (from.clone(), to.clone()));
+                }
+            }
+            (Side::Web, Act::Delete { path } | Act::Retype { path, .. }) => {
+                let inside = format!("{path}/");
+                self.web_moves
+                    .retain(|_, (_, to)| to != path && !to.starts_with(&inside));
+            }
+            (Side::Device(_), Act::Rename { .. } | Act::Delete { .. } | Act::Retype { .. }) => {
+                self.web_moves_excused = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// The world's rule that a person's move in the web app is not undone
+    /// (review 2026-12-01 P7, N33's own case: a web move into a share that
+    /// both devices put back): at a settled point an entry the person
+    /// moved or renamed in the web app since the last one is not back at
+    /// its old place on Hearth, by its entry, unless somebody else may
+    /// have moved it (`web_moves_excused`). Judged as I8: the devices
+    /// converged on a tree the people did not make.
+    fn undone_web_moves(&mut self) -> Vec<Found> {
+        let moves = std::mem::take(&mut self.web_moves);
+        if std::mem::take(&mut self.web_moves_excused) {
+            return Vec::new();
+        }
+        let h = self.hearth.borrow();
+        let mut out = Vec::new();
+        for (id, (from, to)) in moves {
+            let now = h.path_of(id);
+            let back = now.as_deref().map(|p| p.nfc().collect::<String>())
+                == Some(from.nfc().collect::<String>());
+            if back && from.nfc().ne(to.nfc()) {
+                out.push(Found {
+                    guarantee: "I8",
+                    path: Some(from.clone()),
+                    detail: format!(
+                        "the person moved {from:?} to {to:?} in the web app, and at the settled point Hearth has it back at its old place: a person's move undone"
+                    ),
+                });
+            }
+        }
+        out
+    }
+
     /// The world's rule that a person's move is not undone (the end-to-end
     /// kill stage's fault, `races/rename-before-finish-answer-lost`): at a
     /// settled point an item the person moved or renamed on this device
@@ -2659,6 +2758,10 @@ impl<'r> World<'r> {
                 h.set_e2ee_required(*on);
                 true
             }
+            Admin::E2eeDefault => {
+                h.set_e2ee_policy(hearth_sync_core::remote::E2eePolicy::Default);
+                true
+            }
             Admin::MountMove(m, to) => h.mount_move(m, to),
             Admin::Maintenance(on) => {
                 h.service = if *on {
@@ -2742,6 +2845,7 @@ impl<'r> World<'r> {
             Fault::Draining(n) => dev.link.arm(NetFault::Draining, u64::from(*n)),
             Fault::Duplicate(n) => dev.link.arm(NetFault::Duplicate, u64::from(*n)),
             Fault::KillAtRequest(n) => dev.link.arm(NetFault::Kill, u64::from(*n)),
+            Fault::PowerCutAtRequest(n) => dev.link.arm(NetFault::Cut, u64::from(*n)),
             Fault::Corrupt(n) => {
                 dev.link.arm_corrupt_read(u64::from(*n));
                 dev.witness.altered();
@@ -3324,6 +3428,9 @@ impl<'r> World<'r> {
             let undone = self.undone_moves(d);
             self.find_all(Judge::World, Some(&name), undone);
         }
+        // Hearth is one for every device: the web's moves are judged once.
+        let undone = self.undone_web_moves();
+        self.find_all(Judge::World, None, undone);
     }
 
     /// The sabotages of a settled point (tests/judges.rs): a listing

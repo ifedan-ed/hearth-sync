@@ -584,7 +584,7 @@ impl Hearth {
         // Contract (p): under an "end-to-end required" policy a plain
         // folder directly in the person's home root is refused; one inside
         // another folder, or in a share, is not. Nothing changes.
-        if self.e2ee_required && self.is_home_root(&p) {
+        if self.e2ee_required() && self.is_home_root(&p) {
             return Err(refuse0(403, "e2ee_required"));
         }
         let now = self.time.now_us();
@@ -726,6 +726,13 @@ impl Hearth {
                 },
             )
         };
+        // Changelog (o): any move that would put an entry under a mount's
+        // name is 409 `exists` naming the mount's root, `replace` or not
+        // (review 2026-12-01 P10; `replace.id` the root itself is 403
+        // `mount_root`, above).
+        if let Some(m) = self.mount_placed(target.id, name) {
+            return Err(self.exists_error(&self.state.entries[&m.root]));
+        }
         // The name free after all: 412 `replace.id` with no entry.
         let Some(o) = self.child_named(target.id, name) else {
             return Err(failed("replace.id", None));
@@ -886,7 +893,7 @@ impl Hearth {
         // root under an "end-to-end required" policy, as the sync API does.
         if p.kind != Kind::Folder
             || name_refusal(name).is_some()
-            || (self.e2ee_required && self.is_home_root(&p))
+            || (self.e2ee_required() && self.is_home_root(&p))
         {
             return false;
         }
@@ -947,19 +954,19 @@ impl Hearth {
 
     /// The web user restores from the trash the entry that was deleted at
     /// this path (the newest, if several were). False when none is in the
-    /// trash, its folder is gone, or an entry holds the name again.
+    /// trash or its folder is gone (the simulated web restores only into a
+    /// folder that is there: docs/sim.md, "Not simulated").
     ///
-    /// A name a mount now holds (changelog (o), section 4) does not refuse
-    /// the restore: the entry comes back beside the mount under its
-    /// "restored" name (`restored_name`), and the mount keeps its own.
+    /// Contract (r), section 4: a restore whose own name is held, by an
+    /// entry or by a mount, takes its restored name in the same folder
+    /// (`restored_name`); if that is held too, it is refused 409 `exists`
+    /// and changes nothing (false here: the web's refusal), and no further
+    /// name is tried.
     pub fn web_restore(&mut self, path: &str) -> bool {
         let (parent_path, name) = split_last(path);
         let Some(pid) = self.at_path(parent_path) else {
             return false;
         };
-        if self.child_named(pid, name).is_some() {
-            return false;
-        }
         let Some(id) = self
             .state
             .entries
@@ -970,8 +977,11 @@ impl Hearth {
         else {
             return false;
         };
-        if self.mount_placed(pid, name).is_some() {
-            let other = self.restored_name(pid, name);
+        if self.name_holder(pid, name).is_some() {
+            let other = self.restored_name(self.state.entries[&id].kind, name);
+            if self.name_holder(pid, &other).is_some() {
+                return false;
+            }
             if let Some(e) = self.state.entries.get_mut(&id) {
                 e.name = other;
             }
@@ -980,22 +990,20 @@ impl Hearth {
         true
     }
 
-    /// The name a restore takes in `folder` when `name` is a mount's there
-    /// (changelog (o)): "Team (restored)", "notes (restored).txt", or, if
-    /// that is held too, the first free of "Team (restored 2)" and on. The
-    /// contract names the rule, not the form; a client reads the name from
-    /// the feed's upsert and depends on no form. No clock in it, so a seed
-    /// gives the same name every run (I13).
-    pub(crate) fn restored_name(&self, folder: u64, name: &str) -> String {
-        let (stem, ext) = stem_and_ext(name);
-        // A folder holds far fewer names than this, so a free one is met.
-        (1u32..=u32::MAX)
-            .map(|k| match k {
-                1 => format!("{stem} (restored){ext}"),
-                _ => format!("{stem} (restored {k}){ext}"),
-            })
-            .find(|n| self.name_holder(folder, n).is_none())
-            .unwrap_or_else(|| format!("{stem} (restored){ext}"))
+    /// The name a restore takes when its own is held (contract (r),
+    /// section 4): `<stem> (restored YYYY-MM-DD HH.MM)<ext>`, `<ext>` a
+    /// file's name from its last dot when that dot is not the first
+    /// character (a folder's name is all stem), the time the minute the
+    /// server takes the restore in the server's local time zone. The
+    /// simulated server's zone is UTC (an assumption the contract leaves
+    /// to the server's process; docs/sim.md), and its clock is the world's,
+    /// so a seed gives the same name every run (I13).
+    pub(crate) fn restored_name(&self, kind: Kind, name: &str) -> String {
+        let (stem, ext) = match kind {
+            Kind::Folder => (name, ""),
+            Kind::File => stem_and_ext(name),
+        };
+        format!("{stem} (restored {}){ext}", minute_text(self.time.now_us()))
     }
 
     /// The web user copies a file.
@@ -1170,6 +1178,30 @@ pub(crate) fn split_last(path: &str) -> (&str, &str) {
 /// ("Notes.txt" gives `Notes` and `.txt`; "Team" and ".hidden" keep all
 /// in the stem): the numbered place of a mount and a restore's "restored"
 /// name put their words before the extension.
+/// A time in microseconds since 1970 as contract (r) writes the minute of
+/// a restore, `YYYY-MM-DD HH.MM` (Go's layout "2006-01-02 15.04"), in UTC.
+/// The date from the day count by the civil-calendar rule (days to year,
+/// month and day of the proleptic Gregorian calendar).
+pub(crate) fn minute_text(us: i64) -> String {
+    let secs = us.div_euclid(1_000_000);
+    let days = secs.div_euclid(86_400);
+    let in_day = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}.{:02}",
+        in_day / 3600,
+        in_day % 3600 / 60
+    )
+}
+
 pub(crate) fn stem_and_ext(name: &str) -> (&str, &str) {
     match name.rsplit_once('.') {
         Some((a, _)) if !a.is_empty() => (a, &name[a.len()..]),

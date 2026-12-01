@@ -857,6 +857,8 @@ impl Gen {
             // meets while the engine keeps its boundary (`SimStore`).
             9 if self.db_cut.chance(50) => Fault::DbCut(n),
             9 => Fault::StoreCut(n),
+            // Half the deaths at a request are power cuts (review P8).
+            10 if self.rng.chance(50) => Fault::PowerCutAtRequest(n),
             10 => Fault::KillAtRequest(n),
             11 => Fault::Throttle(n),
             12 => Fault::ServerError(n),
