@@ -6,6 +6,52 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-01: the delta review of 32cc9dc (core-fix, 42a6c86 against 27a47df)
+
+How: `engine_first_sync` as below (release, the capped container: 4
+CPUs; 5,000 files in folders of 100, Hearth's listing in, the disk
+empty, run to idle), on 27a47df and on the head, each from its own copy
+and build volume, alternating, five rounds of every cell, the order in
+each pair swapped every round (core21-out/bench.sh). 25,117 steps and
+the same flushes in every run of a configuration. Figures are ms a
+file: the median, then the range of the five.
+
+Second sitting, the final head 42a6c86 (13:45 to 14:30, load 15 to 41):
+
+| database, in flight | 27a47df | 42a6c86 | flushes |
+| --- | --- | --- | --- |
+| on disk, 1,000 | 6.77 (5.98 to 8.08) | 7.01 (4.89 to 7.99) | 5,131 |
+| on disk, 50 | 3.60 (3.18 to 4.00) | 3.78 (3.12 to 3.81) | 6,052 |
+| in memory, 1,000 | 2.25 (2.18 to 3.04) | 2.27 (2.08 to 2.82) | 5,131 |
+| in memory, 50 | 0.78 (0.71 to 0.81) | 0.82 (0.78 to 1.01) | 6,052 |
+
+First sitting, fc8bb65 (13:12 to 13:28, load 19 to 42):
+
+| database, in flight | 27a47df | fc8bb65 |
+| --- | --- | --- |
+| on disk, 1,000 | 5.82 (5.19 to 7.23) | 7.72 (5.85 to 8.51) |
+| on disk, 50 | 4.82 (3.37 to 5.51) | 4.35 (4.00 to 5.53) |
+| in memory, 1,000 | 2.67 (2.16 to 2.95) | 2.70 (2.37 to 3.23) |
+| in memory, 50 | 0.82 (0.75 to 0.91) | 0.88 (0.75 to 1.00) |
+
+In the first sitting fc8bb65 was slower on disk at 1,000 in flight in
+four pairs of five. Of its changes, only one runs in this benchmark at
+all: G11's read of Q1's marker, one database read at each planning pass
+(a meta value; in memory it costs nothing, and the memory columns are
+level). 42a6c86 reads it only while the store may hold the marker
+(`Engine::lost_database_marker`), so a store that lost nothing pays no
+read. In the second sitting the two trees overlap in every cell; the
+difference was not isolated (the load moved 15 to 41 during the runs),
+so the read is a likely cause, not a proven one. The other changes of
+the round run nothing here (no refusal, no resync, no folder move, no
+power cut).
+
+The spread is the server's: the same tree moves by a third on disk
+between runs (5.98 to 8.08 ms). At 1,000 in flight on disk both trees
+are near or over the 6 ms a file that 7.9's "10,000 files in 60 s"
+gives, at these loads; at 50 in flight both are well under. The figures
+on a quiet reference machine are step 3's.
+
 ## 2026-11-30: the delta review's fixes (core-fix, c9dc327 against 27a47df)
 
 How: `engine_first_sync` as below (release, the capped container: 4
