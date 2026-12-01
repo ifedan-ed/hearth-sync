@@ -554,6 +554,128 @@ for MQ11. Mine: class the 14 `U-` quick lines and E37 (replay each),
 the mutation run (tools/mutants.py), notes N6, N12, N13, N15, N18, N19,
 N22, N26, N29, N32.
 
+## 2026-12-01: ready for the delta review (core-fix, after 32cc9dc)
+
+The delta review of 32cc9dc (review-core4 7cb78aa,
+docs/reviews/2026-11-30-core-delta.md), G1 to G13, answered. Built
+against the contract at cf74324b (unchanged). The commits after 32cc9dc:
+
+- 9a5f38d: the lead's R44 ruling (a kept folder becomes the folder Hearth
+  moved onto its name) and MR16's regressions (entry below).
+- f764c66: G1 to G12 (below).
+- 3c8c547: the witness counts a pending base's place exactly (G2's first
+  form failed all five properties at 20,000 cases; the shrunk cases kept
+  as `props::regression_a_call_under_a_folder_whose_old_name_a_pending_base_held`).
+- fc8bb65: E52 again (found when V9 survived), and V16's regression.
+- 42a6c86: Q1's marker read only while the store may hold it (G13's
+  first sitting).
+- this commit: progress and performance (G13).
+
+Each G:
+
+- G1 (blocked the merge): `drop_held_of_mount` drops every hold a refusal
+  of Hearth's past set on the mount's nodes: the E23 hold in memory and in
+  `MetaKey::RefusedEntries` (rewritten by `commit` in the resync's batch),
+  a lock's end, a move refused for rights, a circle's step-aside choice,
+  a count of failed hashes, and per operation the reason kept for after
+  its abort, its circle's refusal and its wait for the echo.
+  `delta_review4::review4_g1_a_refusal_hold_does_not_outlive_a_resync`
+  (the reviewer's scene), `..._the_hold_in_memory_goes_with_the_resync`,
+  `..._a_hold_read_back_at_a_start_goes_with_the_resync`.
+- G2 (the stricter way, the lead's ruling): the witness names a base's
+  place on the disk, exactly (`Touched::base_places`).
+  `review4_g2_an_upload_waits_for_a_batch_about_a_name_a_base_holds`
+  reaches it: a removed file's node holds `d/n.bin` by its base alone
+  while a new `d/n.bin` uploads; V2 now fails at the disk's read of
+  `d/n.bin`. A download cannot show it: its rename always follows its own
+  `Swapping` row's flush.
+- G3: `testkit::watch::WATCHED_CODES`, the watch's own list from the
+  contract's table, and `watched_codes_are_the_engines` over every error
+  word of the contract (V18, V19 caught).
+- G4: `review4_g4_q1_an_item_busy_with_an_operation_is_not_adopted` (V13),
+  `review4_g4_q1_an_item_linked_or_with_a_base_is_not_adopted` (V14). V11
+  is equivalent: a node is found again by a returning id only through its
+  trash mark (or as a mount's root), so `trashed` is set whenever
+  `removed_alone` is; said at the code and in decisions.md. The
+  reviewer's suggested scene cannot be built: a restore the device never
+  saw leaves the feed nothing but the folder's removal.
+- G5: a step that met 507 `quota` or 503 `scan_unavailable` now ends
+  durable as an E23 code does (`failure::waits_for_the_slow_retry`, read
+  by `engine::noting`): across a power cut the listing was lost and the
+  write went again at once. `review4_g5_quota_and_scan_refusals_wait_for_the_period_across_a_start`
+  (both codes, power cut and plain restart, counted by hand; V20 caught).
+- G6: the aside arm kept, said at the arm to be a guard for a state not
+  reached today. (The X3 wording was corrected in the entry below.)
+- G7, G8: nothing to do (the reviewer's findings hold; V1 harmless).
+- G9: a start sets R46's per-item timer from the listings, so the period
+  counts from the item's own refusal across a start; a lock's `until`
+  stays in memory only (later, never sooner).
+  `review4_g9_the_slow_period_counts_from_the_refusal_across_a_start`.
+- G10: the reviewer's scene kept as
+  `p_e2ee_required::re2ee_an_edit_while_waiting_leaves_the_old_place`
+  (and the edit goes up into the new folder once the policy lifts).
+- G11: Q1's marker loses a mount's line once its root holds its place as
+  synced, checked once a planning pass; the marker goes with its last
+  line. `review4_g11_q1s_marker_goes_once_the_shares_folder_is_taken`,
+  `review4_g11_a_share_new_after_the_loss_takes_no_folder_while_the_marker_stays`
+  (V16).
+- G12: a real gap: path listings stayed at a folder's old path when the
+  person moved it. They now follow in the read's batch
+  (`Engine::move_path_listings`, one helper with E53's).
+  `review4_g12_a_listing_by_path_follows_a_folder_the_person_moves`.
+- G13: docs/performance.md, 2026-12-01: 27a47df against the head, five
+  runs a cell, alternating, two sittings, median and range. In the
+  second (42a6c86) the trees overlap in every cell (on disk at 1,000 in
+  flight 6.77 against 7.01 ms a file, ranges 5.98 to 8.08 and 4.89 to
+  7.99). In the first, fc8bb65 was slower on disk at 1,000 in four pairs
+  of five; the one change of the round that runs there was the marker's
+  read each pass, now skipped (not isolated: the load moved 15 to 42).
+- E52 again: a hold read back at a start ends without a request once the
+  feed has brought news of its entry; read anyway, the gone entry's 404
+  was taken for the new request's folder and the mount was resynced whole
+  (true since E52's fix). `review_e52_a_hold_whose_entry_is_gone_is_read_once`
+  now counts no listing.
+
+The mutant table (core21-out/mut, each alone, the whole core library
+suite): all 40 of the review's list and this round's own on 3c8c547;
+those that touch refusal holds and V9, V16, E52u again on fc8bb65.
+
+| Mutant | Result |
+| --- | --- |
+| X1, X3, D15 | survive: equivalent (G7, unchanged) |
+| V1 | survives: harmless (G8) |
+| V4, G2w | survive: a weaker witness with the engine correct, as expected |
+| V9 | survives on fc8bb65: bounded (the feed's removal ends the hold), decisions.md |
+| V11 | survives: equivalent (G4) |
+| F8a, PR-F8, PR-ASIDE, V17 | `a_call_on_the_temp_waits_for_the_place_it_goes_aside_to` |
+| D16 | `review_an_idle_engine_has_nothing_to_lose` |
+| D12 | `an_upload_waits_for_a_batch_that_gives_its_place_on_hearth` |
+| F2a, F2a+V4 | the unit case and `review4_g2_...` |
+| F3b, V5 | `review4_g1_...` and `review_every_refusal_..._across_a_restart` |
+| F6a | `review_r8_keeps_only_what_the_web_did_not_delete_by_itself` |
+| Q1j, V15 | the q1 tests |
+| M18, M20 | their review tests |
+| V2, V2+G2w | `review4_g2_...` (the disk's read; with the disk half off, Hearth's chunk) |
+| V7, V8 | `r46_the_period_counts_from_the_items_refusal`, `review4_g9_...` |
+| V10 | `review4_g12_...`, `e53_...` |
+| V13, V14 | `review4_g4_...` |
+| V16 | `review4_g11_a_share_new_after_the_loss_...` |
+| V18, V19 | `watched_codes_are_the_engines` and the restart and E23 tests |
+| V20, G5u | `review4_g5_...` |
+| X1+F8a | 51 tests, the witness |
+| G1u, G9u, G11u, G12u, E52u | their own regressions |
+
+The proof on 42a6c86 (core21-out, proof2.txt): fmt and clippy as CI
+runs them (`--workspace --all-targets -D warnings`): clean; the core's
+476 tests (none ignored); the store's 20 and the crash test; the 32
+properties and regressions at PROPTEST_CASES=20000 (release): all pass,
+154.8 s. (The same on fc8bb65, 188.3 s.) The mutant table above was not
+rerun on 42a6c86: its one change since fc8bb65 is the flag that skips
+the marker's read, which G11u and V16's tests cover; both pass there.
+
+Open: nothing of the G list. The lock's `until` across a start (G9) and
+V9's bounded extra reads are recorded in decisions.md as accepted.
+
 ## 2026-11-30 (later): the lead's R44 ruling, MR16, and the delta review's G list still open (core-fix)
 
 Not a "ready" entry: the delta review of 27a47df..32cc9dc (review-core4
