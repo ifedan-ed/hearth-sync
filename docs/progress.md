@@ -2,6 +2,57 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-01: sim-fix ready for review, the final set on c1d5d2d (sim-fix)
+
+Head: the commit that adds this entry; the set was run on c1d5d2d, which
+merges core-fix b520032 (ready; its code 42a6c86) and model-fix feaf097
+(ready). Contract: Hearth cf74324b, through (q), as `CONTRACT` (moved
+with the engine's merge). Every figure below is on that one commit.
+
+- Named: 0 of 487 failing, nothing listed. The model judged 449 runs
+  (no words for 38). Numbered faults: 339 armed, 339 happened.
+- Quick: 0 of 200 failing, nothing listed. 123,643 engine steps. The
+  model judged 118 runs (no words for 82).
+- Determinism: 30 seeds run twice, none differed.
+- Database cuts (`fault db-cut`, every power cut through
+  `MemStore::lose_unsynced`): cuts that took batches from the database,
+  named 31 in 31 runs, quick 7 in 7. No call crossed the durability
+  boundary (the world's I11 at every disk call and request).
+- The full mutation check, every copy made from c1d5d2d
+  (runs/mutants-c1d5d2d.log in the simulator's output folder): the
+  unmutated engine NOT CAUGHT; all 18 mutants CAUGHT AS MEANT, the three
+  of the durability boundary among them.
+- The simulator's tests: all pass (lib 133, archive, corpus,
+  determinism, judges). Clippy with -D warnings: clean. fmt: clean.
+
+What this sitting built, each with its tests (the entries below have
+the detail):
+- Speed change 2 in the simulator: `SimStore` passes the new reads,
+  `apply_unsynced` and `sync` through. Every power cut cuts the database
+  to a suffix of its unsynced batches. `fault db-cut` is the window cut,
+  with `world/db-cut/`. `BoundaryWatch` judges the lead's grouping rule
+  at every call.
+- Contract (o) whole: a restore onto a mount's name takes its restored
+  name; copy and upload onto a mount's name are `exists`; 9.5 `replace`;
+  `admin mount-move`; the web's rename of a mount's top.
+- Contracts (p) and (q): the policy, the refusal, the policy item in the
+  home feed only, the e2ee_required listing, and rule 10's retry judged
+  by the world's I7.
+- The rulings Q1 to Q3 and R-E2EE-MOVE, and the place check end to end
+  (`world/place-taken/`).
+- The model's third-review trace (`MountView::id`, its new words) and
+  `ShareTopRename`.
+- tools/mutants.py: pinned to its starting commit; three new mutants;
+  failures show their output.
+
+Found and closed this sitting: E50, E51, E52, E53 (engine); MR-E2EE-MOVE
+and R21 (model); MQ3 and MR16 (this simulator's, fixed here); and the
+simulator's own faults listed in docs/sim-findings.md.
+
+For the merge (the lead's): the independent review of the whole diff;
+the Hearth repository's docs/todo.md and roadmap state line (not changed
+from here).
+
 ## 2026-12-01: every list empty; the full mutation check whole on 14ea990; waiting for the ready heads (sim-fix)
 
 Engine: core-fix 3c8c547 (merged at 34086b1). Model: model-fix 914c1b5.

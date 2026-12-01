@@ -25,6 +25,13 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The final set on sim-fix c1d5d2d (core-fix b520032, model-fix feaf097)
+
+Named 0 of 487, quick 0 of 200, both lists empty. Determinism 30 seeds,
+none differed. Database cuts that took batches: named 31 in 31 runs,
+quick 7 in 7. The mutation check on c1d5d2d: the unmutated engine NOT
+CAUGHT, 18 of 18 mutants CAUGHT AS MEANT. No finding is open.
+
 ## On sim-fix after cb91cee (model-fix 26f1ec1)
 
 - R21 (`rulings/r21c-web-renames-into-an-ignored-name-edit-not-sent`):
