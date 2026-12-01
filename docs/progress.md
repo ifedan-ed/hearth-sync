@@ -2,13 +2,10 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-01: the proof's seeds after the third review (sync-model, branch model-fix, not merged, in progress)
+## 2026-12-01: the proof's seeds after the third review, the clean proof on 7211042 (sync-model, branch model-fix, not merged, ready for the delta review)
 
-Continued from af99e25. Not ready yet: the whole proof runs on 7211042
-(`.scratch/runs17/spans.sh` in this worktree, the proof worktree
-`model-fix-proof`, volumes `hearth-sync-target-model-proof13a` and
-`-proof13b`; progress in `.scratch/runs17/done.txt`). The "ready" entry
-follows only on an all-clean result.
+Continued from af99e25. Ready for the delta review: the whole proof on
+7211042 is clean (the last paragraph of this entry).
 
 What changed since af99e25, each seed fixed at the root with its
 regression (tests/regressions.rs, tests/rulings.rs, tests/decision_table.rs,
@@ -30,6 +27,20 @@ af99e25", "R-E2EE-MOVE", "The name refusal wins"):
 - The proof on 914c1b5 (runs16): 15 of 17 spans clean, both determinism
   pairs the same (366ed691..., 6d08fdae...); seeds 28085 and 32975
   (third shape) fixed in 7211042.
+
+The clean proof, on 7211042 (every span built from that one committed
+head, in a worktree of its own, two build volumes;
+`.scratch/runs17/spans.sh`, `MODEL_REQUIRE_CELLS=1`): seeds 0 to 33999,
+34,000 scenarios, 12,044,809 steps checked, 150,083 settled points
+(57,130 against the exact outcome), 6,357 removals passed as R52's
+accepted risk, no failing seed; every one of the 17 spans of 2,000
+reaches the 40 cells of the decision table (40 of 40). Longest run:
+5,563 steps (seed 4483). Determinism (I13): seeds 0 to 499 and 17000 to
+17499, each in two processes, the digests the same (seeds 0 to 499:
+366ed691cb7834edc5afbae4fa926882f2a63489b36a45c13f9fe6e169c697db; 17000
+to 17499: 6d08fdae89160470ff76296a415de29dd22ac948fc1f7f510ed86ed4381a697a;
+both unchanged from the proof on 914c1b5). The proof worktree and its
+two volumes are removed.
 
 ## 2026-11-29: the third review's findings (sync-model, branch model-fix, not merged, in progress)
 
