@@ -2,6 +2,39 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-01: every list empty; the full mutation check whole on 14ea990; waiting for the ready heads (sim-fix)
+
+Engine: core-fix 3c8c547 (merged at 34086b1). Model: model-fix 914c1b5.
+Contract: cf74324b, through (q). Not yet the final set: engine author
+21's "ready" entry and the model's are still to come.
+
+1. Lists: known-failures.txt and quick-expected.txt are empty. Since the
+   last entry: E52 and E53 fixed on core-fix 32cc9dc; MR-E2EE-MOVE fixed
+   on model-fix 8a37b8e; R21 fixed on model-fix 26f1ec1; MQ3 closed here
+   (the owner's rename of a shared top told to the model as
+   `ShareTopRename`); MR16 was this simulator's adapter (a name_refused
+   reason judged on the device's NFD name, not the NFC name Hearth
+   judges), fixed with `model::tests::a_refused_names_reason_is_its_nfc_names`.
+2. The sets on 14ea990 and again on 34086b1: named 0 of 487, quick 0 of
+   200, determinism 30
+   seeds, none differed; database cuts that took batches: named 20 in 20
+   runs, quick 7 in 7.
+3. The full mutation check on 14ea990 (tools/mutants.py, every copy from
+   that commit; runs/mutants-14ea990.log in the simulator's output
+   folder): the unmutated engine NOT CAUGHT; all 18 mutants CAUGHT AS
+   MEANT, among them `not-durable-before-outside`,
+   `transfer-ahead-of-everything` and `transfer-ignores-places` (by the
+   world's I11 and R53; the last is reached by quick seed 27 and the R53
+   swaps, not by `world/place-taken/`, whose places the engine's rule
+   already keeps).
+4. core-fix 3c8c547 counts a pending base's place exactly in the store's
+   witness, which the watch uses. Checked against I11: a folder made
+   again at a removed node's name is another node, whose calls depend on
+   none of the old node's rows. The database cuts test it from outside.
+
+Next: on the ready heads, the final set on one commit: named, quick,
+determinism, the full mutation check, the simulator's tests, clippy.
+
 ## 2026-11-30: core-fix 27a47df merged, contract (q) in the simulated Hearth, (o) as the live server answers (sim-fix)
 
 Built against the contract at Hearth cf74324b (through (q)), which the
