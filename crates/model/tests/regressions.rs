@@ -13334,3 +13334,76 @@ fn seed_2599_a_persons_folder_at_a_departed_mounts_place_is_theirs() {
         all_found(&wrong)
     );
 }
+
+/// Seed 7452 (I7 reported wrongly; a checker gap of the lead's ruling on
+/// seed 14383): offline, Lap's person deleted the folder `n26` and then
+/// `n15` above it, while the web moved `n26` out of `n15` (to `d18`). Lap's
+/// engine saw only `n15` gone, so it cannot tell `n26`'s delete from the
+/// folder's above it: R8 holds for the move out of `n15`, and the moved
+/// file survives on Hearth. A folder deleted by itself now waits in
+/// `unseen_alone` like a file. The rule widened for unseen folder deletes
+/// only; the companion: without the delete above, `n26` was deleted by
+/// itself, and its content kept on Hearth is reported.
+const SEED_7452: &str = r#"hearth-sync-scenario 2
+seed 7452
+device "Lap" hfsplus +3600
+---
+web mkdir "d3"
+web mkdir "d10"
+web mkdir "d10/n3"
+web mkdir "d10/n3/n4"
+web mkdir "d10/n3/n4/n5"
+web mkdir "d10/n3/n4/n5/n6"
+web mkdir "d10/n3/n4/n5/n6/n7"
+web mkdir "d10/n3/n4/n5/n6/n7/n8"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25/n26"
+web mkdir "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25/n26/n27"
+web create "d10/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25/n26/n27/n28" c9
+"Lap" rename "d10" "d11"
+web rename "d11/n3/n4/n5/n6/n7/n8/n9" "d3/n9"
+fault "Lap" offline
+web rename "d3/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25/n26" "d3/n9/n10/n11/d18"
+"Lap" delete "d3/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25/n26"
+"Lap" delete "d3/n9/n10/n11/n12/n13/n14/n15"
+settle
+"#;
+
+#[test]
+fn seed_7452_a_folder_deleted_before_its_folder_above_is_unseen_alone() {
+    passes_text(SEED_7452);
+    let text = SEED_7452.replace("\"Lap\" delete \"d3/n9/n10/n11/n12/n13/n14/n15\"\n", "");
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |tree| {
+            tree.entries.insert(
+                "d3/n9/n10/n11/d18/n27/n28".into(),
+                Kind::File {
+                    hash: "c9".into(),
+                    mtime: 1_795_615_483_000_000,
+                },
+            );
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I7, "content c9 gone"),
+        "{}",
+        all_found(&wrong)
+    );
+}

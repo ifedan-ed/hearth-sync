@@ -1082,10 +1082,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut moved: Vec<Moved> = Vec::new();
     // Per device, the files its person deleted by themselves since the
     // last settled point that its engine has not yet observed gone from a
-    // folder still there: (content, path as the device spells it). Their
-    // folder deleted too before any such observation, the engine cannot
-    // tell the file's delete from the folder's, and R8 holds for them
-    // (the lead's ruling on seed 14383).
+    // folder still there: (the item's places, its path as the device
+    // spells it; for a file deleted with a folder, that folder's path).
+    // Their folder deleted too before any such observation, the engine
+    // cannot tell the file's delete from the folder's, and R8 holds for
+    // them (the lead's ruling on seed 14383; seed 7452 for a folder).
     let mut unseen_alone: BTreeMap<String, Vec<(BTreeSet<Place>, String)>> = BTreeMap::new();
     // Devices that lost their database, until their disk is seen again.
     let mut lost_db: BTreeSet<String> = BTreeSet::new();
@@ -1280,7 +1281,25 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     ));
                 }
                 match file.with_folder {
-                    Some(_) => with_folder.push((item, deleted_folders.clone(), side.clone())),
+                    Some(folder) => {
+                        // A folder deleted by itself is, to its engine, no
+                        // more than the files in it are: until the engine
+                        // sees the folder's own folder still there, a later
+                        // delete of a folder above it is all it can tell
+                        // (seed 7452: offline, the person deleted `n26`
+                        // and then `n15` above it, while the web moved
+                        // `n26` out of `n15`; R8 holds for the move out of
+                        // `n15`).
+                        if let (Side::Device(d), Act::Delete { .. } | Act::Retype { .. }) =
+                            (&side, &act)
+                        {
+                            unseen_alone
+                                .entry(d.clone())
+                                .or_default()
+                                .push((item.clone(), folder));
+                        }
+                        with_folder.push((item, deleted_folders.clone(), side.clone()));
+                    }
                     None => {
                         if let (Side::Device(d), Act::Delete { .. }) = (&side, &act) {
                             unseen_alone
