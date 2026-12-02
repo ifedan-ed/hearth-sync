@@ -25,6 +25,88 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Fresh seeds on sim-fix 2f0eff8 (review 2026-12-01 P1)
+
+Seeds the branch was never run on: quick 20000 to 20399 (31 of 400
+failed) and generated 7000 to 7199 (9 of 200), on 2f0eff8 (sim-fix with
+core-fix 8ba5f29 and model-fix feaf097). Every failure classed by its
+root cause; the engine's and the model's archived in crates/sim/seeds/
+and sent to the lead as found. The simulator's own are in the last
+section, fixed.
+
+Engine:
+
+- E10 (again, a folder): the web renames a synced folder into a name the
+  device ignores (`.~lock.report.odt#`, `cache.tmp`); the device keeps the
+  folder and lists it `stuck` for good, where R21 asks that it leave.
+  Quick 20195, 20305; `seeds/e10-a-folder-the-web-renamed-into-an-ignored-name-is-stuck`.
+- E54: a person allowed the outside mount Ext, the device made its
+  folder, then the device's database was lost and the yes with it; the
+  device lists its folder Ext (and all in it) `stuck`, where plan 3.13
+  lists a folder at a place not synced as not selected. Also for a folder
+  Ext the person makes on a device that never allowed the mount. Quick
+  20040, 20184, 20282, 20336, 20348, generated 7028, 7114;
+  `seeds/e54-a-folder-at-an-outside-mount-no-longer-allowed-is-listed-stuck`.
+  The simulator's half (the world called `not_selected` untrue
+  everywhere) is fixed here.
+- E55: the person deletes a read-only share's folder, listed
+  `mount_root_missing`; the share then leaves and the device keeps the
+  listing for the gone mount (both judges). Quick 20007;
+  `seeds/e55-a-share-whose-folder-the-person-deleted-stays-listed-missing-after-it-leaves`.
+- E56: after a confirmed replaced root (R5) the device makes home's
+  folders again but never a share's, and lists it
+  `mount_root_missing` for good. Quick 20069;
+  `seeds/e56-a-shares-folder-not-made-after-a-replaced-root-is-confirmed`,
+  `regressions/e56-a-shares-folder-made-again-after-a-replaced-root`
+  (listed). The world passed it at first: its judge took the listing as
+  true wherever the folder was missing; now true only where the device's
+  person removed the folder within the device's history (the lead's
+  ruling after E56; `judge::tests::mount_root_missing_is_true_only_of_a_folder_the_person_removed`).
+  The other listings of a missing item were checked for the same
+  looseness: `mount_gone` asks for a mount that left at that path,
+  `name_not_holdable` and the rest ask their own cause; none else is
+  true merely of a missing folder.
+- E57: an upload of a file moved unseen is planned again for ever;
+  `seeds/e57-an-upload-of-a-file-moved-unseen-is-planned-again-for-ever`.
+- E58: a synced file the person moves out of a `remote` mount without a
+  trash into home is deleted there by `delete-file` before any upload at
+  its new place (9.5: "an upload or a copy there and a delete here"; the
+  world's edge judge). Generated 7007;
+  `seeds/e58-a-file-moved-out-of-a-remote-mount-is-deleted-there-before-it-is-uploaded`.
+- E59: removals after a confirmed mass replace are not counted afresh;
+  `seeds/e59-removals-after-a-confirmed-mass-replace-are-not-counted-afresh`.
+- E60: the disk denies a folder, the person saves a file in it, and the
+  web adds a file elsewhere; once the permission is back the device never
+  reads the folder again, and the file is neither on Hearth nor listed.
+  Generated 7097 (7092 and quick 20358 shrink to the same shape, classed
+  by it, not proven the same cause);
+  `seeds/e60-a-file-made-in-a-denied-folder-is-never-sent-after-a-web-change`.
+- E61 (the lead's ruling on 7122): on a share with a trash and no
+  versions, a device edits a file and replaces it on Hearth, the web then
+  deletes it; the other device removes its older copy, the last anywhere,
+  on the `trashed` marker without the computer's trash. A `trashed`
+  removal on a mount without versions goes to the computer's trash unless
+  the device can show Hearth's trash holds that very content. Generated
+  7122; `regressions/e61-a-trashed-file-on-a-mount-without-versions-goes-to-the-computers-trash`
+  (listed).
+
+Model (sent to the lead for the model's author):
+
+- `seeds/m-a-folder-move-refused-for-a-lock-below-listed-locked-called-untrue`
+  (quick 20055): Hearth refuses a folder's move 423 for a locked file
+  below it (9.5 allows that); the device's `refused:locked` listing of
+  the folder is true, the model counts a lock at or above the path only.
+- `seeds/m-a-folder-moved-into-a-refused-top-folder-and-deleted-on-the-web`
+  (quick 20137): a synced folder moved into a refused top folder and then
+  deleted on the web is removed by the device at its new place (plan 3.5
+  G); the model holds everything under the e2ee_required listing
+  untouchable. For the lead to confirm: R-E2EE-MOVE says nothing of a
+  delete from Hearth.
+- `seeds/m-a-shares-folder-with-an-extra-empty-folder-after-a-lost-database`
+  (quick 20377): after a lost database a share's folder holding an empty
+  folder the web deleted is listed `mount_place_taken`, as Q1 writes it
+  ("each folder a folder there"); the model's rule counts files only.
+
 ## The final set on sim-fix c1d5d2d (core-fix b520032, model-fix feaf097)
 
 Named 0 of 487, quick 0 of 200, both lists empty. Determinism 30 seeds,
@@ -1229,3 +1311,29 @@ test:
   restore-unseen`, which may make every device pause for a mass change
   (seed 20 ended `scenario[Run]`; 119 and 147 are the model generator's,
   MG1): it confirms each device now (`generate::tests::every_generated_restore_is_confirmed_by_every_device`).
+- Review 2026-12-01 P1, the fresh seeds on 2f0eff8:
+  - The world's folder-delete rule (plan 3.5 F, R8) held a person's
+    delete that had not reached Hearth when the base it stood on went (a
+    lost database, a restore, a confirmed replaced root): the engine then
+    pairs without a base and deletes nothing, so the folder rightly comes
+    back. A lost base forgets the person's deletes (`Witness::base_lost`;
+    quick 20025, 20049, 20149, 20299, 20333;
+    `regressions/sim-a-delete-the-base-went-with-is-no-delete`,
+    `judge::tests::a_lost_base_forgets_the_persons_deletes`).
+  - `fault in-use-end` closed a file without letting time reach the
+    engine's slow retry, so a true `in_use` listing stood at the settled
+    point (quick 20307; `regressions/sim-a-file-closed-before-the-settle-waits-for-the-slow-retry`).
+  - The model adapter recorded an engine step in which a program wrote
+    into a file under the engine's temporary name as one visible change
+    (quick 7015, 20139, 20383): the step is split at the program's write
+    (`regressions/sim-a-programs-write-inside-a-swap-splits-the-step`,
+    `model::tests::a_programs_write_inside_a_downloads_swap_splits_its_step`).
+  - The adapter's synced tree kept one row per path and lost a departed
+    base's row beside a new item at its path (quick 20258, 20335):
+    the departed node keeps the row until its removal
+    (`regressions/sim-a-departed-base-keeps-its-row-beside-a-new-item`,
+    `model::tests::a_departed_base_keeps_its_row_beside_a_new_item_at_its_path`).
+  - The world called `not_selected` untrue everywhere; it is true at a
+    present outside mount this device's person has not allowed (plan
+    3.13; E54's half here;
+    `judge::tests::not_selected_is_true_only_on_the_device_in_a_mount_not_allowed`).
