@@ -547,7 +547,9 @@ impl<'a> Planner<'a> {
         let Some(mount) = self.mounts.get(&rec.mount) else {
             return Ok(Decision::Clean);
         };
-        if self.absent_roots.contains(&mount.root_node) {
+        // A mount that left is shut out by R6 below, also when its folder
+        // is gone from the disk: then nothing of it is listed (E55).
+        if self.absent_roots.contains(&mount.root_node) && !mount.has_left() {
             return Ok(if n == mount.root_node {
                 Decision::Problem(
                     ProblemKind::MountRootMissing,
@@ -590,11 +592,13 @@ impl<'a> Planner<'a> {
             // R6: the folder of a mount that left is listed once, at its
             // top; what is in it is shut out of sync and not listed item
             // by item.
-            return Ok(if n == mount.root_node && rec.local.is_some() {
-                Decision::Problem(ProblemKind::MountGone, NO_LONGER_SHARED.into())
-            } else {
-                Decision::Clean
-            });
+            return Ok(
+                if n == mount.root_node && rec.local.is_some() && !self.absent_roots.contains(&n) {
+                    Decision::Problem(ProblemKind::MountGone, NO_LONGER_SHARED.into())
+                } else {
+                    Decision::Clean
+                },
+            );
         }
         if !mount.selected {
             return Ok(if local_only {
@@ -2979,6 +2983,25 @@ impl<'a> Planner<'a> {
                     "a folder of yours stands where {:?} would go",
                     m.local_path.join("/")
                 ),
+            )));
+        }
+        // The place of a mount this device does not sync (an "ask" mount
+        // never allowed, or whose yes a lost database forgot) is a place
+        // not synced: an item of the person's there is left alone and
+        // listed as such (3.13), not sent into the mount around it, and
+        // not taken as the mount's root (E54: it waited for a root that
+        // never came, and was listed `Stuck`).
+        if rec.remote.is_none()
+            && rec.synced.is_none()
+            && let Some(root) = at_mount_place
+            && self
+                .mounts
+                .values()
+                .any(|m| m.root_node == root && !m.selected)
+        {
+            return Ok(Target::Instead(Decision::Problem(
+                ProblemKind::NotSelected,
+                "at the place of a mount not synced on this device; not uploaded".into(),
             )));
         }
         if rec.remote.is_none()

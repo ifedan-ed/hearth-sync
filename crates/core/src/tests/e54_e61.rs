@@ -385,3 +385,121 @@ fn e59_a_file_replaced_then_removed_in_one_count_is_one_file() {
     assert_converged(&w, &e);
     assert_eq!(w.fs.user_files().len(), 40);
 }
+// ----- E55: a mount's listings end when the mount leaves -----
+
+/// E55 (the simulator's quick seed 20007): the person deletes a read-only
+/// share's folder, and it is listed `MountRootMissing`; then the share
+/// leaves Hearth. Nothing of the mount is on the disk or on Hearth for
+/// this device any more, so nothing of it stays listed. Before, the
+/// listing stayed at the settled point for good. A file of the share listed
+/// for its own reason, and gone with the folder, goes with it.
+#[test]
+fn e55_a_shares_listing_ends_when_the_share_leaves() {
+    use crate::names::LocalPath;
+    let (mut w, mut e) = setup(5501, VolumeRules::LINUX);
+    let i = w
+        .remote
+        .add_mount("share:1", "share", "home:9", "Club", "ada");
+    w.remote.mounts[i].perms = 1;
+    w.remote.client_write(&["Club", "a.txt"], b"a");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Club", "a.txt"]));
+    w.fs.remove(&["Club"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let kinds: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .iter()
+        .map(|p| p.kind)
+        .collect();
+    assert!(
+        kinds.contains(&crate::tree::ProblemKind::MountRootMissing),
+        "{kinds:?}"
+    );
+    w.remote.mount_mut("share:1").listed = false;
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_converged(&w, &e);
+}
+
+// ----- E54: a folder at an "ask" mount not allowed -----
+
+/// An outside storage the mounts answer says to ask about, with a file.
+fn ask_mount(r: &mut crate::testkit::FakeRemote) {
+    let i = r.add_mount("ext:1", "remote", "ext:1", "Ext", "Maintainer");
+    r.mounts[i].prompt = "ask".into();
+    r.mounts[i].trash = false;
+    r.mounts[i].versions = false;
+    r.client_write(&["Ext", "on-hearth.txt"], b"on hearth");
+}
+
+/// The kinds listed, with their paths.
+fn listed_kinds(e: &Engine<MemStore>) -> Vec<(crate::tree::ProblemKind, String)> {
+    e.observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect()
+}
+
+/// E54 (the simulator's quick seed 20040), first form: the person makes a
+/// folder, with a file, at the place of an "ask" mount this device never
+/// allowed. It is left alone and listed not synced (3.13), never `Stuck`.
+#[test]
+fn e54_a_folder_at_an_ask_mount_never_allowed_is_listed_not_selected() {
+    use crate::names::LocalPath;
+    use crate::tree::ProblemKind;
+    let (mut w, mut e) = setup(5401, VolumeRules::LINUX);
+    ask_mount(&mut w.remote);
+    settle(&mut w, &mut e);
+    w.fs.write(&["Ext", "mine.txt"], b"mine");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let l = listed_kinds(&e);
+    assert!(
+        l.iter().all(|(k, _)| *k == ProblemKind::NotSelected),
+        "{l:?}"
+    );
+    assert!(l.iter().any(|(_, p)| p == "Ext"), "{l:?}");
+    assert_eq!(
+        w.fs.read_file(&["Ext", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    assert!(w.remote.read_path(&["Ext", "mine.txt"]).is_none());
+}
+
+/// E54, second form: the person allowed the mount and its folder was
+/// made; then the database is lost, and with it the yes. The folder is
+/// left alone and listed not synced, never `Stuck`, until the person
+/// allows the mount again.
+#[test]
+fn e54_a_folder_at_an_ask_mount_whose_yes_was_lost_is_listed_not_selected() {
+    use crate::tree::ProblemKind;
+    let (mut w, mut e) = setup(5402, VolumeRules::LINUX);
+    ask_mount(&mut w.remote);
+    settle(&mut w, &mut e);
+    e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+        .expect("ok");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Ext", "on-hearth.txt"]));
+    drop(e);
+    let store = new_store(&mut w);
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let l = listed_kinds(&e);
+    assert!(
+        l.iter().all(|(k, _)| *k == ProblemKind::NotSelected),
+        "{l:?}"
+    );
+    assert!(l.iter().any(|(_, p)| p == "Ext"), "{l:?}");
+    assert!(w.fs.exists(&["Ext", "on-hearth.txt"]));
+    e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+        .expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_empty(&e.observe().expect("ok").problems);
+}
