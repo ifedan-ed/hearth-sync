@@ -12,8 +12,10 @@
 //!   device's elapsed time ends one (R1 (b)).
 //! - A loss is a content that left a path ([`super::disk`]), counted
 //!   at the step it left, never netted against equal content elsewhere.
-//!   A count holds files, each once by its path (the lead's MR1): a file
-//!   replaced and later removed in one window is one file.
+//!   A count holds files, each once as an item, by its identity and not
+//!   its path (the lead's MR1, [`Items`]): a file replaced, moved, or
+//!   replaced under a new entry id and later removed in one window is
+//!   one file.
 //! - A confirmation counts only where a `mass_change` pause is shown when
 //!   it is given, and approves exactly the plan that was shown: each loss
 //!   it lets through is of an item the pause showed, due then, and
@@ -26,13 +28,146 @@ use super::disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 use super::{CheckConfig, Guarantee, Violation, violation};
 use crate::scenario::Side;
 use crate::trace::{Event, Snapshot, Trace};
-use crate::tree::{EntryId, Hash, PathTree, nfc_path, parent_path};
+use crate::tree::{EntryId, Hash, PathTree, is_within, nfc_path, parent_path};
 
 /// The files deleted or overwritten, by side (`device`, `hearth`) and
-/// mount: the unit R1 counts in. Each file once, by its path (in NFC):
-/// a file replaced and later removed is one file of the count, not two
-/// (the lead, 2026-12-02, MR1: "count each file once"; E31 the same).
-type Counted = BTreeMap<(&'static str, String), BTreeSet<String>>;
+/// mount: the unit R1 counts in. Each file once, as the item it is
+/// ([`Items`]): a file replaced and later removed, or moved and later
+/// removed, is one file of the count, not two (the lead, 2026-12-02,
+/// MR1: "count each file once"; "count by item, its identity, not its
+/// path"; E31 the same).
+type Counted = BTreeMap<(&'static str, String), BTreeSet<ItemNo>>;
+
+/// The number [`Items`] gives one file for as long as it can follow it.
+pub type ItemNo = u64;
+
+/// Which file is which, for the guard's count (the lead's MR1: "count by
+/// item, its identity, not its path"). One per device; the checker and
+/// the stand-in each keep their own, fed the same steps.
+///
+/// Invariants:
+/// - A number stands for one file from the loss that first named it for
+///   as long as the file can be followed; a number is never given twice.
+/// - On Hearth a file is its entry (R50): it keeps its number through
+///   every move, and through a replace that puts a new entry id at the
+///   very path the old entry left in the same step (sync-api 6.2: a file
+///   found to be a folder and back, a replace by delete and create).
+/// - A disk has no ids: a file there is followed by its path, through
+///   the moves a step's shape shows ([`disk_change`]), and keeps its
+///   number while a file stands at its path (an overwrite in place); one
+///   that leaves the disk otherwise is followed no further, and a new
+///   file at its old path later is another item.
+/// - Only files already named by a loss are followed, so a run with no
+///   deletes costs nothing here.
+#[derive(Debug, Clone, Default)]
+pub struct Items {
+    /// The next step of the trace to follow.
+    next_step: usize,
+    /// The next number to give.
+    next_no: ItemNo,
+    /// The disk's files followed, by their path now, as spelled there.
+    disk: BTreeMap<String, ItemNo>,
+    /// Hearth's files followed, by their entry id now.
+    hearth: BTreeMap<EntryId, ItemNo>,
+}
+
+impl Items {
+    /// Nothing followed yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Items::default()
+    }
+
+    /// Follows `device`'s disk and Hearth through every step of `trace`
+    /// not yet followed, up to (not including) step `upto`.
+    pub fn catch_up(&mut self, trace: &Trace, device: &str, upto: usize) {
+        while self.next_step < upto.min(trace.steps.len()) {
+            let i = self.next_step;
+            self.next_step += 1;
+            let (before, after) = (trace.before(i), &trace.steps[i].after);
+            if let (Some(b), Some(a)) = (before.device(device), after.device(device))
+                && !std::sync::Arc::ptr_eq(&b.tree, &a.tree)
+            {
+                self.follow_disk(&b.tree, &a.tree);
+            }
+            if !std::sync::Arc::ptr_eq(&before.server.tree, &after.server.tree) {
+                self.follow_hearth(&before.server.tree, &after.server.tree);
+            }
+        }
+    }
+
+    /// Follows the disk's files through one change from `before` to
+    /// `after`: a move of the file or a folder above it takes it along;
+    /// a file still at its path keeps its number; any other is let go.
+    pub fn follow_disk(&mut self, before: &PathTree, after: &PathTree) {
+        if self.disk.is_empty() {
+            return;
+        }
+        let moved = match disk_change(before, after) {
+            DiskChange::Moved { from, to } => Some((from, to)),
+            _ => None,
+        };
+        let followed = std::mem::take(&mut self.disk);
+        for (path, no) in followed {
+            let now = match &moved {
+                Some((from, to)) if is_within(&path, from) => {
+                    format!("{to}{}", &path[from.len()..])
+                }
+                _ => path,
+            };
+            if after.get(&now).is_some_and(|k| !k.is_folder()) {
+                self.disk.insert(now, no);
+            }
+        }
+    }
+
+    /// Follows Hearth's files through one change from `before` to
+    /// `after`, by entry id; an entry gone whose path holds, after, a file
+    /// under an id new in this step goes on as that entry.
+    pub fn follow_hearth(&mut self, before: &PathTree, after: &PathTree) {
+        if self.hearth.is_empty() {
+            return;
+        }
+        let now: BTreeSet<EntryId> = after.ids.values().copied().collect();
+        let then: BTreeSet<EntryId> = before.ids.values().copied().collect();
+        let followed = std::mem::take(&mut self.hearth);
+        for (id, no) in followed {
+            if now.contains(&id) {
+                self.hearth.insert(id, no);
+                continue;
+            }
+            let replaced_by = before
+                .path_of(id)
+                .filter(|p| after.get(p).is_some_and(|k| !k.is_folder()))
+                .and_then(|p| after.id_at(p))
+                .filter(|new| !then.contains(new));
+            if let Some(new) = replaced_by {
+                self.hearth.insert(new, no);
+            }
+        }
+    }
+
+    /// The number of the file `loss` took content from, read where it
+    /// stood before the step (`hearth_before`, Hearth's tree then): the
+    /// number it was followed under, or a new one from now on.
+    pub fn item(&mut self, loss: &Loss, hearth_before: &PathTree) -> ItemNo {
+        let next = &mut self.next_no;
+        let mut fresh = || {
+            *next += 1;
+            *next
+        };
+        if loss.side == "hearth" {
+            match hearth_before.id_at(&loss.path) {
+                Some(id) => *self.hearth.entry(id).or_insert_with(fresh),
+                // (An entry without an id: a runner that broke R50. It is
+                // a file of its own, followed no further.)
+                None => fresh(),
+            }
+        } else {
+            *self.disk.entry(loss.path.clone()).or_insert_with(fresh)
+        }
+    }
+}
 
 /// One file the guard counts (sync.md 3.11, R1): a content that left a
 /// path at an engine step, on one side of one mount. The lead's ruling
@@ -59,13 +194,11 @@ impl Loss {
     }
 }
 
-/// Adds the file of each loss to `counted`, once per file.
-fn add_losses<'a>(counted: &mut Counted, losses: impl IntoIterator<Item = &'a Loss>) {
-    for loss in losses {
-        counted
-            .entry(loss.key())
-            .or_default()
-            .insert(nfc_path(&loss.path));
+/// Adds the file of each loss, with its item number, to `counted`,
+/// once per item.
+fn add_losses<'a>(counted: &mut Counted, losses: impl IntoIterator<Item = &'a (Loss, ItemNo)>) {
+    for (loss, item) in losses {
+        counted.entry(loss.key()).or_default().insert(*item);
     }
 }
 
@@ -75,7 +208,7 @@ fn add_counts(counted: &mut Counted, more: &Counted) {
         counted
             .entry(key.clone())
             .or_default()
-            .extend(files.iter().cloned());
+            .extend(files.iter().copied());
     }
 }
 
@@ -439,8 +572,9 @@ fn elapsed(s: &Snapshot, device: &str) -> (bool, i64) {
 /// that side takes it in the same step: a move and a conflict copy (the
 /// old content at a new name) do not count, and sixty deletes of one
 /// content count sixty (the review's finding 15). Each file counts once
-/// in a window, by its path: one replaced and then removed is one (the
-/// lead's MR1, 2026-12-02). The denominator is the
+/// in a window, as the item it is ([`Items`]), not by its path: one
+/// replaced, or moved, and then removed is one (the lead's MR1,
+/// 2026-12-02). The denominator is the
 /// mount's files in the device's synced tree at the start of the present
 /// run of its engine (the last outside event concerning it, another
 /// device's write among them): the plan that crosses is made within that
@@ -522,9 +656,7 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     g.quiet_days_end_all(elapsed(&step.after, device));
                 }
                 let start = *g.run_start.get_or_insert(i);
-                let (mut losses, waiting) = changed_files(before, &step.after, device);
-                losses.extend(released(&mut g.waiting, before, &step.after, device));
-                g.waiting.extend(waiting);
+                let losses = g.losses_at(trace, i, device);
                 g.quiet_days_end(&losses, elapsed(&step.after, device));
                 if let Some(approval) = &mut g.approval {
                     approval.count(trace, i, start, device, &losses);
@@ -635,8 +767,10 @@ struct Guard {
     /// last counted change there.
     last_change: BTreeMap<(&'static str, String), (bool, i64)>,
     /// Losses of the disk whose content went into the engine's temporary
-    /// place, until it leaves it ([`released`]).
-    waiting: Vec<Loss>,
+    /// place, with their items, until it leaves it ([`released`]).
+    waiting: Vec<(Loss, ItemNo)>,
+    /// Which file is which (MR1).
+    items: Items,
 }
 
 /// A confirmation's approved plan, while it runs (the lead's rulings R1W
@@ -682,7 +816,14 @@ impl Approval {
     /// Sorts the losses of engine step `i` into the approved plan and
     /// what counts afresh ([`approved_loss`]), and keeps the step to be
     /// judged at the end.
-    fn count(&mut self, trace: &Trace, i: usize, run_start: usize, device: &str, losses: &[Loss]) {
+    fn count(
+        &mut self,
+        trace: &Trace,
+        i: usize,
+        run_start: usize,
+        device: &str,
+        losses: &[(Loss, ItemNo)],
+    ) {
         self.watch.catch_up(trace, i);
         let shown = Sides::of(trace.before(self.at), device);
         let now = Sides::of(trace.before(i), device);
@@ -692,16 +833,17 @@ impl Approval {
             approved: Counted::new(),
             afresh: Counted::new(),
         };
-        for loss in losses {
+        for counted in losses {
+            let loss = &counted.0;
             let approved = !self.taken.contains(loss)
                 && shown.zip(now).is_some_and(|(shown, now)| {
                     approved_loss(shown, now, &self.watch, self.watch.moves(), loss)
                 });
             if approved {
                 self.taken.insert(loss.clone());
-                add_losses(&mut step.approved, [loss]);
+                add_losses(&mut step.approved, [counted]);
             } else {
-                add_losses(&mut step.afresh, [loss]);
+                add_losses(&mut step.afresh, [counted]);
             }
         }
         add_counts(&mut self.approved, &step.approved);
@@ -728,6 +870,30 @@ impl Approval {
 }
 
 impl Guard {
+    /// What engine step `i` of `device` deleted or overwrote and counts
+    /// now, each with the file it is (MR1), read where the files stood
+    /// before the step; what went to the engine's temporary place waits
+    /// ([`released`]).
+    fn losses_at(&mut self, trace: &Trace, i: usize, device: &str) -> Vec<(Loss, ItemNo)> {
+        let (before, after) = (trace.before(i), &trace.steps[i].after);
+        self.items.catch_up(trace, device, i);
+        let (found, waiting) = changed_files(before, after, device);
+        let hearth = &before.server.tree;
+        let mut losses: Vec<(Loss, ItemNo)> = found
+            .into_iter()
+            .map(|l| {
+                let item = self.items.item(&l, hearth);
+                (l, item)
+            })
+            .collect();
+        losses.extend(released(&mut self.waiting, before, after, device));
+        for l in waiting {
+            let item = self.items.item(&l, hearth);
+            self.waiting.push((l, item));
+        }
+        losses
+    }
+
     /// After engine step `i` of `device` outside an approval: one finding
     /// for the step that takes a count past the line, however many mounts
     /// and sides it takes there (a delete sent to Hearth leaves both sides
@@ -760,8 +926,8 @@ impl Guard {
     /// Not while a confirmation's plan runs: a pause already asking never
     /// runs out (sync.md 3.17, R1, the quiet day), so the counts its plan
     /// was judged against stay until the plan is done.
-    fn quiet_days_end(&mut self, losses: &[Loss], now: (bool, i64)) {
-        for loss in losses {
+    fn quiet_days_end(&mut self, losses: &[(Loss, ItemNo)], now: (bool, i64)) {
+        for (loss, _) in losses {
             let key = loss.key();
             if let Some((own, then)) = self.last_change.insert(key.clone(), now)
                 && self.approval.is_none()
@@ -842,7 +1008,7 @@ impl Guard {
                     self.counted
                         .entry(key.clone())
                         .or_default()
-                        .extend(files.iter().cloned());
+                        .extend(files.iter().copied());
                 }
             }
             add_counts(&mut self.counted, &step.afresh);
@@ -969,17 +1135,17 @@ fn changed_files(before: &Snapshot, after: &Snapshot, device: &str) -> (Vec<Loss
 /// that did not hold them before the step (a conflict copy beside the
 /// target, or the delete's way back) and count nothing.
 fn released(
-    waiting: &mut Vec<Loss>,
+    waiting: &mut Vec<(Loss, ItemNo)>,
     before: &Snapshot,
     after: &Snapshot,
     device: &str,
-) -> Vec<Loss> {
+) -> Vec<(Loss, ItemNo)> {
     let (Some(b), Some(a)) = (before.device(device), after.device(device)) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for h in b.temporary.difference(&a.temporary) {
-        let Some(at) = waiting.iter().position(|w| w.hash == *h) else {
+        let Some(at) = waiting.iter().position(|(w, _)| w.hash == *h) else {
             continue;
         };
         let loss = waiting.remove(at);
