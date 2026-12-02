@@ -1,8 +1,8 @@
 # found: on 2f0eff8 (sim-fix with core-fix 8ba5f29 and model-fix feaf097), quick seed 20119 (the model's generator), not shrunk (the shrinker's candidates end in another cause):
 # Phone-1 pauses for a mass change (60 files under d12 edited on the web, "Local 64 of 70") and is confirmed; it downloads them. In a later round the web renames d12 to d13 and Desk deletes d12 (Desk pauses, is confirmed, and deletes the files on Hearth one by one). Phone-1 then removes 51 of those files from its disk, more than 50 and more than a quarter of the 67 synced, with no pause since that confirmation, though the person changed the place of every one of them after it (both judges: pause[World], 3.11[Model]).
-# outcome: pause[World]+3.11 mass change pauses[Model]
-# detail: 51 files of mount home removed or replaced on device since the last confirmation, of 67 synced, with no pause (R1)
-# status: open
+# fixed: passes every judge on core-fix b0e8897 (merged into sim-fix).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 20119
 device "Lap" ntfs +3600
