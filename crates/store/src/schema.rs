@@ -428,7 +428,7 @@ fn to_v12(conn: &Connection) -> StoreResult<()> {
 /// entry left by a removal marker of its own (`SyncedRow::removed_alone`,
 /// R8). A base of an earlier version is not marked, the reading R8 had
 /// before: a file it keeps is uploaded again, nothing is lost. As
-/// version 12, the step looks for the column first.
+/// version 12, the step looks for each column first.
 fn to_v13(conn: &Connection) -> StoreResult<()> {
     let has: i64 = conn
         .query_row(
@@ -447,25 +447,30 @@ fn to_v13(conn: &Connection) -> StoreResult<()> {
 
 /// Version 14 (the simulator's E59): on a mass-change count's item,
 /// whether the person's approval of the count carries it
-/// (`Write::ApproveMassCounted`). An item of an earlier version is taken
+/// (`Write::ApproveMassCounted`), and the kind of operation it was counted
+/// for (`MassItem`; none for an earlier row). An item of an earlier version is taken
 /// as counted since the last approval, the reading it had before: it is
 /// not counted again until the count ends, which can only make the guard
 /// ask later for that one file, as every version before did. As version
-/// 12, the step looks for the column first. The index finds the items an
+/// 12, the step looks for each column first. The index finds the items an
 /// approval carried for a node, read in the batch of every operation done.
 fn to_v14(conn: &Connection) -> StoreResult<()> {
-    let has: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'approved'",
-            [],
-            |r| r.get(0),
+    let has = |column: &str| -> StoreResult<bool> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = ?1",
+            [column],
+            |r| r.get::<_, i64>(0),
         )
-        .map_err(sql_err)?;
-    let add = if has == 0 {
-        "ALTER TABLE mass_counted ADD COLUMN approved INTEGER NOT NULL DEFAULT 0;"
-    } else {
-        ""
+        .map(|n| n > 0)
+        .map_err(sql_err)
     };
+    let mut add = String::new();
+    if !has("approved")? {
+        add.push_str("ALTER TABLE mass_counted ADD COLUMN approved INTEGER NOT NULL DEFAULT 0;");
+    }
+    if !has("kind")? {
+        add.push_str("ALTER TABLE mass_counted ADD COLUMN kind INTEGER;");
+    }
     // `DelApprovedMassCounted` is in the batch of every operation done:
     // found by the node through this index, never by a walk of the items.
     step(
