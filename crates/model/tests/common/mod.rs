@@ -2297,7 +2297,13 @@ impl World {
         self.newcomers_wait_on_hearth(&dev, &mut s, &mut listed, &without_trash);
         kept_back.extend(without_trash);
         let holders: BTreeSet<NodeId> = kept_back.iter().chain(&shut_out).copied().collect();
-        Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders);
+        let places: BTreeSet<String> = self
+            .mounts
+            .iter()
+            .filter(|m| m.present)
+            .map(|m| m.path.clone())
+            .collect();
+        Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders, &places);
         Self::held_rows_give_way(&mut s, &kept_back);
 
         let server_changes = s.server != self.server;
@@ -2990,17 +2996,22 @@ impl World {
         listed: &mut BTreeMap<ListedAt, String>,
         held_whole: &mut BTreeSet<NodeId>,
     ) -> Vec<NodeId> {
-        let mut blocked: Vec<(String, String)> = self
-            .refused
+        // The listing names the refusal that decided the item (the lead on
+        // seed 10749): a create Hearth answered `e2ee_required` keeps that
+        // reason, ahead of a path refusal Hearth took up after it, which
+        // this device never asked about; a folder never sent because the
+        // path was refused already carries that refusal's code.
+        let mut blocked: Vec<(String, String)> = dev
+            .e2ee_refused
             .iter()
-            .map(|(p, c)| (p.clone(), format!("refused:{c}")))
+            .map(|p| (p.clone(), "e2ee_required".to_string()))
             .collect();
-        blocked.extend(dev.denied.iter().map(|p| (p.clone(), "denied".to_string())));
         blocked.extend(
-            dev.e2ee_refused
+            self.refused
                 .iter()
-                .map(|p| (p.clone(), "e2ee_required".to_string())),
+                .map(|(p, c)| (p.clone(), format!("refused:{c}"))),
         );
+        blocked.extend(dev.denied.iter().map(|p| (p.clone(), "denied".to_string())));
         // A mount whose folder the person removed (the lead, 2026-12-02)
         // is not synced here at all, on either side, wherever Hearth
         // moves it (ahead of a place taken: the mount is listed for its
@@ -3620,6 +3631,7 @@ impl World {
         s: &mut Settled,
         listed: &mut BTreeMap<ListedAt, String>,
         holders: &BTreeSet<NodeId>,
+        places: &BTreeSet<String>,
     ) {
         let volume = dev.ctx.volume;
         // An item made to keep its name here holds that name in turn:
@@ -3661,12 +3673,16 @@ impl World {
                 }
                 // (A mount's root that waits for a folder of the person's
                 // at its place is listed `mount_place_taken` too: the
-                // engine lists both ends.)
+                // engine lists both ends. The place is compared exactly,
+                // contract (o): a home folder that differs from the
+                // person's folder in case only is R42's, `name_clash`;
+                // seed 33687.)
                 let taken = hearth.as_ref().is_some_and(|h| {
-                    listed.iter().any(|(at, why)| {
-                        why == "mount_place_taken"
-                            && matches!(at, ListedAt::Device(p) if volume_key(volume, &nfc(p)) == volume_key(volume, h))
-                    })
+                    places.contains(&nfc(h))
+                        && listed.iter().any(|(at, why)| {
+                            why == "mount_place_taken"
+                                && matches!(at, ListedAt::Device(p) if nfc(p) == nfc(h))
+                        })
                 });
                 if let Some(h) = hearth.filter(|_| !in_refused) {
                     let why = if taken {

@@ -1112,6 +1112,28 @@ move into a home folder with an edit and a new file inside; a move back;
 the mount leaving while moved), `seed_35929_*`; seed 22635's regression
 holds by it unchanged.
 
+### The refusal that decided (2026-12-02; seed 10749)
+
+A top folder under the encryption policy at a path Hearth also refuses
+(`admin refuse`). The lead: "The listing names the refusal that actually
+decided the item's fate, exactly once. It is never 'either'." If the
+device sent the create and Hearth refused it, the listing carries the
+code Hearth answered for that request, read from the trace; if the
+device never sent it, because it already knew Hearth refuses that path,
+the item carries that known refusal's code, and the e2ee check is
+skipped for it, as for "the name refusal wins". One listing, on the
+folder; nothing inside it listed. The checker reports a missing listing,
+a second listing, and a reason other than the one that decided.
+
+The checker already judged so: `check_e2ee_refusals` asks `e2ee_required`
+only of a folder whose create Hearth answered so, and the listing's
+truth judges a path refusal's code (`History::refuses`). The stand-in
+listed the path refusal Hearth took up after its answer; it now lists
+the answer it got (`hold_back`: the device's `e2ee_refused` ahead of the
+path refusals). Regressions `seed_10749_the_refusal_that_decided_is_listed`
+(both orders) and its companion (the path refusal listed after the
+`e2ee_required` answer, reported).
+
 ### MR1, R1 counts each file once (2026-12-02; the simulator's quick seed 20119)
 
 The lead: "Count each file once: a file that is replaced and then
@@ -1154,6 +1176,15 @@ narrowed a rule has its companion.
 - A folder refused `e2ee_required` as a create in home, at whose name a
   returning share takes its old place, is judged as any folder at a
   mount's place (seed 38558: a stand-in fault).
+- A mount's place is compared exactly in the stand-in's pointer too: a
+  home folder that differs from the person's folder at the place in case
+  only stays R42's `name_clash` (seed 33687: a stand-in fault).
+- A lost database forgets which folder a mount left behind (R6), as it
+  forgets which is a mount's (Q1): a folder the share took back on its
+  return is judged by Q1 after the loss (seed 35107).
+- A departed folder the person moved away from the mount's place before
+  the share left stays R6's where it is when the share comes back to its
+  old place, as for a return at another place (Q3; seed 36603).
 
 ### Readings of the model's own, from the fourth review (2026-12-01)
 

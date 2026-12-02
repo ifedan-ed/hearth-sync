@@ -2,6 +2,51 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-02 (later): the proof's older seeds, the lead's rulings on a mount's folder, MR1 and seed 10749 (sync-model, branch model-fix, not merged, in progress: 11 seeds open, no proof run yet)
+
+Continued from 7c9d85e. Built against the same plan; the contract
+through (s) (Hearth 904d7d83), noted in docs/model.md; `CONTRACT` is not
+moved here. Each fix at the root, with its regression in
+tests/regressions.rs and a companion where a rule narrowed; docs/model.md
+has the rulings ("A mount's folder removed or moved on the device",
+"The refusal that decided", "MR1") and the readings ("Readings of the
+model's own, from the proof on e31cc8b").
+
+| Seeds | Fault | Fix |
+| --- | --- | --- |
+| 10299, 17438, 37640, 9865 | stand-in | probe B: what is in the mount's own folder, kept where the device knew it while the mount waits, waits with the mount (`hold_back`: the waiting ends; a device-side ancestor held whole covers the merge's listings) |
+| 27879, 43461, 35929 | both, by the lead's ruling | a mount's folder deleted or made a file is never sent; `mount_root_missing` on Hearth's root; what the person puts at the place is theirs (`mount_place_taken`); `check_mount_roots` (I3 for any delete or move of a mount's root, I10 for the listing); the stand-in's `roots_missing`; windows not exact (`outcome::mount_folder_replaced`); a held delete outlives a settled point in `check_mount_moves` |
+| 22635 (existing regression) | both, by the lead's ruling | a mount's folder renamed or moved is never sent: a pair, `other_name` on the device's folder, `mount_root` on Hearth's root, content syncing through it (`reconcile::Listing::MountRoot`) |
+| 38581 | checker | an upload into a moved mount's new place is judged only while the mount is still there (a restore put it back) |
+| 38558 | stand-in | a folder refused `e2ee_required` at a returning share's place is judged as a folder at a mount's place |
+| 41927, 38834 | checker | a rename out of a name outside sync is a creation (R21): one more version a person made (I9) |
+| 10749 | stand-in, by the lead's ruling | the listing names the refusal that decided: the create's `e2ee_required` answer, ahead of a path refusal Hearth took up later |
+| 33687 | stand-in | a mount's place compared exactly for Hearth's pointer (`keep_places_of_holders`) |
+| 35107 | checker | a lost database forgets which folder a mount left behind (Q1) |
+| 36603 | checker | a departed folder moved away before the share left outlives the share's return at its old place (Q3) |
+| MR1 (the simulator's scenario) | both | the guard counts each file once, by its path (`Counted`, `MassCounts`); seed 1343's regression gains two edited files to keep its point |
+
+Trace and format changes for the simulator (docs/model-needs.md): two
+listing codes on Hearth's side, `mount_root_missing` (the mount whose
+folder the person removed, at its root's place, wherever it moves) and
+`mount_root` (a mount's root whose folder the person moved; the device's
+folder lists `other_name:<Hearth's place>`). A runner never sends a
+delete, move or change of kind of a mount's root, nor a move onto a
+mount's place.
+
+Open, each to be traced and fixed at the root with its regression
+(shrunk texts in .scratch/runs19/seeds/s<seed>.txt, replay with
+`MODEL_REPLAY=/src/<file>` and `MODEL_REPLAY_TRACE=1`, test `replay`):
+19132 (R6: a mkdir sent into a departed `Team (2)`'s folder), 21008 (I9),
+29999 (I10 `holds_listed` on Hearth after a move out and a delete under
+the policy), 30987 (I1), 36407 and 37817 (I3), 38177 (I10 `in_use` with
+an edit after rename), 38792 (I10 `other_name` to a reserved name
+`COM1` on FAT), 39393, 44307, 5539 (I8).
+
+Then the whole proof (`.scratch/runs19/spans.sh`, with a proof worktree
+and volumes of its own, removed after), and the "ready for the delta
+review" entry only on an all-clean result.
+
 ## 2026-12-02: the fourth review's findings and the lead's rulings of 2026-12-02 (sync-model, branch model-fix, not merged, in progress: the proof is not clean, 26 seeds open)
 
 Continued from feaf097. Answers docs/reviews/2026-12-01-model.md on

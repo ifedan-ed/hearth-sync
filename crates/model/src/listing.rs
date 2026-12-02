@@ -604,6 +604,12 @@ impl History {
             self.known_folders.retain(|(d, _), _| d != device);
             self.synced_folders.retain(|(d, _), _| d != device);
             self.roots_missing.retain(|(d, _)| d != device);
+            // (And which folder a mount left behind there: a folder the
+            // share took back on its return, still at its place, is after
+            // a lost database judged by Q1 as any other; seed 35107. One
+            // still listed `no_longer_shared` is noted again from its
+            // listing, `note_departed_folders`.)
+            self.departed_folders.retain(|(d, _)| d != device);
         }
         let on_disk = |(name, place): &(String, String)| {
             after
@@ -838,7 +844,17 @@ impl History {
                 if folder_outside_sync(&at, volume) {
                     return None;
                 }
-                if let Some((left, id)) = left_here(&at) {
+                // (A place the folder was moved away from before the mount
+                // left: the mount's return there takes back nothing of it;
+                // the folder stays R6's where it is, as for a return at
+                // another place, the lead's Q3; seed 36603: the person
+                // moved the mount's folder, it left and came back.)
+                let traced = || {
+                    self.left_on_devices
+                        .get(&(device.to_string(), at.clone()))
+                        .map(|(id, step)| (*step, id.clone()))
+                };
+                if let Some((left, id)) = left_here(&at).or_else(traced) {
                     return (latest < left).then_some(id);
                 }
             }

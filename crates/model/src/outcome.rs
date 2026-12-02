@@ -1440,6 +1440,28 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         }
                     }
                 }
+                // A file the person renames out of a name outside sync
+                // into one inside it is, for sync, a creation (R21: "and
+                // renaming one out of it a creation"): one more version a
+                // person has, beside whatever of that content Hearth holds
+                // (seed 41927: a synced file of a mount without the right
+                // to delete renamed to `Thumbs.db`, its delete refused and
+                // the file downloaded again, then renamed to `n4`).
+                if let Act::Rename { from, to } = &act
+                    && let (Some(was), Some(dv), Some(vol)) =
+                        (before.device(d), step.after.device(d), volume)
+                    && crate::check::outside_sync(&was.tree, from, vol)
+                    && !crate::check::outside_sync(&dv.tree, to, vol)
+                {
+                    let to_n = nfc_path(to);
+                    for (q, k) in &dv.tree.entries {
+                        if let Some(h) = k.hash()
+                            && is_within(&nfc_path(q), &to_n)
+                        {
+                            *live.entry(h.clone()).or_insert(0) += 1;
+                        }
+                    }
+                }
                 if let Act::Rename { from, to } = &act {
                     unsent
                         .entry(d.clone())
