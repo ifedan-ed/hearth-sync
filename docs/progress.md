@@ -62,16 +62,16 @@ The proofs this round:
   and 2634 (R6 by Hearth's place for a person's folder the mount was
   moved onto), fixed in e4969ea.
 - On e31cc8b (`.scratch/runs19/spans.sh`, seeds 0 to 53999; stopped
-  after span 44000): 0, 2000, 12000, 14000, 22000 and 24000 clean; 31
+  after span 44000): 0, 2000, 12000, 14000, 22000 and 24000 clean; 30
   failing seeds in the rest. Their shrunk texts were replayed on feaf097
-  (the head the fourth review judged) and on this round's head: 28 of
+  (the head the fourth review judged) and on this round's head: 27 of
   them fail on feaf097 as well, faults older than this round that the
-  generator's new cases (probes A, B, C) and the new spans reach. The
-  three that were this round's own are fixed: 7452 (7326fa1: a folder
-  deleted by itself and then with a folder above it, unseen between,
-  holds R8 as a file does), 43047 and 28892 (6aadc38: Hearth's pointer
-  into a folder listed once), 29936 (6aadc38: a replaced root comes back
-  with its departed folders).
+  generator's new cases (probes A, B, C) and the new spans reach. Fixed:
+  the three that were this round's own, 43047 and 28892 (6aadc38:
+  Hearth's pointer into a folder listed once) and 29936 (6aadc38: a
+  replaced root comes back with its departed folders), and one older,
+  7452 (7326fa1: a folder deleted by itself and then with a folder above
+  it, unseen between, holds R8 as a file does).
 
 Open, each to be fixed at the root with its regression (shrink with
 `MODEL_FIRST_SEED=<n> MODEL_SEEDS=1 MODEL_REPORT_EVERY=1` on 6aadc38):
