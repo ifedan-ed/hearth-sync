@@ -66,15 +66,25 @@ Engine:
   looseness: `mount_gone` asks for a mount that left at that path,
   `name_not_holdable` and the rest ask their own cause; none else is
   true merely of a missing folder.
-- E57: an upload of a file moved unseen is planned again for ever;
+- E57: on an NFS volume the person makes a file and it is moved into a
+  folder before the engine's next step, the watcher missing the move;
+  the device never goes idle: it plans the file's upload, drops it and
+  plans it again, about 10,000 times in 20,000 steps, with no request
+  and no change of the disk (the world's I7 hang). Generated 7140;
   `seeds/e57-an-upload-of-a-file-moved-unseen-is-planned-again-for-ever`.
 - E58: a synced file the person moves out of a `remote` mount without a
   trash into home is deleted there by `delete-file` before any upload at
   its new place (9.5: "an upload or a copy there and a delete here"; the
   world's edge judge). Generated 7007;
   `seeds/e58-a-file-moved-out-of-a-remote-mount-is-deleted-there-before-it-is-uploaded`.
-- E59: removals after a confirmed mass replace are not counted afresh;
-  `seeds/e59-removals-after-a-confirmed-mass-replace-are-not-counted-afresh`.
+- E59: a device paused for a mass change (60 files edited on the web)
+  and was confirmed; later the web renamed their folder and another
+  device deleted it, and the device removed 51 of those files with no
+  new pause (more than 50 and more than a quarter of the 67 synced). The
+  ruling MQ12: items whose place a person changed after the confirmation
+  count afresh (both judges). Quick 20119;
+  `seeds/e59-removals-after-a-confirmed-mass-replace-are-not-counted-afresh`
+  (not shrunk: the shrinker's candidate changed the cause).
 - E60: the disk denies a folder, the person saves a file in it, and the
   web adds a file elsewhere; once the permission is back the device never
   reads the folder again, and the file is neither on Hearth nor listed.
