@@ -289,6 +289,20 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Wait(on) => {
                             writes.push(Write::Wait(n, on.unwrap_or(crate::store::WAIT_ANY)));
+                            // A listing of the item's place (a name clash,
+                            // a name this device cannot hold) is the
+                            // planner's, decided afresh on every pass: one
+                            // that waits with no such note has left it (the
+                            // web moved the item into a folder listed
+                            // itself, which covers it: E64).
+                            if note.is_none()
+                                && matches!(
+                                    listed.get(&n),
+                                    Some(ProblemKind::NameClash | ProblemKind::NameNotHoldable)
+                                )
+                            {
+                                cleared.push(n);
+                            }
                         }
                         Decision::Record(w) => {
                             // A change of the store alone: applied before

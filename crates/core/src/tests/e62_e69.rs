@@ -249,3 +249,31 @@ fn e69_a_trashed_removal_whose_content_a_copy_holds_is_still_removed() {
     assert!(!w.fs.exists(&["a.txt"]));
     assert!(in_computers_trash(&w).is_empty());
 }
+
+// ----- E64: a listing follows its item's place -----
+
+/// E64 (the simulator's quick seed 20483, I10): on a FAT device (Windows rules) the web's
+/// `d2/report.pdf` is listed `name_clash` beside `d2/Report.pdf`, and the
+/// folder `d9/COM1` is listed `name_not_holdable`. The web moves
+/// `report.pdf` to `d9/COM1/f14.txt`. Nothing shares its name there; it is
+/// inside the listed folder, which covers it, and it is no longer listed a
+/// name clash.
+#[test]
+fn e64_a_name_clash_listing_ends_when_the_web_moves_the_item_away() {
+    let (mut w, mut e) = setup(6401, VolumeRules::WINDOWS);
+    w.remote.client_write(&["d2", "Report.pdf"], b"c8");
+    w.remote.client_write(&["d2", "report.pdf"], b"c9");
+    w.remote.client_mkdir(&["d9", "COM1"]);
+    settle(&mut w, &mut e);
+    let l = listed(&e);
+    assert!(l.iter().any(|(k, _)| *k == ProblemKind::NameClash), "{l:?}");
+    w.remote.client_move(&["d2", "report.pdf"], &["d9", "COM1", "f14.txt"]);
+    settle(&mut w, &mut e);
+    let l = listed(&e);
+    assert!(!l.iter().any(|(k, _)| *k == ProblemKind::NameClash), "{l:?}");
+    assert!(
+        l.iter().any(|(k, p)| *k == ProblemKind::NameNotHoldable && p == "d9/COM1"),
+        "{l:?}"
+    );
+    assert!(w.fs.exists(&["d2", "Report.pdf"]) || w.fs.exists(&["d2", "report.pdf"]));
+}
