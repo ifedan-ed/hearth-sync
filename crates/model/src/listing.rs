@@ -1554,7 +1554,7 @@ pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
 /// place below it: a file the mount lacks or holds with another content,
 /// or a folder the mount lacks, even an empty one ("adopting it would
 /// create that folder in someone else's share"). What is outside sync in
-/// it is not looked at. Names below the place are compared as
+/// it is not looked at. Names below the place are compared exactly, as
 /// [`mount_holds_below`] does. The stand-in asks the same function.
 #[must_use]
 pub fn holds_own_items(
@@ -1569,41 +1569,29 @@ pub fn holds_own_items(
         q != at
             && is_within(q, at)
             && !crate::check::outside_sync(disk, q, volume)
-            && !mount_holds_below(hearth, mount, &q[at.len()..], kind, volume)
+            && !mount_holds_below(hearth, mount, &q[at.len()..], kind)
     })
 }
 
 /// Whether the mount at `mount` holds an item like `kind` (a folder, or a
-/// file with the same content) at the
-/// place `rel` (a device path below the mount's folder, starting with
-/// `/`) as the engine compares names on the volume (`name_key`: NFC, and
-/// case folded where the volume folds case): below the mount's place a
-/// file of the disk and one of Hearth's under one name there, with equal
-/// content, are one file (the lead's ruling on seed 20536, as 3.8 reads
-/// names; seed 7137: after a lost database `Club/F4.TXT` on NTFS is the
-/// mount's `Club/f4.txt`). The mount's place itself is compared exactly
-/// (contract (o)), by the caller.
+/// file with the same content) at exactly the place `rel` below it (a
+/// device path below the mount's folder, starting with `/`), names
+/// compared in NFC and nothing else. The lead on Q1 (2026-12-02): "exact
+/// is meant literally, all the way down ... A name that differs only in
+/// case, or matches only as a case-folding volume reads it, counts as an
+/// item the mount lacks." (The ruling on seed 20536, equal new files
+/// under one volume name adopted as one, is a general adoption rule
+/// outside Q1 and stands; seed 7137's earlier reading here is withdrawn.)
 #[must_use]
 pub fn mount_holds_below(
     hearth: &PathTree,
     mount: &str,
     rel: &str,
     kind: &crate::tree::Kind,
-    volume: Volume,
 ) -> bool {
-    let key = |p: &str| -> Vec<String> {
-        p.split('/')
-            .filter(|c| !c.is_empty())
-            .map(|c| name_key(volume, c))
-            .collect()
-    };
-    let want = key(rel);
+    let want = format!("{mount}{}", nfc_path(rel));
     hearth.entries.iter().any(|(p, k)| {
-        k.is_folder() == kind.is_folder()
-            && k.hash() == kind.hash()
-            && is_within(p, mount)
-            && p.len() > mount.len()
-            && key(&p[mount.len()..]) == want
+        k.is_folder() == kind.is_folder() && k.hash() == kind.hash() && nfc_path(p) == want
     })
 }
 

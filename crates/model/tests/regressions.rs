@@ -10560,16 +10560,17 @@ fn seed_3669_companion_after_the_use_ends_the_old_content_is_reported() {
     );
 }
 
-/// Seed 7137 (I7; the lead's Q1 read with the ruling on seed 20536): after
-/// a lost database, Phone-1's `Club` held `F4.TXT` on NTFS, the share's
-/// `f4.txt` with the same content. One name on the volume and one content
-/// is one file, so the folder holds nothing of its own and is the
-/// mount's; it was shut out as `mount_place_taken`, and the person's
-/// later edit never went. Below the place, names are compared as the
-/// engine reads them on the volume (`listing::mount_holds_below`, in the
-/// checker and the stand-in); the place itself stays exact. The rule
-/// narrowed: in the companion the file differs, and the folder still
-/// takes the place, listed and judged true.
+/// Seed 7137 (I7; the lead's Q1): after a lost database, Phone-1's
+/// `Club` held `F4.TXT` on NTFS, the share's `f4.txt` with the same
+/// content. The model first read one name on the volume and one content
+/// as one file, and the folder as the mount's. The lead (2026-12-02):
+/// Q1's "exact" is "meant literally, all the way down ... A name that
+/// differs only in case, or matches only as a case-folding volume reads
+/// it, counts as an item the mount lacks, and the folder is listed
+/// `mount_place_taken`" (`listing::mount_holds_below`, in the checker and
+/// the stand-in). The seed is kept and now takes the place; its
+/// companions: another content takes it too, and the exact name with the
+/// same content is the mount's.
 const SEED_7137: &str = r#"hearth-sync-scenario 2
 seed 7137
 device "Phone-1" ntfs +3600
@@ -10585,8 +10586,50 @@ settle
 "#;
 
 #[test]
-fn seed_7137_a_case_variant_of_the_mounts_file_is_the_mounts() {
+fn seed_7137_a_case_variant_of_the_mounts_file_takes_the_place() {
     passes_text(SEED_7137);
+    let text = SEED_7137.replace(
+        "settle\n\"Phone-1\" edit \"Club/f4.txt\" c10\nsettle\n",
+        "settle\n",
+    );
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.devices["Phone-1"]
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Device("Club".into()))
+            .map(String::as_str),
+        Some("mount_place_taken"),
+        "{:?}",
+        end.devices["Phone-1"].listed
+    );
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.devices.get_mut("Phone-1").expect("device").listed.clear();
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "listed mount_place_taken"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Q1 exact (the lead, 2026-12-02), its companion: after a lost database
+/// a file at the mount's exact name with the mount's content is the
+/// mount's, and the folder is adopted, listed nothing.
+#[test]
+fn q1_exact_companion_the_exact_name_and_content_is_the_mounts() {
+    let text = "hearth-sync-scenario 2\nseed 0\ndevice \"Phone-1\" ntfs +3600\n\
+                mount \"Club\" trash=no versions=yes perms=31 at-start=yes kind=team\n---\n\
+                web create \"Club/f4.txt\" c2\nsettle\nfault \"Phone-1\" offline\n\
+                fault \"Phone-1\" db-deleted\nsettle\n";
+    passes_text(text);
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert!(
+        end.devices["Phone-1"].listed.is_empty(),
+        "{:?}",
+        end.devices["Phone-1"].listed
+    );
 }
 
 #[test]

@@ -835,9 +835,20 @@ three things the model had answered on its own. The lead:
   folder in someone else's share." Built in `listing::holds_own_items`,
   which the checker and the stand-in both ask; regression
   `sim_20377_an_empty_folder_the_share_lacks_takes_its_place` (both
-  ways). Names below the place are still compared as the volume reads
-  them (seed 7137's reading, which the lead's ruling on seed 20536
-  rests on); the place itself is exact.
+  ways). And (2026-12-02): "exact in Q1 is meant literally, all the way
+  down. After a lost database, the folder is adopted only if every item
+  below the mount's place matches the mount's item at the same exact NFC
+  path, with files by the same hash. A name that differs only in case,
+  or matches only as a case-folding volume reads it, counts as an item
+  the mount lacks, and the folder is listed mount_place_taken. ... The
+  seed 20536 ruling, equal new files under one volume name being
+  adopted, is a general adoption rule outside Q1, and it stands. Q1 is
+  the narrower, cautious case of a lost database." Built in
+  `listing::mount_holds_below` (exact NFC); seed 7137's earlier reading
+  is withdrawn. Regressions
+  `seed_7137_a_case_variant_of_the_mounts_file_takes_the_place` (a
+  case-only difference on NTFS, both ways) and
+  `q1_exact_companion_the_exact_name_and_content_is_the_mounts`.
 - Q2, an unsynced folder `team` at mount `Team`'s place on a
   case-insensitive volume: "this is R42, not mount_place_taken.
   Contract (o) compares exactly, so `team` is the person's home folder
@@ -1082,12 +1093,9 @@ Each with its regression; each that narrowed a rule has its companion.
 Each with its seed and regression in tests/regressions.rs; each that
 narrowed a rule has its companion.
 
-- Below a mount's place, a folder's files are compared with the
-  mount's as the engine reads names on the volume (`name_key`: NFC, and
-  case folded where the volume folds case): Q1 read with the ruling on
-  seed 20536, one name on the volume and one content is one file. The
-  place itself stays exact (contract (o)). `listing::mount_holds_below`,
-  in the checker and the stand-in (seed 7137).
+- (Withdrawn 2026-12-02 by the lead's ruling on Q1, exact all the way
+  down.) Below a mount's place, a folder's files were compared with the
+  mount's as the engine reads names on the volume (seed 7137).
 - R6's exception to `mount_place_taken` holds only for the folder a
   mount left behind, while the disk keeps a folder at that place
   (`History::departed_folders`); a folder the person makes there after
