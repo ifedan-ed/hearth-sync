@@ -250,6 +250,18 @@ pub struct Witness {
     /// person removed, which the device holds as synced and leaves
     /// removed (the lead's ruling after E56).
     removed_since_history: BTreeSet<String>,
+    /// The folders (disk items) this device's person made or moved into
+    /// place, and of them those the device came to know as a mount's
+    /// folder: one that stood at a present mount's place, empty, at a
+    /// settled point (the lead's ruling on E49: "an empty one becomes its
+    /// root"). A device whose history was lost is not judged by
+    /// `mount_places_kept` (`history_lost`).
+    person_folders: BTreeSet<u128>,
+    known_mount_folders: BTreeSet<u128>,
+    /// The device's history was lost since its start (a lost database, a
+    /// restore, a confirmed replaced root): which folders it knew is not
+    /// the world's to say any more.
+    history_lost: bool,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
     /// rename's target, a retype.
@@ -420,6 +432,7 @@ impl Witness {
     /// the engine makes a mount's folder again (the lead's ruling after
     /// E56).
     fn base_lost(&mut self) {
+        self.history_lost = true;
         self.removed_since_history.clear();
         self.taken_away.clear();
         self.moved_from.clear();
@@ -436,6 +449,15 @@ impl Witness {
     /// the place of the item at this path.
     pub fn item_changed(&mut self, path: &str) {
         self.changed_since_confirmed.insert(path.nfc().collect());
+    }
+
+    /// The person made a folder, or moved one into place (its disk item).
+    /// A folder the device already knew as a mount's stays the mount's
+    /// wherever the person moves it back and forth.
+    pub fn person_made_folder(&mut self, item: u128) {
+        if !self.known_mount_folders.contains(&item) {
+            self.person_folders.insert(item);
+        }
     }
 
     /// Somebody other than this device's person (the web, another device)
@@ -1997,6 +2019,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     let (untrue, excused) = listings(w, f, &tree);
     out.extend(untrue);
     out.extend(e2ee_moves_kept(w, f, &excused));
+    out.extend(mount_places_kept(w, f));
     out.extend(i8_trees_equal(f, &tree, &excused));
     out.extend(folder_deletes_keep_what_f_keeps(w, f));
     let kind = f.disk.kind();
@@ -2372,6 +2395,80 @@ fn e2ee_moves_kept(w: &mut Witness, f: &SettledFacts<'_>, ex: &Excused) -> Vec<F
         }
     }
     w.e2ee_waiting = waiting_now;
+    out
+}
+
+/// The lead's rulings on E49 and E62, judged from the world's own record
+/// of what each device knew: a folder at a present mount's place that the
+/// device's person made (or moved there), that the device never knew as
+/// that mount's folder, and that holds anything, is the person's own. It
+/// is listed `mount_place_taken` by the settled point, and nothing of it
+/// goes up into the mount: no file below it on the device is on Hearth
+/// below the mount's place with the same content unless Hearth had an
+/// entry at that path at the last settled point. A person's folder that
+/// stands there empty at a settled point becomes the mount's (it is the
+/// mount's root from then on). Not judged on a device whose history was
+/// lost (which folders it knew is the engine's record then).
+fn mount_places_kept(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
+    let mut out = Vec::new();
+    if w.history_lost {
+        return out;
+    }
+    let kind = f.disk.kind();
+    let local = person_view(f.disk);
+    let tree = f.hearth.person_tree();
+    let mounts: Vec<String> = f
+        .hearth
+        .state
+        .mounts
+        .iter()
+        .filter(|m| m.present && !m.path.is_empty() && m.kind != "home")
+        .map(|m| m.path.clone())
+        .collect();
+    for at in mounts {
+        let place = LocalPath::from_strs(&at.split('/').collect::<Vec<_>>());
+        let Some(item) = f.disk.item_id(&place) else {
+            continue;
+        };
+        if !f.disk.is_folder(&place) || w.known_mount_folders.contains(&item) {
+            continue;
+        }
+        // A folder the engine made there is the mount's.
+        if !w.person_folders.contains(&item) {
+            w.known_mount_folders.insert(item);
+            continue;
+        }
+        let below: Vec<(&String, &Option<Hash>)> = local
+            .iter()
+            .filter(|(p, _)| *p != &at && within(p, &at))
+            .collect();
+        if below.is_empty() {
+            w.known_mount_folders.insert(item);
+            continue;
+        }
+        let listed = f.obs.problems.iter().any(|p| {
+            p.kind == ProblemKind::MountPlaceTaken && key(kind, &p.path) == key(kind, &at)
+        });
+        if !listed {
+            out.push(found(
+                "I10",
+                Some(at.clone()),
+                "a folder of the person's own at a mount's place, never known as the mount's and holding something, is not listed mount_place_taken (the lead's rulings on E49, E62)".to_owned(),
+            ));
+        }
+        for (p, h) in below {
+            let Some(h) = h else { continue };
+            let nfc: String = p.nfc().collect();
+            let up = tree.get(&nfc).is_some_and(|v| v.map(|x| x.0) == Some(*h));
+            if up && !w.settled_ids.contains_key(&key(kind, p)) {
+                out.push(found(
+                    "I10",
+                    Some(p.clone()),
+                    "a file of the person's folder at a mount's place, never known as the mount's, went up into the mount (the lead's rulings on E49, E62)".to_owned(),
+                ));
+            }
+        }
+    }
     out
 }
 
@@ -3788,7 +3885,12 @@ mod tests {
         // Removes names[from..to] in one step and judges it.
         let remove = |w: &mut Witness, d: &mut SimDisk, from: usize, to: usize| {
             let before = d.files();
-            let base = recorded_as_on_disk(d, &all[from..]);
+            // Each file keeps its node from step to step (R1 counts by the
+            // item): the nodes of the names left, numbered from `from`.
+            let mut base = recorded_as_on_disk(d, &all[from..]);
+            for node in &mut base.nodes {
+                node.node.0 += from as u64;
+            }
             for n in &names[from..to] {
                 assert!(d.rogue_remove(&p(n)));
             }

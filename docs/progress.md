@@ -2,6 +2,113 @@
 
 Newest first. What was done, what is half done, what is next.
 
+
+## 2026-12-02: the second simulator review (2026-12-01) answered, P1 to P12; not yet ready (sim-fix, simulator author 11)
+
+Built against the contract at Hearth 904d7d83 (through (s)); `CONTRACT`
+moves with the engine at the merge. Engine: core-fix b0e8897 merged
+(c176228); model: model-fix 7c9d85e merged. The review is
+docs/reviews/2026-12-01-sim.md on origin/review-sim2.
+
+Done, each with its tests or scenarios (docs/sim.md and
+docs/sim-findings.md have the detail):
+
+- P1: fresh seeds, quick 20000 to 20399 and generated 7000 to 7199 on
+  2f0eff8: 40 failures, every one classed. Engine: E10 (a folder), E54
+  to E62 (E56 to E61 fixed on core-fix since, their seeds marked fixed;
+  E62 found by the quick set after this sitting's generator changes).
+  Model: three seeds (fixed on model-fix), and MR1 (R1's count, listed).
+  The simulator's own, fixed: eleven causes (the last section of
+  docs/sim-findings.md). AGENTS.md and docs/sim.md: a readiness claim
+  runs a fresh quick range of at least 400 besides 0 to 199.
+- P3, P4: crates/sim/src/boundary.rs, the world's own judge of the
+  durability boundary, from the simulator's record of every batch not
+  yet durable and its own description of each call; the core's witness
+  beside it as the engine's judge; a call the two judge differently is
+  a disagreement of the set. `not-durable-witness-off` (the boundary
+  gone, the witness silenced) is caught by the world's judge alone.
+  `transfer-ignores-places` is caught by the witness only: the rows at
+  the place are the planner's waits, which recovery does not read.
+- P8: `fault power-cut-at-request` and `world/power-cut-at-request/`
+  (24 cut points); `world/db-cut/after-commit-13`, 15, 17, 19.
+- P2: `e2ee_required` true only of a top folder on the device that
+  Hearth lacks while the policy stands; it excuses its own contents
+  only; the reviewer's probe is a scenario.
+- P6: tools/mutants.py: REQUIRED for transfer-ignores-places
+  (`world/power-cut-at-request/request-22`), the reviewer's two mutants
+  with named scenarios, `not-durable-witness-off`, `expect` out of every
+  meant list, `hunt --locked`; second catchers written for
+  missing-root-as-empty, no-root-guard, folder-delete-ignores-412,
+  local-delete-unchecked.
+- P7: web moves undone are judged by entry (`undone_web_moves`).
+- P9: rule 10's retries are not banked; one per item or listing, lapsed
+  at the next long wait.
+- P10: the web's refusal cites O4 (2c34aab2); the restored name as
+  contracts (r) and (s) give it (UTC); the policy value `default`
+  (`admin e2ee-default`); a replace-move onto a mount's name is 409.
+- P11: R-E2EE-MOVE excused by entry, Hearth's side only, with a world
+  rule that the entry stays.
+- P12: docs/sim.md says where each judge lives. Left as they are: the
+  size of judge.rs and run.rs, and N8's three missing tests (a clash by
+  Hearth's name, `run n`, the denied path by file id).
+- The lead's rulings of this sitting: MountRootMissing true only where
+  the device's person removed the mount's folder within its history
+  (E56); NotSelected at an outside mount not allowed (E54's half); R1
+  counts a file once; the world's own rule on a mount's place
+  (`judge::mount_places_kept`, E62, from the simulator's record of the
+  folders the person made); E61; the NTFS folder pin (model-fix
+  7c9d85e's DiskRefused at the folder).
+
+Figures on c176228 (runs11/final-c176228 and runs11/mutants-c176228.log
+in the simulator's output folder):
+
+- Named: 1 of 536 failing, listed (MR1); the model judged 495.
+- Quick 0 to 199: 3 failing (E62, since listed in quick-expected.txt;
+  on the head with the world's own rule on a mount's place, the same
+  three, now found by the world's I10 as well; named 1 of 536, listed;
+  the simulator's tests all pass).
+- Quick fresh 20400 to 20799: 26 of 400 failing, being classed (three
+  helpers, cls/BRIEF2.txt in the output folder; reports to the lead).
+- Determinism: 30 seeds twice, none differed.
+- Database cuts that took batches: named 35 in 35, quick 6 in 6.
+- The full mutation check on c176228: the unmutated engine NOT CAUGHT,
+  21 of 21 mutants CAUGHT AS MEANT. Catches: skip-download-hash 9,
+  drop-conflict-copy 91, missing-root-as-empty 2, no-root-guard 1,
+  blind-retry-after-412 63, synced-from-the-feed 253,
+  ignore-precondition 78, no-fsync-before-swap 86, skip-upload-rehash 3,
+  folder-delete-ignores-412 2, local-delete-unchecked 2,
+  unlink-instead-of-trash 25, keep-a-copy 117, base-at-current-place 28,
+  not-durable-before-outside 636, not-durable-witness-off 636,
+  transfer-ahead-of-everything 626, transfer-ignores-places 1,
+  r-e2ee-held-below-the-top 2, r-locked-listed-as-e2ee 6,
+  transient-base 27.
+- The simulator's tests on c176228: one unit test failed (R1's test
+  numbered its nodes afresh each step), fixed after.
+
+Not yet done (next):
+
+1. Class the fresh range 20400 to 20799 (helpers running; their
+   patches go to cls/fix2-*.patch against c176228).
+2. A unit test of `judge::mount_places_kept` beside the E62 seed and
+   quick 31, 129, 159 that show it. Second catchers for no-root-guard (`root-replaced-found-by-the-
+   periodic-scan` does not catch it) and transfer-ignores-places (seed
+   27 no longer does, the generator having moved).
+3. The final set on one commit merging the ready heads of core-fix and
+   model-fix (E10, E54, E55, E62 open on the engine; MR1 and older seeds
+   on the model), with a fresh quick range never run before (20800 on).
+4. The "ready" entry with all figures.
+5. model-fix 98177ec (the lead, 2026-12-02; docs/model-needs.md there):
+   merge it; map the engine's MountRootMissing to the model's
+   `mount_root_missing` at the mount root's place on Hearth's side
+   (wherever the mount moves), and its `mount_root` listing for a root
+   whose folder the person moved (the device's folder then lists
+   `other_name:<Hearth's place>`); the generator sends no delete, move or
+   change of kind of a mount's root, and no move onto a mount's place.
+   Not started.
+6. Clippy with dependencies fails in crates/core on core-fix b0e8897
+   (plan_pass.rs:705, `map(..).unwrap_or_default()`): the engine's; the
+   simulator's own (`--no-deps`) is clean.
+
 ## 2026-12-02: the fourth review's findings and the lead's rulings of 2026-12-02 (sync-model, branch model-fix, not merged, in progress: the proof is not clean, 26 seeds open)
 
 Continued from feaf097. Answers docs/reviews/2026-12-01-model.md on

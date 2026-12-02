@@ -25,5 +25,7 @@ fault "Lap" online
 confirm "Lap"
 settle
 expect device "Lap" "Team" folder
+expect hearth "Team/f7.txt" absent
+expect listed "Desk" "Team/f7.txt" ReadOnly
 expect device "Lap" "d2" folder
 expect lists-nothing "Lap"

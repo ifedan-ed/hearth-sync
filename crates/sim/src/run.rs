@@ -2503,6 +2503,15 @@ impl<'r> World<'r> {
                 dev.witness.person_moved_from(from);
             }
         }
+        // The folders the person made or moved into place, by the disk's
+        // item: what the world's rule on a mount's place takes for the
+        // person's own (`judge::mount_places_kept`).
+        if let Act::Mkdir { path: put } | Act::Rename { to: put, .. } = act
+            && dev.disk.is_folder(&lp(put))
+            && let Some(id) = dev.disk.item_id(&lp(put))
+        {
+            dev.witness.person_made_folder(id);
+        }
         match act {
             Act::Rename { from, to } => {
                 let (from, to) = (lp(from), lp(to));
