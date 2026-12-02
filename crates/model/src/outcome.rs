@@ -1082,10 +1082,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     let mut moved: Vec<Moved> = Vec::new();
     // Per device, the files its person deleted by themselves since the
     // last settled point that its engine has not yet observed gone from a
-    // folder still there: (content, path as the device spells it). Their
-    // folder deleted too before any such observation, the engine cannot
-    // tell the file's delete from the folder's, and R8 holds for them
-    // (the lead's ruling on seed 14383).
+    // folder still there: (the item's places, its path as the device
+    // spells it; for a file deleted with a folder, that folder's path).
+    // Their folder deleted too before any such observation, the engine
+    // cannot tell the file's delete from the folder's, and R8 holds for
+    // them (the lead's ruling on seed 14383; seed 7452 for a folder).
     let mut unseen_alone: BTreeMap<String, Vec<(BTreeSet<Place>, String)>> = BTreeMap::new();
     // Devices that lost their database, until their disk is seen again.
     let mut lost_db: BTreeSet<String> = BTreeSet::new();
@@ -1280,7 +1281,25 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     ));
                 }
                 match file.with_folder {
-                    Some(_) => with_folder.push((item, deleted_folders.clone(), side.clone())),
+                    Some(folder) => {
+                        // A folder deleted by itself is, to its engine, no
+                        // more than the files in it are: until the engine
+                        // sees the folder's own folder still there, a later
+                        // delete of a folder above it is all it can tell
+                        // (seed 7452: offline, the person deleted `n26`
+                        // and then `n15` above it, while the web moved
+                        // `n26` out of `n15`; R8 holds for the move out of
+                        // `n15`).
+                        if let (Side::Device(d), Act::Delete { .. } | Act::Retype { .. }) =
+                            (&side, &act)
+                        {
+                            unseen_alone
+                                .entry(d.clone())
+                                .or_default()
+                                .push((item.clone(), folder));
+                        }
+                        with_folder.push((item, deleted_folders.clone(), side.clone()));
+                    }
                     None => {
                         if let (Side::Device(d), Act::Delete { .. }) = (&side, &act) {
                             unseen_alone
@@ -2391,6 +2410,9 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
             ) else {
                 return Some(out);
             };
+            if mount_folder_replaced(&w.base, local, after) {
+                return None;
+            }
             match reconcile(&w.base, local, &w.remote, &ctx, next_id) {
                 // Acts synced one by one meet a name Hearth or the volume
                 // refuses or clashes as they come: which of two clashing
@@ -2480,6 +2502,32 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
         }
     }
     Some(out)
+}
+
+/// Whether the device's tree of the window (`local`) holds, at a present
+/// mount's place (exactly, contract (o)), a folder that is not the one
+/// the window's start held there: its person deleted or moved away the
+/// folder the device knew as the mount's and made another there. The
+/// lead (probe C of the fourth review): "The engine detects moves by file
+/// identity, so the new folder is not the folder the device knew. It is
+/// listed `mount_place_taken`, left untouched, with nothing uploaded into
+/// the share", and the old folder's disappearance follows the rules for
+/// a mount's folder deleted on the device. The merge knows nothing of a
+/// mount's place, and would read the new folder as the mount's root with
+/// new files to upload; so such a window is not exact. The ruling's own
+/// checks judge it (`check::check_mount_place_taken`, the listing's truth
+/// in `listing::place_taken`), and the general statement the rest.
+fn mount_folder_replaced(base: &IdTree, local: &IdTree, after: &Snapshot) -> bool {
+    after
+        .server
+        .mounts
+        .keys()
+        .filter(|m| !m.is_empty())
+        .any(|m| {
+            let now = lookup(local, Namespace::Hearth, m);
+            now.is_some_and(|id| local.get(id).is_some_and(|n| n.kind.is_folder()))
+                && now != lookup(base, Namespace::Hearth, m)
+        })
 }
 
 /// A listing whose outcome depends on which name arrived first.

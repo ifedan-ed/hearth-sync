@@ -2,6 +2,45 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-02: the fourth review's findings (sync-model, branch model-fix, not merged, in progress: the proof on 74b7b45 running)
+
+Continued from feaf097. Answers docs/reviews/2026-12-01-model.md on
+origin/review-model4 (d5d3307). Built against the same plan and contract
+as before (Hearth main; the contract through (q), cf74324b); `CONTRACT`
+is not moved here. The lead's two rulings on note 12 are in
+docs/model.md ("Probe C" and "NTFS and a file in use").
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| 1 (blocks): a mount's folder known by the mount | `History::knows_folder` (by the folder: begun where the synced tree comes to hold the root, followed through moves on the disk, ended when the disk loses it, a lost database, a confirmed replaced root) and `History::folder_stands_for` (the folder a synced row was made for, for R42's holder); the device end of a pair whose Hearth end is the moved mount's root waiting is true (probe B); a window whose device holds another folder at a mount's place is not exact (`outcome::mount_folder_replaced`, probe C) | `review4_finding_1_probe_a_*`, `review4_finding_1_probe_b_*` (both ways), `review4_probe_c_*` and its companion |
+| 2 (blocks), seed 53819 | the stand-in ends a departed folder's listing at its person's act on it or above (`let_go_of_departed_moved`); probe A's merge came from the same stale listing | `seed_53819_a_deleted_departed_folder_is_listed_no_more` (also moved away) |
+| 2, seed 52979 | R16/R21 win: `History::departed_folder` stops at a name outside sync; the stand-in lists no such folder | `seed_52979_*` and its companion |
+| 2, seed 53875 | the `no_trash` truth rule looks for the row at the device's own place as well as through the pair | `seed_53875_*` (companion: a content Hearth kept) |
+| 3: (q)'s reset by acts inside | only an act at the folder or above (a copy's target only) resets | `review4_finding_3_*` (probes E, E2; the move away and back companion); kills K7 |
+| 4: listed once | any listing inside a folder listed `e2ee_required` or `no_longer_shared` is untrue (`Listings::inside_folder_held_whole`); the stand-in lists only the folder (`listed_once`) | `review4_finding_4_*` (probes D, E3, and R6) |
+| 5: the retry after a listing of home | tests only | `review4_finding_5_*` (lost database, restore, expired cursor; one accepted, two reported); kills K4, K5 |
+| 6: R6's watch | starts from `History::departed_folder`'s places | `review4_finding_6_probe_j_*` |
+| 7: the name refusal both ways | `e2ee_refused` false where Hearth refuses the name | `review4_finding_7_*` (probe F; the skip held where an engine sent the create); kills K13 |
+| 8: K9, K11, K18 | tests | `review4_finding_8_k9_*`, `review4_finding_8_k11_*`, `review4_finding_8_k18_*` |
+| 9 | the E35 paragraph moved back onto `waits_for_remove` | |
+| 10 | the quotation in docs/model.md made to read as said; observation.md is the engine's file (its words `e2ee_required` and `mount_place_taken` still wanted there) | |
+| 11 | test of the allowance's end | `seed_33273_companion_the_allowance_ends_once_the_folder_went_up` |
+| 12 | the lead's rulings built: probe C (above) and NTFS in use (a refused folder move counts for its files in use; Hearth's end of the waiting pair is truly `in_use`) | `ruling_in_use_*` (both outcomes accepted; the file changed or lost reported) |
+| 13 | `expect` with its reason in the fifth stream; check.rs not split (a move of 470 lines with no change of behaviour, left for its own commit) | |
+| 14 | unchanged: the statement says exactly what is judged | |
+
+The generator's fifth stream also makes probes A, B and C
+(`mount_folder_made_again`, `move_a_mount` onto a person's folder).
+
+Trace format for the simulator (docs/model-needs.md): a refused move of
+a folder holding a file in use is `EngineAction::DiskRefused { path:
+<the folder>, reason: "in_use" }`, counted for every file in use in it;
+the device lists the folder `other_name:<Hearth's place>` and Hearth's
+folder `in_use`.
+
+Next: the proof on 74b7b45 (`.scratch/runs18/spans.sh`, seeds 0 to
+53999, with determinism pairs 0, 17000 and 52000).
+
 ## 2026-12-02: the fifth review answered; E58 and the NTFS ruling; E10, E54 to E57 open (core-fix, after b520032)
 
 The review of b520032 (review-core5 550c8ce,
