@@ -207,6 +207,15 @@ impl<S: Store> Engine<S> {
         Ok(self.store.mounts()?.iter().any(|m| m.root_node == n))
     }
 
+    /// Whether `n` is the folder of a mount (not the sync root) that this
+    /// device holds as synced: it has a base. Such a folder is known by
+    /// its file id alone (E70).
+    fn is_synced_mount_folder(&self, n: NodeId) -> EngineResult<bool> {
+        Ok(Some(n) != self.root
+            && self.is_mount_root(n)?
+            && self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+    }
+
     /// Reads one folder and brings the local picture in line with it.
     // One folder's read: 3.4's matching rules in their order, each settled
     // before the next.
@@ -567,10 +576,21 @@ impl<S: Store> Engine<S> {
                 self.leave_missing(c, &mut batch)?;
             }
         }
+        // Rule 2 is path continuity for what an editor saves by a new file,
+        // never for a mount's folder this device synced: one at its place
+        // under another file id is a folder the person made there, theirs
+        // (`mount_place_taken`, nothing in it sent into the share), and the
+        // mount's own folder, not found, is missing (`MountRootMissing`, its
+        // deletion never sent). Taken for the mount's folder, the person's
+        // new file in it went up into the share (E70, I3). A mount's folder
+        // with no base yet (taken after a lost database, Q1) keeps rule 2:
+        // what is in the folder found there meets the share's as creations,
+        // as in the first sync after a loss (review 2026-12-01, R-G11a).
         for (i, (_, key, _)) in cands.iter().enumerate() {
             if claimed[i].is_none()
                 && let Some(n) = by_key.get(key).copied()
                 && !seen.contains(&n)
+                && !self.is_synced_mount_folder(n)?
             {
                 claimed[i] = Some(n);
                 seen.insert(n);
@@ -594,12 +614,36 @@ impl<S: Store> Engine<S> {
         // the plan's fallback, which costs a transfer, never data).
         let mut freed = BTreeSet::new();
         for (i, (_, key, _)) in cands.iter().enumerate() {
-            if let Some(x) = by_key.get(key).copied()
-                && claimed[i] != Some(x)
-                && !seen.contains(&x)
-                && !self.is_mount_root(x)?
-                && self.remove_local_subtree(x, &mut batch, &mut freed)?
-            {
+            let Some(x) = by_key.get(key).copied() else {
+                continue;
+            };
+            if claimed[i] == Some(x) || seen.contains(&x) {
+                continue;
+            }
+            if self.is_mount_root(x)? {
+                // A mount's folder whose place another item took (rule 2
+                // never makes that item the mount's folder, E70): the
+                // folder is gone from the disk, and its pictures let go of
+                // the name. Nothing of the mount reads as deleted: the
+                // mount's folder keeps its base, so the mount is missing on
+                // disk (`MountRootMissing`) and every node of it waits for
+                // its folder, also after a start (the planner's
+                // `root_absent`).
+                if Some(x) != self.root {
+                    let mut all = true;
+                    for c in self.store.local_children(x)? {
+                        all &= self.remove_local_subtree(c, &mut batch, &mut freed)?;
+                    }
+                    if all {
+                        batch.push(Write::DelLocal(x));
+                    }
+                    batch.push(Write::MarkDirty(x));
+                    self.absent_roots.insert(x);
+                    seen.insert(x);
+                }
+                continue;
+            }
+            if self.remove_local_subtree(x, &mut batch, &mut freed)? {
                 seen.insert(x);
                 self.leave_missing(x, &mut batch)?;
             }

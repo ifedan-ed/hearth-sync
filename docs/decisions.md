@@ -2,6 +2,37 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-03: a mount's folder deleted on the device (the lead's ruling, E70); place listings follow the place (E64)
+
+- The lead's ruling of 2026-12-02 on a mount's folder deleted on the
+  device, as built:
+  1. The deletion is never sent. The mount is listed `MountRootMissing`,
+     and its folder stays absent, not made again for anything Hearth
+     brings, until the person asks to sync the share again, the database
+     is lost, or a replaced root is confirmed (each drops the base). The
+     hold is durable: a mount's folder with a base and no picture on the
+     disk is missing (`Planner::root_absent`), not only while the scans'
+     note in memory (`absent_roots`) lasts, and every node of the mount
+     waits for it.
+  2. What the person puts at the mount's place, a file or a folder, full
+     or empty, is theirs: listed `mount_place_taken`, and nothing of it
+     goes into the share. By file identity (E70): 3.4's rule 2 (same name,
+     other file id, the same node) never applies to a mount's folder this
+     device synced (one with a base; a folder taken after a lost database
+     and not yet synced keeps rule 2, so Q1's adoption by content stands,
+     review 2026-12-01 R-G11a). A
+     folder made there under another file id is a new node; the mount's
+     folder lets go of the name (its pictures and those below it go, its
+     base stays, so nothing of the mount reads as deleted).
+  3. If Hearth then moves the mount away, the person's item at the old
+     place is planned again (the mounts answer marks it) and goes up into
+     home; the mount at its new place stays `MountRootMissing`.
+- E64, I10: a listing of an item's place (`name_clash`,
+  `name_not_holdable`) is the planner's, decided afresh on every pass, so
+  one that now waits with no such note has left it, and its listing ends
+  (the web moved a clashing file into a folder listed itself, which
+  covers it).
+
 ## 2026-12-03: R52 has no exception but E61's (E69); a file's birth time decides a move (E67); nothing is made on the disk in a root not ours (E68)
 
 - E69, the lead's ruling on R52: a replace on a mount without versions, a

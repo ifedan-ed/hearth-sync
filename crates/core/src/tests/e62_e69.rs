@@ -277,3 +277,138 @@ fn e64_a_name_clash_listing_ends_when_the_web_moves_the_item_away() {
     );
     assert!(w.fs.exists(&["d2", "Report.pdf"]) || w.fs.exists(&["d2", "report.pdf"]));
 }
+
+// ----- E70: a folder made where the person deleted a mount's folder -----
+
+/// E70 (the simulator's quick seeds 20645 and 20633, I3): the device synced
+/// a share's folder `Team`; the person deletes it, makes a new folder `Team`
+/// and puts a file in it. By file identity the new folder is not the one the
+/// device knew: it is the person's own, listed `mount_place_taken`, and
+/// nothing in it goes up into the share; the share's folder is missing
+/// (`MountRootMissing`), and its deletion is never sent.
+fn e70_scene(seed: u64, perms: u32) {
+    let (mut w, mut e) = setup(seed, VolumeRules::WINDOWS);
+    w.remote.add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.mount_mut("team:1").perms = perms;
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "theirs.txt"]));
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "f9.txt"], b"c14");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(w.remote.read_path(&["Team", "f9.txt"]).is_none(), "{:?}", &w.remote.log[before..]);
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "the deletion is never sent"
+    );
+    assert_eq!(w.fs.read_file(&["Team", "f9.txt"]).as_deref(), Some(&b"c14"[..]));
+    let l = listed(&e);
+    assert!(l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())), "{l:?}");
+    assert!(l.iter().any(|(k, _)| *k == ProblemKind::MountRootMissing), "{l:?}");
+}
+
+#[test]
+fn e70_a_folder_made_where_the_person_deleted_a_shares_folder_is_theirs() {
+    e70_scene(7001, 31);
+}
+
+#[test]
+fn e70_the_same_in_a_read_only_share() {
+    e70_scene(7002, 1);
+}
+
+// ----- The lead's ruling of 2026-12-02: a mount's folder deleted here -----
+
+/// A device that synced the share `Team` (one file of the share's in it).
+fn synced_share(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote.add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "theirs.txt"]));
+    (w, e)
+}
+
+/// Point 1: the deletion is never sent; the mount is listed
+/// `MountRootMissing`, and its folder is not made again, neither for a new
+/// file of the share's nor after a restart.
+#[test]
+fn ruling_a_deleted_mounts_folder_is_not_made_again_and_its_deletion_never_sent() {
+    let (mut w, mut e) = synced_share(7101);
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.remote.client_write(&["Team", "new.txt"], b"new");
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["Team"]), "not made again");
+    assert!(w.remote.read_path(&["Team", "theirs.txt"]).is_some(), "never deleted");
+    assert!(listed(&e).contains(&(ProblemKind::MountRootMissing, "Team".into())));
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert!(!w.fs.exists(&["Team"]), "not made again after a restart");
+    assert!(w.remote.read_path(&["Team", "theirs.txt"]).is_some());
+    assert!(w.remote.read_path(&["Team", "new.txt"]).is_some());
+    assert!(listed(&e).contains(&(ProblemKind::MountRootMissing, "Team".into())));
+}
+
+/// Point 2 for a file, and its hold across a restart: a file the person
+/// puts at the place of the deleted mount folder is theirs, listed
+/// `mount_place_taken`, and nothing is sent.
+#[test]
+fn ruling_a_file_at_a_deleted_mounts_place_is_the_persons_also_after_a_restart() {
+    let (mut w, mut e) = synced_share(7102);
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    w.fs.write(&["Team"], b"mine");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    let l = listed(&e);
+    assert!(l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())), "{l:?}");
+    assert!(
+        !w.remote.log[before..].iter().any(|r| r.starts_with("create") || r.starts_with("delete")),
+        "{:?}",
+        &w.remote.log[before..]
+    );
+    assert!(w.remote.read_path(&["Team", "theirs.txt"]).is_some());
+    assert_eq!(w.fs.read_file(&["Team"]).as_deref(), Some(&b"mine"[..]));
+}
+
+/// Point 3: Hearth then moves the mount away. The person's folder at the old
+/// place goes up into home; the mount at its new place stays
+/// `MountRootMissing`, not made, and nothing of it is deleted.
+#[test]
+fn ruling_a_mount_moved_by_hearth_after_its_folder_was_deleted_stays_missing() {
+    let (mut w, mut e) = synced_share(7103);
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "p.txt"], b"mine");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert!(listed(&e).contains(&(ProblemKind::MountPlaceTaken, "Team".into())));
+    w.remote.mount_mut("team:1").path = "Team (2)".into();
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Team", "p.txt"]).as_deref(),
+        Some(&b"mine"[..]),
+        "{:?} {:?}",
+        listed(&e),
+        &w.remote.log[w.remote.log.len().saturating_sub(15)..]
+    );
+    assert!(w.remote.read_path(&["Team (2)", "theirs.txt"]).is_some(), "never deleted");
+    assert!(w.remote.read_path(&["Team (2)", "p.txt"]).is_none());
+    assert!(!w.fs.exists(&["Team (2)"]), "not made");
+    let l = listed(&e);
+    assert!(l.contains(&(ProblemKind::MountRootMissing, "Team (2)".into())), "{l:?}");
+    assert!(!l.iter().any(|(k, _)| *k == ProblemKind::MountPlaceTaken), "{l:?}");
+}

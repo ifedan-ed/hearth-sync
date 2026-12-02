@@ -560,7 +560,7 @@ impl<'a> Planner<'a> {
         };
         // A mount that left is shut out by R6 below, also when its folder
         // is gone from the disk: then nothing of it is listed (E55).
-        if self.absent_roots.contains(&mount.root_node) && !mount.has_left() {
+        if self.root_absent(mount)? && !mount.has_left() {
             return Ok(if n == mount.root_node {
                 Decision::Problem(
                     ProblemKind::MountRootMissing,
@@ -3206,6 +3206,27 @@ impl<'a> Planner<'a> {
         Ok(Target::Free)
     }
 
+    /// Whether a mount's folder is missing on disk while the mount is
+    /// synced (the lead's ruling of 2026-12-02 on a mount's folder deleted
+    /// on the device): the scans noted it gone (`absent_roots`, in memory),
+    /// or it has a base and no picture on the disk, which a start does not
+    /// forget (another item took its place, E70). Its deletion is never
+    /// sent, nothing of the mount is planned, and it is not made again,
+    /// until the person asks to sync the share again, the database is lost,
+    /// or a replaced root is confirmed (each drops the base).
+    fn root_absent(&self, mount: &MountRow) -> StoreResult<bool> {
+        if mount.local_path.is_empty() {
+            return Ok(false);
+        }
+        if self.absent_roots.contains(&mount.root_node) {
+            return Ok(true);
+        }
+        Ok(self
+            .store
+            .node(mount.root_node)?
+            .is_some_and(|r| r.local.is_none() && r.synced.is_some()))
+    }
+
     /// The places on disk of the mounts whose root has no local picture
     /// yet (`mount_places`).
     fn pending_mount_places(&self) -> StoreResult<Vec<(NodeId, String, NodeId)>> {
@@ -3267,14 +3288,21 @@ impl<'a> Planner<'a> {
         else {
             return Ok(Taken::Free);
         };
-        let folder = local.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
-        if !folder || local.node == root || self.store.local_children(local.node)?.is_empty() {
-            return Ok(Taken::Free);
-        }
         let listed = Taken::Listed(format!(
             "a folder of yours stands where {:?} would go",
             m.local_path.join("/")
         ));
+        // The mount's folder was deleted on the device: whatever the person
+        // puts at its place is theirs, a file or a folder, full or empty,
+        // and nothing of it goes into the share (the lead's ruling of
+        // 2026-12-02, E70).
+        if local.node != root && self.root_absent(m)? {
+            return Ok(listed);
+        }
+        let folder = local.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+        if !folder || local.node == root || self.store.local_children(local.node)?.is_empty() {
+            return Ok(Taken::Free);
+        }
         let known_before_the_loss = self
             .store
             .meta(MetaKey::LostDatabaseMounts)?

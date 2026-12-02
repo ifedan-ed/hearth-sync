@@ -412,6 +412,7 @@ impl<S: Store> Engine<S> {
             }
             let rights_changed = row.perms.0 != info.perms;
             let path_changed = row.local_path != path;
+            let old_path = row.local_path.clone();
             row.kind = kind;
             row.epoch.clone_from(&info.epoch);
             row.local_path = path;
@@ -428,6 +429,19 @@ impl<S: Store> Engine<S> {
                 for n in self.store.mount_nodes(&row.id)? {
                     batch.push(Write::MarkDirty(n));
                 }
+            }
+            // What the person keeps at the mount's old place (listed
+            // `mount_place_taken`, a node of the mount around it) is planned
+            // again too: the place is free now, and it goes up there (the
+            // lead's ruling of 2026-12-02, a mount Hearth moves after its
+            // folder was deleted on the device).
+            if path_changed
+                && !old_path.is_empty()
+                && let Some(root) = self.root
+                && let Some(n) = view::local_node_at(&self.store, root, &old_path, &self.cfg.volume)?
+                && n != row.root_node
+            {
+                batch.push(Write::MarkDirty(n));
             }
             if is_home {
                 self.root = Some(row.root_node);
