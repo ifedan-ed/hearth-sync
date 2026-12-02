@@ -14926,6 +14926,51 @@ fn mr1_a_file_moved_then_removed_counts_once() {
     );
 }
 
+/// The lead's ruling on R1's window (2026-12-02): "A confirm act with no
+/// pause standing is a no-op and restarts no count window. Only a
+/// confirmation that answers a standing pause, or R1's quiet day, ends a
+/// window." Lap holds 100 synced files; the web deletes 30, Lap follows;
+/// Lap's person confirms three times with nothing asked; the web deletes
+/// 21 more. Fifty-one files in one window: the stand-in pauses before the
+/// 51st, and a run without the guard is reported. Taking the idle
+/// confirmations as answers (`TakesConfirmationAhead`) is reported too.
+fn r1_idle_confirms_scenario() -> String {
+    let mut text = String::from("hearth-sync-scenario 2\nseed 0\ndevice \"Lap\" ext4 +0\n---\n");
+    for i in 0..100 {
+        writeln!(text, "web create \"f{i}.txt\" c{}", i + 1).expect("text");
+    }
+    text.push_str("settle\n");
+    for i in 0..30 {
+        writeln!(text, "web delete \"f{i}.txt\"").expect("text");
+    }
+    text.push_str("settle\nconfirm \"Lap\"\nconfirm \"Lap\"\nconfirm \"Lap\"\n");
+    for i in 30..51 {
+        writeln!(text, "web delete \"f{i}.txt\"").expect("text");
+    }
+    text.push_str("settle\n");
+    text
+}
+
+#[test]
+fn ruling_r1_an_idle_confirm_restarts_no_window() {
+    let sc = Scenario::parse(&r1_idle_confirms_scenario()).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .any(|s| s.after.devices["Lap"].paused.as_deref() == Some("mass_change")),
+        "a pause"
+    );
+    for wrong in [Mutant::NoMassGuard, Mutant::TakesConfirmationAhead] {
+        let unguarded = run(&sc, wrong);
+        assert!(
+            reported(&unguarded, Guarantee::MassChange, "a pause before deleting"),
+            "{wrong:?}: {}",
+            all_found(&unguarded)
+        );
+    }
+}
+
 /// MR1, the simulator's quick seed 20619: a file replaced twice is one
 /// item. Desk holds 51 synced files in `d11`; the web edits 50, which
 /// Desk replaces (fifty: not over fifty); after the settle the web edits

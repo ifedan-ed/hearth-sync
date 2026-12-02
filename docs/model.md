@@ -1194,6 +1194,19 @@ another name"), trashed, and reported without the trash; the companion
 is E61's exception (seed 7122's shape with a current file of the
 device's content: no trash, nothing reported).
 
+### R1's window and an idle confirm (2026-12-02; the simulator's quick seed 20619)
+
+The lead: "A confirm act with no pause standing is a no-op and restarts
+no count window. Only a confirmation that answers a standing pause, or
+R1's quiet day, ends a window."
+
+The model already judged so: `check_mass_change` passes over a confirm
+where the device shows no pause, and the stand-in opens an approval only
+on a `mass_change` pause. Regression
+`ruling_r1_an_idle_confirm_restarts_no_window` (thirty deletes, three idle
+confirms, twenty-one more: a pause is due; the run without the guard and
+the run that takes the idle confirms as answers are each reported).
+
 ### A move into a folder held out of sync (2026-12-02; seeds 29999, 5539)
 
 The lead: "Both follow one principle: a move into a folder held out of
