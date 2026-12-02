@@ -78,6 +78,20 @@ pub enum Reason<'a> {
     /// 2026-11-29). It is left untouched, nothing in it is uploaded, and
     /// the mount waits on Hearth.
     MountPlaceTaken,
+    /// `mount_root_missing`: "the folder of this mount is missing on
+    /// disk; nothing is changed" (the lead, 2026-12-02): the person
+    /// deleted the mount's folder on the device, or made it a file. The
+    /// removal is never sent (contract 5.2: a mount's root cannot be
+    /// deleted or replaced), and nothing of the mount is downloaded back.
+    /// Listed once, on Hearth's side, as the mount's root.
+    MountRootMissing,
+    /// `mount_root`, the contract's own word (sync-api 5.2, 403
+    /// `mount_root`): a mount's root whose folder the person renamed or
+    /// moved on the device (the lead, 2026-12-02, after R10). The move is
+    /// never sent; the device's folder points at the root
+    /// (`other_name:<Hearth's place>`), and what is in it syncs through
+    /// the pair. Listed on Hearth's side, as the root alone.
+    MountRoot,
     /// `kept_for_ignored`: a folder kept only for the ignored files in it
     /// (3.14).
     KeptForIgnored,
@@ -134,6 +148,8 @@ impl<'a> Reason<'a> {
             "e2ee_required" => Reason::E2eeRequired,
             "no_longer_shared" => Reason::NoLongerShared,
             "mount_place_taken" => Reason::MountPlaceTaken,
+            "mount_root_missing" => Reason::MountRootMissing,
+            "mount_root" => Reason::MountRoot,
             "kept_for_ignored" => Reason::KeptForIgnored,
             "holds_listed" => Reason::HoldsListed,
             "recovered" => Reason::Recovered,
@@ -199,6 +215,8 @@ impl<'a> Reason<'a> {
                 | Reason::NoTrash
                 | Reason::SwapInterrupted
                 | Reason::MountPlaceTaken
+                | Reason::MountRootMissing
+                | Reason::MountRoot
         )
     }
 
@@ -279,6 +297,16 @@ pub struct History {
     ///   folder is the mount's), and so does a root that is away (its
     ///   disk is hidden, not gone).
     known_folders: std::collections::BTreeMap<(String, String), String>,
+    /// (device, mount identity) of every mount whose folder, known to the
+    /// device (`known_folders`), its disk lost at its person's delete or
+    /// change of kind, while the root was present and the mount was
+    /// there: the person deleted it (or a folder above it) or made it a file
+    /// (the lead, 2026-12-02). The removal is never sent, nothing of the
+    /// mount is downloaded back, and the mount is listed
+    /// `mount_root_missing`, wherever Hearth moves it, until the device
+    /// loses its database or its person confirms a replaced root (then
+    /// the folder is made again).
+    roots_missing: BTreeSet<(String, String)>,
     /// Per (device, a folder's place on its disk, NFC), the entry of the
     /// synced row that folder stands for: kept, followed and ended by the
     /// same rules as `known_folders`, for every folder row (`place_taken`
@@ -575,6 +603,13 @@ impl History {
         if let Some(device) = forgets {
             self.known_folders.retain(|(d, _), _| d != device);
             self.synced_folders.retain(|(d, _), _| d != device);
+            self.roots_missing.retain(|(d, _)| d != device);
+            // (And which folder a mount left behind there: a folder the
+            // share took back on its return, still at its place, is after
+            // a lost database judged by Q1 as any other; seed 35107. One
+            // still listed `no_longer_shared` is noted again from its
+            // listing, `note_departed_folders`.)
+            self.departed_folders.retain(|(d, _)| d != device);
         }
         let on_disk = |(name, place): &(String, String)| {
             after
@@ -582,6 +617,29 @@ impl History {
                 .get(name)
                 .is_some_and(|d| d.root != RootState::Present || has_folder(&d.tree, place))
         };
+        // Only the person's own act removes a mount's folder in this
+        // sense: one an engine took away (seed 9157: Hearth took the
+        // mount's top away) is not missing.
+        let person = match event {
+            Event::Person {
+                side: Side::Device(device),
+                applied: true,
+                act: Act::Delete { .. } | Act::Retype { .. },
+            } => Some(device.as_str()),
+            _ => None,
+        };
+        for ((name, place), id) in &self.known_folders {
+            if person == Some(name.as_str())
+                && !on_disk(&(name.clone(), place.clone()))
+                && after.server.mount_by_id(id).is_some()
+                && after
+                    .devices
+                    .get(name)
+                    .is_some_and(|d| d.root == RootState::Present)
+            {
+                self.roots_missing.insert((name.clone(), id.clone()));
+            }
+        }
         self.known_folders.retain(|at, _| on_disk(at));
         self.synced_folders.retain(|at, _| on_disk(at));
         // The run's first step also takes in what its start held.
@@ -786,7 +844,17 @@ impl History {
                 if folder_outside_sync(&at, volume) {
                     return None;
                 }
-                if let Some((left, id)) = left_here(&at) {
+                // (A place the folder was moved away from before the mount
+                // left: the mount's return there takes back nothing of it;
+                // the folder stays R6's where it is, as for a return at
+                // another place, the lead's Q3; seed 36603: the person
+                // moved the mount's folder, it left and came back.)
+                let traced = || {
+                    self.left_on_devices
+                        .get(&(device.to_string(), at.clone()))
+                        .map(|(id, step)| (*step, id.clone()))
+                };
+                if let Some((left, id)) = left_here(&at).or_else(traced) {
                     return (latest < left).then_some(id);
                 }
             }
@@ -800,6 +868,14 @@ impl History {
         self.synced_folders
             .get(&(device.to_string(), place.to_string()))
             == Some(&id)
+    }
+
+    /// Whether `device`'s person removed the folder it knew as mount
+    /// `id`'s root, and the removal still holds (`roots_missing`).
+    #[must_use]
+    pub fn root_missing(&self, device: &str, id: &str) -> bool {
+        self.roots_missing
+            .contains(&(device.to_string(), id.to_string()))
     }
 
     /// Whether the folder at `place` (NFC) on `device`'s disk is one the
@@ -1269,7 +1345,7 @@ fn device_listing_is_true(
         }),
         // The lead's ruling of 2026-11-29, with Q1 and Q2: true exactly
         // where `place_taken` says the folder takes a mount's place.
-        Reason::MountPlaceTaken => here.is_folder() && place_taken(path, facts).is_some(),
+        Reason::MountPlaceTaken => place_taken(path, facts).is_some(),
         // R6: the folder of a mount that left, at the mount's own path,
         // while that mount is gone.
         // By the mount's identity: another mount Hearth placed there
@@ -1360,13 +1436,14 @@ fn device_listing_is_true(
                             | Reason::Denied
                             | Reason::InUse
                             | Reason::SwapInterrupted
+                            | Reason::MountRoot
                     )
                 )
                     // Or Hearth moved the item into a mount that waits
                     // for this device's folder at its place: the mount's
                     // listing covers what is in it (seed 21272).
                     || all.hearth.iter().any(|(listed, r)| {
-                        matches!(r, Reason::MountPlaceTaken)
+                        matches!(r, Reason::MountPlaceTaken | Reason::MountRootMissing)
                             && *listed != hearth
                             && is_within(hearth, listed)
                     })
@@ -1385,7 +1462,11 @@ fn device_listing_is_true(
                         })))
         }
         Reason::NoTrash => no_trash_on_device(path, here, all, facts),
-        Reason::DeviceRefused(_)
+        // (Listed on Hearth's side only: the device has no item for it,
+        // or points at it.)
+        Reason::MountRootMissing
+        | Reason::MountRoot
+        | Reason::DeviceRefused(_)
         | Reason::EngineName
         | Reason::Recovered
         | Reason::SwapInterrupted
@@ -1523,6 +1604,14 @@ pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
         .mounts
         .get_key_value(&at)
         .filter(|(m, _)| !m.is_empty())?;
+    // The person removed the folder the device knew as this mount's (the
+    // lead, 2026-12-02): whatever they put at the place since, a file or
+    // a folder, is theirs, and takes it.
+    if facts.history.root_missing(facts.device_name, &view.id)
+        && facts.device.tree.get(path).is_some()
+    {
+        return Some(mount);
+    }
     let folder = facts
         .device
         .tree
@@ -1644,6 +1733,21 @@ fn hearth_item_in_use(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool
         })
 }
 
+/// The truth of Hearth's `mount_root` listing at `path` (the lead,
+/// 2026-12-02): a present mount's root there, whose folder the device
+/// knows at another place, and that folder points at it.
+fn mount_root_is_true(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> bool {
+    facts.server.mounts.get(&nfc_path(path)).is_some_and(|m| {
+        all.device.iter().any(|(listed, r)| {
+            matches!(r, Reason::OtherName(h) if nfc_path(h) == nfc_path(path))
+                && nfc_path(listed) != nfc_path(path)
+                && facts
+                    .history
+                    .knows_folder(facts.device_name, &nfc_path(listed), &m.id)
+        })
+    })
+}
+
 /// The truth of a Hearth item's listing.
 fn hearth_listing_is_true(
     path: &str,
@@ -1690,6 +1794,17 @@ fn hearth_listing_is_true(
         Reason::InUse => hearth_item_in_use(path, all, facts),
         Reason::Refused(code) if there.is_folder() => facts.history.refuses_folder(path, code),
         Reason::Refused(code) => facts.history.refuses(path, code),
+        // A mount's root whose folder the device's person moved (the
+        // lead, 2026-12-02): the folder the device knows as that mount's
+        // stands at another place, and points at the root.
+        Reason::MountRoot => mount_root_is_true(path, all, facts),
+        // The mount whose folder the device's person removed (the lead,
+        // 2026-12-02), listed once, as its root, wherever it is now.
+        Reason::MountRootMissing => facts
+            .server
+            .mounts
+            .get(&nfc_path(path))
+            .is_some_and(|m| facts.history.root_missing(facts.device_name, &m.id)),
         // The mount's root that waits for the device's folder at its
         // place (the engine lists both ends; the lead's ruling of
         // 2026-11-29).

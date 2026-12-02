@@ -316,6 +316,13 @@ struct Dev {
     /// restore then emptied the synced tree, and the stand-in shut the
     /// mount's own folder out as the person's).
     known_mounts: BTreeSet<NodeId>,
+    /// The roots (by id) of the mounts whose folder, one of
+    /// `known_mounts`, this device's person deleted or made a file while
+    /// the mount was there (the lead, 2026-12-02): the removal is never
+    /// sent (contract 5.2), nothing of the mount is downloaded back, and
+    /// the mount is listed `mount_root_missing` wherever it goes, until a
+    /// lost database or a confirmed replaced root (then it is made again).
+    roots_missing: BTreeSet<NodeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -977,6 +984,7 @@ impl World {
                         d.base = IdTree::new();
                         // (A new root knows no mount's folder: seed 11212.)
                         d.known_mounts.clear();
+                        d.roots_missing.clear();
                         d.replaced_disk = None;
                     }
                     d.paused = None;
@@ -1001,9 +1009,19 @@ impl World {
             Side::Device(name) => {
                 let time = self.time;
                 let mut next = self.next_id;
+                let roots: BTreeSet<NodeId> = self
+                    .mounts
+                    .iter()
+                    .filter(|m| m.present)
+                    .filter_map(|m| lookup(&self.server, Namespace::Hearth, &m.path))
+                    .collect();
                 let applied = match self.devs.get_mut(name) {
                     Some(d) if d.root == RootState::Present => {
                         let mtime = time + d.skew * 1_000_000;
+                        // The person deletes the folder the device knows as
+                        // a present mount's, or makes it a file (the lead,
+                        // 2026-12-02): `roots_missing`.
+                        d.note_root_removal(&roots, act);
                         if let Act::Edit { path, .. } = act
                             && let Some(id) = lookup(&d.tree, Namespace::Device(d.ctx.volume), path)
                             && let Some(n) = d.tree.get(id)
@@ -1198,9 +1216,7 @@ impl World {
     fn named(&self, approval: &MassApproval, approved: &MassCounts) -> Vec<(bool, String)> {
         let mut total = approval.counted_before.clone();
         for counts in [&approval.approved, approved] {
-            for (key, n) in counts {
-                *total.entry(key.clone()).or_insert(0) += n;
-            }
+            add_mass(&mut total, counts);
         }
         self.past_thresholds(&approval.base, &total)
     }
@@ -1551,6 +1567,40 @@ impl World {
         });
     }
 
+    /// The lead's ruling of 2026-12-02, at the start of each round of
+    /// device `name`: a mount in `roots_missing` (noted at the person's
+    /// delete or change of kind of its folder, in [`Self::person`]) whose
+    /// node the disk still holds as a file (a change of kind keeps the
+    /// node here): that file is the person's own item from then on, with
+    /// an id of its own, which `take_mount_places` shuts out.
+    fn note_roots_missing(&mut self, name: &str) {
+        let roots: Vec<NodeId> = self
+            .mounts
+            .iter()
+            .filter(|m| m.present)
+            .filter_map(|m| lookup(&self.server, Namespace::Hearth, &m.path))
+            .collect();
+        let mut next = self.next_id;
+        let Some(d) = self.devs.get_mut(name) else {
+            return;
+        };
+        if d.root != RootState::Present {
+            return;
+        }
+        for root in roots {
+            if !d.roots_missing.contains(&root)
+                || d.tree.get(root).is_some_and(|n| n.kind.is_folder())
+            {
+                continue;
+            }
+            if d.tree.get(root).is_some() {
+                let inside = d.tree.subtree(root);
+                renumber(&mut d.tree, &inside, &mut next);
+            }
+        }
+        self.next_id = next;
+    }
+
     /// The lead's ruling of 2026-11-29 (`mount_place_taken`), with its
     /// answers Q1 and Q2, at the start of each round of device `name`: a
     /// folder of its disk at exactly the place of a present mount (in NFC:
@@ -1578,6 +1628,18 @@ impl World {
         let server = &self.server;
         let hearth = server.to_paths();
         let mut next = self.next_id;
+        // The places of the mounts whose folder this device's person
+        // removed (`roots_missing`): any item there is the person's.
+        let missing: Vec<String> = self.devs.get(name).map_or_default(|d| {
+            places
+                .iter()
+                .filter(|p| {
+                    lookup(server, Namespace::Hearth, p)
+                        .is_some_and(|r| d.roots_missing.contains(&r))
+                })
+                .cloned()
+                .collect()
+        });
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
@@ -1604,7 +1666,8 @@ impl World {
                     && matches!(at, ListedAt::Device(p) if {
                         let place = nfc_path(p);
                         !places.contains(&place)
-                            || !hearth_sync_model::listing::holds_own_items(&tree, p, &place, &hearth, volume)
+                            || (!missing.contains(&place)
+                                && !hearth_sync_model::listing::holds_own_items(&tree, p, &place, &hearth, volume))
                     })
             })
             .map(|(at, _)| at.clone())
@@ -1619,6 +1682,15 @@ impl World {
                 }
             }
         }
+        // A folder refused `e2ee_required` as a create in home is no
+        // longer one once a mount is placed at its name (a share that
+        // came back to its old place): it is judged as any folder at a
+        // mount's place (seed 38558).
+        d.e2ee_refused.retain(|p| !places.contains(p));
+        d.listed.retain(|at, why| {
+            !(why == "e2ee_required"
+                && matches!(at, ListedAt::Device(p) | ListedAt::Hearth(p) if places.contains(&nfc_path(p))))
+        });
         for place in places {
             let Some(at) = tree.entries.keys().find(|p| nfc_path(p) == place).cloned() else {
                 continue;
@@ -1645,8 +1717,11 @@ impl World {
             {
                 continue;
             }
-            if d.tree.get(folder).is_some_and(|n| n.kind.is_folder())
-                && hearth_sync_model::listing::holds_own_items(&tree, &at, &place, &hearth, volume)
+            if missing.contains(&place)
+                || (d.tree.get(folder).is_some_and(|n| n.kind.is_folder())
+                    && hearth_sync_model::listing::holds_own_items(
+                        &tree, &at, &place, &hearth, volume,
+                    ))
             {
                 // The person's folder, with ids of its own: after a lost
                 // database the disk's folder may still carry the mount's
@@ -1805,6 +1880,7 @@ impl World {
                 FaultOp::DbDeleted => {
                     d.base = IdTree::new();
                     d.known_mounts.clear();
+                    d.roots_missing.clear();
                     d.after_db_loss = true;
                     d.e2ee_retry = true;
                 }
@@ -2019,6 +2095,7 @@ impl World {
         if let Some(d) = self.devs.get_mut(name) {
             d.let_go_of_files_gone();
         }
+        self.note_roots_missing(name);
         self.take_mount_places(name);
         self.forget_identities(name);
         self.base_at_current_place(name);
@@ -2152,11 +2229,16 @@ impl World {
                 // second shape: a name clash in the waiting folder).
                 // (Or by a folder above it so held, on Hearth's side: an
                 // item Hearth has in the old place of a folder that waits.)
-                let mut up = Some(*id);
+                // (Or by a folder above it so held on the device's side:
+                // the waiting mount's own folder on this disk, probe B's
+                // shape, seeds 10299 and 9865.)
                 let mut covered = false;
-                while let Some(at) = up.filter(|at| *at != ROOT) {
-                    covered |= held_whole.contains(&at);
-                    up = s.server.get(at).map(|n| n.parent);
+                for tree in [&s.server, &s.device] {
+                    let mut up = Some(*id);
+                    while let Some(at) = up.filter(|at| *at != ROOT) {
+                        covered |= held_whole.contains(&at);
+                        up = tree.get(at).map(|n| n.parent);
+                    }
                 }
                 if covered {
                     continue;
@@ -2215,7 +2297,13 @@ impl World {
         self.newcomers_wait_on_hearth(&dev, &mut s, &mut listed, &without_trash);
         kept_back.extend(without_trash);
         let holders: BTreeSet<NodeId> = kept_back.iter().chain(&shut_out).copied().collect();
-        Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders);
+        let places: BTreeSet<String> = self
+            .mounts
+            .iter()
+            .filter(|m| m.present)
+            .map(|m| m.path.clone())
+            .collect();
+        Self::keep_places_of_holders(&dev, &mut s, &mut listed, &holders, &places);
         Self::held_rows_give_way(&mut s, &kept_back);
 
         let server_changes = s.server != self.server;
@@ -2908,17 +2996,32 @@ impl World {
         listed: &mut BTreeMap<ListedAt, String>,
         held_whole: &mut BTreeSet<NodeId>,
     ) -> Vec<NodeId> {
-        let mut blocked: Vec<(String, String)> = self
-            .refused
+        // The listing names the refusal that decided the item (the lead on
+        // seed 10749): a create Hearth answered `e2ee_required` keeps that
+        // reason, ahead of a path refusal Hearth took up after it, which
+        // this device never asked about; a folder never sent because the
+        // path was refused already carries that refusal's code.
+        let mut blocked: Vec<(String, String)> = dev
+            .e2ee_refused
             .iter()
-            .map(|(p, c)| (p.clone(), format!("refused:{c}")))
+            .map(|p| (p.clone(), "e2ee_required".to_string()))
             .collect();
-        blocked.extend(dev.denied.iter().map(|p| (p.clone(), "denied".to_string())));
         blocked.extend(
-            dev.e2ee_refused
+            self.refused
                 .iter()
-                .map(|p| (p.clone(), "e2ee_required".to_string())),
+                .map(|(p, c)| (p.clone(), format!("refused:{c}"))),
         );
+        blocked.extend(dev.denied.iter().map(|p| (p.clone(), "denied".to_string())));
+        // A mount whose folder the person removed (the lead, 2026-12-02)
+        // is not synced here at all, on either side, wherever Hearth
+        // moves it (ahead of a place taken: the mount is listed for its
+        // missing folder, the person's item at its place for the place): nothing of it is deleted on Hearth, nothing
+        // downloaded back (`roots_missing`).
+        blocked.extend(dev.roots_missing.iter().filter_map(|root| {
+            self.server
+                .path(*root)
+                .map(|p| (nfc(&p.join("/")), "mount_root_missing".to_string()))
+        }));
         // A folder of the person's shut out at a mount's place (the
         // lead's ruling `mount_place_taken`) stays local as a folder
         // Hearth refused does: what the person moves into it waits with
@@ -2956,6 +3059,23 @@ impl World {
             .chain(dev.tree.nodes.keys())
             .copied()
             .collect();
+        // The mount that waits at a place the person's folder holds has
+        // its own folder on this disk somewhere else, where the device
+        // knew it (probe B: Hearth moved the mount onto the person's
+        // folder). That folder is the device's end of the waiting mount:
+        // what is in it waits with the mount, held by the one listing
+        // of its root, never merged item by item (seeds 10299, 17438,
+        // 37640, 9865: a new file in it was listed `read_only_create`
+        // against Hearth's entry at the same place in the mount).
+        let waiting_ends: Vec<(String, String)> = blocked
+            .iter()
+            .filter(|(_, r)| r == "mount_place_taken")
+            .filter_map(|(place, _)| {
+                let root = lookup(&self.server, Namespace::Hearth, place)?;
+                let here = nfc(&dev.tree.path(root)?.join("/"));
+                (here != *place).then(|| (place.clone(), here))
+            })
+            .collect();
         let mut blocked_nodes: Vec<NodeId> = Vec::new();
         // Each with the blocked path that covers it and the reason.
         let mut blocked_why: Vec<(NodeId, String, String)> = Vec::new();
@@ -2972,6 +3092,12 @@ impl World {
             .collect();
             // A refused path is Hearth's, a denied one the device's own.
             let local_paths: Vec<String> = [dev.tree.path(id), s.device.path(id)]
+                .into_iter()
+                .flatten()
+                .map(|p| nfc(&p.join("/")))
+                .collect();
+            // A mount whose folder is missing holds what Hearth has in it.
+            let hearth_paths: Vec<String> = [self.server.path(id), s.server.path(id)]
                 .into_iter()
                 .flatten()
                 .map(|p| nfc(&p.join("/")))
@@ -2993,9 +3119,14 @@ impl World {
                     "in_use" => &here,
                     "no_longer_shared" if dev.base.has(id) => &here,
                     "no_longer_shared" => &none,
+                    "mount_root_missing" => &hearth_paths,
                     _ => &paths,
                 };
                 candidates.iter().any(|p| is_within(p, b))
+                    || (r == "mount_place_taken"
+                        && waiting_ends.iter().any(|(place, end)| {
+                            place == b && local_paths.iter().any(|p| is_within(p, end))
+                        }))
             }) else {
                 continue;
             };
@@ -3026,7 +3157,7 @@ impl World {
             // listings of their own: `held_whole`, for the merge's.)
             if matches!(
                 reason.as_str(),
-                "e2ee_required" | "mount_place_taken" | "no_longer_shared"
+                "e2ee_required" | "mount_place_taken" | "no_longer_shared" | "mount_root_missing"
             ) {
                 held_whole.insert(id);
             }
@@ -3050,6 +3181,16 @@ impl World {
             // (A folder refused `e2ee_required`, or shut out at a mount's
             // place, is listed once, as the folder; what is in it is held
             // by that listing: the lead.)
+            if reason == "mount_root_missing" {
+                // (Listed once, on Hearth's side, as the mount's root;
+                // the device has no item of its own for it.)
+                if let Some(h) = &hearth
+                    && nfc(h) == *root
+                {
+                    listed.insert(ListedAt::Hearth(h.clone()), reason.clone());
+                }
+                continue;
+            }
             if let (true, Some(d)) = (device_in, &device)
                 && (!matches!(
                     reason.as_str(),
@@ -3490,6 +3631,7 @@ impl World {
         s: &mut Settled,
         listed: &mut BTreeMap<ListedAt, String>,
         holders: &BTreeSet<NodeId>,
+        places: &BTreeSet<String>,
     ) {
         let volume = dev.ctx.volume;
         // An item made to keep its name here holds that name in turn:
@@ -3531,12 +3673,16 @@ impl World {
                 }
                 // (A mount's root that waits for a folder of the person's
                 // at its place is listed `mount_place_taken` too: the
-                // engine lists both ends.)
+                // engine lists both ends. The place is compared exactly,
+                // contract (o): a home folder that differs from the
+                // person's folder in case only is R42's, `name_clash`;
+                // seed 33687.)
                 let taken = hearth.as_ref().is_some_and(|h| {
-                    listed.iter().any(|(at, why)| {
-                        why == "mount_place_taken"
-                            && matches!(at, ListedAt::Device(p) if volume_key(volume, &nfc(p)) == volume_key(volume, h))
-                    })
+                    places.contains(&nfc(h))
+                        && listed.iter().any(|(at, why)| {
+                            why == "mount_place_taken"
+                                && matches!(at, ListedAt::Device(p) if nfc(p) == nfc(h))
+                        })
                 });
                 if let Some(h) = hearth.filter(|_| !in_refused) {
                     let why = if taken {
@@ -3734,11 +3880,12 @@ impl World {
                 !taken.contains(loss) && approved_loss(shown, now, &a.watch, &moves, loss)
             });
             let key = (loss.side == "hearth", loss.mount.clone());
+            let file = hearth_sync_model::tree::nfc_path(&loss.path);
             if is_approved {
                 taken.insert(loss.clone());
-                *approved.entry(key).or_insert(0) += 1;
+                approved.entry(key).or_default().insert(file);
             } else {
-                *afresh.entry(key).or_insert(0) += 1;
+                afresh.entry(key).or_default().insert(file);
             }
         }
         (approved, afresh)
@@ -3748,24 +3895,21 @@ impl World {
     /// guard's thresholds (3.11: above 50 and above a quarter of the
     /// mount's files in the synced tree `base`), with the checker's own
     /// settings (`CheckConfig::plan_defaults`, the review's note 19).
-    fn past_thresholds(
-        &self,
-        base: &IdTree,
-        counted: &BTreeMap<(bool, String), usize>,
-    ) -> Vec<(bool, String)> {
+    fn past_thresholds(&self, base: &IdTree, counted: &MassCounts) -> Vec<(bool, String)> {
         let cfg = CheckConfig::plan_defaults();
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
         let synced = base.to_paths();
         counted
             .iter()
-            .filter(|((_, m), n)| {
+            .filter(|((_, m), files)| {
+                let n = files.len();
                 let total = synced
                     .entries
                     .iter()
                     .filter(|(p, k)| !k.is_folder() && mount(p) == *m)
                     .count()
                     .max(1);
-                **n > cfg.mass_files && **n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
+                n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -3785,21 +3929,23 @@ impl World {
             return false;
         }
         if self.mutant == Mutant::PausesWithoutCause {
-            return afresh.values().any(|n| *n > 0);
+            return afresh.values().any(|files| !files.is_empty());
         }
         let Some(approval) = &dev.mass.approval else {
-            let mut total = dev.mass.counted.clone();
-            for (key, n) in afresh {
+            let mut standing = dev.mass.counted.clone();
+            for key in afresh.keys() {
                 if self.quiet_day_since(dev, key, self.time) {
-                    total.remove(key);
+                    standing.remove(key);
                 }
-                *total.entry(key.clone()).or_insert(0) += n;
             }
-            // Only a count the plan adds to can be what this plan crosses.
+            let mut total = standing.clone();
+            add_mass(&mut total, afresh);
+            // Only a count the plan adds to can be what this plan crosses
+            // (a file already counted adds nothing: MR1).
             return self
                 .past_thresholds(&dev.base, &total)
                 .iter()
-                .any(|key| afresh.get(key).is_some_and(|n| *n > 0));
+                .any(|key| mass_len(&total, key) > mass_len(&standing, key));
         };
         // (The mutant takes a confirmation as a standing answer: whatever
         // its engine does while it runs goes unasked.)
@@ -3813,7 +3959,7 @@ impl World {
         // Only a count the plan adds to can be what this plan crosses.
         self.past_thresholds(&dev.base, &with)
             .iter()
-            .any(|key| with.get(key) > without.get(key))
+            .any(|key| mass_len(&with, key) > mass_len(&without, key))
     }
 
     /// Whether a quiet day has passed on the device by Hearth's clock
@@ -3885,10 +4031,7 @@ impl World {
                 .map(|(loss, _)| (loss.side == "hearth", loss.mount.clone()))
                 .filter(|key| dev.mass.approval.is_none() && self.quiet_day_since(dev, key, now))
                 .collect();
-            if quiet
-                .iter()
-                .any(|key| dev.mass.counted.get(key).is_some_and(|n| *n > 0))
-            {
+            if quiet.iter().any(|key| mass_len(&dev.mass.counted, key) > 0) {
                 self.cells
                     .insert("rule:R1 a quiet day ends the count".into());
             }
@@ -3899,6 +4042,7 @@ impl World {
                 for (loss, approved) in losses {
                     let key = (loss.side == "hearth", loss.mount.clone());
                     d.mass.last_change.insert(key.clone(), now);
+                    let file = hearth_sync_model::tree::nfc_path(&loss.path);
                     let counted = match &mut d.mass.approval {
                         Some(a) if approved => {
                             a.taken.insert(loss);
@@ -3907,7 +4051,7 @@ impl World {
                         Some(a) => &mut a.afresh,
                         None => &mut d.mass.counted,
                     };
-                    *counted.entry(key).or_insert(0) += 1;
+                    counted.entry(key).or_default().insert(file);
                 }
             }
         }
@@ -4918,6 +5062,27 @@ impl World {
 }
 
 impl Dev {
+    /// The lead's ruling of 2026-12-02, at the person's act `act` on this
+    /// device: a delete or change of kind of the folder it knows as a
+    /// present mount's (one of `roots`), or of a folder above it, puts
+    /// the mount into `roots_missing`.
+    fn note_root_removal(&mut self, roots: &BTreeSet<NodeId>, act: &Act) {
+        let (Act::Delete { path } | Act::Retype { path, .. }) = act else {
+            return;
+        };
+        let Some(top) = lookup(&self.tree, Namespace::Device(self.ctx.volume), path) else {
+            return;
+        };
+        for id in self.tree.subtree(top) {
+            if roots.contains(&id)
+                && (self.known_mounts.contains(&id) || self.base.has(id))
+                && self.tree.get(id).is_some_and(|n| n.kind.is_folder())
+            {
+                self.roots_missing.insert(id);
+            }
+        }
+    }
+
     /// Ends the use of every file in use whose path the disk no longer
     /// holds a file at (3.10 speaks of the file the disk reports): the
     /// person deleted it, moved it away or made it a folder. Once ended,
@@ -5041,6 +5206,7 @@ impl Dev {
             after_crash: false,
             after_db_loss: false,
             known_mounts: BTreeSet::new(),
+            roots_missing: BTreeSet::new(),
         }
     }
 
@@ -5141,8 +5307,10 @@ fn list_item(
             }
         }
         // The device cannot hold Hearth's name: Hearth's item is listed;
-        // the device's copy under its old name points at it (R10).
-        Listing::DeviceRefused(_) => {
+        // the device's copy under its old name points at it (R10). So is
+        // a mount's root its person moved on the device: Hearth's root
+        // is listed `mount_root`, the device's folder points at it.
+        Listing::DeviceRefused(_) | Listing::MountRoot => {
             if let Some(h) = hearth {
                 if let Some(d) = device {
                     listed.insert(ListedAt::Device(d), format!("other_name:{h}"));
@@ -5278,9 +5446,25 @@ fn moved_shape(now: &IdTree, outcome: &IdTree) -> IdTree {
     kept
 }
 
-/// A count of files deleted or overwritten per side (`true`: Hearth) and
-/// mount.
-type MassCounts = BTreeMap<(bool, String), usize>;
+/// The files deleted or overwritten per side (`true`: Hearth) and mount,
+/// each once by its path in NFC (the lead's MR1, 2026-12-02: a file
+/// replaced and later removed is one file of the count).
+type MassCounts = BTreeMap<(bool, String), BTreeSet<String>>;
+
+/// Adds every file of `more` to `counts`.
+fn add_mass(counts: &mut MassCounts, more: &MassCounts) {
+    for (key, files) in more {
+        counts
+            .entry(key.clone())
+            .or_default()
+            .extend(files.iter().cloned());
+    }
+}
+
+/// How many files `counts` holds at `key`.
+fn mass_len(counts: &MassCounts, key: &(bool, String)) -> usize {
+    counts.get(key).map_or(0, BTreeSet::len)
+}
 
 /// Moves on a disk, each `(from, to)`, in the order made.
 type DiskMoves = Vec<(String, String)>;
@@ -5339,16 +5523,16 @@ impl MassApproval {
     ) -> MassCounts {
         let mut out = MassCounts::new();
         for counts in [&self.counted_before, &self.approved, approved] {
-            for (key, n) in counts {
+            for (key, files) in counts {
                 if !named.contains(key) {
-                    *out.entry(key.clone()).or_insert(0) += n;
+                    out.entry(key.clone())
+                        .or_default()
+                        .extend(files.iter().cloned());
                 }
             }
         }
         for counts in [&self.afresh, afresh] {
-            for (key, n) in counts {
-                *out.entry(key.clone()).or_insert(0) += n;
-            }
+            add_mass(&mut out, counts);
         }
         out
     }

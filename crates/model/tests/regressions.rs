@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 use common::{Mutant, run};
 use hearth_sync_model::check::{CheckConfig, Guarantee, Violation, check_trace};
 use hearth_sync_model::scenario::Scenario;
-use hearth_sync_model::trace::{Event, Shared, Snapshot, Trace};
+use hearth_sync_model::trace::{Event, ListedAt, Shared, Snapshot, Trace};
 use hearth_sync_model::tree::{Kind, PathTree};
 
 /// The scenario of a regression: `header` holds its device and mount
@@ -4759,6 +4759,10 @@ web edit "d16/n48" c135
 web edit "d16/n49" c136
 web edit "d16/n50" c137
 web edit "d16/n51" c138
+web create "d16/n52" c140
+web create "d16/n53" c141
+web edit "d16/n52" c142
+web edit "d16/n53" c143
 "Phone-1" retype "d16/n48" c139
 confirm "Lap"
 confirm "Desk"
@@ -4777,6 +4781,11 @@ settle
 /// had taken those confirmations out, since the faulty stand-in never
 /// paused, and they are put back here as the generator writes them (the
 /// scenario is otherwise as shrunk). Desk now pauses on the 51st.
+/// Since the lead's MR1 (2026-12-02: each file counts once) `n2`, replaced
+/// twice, and `d16/n48`, replaced and then removed, are one file each:
+/// two more files edited on the web (`d16/n52`, `d16/n53`) keep the count
+/// at 51 with `n1`'s delete and 50 without it, so the test still holds
+/// what it was written for.
 #[test]
 fn seed_1343_a_delete_is_not_cancelled_by_a_copy_that_arrives_later() {
     passes_text(SEED_1343);
@@ -12334,16 +12343,49 @@ fn review4_probe_c_a_mount_folder_deleted_and_made_again_is_the_persons() {
     );
 }
 
-/// Probe C's companion: without the new folder the window stays exact,
-/// and the old folder's delete follows the rules for a mount's folder
-/// deleted on the device, as before.
+/// Probe C's companion, read again by the lead's ruling of 2026-12-02 (a
+/// mount's folder the person deletes on the device): without the new
+/// folder the delete is never sent, nothing of the mount leaves Hearth or
+/// comes back down, and the mount is listed `mount_root_missing`, once.
+/// The window is no longer exact (the merge would delete the mount); the
+/// ruling's own checks judge it. Its companions: the delete sent, and the
+/// listing dropped, are each reported.
 #[test]
-fn review4_probe_c_companion_the_delete_alone_stays_exact() {
+fn review4_probe_c_companion_the_delete_alone_is_never_sent() {
     let text = PROBE_C.replace("\"Lap\" mkdir \"Team\"\n\"Lap\" create \"Team/p\" c9\n", "");
     passes_text(&text);
     let sc = Scenario::parse(&text).expect("the scenario");
-    let (_, compared) = hearth_sync_model::outcome::exact_windows(&run(&sc, Mutant::None));
-    assert_eq!(compared, 2, "both windows exact");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.devices["Lap"]
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Hearth("Team".into()))
+            .map(String::as_str),
+        Some("mount_root_missing")
+    );
+    assert!(
+        end.server.tree.get("Team/a").is_some(),
+        "the share keeps its file"
+    );
+    assert!(
+        end.devices["Lap"].tree.get("Team").is_none(),
+        "not downloaded back"
+    );
+    let wrong = with_folder_deleted(&t, "Lap", "Team");
+    assert!(
+        reported(&wrong, Guarantee::I3, "a mount's root is never deleted"),
+        "{}",
+        all_found(&wrong)
+    );
+    let wrong = last_settled_changed(&sc, |s| {
+        s.devices.get_mut("Lap").expect("device").listed.clear();
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "listed mount_root_missing"),
+        "{}",
+        all_found(&wrong)
+    );
 }
 
 /// Seed 53819 (I10; a stand-in fault, the fourth review's finding 2): Lap
@@ -13469,6 +13511,742 @@ fn seed_29936_a_departed_folder_comes_back_with_its_root() {
     });
     assert!(
         reported(&wrong, Guarantee::I8, "(or the item listed)"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+// The lead's rulings of 2026-12-02 on a mount's folder the person
+// deletes, makes a file, renames or moves on the device (docs/model.md,
+// "A mount's folder removed or moved on the device"), and the proof's
+// seeds of probe B's shape on e31cc8b.
+
+/// A mount with one file, synced, for the rulings' scenarios below.
+const MOUNT_SYNCED: &str = r#"hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/a" c1
+settle
+"#;
+
+/// The scenario `MOUNT_SYNCED` with `more` after it.
+fn mount_synced_then(more: &str) -> String {
+    format!("{MOUNT_SYNCED}{more}")
+}
+
+/// The end of the stand-in's run of `text`, which must pass.
+fn end_of(text: &str) -> Snapshot {
+    passes_text(text);
+    let sc = Scenario::parse(text).expect("the scenario");
+    run(&sc, Mutant::None)
+        .steps
+        .last()
+        .expect("steps")
+        .after
+        .clone()
+}
+
+/// What device `d` lists at `at` at the end.
+fn listed_at(end: &Snapshot, d: &str, at: &ListedAt) -> Option<String> {
+    end.devices[d].listed.get(at).cloned()
+}
+
+/// Whether the run of `text` sent any write with `op` matching.
+fn sent_move(text: &str) -> bool {
+    let sc = Scenario::parse(text).expect("the scenario");
+    run(&sc, Mutant::None).steps.iter().any(|s| {
+        matches!(
+            &s.event,
+            Event::Engine {
+                action: hearth_sync_model::trace::EngineAction::Request(r),
+                ..
+            } if matches!(&r.kind, hearth_sync_model::trace::RequestKind::Write(w)
+                if matches!(w.op, hearth_sync_model::trace::WriteOp::Move(_)))
+        )
+    })
+}
+
+/// Rule 2 of the removal ruling: the mount's folder made a file is the
+/// person's own item at the mount's place, listed `mount_place_taken`;
+/// nothing of it goes up, nothing about the root is sent; the mount is
+/// listed `mount_root_missing`.
+#[test]
+fn ruling_mount_root_missing_a_retyped_mount_folder() {
+    let end = end_of(&mount_synced_then("\"Lap\" retype \"Team\" c9\nsettle\n"));
+    assert_eq!(
+        listed_at(&end, "Lap", &ListedAt::Device("Team".into())).as_deref(),
+        Some("mount_place_taken")
+    );
+    assert_eq!(
+        listed_at(&end, "Lap", &ListedAt::Hearth("Team".into())).as_deref(),
+        Some("mount_root_missing")
+    );
+    assert!(end.server.tree.get("Team/a").is_some());
+    assert!(
+        end.server
+            .tree
+            .get("Team")
+            .is_some_and(hearth_sync_model::tree::Kind::is_folder)
+    );
+}
+
+/// Rule 3: probe C, then Hearth moves the mount away: the person's folder
+/// at the old place goes up into home, and the mount at its new place
+/// stays `mount_root_missing`, not downloaded (seeds 27879 and 43461,
+/// whose shrunk texts follow).
+#[test]
+fn ruling_mount_root_missing_probe_c_then_the_mount_moves() {
+    let end = end_of(&mount_synced_then(
+        "fault \"Lap\" offline\n\"Lap\" delete \"Team\"\n\"Lap\" mkdir \"Team\"\n\"Lap\" create \"Team/p\" c9\nsettle\nadmin mount-move \"Team\" \"Team d7\"\nsettle\n",
+    ));
+    assert_eq!(
+        listed_at(&end, "Lap", &ListedAt::Hearth("Team d7".into())).as_deref(),
+        Some("mount_root_missing")
+    );
+    assert_eq!(
+        end.server.tree.hash_at("Team/p").map(String::as_str),
+        Some("c9"),
+        "into home"
+    );
+    assert!(
+        end.devices["Lap"].tree.get("Team d7").is_none(),
+        "not downloaded"
+    );
+    for text in [SEED_27879, SEED_43461] {
+        passes_text(text);
+    }
+}
+
+/// Rule 1's end: a lost database makes the folder again.
+#[test]
+fn ruling_mount_root_missing_ends_at_a_lost_database() {
+    let end = end_of(&mount_synced_then(
+        "\"Lap\" delete \"Team\"\nsettle\nfault \"Lap\" db-deleted\nsettle\n",
+    ));
+    assert_eq!(
+        end.devices["Lap"]
+            .tree
+            .hash_at("Team/a")
+            .map(String::as_str),
+        Some("c1")
+    );
+    assert!(
+        end.devices["Lap"].listed.is_empty(),
+        "{:?}",
+        end.devices["Lap"].listed
+    );
+}
+
+/// The rename ruling, rules 1 to 4: a mount's folder renamed in place is
+/// never moved on Hearth; the device's folder points at the root, which
+/// is listed `mount_root`. Its companion: the move sent is reported (I3).
+#[test]
+fn ruling_mount_root_a_renamed_mount_folder_stays_a_pair() {
+    let text = mount_synced_then("\"Lap\" rename \"Team\" \"T2\"\nsettle\n");
+    let end = end_of(&text);
+    assert_eq!(
+        listed_at(&end, "Lap", &ListedAt::Device("T2".into())).as_deref(),
+        Some("other_name:Team")
+    );
+    assert_eq!(
+        listed_at(&end, "Lap", &ListedAt::Hearth("Team".into())).as_deref(),
+        Some("mount_root")
+    );
+    assert!(!sent_move(&text));
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let at = t.steps.len() - 1;
+    let entry = t.steps[at].after.server.tree.id_at("Team");
+    let wrong = with_request_after(
+        &t,
+        at,
+        "Lap",
+        hearth_sync_model::trace::RequestKind::Write(hearth_sync_model::trace::Write {
+            op: hearth_sync_model::trace::WriteOp::Move("T2".into()),
+            path: "Team".into(),
+            entry,
+            condition: None,
+            before: None,
+            epochs: None,
+        }),
+    );
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I3,
+            "a mount's root is never deleted, moved"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Rule 3: moved into a home folder, what is in it syncs through the
+/// pair by identity, an edit and a new file among them.
+#[test]
+fn ruling_mount_root_a_moved_mount_folder_syncs_through_the_pair() {
+    let end = end_of(&mount_synced_then(
+        "\"Lap\" mkdir \"d1\"\n\"Lap\" rename \"Team\" \"d1/Team\"\n\"Lap\" edit \"d1/Team/a\" c5\n\"Lap\" create \"d1/Team/b\" c6\nsettle\n",
+    ));
+    assert_eq!(
+        end.server.tree.hash_at("Team/a").map(String::as_str),
+        Some("c5")
+    );
+    assert_eq!(
+        end.server.tree.hash_at("Team/b").map(String::as_str),
+        Some("c6")
+    );
+    assert!(end.server.tree.get("d1/Team").is_none());
+}
+
+/// Rule 5: moved back, nothing is sent and both listings end.
+#[test]
+fn ruling_mount_root_moved_back_sends_nothing() {
+    let text = mount_synced_then(
+        "\"Lap\" rename \"Team\" \"T2\"\nsettle\n\"Lap\" rename \"T2\" \"Team\"\nsettle\n",
+    );
+    let end = end_of(&text);
+    assert!(
+        end.devices["Lap"].listed.is_empty(),
+        "{:?}",
+        end.devices["Lap"].listed
+    );
+    assert!(!sent_move(&text));
+}
+
+/// Rule 7: the mount leaves while the pair stands: R6 at the folder where
+/// it is (seed 22635's regression holds the other shapes).
+#[test]
+fn ruling_mount_root_the_mount_leaves_while_moved() {
+    let end = end_of(&mount_synced_then(
+        "\"Lap\" rename \"Team\" \"T2\"\nsettle\nadmin share-leave \"Team\"\nsettle\n",
+    ));
+    assert_eq!(
+        listed_at(&end, "Lap", &ListedAt::Device("T2".into())).as_deref(),
+        Some("no_longer_shared")
+    );
+    assert!(end.server.tree.get("T2").is_none(), "nothing uploaded");
+}
+
+/// Seeds 27879 and 43461 (I1 reported, `check_mount_moves`): probe C, then
+/// Hearth moved the mount away; the stand-in then sent the delete of the
+/// mount's root, which the lead's ruling forbids (the checker read it as
+/// a delete of the moved mount's entries). The delete is never sent.
+const SEED_27879: &str = r#"hearth-sync-scenario 2
+seed 27879
+device "Lap" apfs +0
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=share
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+fault "Lap" offline
+"Lap" delete "Team"
+"Lap" mkdir "Team"
+"Lap" create "Team/n2" c5
+settle
+admin mount-move "Team" "Team d7"
+settle
+"#;
+const SEED_43461: &str = r#"hearth-sync-scenario 2
+seed 43461
+device "Desk" ntfs +46800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "Team (2)" trash=no versions=no perms=31 at-start=no kind=share
+---
+fault "Desk" offline
+"Desk" delete "Team"
+"Desk" mkdir "Team"
+"Desk" create "Team/n2" c12
+settle
+admin mount-move "Team" "Team d11"
+settle
+"#;
+
+/// Seeds 10299, 17438, 37640 and 9865 (I10 reported; a stand-in fault):
+/// Hearth moved a read-only mount onto a folder the person made offline
+/// (probe B); the mount's own folder stays where the device knew it, the
+/// device end of the waiting mount, and the stand-in merged a new file in
+/// it item by item, listed `read_only_create` against Hearth's entry at
+/// the same place in the mount. What is in that folder waits with the
+/// mount, held by the one listing of its root (`hold_back`'s waiting
+/// ends). No rule narrowed; the companion lists the file so again.
+const SEED_10299: &str = r#"hearth-sync-scenario 2
+seed 10299
+device "Lap" fat +0
+mount "Team" trash=no versions=yes perms=31 at-start=yes kind=team
+mount "Club" trash=yes versions=no perms=1 at-start=yes kind=team
+---
+web create "Club/n2" c4
+fault "Lap" offline
+"Lap" delete "Club/n2"
+"Lap" create "Club/n2" c8
+"Lap" mkdir "n3"
+"Lap" create "n3/n4" c9
+admin mount-move "Club" "n3"
+settle
+"#;
+const SEED_17438: &str = r#"hearth-sync-scenario 2
+seed 17438
+device "Lap" fat +19800
+mount "Club" trash=yes versions=no perms=1 at-start=yes kind=team
+---
+web create "Club/n2" c1
+"Lap" retype "Club/n2" c10
+fault "Lap" offline
+"Lap" mkdir "n3"
+"Lap" create "n3/n4" c14
+admin mount-move "Club" "n3"
+settle
+"#;
+const SEED_37640: &str = r#"hearth-sync-scenario 2
+seed 37640
+device "Lap" ntfs +3600
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "Club" trash=no versions=yes perms=1 at-start=yes kind=share
+---
+web create "Club/n2" c2
+"Lap" retype "Club/n2" c4
+fault "Lap" offline
+"Lap" mkdir "n3"
+"Lap" create "n3/n4" c8
+admin mount-move "Club" "n3"
+settle
+"#;
+const SEED_9865: &str = r#"hearth-sync-scenario 2
+seed 9865
+device "Desk" ext4 +0
+mount "Team" trash=yes versions=no perms=1 at-start=yes kind=team
+---
+fault "Desk" offline
+"Desk" create "Team/\u{212b}ngstr\u{f6}m" c6
+web create "Team/\u{c5}ngstr\u{f6}m" c7
+"Desk" mkdir "n4"
+"Desk" create "n4/n5" c18
+admin mount-move "Team" "n4"
+settle
+"#;
+const SEED_38581: &str = r#"hearth-sync-scenario 2
+seed 38581
+device "Desk" ntfs +3600
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=share
+mount "Club" trash=no versions=yes perms=5 at-start=yes kind=share
+---
+web create "Club/n2" c2
+"Desk" create "Team/n4" c5
+admin mount-move "Team" "Team d10"
+fault "Desk" restore-under-write
+"Desk" edit "Club/n2" c13
+settle
+"#;
+const SEED_38558: &str = r#"hearth-sync-scenario 2
+seed 38558
+device "Lap" apfs -18000
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+fault "Lap" offline
+"Lap" mkdir "n1"
+"Lap" create "n1/n2" c4
+admin mount-move "Club" "n1"
+admin e2ee-required on
+settle
+admin share-leave "Club"
+admin share-arrive "Club"
+settle
+"#;
+const SEED_35929: &str = r#"hearth-sync-scenario 2
+seed 35929
+device "Lap" apfs +3600
+device "Desk" ntfs +19800
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+fault "Desk" offline
+"Desk" mkdir "n1"
+"Desk" create "n1/n2" c22
+admin mount-move "Club" "n1"
+"Lap" retype "n1" c23
+settle
+"#;
+
+#[test]
+fn seed_10299_the_waiting_mounts_folder_waits_whole() {
+    for text in [SEED_10299, SEED_17438, SEED_37640, SEED_9865] {
+        passes_text(text);
+    }
+}
+
+#[test]
+fn seed_10299_companion_a_file_in_the_waiting_folder_listed_is_reported() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_10299).expect("the scenario"), |s| {
+        s.devices.get_mut("Lap").expect("device").listed.insert(
+            hearth_sync_model::trace::ListedAt::Device("Club/n2".into()),
+            "read_only_create".into(),
+        );
+    });
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I10,
+            "a listing reason the documents give"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 38581 (I9 reported; a checker fault): a restore put the mount
+/// back where it was before Hearth moved it, and the device sent its file
+/// up at the moved place, which was home's again. `check_mount_moves`
+/// judges an upload into the new place only while the mount is still
+/// there. The rule narrowed; its companion is
+/// `review3_finding_8_companion_a_moved_mount_is_not_deleted_or_sent_again`,
+/// an upload into the mount at its new place, still reported.
+#[test]
+fn seed_38581_after_a_restore_the_moved_place_is_homes() {
+    passes_text(SEED_38581);
+}
+
+/// Seed 38558 (I10 reported; a stand-in fault): a folder refused
+/// `e2ee_required` as a create in home stood where a returning share took
+/// its old place again; the stand-in kept the refusal's listing. Once a
+/// mount is placed at its name it is judged as any folder at a mount's
+/// place: `mount_place_taken`. No rule narrowed.
+#[test]
+fn seed_38558_a_refused_folder_at_a_returning_mounts_place() {
+    passes_text(SEED_38558);
+}
+
+/// Seed 35929 (I10 reported; the lead's ruling of 2026-12-02): the person
+/// made a mount's folder a file; the stand-in deleted the mount's root on
+/// Hearth and uploaded the file into home. The file is the person's,
+/// listed `mount_place_taken`, nothing sent about the root, the mount
+/// listed `mount_root_missing`.
+#[test]
+fn seed_35929_a_mount_folder_made_a_file_is_never_sent() {
+    passes_text(SEED_35929);
+}
+
+/// The scenario of the lead's ruling MR1 (2026-12-02; the simulator's
+/// crates/sim/scenarios/rulings/r1-a-file-replaced-then-removed-counts-once.txt,
+/// quick seed 20119's shrunk variant): Lap holds 60 synced files; the web
+/// edits `f0.txt` to `f29.txt`, which Lap replaces, then deletes the same
+/// 30, which Lap removes. With `deleted_from` 30 the deletes are of the
+/// other 30 files instead (the companion).
+fn mr1_scenario(deleted_from: usize) -> String {
+    let mut text = String::from("hearth-sync-scenario 2\nseed 0\ndevice \"Lap\" ext4 +0\n---\n");
+    for i in 0..60 {
+        writeln!(text, "web create \"f{i}.txt\" c{}", i % 9 + 1).expect("text");
+    }
+    text.push_str("settle\n");
+    for i in 0..30 {
+        writeln!(text, "web edit \"f{i}.txt\" c{}", 10 + (i + 3) % 9).expect("text");
+    }
+    text.push_str("settle\n");
+    for i in deleted_from..deleted_from + 30 {
+        writeln!(text, "web delete \"f{i}.txt\"").expect("text");
+    }
+    text.push_str("settle\n");
+    text
+}
+
+/// MR1 (the lead, 2026-12-02): "Count each file once: a file that is
+/// replaced and then removed is one file toward 'more than 50 files' and
+/// toward the quarter-of-synced bound, not two." Thirty files changed on
+/// Lap: no pause is due, none is asked for, and a run without the guard
+/// at all is not reported. The checker and the stand-in both counted 60.
+#[test]
+fn mr1_a_file_replaced_then_removed_counts_once() {
+    let text = mr1_scenario(0);
+    passes_text(&text);
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .all(|s| s.after.devices["Lap"].paused.is_none()),
+        "no pause"
+    );
+    let unguarded = run(&sc, Mutant::NoMassGuard);
+    assert!(
+        !reported(&unguarded, Guarantee::MassChange, "a pause before deleting"),
+        "{}",
+        all_found(&unguarded)
+    );
+}
+
+/// MR1's companion: thirty files replaced and thirty others removed are
+/// sixty files, past both thresholds: the run without the guard is
+/// reported, and the stand-in pauses.
+#[test]
+fn mr1_companion_sixty_different_files_need_a_pause() {
+    let sc = Scenario::parse(&mr1_scenario(30)).expect("the scenario");
+    let unguarded = run(&sc, Mutant::NoMassGuard);
+    assert!(
+        reported(&unguarded, Guarantee::MassChange, "a pause before deleting"),
+        "{}",
+        all_found(&unguarded)
+    );
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .any(|s| s.after.devices["Lap"].paused.as_deref() == Some("mass_change")),
+        "a pause"
+    );
+}
+
+/// Seeds 41927 and 38834 (I9 reported; a checker fault): a synced file
+/// of a mount without the right to delete, renamed to an ignored name
+/// (`Thumbs.db`, `~$lock.docx`): for sync a delete (R21 part 2), refused
+/// by the rights, so the file is downloaded again (R9); then renamed out
+/// of the ignored name, which R21 calls a creation. Two files hold the
+/// content, and the second is a version the person made. The checker now
+/// counts a rename out of a name outside sync into one inside it as one
+/// more version (`outcome`). The rule narrowed; the companion sends the
+/// content up a third time, reported.
+const SEED_41927: &str = r#"hearth-sync-scenario 2
+seed 41927
+device "Lap" ext4 +3600
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=team
+---
+web create "Team/n2" c1
+"Lap" rename "Team/n2" "Team/Thumbs.db"
+"Lap" rename "Team/Thumbs.db" "Team/n4"
+settle
+"#;
+const SEED_38834: &str = r#"hearth-sync-scenario 2
+seed 38834
+device "Lap" ext4 -18000
+device "Desk" apfs -18000
+mount "Club" trash=no versions=no perms=5 at-start=yes kind=team
+---
+"Lap" create "Club/readme" c6
+"Desk" rename "Club/README" "Club/~$lock.docx"
+"Desk" rename "Club/~$lock.docx" "Club/n5"
+settle
+"#;
+
+#[test]
+fn seed_41927_a_rename_out_of_an_ignored_name_is_a_creation() {
+    passes_text(SEED_41927);
+    passes_text(SEED_38834);
+}
+
+#[test]
+fn seed_41927_companion_a_third_copy_is_reported() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_41927).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "Team/n9".into(),
+                hearth_sync_model::tree::Kind::File {
+                    hash: "c1".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("Team/n9".into(), 99);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I9, "once per version people made"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 10749 (I10 reported; a stand-in fault, by the lead's ruling of
+/// 2026-12-02: "The listing names the refusal that actually decided the
+/// item's fate, exactly once"): under the policy the device sent the
+/// create of `d9` and Hearth answered `e2ee_required`; Hearth then took
+/// up a path refusal there, which the device never asked about. The
+/// stand-in listed `refused:virus`; the answer that decided was
+/// `e2ee_required`. The companion lists the path refusal instead,
+/// reported. With the refusal first (`SEED_10749_REFUSED_FIRST`) the
+/// listing is whatever decided there, and the run passes as well.
+const SEED_10749: &str = r#"hearth-sync-scenario 2
+seed 10749
+device "Lap" ntfs +0
+---
+admin e2ee-required on
+"Lap" mkdir "d9"
+admin refuse "d9" virus
+settle
+"#;
+const SEED_10749_REFUSED_FIRST: &str = r#"hearth-sync-scenario 2
+seed 10749
+device "Lap" ntfs +0
+---
+admin e2ee-required on
+admin refuse "d9" virus
+"Lap" mkdir "d9"
+settle
+"#;
+
+#[test]
+fn seed_10749_the_refusal_that_decided_is_listed() {
+    passes_text(SEED_10749);
+    passes_text(SEED_10749_REFUSED_FIRST);
+    let end = end_of(SEED_10749);
+    assert_eq!(
+        listed_at(&end, "Lap", &ListedAt::Device("d9".into())).as_deref(),
+        Some("e2ee_required")
+    );
+}
+
+#[test]
+fn seed_10749_companion_another_reason_than_the_answer_is_reported() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_10749).expect("the scenario"), |s| {
+        s.devices
+            .get_mut("Lap")
+            .expect("device")
+            .listed
+            .insert(ListedAt::Device("d9".into()), "refused:virus".into());
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "listed e2ee_required, once"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 33687 (I10 reported; a stand-in fault): on HFS+ the web made a
+/// home folder `team`; the person deleted the mount `Team`'s folder and
+/// made a folder of their own there (probe C). The stand-in listed
+/// Hearth's `team` `mount_place_taken`, matching it to the person's
+/// `Team` by the volume's case folding; a mount's place is compared
+/// exactly (contract (o)), so `team` stays R42's `name_clash`. No rule
+/// narrowed; the companion lists `team` so again, reported.
+const SEED_33687: &str = r#"hearth-sync-scenario 2
+seed 33687
+device "Lap" hfsplus +0
+mount "Team" trash=no versions=no perms=5 at-start=yes kind=share
+---
+web mkdir "team"
+fault "Lap" offline
+"Lap" delete "Team"
+"Lap" mkdir "Team"
+"Lap" create "Team/n3" c11
+settle
+"#;
+
+#[test]
+fn seed_33687_a_case_variant_of_the_mounts_place_is_not_the_mount() {
+    passes_text(SEED_33687);
+}
+
+#[test]
+fn seed_33687_companion_the_case_variant_listed_as_the_mount_is_reported() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_33687).expect("the scenario"), |s| {
+        s.devices
+            .get_mut("Lap")
+            .expect("device")
+            .listed
+            .insert(ListedAt::Hearth("team".into()), "mount_place_taken".into());
+    });
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I10,
+            "a listing reason the documents give"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 35107 (I10 reported; a checker fault): a share left and came
+/// back, taking its folder back; the device then lost its database, and
+/// Hearth deleted the one file the folder held of the share's. The
+/// checker still read `Team` as the folder the share left behind (R6),
+/// which takes no mount's place. A lost database forgets which folder a
+/// mount left behind, as it forgets which is a mount's (the lead's Q1):
+/// the folder, with a file the mount lacks, is `mount_place_taken`. The
+/// rule narrowed; the companion keeps the database, and the same listing
+/// is reported.
+const SEED_35107: &str = r#"hearth-sync-scenario 2
+seed 35107
+device "Desk" ntfs +0
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "Team/d8"
+"Desk" create "Team/d8/n3" c6
+admin share-leave "Team"
+admin share-arrive "Team"
+fault "Desk" offline
+fault "Desk" db-deleted
+admin backend-delete "Team/d8/n3"
+settle
+"#;
+
+#[test]
+fn seed_35107_a_lost_database_forgets_the_departed_folder() {
+    passes_text(SEED_35107);
+}
+
+#[test]
+fn seed_35107_companion_without_the_loss_the_folder_is_the_mounts() {
+    let text = SEED_35107.replace("fault \"Desk\" db-deleted\n", "");
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.devices
+            .get_mut("Desk")
+            .expect("device")
+            .listed
+            .insert(ListedAt::Device("Team".into()), "mount_place_taken".into());
+    });
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I10,
+            "a listing reason the documents give"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 36603 (I10 reported; a checker fault): the person moved the
+/// mount's folder to `.htaccess` (the lead's rename ruling: a pair), the
+/// share left (R6 at the folder where it is) and came back at its old
+/// place. The checker ended the departure at the return; the return
+/// takes back nothing of a folder moved away from that place before the
+/// share left, which stays R6's where it is (Q3). The rule narrowed; the
+/// companion moves the folder only after the return, and its listing
+/// `no_longer_shared` is reported.
+const SEED_36603: &str = r#"hearth-sync-scenario 2
+seed 36603
+device "Desk" hfsplus +46800
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+admin mount-move "Team" "n1"
+"Desk" rename "n1" ".htaccess"
+admin share-leave "Team"
+admin share-arrive "Team"
+settle
+"#;
+
+#[test]
+fn seed_36603_a_departed_folder_moved_away_outlives_the_return() {
+    passes_text(SEED_36603);
+}
+
+#[test]
+fn seed_36603_companion_a_folder_moved_after_the_return_is_not_departed() {
+    let text = SEED_36603.replace(
+        "\"Desk\" rename \"n1\" \".htaccess\"\nadmin share-leave \"Team\"\nadmin share-arrive \"Team\"\n",
+        "admin share-leave \"Team\"\nadmin share-arrive \"Team\"\n\"Desk\" rename \"n1\" \".htaccess\"\n",
+    );
+    assert_ne!(text, SEED_36603);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.devices.get_mut("Desk").expect("device").listed.insert(
+            ListedAt::Device(".htaccess".into()),
+            "no_longer_shared".into(),
+        );
+    });
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I10,
+            "a listing reason the documents give"
+        ),
         "{}",
         all_found(&wrong)
     );
