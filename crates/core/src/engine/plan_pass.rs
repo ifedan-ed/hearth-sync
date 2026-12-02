@@ -10,9 +10,9 @@
 //!   R1W: a settle does not end it), across passes and stops; it is
 //!   written in the batch that journals what it counts.
 //! - An item the person approved is carried by the approval until an
-//!   operation of its node is done: planned again meanwhile (a refusal, a
-//!   restart, a resync), it is not counted again; changed again after
-//!   that, it counts afresh (E59). Approved items are never in the next
+//!   operation of its node is done: the change approved, planned again
+//!   meanwhile (a refusal, a restart, a resync), is not counted again; any
+//!   other change of it, or a change after that, counts afresh (E59, MQ12). Approved items are never in the next
 //!   count's denominator as items of their own.
 //! - The pause comes before the plan's first removal (R1, R52): a pass cut
 //!   at the operations budget counts the rest of the dirty nodes too,
@@ -75,7 +75,7 @@ struct MassCounted {
     rows: Vec<MassCountRow>,
     /// The items counted for the first time by this pass, to be recorded
     /// with the counts (`Write::PutMassCounted`).
-    items: Vec<(MountId, Side, NodeId)>,
+    items: Vec<(MountId, Side, NodeId, OpKind)>,
     /// The counts whose quiet period has run out (R1): they end before
     /// this pass's are written (`Write::DelMassCount`), and what this pass
     /// counts there starts from zero.
@@ -450,7 +450,7 @@ impl<S: Store> Engine<S> {
             counted
                 .items
                 .into_iter()
-                .map(|(m, side, n)| Write::PutMassCounted(m, side, n)),
+                .map(|(m, side, n, kind)| Write::PutMassCounted(m, side, n, kind)),
         );
         writes.extend(approved);
         let progressed = !writes.is_empty() || !planned.is_empty();
@@ -624,8 +624,9 @@ impl<S: Store> Engine<S> {
             }
         }
         let mut touched: BTreeSet<(MountId, Side)> = BTreeSet::new();
-        // The items this pass counts for the first time, by mount and side.
-        let mut new_items: BTreeMap<(MountId, Side), BTreeSet<NodeId>> = BTreeMap::new();
+        // The items this pass counts for the first time, by mount and side,
+        // with the kind of operation each is counted for.
+        let mut new_items: BTreeMap<(MountId, Side), BTreeMap<NodeId, OpKind>> = BTreeMap::new();
         for (n, op) in planned {
             let Some(rec) = self.store.node(*n)? else {
                 continue;
@@ -658,12 +659,22 @@ impl<S: Store> Engine<S> {
             // The items of a count that ended are counted again from zero.
             let ran_out = ended.contains(&key);
             for item in items {
-                if fresh.contains(&item)
-                    || (!ran_out && self.store.mass_counted(&rec.mount, side, item)?)
-                {
+                if fresh.contains_key(&item) {
                     continue;
                 }
-                fresh.insert(item);
+                // Counted since the last approval: once, for any change (R1
+                // counts files). Carried by the last approval: skipped only
+                // for the very change approved, planned again; any other
+                // change of it is new (E59, MQ12).
+                let mark = if ran_out {
+                    None
+                } else {
+                    self.store.mass_counted(&rec.mount, side, item)?
+                };
+                if mark.is_some_and(|m| !m.approved || m.kind == Some(op.kind)) {
+                    continue;
+                }
+                fresh.insert(item, op.kind);
                 row.count = row.count.saturating_add(1);
                 row.quiet = Some(QuietStamp::fresh(clock));
                 if row.examples.len() < MASS_EXAMPLES {
@@ -691,7 +702,10 @@ impl<S: Store> Engine<S> {
                     None => self.mass_denominator(
                         &row.mount,
                         row.side,
-                        new_items.get(&key).unwrap_or(&BTreeSet::new()),
+                        &new_items
+                            .get(&key)
+                            .map(|f| f.keys().copied().collect())
+                            .unwrap_or_default(),
                     )?,
                 };
                 row.total = Some(total);
@@ -709,9 +723,12 @@ impl<S: Store> Engine<S> {
             }
             rows.push(row);
         }
-        let counted: Vec<(MountId, Side, NodeId)> = new_items
+        let counted: Vec<(MountId, Side, NodeId, OpKind)> = new_items
             .into_iter()
-            .flat_map(|((m, side), set)| set.into_iter().map(move |n| (m.clone(), side, n)))
+            .flat_map(|((m, side), set)| {
+                set.into_iter()
+                    .map(move |(n, kind)| (m.clone(), side, n, kind))
+            })
             .collect();
         if items.is_empty() {
             return Ok(MassCounted {

@@ -291,3 +291,97 @@ fn e57_an_upload_of_a_file_moved_unseen_does_not_loop() {
     assert!(w.remote.read_path(&["n2.md"]).is_none());
     assert_converged(&w, &e);
 }
+
+// ----- E56: every mount's folder made again after a replaced root -----
+
+/// E56 (the simulator's seed 20069): two shares, one read-only and one
+/// writable, synced. The sync root is replaced by an empty folder with no
+/// marker; the engine starts again, pauses for the root, and the person
+/// confirms the folder found there as the new root (R5). Every mount's
+/// folder is made again and its files come down, as home's do. Before,
+/// the start's scan had noted the shares' folders as gone from the disk,
+/// and that note outlived the confirmation, which forgets the old disk:
+/// each share stayed listed `MountRootMissing` for good.
+#[test]
+fn e56_every_mounts_folder_is_made_again_after_a_replaced_root_is_confirmed() {
+    use crate::engine::PauseReason;
+    let (mut w, mut e) = setup(5601, VolumeRules::LINUX);
+    w.remote.client_write(&["d2", "h.txt"], b"home");
+    let ro = w
+        .remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.mounts[ro].perms = 1;
+    w.remote.client_write(&["Team", "f7.txt"], b"read only");
+    w.remote
+        .add_mount("share:2", "share", "home:8", "Club", "ada");
+    w.remote.client_write(&["Club", "g.txt"], b"writable");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Team", "f7.txt"]) && w.fs.exists(&["Club", "g.txt"]));
+    w.fs = crate::testkit::FakeFs::new(VolumeRules::LINUX);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert_eq!(r, Settled::Paused(PauseReason::RootUnavailable));
+    e.confirm_replaced_root(&mut w.env()).expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_eq!(
+        w.fs.read_file(&["Team", "f7.txt"]).as_deref(),
+        Some(&b"read only"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "g.txt"]).as_deref(),
+        Some(&b"writable"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["d2", "h.txt"]).as_deref(),
+        Some(&b"home"[..])
+    );
+}
+
+/// E59 in the simulator's full seed (MQ12): the approved change is
+/// overtaken before it is carried out. Sixty replaces are approved, and
+/// before the downloads run the web removes fifty-five of those files: the
+/// downloads are dropped and removals planned instead. A removal is not the
+/// change approved, so each counts afresh and the device asks again. Before,
+/// the approval carried the sixty until an operation of theirs was done,
+/// which never came, and the removals went with no question.
+#[test]
+fn e59_a_removal_that_overtakes_an_approved_replace_is_counted_afresh() {
+    let (mut w, mut e, names) = many_in_d(5903, 80);
+    for nm in &names[..60] {
+        w.remote
+            .client_write(&["d", nm.as_str()], b"replaced on the web");
+    }
+    let v = run_to_question(&mut w, &mut e).expect("the replace asks");
+    e.approve_mass_change(v.token);
+    let _ = e.step(&mut w.env()).expect("ok");
+    for nm in &names[..55] {
+        w.remote.client_delete(&["d", nm.as_str()]);
+    }
+    let v = run_to_question(&mut w, &mut e).expect("R1: the removals ask");
+    assert!(v.items.iter().any(|i| i.count >= 51), "{v:?}");
+    e.approve_mass_change(v.token);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.user_files().len(), 25);
+}
+
+/// R1 counts files (the lead's ruling, 2026-12-02): a file replaced and then
+/// removed within one count is one file. Forty files replaced and then the
+/// same forty removed, with no approval between, never reach 50.
+#[test]
+fn e59_a_file_replaced_then_removed_in_one_count_is_one_file() {
+    let (mut w, mut e, names) = many_in_d(5904, 80);
+    for nm in &names[..40] {
+        w.remote
+            .client_write(&["d", nm.as_str()], b"replaced on the web");
+    }
+    assert!(run_to_question(&mut w, &mut e).is_none(), "40 of 80");
+    for nm in &names[..40] {
+        w.remote.client_delete(&["d", nm.as_str()]);
+    }
+    assert!(run_to_question(&mut w, &mut e).is_none(), "still 40 files");
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.user_files().len(), 40);
+}

@@ -13,7 +13,7 @@ use hearth_sync_core::names::VolumeRules;
 use hearth_sync_core::store::conformance;
 use hearth_sync_core::store::{MetaKey, Store, StoreError, Write, check_consistency};
 use hearth_sync_core::testkit::{Settled, World, run_to_idle};
-use hearth_sync_core::tree::{MassCountRow, Side};
+use hearth_sync_core::tree::{MassCountRow, OpKind, Side};
 use hearth_sync_store::SqliteStore;
 
 fn mem() -> SqliteStore {
@@ -229,9 +229,14 @@ fn a_version_3_database_migrates_with_its_mass_count_kept() {
         home.clone(),
         Side::Local,
         NodeId(5),
+        OpKind::DeleteLocal,
     )])
     .expect("the new table is there");
-    assert!(s.mass_counted(&home, Side::Local, NodeId(5)).expect("ok"));
+    assert!(
+        s.mass_counted(&home, Side::Local, NodeId(5))
+            .expect("ok")
+            .is_some()
+    );
 }
 
 /// A database of schema version 5 has no record of the person's Remove
@@ -270,7 +275,7 @@ fn a_version_5_database_migrates_with_no_removal_approved() {
 #[test]
 fn a_version_6_database_migrates_with_no_swap_members() {
     use hearth_sync_core::ids::OpId;
-    use hearth_sync_core::tree::{OpKind, OpRow, OpState, SwapAt, SwapMemberRow, SwapStep};
+    use hearth_sync_core::tree::{OpRow, OpState, SwapAt, SwapMemberRow, SwapStep};
     let dir = Scratch::new("migrate-6-7");
     let path = dir.0.join("state.db");
     let op = OpRow {
@@ -603,9 +608,9 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
     {
         let mut s = SqliteStore::open(&path).expect("opens");
         s.apply(vec![
-            Write::PutMassCounted(home.clone(), Side::Local, NodeId(4)),
-            Write::PutMassCounted(home.clone(), Side::Local, NodeId(2)),
-            Write::PutMassCounted(home.clone(), Side::Remote, NodeId(4)),
+            Write::PutMassCounted(home.clone(), Side::Local, NodeId(4), OpKind::DeleteLocal),
+            Write::PutMassCounted(home.clone(), Side::Local, NodeId(2), OpKind::DeleteLocal),
+            Write::PutMassCounted(home.clone(), Side::Remote, NodeId(4), OpKind::DeleteLocal),
         ])
         .expect("applies");
     }
@@ -613,7 +618,7 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
         let c = rusqlite::Connection::open(&path).expect("opens");
         c.execute_batch(
             "DROP INDEX mass_counted_approved; ALTER TABLE mass_counted DROP COLUMN approved; \
-             PRAGMA user_version = 13;",
+             ALTER TABLE mass_counted DROP COLUMN kind; PRAGMA user_version = 13;",
         )
         .expect("a version 13 database");
     }
@@ -623,6 +628,14 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
         s.mass_counted_nodes(&home, Side::Local).expect("ok"),
         vec![NodeId(2), NodeId(4)]
     );
+    assert_eq!(
+        s.mass_counted(&home, Side::Local, NodeId(4)).expect("ok"),
+        Some(hearth_sync_core::tree::MassItem {
+            kind: None,
+            approved: false
+        }),
+        "an earlier row recorded no kind"
+    );
     s.apply(vec![Write::ApproveMassCounted(home.clone(), Side::Local)])
         .expect("applies");
     assert!(
@@ -630,11 +643,23 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
             .expect("ok")
             .is_empty()
     );
-    assert!(s.mass_counted(&home, Side::Local, NodeId(4)).expect("ok"));
+    assert!(
+        s.mass_counted(&home, Side::Local, NodeId(4))
+            .expect("ok")
+            .is_some()
+    );
     s.apply(vec![Write::DelApprovedMassCounted(NodeId(4))])
         .expect("applies");
-    assert!(!s.mass_counted(&home, Side::Local, NodeId(4)).expect("ok"));
-    assert!(s.mass_counted(&home, Side::Local, NodeId(2)).expect("ok"));
+    assert!(
+        s.mass_counted(&home, Side::Local, NodeId(4))
+            .expect("ok")
+            .is_none()
+    );
+    assert!(
+        s.mass_counted(&home, Side::Local, NodeId(2))
+            .expect("ok")
+            .is_some()
+    );
     assert_eq!(
         s.mass_counted_nodes(&home, Side::Remote).expect("ok"),
         vec![NodeId(4)],

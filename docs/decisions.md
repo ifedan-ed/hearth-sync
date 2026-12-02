@@ -2,7 +2,7 @@
 
 Choices with lasting effect, and why. Newest first.
 
-## 2026-12-02: an approval carries its items until their change is done (E59)
+## 2026-12-02: an approval carries its items for the change approved only (E59, MQ12)
 
 - R1 counts "between two confirmations". The approval kept every item it
   covered as counted until the count ended (a quiet day), so that the
@@ -10,20 +10,34 @@ Choices with lasting effect, and why. Newest first.
   was not asked about again. But the same file's next change was skipped
   too: sixty files replaced and approved, then fifty-one of them removed
   (the simulator's quick seed 20119), went with no question.
-- Now an approval marks its items as carried (schema 14, the column
-  `mass_counted.approved`): still skipped by the count, not among the
-  next count's items or its denominator, and taken away in the batch of
-  any operation of their node that is done. The next change of that file
-  counts afresh. One write more in every operation's last batch, found by
-  a partial index on the node.
+- Now each item records the kind of operation it was counted for, and an
+  approval marks its items as carried (schema 14, the columns
+  `mass_counted.approved` and `mass_counted.kind`, `tree::MassItem`). A
+  carried item is skipped only when the same kind of operation is planned
+  for it again; any other change of it (a removal where a replace was
+  approved: the simulator's MQ12, a folder renamed on the web and removed
+  by another device) counts afresh and replaces the carried item. A
+  carried item also leaves in the batch of any operation of its node that
+  is done, so a later change of the same kind counts afresh too. Carried
+  items are not among the next count's items or its denominator. One
+  write more in every operation's last batch, found by a partial index on
+  the node.
+- The lead's ruling: R1 counts files, so a file replaced and then removed
+  within one count is one file. An item counted since the last approval
+  is counted once, whatever its next change.
 - Considered and not taken: forgetting the items at the approval (the
   approved plan, carried out over many passes, would be asked about
   again: `a_mass_deletion_larger_than_the_operations_budget_pauses`), and
   forgetting any item when its operation is done (a file replaced and
-  then removed in one count would count twice, asking sooner than R1).
-- A limit, no worse than before: an item whose approved change is
-  overtaken before it runs (Hearth's side changed back) stays carried
-  until an operation of its node is done or the count ends.
+  then removed in one count would count twice, against the ruling).
+- A limit: an approved change overtaken before it runs by a change of the
+  same kind (a second web edit of a file whose approved download was
+  dropped) is not counted, once, until an operation of its node is done
+  or the count ends. Before, every later change was skipped that way.
+- The store's trait changed (`Store::mass_counted` answers
+  `Option<MassItem>`; `Write::PutMassCounted` takes the kind;
+  `Write::ApproveMassCounted`, `Write::DelApprovedMassCounted` are new):
+  the simulator's store wrapper (crates/sim/src/store.rs) must follow.
 
 ## 2026-12-02: R52 widened, a `trashed` removal on a mount without versions (E61)
 

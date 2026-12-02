@@ -736,7 +736,8 @@ impl<S: Store> Engine<S> {
     /// what the database held of the old root's disk is forgotten, and the
     /// folder is synced as after a lost database (I12): equal contents
     /// adopted, different ones conflict copies, nothing deleted on either
-    /// side because of it. The journal goes with the old root's disk, but
+    /// side because of it; every mount's folder is made again (E56). The
+    /// journal goes with the old root's disk, but
     /// for an upload whose session was started: it stays, as `Aborting`,
     /// until Hearth has answered its abort (R26), so no finish of the old
     /// root's bytes can land later.
@@ -772,8 +773,21 @@ impl<S: Store> Engine<S> {
                 b.push(Write::DelOp(op.id));
             }
         }
-        // The disk's pictures, deepest first; the bases of everything.
-        if let Some(root) = self.root {
+        // The disk's pictures, deepest first; the bases of everything. The
+        // root's node is the stored one (`MetaKey::RootNode`) when this run
+        // has not read the mounts yet (a start that paused for the root at
+        // once): with `self.root` alone, such a start kept every picture of
+        // the old disk, and a mount's folder among them was then noted gone
+        // from the new one and kept back for good (E56).
+        let root = match self.root {
+            Some(r) => Some(r),
+            None => self
+                .store
+                .meta(MetaKey::RootNode)?
+                .and_then(|v| v.parse().ok())
+                .map(NodeId),
+        };
+        if let Some(root) = root {
             let mut order = Vec::new();
             let mut stack = vec![root];
             while let Some(n) = stack.pop() {
@@ -794,6 +808,17 @@ impl<S: Store> Engine<S> {
         b.push(Write::PutMeta(MetaKey::Volume, volume));
         self.commit_now(b)?;
         self.runtime.clear();
+        // What the scans noted in memory of the old root's disk goes with
+        // its pictures; the full scan of `Stage::Root` notes the new one.
+        // A mount's folder noted gone (`absent_roots`) was kept back as
+        // "missing on disk, nothing is changed" for good: with no base it
+        // is a folder of Hearth's to make again, as home's are (E56).
+        self.absent_roots.clear();
+        self.missing.clear();
+        self.unread.clear();
+        self.refused_reads.clear();
+        self.in_use.clear();
+        self.hash_tries.clear();
         self.pause = None;
         self.stage = Stage::Root;
         Ok(())

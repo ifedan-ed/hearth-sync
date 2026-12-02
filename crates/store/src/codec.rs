@@ -19,8 +19,9 @@ use hearth_sync_core::names::{LocalName, LocalPath, NameKey};
 use hearth_sync_core::store::{StoreError, StoreResult};
 use hearth_sync_core::tree::{
     Condition, ConflictRow, Crypt, FolderListRow, ListReason, Listing, LocalRow, MassCountRow,
-    MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, QuietStamp, RecoveredRow,
-    RemoteRow, RowSource, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow, TransferRow,
+    MassItem, MountKind, MountRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, QuietStamp,
+    RecoveredRow, RemoteRow, RowSource, Side, Subject, SwapAt, SwapMemberRow, SwapStep, SyncedRow,
+    TransferRow,
 };
 
 use crate::sql_err;
@@ -61,6 +62,22 @@ pub(crate) fn uint(v: i64, what: &str) -> StoreResult<u64> {
 /// of the type's range is a row this engine did not write.
 fn small<T: TryFrom<i64>>(v: i64, what: &str) -> StoreResult<T> {
     T::try_from(v).map_err(|_| corrupt(what))
+}
+
+/// A mass-change item's row (`MassItem`): whether an approval carries it,
+/// and the kind of operation it was counted for (none in a row from before
+/// schema 14).
+pub(crate) fn mass_item(approved: i64, kind: Option<i64>) -> StoreResult<MassItem> {
+    let kind = match kind {
+        None => None,
+        Some(k) => {
+            Some(OpKind::from_code(small(k, "kind code")?).ok_or_else(|| corrupt("op kind"))?)
+        }
+    };
+    Ok(MassItem {
+        kind,
+        approved: approved != 0,
+    })
 }
 
 fn kind_code(k: Kind) -> i64 {

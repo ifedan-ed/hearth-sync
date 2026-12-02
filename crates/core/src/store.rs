@@ -238,14 +238,17 @@ pub enum Write {
     /// Record a node as counted in the mass-change count of a mount and
     /// side, so that a later pass does not count it again (E31: a file
     /// planned again and again was counted once per pass, "51 of 1").
-    PutMassCounted(MountId, Side, NodeId),
+    /// It records the kind of the operation counted, and replaces an item
+    /// an approval carried (a new change of it counted afresh).
+    PutMassCounted(MountId, Side, NodeId, OpKind),
     /// The person approved the mass-change count of a mount and side: each
-    /// item counted in it is kept, but as carried by that approval. Such an
-    /// item is not counted again while the change approved for it is still
-    /// to be carried out (planned again after a refusal, a restart or a
-    /// resync), and it is not one of the next count's items: it leaves
-    /// when an operation of its node is done (`DelApprovedMassCounted`), so
-    /// that a later change of the same file counts afresh (R1, E59).
+    /// item counted in it is kept, but as carried by that approval
+    /// (`MassItem`). Such an item is not counted again for the change
+    /// approved while that change is still to be carried out (planned
+    /// again after a refusal, a restart or a resync), and it is not one of
+    /// the next count's items: it leaves when an operation of its node is
+    /// done (`DelApprovedMassCounted`), and any other change of the same
+    /// file counts afresh (R1, E59).
     ApproveMassCounted(MountId, Side),
     /// An operation of the node is done: the items an approval carried for
     /// it leave (`ApproveMassCounted`), in every mount and side.
@@ -654,15 +657,21 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
-    /// Whether a node is already counted in the mass-change count of a
-    /// mount and side (`Write::PutMassCounted`), or carried by the last
-    /// approval of that count (`Write::ApproveMassCounted`).
+    /// The node's item in the mass-change count of a mount and side
+    /// (`Write::PutMassCounted`), counted since the last approval or
+    /// carried by it (`Write::ApproveMassCounted`); `None` when not
+    /// counted.
     ///
     /// # Errors
     ///
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
-    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool>;
+    fn mass_counted(
+        &self,
+        mount: &MountId,
+        side: Side,
+        node: NodeId,
+    ) -> StoreResult<Option<crate::tree::MassItem>>;
     /// Every node counted in the mass-change count of a mount and side
     /// since its last approval (not those the approval carries), lowest
     /// first. Read only when the count first goes over the absolute
