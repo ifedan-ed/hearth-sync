@@ -65,6 +65,22 @@ in the simulator:
   mount's place is taken for the mount's. E62's description corrected:
   Lap synced Team first, then went offline, and its person deleted Team
   and made a new folder there.
+- `seeds/m-a-retype-through-another-spelling-is-settled-at-the-old-one`
+  (the model's, found while hunting a catcher for
+  `transfer-ignores-places`, quick 138 shrunk): on NTFS the person turns
+  the synced folder n1 into a file through the spelling N1; the disk,
+  every device and Hearth hold the file N1, and the model settles it at
+  n1.
+- The mutation check's two thin catchers (review 2026-12-01 P6):
+  `no-root-guard` asked the volume outside the durability boundary, so
+  the core's witness stopped the root scenarios first; asked through it,
+  `world/root-replaced-found-at-a-reboot` catches it by the world's I6
+  besides `nextcloud/guards/root-replaced`. `transfer-ignores-places`
+  gains `world/a-file-replaced-on-the-web-while-edited-under-another-case`
+  (quick 111 shrunk on the mutant; the core's witness, I11[Engine])
+  besides the power cut at request 22. Single-device power cuts at an
+  upload's chunks and finish, and a folder retyped through its own
+  spelling, do not reach it.
 - Fixed on core-fix and off the lists: E10 (baa8ec9), E54 and E55
   (b144a68), their seeds marked fixed; MR1 on model-fix b8296ea.
 
@@ -120,7 +136,15 @@ Engine:
 - E62: quick 20471. E54: quick 20576 (fixed on core-fix since).
 
 Model: `seeds/m-a-file-replaced-twice-is-counted-twice-for-the-mass-pause`
-(quick 20619): MR1's kind, a file replaced twice counted twice.
+(quick 20619): MR1's kind, a file replaced twice counted twice; the
+hand-written scenario passes since model-fix b8296ea (marked fixed).
+
+- MR2 (quick 20619, listed in quick-expected-20400.txt): the full seed
+  still fails on a7b7211: the model finds 51 files of Desk's (and Lap's)
+  65 deleted or overwritten since the last confirmation with no pause,
+  where the world's count (each file once, by the item, the lead's ruling
+  of 2026-12-02) stays within R1's thresholds. One of the two counts is
+  wrong; which is for the lead (sent).
 
 The simulator's own, fixed (each with its regression scenario or unit
 test):
