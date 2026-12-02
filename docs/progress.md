@@ -64,9 +64,10 @@ seeds 20400 to 20799", has the detail):
   model infers the pause's crossings from its own count because the trace
   lacks them (docs/model-needs.md, "(wanted) the pause's crossings"). The
   lead has asked the model's author for the field.
-- Checked on this head: named 0 unexpected of 548 (R-MOUNT-ROOT listed),
-  quick 0 to 199 three failing as listed (E62), the archive test, unit
-  tests (155), clippy `--no-deps -D warnings` and fmt clean for the
+- Checked on a7b7211 (before the merge of 308eabe): named 1 of 547
+  failing, as listed (R-MOUNT-ROOT); the scenario of quick 111 added after
+  passes when run alone; quick 0 to 199 three failing as listed (E62);
+  the archive test; unit tests (154, and the R1 test again on 0a60355); clippy `--no-deps -D warnings` and fmt clean for the
   simulator. Scratch copies and mutant volumes removed; the build volume
   hearth-sync-target-sim12 kept for the final set.
 
