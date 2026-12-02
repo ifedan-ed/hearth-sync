@@ -1966,8 +1966,38 @@ impl<'a> Planner<'a> {
                 "the folder of this mount is missing on disk; nothing is changed".into(),
             )),
             (Some(l), Some(r), base) => {
-                if self.local_place(rec) != self.remote_place(rec)? {
-                    return self.move_local(rec);
+                let here = self.local_place(rec);
+                let theirs = self.remote_place(rec)?;
+                if here != theirs {
+                    // The person moved or renamed the mount's folder on the
+                    // device (it is not where the base has it). The move is
+                    // never sent: Hearth places a mount (5.2, 403
+                    // `mount_root`), and the engine never sends a move,
+                    // delete or retype of a mount's folder. Nor is the
+                    // folder moved back: it stays where the person put it,
+                    // listed with Hearth's place, and what is in it syncs by
+                    // identity through it, as R10 has it for a name this
+                    // device cannot hold (the lead's ruling, 2026-12-02).
+                    // Moved into another mount's folder it is still its own
+                    // mount's. Put back at Hearth's place, it plans as
+                    // there, and the listing ends. A folder the person left
+                    // where the base has it follows Hearth's move.
+                    let moved_here = base.is_some() && here != view::base_place(rec);
+                    if !moved_here {
+                        return self.move_local(rec);
+                    }
+                    let shown = mount.local_path.join("/");
+                    self.notes.borrow_mut().insert(
+                        rec.node,
+                        (
+                            ProblemKind::Refused,
+                            format!(
+                                "mount_root, other_name:{shown:?}: Hearth keeps this mount's \
+                                 folder at {shown:?}; it stays where it was moved on this \
+                                 device"
+                            ),
+                        ),
+                    );
                 }
                 // A file at a mount's root (a share of one file) with no
                 // base is adopted only on two known, equal hashes (R27's

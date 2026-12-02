@@ -412,3 +412,118 @@ fn ruling_a_mount_moved_by_hearth_after_its_folder_was_deleted_stays_missing() {
     assert!(l.contains(&(ProblemKind::MountRootMissing, "Team (2)".into())), "{l:?}");
     assert!(!l.iter().any(|(k, _)| *k == ProblemKind::MountPlaceTaken), "{l:?}");
 }
+
+// ----- The lead's ruling of 2026-12-02: a mount's folder moved here -----
+
+/// The requests that change something on Hearth, since `from`.
+fn writes_since(w: &World, from: usize) -> Vec<String> {
+    w.remote.log[from..]
+        .iter()
+        .filter(|r| {
+            !["hello", "mounts", "tree", "changes", "wait", "ack", "read", "entry"]
+                .contains(&r.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
+/// The person renames the share's folder `Team` to `Mine`: the move is never
+/// sent, the folder stays at `Mine`, listed with Hearth's place, and what is
+/// in it syncs by identity both ways. Renamed back, nothing is sent and the
+/// listing ends.
+#[test]
+fn ruling_a_mounts_folder_renamed_here_stays_and_syncs_through_the_pair() {
+    let (mut w, mut e) = synced_share(7201);
+    w.fs.rename(&["Team"], &["Mine"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(writes_since(&w, from).is_empty(), "{:?}", &w.remote.log[from..]);
+    assert!(w.fs.exists(&["Mine", "theirs.txt"]) && !w.fs.exists(&["Team"]));
+    let l = listed(&e);
+    assert_eq!(l, vec![(ProblemKind::Refused, "Mine".into())], "{l:?}");
+    let why = e.observe().expect("ok").problems[0].reason.clone();
+    assert!(why.contains("mount_root") && why.contains("other_name"), "{why}");
+    // Both ways, by identity.
+    w.remote.client_write(&["Team", "new.txt"], b"from the web");
+    w.fs.write(&["Mine", "mine.txt"], b"from here");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Mine"])));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["Mine", "new.txt"]).as_deref(), Some(&b"from the web"[..]));
+    assert_eq!(w.remote.read_path(&["Team", "mine.txt"]).as_deref(), Some(&b"from here"[..]));
+    assert!(w.remote.read_path(&["Mine", "mine.txt"]).is_none());
+    // Back at Hearth's place: nothing sent, the listing ends.
+    w.fs.rename(&["Mine"], &["Team"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert!(writes_since(&w, from).is_empty(), "{:?}", &w.remote.log[from..]);
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// Moved into another mount's folder (home's `d`), it is still its own
+/// mount's: a file made in it goes to the share, not into `d`.
+#[test]
+fn ruling_a_mounts_folder_moved_into_another_folder_is_still_its_mounts() {
+    let (mut w, mut e) = synced_share(7202);
+    w.remote.client_mkdir(&["d"]);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["Team"], &["d", "Team"]);
+    w.fs.write(&["d", "Team", "x.txt"], b"x");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(w.remote.read_path(&["Team", "x.txt"]).as_deref(), Some(&b"x"[..]));
+    assert!(w.remote.read_path(&["d", "Team", "x.txt"]).is_none());
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r.starts_with("move") || r.starts_with("delete")),
+        "{:?}",
+        &w.remote.log[from..]
+    );
+    assert!(listed(&e).contains(&(ProblemKind::Refused, "d/Team".into())));
+}
+
+/// If the share leaves while its folder is moved, R6 applies to the folder
+/// where it is.
+#[test]
+fn ruling_a_moved_mounts_folder_whose_share_leaves_is_listed_where_it_is() {
+    let (mut w, mut e) = synced_share(7203);
+    w.fs.rename(&["Team"], &["Mine"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    w.remote.mounts.retain(|m| m.id != "team:1");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Mine", "theirs.txt"]));
+    assert_eq!(listed(&e), vec![(ProblemKind::MountGone, "Mine".into())]);
+}
+
+// ----- The lead's ruling: an encrypted top folder at a refused path -----
+
+/// A top folder under the encryption policy whose name Hearth refuses (a
+/// backslash, known to the engine as a path refusal) is listed exactly once,
+/// by the refusal that decided its fate: the engine holds the creation back,
+/// so the listing is the path refusal's, with no `e2ee_required` listing,
+/// and nothing inside it is listed. (Where the creation is sent, the one
+/// listing is the code Hearth answered:
+/// `p_a_top_folder_refused_e2ee_required_is_listed_and_blocks_nothing`.)
+#[test]
+fn ruling_an_encrypted_top_folder_at_a_refused_path_is_listed_once_by_its_refusal() {
+    let (mut w, mut e) = setup(7301, VolumeRules::LINUX);
+    w.remote.e2ee_required = true;
+    w.fs.mkdir_all(&["Top\\Secret", "deep"]);
+    w.fs.write(&["Top\\Secret", "a.txt"], b"a");
+    w.fs.write(&["Top\\Secret", "deep", "b.txt"], b"b");
+    e.notify(Event::WatcherOverflow);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![(ProblemKind::NameRefused, "Top\\Secret".into())]);
+    assert!(
+        !w.remote.log[from..].iter().any(|r| r == "make_folder"),
+        "held back: {:?}",
+        &w.remote.log[from..]
+    );
+}

@@ -2,6 +2,34 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-03: an encrypted top folder at a path Hearth refuses (the lead's ruling, checked)
+
+- Listed exactly once, by the refusal that decided its fate. Sent, it is
+  the code Hearth answered (`e2ee_required` or another). Held back by the
+  engine for a known path refusal (`names::remote_refusal`, checked in
+  `check_remote_target` before anything is sent), it is that refusal's
+  listing (`name_refused`), with no `e2ee_required` listing, since the
+  policy is never asked. Nothing inside is listed in either case: it waits
+  inside the listed folder. The engine already did this; the regression is
+  `ruling_an_encrypted_top_folder_at_a_refused_path_is_listed_once_by_its_refusal`.
+
+## 2026-12-03: a mount's folder moved or renamed on the device (the lead's ruling)
+
+- The move is never sent (contract 5.2, 403 `mount_root`); the engine
+  never sends a move, delete or retype of a mount's folder. The folder is
+  not moved back either (it was, by `move_local`, before): it stays where
+  the person put it, and everything in it syncs by identity through it, as
+  R10 has it. Moving it back sends nothing and ends the listing. Moved
+  into another mount's folder it is still its own mount's. If the mount
+  leaves while it is moved, R6 lists it where it is. A folder still where
+  its base has it follows a move Hearth made, as before.
+- The listing: one, on the folder where it is, kind `Refused`, reason
+  `mount_root, other_name:"<Hearth's place>": ...`. For the lead: the
+  ruling's text ("listed `other_name:<Hearth's place>`, with Hearth's root
+  listed `mount_root`") is built as this one listing carrying both codes;
+  a second listing by path at Hearth's place, where nothing is on the
+  disk, is not built; the lead to say if one is wanted.
+
 ## 2026-12-03: a mount's folder deleted on the device (the lead's ruling, E70); place listings follow the place (E64)
 
 - The lead's ruling of 2026-12-02 on a mount's folder deleted on the
