@@ -1,8 +1,8 @@
 # found: on 2f0eff8 (sim-fix with core-fix 8ba5f29 and model-fix feaf097), generated seed 7140, shrunk:
 # On Desk (NFS) the person creates n2.md and moves it into the folder p0 before the next engine step; the watcher misses the move. Desk then makes no request and changes nothing on disk, yet never goes idle: it plans an upload of n2.md, drops it, and plans it again, about 10,000 times in 20,000 steps (one disk call per two steps), and the run does not settle (I7).
-# outcome: I7[World] @"hang: [\"Desk\"]"
-# detail: not settled within 20000 steps: ["Desk"] still busy; most of it: ["19999 x Desk step worked"]
-# status: open
+# fixed: passes every judge on core-fix 74376cd (merged into sim-fix after 63aa02d).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 7140
 device "Lap" nfs +46800
