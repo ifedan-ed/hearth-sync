@@ -950,7 +950,13 @@ fn device_view(
     before: Option<&mt::DeviceView>,
     memory: &mut BTreeMap<NodeId, mt_tree::EntryId>,
 ) -> mt::DeviceView {
-    let files = d.disk.files();
+    // The disk as the record shows it: at a moment inside the step when
+    // a recorder is given one (another program's write splits the step,
+    // `SimDisk::take_moment`), else as it stands.
+    let (files, folders, trashed) = match d.moment {
+        Some(m) => (m.files.clone(), m.folders.clone(), m.trashed),
+        None => (d.disk.files(), d.disk.folders(), d.disk.trash().len()),
+    };
     let (synced, remote_view, listed, paused) = match d.obs {
         Some(obs) => from_observation(obs, d.disk, &files, names, memory),
         None => Default::default(),
@@ -968,7 +974,7 @@ fn device_view(
     mt::DeviceView {
         tree: shared(
             before.map(|b| &b.tree),
-            disk_tree(d.disk, d.obs, &files, &d.disk.folders(), names),
+            disk_tree(d.disk, d.obs, &files, &folders, names),
         ),
         // The temporary places while an operation of the journal names
         // them (R24; docs/model-needs.md), saved content only: a file the
@@ -993,9 +999,7 @@ fn device_view(
         // The computer's trash (R52): what entered it from this root, by
         // the original path it records and the content, read from the
         // simulated disk (never emptied, as the trace asks).
-        trash: d
-            .disk
-            .trash()
+        trash: d.disk.trash()[..trashed]
             .iter()
             .map(|t| (t.original.display(), names.name(&t.hash)))
             .collect(),
@@ -1120,6 +1124,9 @@ fn from_observation(
         }
     }
     let (mut synced, mut remote_view) = (PathTree::default(), PathTree::default());
+    // Each synced path written so far, with whether its node's entry has
+    // left Hearth (no remote picture): see the rows below.
+    let mut departed_at: BTreeMap<String, bool> = BTreeMap::new();
     for n in &obs.nodes {
         if let Some(rp) = &n.remote_path
             && let Some(r) = &n.remote
@@ -1139,13 +1146,30 @@ fn from_observation(
             && !roots.contains_key(&n.node)
             && let Some(path) = synced_path(n, &by_id, &roots)
         {
+            // Two nodes may hold a base at one path for a while: the node
+            // of an entry Hearth deleted or retyped, whose content the
+            // person moved away on the device before the removal came,
+            // and the node of Hearth's new item at that path, made on the
+            // device first (quick 20258, 20335). A path tree holds one
+            // row per path, and the row kept is the departed node's: it
+            // is the synced record of a content still on the device,
+            // which I1 and I2 judge its removal by (the entry whose kept
+            // contents count; "recorded as synced"). The new item's row
+            // shows once that removal has dropped the old base. Which
+            // node the observation lists first is no reason for either.
+            let departed = n.remote.is_none();
+            if departed_at.get(&path).is_some_and(|was| *was && !departed) {
+                continue;
+            }
+            departed_at.insert(path.clone(), departed);
             let kind = match s.kind {
                 CoreKind::File => file(s.hash, 0),
                 CoreKind::Folder => MKind::Folder,
             };
-            if let Some(id) = memory.get(&n.node) {
-                synced.ids.insert(path.clone(), *id);
-            }
+            match memory.get(&n.node) {
+                Some(id) => synced.ids.insert(path.clone(), *id),
+                None => synced.ids.remove(&path),
+            };
             synced.entries.insert(path, kind);
         }
     }
@@ -1656,6 +1680,61 @@ mod tests {
         assert_eq!(
             hearth_sync_model::check::check_edit_under_temporary(&trace),
             []
+        );
+    }
+
+    /// A program's write under the temporary name of a download's swap
+    /// splits the engine step it falls in (quick 7015, 20139, 20383):
+    /// the download put in place and the conflict copy of the program's
+    /// content are two records, one visible change each
+    /// (docs/model-needs.md), not one record of both.
+    #[test]
+    fn a_programs_write_inside_a_downloads_swap_splits_its_step() {
+        let trace = recorded(
+            "web create \"f.txt\" c1\nsettle\nfault \"Lap\" edit-after-rename 1 c2\n\
+             web edit \"f.txt\" c3\nsettle\n",
+        );
+        assert!(
+            trace
+                .steps
+                .iter()
+                .any(|s| s.after.devices["Lap"].temporary.contains("c2")),
+            "the program's write happens and shows under the temporary name"
+        );
+        assert_eq!(
+            hearth_sync_model::check::check_one_disk_change_per_step(&trace),
+            []
+        );
+    }
+
+    /// A file the backend retypes into a folder while the device's person
+    /// renames it: for a while the device holds two bases at the old name
+    /// (the file's, whose entry left, and the new folder's). The synced
+    /// tree keeps the file's row until the device removes the renamed
+    /// file, so the model judges that removal as of synced content
+    /// (quick 20258, 20335).
+    #[test]
+    fn a_departed_base_keeps_its_row_beside_a_new_item_at_its_path() {
+        // The named scenario's own run: the rename must land before the
+        // device follows the retype, which its seed's timing gives.
+        let sc = Scenario::parse(include_str!(
+            "../scenarios/regressions/sim-a-departed-base-keeps-its-row-beside-a-new-item.txt"
+        ))
+        .expect("the scenario parses");
+        let ModelView::Reads(m) = model_view(&sc) else {
+            panic!("the model reads the scenario")
+        };
+        let mut rec = TraceRecorder::new(m, Names::of(&sc));
+        let report = run(&sc, &RunConfig::named(), &mut rec);
+        assert!(!report.failed(), "{}", report.summary(5));
+        let trace = rec.finish();
+        let found = check_trace(&trace, &CheckConfig::plan_defaults());
+        assert!(
+            found.iter().all(|v| !matches!(
+                v.guarantee,
+                hearth_sync_model::check::Guarantee::I1 | hearth_sync_model::check::Guarantee::I2
+            )),
+            "{found:?}"
         );
     }
 

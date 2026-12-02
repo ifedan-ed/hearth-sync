@@ -63,7 +63,7 @@ use hearth_sync_core::tree::{OpKind, OpState, ProblemKind, Side as TreeSide};
 use hearth_sync_core::{Clock, Config, Engine, Env, MemStore};
 
 use crate::clock::{SimClock, WorldTime};
-use crate::disk::{Death, RootState, SimDisk};
+use crate::disk::{Death, DiskMoment, RootState, SimDisk};
 pub use crate::finding::{Finding, Judge, Outcome};
 use crate::hearth::{Hearth, Refusal, Service};
 use crate::judge::{self, Found, Witness};
@@ -399,6 +399,11 @@ struct Device {
     /// `temporary` at the engine step it happened in"). Set while the
     /// step's records are made, empty at every other moment.
     written_under_temporary: Vec<Hash>,
+    /// The disk at the moment of that write, inside the step being
+    /// recorded (`SimDisk::take_moment`): the step's records up to it
+    /// show the disk as it stood then. Set while the step's records are
+    /// made, none at every other moment.
+    moment: Option<DiskMoment>,
     /// What the world's judge remembers of it.
     witness: Witness,
     /// Numbered faults armed, by word, with the scenario's line.
@@ -702,6 +707,7 @@ impl<'r> World<'r> {
                     in_use_paths: Vec::new(),
                     joined: Vec::new(),
                     written_under_temporary: Vec::new(),
+                    moment: None,
                     witness: Witness::default(),
                     armed: Vec::new(),
                     fired: BTreeMap::new(),
@@ -1014,6 +1020,7 @@ impl<'r> World<'r> {
             .filter(|f| judge::in_tmp(&f.path) || judge::is_temp_name(&f.path))
             .map(|f| f.hash)
             .collect();
+        dev.moment = dev.disk.take_moment();
         for word in dev
             .link
             .take_fired()
@@ -1227,7 +1234,20 @@ impl<'r> World<'r> {
                 reason: "in_use".to_owned(),
             });
         }
-        let disk_changed = self.record_disk(d, &before_files, &after_files);
+        // A program's write inside the step splits it in two visible
+        // changes (docs/model-needs.md, "two visible changes must not"
+        // share a step): the engine's up to the write, shown with the
+        // write under the temporary name, and the rest of the step.
+        let disk_changed = match self.devices[d].moment.clone() {
+            Some(moment) => {
+                let first = self.record_disk(d, &before_files, &moment.files);
+                self.devices[d].moment = None;
+                self.devices[d].written_under_temporary.clear();
+                let rest = self.record_disk(d, &moment.files, &after_files);
+                first || rest
+            }
+            None => self.record_disk(d, &before_files, &after_files),
+        };
         if !closed_by_request && !disk_changed && before_obs != self.devices[d].obs {
             self.record(SimEvent::Note {
                 device: name.clone(),
@@ -1235,8 +1255,9 @@ impl<'r> World<'r> {
             });
         }
         // The step's own records are made: a program's write under a
-        // temporary name shows no more.
+        // temporary name shows no more, nor the disk as it left it.
         self.devices[d].written_under_temporary.clear();
+        self.devices[d].moment = None;
         if death.is_some() {
             // After what the life that ended did in its last step: what
             // the engine does from here is its next life.
@@ -3580,6 +3601,7 @@ fn world_view<'a>(hearth: &'a Rc<RefCell<Hearth>>, devices: &'a [Device]) -> Wor
             .map(|d| DeviceView {
                 name: &d.spec.name,
                 disk: &d.disk,
+                moment: d.moment.as_ref(),
                 obs: d.obs.as_ref(),
                 online: !d.link.faults.offline,
                 on_time_us: d.clock.on_time_ns() / 1000,

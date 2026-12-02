@@ -934,7 +934,7 @@ should know:
   | `fault bitrot` | `fault corrupt` | `Event::Fault(Corrupt)` |
   | `fault in-use <path>`, `in-use-end <path>` | the same | `Event::Fault(InUse)`, `Event::Fault(InUseEnd)` (a settle records an `in-use-end` for every file it closes); each refusal of the disk for that file is `EngineAction::DiskRefused` |
   | `fault root-vanish-at <n>` | the same | `Event::Fault(RootVanishAt)` when armed; where the root goes, an engine step of its own that sends no request (`SimEvent::RootWent`, `EngineAction::Note("the sync root went")`): the device as the step found it, but for its disk, now out of sight, and the engine's local picture as the step left it (I6 judges that picture across this step); placed after the step's requests sent while the root was there and before those sent after it (each request's record says which: `Logged::root_away`) |
-  | `fault edit-after-rename <n> <content>` | the same | `Event::Fault(EditAfterRename)` when armed; the content in the device's `temporary` at the records of the engine step the program wrote it in, though that step put the file back at its name before it ended |
+  | `fault edit-after-rename <n> <content>` | the same | `Event::Fault(EditAfterRename)` when armed; the content in the device's `temporary` at the records of the engine step the program wrote it in, though that step put the file back at its name before it ended; that step is recorded in two, split at the write (`SimDisk::take_moment`): its records up to the write show the disk as the write left it, and the rest of the step is a record of its own, so no record holds two visible changes (quick 7015, 20139, 20383; `regressions/sim-a-programs-write-inside-a-swap-splits-the-step`) |
   | `fault network-change` | the same | `Event::Fault(NetworkChange)` |
   | `admin restore-by-hand` | `admin restore` | `Event::Admin(Restore)` where it is made, the epochs unchanged |
   | the guard's finding of a restore by hand (at a request or a restart, when it renews the epochs) | - | `SimEvent::RestoreFound`, the model's `Event::Admin(RestoreFound)` with Hearth as the finding left it; at a request it lands inside that device's engine step, the device shown as the step found it (the lead's ruling on MQ11) |
@@ -988,6 +988,14 @@ should know:
   engine drops a node's remote picture when Hearth's entry leaves, before
   it settles the base; forgotten with a lost database). Every request
   about an entry names it (`Logged::entry`).
+- Two bases at one path. The synced tree holds one row per path, but
+  the engine may hold two bases there for a while: a node whose entry
+  left Hearth (deleted or retyped) while its person moved the file away
+  on the device, and the node of Hearth's new item at that path, made on
+  the device before the old content's removal. The departed node's row
+  is kept until that removal drops it, so I1 and I2 judge the removal as
+  of synced content of the entry whose kept contents count (quick 20258,
+  20335; `regressions/sim-a-departed-base-keeps-its-row-beside-a-new-item`).
 - What Hearth kept (`server.kept`). The simulated server records per
   entry what its own writes put into versions (a replace on a mount
   with them) and the trash (each file a delete put there):

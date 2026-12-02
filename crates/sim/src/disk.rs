@@ -400,6 +400,18 @@ pub struct DiskFaults {
     pub in_use: BTreeSet<Vec<Vec<u8>>>,
 }
 
+/// What a recorder reads of the disk, as it stood at one moment inside
+/// an engine step (`SimDisk::take_moment`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskMoment {
+    /// Every file, as `SimDisk::files` lists them then.
+    pub files: Vec<DiskFile>,
+    /// Every folder, as `SimDisk::folders` lists them then.
+    pub folders: Vec<LocalPath>,
+    /// How many entries the computer's trash held then (it only grows).
+    pub trashed: usize,
+}
+
 /// One file the computer's trash took from this sync root
 /// (`Fs::move_to_system_trash`; docs/sync.md 3.7, R52).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,6 +485,12 @@ pub struct SimDisk {
     /// lost inside one engine step, which the step's judge must see
     /// though the disk before and after the step shows neither.
     written: Vec<DiskFile>,
+    /// The disk as it stood right after another program's write into a
+    /// file at one of the engine's places (`fault edit-after-rename`),
+    /// until taken: the moment that splits the engine step it fell in
+    /// into two visible changes (docs/model-needs.md: "two visible
+    /// changes must not" share one step).
+    moment: Option<DiskMoment>,
     /// Numbered faults that happened, by their word, until taken.
     fired: Vec<&'static str>,
     /// Bytes the volume offers in all.
@@ -535,6 +553,7 @@ impl SimDisk {
             read_once: false,
             replaced: BTreeSet::new(),
             written: Vec::new(),
+            moment: None,
             refused_in_use: Vec::new(),
             fired: Vec::new(),
             capacity: 1 << 40,
@@ -617,6 +636,12 @@ impl SimDisk {
     /// since the last call (`written`).
     pub fn take_written(&mut self) -> Vec<DiskFile> {
         std::mem::take(&mut self.written)
+    }
+
+    /// The disk as another program's write inside the engine's calls
+    /// left it, since the last call (`moment`).
+    pub fn take_moment(&mut self) -> Option<DiskMoment> {
+        self.moment.take()
     }
 
     /// Notes the file at `path` as another program just left it.
@@ -2105,6 +2130,11 @@ impl SimDisk {
             && self.person_write(to, &bytes, 0).is_ok()
         {
             self.note_written(to);
+            self.moment = Some(DiskMoment {
+                files: self.files(),
+                folders: self.folders(),
+                trashed: self.trash.len(),
+            });
             self.fired.push("edit-after-rename");
         }
     }
