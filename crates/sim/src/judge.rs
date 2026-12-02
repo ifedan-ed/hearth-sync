@@ -4174,6 +4174,15 @@ mod tests {
         // A confirmation of another mount's crossing restarts nothing here.
         w.mass_confirmed(&[("share:1".to_owned(), "device", 51)]);
         assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
+        // A confirmation that answers no mass-change crossing (a `confirm`
+        // with no such pause standing, the lead's ruling on MR2) restarts
+        // nothing: only a pause's own crossings end a window.
+        let mut d = setup();
+        let mut w = Witness::default();
+        assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());
+        w.mass_confirmed(&[]);
+        w.mass_confirmed(&[]);
+        assert_eq!(remove(&mut w, &mut d, 30, 51), ["pause"]);
         let mut d = setup();
         let mut w = Witness::default();
         assert_eq!(remove(&mut w, &mut d, 0, 30), Vec::<&str>::new());

@@ -57,13 +57,31 @@ seeds 20400 to 20799", has the detail):
 - crates/sim/quick-expected-20400.txt lists the fresh range on this head
   with the helpers' findings.
 - model-fix 308eabe merged (f15af99): R1 counted by item. Quick 20619
-  still differs (MR2): being shrunk to send the lead both judges' counts.
+  still differs (MR2): traced, the world restarts R1's count only at an
+  answered mass-change pause (three here), never at an idle `confirm`
+  (the lead's ruling; a case in the unit test
+  `a_mass_removal_without_a_pause_is_found_across_settled_points`); the
+  model infers the pause's crossings from its own count because the trace
+  lacks them (docs/model-needs.md, "(wanted) the pause's crossings"). The
+  lead has asked the model's author for the field.
+- Checked on this head: named 0 unexpected of 548 (R-MOUNT-ROOT listed),
+  quick 0 to 199 three failing as listed (E62), the archive test, unit
+  tests (155), clippy `--no-deps -D warnings` and fmt clean for the
+  simulator. Scratch copies and mutant volumes removed; the build volume
+  hearth-sync-target-sim12 kept for the final set.
 
 Not yet done (next):
 
-1. MR2: the shrunk seed and each judge's count per device to the lead.
-2. The final set once the lead says core-fix and model-fix are ready,
-   with a fresh range from 20800.
+1. MR2: when model-fix adds the pause's crossings to the trace, fill them
+   from `PauseReason::MassChange`'s items (run.rs `answer_pause` has
+   them), and take quick 20619 off quick-expected-20400.txt if it passes.
+2. The final set, once the lead says core-fix and model-fix each wrote a
+   "ready" entry, on one commit merging both ready heads: named; quick 0
+   to 199 and a fresh range from 20800 (400 or more); determinism; the
+   database cuts with the power-cut-at-request points; the full mutation
+   run pinned to that commit (`tools/mutants.py`, with REQUIRED now
+   asking two catchers of `no-root-guard` and `transfer-ignores-places`);
+   tests, clippy, fmt. Then the "ready" entry with all figures.
 
 ## 2026-12-02: the second simulator review (2026-12-01) answered, P1 to P12; not yet ready (sim-fix, simulator author 11)
 
