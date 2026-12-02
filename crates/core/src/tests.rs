@@ -13,7 +13,7 @@ mod delta_review5;
 mod e30;
 mod e36;
 mod e40;
-mod e61;
+mod e54_e61;
 mod faults;
 mod guards;
 mod in_use;

@@ -311,8 +311,13 @@ every completed download.
   the count never exceeds the mount's files. An approval covers exactly
   the counts shown; the number of those mounts and sides then starts
   again from zero with a new denominator at the next crossing, and what
-  was approved is not counted again, so between two confirmations no more than the thresholds
-  is removed or replaced. The pause comes before the plan's first
+  was approved is carried by the approval (`Write::ApproveMassCounted`,
+  schema 14): not counted again while its change is still to be carried
+  out, and counted afresh once an operation of its node is done
+  (`Write::DelApprovedMassCounted`, in the batch of every operation done;
+  E59: sixty files replaced and approved, then fifty-one of them removed,
+  went with no question). So between two confirmations no more than the
+  thresholds is removed or replaced. The pause comes before the plan's first
   removal (R1, R52): the first pass of a counting period that is cut at
   the budget with something to count plans every other dirty node too,
   for the count alone, before it journals anything; a mass change larger

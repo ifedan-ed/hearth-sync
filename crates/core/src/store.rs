@@ -239,6 +239,17 @@ pub enum Write {
     /// side, so that a later pass does not count it again (E31: a file
     /// planned again and again was counted once per pass, "51 of 1").
     PutMassCounted(MountId, Side, NodeId),
+    /// The person approved the mass-change count of a mount and side: each
+    /// item counted in it is kept, but as carried by that approval. Such an
+    /// item is not counted again while the change approved for it is still
+    /// to be carried out (planned again after a refusal, a restart or a
+    /// resync), and it is not one of the next count's items: it leaves
+    /// when an operation of its node is done (`DelApprovedMassCounted`), so
+    /// that a later change of the same file counts afresh (R1, E59).
+    ApproveMassCounted(MountId, Side),
+    /// An operation of the node is done: the items an approval carried for
+    /// it leave (`ApproveMassCounted`), in every mount and side.
+    DelApprovedMassCounted(NodeId),
     /// Record the person's Remove of a node listed `no_trash` (3.7, R52):
     /// where the computer has no trash for it, the node's removal or
     /// replace unlinks what it takes away if that is the content with this
@@ -324,7 +335,9 @@ impl Write {
             | Write::DelFolderList(..)
             | Write::PutMassCount(_)
             | Write::DelMassCount(..)
-            | Write::PutMassCounted(..) => WriteAbout::Everything,
+            | Write::PutMassCounted(..)
+            | Write::ApproveMassCounted(..)
+            | Write::DelApprovedMassCounted(_) => WriteAbout::Everything,
         }
     }
 }
@@ -642,15 +655,17 @@ pub trait Store {
     /// not one this engine wrote.
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>>;
     /// Whether a node is already counted in the mass-change count of a
-    /// mount and side (`Write::PutMassCounted`).
+    /// mount and side (`Write::PutMassCounted`), or carried by the last
+    /// approval of that count (`Write::ApproveMassCounted`).
     ///
     /// # Errors
     ///
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool>;
-    /// Every node counted in the mass-change count of a mount and side,
-    /// lowest first. Read only when the count first goes over the absolute
+    /// Every node counted in the mass-change count of a mount and side
+    /// since its last approval (not those the approval carries), lowest
+    /// first. Read only when the count first goes over the absolute
     /// threshold (the guard's denominator).
     ///
     /// # Errors

@@ -107,6 +107,12 @@ pub fn dump(store: &dyn Store) -> String {
                 "mass counted {m} {side:?} {:?}",
                 store.mass_counted_nodes(&MountId(m.into()), side)
             );
+            // The items an approval carries are not among the count's
+            // own: asked by node, over the random batches' universe.
+            let carried: Vec<_> = (1..=8)
+                .map(|n| store.mass_counted(&MountId(m.into()), side, NodeId(n)))
+                .collect();
+            let _ = writeln!(out, "mass counted or carried {m} {side:?} {carried:?}");
         }
     }
     let _ = writeln!(out, "departed {:?}", store.remote_departed());
@@ -501,6 +507,27 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         !s.mass_counted(&MountId("share".into()), Side::Local, NodeId(4))
             .unwrap()
     );
+    // An approval carries the count's items: still counted, no longer
+    // the count's own; an operation done on a node takes away the items
+    // carried for it, and only those (E59).
+    s.apply(vec![Write::ApproveMassCounted(home.clone(), Side::Local)])
+        .expect("applies");
+    assert_empty(&s.mass_counted_nodes(&home, Side::Local).unwrap());
+    assert!(s.mass_counted(&home, Side::Local, NodeId(4)).unwrap());
+    s.apply(vec![
+        Write::PutMassCounted(home.clone(), Side::Local, NodeId(5)),
+        Write::DelApprovedMassCounted(NodeId(4)),
+    ])
+    .expect("applies");
+    assert!(!s.mass_counted(&home, Side::Local, NodeId(4)).unwrap());
+    assert!(s.mass_counted(&home, Side::Local, NodeId(2)).unwrap());
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Local).unwrap(),
+        vec![NodeId(5)]
+    );
+    s.apply(vec![Write::DelApprovedMassCounted(NodeId(5))])
+        .expect("applies");
+    assert!(s.mass_counted(&home, Side::Local, NodeId(5)).unwrap());
     // Ending a count removes its items, and only its own.
     s.apply(vec![Write::DelMassCount(home.clone(), Side::Local)])
         .expect("applies");
@@ -816,7 +843,12 @@ fn random_write(rng: &mut Rng) -> Write {
                 [Side::Local, Side::Remote][rng.index(2)],
             ),
         },
-        16 => match rng.below(4) {
+        16 => match rng.below(6) {
+            3 => Write::ApproveMassCounted(
+                MountId(["home", "share"][rng.index(2)].into()),
+                [Side::Local, Side::Remote][rng.index(2)],
+            ),
+            4 => Write::DelApprovedMassCounted(NodeId(n)),
             0 | 1 => Write::PutMassCounted(
                 MountId(["home", "share"][rng.index(2)].into()),
                 [Side::Local, Side::Remote][rng.index(2)],

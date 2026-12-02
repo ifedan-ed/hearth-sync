@@ -1124,7 +1124,10 @@ fn e58_a_folder_is_not_deleted_whole_over_files_not_yet_sent() {
             String::from_utf8_lossy(b)
         );
     }
-    assert!(w.remote.read_path(&["f", "a.txt"]).is_none(), "not sent yet");
+    assert!(
+        w.remote.read_path(&["f", "a.txt"]).is_none(),
+        "not sent yet"
+    );
     w.remote.quota_full.clear();
     w.clock.advance(3601 * 1_000_000_000);
     settle(&mut w, &mut e);

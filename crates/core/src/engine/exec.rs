@@ -531,7 +531,9 @@ impl<S: Store> Engine<S> {
                 self.mismatches.remove(&op.node);
                 self.refused.remove(&op.node);
                 self.in_use.remove(&op.node);
-                let mut b = vec![Write::DelOp(op.id)];
+                // The change a mass-change approval carried for the node
+                // is carried out: its next change counts afresh (E59).
+                let mut b = vec![Write::DelOp(op.id), Write::DelApprovedMassCounted(op.node)];
                 let gone = w
                     .iter()
                     .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));

@@ -2,6 +2,29 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-02: an approval carries its items until their change is done (E59)
+
+- R1 counts "between two confirmations". The approval kept every item it
+  covered as counted until the count ended (a quiet day), so that the
+  approved change, planned again after a refusal, a restart or a resync,
+  was not asked about again. But the same file's next change was skipped
+  too: sixty files replaced and approved, then fifty-one of them removed
+  (the simulator's quick seed 20119), went with no question.
+- Now an approval marks its items as carried (schema 14, the column
+  `mass_counted.approved`): still skipped by the count, not among the
+  next count's items or its denominator, and taken away in the batch of
+  any operation of their node that is done. The next change of that file
+  counts afresh. One write more in every operation's last batch, found by
+  a partial index on the node.
+- Considered and not taken: forgetting the items at the approval (the
+  approved plan, carried out over many passes, would be asked about
+  again: `a_mass_deletion_larger_than_the_operations_budget_pauses`), and
+  forgetting any item when its operation is done (a file replaced and
+  then removed in one count would count twice, asking sooner than R1).
+- A limit, no worse than before: an item whose approved change is
+  overtaken before it runs (Hearth's side changed back) stays carried
+  until an operation of its node is done or the count ends.
+
 ## 2026-12-02: R52 widened, a `trashed` removal on a mount without versions (E61)
 
 - The lead's ruling on the simulator's seed 7122 (E61, I1): a `trashed`

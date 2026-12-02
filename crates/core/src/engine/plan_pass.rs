@@ -9,6 +9,11 @@
 //!   last approved that mount and side or since the first start (R1,
 //!   R1W: a settle does not end it), across passes and stops; it is
 //!   written in the batch that journals what it counts.
+//! - An item the person approved is carried by the approval until an
+//!   operation of its node is done: planned again meanwhile (a refusal, a
+//!   restart, a resync), it is not counted again; changed again after
+//!   that, it counts afresh (E59). Approved items are never in the next
+//!   count's denominator as items of their own.
 //! - The pause comes before the plan's first removal (R1, R52): a pass cut
 //!   at the operations budget counts the rest of the dirty nodes too,
 //!   once per counting period, before it journals anything.
@@ -391,12 +396,19 @@ impl<S: Store> Engine<S> {
         }
         let mut counted =
             self.mass_change(planned.iter().chain(ahead.iter()), &mounts, env.clock)?;
+        // The counts the person approved in this pass: their items are
+        // written as carried by the approval, after this pass's own.
+        let mut approved = Vec::new();
         if let Some(view) = &counted.view {
             if self.mass_approved == Some(view.token) {
                 // The person approved exactly what is shown: it is not
                 // counted again, and the counting of those mounts and sides
-                // starts afresh against the same total (R1: between two
-                // confirmations, never more than the thresholds).
+                // starts afresh (R1: between two confirmations, never more
+                // than the thresholds). Each item approved is carried until
+                // an operation of its node is done, so that the change
+                // approved is not asked about again when it is planned
+                // again, but a later change of the same file counts afresh
+                // (E59).
                 self.mass_approved = None;
                 for row in &mut counted.rows {
                     if view
@@ -409,6 +421,7 @@ impl<S: Store> Engine<S> {
                         // The next crossing takes the mount's files then
                         // (R1: "at the time").
                         row.total = None;
+                        approved.push(Write::ApproveMassCounted(row.mount.clone(), row.side));
                     }
                 }
             } else {
@@ -439,6 +452,7 @@ impl<S: Store> Engine<S> {
                 .into_iter()
                 .map(|(m, side, n)| Write::PutMassCounted(m, side, n)),
         );
+        writes.extend(approved);
         let progressed = !writes.is_empty() || !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
@@ -563,8 +577,12 @@ impl<S: Store> Engine<S> {
     /// restart, a resync) was counted once per pass, and one file of a
     /// mount of one paused the engine as "51 of 1". The items counted are
     /// kept with the count (`Write::PutMassCounted`); an approval starts
-    /// the number afresh but keeps them, so what the person approved is
-    /// not asked about again. For a folder's delete
+    /// the number afresh and carries them (`Write::ApproveMassCounted`),
+    /// so what the person approved is not asked about again, until an
+    /// operation of the item's node is done: a later change of that file
+    /// is a new change, counted afresh (E59: sixty files replaced and
+    /// approved, then fifty-one of them removed, went with no question).
+    /// For a folder's delete
     /// on Hearth the items are the files below it.
     ///
     /// The denominator is the mount's files when the count first goes over
