@@ -391,7 +391,12 @@ impl Store for SimStore {
     fn mass_counts(&self) -> StoreResult<Vec<MassCountRow>> {
         self.inner.mass_counts()
     }
-    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool> {
+    fn mass_counted(
+        &self,
+        mount: &MountId,
+        side: Side,
+        node: NodeId,
+    ) -> StoreResult<Option<hearth_sync_core::tree::MassItem>> {
         self.inner.mass_counted(mount, side, node)
     }
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {

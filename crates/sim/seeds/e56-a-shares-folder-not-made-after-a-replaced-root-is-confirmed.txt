@@ -1,7 +1,7 @@
 # found: on 2f0eff8 (seed 20069, the quick set, shrunk): the share Team (read-only) is synced on both devices. While the first device is offline its sync root is replaced by an empty folder without the marker; its engine dies at its next start (a store fault), comes back paused for the root, and the person confirms the folder found there as the new root (plan 3.17 R5: synced as after a lost database, what is only on Hearth is downloaded). The device then makes home's folders again but not Team: it lists Team "the folder of this mount is missing on disk; nothing is changed" (MountRootMissing) for good, and never holds the share. The world found nothing until its MountRootMissing judge was tightened (the lead's ruling after E56); now the world and the model both find I8 and I10.
-# outcome: I10[World]+I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
-# detail: expected the device to hold Hearth's Folder (or list why not); found not held, not listed
-# status: open
+# fixed: passes every judge on core-fix b0e8897 (merged into sim-fix).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 20069
 device "My:PC|with a name over thirty characters" hfsplus -18000
