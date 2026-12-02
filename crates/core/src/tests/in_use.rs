@@ -181,3 +181,65 @@ fn in_use_a_file_locked_against_reading_is_listed_then_uploaded() {
     assert!(kinds(&e).is_empty(), "{:?}", kinds(&e));
     assert_converged(&w, &e);
 }
+
+/// The lead's ruling of 2026-12-01 on NTFS: the engine may try to move a
+/// folder that holds a file in use. Hearth renames the synced folder `d`
+/// to `e` while another program holds `d/f.txt` open; NTFS refuses the
+/// folder's rename (a sharing violation). The move waits as 3.10 says for
+/// an item in use: retried with the backoff once, listed `in_use` at the
+/// second refusal, tried again on the slow timer, never forced. The file
+/// in use is never changed, lost or overwritten, and nothing of the
+/// folder is fetched again or removed meanwhile. Once the program lets go,
+/// the slow timer's try moves the folder, with no hint.
+#[test]
+fn in_use_a_folder_holding_an_open_file_waits_to_move_and_is_never_forced() {
+    let (mut w, mut e) = synced(
+        1005,
+        VolumeRules::WINDOWS,
+        &[(&["d", "f.txt"], b"open"), (&["d", "g.txt"], b"g")],
+    );
+    assert!(w.fs.open_files_pin_folders, "NTFS pins a folder");
+    let f_id = w.fs.file_id_at(&["d", "f.txt"]);
+    w.fs.in_use.push(LocalPath::from_strs(&["d", "f.txt"]));
+    w.remote.client_move(&["d"], &["e"]);
+    e.notify(Event::RemoteHint);
+    let refused = calls_until_listed(&mut w, &mut e, "rename_noreplace");
+    assert_eq!(refused, 2, "listed at the second refusal");
+    let reads = w.remote.log.iter().filter(|r| *r == "read").count();
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(kinds(&e), vec![(ProblemKind::InUse, "d".into())]);
+    after_the_slow_timer(&mut w, &mut e);
+    assert!(
+        calls(&w, "rename_noreplace") > refused,
+        "the slow timer tries the move again"
+    );
+    assert_eq!(kinds(&e), vec![(ProblemKind::InUse, "d".into())]);
+    assert_eq!(
+        w.fs.read_file(&["d", "f.txt"]).as_deref(),
+        Some(&b"open"[..])
+    );
+    assert_eq!(
+        w.fs.file_id_at(&["d", "f.txt"]),
+        f_id,
+        "the file in use is the same file"
+    );
+    assert!(
+        !w.fs.exists(&["e"]),
+        "nothing made at the new place meanwhile"
+    );
+    assert_eq!(w.remote.log.iter().filter(|r| *r == "read").count(), reads);
+    let asked = w.remote.busy_requests_since(from);
+    assert!(asked.is_empty(), "nothing sent while it waits: {asked:?}");
+    w.fs.in_use.clear();
+    after_the_slow_timer(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["e", "f.txt"]).as_deref(),
+        Some(&b"open"[..])
+    );
+    assert_eq!(w.fs.file_id_at(&["e", "f.txt"]), f_id, "moved, not copied");
+    assert!(!w.fs.exists(&["d"]));
+    assert!(kinds(&e).is_empty(), "{:?}", kinds(&e));
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"open", b"g"]);
+}

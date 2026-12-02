@@ -425,6 +425,16 @@ impl SqliteStore {
                 "INSERT OR IGNORE INTO mass_counted(mount, side, node) VALUES (?1, ?2, ?3)",
                 params![m.0, side_code(*side), int(n.0, "id")?],
             ),
+            Write::ApproveMassCounted(m, side) => Self::exec(
+                tx,
+                "UPDATE mass_counted SET approved = 1 WHERE mount = ?1 AND side = ?2",
+                params![m.0, side_code(*side)],
+            ),
+            Write::DelApprovedMassCounted(n) => Self::exec(
+                tx,
+                "DELETE FROM mass_counted WHERE node = ?1 AND approved = 1",
+                params![int(n.0, "id")?],
+            ),
             Write::PutSwapMember(m) => {
                 if !Self::exists(tx, "SELECT 1 FROM op WHERE id = ?1", [int(m.op.0, "id")?])? {
                     return constraint(format!("swap member of missing {}", m.op));
@@ -859,7 +869,8 @@ impl Store for SqliteStore {
         let mut st = self
             .conn
             .prepare_cached(
-                "SELECT node FROM mass_counted WHERE mount = ?1 AND side = ?2 ORDER BY node",
+                "SELECT node FROM mass_counted WHERE mount = ?1 AND side = ?2 AND approved = 0 \
+                 ORDER BY node",
             )
             .map_err(sql_err)?;
         let rows = st
