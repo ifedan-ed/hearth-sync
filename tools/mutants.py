@@ -200,8 +200,13 @@ MUTANTS = {
     ),
     "transfer-ignores-places": (
         "a file's transfer goes ahead of a pending batch that gave or took a place the step names (rule 2's place check gone; its nodes still checked)",
-        # No engine test reaches the place check (the lead, 2026-11-29);
-        # world/place-taken/ is written to (REQUIRED).
+        # No engine test reaches the place check (the lead, 2026-11-29).
+        # Met by a power cut at the upload's finish after a restart
+        # (REQUIRED, world/power-cut-at-request/request-22) and by seed 27:
+        # the row at the place is the planner's wait of Hearth's item there,
+        # which the core's witness counts and the world's judge does not
+        # (its recovery does not read a wait), so the catch is the
+        # witness's, I11[Engine] (review 2026-12-01 P6).
         ["I11", "I1", "I2", "I3", "I5"],
         [("crates/core/src/engine/durable.rs",
           "            d.pending_nodes.is_disjoint(&f.nodes) && d.pending_places.is_disjoint(&f.places)",
@@ -256,6 +261,7 @@ REQUIRED = {
     # the file right after its move there (the lead, the same day); the
     # world's I1 sees the edit lost within the step (`written_meanwhile`).
     "local-delete-unchecked": ["races/edit-after-the-move-to-the-temporary-name"],
+    "transfer-ignores-places": ["world/power-cut-at-request/request-22"],
     # Review 2026-12-01 P5 and P6: the reviewer's probes, now in the corpus.
     "r-e2ee-held-below-the-top": [
         "world/e2ee-required/a-refused-folder-moved-below-the-top-syncs",
