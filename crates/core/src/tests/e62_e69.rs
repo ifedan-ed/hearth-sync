@@ -48,7 +48,8 @@ fn e62_scene(seed: u64, first: bool) {
     w.remote
         .faults
         .extend(std::iter::repeat_n(crate::testkit::Fault::LostBefore, 400));
-    w.remote.add_mount("team:1", "team", "team:1", "Team", "ada");
+    w.remote
+        .add_mount("team:1", "team", "team:1", "Team", "ada");
     w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
     w.fs.write(&["Team", "f10.txt"], b"c8");
     e.notify(Event::FolderChanged(LocalPath::root()));
@@ -77,7 +78,10 @@ fn e62_scene(seed: u64, first: bool) {
         .filter(|r| r.as_str() == "make_folder")
         .count();
     assert!(made <= 1, "{:?}", &w.remote.log[before..]);
-    assert_eq!(w.fs.read_file(&["Team", "f10.txt"]).as_deref(), Some(&b"c8"[..]));
+    assert_eq!(
+        w.fs.read_file(&["Team", "f10.txt"]).as_deref(),
+        Some(&b"c8"[..])
+    );
     // The mount's own file is not brought into the person's folder either.
     assert!(!w.fs.exists(&["Team", "theirs.txt"]));
     let l = listed(&e);
@@ -96,7 +100,6 @@ fn e62_a_folder_of_the_persons_own_at_a_mounts_place_is_not_sent_into_it() {
 fn e62_the_same_on_a_first_sync_with_no_database() {
     e62_scene(6202, true);
 }
-
 
 // ----- E68: nothing made in a replaced root becomes a delete -----
 
@@ -125,7 +128,10 @@ fn e68_a_folder_made_on_hearth_while_the_root_was_replaced_is_not_deleted() {
     e.notify(Event::FolderChanged(LocalPath::root()));
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert!(w.remote.id_at(&["f2.txt"]).is_some(), "Hearth keeps the folder");
+    assert!(
+        w.remote.id_at(&["f2.txt"]).is_some(),
+        "Hearth keeps the folder"
+    );
     assert!(w.fs.exists(&["f2.txt"]));
     assert_eq!(w.fs.read_file(&["d", "n.txt"]).as_deref(), Some(&b"n"[..]));
 }
@@ -149,10 +155,21 @@ fn e67_an_edit_and_rename_here_against_a_rename_on_the_web_goes_up_at_hearths_pl
     let before = w.remote.log.len();
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
-    assert_eq!(w.remote.id_at(&["d1", "f7.txt"]), Some(id), "{:?}", &w.remote.log[before..]);
-    assert_eq!(w.remote.read_path(&["d1", "f7.txt"]).as_deref(), Some(&b"c8"[..]));
+    assert_eq!(
+        w.remote.id_at(&["d1", "f7.txt"]),
+        Some(id),
+        "{:?}",
+        &w.remote.log[before..]
+    );
+    assert_eq!(
+        w.remote.read_path(&["d1", "f7.txt"]).as_deref(),
+        Some(&b"c8"[..])
+    );
     assert!(w.remote.read_path(&["d1", "f6.txt"]).is_none());
-    assert_eq!(w.fs.read_file(&["d1", "f7.txt"]).as_deref(), Some(&b"c8"[..]));
+    assert_eq!(
+        w.fs.read_file(&["d1", "f7.txt"]).as_deref(),
+        Some(&b"c8"[..])
+    );
 }
 
 /// The reuse half of the rule for files: the person deletes `a.txt` and
@@ -213,7 +230,10 @@ fn e69_a_deleted_removal_goes_to_the_computers_trash_though_a_copy_holds_it() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert_eq!(in_computers_trash(&w), vec![("a.txt".to_string(), b"c4".to_vec())]);
+    assert_eq!(
+        in_computers_trash(&w),
+        vec![("a.txt".to_string(), b"c4".to_vec())]
+    );
 }
 
 /// The same for a delete on a mount without a trash.
@@ -224,7 +244,10 @@ fn e69_a_delete_on_a_mount_without_trash_goes_to_the_computers_trash_though_a_co
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert_eq!(in_computers_trash(&w), vec![("a.txt".to_string(), b"c4".to_vec())]);
+    assert_eq!(
+        in_computers_trash(&w),
+        vec![("a.txt".to_string(), b"c4".to_vec())]
+    );
 }
 
 /// The same for a replace on a mount without versions.
@@ -235,7 +258,10 @@ fn e69_a_replace_on_a_mount_without_versions_goes_to_the_computers_trash_though_
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"c9"[..]));
-    assert_eq!(in_computers_trash(&w), vec![("a.txt".to_string(), b"c4".to_vec())]);
+    assert_eq!(
+        in_computers_trash(&w),
+        vec![("a.txt".to_string(), b"c4".to_vec())]
+    );
 }
 
 /// E61's own case keeps the exception: a `trashed` removal on a mount with a
@@ -247,7 +273,7 @@ fn e69_a_trashed_removal_whose_content_a_copy_holds_is_still_removed() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert!(!w.fs.exists(&["a.txt"]));
-    assert!(in_computers_trash(&w).is_empty());
+    assert_empty(&in_computers_trash(&w));
 }
 
 // ----- E64: a listing follows its item's place -----
@@ -267,12 +293,17 @@ fn e64_a_name_clash_listing_ends_when_the_web_moves_the_item_away() {
     settle(&mut w, &mut e);
     let l = listed(&e);
     assert!(l.iter().any(|(k, _)| *k == ProblemKind::NameClash), "{l:?}");
-    w.remote.client_move(&["d2", "report.pdf"], &["d9", "COM1", "f14.txt"]);
+    w.remote
+        .client_move(&["d2", "report.pdf"], &["d9", "COM1", "f14.txt"]);
     settle(&mut w, &mut e);
     let l = listed(&e);
-    assert!(!l.iter().any(|(k, _)| *k == ProblemKind::NameClash), "{l:?}");
     assert!(
-        l.iter().any(|(k, p)| *k == ProblemKind::NameNotHoldable && p == "d9/COM1"),
+        !l.iter().any(|(k, _)| *k == ProblemKind::NameClash),
+        "{l:?}"
+    );
+    assert!(
+        l.iter()
+            .any(|(k, p)| *k == ProblemKind::NameNotHoldable && p == "d9/COM1"),
         "{l:?}"
     );
     assert!(w.fs.exists(&["d2", "Report.pdf"]) || w.fs.exists(&["d2", "report.pdf"]));
@@ -288,7 +319,8 @@ fn e64_a_name_clash_listing_ends_when_the_web_moves_the_item_away() {
 /// (`MountRootMissing`), and its deletion is never sent.
 fn e70_scene(seed: u64, perms: u32) {
     let (mut w, mut e) = setup(seed, VolumeRules::WINDOWS);
-    w.remote.add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
     w.remote.mount_mut("team:1").perms = perms;
     w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
     settle(&mut w, &mut e);
@@ -300,16 +332,29 @@ fn e70_scene(seed: u64, perms: u32) {
     e.notify(Event::FolderChanged(LocalPath::root()));
     let before = w.remote.log.len();
     settle(&mut w, &mut e);
-    assert!(w.remote.read_path(&["Team", "f9.txt"]).is_none(), "{:?}", &w.remote.log[before..]);
+    assert!(
+        w.remote.read_path(&["Team", "f9.txt"]).is_none(),
+        "{:?}",
+        &w.remote.log[before..]
+    );
     assert_eq!(
         w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
         Some(&b"theirs"[..]),
         "the deletion is never sent"
     );
-    assert_eq!(w.fs.read_file(&["Team", "f9.txt"]).as_deref(), Some(&b"c14"[..]));
+    assert_eq!(
+        w.fs.read_file(&["Team", "f9.txt"]).as_deref(),
+        Some(&b"c14"[..])
+    );
     let l = listed(&e);
-    assert!(l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())), "{l:?}");
-    assert!(l.iter().any(|(k, _)| *k == ProblemKind::MountRootMissing), "{l:?}");
+    assert!(
+        l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())),
+        "{l:?}"
+    );
+    assert!(
+        l.iter().any(|(k, _)| *k == ProblemKind::MountRootMissing),
+        "{l:?}"
+    );
 }
 
 #[test]
@@ -327,7 +372,8 @@ fn e70_the_same_in_a_read_only_share() {
 /// A device that synced the share `Team` (one file of the share's in it).
 fn synced_share(seed: u64) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
-    w.remote.add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
     w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
     settle(&mut w, &mut e);
     assert!(w.fs.exists(&["Team", "theirs.txt"]));
@@ -347,7 +393,10 @@ fn ruling_a_deleted_mounts_folder_is_not_made_again_and_its_deletion_never_sent(
     w.remote.client_write(&["Team", "new.txt"], b"new");
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&["Team"]), "not made again");
-    assert!(w.remote.read_path(&["Team", "theirs.txt"]).is_some(), "never deleted");
+    assert!(
+        w.remote.read_path(&["Team", "theirs.txt"]).is_some(),
+        "never deleted"
+    );
     assert!(listed(&e).contains(&(ProblemKind::MountRootMissing, "Team".into())));
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
@@ -372,9 +421,14 @@ fn ruling_a_file_at_a_deleted_mounts_place_is_the_persons_also_after_a_restart()
     let before = w.remote.log.len();
     settle(&mut w, &mut e);
     let l = listed(&e);
-    assert!(l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())), "{l:?}");
     assert!(
-        !w.remote.log[before..].iter().any(|r| r.starts_with("create") || r.starts_with("delete")),
+        l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())),
+        "{l:?}"
+    );
+    assert!(
+        !w.remote.log[before..]
+            .iter()
+            .any(|r| r.starts_with("create") || r.starts_with("delete")),
         "{:?}",
         &w.remote.log[before..]
     );
@@ -405,12 +459,21 @@ fn ruling_a_mount_moved_by_hearth_after_its_folder_was_deleted_stays_missing() {
         listed(&e),
         &w.remote.log[w.remote.log.len().saturating_sub(15)..]
     );
-    assert!(w.remote.read_path(&["Team (2)", "theirs.txt"]).is_some(), "never deleted");
+    assert!(
+        w.remote.read_path(&["Team (2)", "theirs.txt"]).is_some(),
+        "never deleted"
+    );
     assert!(w.remote.read_path(&["Team (2)", "p.txt"]).is_none());
     assert!(!w.fs.exists(&["Team (2)"]), "not made");
     let l = listed(&e);
-    assert!(l.contains(&(ProblemKind::MountRootMissing, "Team (2)".into())), "{l:?}");
-    assert!(!l.iter().any(|(k, _)| *k == ProblemKind::MountPlaceTaken), "{l:?}");
+    assert!(
+        l.contains(&(ProblemKind::MountRootMissing, "Team (2)".into())),
+        "{l:?}"
+    );
+    assert!(
+        !l.iter().any(|(k, _)| *k == ProblemKind::MountPlaceTaken),
+        "{l:?}"
+    );
 }
 
 // ----- The lead's ruling of 2026-12-02: a mount's folder moved here -----
@@ -420,8 +483,10 @@ fn writes_since(w: &World, from: usize) -> Vec<String> {
     w.remote.log[from..]
         .iter()
         .filter(|r| {
-            !["hello", "mounts", "tree", "changes", "wait", "ack", "read", "entry"]
-                .contains(&r.as_str())
+            ![
+                "hello", "mounts", "tree", "changes", "wait", "ack", "read", "entry",
+            ]
+            .contains(&r.as_str())
         })
         .cloned()
         .collect()
@@ -438,27 +503,44 @@ fn ruling_a_mounts_folder_renamed_here_stays_and_syncs_through_the_pair() {
     e.notify(Event::FolderChanged(LocalPath::root()));
     let from = w.remote.log.len();
     settle(&mut w, &mut e);
-    assert!(writes_since(&w, from).is_empty(), "{:?}", &w.remote.log[from..]);
+    assert!(
+        writes_since(&w, from).is_empty(),
+        "{:?}",
+        &w.remote.log[from..]
+    );
     assert!(w.fs.exists(&["Mine", "theirs.txt"]) && !w.fs.exists(&["Team"]));
     let l = listed(&e);
     assert_eq!(l, vec![(ProblemKind::Refused, "Mine".into())], "{l:?}");
     let why = e.observe().expect("ok").problems[0].reason.clone();
-    assert!(why.contains("mount_root") && why.contains("other_name"), "{why}");
+    assert!(
+        why.contains("mount_root") && why.contains("other_name"),
+        "{why}"
+    );
     // Both ways, by identity.
     w.remote.client_write(&["Team", "new.txt"], b"from the web");
     w.fs.write(&["Mine", "mine.txt"], b"from here");
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["Mine"])));
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
-    assert_eq!(w.fs.read_file(&["Mine", "new.txt"]).as_deref(), Some(&b"from the web"[..]));
-    assert_eq!(w.remote.read_path(&["Team", "mine.txt"]).as_deref(), Some(&b"from here"[..]));
+    assert_eq!(
+        w.fs.read_file(&["Mine", "new.txt"]).as_deref(),
+        Some(&b"from the web"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Team", "mine.txt"]).as_deref(),
+        Some(&b"from here"[..])
+    );
     assert!(w.remote.read_path(&["Mine", "mine.txt"]).is_none());
     // Back at Hearth's place: nothing sent, the listing ends.
     w.fs.rename(&["Mine"], &["Team"]);
     e.notify(Event::FolderChanged(LocalPath::root()));
     let from = w.remote.log.len();
     settle(&mut w, &mut e);
-    assert!(writes_since(&w, from).is_empty(), "{:?}", &w.remote.log[from..]);
+    assert!(
+        writes_since(&w, from).is_empty(),
+        "{:?}",
+        &w.remote.log[from..]
+    );
     assert_empty(&listed(&e));
     assert_converged(&w, &e);
 }
@@ -476,10 +558,15 @@ fn ruling_a_mounts_folder_moved_into_another_folder_is_still_its_mounts() {
     e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
     let from = w.remote.log.len();
     settle(&mut w, &mut e);
-    assert_eq!(w.remote.read_path(&["Team", "x.txt"]).as_deref(), Some(&b"x"[..]));
+    assert_eq!(
+        w.remote.read_path(&["Team", "x.txt"]).as_deref(),
+        Some(&b"x"[..])
+    );
     assert!(w.remote.read_path(&["d", "Team", "x.txt"]).is_none());
     assert!(
-        !w.remote.log[from..].iter().any(|r| r.starts_with("move") || r.starts_with("delete")),
+        !w.remote.log[from..]
+            .iter()
+            .any(|r| r.starts_with("move") || r.starts_with("delete")),
         "{:?}",
         &w.remote.log[from..]
     );
@@ -520,7 +607,10 @@ fn ruling_an_encrypted_top_folder_at_a_refused_path_is_listed_once_by_its_refusa
     e.notify(Event::WatcherOverflow);
     let from = w.remote.log.len();
     settle(&mut w, &mut e);
-    assert_eq!(listed(&e), vec![(ProblemKind::NameRefused, "Top\\Secret".into())]);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::NameRefused, "Top\\Secret".into())]
+    );
     assert!(
         !w.remote.log[from..].iter().any(|r| r == "make_folder"),
         "held back: {:?}",

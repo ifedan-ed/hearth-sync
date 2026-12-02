@@ -1245,13 +1245,7 @@ impl<S: Store> Engine<S> {
     /// a mount the device has not been told of yet: only the mounts answer
     /// brings a mount (5.2), so it is not taken in here (E62).
     fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
-        if e.parent.is_none()
-            && !self
-                .store
-                .mounts()?
-                .iter()
-                .any(|m| m.root_remote == e.id)
-        {
+        if e.parent.is_none() && !self.store.mounts()?.iter().any(|m| m.root_remote == e.id) {
             return Ok(());
         }
         let mount_id = match self.store.node(n)? {

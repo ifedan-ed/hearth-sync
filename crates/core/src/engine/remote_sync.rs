@@ -438,7 +438,8 @@ impl<S: Store> Engine<S> {
             if path_changed
                 && !old_path.is_empty()
                 && let Some(root) = self.root
-                && let Some(n) = view::local_node_at(&self.store, root, &old_path, &self.cfg.volume)?
+                && let Some(n) =
+                    view::local_node_at(&self.store, root, &old_path, &self.cfg.volume)?
                 && n != row.root_node
             {
                 batch.push(Write::MarkDirty(n));
