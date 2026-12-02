@@ -13407,3 +13407,69 @@ fn seed_7452_a_folder_deleted_before_its_folder_above_is_unseen_alone() {
         all_found(&wrong)
     );
 }
+
+/// Seeds 43047 and 28892 (I10; a stand-in fault of this round's
+/// `listed_once`): under the policy Lap moved the synced `n1` into its
+/// refused `d10` under a name Hearth refuses. The stand-in dropped the
+/// listing inside `d10` but kept Hearth's pointer `other_name` to it.
+/// R-E2EE-MOVE: Hearth's old place "is not listed on its own", the
+/// folder's one listing covers it; the stand-in drops the pointer too.
+/// The companion: the pointer kept is reported.
+const SEED_43047: &str = r#"hearth-sync-scenario 2
+seed 43047
+device "Lap" apfs +0
+---
+web create "n1" c1
+admin e2ee-required on
+"Lap" mkdir "d10"
+"Lap" rename "n1" "d10/\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+settle
+"#;
+
+#[test]
+fn seed_43047_a_pointer_into_a_folder_listed_once_is_not_kept() {
+    passes_text(SEED_43047);
+    let wrong = last_settled_changed(&Scenario::parse(SEED_43047).expect("the scenario"), |s| {
+        s.devices.get_mut("Lap").expect("device").listed.insert(
+            hearth_sync_model::trace::ListedAt::Hearth("n1".into()),
+            "other_name:d10/\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".into(),
+        );
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// Seed 29936 (I8; a stand-in fault of this round's
+/// `let_go_of_departed_moved`): Desk's root was replaced after `Club`
+/// left, and came back; the stand-in brought back the listing but not
+/// which folder the share left, so the person's next act ended the
+/// listing. The replaced disk now keeps its departed folders. The
+/// companion: the listing gone is reported.
+const SEED_29936: &str = r#"hearth-sync-scenario 2
+seed 29936
+device "Desk" ntfs +3600
+mount "Club" trash=no versions=yes perms=1 at-start=yes kind=share
+---
+web mkdir "d3"
+admin share-leave "Club"
+fault "Desk" root-replaced
+fault "Desk" root-back
+"Desk" create "d3/n2" c16
+settle
+"#;
+
+#[test]
+fn seed_29936_a_departed_folder_comes_back_with_its_root() {
+    passes_text(SEED_29936);
+    let wrong = last_settled_changed(&Scenario::parse(SEED_29936).expect("the scenario"), |s| {
+        s.devices.get_mut("Desk").expect("device").listed.clear();
+    });
+    assert!(
+        reported(&wrong, Guarantee::I8, "(or the item listed)"),
+        "{}",
+        all_found(&wrong)
+    );
+}
