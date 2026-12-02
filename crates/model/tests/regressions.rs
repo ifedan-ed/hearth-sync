@@ -13916,3 +13916,72 @@ fn seed_38558_a_refused_folder_at_a_returning_mounts_place() {
 fn seed_35929_a_mount_folder_made_a_file_is_never_sent() {
     passes_text(SEED_35929);
 }
+
+/// The scenario of the lead's ruling MR1 (2026-12-02; the simulator's
+/// crates/sim/scenarios/rulings/r1-a-file-replaced-then-removed-counts-once.txt,
+/// quick seed 20119's shrunk variant): Lap holds 60 synced files; the web
+/// edits `f0.txt` to `f29.txt`, which Lap replaces, then deletes the same
+/// 30, which Lap removes. With `deleted_from` 30 the deletes are of the
+/// other 30 files instead (the companion).
+fn mr1_scenario(deleted_from: usize) -> String {
+    let mut text = String::from("hearth-sync-scenario 2\nseed 0\ndevice \"Lap\" ext4 +0\n---\n");
+    for i in 0..60 {
+        writeln!(text, "web create \"f{i}.txt\" c{}", i % 9 + 1).expect("text");
+    }
+    text.push_str("settle\n");
+    for i in 0..30 {
+        writeln!(text, "web edit \"f{i}.txt\" c{}", 10 + (i + 3) % 9).expect("text");
+    }
+    text.push_str("settle\n");
+    for i in deleted_from..deleted_from + 30 {
+        writeln!(text, "web delete \"f{i}.txt\"").expect("text");
+    }
+    text.push_str("settle\n");
+    text
+}
+
+/// MR1 (the lead, 2026-12-02): "Count each file once: a file that is
+/// replaced and then removed is one file toward 'more than 50 files' and
+/// toward the quarter-of-synced bound, not two." Thirty files changed on
+/// Lap: no pause is due, none is asked for, and a run without the guard
+/// at all is not reported. The checker and the stand-in both counted 60.
+#[test]
+fn mr1_a_file_replaced_then_removed_counts_once() {
+    let text = mr1_scenario(0);
+    passes_text(&text);
+    let sc = Scenario::parse(&text).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .all(|s| s.after.devices["Lap"].paused.is_none()),
+        "no pause"
+    );
+    let unguarded = run(&sc, Mutant::NoMassGuard);
+    assert!(
+        !reported(&unguarded, Guarantee::MassChange, "a pause before deleting"),
+        "{}",
+        all_found(&unguarded)
+    );
+}
+
+/// MR1's companion: thirty files replaced and thirty others removed are
+/// sixty files, past both thresholds: the run without the guard is
+/// reported, and the stand-in pauses.
+#[test]
+fn mr1_companion_sixty_different_files_need_a_pause() {
+    let sc = Scenario::parse(&mr1_scenario(30)).expect("the scenario");
+    let unguarded = run(&sc, Mutant::NoMassGuard);
+    assert!(
+        reported(&unguarded, Guarantee::MassChange, "a pause before deleting"),
+        "{}",
+        all_found(&unguarded)
+    );
+    let t = run(&sc, Mutant::None);
+    assert!(
+        t.steps
+            .iter()
+            .any(|s| s.after.devices["Lap"].paused.as_deref() == Some("mass_change")),
+        "a pause"
+    );
+}

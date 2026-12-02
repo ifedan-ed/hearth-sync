@@ -1216,9 +1216,7 @@ impl World {
     fn named(&self, approval: &MassApproval, approved: &MassCounts) -> Vec<(bool, String)> {
         let mut total = approval.counted_before.clone();
         for counts in [&approval.approved, approved] {
-            for (key, n) in counts {
-                *total.entry(key.clone()).or_insert(0) += n;
-            }
+            add_mass(&mut total, counts);
         }
         self.past_thresholds(&approval.base, &total)
     }
@@ -3866,11 +3864,12 @@ impl World {
                 !taken.contains(loss) && approved_loss(shown, now, &a.watch, &moves, loss)
             });
             let key = (loss.side == "hearth", loss.mount.clone());
+            let file = hearth_sync_model::tree::nfc_path(&loss.path);
             if is_approved {
                 taken.insert(loss.clone());
-                *approved.entry(key).or_insert(0) += 1;
+                approved.entry(key).or_default().insert(file);
             } else {
-                *afresh.entry(key).or_insert(0) += 1;
+                afresh.entry(key).or_default().insert(file);
             }
         }
         (approved, afresh)
@@ -3880,24 +3879,21 @@ impl World {
     /// guard's thresholds (3.11: above 50 and above a quarter of the
     /// mount's files in the synced tree `base`), with the checker's own
     /// settings (`CheckConfig::plan_defaults`, the review's note 19).
-    fn past_thresholds(
-        &self,
-        base: &IdTree,
-        counted: &BTreeMap<(bool, String), usize>,
-    ) -> Vec<(bool, String)> {
+    fn past_thresholds(&self, base: &IdTree, counted: &MassCounts) -> Vec<(bool, String)> {
         let cfg = CheckConfig::plan_defaults();
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
         let synced = base.to_paths();
         counted
             .iter()
-            .filter(|((_, m), n)| {
+            .filter(|((_, m), files)| {
+                let n = files.len();
                 let total = synced
                     .entries
                     .iter()
                     .filter(|(p, k)| !k.is_folder() && mount(p) == *m)
                     .count()
                     .max(1);
-                **n > cfg.mass_files && **n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
+                n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0
             })
             .map(|(key, _)| key.clone())
             .collect()
@@ -3917,21 +3913,23 @@ impl World {
             return false;
         }
         if self.mutant == Mutant::PausesWithoutCause {
-            return afresh.values().any(|n| *n > 0);
+            return afresh.values().any(|files| !files.is_empty());
         }
         let Some(approval) = &dev.mass.approval else {
-            let mut total = dev.mass.counted.clone();
-            for (key, n) in afresh {
+            let mut standing = dev.mass.counted.clone();
+            for key in afresh.keys() {
                 if self.quiet_day_since(dev, key, self.time) {
-                    total.remove(key);
+                    standing.remove(key);
                 }
-                *total.entry(key.clone()).or_insert(0) += n;
             }
-            // Only a count the plan adds to can be what this plan crosses.
+            let mut total = standing.clone();
+            add_mass(&mut total, afresh);
+            // Only a count the plan adds to can be what this plan crosses
+            // (a file already counted adds nothing: MR1).
             return self
                 .past_thresholds(&dev.base, &total)
                 .iter()
-                .any(|key| afresh.get(key).is_some_and(|n| *n > 0));
+                .any(|key| mass_len(&total, key) > mass_len(&standing, key));
         };
         // (The mutant takes a confirmation as a standing answer: whatever
         // its engine does while it runs goes unasked.)
@@ -3945,7 +3943,7 @@ impl World {
         // Only a count the plan adds to can be what this plan crosses.
         self.past_thresholds(&dev.base, &with)
             .iter()
-            .any(|key| with.get(key) > without.get(key))
+            .any(|key| mass_len(&with, key) > mass_len(&without, key))
     }
 
     /// Whether a quiet day has passed on the device by Hearth's clock
@@ -4017,10 +4015,7 @@ impl World {
                 .map(|(loss, _)| (loss.side == "hearth", loss.mount.clone()))
                 .filter(|key| dev.mass.approval.is_none() && self.quiet_day_since(dev, key, now))
                 .collect();
-            if quiet
-                .iter()
-                .any(|key| dev.mass.counted.get(key).is_some_and(|n| *n > 0))
-            {
+            if quiet.iter().any(|key| mass_len(&dev.mass.counted, key) > 0) {
                 self.cells
                     .insert("rule:R1 a quiet day ends the count".into());
             }
@@ -4031,6 +4026,7 @@ impl World {
                 for (loss, approved) in losses {
                     let key = (loss.side == "hearth", loss.mount.clone());
                     d.mass.last_change.insert(key.clone(), now);
+                    let file = hearth_sync_model::tree::nfc_path(&loss.path);
                     let counted = match &mut d.mass.approval {
                         Some(a) if approved => {
                             a.taken.insert(loss);
@@ -4039,7 +4035,7 @@ impl World {
                         Some(a) => &mut a.afresh,
                         None => &mut d.mass.counted,
                     };
-                    *counted.entry(key).or_insert(0) += 1;
+                    counted.entry(key).or_default().insert(file);
                 }
             }
         }
@@ -5434,9 +5430,25 @@ fn moved_shape(now: &IdTree, outcome: &IdTree) -> IdTree {
     kept
 }
 
-/// A count of files deleted or overwritten per side (`true`: Hearth) and
-/// mount.
-type MassCounts = BTreeMap<(bool, String), usize>;
+/// The files deleted or overwritten per side (`true`: Hearth) and mount,
+/// each once by its path in NFC (the lead's MR1, 2026-12-02: a file
+/// replaced and later removed is one file of the count).
+type MassCounts = BTreeMap<(bool, String), BTreeSet<String>>;
+
+/// Adds every file of `more` to `counts`.
+fn add_mass(counts: &mut MassCounts, more: &MassCounts) {
+    for (key, files) in more {
+        counts
+            .entry(key.clone())
+            .or_default()
+            .extend(files.iter().cloned());
+    }
+}
+
+/// How many files `counts` holds at `key`.
+fn mass_len(counts: &MassCounts, key: &(bool, String)) -> usize {
+    counts.get(key).map_or(0, BTreeSet::len)
+}
 
 /// Moves on a disk, each `(from, to)`, in the order made.
 type DiskMoves = Vec<(String, String)>;
@@ -5495,16 +5507,16 @@ impl MassApproval {
     ) -> MassCounts {
         let mut out = MassCounts::new();
         for counts in [&self.counted_before, &self.approved, approved] {
-            for (key, n) in counts {
+            for (key, files) in counts {
                 if !named.contains(key) {
-                    *out.entry(key.clone()).or_insert(0) += n;
+                    out.entry(key.clone())
+                        .or_default()
+                        .extend(files.iter().cloned());
                 }
             }
         }
         for counts in [&self.afresh, afresh] {
-            for (key, n) in counts {
-                *out.entry(key.clone()).or_insert(0) += n;
-            }
+            add_mass(&mut out, counts);
         }
         out
     }

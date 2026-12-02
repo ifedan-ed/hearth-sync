@@ -1112,6 +1112,28 @@ move into a home folder with an edit and a new file inside; a move back;
 the mount leaving while moved), `seed_35929_*`; seed 22635's regression
 holds by it unchanged.
 
+### MR1, R1 counts each file once (2026-12-02; the simulator's quick seed 20119)
+
+The lead: "Count each file once: a file that is replaced and then
+removed is one file toward 'more than 50 files' and toward the
+quarter-of-synced bound, not two. E31 counts a file once too." And:
+"after a confirmed pause, removals of files confirmed only as replaced
+are a new change and count afresh (MQ12: an approval covers exactly the
+plan shown)." Count by item, since a replace changes the file id.
+
+Built in `check/guard.rs` and the stand-in alike: a count holds the
+files it counted, each once by its path in NFC (`Counted`,
+`MassCounts`), not a number; a plan crosses only where it adds a file
+not counted yet. An approved replace and a later removal of the same
+file sort as before (`approved_loss`: the removal's content is not what
+the pause showed, so it counts afresh), and the file is one in the
+count either way. Regressions `mr1_a_file_replaced_then_removed_counts_once`
+(the simulator's scenario
+crates/sim/scenarios/rulings/r1-a-file-replaced-then-removed-counts-once.txt,
+built by `mr1_scenario`; no pause, and a run without the guard not
+reported) and its companion (thirty replaced and thirty other files
+removed: sixty, reported without the guard, and the stand-in pauses).
+
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 
 Each with its seed and regression in tests/regressions.rs; each that
