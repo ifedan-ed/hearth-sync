@@ -84,7 +84,9 @@ Engine:
   ruling MQ12: items whose place a person changed after the confirmation
   count afresh (both judges). Quick 20119;
   `seeds/e59-removals-after-a-confirmed-mass-replace-are-not-counted-afresh`
-  (not shrunk: the shrinker's candidate changed the cause).
+  (not shrunk: the shrinker's candidate changed the cause). Rechecked
+  with R1 counting each file once (the lead's ruling, 2026-12-02): 51
+  distinct files of 65 still go with no pause; the engine's.
 - E60: the disk denies a folder, the person saves a file in it, and the
   web adds a file elsewhere; once the permission is back the device never
   reads the folder again, and the file is neither on Hearth nor listed.
@@ -101,6 +103,15 @@ Engine:
   (listed).
 
 Model (sent to the lead for the model's author):
+
+- MR1 (`rulings/r1-a-file-replaced-then-removed-counts-once`, listed):
+  the lead's ruling of 2026-12-02 on R1's count: a file the device
+  replaced and later removed is one file of the count, not two. Lap holds
+  60 files; the web edits 30, then deletes the same 30: thirty files
+  changed, no pause due. The model counts 51 and asks for one. The
+  world's judge counted the same way (by file id, which a replace
+  changes) and now counts by the item (seen first in quick 20119's
+  shrunk form).
 
 - `seeds/m-a-folder-move-refused-for-a-lock-below-listed-locked-called-untrue`
   (quick 20055): Hearth refuses a folder's move 423 for a locked file

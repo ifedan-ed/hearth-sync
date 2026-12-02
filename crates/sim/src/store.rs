@@ -129,7 +129,7 @@ impl BoundaryWatch {
             .pending
             .as_ref()
             .and_then(|p| p.disk_depends(call.paths, call.changes, key));
-        self.judged(allowed, depends, what);
+        self.judged(allowed, depends.as_deref(), what);
     }
 
     /// One request of the engine to Hearth: `call` as the witness takes
@@ -160,7 +160,7 @@ impl BoundaryWatch {
                 mine.above,
             )
         });
-        self.judged(allowed, depends, what);
+        self.judged(allowed, depends.as_deref(), what);
     }
 
     /// Records the two verdicts on one call: a breach for each judge that
@@ -168,7 +168,7 @@ impl BoundaryWatch {
     fn judged(
         &self,
         witness_allows: bool,
-        world_finds: Option<String>,
+        world_finds: Option<&str>,
         what: impl FnOnce() -> String,
     ) {
         if witness_allows && world_finds.is_none() {
@@ -181,7 +181,7 @@ impl BoundaryWatch {
                 "{what} while a batch it may depend on was not yet durable (the durability boundary, by the core's witness)"
             ));
         }
-        if let Some(row) = &world_finds {
+        if let Some(row) = world_finds {
             st.found.world.push(format!(
                 "{what} while a row its recovery depends on was not yet durable ({row}; the durability boundary, by the world's judge)"
             ));

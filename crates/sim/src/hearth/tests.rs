@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    Change, E2eePolicy, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition, MoveRequest,
-    RemoteError, UploadStart, UploadState, UploadTarget,
+    Change, E2eePolicy, ErrorCode, FileCondition, FinishAnswer, GoneReason, MoveCondition,
+    MoveRequest, RemoteError, UploadStart, UploadState, UploadTarget,
 };
 
 use super::{Answer, Caller, GUARD_PERIOD_US, Hearth, Refusal, Request, Service, rid};
@@ -2034,11 +2034,7 @@ fn c2_a_restore_onto_a_mounts_name_takes_its_restored_name() {
     let minute = super::write::minute_text(h.time.now_us());
     let team_back = format!("Team (restored {minute})");
     assert!(h.web_restore("Team"));
-    assert_eq!(
-        h.at_path(&team_back),
-        Some(id),
-        "the same id, renamed"
-    );
+    assert_eq!(h.at_path(&team_back), Some(id), "the same id, renamed");
     assert_eq!(
         h.content_at(&format!("{team_back}/mine.txt")).as_deref(),
         Some(&b"m"[..])
@@ -2050,10 +2046,19 @@ fn c2_a_restore_onto_a_mounts_name_takes_its_restored_name() {
     );
     // The forms of (r)'s examples.
     let at = |n: &str, k: Kind| h.restored_name(k, n);
-    assert_eq!(at("Notes.txt", Kind::File), format!("Notes (restored {minute}).txt"));
-    assert_eq!(at("a.tar.gz", Kind::File), format!("a.tar (restored {minute}).gz"));
+    assert_eq!(
+        at("Notes.txt", Kind::File),
+        format!("Notes (restored {minute}).txt")
+    );
+    assert_eq!(
+        at("a.tar.gz", Kind::File),
+        format!("a.tar (restored {minute}).gz")
+    );
     assert_eq!(at(".env", Kind::File), format!(".env (restored {minute})"));
-    assert_eq!(at("Team.d", Kind::Folder), format!("Team.d (restored {minute})"));
+    assert_eq!(
+        at("Team.d", Kind::Folder),
+        format!("Team.d (restored {minute})")
+    );
     // A name an entry holds gives the restored name; a second restore of
     // the same name within the minute finds that held too: refused,
     // nothing changed.
@@ -2077,8 +2082,14 @@ fn c2_a_restore_onto_a_mounts_name_takes_its_restored_name() {
 fn the_restore_minute_is_written_as_the_contract_says() {
     assert_eq!(super::write::minute_text(0), "1970-01-01 00.00");
     // 2026-11-29 14:05:59 UTC.
-    assert_eq!(super::write::minute_text(1_795_961_159_000_000), "2026-11-29 14.05");
-    assert_eq!(super::write::minute_text(951_825_600_000_000), "2000-02-29 12.00");
+    assert_eq!(
+        super::write::minute_text(1_795_961_159_000_000),
+        "2026-11-29 14.05"
+    );
+    assert_eq!(
+        super::write::minute_text(951_825_600_000_000),
+        "2000-02-29 12.00"
+    );
 }
 
 /// A mount found on a home entry's name (data made before changelog (o):
@@ -2242,7 +2253,12 @@ fn a_replacing_move_onto_a_mounts_top_is_mount_root_and_onto_a_file_takes_its_pl
     // 409 `exists` naming the mount's root, not 412 (review P10).
     let b_id = id_at(&h, "b.txt");
     assert_eq!(
-        exists_entry(h.move_replacing(&a, &team_req, &b_id, &FileCondition::IfHash(Hash::of(b"b")))),
+        exists_entry(h.move_replacing(
+            &a,
+            &team_req,
+            &b_id,
+            &FileCondition::IfHash(Hash::of(b"b"))
+        )),
         team,
         "replace onto a mount's name"
     );
@@ -2318,7 +2334,10 @@ fn the_default_policy_refuses_nothing_and_is_one_item() {
     let mut h = hearth();
     let at_home = cursor(&h, &home());
     assert!(h.set_e2ee_policy(E2eePolicy::Default));
-    assert!(!h.set_e2ee_policy(E2eePolicy::Default), "the same value makes none");
+    assert!(
+        !h.set_e2ee_policy(E2eePolicy::Default),
+        "the same value makes none"
+    );
     assert!(!h.e2ee_required());
     assert!(h.web_mkdir("Plain"), "default refuses no plain folder");
     assert!(h.set_e2ee_required(true));
