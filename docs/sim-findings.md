@@ -25,6 +25,145 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## On sim-fix 7cac721 and after (model-fix 98177ec, core-fix 41f686c)
+
+The lead's rulings of 2026-12-02 on a mount's folder removed or moved on
+the device (docs/model-needs.md, `mount_root_missing` and `mount_root`),
+in the simulator:
+
+- The adapter gives the engine's `MountRootMissing` as
+  `mount_root_missing` on Hearth's side, at the mount root's place on
+  Hearth wherever Hearth moved the mount; a listing whose reason begins
+  with the word `mount_root` is `mount_root`, and its device end
+  `other_name:<Hearth's place>` by the ordinary rule of one item under
+  two paths. The engine has no `mount_root` listing yet.
+- The world's judge of `MountRootMissing` is by the mount's identity: true
+  only of a present mount whose folder (one the device knows as the
+  mount's, not a folder of the person's own at its place) the device's
+  person deleted or made a file since the device's history began, at
+  wherever Hearth has the mount now; what the person puts at the place
+  since ends nothing (`judge::tests::mount_root_missing_is_true_only_of_a_folder_the_person_removed`).
+- The world's I3: a request Hearth refuses 403 `mount_root` (a delete,
+  move or replace of a mount's root) is a finding whatever the answer,
+  and so is any removal, by a device's request, of content inside a mount
+  whose folder that device's person removed ("a person cannot empty
+  someone else's share by deleting its folder").
+- `rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent`
+  passes every judge (the listing follows an `admin mount-move`).
+- R-MOUNT-ROOT (`rulings/mount-root-a-moved-shares-folder-is-never-sent`,
+  listed): the person renames a synced share's folder Team to Ours; the
+  device moves it back to Team at the next settled point (the world's I8,
+  a person's move undone), where the ruling keeps it where the person put
+  it, the device's end of a pair, and lists Hearth's root `mount_root`.
+  The engine's draft is not merged yet.
+- E62's three quick seeds and its archived seed now also fail the
+  model's I10 (the mount whose folder the person deleted is not listed
+  `mount_root_missing`), and seeds 31 and 159 its I1: the device deletes
+  on Hearth, in a share without trash or versions, a file of the mount
+  whose folder its person deleted, then uploads the person's new folder
+  into the mount. One cause, E62's: the folder the person made at the
+  mount's place is taken for the mount's. E62's description corrected:
+  Lap synced Team first, then went offline, and its person deleted Team
+  and made a new folder there.
+- Fixed on core-fix and off the lists: E10 (baa8ec9), E54 and E55
+  (b144a68), their seeds marked fixed; MR1 on model-fix b8296ea.
+
+## Fresh seeds 20400 to 20799 on sim-fix c176228 (review 2026-12-01 P1)
+
+Quick 20400 to 20799 on c176228 (core-fix b0e8897, model-fix 7c9d85e):
+26 of 400 failed, every one classed by three helpers and sent to the
+lead as found; their seeds are archived in crates/sim/seeds/ and listed
+for the range in crates/sim/quick-expected-20400.txt.
+
+Engine:
+
+- E63 (quick 20467): an NTFS device edits a file and moves it; the web
+  edits it and renames it to `CON`, which NTFS cannot hold; the folder is
+  then renamed and deleted on Hearth. The device keeps its own edit,
+  which is nowhere else, listed `name_not_holdable`, and never uploads it.
+- E64 (quick 20483): on FAT a `name_clash` listing stays on the web's
+  file after the web moves it to a place where nothing shares its name.
+- E65 (quick 20511): a download whose read-back returns other bytes once,
+  then the device's clock set back three years: the device goes quiet
+  with the old content, unlisted.
+- E66 (quick 20539): after a restore brings back a read-only share whose
+  file the person edited while it was gone, Hearth's file is never
+  downloaded and is not listed.
+- E67 (quick 20475): a file edited and renamed on a device while the web
+  renames it goes up as a new file at the device's name and Hearth's
+  entry at the web's name is deleted, where the plan puts the edit at
+  Hearth's place.
+- E68 (quick 20445): a folder made on Hearth and taken in while the root
+  was replaced unnoticed is deleted on Hearth when the real root returns.
+- E69 (quick 20634): a remote mount's file renamed on the far side is
+  taken off the device without the computer's trash when the web had
+  copied it to an ignored name.
+- E70 (quick 20645, 20633): the device synced a share's folder; its person
+  deletes it and makes a new folder there with a file; the file goes up
+  into the share (or, read-only, is listed `read_only_create`), and the
+  folder is never listed `mount_place_taken`. The same shape as E62's
+  archived seed (whose description is corrected above); one cause is
+  likely.
+- E71 (quick 20575): a folder moved into another and deleted, then Hearth
+  restored before anything was sent: the device makes the folder on
+  Hearth at its new place, which it never holds.
+- E72 (quick 20530): a folder kept on a device for a denied item
+  (`holds_listed`) is never joined with the folder another device makes
+  at its name on Hearth, which is listed `name_clash`.
+- E73 (quick 20701): a file deleted and made again at a name a swap of
+  names had filled, after the change cursor expired, is listed
+  `name_clash` and never sent.
+- E74 (quick 20671): an upload whose finish answered 202 is aborted when
+  the person edits again; Hearth makes the file visible meanwhile; the
+  device takes its own upload for someone else's change and keeps the
+  new edit only as a conflict copy.
+- E62: quick 20471. E54: quick 20576 (fixed on core-fix since).
+
+Model: `seeds/m-a-file-replaced-twice-is-counted-twice-for-the-mass-pause`
+(quick 20619): MR1's kind, a file replaced twice counted twice.
+
+The simulator's own, fixed (each with its regression scenario or unit
+test):
+
+- quick 20437: the judge of a folder's delete (plan 3.5 F) looked only at
+  the listings of the settled point; the second of a name clash, listed
+  when the person deleted the folder, stays on Hearth by R21 part 3 even
+  once the clash has passed (`Witness::unsynced_below_taken`,
+  `regressions/sim-a-folder-delete-keeps-what-the-device-did-not-sync`).
+- quick 20530: R44's `holds_listed` was called untrue wherever Hearth had
+  anything at the folder's name; only a folder there makes it untrue
+  (`regressions/sim-a-folder-kept-for-a-listed-item-beside-a-file-at-its-name`).
+- quick 20668: the R52 judge of outside storage took a home file the
+  person moved into an external mount for the storage's item before the
+  move was carried across (9.5)
+  (`regressions/sim-a-file-moved-into-an-outside-mount-is-homes-until-sent`).
+- quick 20691: a web retype was a delete and a make; under the encryption
+  policy the make was refused after the delete, and the act counted as
+  not carried out (`Hearth::web_retype`, all or nothing;
+  `hearth::tests::a_web_retype_refused_halfway_changes_nothing`).
+- quick 20698 (an I7 hang): a power cut while the root was replaced
+  counted every number of the put-aside real volume free; back in place,
+  a new file took the number of `.hearthsync` itself and the marker was
+  gone. A volume that is away keeps its numbers
+  (`regressions/sim-a-power-cut-while-the-root-is-away-keeps-its-numbers`).
+- quick 20747: a child deleted and then its folder renamed; the engine
+  moves the folder on Hearth and deletes the child at the new place,
+  which the world's rule after E33 knew only at the old place
+  (`Witness::person_moved`,
+  `regressions/sim-a-delete-follows-the-folder-moved-after-it`).
+- quick 20720: a folder holding only the person's own file at an engine
+  name is rightly `kept_for_ignored` (R21 part 1, MQ5); the judge looked
+  only at the person's view, which leaves engine names out
+  (`regressions/sim-a-persons-engine-name-keeps-its-folder`).
+- quick 20755: after a lost database, a delete before the new engine has
+  paired the item is no delete (I12, R22); the judge kept the old settled
+  entries as the base (`base_lost` clears them;
+  `regressions/sim-a-delete-before-the-new-base-is-no-delete`).
+- quick 20750: entries inside an outside mount the device had not allowed
+  at the settled point are not its base
+  (`regressions/sim-a-mount-allowed-since-the-settled-point-is-no-base`).
+- E10 also quick 20730; E54 also quick 20776.
+
 ## Fresh seeds on sim-fix 2f0eff8 (review 2026-12-01 P1)
 
 Seeds the branch was never run on: quick 20000 to 20399 (31 of 400
@@ -113,9 +252,9 @@ Engine:
   (listed).
 
 - E62 (found on c176228 by the quick set 0 to 199, whose seeds the
-  generator's changes of this sitting moved): a device that never saw a
-  team folder (offline from its start) holds a folder of its person's
-  own at the mount's place, with a file in it; once online it uploads
+  generator's changes of this sitting moved): a device that synced a
+  team folder goes offline; its person deletes the folder and makes a
+  folder of their own at the mount's place, with a file in it; once online it uploads
   the file into the mount, where the lead's ruling on E49 leaves such a
   folder untouched and lists it `mount_place_taken`. The model's I3, and
   the world's I10 since its own rule on a mount's place
@@ -126,7 +265,8 @@ Engine:
 
 Model (sent to the lead for the model's author):
 
-- MR1 (`rulings/r1-a-file-replaced-then-removed-counts-once`, listed):
+- MR1 (`rulings/r1-a-file-replaced-then-removed-counts-once`; fixed on
+  model-fix b8296ea, passes on sim-fix 7cac721 and off the list):
   the lead's ruling of 2026-12-02 on R1's count: a file the device
   replaced and later removed is one file of the count, not two. Lap holds
   60 files; the web edits 30, then deletes the same 30: thirty files

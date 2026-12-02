@@ -2143,6 +2143,35 @@ fn e2ee_required_refuses_only_a_plain_folder_in_homes_root() {
     assert!(h.make_folder(&root, "Secret").is_ok(), "the policy lifted");
 }
 
+/// The web's retype is all or nothing: where the folder it would make is
+/// refused (contract (p), home's root under an "end-to-end required"
+/// policy), the file stays as it was, not deleted with the act counted as
+/// not carried out (quick 20691 on c176228). Allowed, both halves happen.
+#[test]
+fn a_web_retype_refused_halfway_changes_nothing() {
+    let mut h = hearth();
+    assert!(h.web_write("f.txt", b"kept".to_vec(), true));
+    assert!(h.web_mkdir("Old"));
+    assert!(h.web_write("Old/g.txt", b"inner".to_vec(), true));
+    assert!(h.set_e2ee_required(true));
+    let tag = h.tag();
+    assert!(!h.web_retype("f.txt", Vec::new()), "a plain folder refused");
+    assert_eq!(h.content_at("f.txt"), Some(b"kept".to_vec()), "not deleted");
+    assert_eq!(h.tag(), tag, "nothing changed");
+    assert!(
+        h.web_retype("Old/g.txt", Vec::new()),
+        "inside another folder"
+    );
+    assert!(h.at_path("Old/g.txt").is_some() && h.content_at("Old/g.txt").is_none());
+    assert!(h.web_retype("Old/g.txt", b"a file".to_vec()), "and back");
+    assert_eq!(h.content_at("Old/g.txt"), Some(b"a file".to_vec()));
+    assert!(
+        !h.web_retype("Team", Vec::new()),
+        "a mount's top is never deleted"
+    );
+    assert!(h.at_path("Team").is_some());
+}
+
 /// The lead's ruling Q3: where a share left from stays a departed mount's
 /// place after the share comes back at another one (home took the name
 /// meanwhile), and the new place is not.

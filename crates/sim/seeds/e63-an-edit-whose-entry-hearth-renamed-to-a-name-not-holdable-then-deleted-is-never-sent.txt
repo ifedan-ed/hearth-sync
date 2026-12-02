@@ -1,0 +1,72 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20467, shrunk 103 -> 62 ops), as E63: Phone-1 (NTFS) edits f4.txt and moves it to d2/f10.txt; the web edits the same file and renames it to d2/CON, which NTFS cannot hold, so Phone-1's move is refused 412; Phone-1 renames d2 to d11 and Desk deletes the folder on Hearth. Hearth no longer has the entry, yet Phone-1 keeps d11/f10.txt (its own edit, c13, on no other device or Hearth) listed name_not_holdable ("Hearth calls it CON") and d11 holds_listed, and never uploads it (both judges; the model: the edit wins, row B).
+# outcome: I10[World]+I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"d11/f10.txt"
+# detail: listed NameNotHoldable, which is not so: this volume can hold the name, and it is not one of the engine's own
+# status: open
+hearth-sync-scenario 2
+seed 20467
+device "Lap" hfsplus +46800
+device "Desk" apfs +19800
+device "Phone-1" ntfs +3600
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "d2/f3.txt" c1
+web create "f4.txt" c2
+web create "d1/f5.txt" c3
+web create "f6.txt" c4
+web create "d2/f7.txt" c5
+settle
+fault "Desk" offline
+"Phone-1" rename "d2/f3.txt" "d2/swap-c6"
+"Phone-1" rename "d2/f7.txt" "d2/f3.txt"
+"Phone-1" rename "d2/swap-c6" "d2/f7.txt"
+fault "Phone-1" online
+admin cursor-expire
+"Phone-1" delete "d2/f7.txt"
+"Desk" edit "f4.txt" c7
+"Phone-1" edit "f4.txt" c8
+web edit "f4.txt" c9
+web create "f8.txt" c10
+fault "Desk" disk-full 8
+"Lap" create "f9.txt" c11
+admin empty-trash
+fault "Desk" online
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+web mkdir "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Phone-1" network-change
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+wait 3600
+"Lap" edit "d2/f3.txt" c12
+"Phone-1" edit "f4.txt" c13
+"Phone-1" rename "f4.txt" "d2/f10.txt"
+web edit "f4.txt" c14
+web rename "f4.txt" "d2/CON"
+"Phone-1" rename "d2" "d11"
+"Desk" delete "d2"

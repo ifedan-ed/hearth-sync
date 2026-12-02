@@ -92,11 +92,17 @@ MUTANTS = {
     "no-root-guard": (
         "as missing-root-as-empty, and the check of the root's marker and volume always says the root is ours",
         # Caught by I6 alone (review N34): the root scenarios make the
-        # engine read the root while it is gone.
+        # engine read the root while it is gone. The volume is asked
+        # through `outside_to_read_root`, as the real check asks it: asked
+        # straight from `env`, the mutant itself called the disk with
+        # batches not yet durable, and the core's witness stopped every
+        # run whose first step after a settled point checked the root
+        # (I11[Engine]) before the defect could show (sim author 12,
+        # 2026-12-02: the reason it had one catcher).
         ["I6"],
         [ROOT_AS_EMPTY,
          (STARTUP, "    pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {\n",
-                   "    pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {\n        if env.fs.volume().is_ok() || env.fs.volume().is_err() {\n            return Ok(true);\n        }\n")],
+                   "    pub(super) fn root_is_ours(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {\n        if self.outside_to_read_root(env)?.fs.volume().is_ok() || env.fs.volume().is_err() {\n            return Ok(true);\n        }\n")],
     ),
     "blind-retry-after-412": (
         "a replace refused 412 is sent again at once with the etag the refusal carried (R27)",
@@ -257,6 +263,10 @@ REQUIRED = {
     # lead, after the runs on 7b2a348 and 3bf969e): the world's I6 sees the
     # engine take everything for gone at that step.
     "missing-root-as-empty": ["world/root-vanishes-during-a-scan"],
+    # The root check that says a replaced root is ours: met at a watcher
+    # overflow's scan and, independently, at the start after a reboot
+    # (review 2026-12-01 P6: two catchers).
+    "no-root-guard": ["nextcloud/guards/root-replaced", "world/root-replaced-found-at-a-reboot"],
     # I2's compare under the temporary name (R52): an edit written into
     # the file right after its move there (the lead, the same day); the
     # world's I1 sees the edit lost within the step (`written_meanwhile`).

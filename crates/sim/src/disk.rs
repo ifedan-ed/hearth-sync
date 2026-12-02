@@ -989,9 +989,19 @@ impl SimDisk {
         }
         // Items no name reaches any more are gone (their numbers free).
         gc(&mut v);
+        // A number is free when no item holds it: not on the volume the
+        // cut leaves, and not on the root's own volume while it is away
+        // (`stashed`, a replaced or missing root), which comes back with
+        // every number it held (`root_back`). Counting the away volume's
+        // numbers free gave them out again after its return, and a new
+        // file took the place of `.hearthsync` itself, so the marker was
+        // gone for good (quick seed 20698 on c176228: a power cut while
+        // the root was replaced, then a hang paused on the root).
         if self.kind.reuses_numbers() {
+            let away = self.stashed.as_ref();
             self.free_inos = (2..self.next_ino)
                 .filter(|i| !v.inodes.contains_key(i))
+                .filter(|i| away.is_none_or(|s| !s.inodes.contains_key(i)))
                 .collect();
         }
         self.cur = v.clone();
@@ -2568,6 +2578,35 @@ mod tests {
             lost |= d.content(&p("t")).as_deref() != Some(&b"unflushed"[..]);
         }
         assert!(lost, "some unplugging loses what was not flushed");
+    }
+
+    /// A power cut while the root is replaced frees no number the root's
+    /// own volume holds: back in its place, its folders stay folders when
+    /// new items are made (quick seed 20698 on c176228, where a new file
+    /// took `.hearthsync`'s number and the marker was gone for good;
+    /// `regressions/sim-a-power-cut-while-the-root-is-away-keeps-its-numbers`).
+    #[test]
+    fn a_power_cut_while_the_root_is_away_keeps_its_numbers() {
+        for seed in 0..20 {
+            let mut d = disk(VolumeKind::Ext4);
+            d.write_marker("m").unwrap();
+            d.mkdir(&p("docs")).unwrap();
+            d.person_write(&p("docs/a"), b"a", 0).unwrap();
+            d.shut_down();
+            d.root_replace(&mut SimRng::new(seed));
+            d.power_cut(&mut SimRng::new(seed));
+            d.root_back();
+            for i in 0..8 {
+                d.person_write(&p(&format!("new{i}")), b"n", 0).unwrap();
+            }
+            assert_eq!(d.read_marker().unwrap().as_deref(), Some("m"), "{seed}");
+            assert!(d.folders().contains(&p("docs")), "{seed}");
+            assert_eq!(
+                d.content(&p("docs/a")).as_deref(),
+                Some(&b"a"[..]),
+                "{seed}"
+            );
+        }
     }
 
     /// Finding 16, point 4: a later change can survive an earlier,

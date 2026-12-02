@@ -1,8 +1,9 @@
 # found: on 2f0eff8 (quick seed 20040, shrunk; the same in quick 20184, 20282, 20336, 20348 and generated 7028, 7114):
 # Desk's person allows the remote mount Ext (prompt: ask) and Desk makes its folder; then Desk's database is deleted, so the yes is forgotten. After the restart Desk keeps its folder Ext and lists it (and every item in it, in the longer seeds) Stuck, "waiting for another item that cannot change; reported as a fault", at the settled point. The same listing comes when the person makes a folder Ext on a device that never allowed the mount. The plan (3.13) has a local folder at a place not synced left alone and listed as such (NotSelected), not Stuck.
-# outcome: I10[World]+I8[World] @"Ext"
+# fixed: passes every judge on core-fix b144a68 (merged into sim-fix 7cac721).
+# outcome: pass
 # detail: listed Stuck, which is not so: nothing in this world gives that reason
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20040
 device "Desk" apfs +0

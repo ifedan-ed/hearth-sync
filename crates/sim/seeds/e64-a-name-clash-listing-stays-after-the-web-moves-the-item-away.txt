@@ -1,0 +1,16 @@
+# found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20483, shrunk 104 -> 7 ops), as E64: on a FAT device the web's d2/report.pdf is listed name_clash with d2/Report.pdf, and the folder d9/COM1 is listed name_not_holdable. The web renames report.pdf to d9/COM1/f14.txt; the device keeps listing it name_clash ("with Report.pdf") at its new place, where nothing shares its name (both judges).
+# outcome: I10[World]+I10 unsyncable items listed and untouched[Model] @"d9/COM1/f14.txt"
+# detail: listed NameClash, which is not so: no other item in its folder has that name here or on Hearth
+# status: open
+hearth-sync-scenario 2
+seed 20483
+device "Desk" apfs +3600
+device "Phone-1" fat +0
+---
+web mkdir "d2"
+web mkdir "d9"
+web create "d2/Report.pdf" c8
+web create "d2/report.pdf" c9
+"Desk" mkdir "d9/COM1"
+settle
+web rename "d2/report.pdf" "d9/COM1/f14.txt"

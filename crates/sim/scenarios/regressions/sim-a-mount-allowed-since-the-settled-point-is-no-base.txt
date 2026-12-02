@@ -1,0 +1,26 @@
+# The simulator's own fault (quick seed 20750 on c176228): Work allows the
+# outside mount Ext after a settled point and deletes its folder `Ext/p1`
+# before the engine has brought down the folder `n3.txt` in it. What the
+# device never held as synced it does not delete on Hearth (R21 part 3), so
+# `n3.txt`, and `p1` above it, stay. The world's rule for a folder's delete
+# (plan 3.5, F) took every entry at the last settled point for the
+# device's base, also those inside a mount the device did not sync then.
+hearth-sync-scenario 2
+seed 20750
+device "Lap" ntfs -18000
+device "Desk" apfs +46800
+device "Work" ext4 +19800
+mount "Team" trash=yes versions=no perms=1 at-start=yes kind=share
+mount "Ext" trash=no versions=no perms=31 at-start=yes kind=external
+---
+web create "n1.md" c1
+web mkdir "Ext/p1"
+web mkdir "Ext/p1/n3.txt"
+settle
+"Desk" allow-mount "Ext"
+"Work" allow-mount "Ext"
+web edit "n1.md" c7
+web create "x1.md" c9
+"Work" delete "Ext/p1"
+settle
+expect hearth "Ext/p1/n3.txt" folder

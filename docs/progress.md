@@ -3,6 +3,61 @@
 Newest first. What was done, what is half done, what is next.
 
 
+## 2026-12-02 (evening): the mount-folder rulings, the fresh range classed, second catchers; not yet ready (sim-fix, simulator author 12)
+
+Built against the contract at Hearth 904d7d83 (through (s)). Merged:
+model-fix 98177ec (a80cc6e) and core-fix 41f686c (7cac721).
+
+Done (docs/sim-findings.md, "On sim-fix 7cac721 and after" and "Fresh
+seeds 20400 to 20799", has the detail):
+
+- docs/model-needs.md of model-fix 98177ec: the engine's
+  `MountRootMissing` is the model's `mount_root_missing` on Hearth's side
+  at the mount root's place wherever Hearth moves it; a listing whose
+  reason begins `mount_root` is `mount_root` (the engine has none yet).
+  The world judges `MountRootMissing` by the mount's identity
+  (`Witness::mounts_folder_removed`, recorded when the person deletes or
+  retypes a folder the device knows as a mount's), and its I3 reports any
+  request Hearth refuses 403 `mount_root` and any removal inside a mount
+  whose folder the person removed. The rule "a runner never sends a
+  delete, move or change of kind of a mount's root, nor a move onto a
+  mount's place" is a rule of the engine's requests, now judged by the
+  world as well as the model; the simulated web already refuses a
+  delete of a mount's top, and its rename of one is the mount's move
+  (contract (o)), as docs/model-needs.md has it. The generator's device
+  acts on a mount's folder stay: they are what the rulings judge.
+- Two ruling scenarios: `rulings/mount-root-missing-a-deleted-shares-folder-is-never-sent`
+  (passes every judge, the listing following an `admin mount-move`) and
+  `rulings/mount-root-a-moved-shares-folder-is-never-sent` (R-MOUNT-ROOT,
+  listed: the engine moves the folder back; sent to the lead).
+- A unit test of `judge::mount_places_kept`; the one of `MountRootMissing`
+  rewritten for the identity rule.
+- E10, E54, E55 pass (core-fix): their seeds marked fixed. MR1 passes
+  (model-fix b8296ea): off the list, and the fresh range's MR1-kind seed
+  marked fixed. E62's outcome lines rewritten (more judges see it now)
+  and its description corrected (the device had synced the folder).
+- The fresh range 20400 to 20799 classed by three helpers (each reported
+  to the lead): engine E63 to E74, the model's MR1 kind, and nine causes
+  of the simulator's own, fixed with their regression scenarios and unit
+  tests (the helpers' patches reviewed and applied).
+- `no-root-guard`: the mutant asked the volume straight from `env`,
+  bypassing the durability boundary the real check keeps, so the core's
+  witness stopped most root scenarios before the defect could show; it
+  now asks through `outside_to_read_root`. Its REQUIRED pair:
+  `nextcloud/guards/root-replaced` and the new
+  `world/root-replaced-found-at-a-reboot` (caught by I6[World]).
+
+Not yet done (next):
+
+1. `transfer-ignores-places`'s second catcher: single-device power cuts at
+   an upload's chunks and finish do not reach it; a hunt of quick seeds
+   on the mutant (runs12/mut2-quick.log in the simulator's output folder)
+   is under way to find a world to name.
+2. crates/sim/quick-expected-20400.txt: the fresh range listed on this
+   head, with the helpers' findings.
+3. The final set once the lead says core-fix and model-fix are ready,
+   with a fresh range from 20800.
+
 ## 2026-12-02: the second simulator review (2026-12-01) answered, P1 to P12; not yet ready (sim-fix, simulator author 11)
 
 Built against the contract at Hearth 904d7d83 (through (s)); `CONTRACT`

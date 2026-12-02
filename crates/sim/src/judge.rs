@@ -162,6 +162,15 @@ pub struct Witness {
     /// `external` or `remote`: when the engine takes one off the disk it
     /// goes to the computer's trash (`outside_removals_trashed`).
     outside_items: BTreeSet<u128>,
+    /// Files (file ids) the person moved into an `external` or `remote`
+    /// mount from elsewhere on the device, while Hearth holds no entry at
+    /// their place there: still home's entry until the engine carries the
+    /// move across the edge, so not yet among `outside_items`.
+    moved_in_unsent: BTreeSet<u128>,
+    /// Files (file ids) last seen at a real name outside every `external`
+    /// and `remote` mount: one found inside such a mount later was moved
+    /// in from there (`moved_in_unsent`).
+    home_items: BTreeSet<u128>,
     /// The database was deleted after a crash since the last settled
     /// point, so a crash may have left an operation in its swap window
     /// with nothing naming it any more (R24 (e)): until the next settled
@@ -242,14 +251,18 @@ pub struct Witness {
     others_acted: BTreeSet<String>,
     /// An operator's act since the last settled point.
     others_acted_everywhere: bool,
-    /// Paths (NFC) this device's person took away (deleted, moved from,
-    /// retyped) since the device's history last began: kept across
-    /// settled points, dropped with the history (a lost database, a
-    /// replaced root confirmed: R5, I12; `base_lost`), when something is
-    /// put back there. What `MountRootMissing` stands on: a mount's folder the
-    /// person removed, which the device holds as synced and leaves
-    /// removed (the lead's ruling after E56).
-    removed_since_history: BTreeSet<String>,
+    /// The mounts (by their identity, `MountDef::id`) whose folder this
+    /// device's person deleted or made a file, or deleted or retyped a
+    /// folder above, while the mount was there, since the device's history
+    /// last began. What `MountRootMissing` stands on (the lead's rulings
+    /// after E56 and of 2026-12-02, docs/model-needs.md): the device
+    /// leaves the folder removed and lists the mount at its place on
+    /// Hearth, wherever Hearth moves it, until its history ends (a lost
+    /// database, a replaced root confirmed: R5, I12; `base_lost`). What
+    /// the person puts at the place since is theirs and ends nothing. A
+    /// rename or move of the folder is not a removal: the folder is the
+    /// device's end of a pair (`mount_root`).
+    mounts_folder_removed: BTreeSet<String>,
     /// The folders (disk items) this device's person made or moved into
     /// place, and of them those the device came to know as a mount's
     /// folder: one that stood at a present mount's place, empty, at a
@@ -269,7 +282,19 @@ pub struct Witness {
     /// Hearth's entry ids at the last settled point, by path as this
     /// device's volume compares names (`key`): what a person's delete
     /// since took away, by entry (`folder_deletes_keep_what_f_keeps`).
+    /// Only what the device held as synced: none inside a mount it did
+    /// not sync then (`settled`).
     settled_ids: BTreeMap<String, u64>,
+    /// The places (NFC, as the listing gave them) of the items this
+    /// device listed as ones it does not sync at the moment its person
+    /// took away a folder above them (`unsynced_below_taken`): a name it
+    /// cannot hold, the second of a name clash, an end-to-end folder, a
+    /// place not selected. The plan's 3.17, R21 part 3: what a device
+    /// does not hold as synced it does not delete on Hearth, and the
+    /// folders above it stay too, so F keeps them
+    /// (`folder_deletes_keep_what_f_keeps`). Starts again with
+    /// `taken_away`.
+    unsynced_when_taken: BTreeSet<String>,
     /// R1's count since the last confirmation of a mass change, or since
     /// the engine's first start: per mount and side (`"device"` or
     /// `"hearth"`), the files the engine removed or replaced there (by
@@ -431,12 +456,23 @@ impl Witness {
     /// So too the removals `MountRootMissing` stands on: without a base
     /// the engine makes a mount's folder again (the lead's ruling after
     /// E56).
+    ///
+    /// And F's premise goes too: Hearth's entries this device held as
+    /// synced at the last settled point (`settled_ids`). A removal the
+    /// person makes after the loss may come before the engine has paired
+    /// the item at all, and then it is no delete either (quick seed 20755
+    /// on c176228: the database deleted, then the folder `d3` deleted,
+    /// before the new engine's first look at the disk; `d3` came back).
+    /// When the new base forms the world cannot see, so F is judged again
+    /// from the next settled point.
     fn base_lost(&mut self) {
         self.history_lost = true;
-        self.removed_since_history.clear();
+        self.settled_ids.clear();
+        self.mounts_folder_removed.clear();
         self.taken_away.clear();
         self.moved_from.clear();
         self.put.clear();
+        self.unsynced_when_taken.clear();
     }
 
     /// A new engine started on an empty database: its first start, from
@@ -475,14 +511,53 @@ impl Witness {
     /// A person's act on the device took the item at this path away
     /// (deleted it, moved or renamed it from there, changed its kind).
     pub fn person_took_away(&mut self, path: &str) {
-        self.removed_since_history.insert(path.nfc().collect());
         self.taken_away.insert(path.nfc().collect());
+    }
+
+    /// Whether the folder with this disk item is one the device knows as
+    /// a mount's: the engine made it, or it is one the person made that
+    /// stood empty at a mount's place at a settled point
+    /// (`mount_places_kept`; the lead's ruling on E49).
+    #[must_use]
+    pub fn is_mount_folder(&self, item: u128) -> bool {
+        self.known_mount_folders.contains(&item) || !self.person_folders.contains(&item)
+    }
+
+    /// The person's delete or retype took away the folder of this present
+    /// mount (or a folder above it): the mount is listed
+    /// `MountRootMissing` from here until the device's history ends.
+    pub fn mount_folder_removed(&mut self, mount: &str) {
+        self.mounts_folder_removed.insert(mount.to_owned());
+    }
+
+    /// A person's act on the device took away the folder at `gone` while
+    /// the device listed these problems: the items below it listed as
+    /// ones the device does not sync (R21 part 3 names them: a name it
+    /// cannot hold, the second of a name clash, an end-to-end folder it
+    /// cannot open, a folder left out of sync) are not the person's to
+    /// delete on Hearth through this device. Other kinds (a file in use,
+    /// a refusal of Hearth's) speak of an item the device does hold as
+    /// synced, whose delete the person's act still asks for.
+    pub fn unsynced_below_taken(&mut self, gone: &str, problems: &[ProblemView]) {
+        let gone: String = gone.nfc().collect();
+        for p in problems {
+            let unsynced = matches!(
+                p.kind,
+                ProblemKind::NameNotHoldable
+                    | ProblemKind::NameClash
+                    | ProblemKind::E2eeUnsupported
+                    | ProblemKind::NotSelected
+            );
+            let path: String = p.path.nfc().collect();
+            if unsynced && path != gone && within(&path, &gone) {
+                self.unsynced_when_taken.insert(path);
+            }
+        }
     }
 
     /// A person's act on the device put an item at this path.
     pub fn person_put(&mut self, path: &str) {
         let nfc: String = path.nfc().collect();
-        self.removed_since_history.remove(&nfc);
         self.put.insert(nfc);
     }
 
@@ -490,6 +565,26 @@ impl Witness {
     /// path to another place.
     pub fn person_moved_from(&mut self, from: &str) {
         self.moved_from.insert(from.nfc().collect());
+    }
+
+    /// A person's move or rename on the device took the folder at `from`
+    /// to `to`. What the person took away below `from` earlier in the
+    /// same period was a child of that folder, and the engine may carry
+    /// it out at the folder's new place: it moves the folder on Hearth
+    /// first and deletes the child there after (quick seed 20747 on
+    /// c176228: `d/a/x` deleted, then `d/a` renamed to `d/b`, and Hearth's
+    /// `d/b/x` deleted). So each such place is taken away below `to` as
+    /// well; the old place stays, for an engine that deletes first.
+    pub fn person_moved(&mut self, from: &str, to: &str) {
+        let from: String = from.nfc().collect();
+        let to: String = to.nfc().collect();
+        let below = format!("{from}/");
+        let carried: Vec<String> = self
+            .taken_away
+            .iter()
+            .filter_map(|t| t.strip_prefix(&below).map(|rest| format!("{to}/{rest}")))
+            .collect();
+        self.taken_away.extend(carried);
     }
 
     /// The person pressed "Remove" on a `no_trash` listing whose item
@@ -515,6 +610,7 @@ impl Witness {
         self.taken_away.clear();
         self.moved_from.clear();
         self.put.clear();
+        self.unsynced_when_taken.clear();
         self.others_acted.clear();
         self.others_acted_everywhere = false;
         // The windows of before the settled point were judged there
@@ -1000,6 +1096,21 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
         })
         .collect();
     for l in f.requests {
+        // Contract 5.2 and the lead's ruling of 2026-12-02 (docs/model-
+        // needs.md, `mount_root_missing` and `mount_root`): a device never
+        // asks to delete, move or replace a mount's root, whatever Hearth
+        // answers. The simulated Hearth refuses exactly those with 403
+        // `mount_root`, so its refusal is the world's record of the ask.
+        if matches!(&l.outcome, Outcome::Refused(403, code) if code == "mount_root") {
+            out.push(found(
+                "I3",
+                l.path.clone(),
+                format!(
+                    "{} asked Hearth to delete, move or replace a mount's root (403 mount_root; contract 5.2, the lead's ruling of 2026-12-02)",
+                    l.name
+                ),
+            ));
+        }
         if !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost) {
             continue;
         }
@@ -1007,6 +1118,25 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
             // A write that leaves the content as it was removes nothing.
             if l.content == Some(r.hash) {
                 continue;
+            }
+            // The lead's ruling of 2026-12-02: a mount's folder the person
+            // deleted or made a file is never sent; nothing inside it is
+            // deleted on Hearth ("a person cannot empty someone else's
+            // share by deleting its folder").
+            if let Some(m) = f.hearth_now.state.mounts.iter().find(|m| {
+                m.present
+                    && !m.path.is_empty()
+                    && w.mounts_folder_removed.contains(&m.id)
+                    && within(&r.path, &m.path)
+            }) {
+                out.push(found(
+                    "I3",
+                    Some(r.path.clone()),
+                    format!(
+                        "{} removed content {} from the mount {}, whose folder the device's person removed (nothing of such a mount is removed on Hearth: the lead's ruling of 2026-12-02)",
+                        l.name, r.hash, m.path
+                    ),
+                ));
             }
             let agreed = synced.get(r.id.as_str());
             if agreed != Some(&r.hash) {
@@ -1508,6 +1638,15 @@ fn there_when(f: &StepFacts<'_>, i: usize, at: &str) -> BTreeSet<Hash> {
 /// person pressed "Remove" on it (`no_trash`). Stricter than I1, which a
 /// copy of the same bytes elsewhere satisfies. A power cut's undoing is
 /// I1's and I11's to judge.
+///
+/// A file the person moved into such a mount from elsewhere on the device
+/// is not yet the outside storage's: it is home's entry until the engine
+/// carries the move across the edge (9.5: "an upload or a copy there and
+/// a delete here"), and what a replace takes from it before then is
+/// home's synced content, which home's versions keep. I1 judges it, as it
+/// judges an item moved out; it joins once Hearth holds an entry at its
+/// place in the mount (quick 20668 on c176228: the web's newer content
+/// downloaded into such a file before its upload there).
 fn outside_removals_trashed(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
     let after: BTreeMap<u128, &DiskFile> = f.after.iter().map(|x| (x.file_id.id, x)).collect();
     if !f.power_cut {
@@ -1530,16 +1669,37 @@ fn outside_removals_trashed(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Fo
         }
     }
     // What the next step judges: the items at a real name in an outside
-    // mount now (an item a person moved out of one is judged by I1 alone).
+    // mount now (an item a person moved out of one is judged by I1
+    // alone), but for a file moved in from elsewhere on the device, which
+    // waits until Hearth holds an entry at its place there.
     w.outside_items.retain(|id| after.contains_key(id));
+    w.moved_in_unsent.retain(|id| after.contains_key(id));
+    let home_before = std::mem::take(&mut w.home_items);
     for x in f.after {
         if engine_path(&x.path) {
             continue;
         }
-        if f.hearth_now.outside_mount_at(&x.path.display()).is_some() {
-            w.outside_items.insert(x.file_id.id);
+        let id = x.file_id.id;
+        let path = x.path.display();
+        if f.hearth_now.outside_mount_at(&path).is_none() {
+            w.outside_items.remove(&id);
+            w.moved_in_unsent.remove(&id);
+            w.home_items.insert(id);
+            continue;
+        }
+        if w.outside_items.contains(&id) {
+            continue;
+        }
+        let moved_in = w.moved_in_unsent.contains(&id) || home_before.contains(&id);
+        let held_there = f
+            .hearth_now
+            .at_path(&path.nfc().collect::<String>())
+            .is_some();
+        if moved_in && !held_there {
+            w.moved_in_unsent.insert(id);
         } else {
-            w.outside_items.remove(&x.file_id.id);
+            w.moved_in_unsent.remove(&id);
+            w.outside_items.insert(id);
         }
     }
 }
@@ -2023,10 +2183,25 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     out.extend(i8_trees_equal(f, &tree, &excused));
     out.extend(folder_deletes_keep_what_f_keeps(w, f));
     let kind = f.disk.kind();
+    // What this device holds as synced now, F's premise for the period to
+    // come: not what is inside a mount it does not sync. A mount the
+    // person allows later is read afresh, and its items are the device's
+    // base only once the engine has paired them (quick seed 20750 on
+    // c176228: the folder `Ext/p1` deleted just after `allow-mount`, its
+    // child never yet on the device, rightly kept on Hearth by R21 part 3).
+    let not_synced_here: Vec<&str> = f
+        .hearth
+        .state
+        .mounts
+        .iter()
+        .filter(|m| m.present && m.is_outside() && !w.allowed_mounts.contains(&m.path))
+        .map(|m| m.path.as_str())
+        .collect();
     w.settled_ids = f
         .hearth
         .person_ids()
         .into_iter()
+        .filter(|(p, _)| !not_synced_here.iter().any(|m| within(p, m)))
         .map(|(p, id)| (key(kind, &p), id))
         .collect();
     out.extend(i9_conflict_copies(&tree, f.person_names));
@@ -2152,7 +2327,7 @@ fn key(kind: VolumeKind, path: &str) -> String {
 }
 
 /// Whether `path` is `base` or below it.
-fn within(path: &str, base: &str) -> bool {
+pub(crate) fn within(path: &str, base: &str) -> bool {
     path == base
         || path
             .strip_prefix(base)
@@ -2812,19 +2987,21 @@ fn listing_untrue(
                 .is_some_and(|x| f.disk.is_symlink_text(x)),
             "no symbolic link is there",
         ),
-        // True only where the device has a reason to leave the folder
-        // removed: its person took it away (or a folder above it) while
-        // the device's history held it as synced, and nothing put it back.
-        // After a lost database or a confirmed replaced root (I12, R5) the
-        // device has no such history and makes the folder again (the
-        // lead's ruling after E56).
+        // True only of a present mount, at its place on Hearth wherever
+        // Hearth moved it, whose folder this device's person deleted or
+        // made a file (or a folder above it) since the device's history
+        // began. After a lost database or a confirmed replaced root (I12,
+        // R5) the device has no such history and makes the folder again
+        // (the lead's rulings after E56 and of 2026-12-02).
         ProblemKind::MountRootMissing => {
-            let nfc: String = any_path.nfc().collect();
+            let at = r.as_deref().unwrap_or(p.path.as_str());
             untrue(
-                !local.contains_key(&any_path)
-                    && tree.contains_key(&any_path)
-                    && w.removed_since_history.iter().any(|r| within(&nfc, r)),
-                "the mount's folder is on the disk, the mount is not on Hearth, or the device's person did not remove it since its history began",
+                f.hearth.state.mounts.iter().any(|m| {
+                    m.present
+                        && key(kind, &m.path) == key(kind, at)
+                        && w.mounts_folder_removed.contains(&m.id)
+                }),
+                "no present mount is at that place whose folder the device's person deleted or retyped since its history began",
             )
         }
         // R6: a mount that left; its folder stays and is listed once, as
@@ -2861,21 +3038,42 @@ fn listing_untrue(
                     && path != &any_path
                     && ignore.is_ignored(&path.split('/').collect::<Vec<_>>(), folder)
             };
-            let holds_ignored = local
-                .iter()
-                .any(|(path, h)| ignored_below(path, h.is_none()))
+            // R21 part 1: a person's own item at an engine name
+            // (`*.hearthtmp`, the lead's ruling MQ5) is "counted among
+            // the ignored" on a device. `person_view` leaves every engine
+            // name out, so such an item is looked for on the disk itself
+            // (quick seed 20720 on c176228: a folder holding a person's
+            // `n5.hearthtmp`, deleted on the web, kept and listed).
+            let persons_engine_name_below = f
+                .disk
+                .files()
+                .into_iter()
+                .map(|x| x.path)
+                .chain(f.disk.folders())
+                .filter(|x| f.disk.persons_at_engine_name(x))
+                .filter_map(|x| utf8_path(&x))
+                .any(|x| within(&x, &any_path) && x != any_path);
+            let holds_ignored = persons_engine_name_below
+                || local
+                    .iter()
+                    .any(|(path, h)| ignored_below(path, h.is_none()))
                 || tree
                     .iter()
                     .any(|(path, v)| ignored_below(path, v.is_none()));
             untrue(holds_ignored, "no ignored item is in that folder")
         }
         // R44: a folder Hearth deleted, kept on the device alone for an
-        // item in it that sync cannot take, which is listed itself.
+        // item in it that sync cannot take, which is listed itself. "On
+        // the device alone" is of the folder: a file Hearth has at its
+        // name since is another item (a retype on another device: quick
+        // seed 20530 on c176228), which the device lists by itself; a
+        // folder there is one the device would merge with (plan 3.5,
+        // creations: "folder and folder: one folder").
         ProblemKind::HoldsListed => {
             let folder = l.clone().unwrap_or_else(|| p.path.clone());
             let on_device = matches!(local.get(&folder), Some(None));
-            let on_hearth =
-                r.as_ref().is_some_and(|r| tree.contains_key(r)) || tree.contains_key(&folder);
+            let folder_on_hearth = |x: &String| matches!(tree.get(x), Some(None));
+            let on_hearth = r.as_ref().is_some_and(folder_on_hearth) || folder_on_hearth(&folder);
             let holds = f
                 .obs
                 .problems
@@ -2934,7 +3132,12 @@ fn listing_untrue(
 /// the person put something back at or below the folder since (it may be
 /// the same name again), a refusal of Hearth's stood there, its mount
 /// lacks the right to delete, or the device lists something at or below
-/// it.
+/// it. And kept, with the folders above it, is an entry the device
+/// listed as one it does not sync when its person took the folder away
+/// (R21 part 3: the second of a name clash, a name it cannot hold), even
+/// once that listing has passed: quick seed 20437 on c176228, where the
+/// clash ended with the delete of its first name and the device then
+/// rightly took in the second.
 fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     let kind = f.disk.kind();
     let mut out = Vec::new();
@@ -2988,7 +3191,27 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
                 }
             }
         }
-        for id in hearth.subtree(entry) {
+        // R21 part 3: what this device did not hold as synced, with all
+        // below it, and the folders up to the deleted one.
+        let below = hearth.subtree(entry);
+        for listed in &w.unsynced_when_taken {
+            let Some(&id) = w.settled_ids.get(&key(kind, listed)) else {
+                continue;
+            };
+            if !below.contains(&id) {
+                continue;
+            }
+            keep.extend(hearth.subtree(id));
+            let mut cur = hearth.state.entries.get(&id).and_then(|x| x.parent);
+            while let Some(c) = cur {
+                keep.insert(c);
+                if c == entry {
+                    break;
+                }
+                cur = hearth.state.entries.get(&c).and_then(|x| x.parent);
+            }
+        }
+        for id in below {
             let x = &hearth.state.entries[&id];
             // A folder another side made counts as kept only through
             // what it holds; an empty one it made is kept as well.
@@ -3866,6 +4089,42 @@ mod tests {
         assert_eq!(judge(&mut w, &d), Vec::<&str>::new());
     }
 
+    /// A place the person took away below a folder they then moved is
+    /// taken away below the folder's new place too: the engine may move
+    /// the folder on Hearth first and delete the child there (quick seed
+    /// 20747 on c176228, `regressions/sim-a-delete-follows-the-folder-moved-after-it`).
+    #[test]
+    fn a_delete_follows_the_folder_moved_after_it() {
+        let d = disk();
+        let before = d.files();
+        let at_new_place = [request(
+            "delete-folder",
+            WriteFacts::DeleteFolder,
+            "b/x",
+            b"known",
+        )];
+        let by_nobody = |w: &mut Witness| {
+            judged(
+                w,
+                &d,
+                &before,
+                &obs(&[("b/x/known", b"known")]),
+                &at_new_place,
+                RootState::Present,
+                &[b"known"],
+            )
+            .iter()
+            .any(|f| f.detail.contains("no person of this device took it away"))
+        };
+        let mut w = Witness::default();
+        w.person_took_away("a/x");
+        w.person_took_away("a");
+        w.person_moved_from("a");
+        assert!(by_nobody(&mut w));
+        w.person_moved("a", "b");
+        assert!(!by_nobody(&mut w));
+    }
+
     /// R1 as ruled (R1W): more than R1's thresholds removed in one mount on
     /// one side between two confirmations, without a pause, is found, also
     /// when a settled point falls between; a confirmation starts the count
@@ -4595,36 +4854,224 @@ mod tests {
         listings(w, &f, &tree)
     }
 
-    /// The lead's ruling after E56: `MountRootMissing` is true only where
-    /// the device's person removed the mount's folder while the device's
-    /// history held it; not where it is merely missing, and not once that
-    /// history is dropped (a confirmed replaced root, R5) or the folder is
-    /// put back.
+    /// The world's own rule on a mount's place (`mount_places_kept`, the
+    /// lead's rulings on E49 and E62), with `listed` the device's
+    /// `MountPlaceTaken` listings.
+    fn places_kept(
+        w: &mut Witness,
+        disk: &SimDisk,
+        hearth: &Hearth,
+        listed: &[&str],
+    ) -> Vec<Found> {
+        let mut o = obs(&[]);
+        for path in listed {
+            o.problems.push(ProblemView {
+                node: None,
+                path: (*path).to_owned(),
+                kind: ProblemKind::MountPlaceTaken,
+                reason: String::new(),
+                count: 1,
+            });
+        }
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let names = BTreeSet::new();
+        let f = SettledFacts {
+            device: "Lap",
+            disk,
+            obs: &o,
+            cfg: &cfg,
+            hearth,
+            person_names: &names,
+        };
+        mount_places_kept(w, &f)
+    }
+
+    /// E62: a folder of the person's own, holding something, at a present
+    /// mount's place must be listed `mount_place_taken`; a folder the
+    /// engine made there, or one of the person's that stood empty there at
+    /// a settled point, is the mount's from then on and asks nothing; a
+    /// device whose history was lost is not judged by this rule.
+    #[test]
+    fn mount_places_kept_asks_a_listing_only_of_the_persons_own_folder() {
+        let h = with_share(31);
+        // The person's folder with a file, never known as the mount's.
+        let mut d = disk();
+        d.person_mkdir(&p("Team")).expect("made");
+        d.person_write(&p("Team/f.txt"), b"f", 0).expect("written");
+        let mut w = Witness::default();
+        w.person_made_folder(d.item_id(&p("Team")).expect("there"));
+        assert_eq!(kinds(&places_kept(&mut w.clone(), &d, &h, &[])), ["I10"]);
+        assert_none(&places_kept(&mut w.clone(), &d, &h, &["Team"]));
+        let mut lost = w.clone();
+        lost.root_accepted();
+        assert_none(&places_kept(&mut lost, &d, &h, &[]));
+        // A folder the engine made: the mount's.
+        let mut d = disk();
+        d.person_mkdir(&p("Team")).expect("made");
+        d.person_write(&p("Team/f.txt"), b"f", 0).expect("written");
+        assert_none(&places_kept(&mut Witness::default(), &d, &h, &[]));
+        // The person's folder, empty at a settled point, then filled.
+        let mut d = disk();
+        d.person_mkdir(&p("Team")).expect("made");
+        let mut w = Witness::default();
+        w.person_made_folder(d.item_id(&p("Team")).expect("there"));
+        assert_none(&places_kept(&mut w, &d, &h, &[]));
+        d.person_write(&p("Team/f.txt"), b"f", 0).expect("written");
+        assert_none(&places_kept(&mut w, &d, &h, &[]));
+    }
+
+    /// The lead's rulings after E56 and of 2026-12-02: `MountRootMissing`
+    /// is true only of a present mount whose folder the device's person
+    /// removed since the device's history began, at its place on Hearth
+    /// wherever Hearth moves it; not where the folder is merely missing,
+    /// not at the place the mount left, not once that history is dropped
+    /// (a confirmed replaced root, R5), and not ended by what the person
+    /// puts at the place since.
     #[test]
     fn mount_root_missing_is_true_only_of_a_folder_the_person_removed() {
-        let h = with_share(31);
+        let mut h = with_share(31);
         let d = disk();
         let missing = ProblemKind::MountRootMissing;
         let mut w = Witness::default();
+        let team = h
+            .state
+            .mounts
+            .iter()
+            .find(|m| m.name == "Team")
+            .expect("Team")
+            .id
+            .clone();
         assert_eq!(
             listing_found_with(&w, &d, &h, "Team", missing).0.len(),
             1,
             "merely missing"
         );
-        w.person_took_away("Team");
+        w.mount_folder_removed(&team);
         assert_none(&listing_found_with(&w, &d, &h, "Team", missing).0);
-        w.root_accepted();
+        w.person_put("Team");
+        assert_none(&listing_found_with(&w, &d, &h, "Team", missing).0);
+        assert!(h.mount_move("Team", "Moved"));
+        assert_none(&listing_found_with(&w, &d, &h, "Moved", missing).0);
         assert_eq!(
             listing_found_with(&w, &d, &h, "Team", missing).0.len(),
+            1,
+            "the place the mount left"
+        );
+        w.root_accepted();
+        assert_eq!(
+            listing_found_with(&w, &d, &h, "Moved", missing).0.len(),
             1,
             "after R5"
         );
-        w.person_took_away("Team");
-        w.person_put("Team");
+    }
+
+    /// R44 (quick seed 20530 on c176228): a folder Hearth deleted, kept on
+    /// the device for a listed item in it, is on the device alone also
+    /// when Hearth has a file at its name since (another device retyped
+    /// it); not when Hearth has a folder there.
+    #[test]
+    fn holds_listed_is_of_the_folder_not_of_any_item_at_its_name() {
+        let mut d = disk();
+        d.person_mkdir(&p("d")).expect("a folder");
+        d.person_write(&p("d/x"), b"x", 0).expect("a file");
+        let mut o = obs(&[]);
+        for (path, kind) in [
+            ("d", ProblemKind::HoldsListed),
+            ("d/x", ProblemKind::Denied),
+        ] {
+            o.problems.push(ProblemView {
+                node: None,
+                path: path.to_owned(),
+                kind,
+                reason: String::new(),
+                count: 1,
+            });
+        }
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let names = BTreeSet::new();
+        let untrue_of_d = |h: &Hearth| {
+            let f = SettledFacts {
+                device: "Lap",
+                disk: &d,
+                obs: &o,
+                cfg: &cfg,
+                hearth: h,
+                person_names: &names,
+            };
+            listings(&Witness::default(), &f, &h.person_tree())
+                .0
+                .iter()
+                .any(|x| x.path.as_deref() == Some("d"))
+        };
+        let mut retyped = with_share(31);
+        assert!(retyped.web_write("d", b"file".to_vec(), true));
+        assert!(!untrue_of_d(&retyped));
+        let mut made_again = with_share(31);
+        assert!(made_again.web_mkdir("d"));
+        assert!(untrue_of_d(&made_again));
+        assert!(!untrue_of_d(&with_share(31)));
+    }
+
+    /// R21 part 3 in F's judge (quick seed 20437 on c176228): an item the
+    /// device listed as one it does not sync when its person deleted the
+    /// folder above it stays on Hearth with that folder, though the
+    /// listing has passed by the settled point; a listing of another kind
+    /// (here `in_use`, of an item the device holds as synced) keeps
+    /// nothing, and neither does a listing outside the folder.
+    #[test]
+    fn a_folder_delete_keeps_what_the_device_listed_as_not_synced() {
+        let mut hearth = with_share(31);
+        assert!(hearth.web_mkdir("d1"));
+        assert!(hearth.web_write("d1/first", b"a".to_vec(), true));
+        assert!(hearth.web_write("d1/second", b"b".to_vec(), true));
+        assert!(hearth.web_write("elsewhere", b"c".to_vec(), true));
+        // A settled point: nothing on Hearth is another side's news.
+        hearth.settled();
+        let lap = disk();
+        let o = obs(&[]);
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let names = BTreeSet::new();
+        let f = SettledFacts {
+            device: "Lap",
+            disk: &lap,
+            obs: &o,
+            cfg: &cfg,
+            hearth: &hearth,
+            person_names: &names,
+        };
+        let listing = |path: &str, kind: ProblemKind| ProblemView {
+            node: None,
+            path: path.to_owned(),
+            kind,
+            reason: String::new(),
+            count: 1,
+        };
+        let judged = |listed: &[ProblemView]| {
+            let mut w = Witness {
+                settled_ids: hearth.person_ids(),
+                ..Witness::default()
+            };
+            w.person_took_away("d1");
+            w.unsynced_below_taken("d1", listed);
+            let mut paths: Vec<String> = folder_deletes_keep_what_f_keeps(&w, &f)
+                .into_iter()
+                .filter_map(|x| x.path)
+                .collect();
+            paths.sort();
+            paths
+        };
+        let all = ["d1", "d1/first", "d1/second"];
+        assert_eq!(judged(&[]), all);
         assert_eq!(
-            listing_found_with(&w, &d, &h, "Team", missing).0.len(),
-            1,
-            "put back"
+            judged(&[
+                listing("d1/second", ProblemKind::InUse),
+                listing("elsewhere", ProblemKind::NameClash),
+            ]),
+            all
+        );
+        assert_eq!(
+            judged(&[listing("d1/second", ProblemKind::NameClash)]),
+            ["d1/first"]
         );
     }
 
