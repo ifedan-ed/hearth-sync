@@ -251,6 +251,8 @@ struct Dev {
     online: bool,
     root: RootState,
     paused: Option<String>,
+    /// The crossings its `mass_change` pause names, while it stands.
+    pause_crossings: Vec<hearth_sync_model::trace::Crossing>,
     saved_tree: Option<IdTree>,
     skew: i64,
     remote_view: PathTree,
@@ -595,6 +597,11 @@ impl World {
                         root: d.root,
                         online: d.online,
                         paused: d.paused.clone(),
+                        pause_crossings: Some(if d.paused.as_deref() == Some("mass_change") {
+                            d.pause_crossings.clone()
+                        } else {
+                            Vec::new()
+                        }),
                         // Never rebooted: Hearth's clock stands in.
                         on_time: None,
                     },
@@ -965,7 +972,16 @@ impl World {
                     let mass = d.paused.as_deref() == Some("mass_change")
                         || (d.paused.is_none() && self.mutant == Mutant::TakesConfirmationAhead);
                     if mass {
+                        // The mounts and sides the pause named (its
+                        // crossings, the lead's MR2).
+                        let named = (d.paused.as_deref() == Some("mass_change")).then(|| {
+                            d.pause_crossings
+                                .iter()
+                                .map(|c| (c.side == "hearth", c.mount.clone()))
+                                .collect()
+                        });
                         d.mass.approval = Some(MassApproval {
+                            named,
                             base: d.base.clone(),
                             shown,
                             counted_before: std::mem::take(&mut d.mass.counted),
@@ -1208,12 +1224,16 @@ impl World {
         }
     }
 
-    /// The mounts and sides the pause `approval` answered named, with
-    /// `approved` more of its plan to come (R1W, read from the counts as
-    /// the checker reads them): those that the count before the
+    /// The mounts and sides the pause `approval` answered named: its
+    /// crossings (the lead's MR2), or, with `approved` more of its plan to
+    /// come (R1W, read from the counts as the checker reads them), those that the count before the
     /// confirmation and the approved plan together take past both
     /// thresholds, against the synced tree the pause was judged on.
     fn named(&self, approval: &MassApproval, approved: &MassCounts) -> Vec<(bool, String)> {
+        // As its pause named them, where it did (the lead's MR2).
+        if let Some(named) = &approval.named {
+            return named.clone();
+        }
         let mut total = approval.counted_before.clone();
         for counts in [&approval.approved, approved] {
             add_mass(&mut total, counts);
@@ -2332,7 +2352,8 @@ impl World {
             a.watch.catch_up(&self.trace, upto);
         }
         let (approved, afresh) = self.sort_plan(name, &dev, &planned, &plan_moves);
-        if self.mass_change(&dev, &approved, &afresh) {
+        let crossings = self.mass_change(&dev, &approved, &afresh);
+        if !crossings.is_empty() {
             // The plan was judged on the counts after any quiet day; they
             // stay so while the pause asks.
             let quiet: Vec<(bool, String)> = dev
@@ -2347,6 +2368,30 @@ impl World {
                     d.mass.counted.remove(key);
                 }
                 d.paused = Some("mass_change".into());
+                // The crossings it names, each item by the path it lost
+                // its content at (the lead's MR2: the trace carries them).
+                let planned_at: BTreeMap<ItemNo, &str> = planned
+                    .iter()
+                    .map(|(loss, _, item)| (*item, loss.path.as_str()))
+                    .collect();
+                d.pause_crossings = crossings
+                    .into_iter()
+                    .map(
+                        |((hearth, mount), items)| hearth_sync_model::trace::Crossing {
+                            side: if hearth { "hearth" } else { "device" }.into(),
+                            mount,
+                            items: items
+                                .iter()
+                                .filter_map(|no| {
+                                    planned_at
+                                        .get(no)
+                                        .map(|p| (*p).to_string())
+                                        .or_else(|| d.mass.items.path_of(*no).map(str::to_string))
+                                })
+                                .collect(),
+                        },
+                    )
+                    .collect();
             }
             self.engine(name, EngineAction::Note("paused: mass change".into()));
             return false;
@@ -4029,13 +4074,19 @@ impl World {
     /// approved items (`approved`) goes, and what counts afresh
     /// (`afresh`) is judged as the checker judges it: from the
     /// confirmation on in a mount and side the pause named, with the count
-    /// before it and the approved files in any other.
-    fn mass_change(&self, dev: &Dev, approved: &MassCounts, afresh: &MassCounts) -> bool {
+    /// before it and the approved files in any other. Returns the
+    /// crossings, each side and mount with its items (empty: no pause),
+    /// which the pause names (the lead's MR2).
+    fn mass_change(&self, dev: &Dev, approved: &MassCounts, afresh: &MassCounts) -> MassCounts {
         if self.mutant == Mutant::NoMassGuard {
-            return false;
+            return MassCounts::new();
         }
         if self.mutant == Mutant::PausesWithoutCause {
-            return afresh.values().any(|files| !files.is_empty());
+            return afresh
+                .iter()
+                .filter(|(_, files)| !files.is_empty())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
         }
         let Some(approval) = &dev.mass.approval else {
             let mut standing = dev.mass.counted.clone();
@@ -4050,13 +4101,18 @@ impl World {
             // (a file already counted adds nothing: MR1).
             return self
                 .past_thresholds(&dev.base, &total)
-                .iter()
-                .any(|key| mass_len(&total, key) > mass_len(&standing, key));
+                .into_iter()
+                .filter(|key| mass_len(&total, key) > mass_len(&standing, key))
+                .map(|key| {
+                    let items = total.get(&key).cloned().unwrap_or_default();
+                    (key, items)
+                })
+                .collect();
         };
         // (The mutant takes a confirmation as a standing answer: whatever
         // its engine does while it runs goes unasked.)
         if self.mutant == Mutant::TakesConfirmationAhead {
-            return false;
+            return MassCounts::new();
         }
         let named = self.named(approval, approved);
         let none = MassCounts::new();
@@ -4064,8 +4120,13 @@ impl World {
         let with = approval.standing(&named, approved, afresh);
         // Only a count the plan adds to can be what this plan crosses.
         self.past_thresholds(&dev.base, &with)
-            .iter()
-            .any(|key| mass_len(&with, key) > mass_len(&without, key))
+            .into_iter()
+            .filter(|key| mass_len(&with, key) > mass_len(&without, key))
+            .map(|key| {
+                let items = with.get(&key).cloned().unwrap_or_default();
+                (key, items)
+            })
+            .collect()
     }
 
     /// Whether a quiet day has passed on the device by Hearth's clock
@@ -5359,6 +5420,7 @@ impl Dev {
             online: true,
             root: RootState::Present,
             paused: None,
+            pause_crossings: Vec::new(),
             saved_tree: None,
             skew: 0,
             remote_view: server.to_paths_with_ids(),
@@ -5670,6 +5732,10 @@ struct MassGuard {
 /// lead's ruling MQ12: the items the pause showed, while unchanged).
 #[derive(Debug, Clone)]
 struct MassApproval {
+    /// The mounts and sides the pause it answers named (its crossings,
+    /// the lead's MR2); `None` for a confirmation no pause asked for (the
+    /// mutant's), whose are read from the counts.
+    named: Option<Vec<(bool, String)>>,
     /// The synced tree when it was confirmed: the denominator of the
     /// pause it answered.
     base: IdTree,

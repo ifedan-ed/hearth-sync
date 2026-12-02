@@ -31,6 +31,8 @@ readings; docs/model-needs.md says what a runner must do.
 | 899, 1375 (proof on 308eabe) | checker | a person's own unsent file in a removed mount folder leaves with the delete; the start taken in before the first step (`History::note`) |
 | 395, 3350 (proof on 308eabe) | stand-in | a newcomer at a probe B waiting end waits, `name_clash` |
 | MR-retype-spelling (the simulator) | model (`apply_act`) | a retype takes the act's spelling |
+| MR2 (the simulator's quick seed 20619) | both, the lead's ruling | the trace carries the pause's crossings (`DeviceView::pause_crossings`); a confirmation restarts exactly those counts; the stand-in fills them; due-ness stays the model's own count's |
+| R1's window (the lead's ruling) | none (already so) | an idle confirm is a no-op: unit test |
 
 ## 2026-12-02 (later): the proof's older seeds, the lead's rulings on a mount's folder, MR1 and seed 10749 (sync-model, branch model-fix, not merged, in progress: 11 seeds open, no proof run yet)
 

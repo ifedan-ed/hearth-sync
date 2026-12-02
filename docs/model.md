@@ -1194,7 +1194,7 @@ another name"), trashed, and reported without the trash; the companion
 is E61's exception (seed 7122's shape with a current file of the
 device's content: no trash, nothing reported).
 
-### R1's window and an idle confirm (2026-12-02; the simulator's quick seed 20619)
+### R1's window and an idle confirm (2026-12-02)
 
 The lead: "A confirm act with no pause standing is a no-op and restarts
 no count window. Only a confirmation that answers a standing pause, or
@@ -1202,10 +1202,32 @@ R1's quiet day, ends a window."
 
 The model already judged so: `check_mass_change` passes over a confirm
 where the device shows no pause, and the stand-in opens an approval only
-on a `mass_change` pause. Regression
-`ruling_r1_an_idle_confirm_restarts_no_window` (thirty deletes, three idle
-confirms, twenty-one more: a pause is due; the run without the guard and
-the run that takes the idle confirms as answers are each reported).
+on a `mass_change` pause. Unit test
+`check::tests::ruling_r1_an_idle_confirm_restarts_no_window` (three idle
+confirms among sixty deletes: reported once).
+
+### MR2, the pause's crossings (2026-12-03; the simulator's quick seed 20619)
+
+The lead: the engine "did pause on a mass change and was confirmed three
+times. But the model's trace lacks the pause's crossings, so the model
+infers them from its own count, and where its count hadn't crossed, it
+treats the confirmation as answering nothing. Add the field: a pause
+event carries its crossings, meaning for each mount and side the items
+it named. A confirmation restarts exactly those windows, as the world
+does."
+
+Built: `DeviceView::pause_crossings` (`trace::Crossing`: side, mount,
+items; docs/model-needs.md has the format), read at the confirmation in
+`check/guard.rs` (`given_crossings`; whether the pause was due stays the
+model's own counts' to say: an engine that counted across a quiet day
+would name more than it may, the mutant of R1 (b)), and filled by the stand-in at
+each pause from its own counts (`mass_change` returns the crossings, each
+item by the path it lost its content at, `Items::path_of`); the
+stand-in's approval restarts those. Where a trace gives none, the
+crossings are read from the counts as before. Unit test
+`check::tests::mr2_a_confirmation_restarts_the_crossings_its_pause_named`
+(Hearth's side named: nothing reported; only the device's side named:
+Hearth's count runs on and is reported).
 
 ### A move into a folder held out of sync (2026-12-02; seeds 29999, 5539)
 

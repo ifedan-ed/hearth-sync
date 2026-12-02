@@ -42,6 +42,9 @@ struct World {
     team_kind: Option<&'static str>,
     /// The device's elapsed time (`DeviceView::on_time`), if given.
     on_time: Option<i64>,
+    /// The crossings a `mass_change` pause names
+    /// (`DeviceView::pause_crossings`), if the runner gives them.
+    crossings: Option<Vec<crate::trace::Crossing>>,
 }
 
 fn kind(content: &str) -> Kind {
@@ -126,6 +129,7 @@ impl World {
             root: self.root,
             online: true,
             paused: self.paused.map(str::to_string),
+            pause_crossings: self.crossings.clone(),
             on_time: self.on_time,
         };
         Snapshot {
@@ -3247,5 +3251,134 @@ fn r21c_only_a_request_carried_out_touches_a_name_outside_sync() {
         found(&done, Guarantee::I10)
             .iter()
             .any(|v| v.expected.contains("names outside sync"))
+    );
+}
+
+/// Steps added before one delete of [`sixty_home_deletes`].
+type ExtraSteps<'a> = &'a dyn Fn(usize, &World) -> Vec<(Event, World)>;
+
+/// Sixty home files on Hearth that the person deleted on the disk, sent
+/// as deletes one by one; before the delete of file `n`, `extra(n, now)`
+/// adds its steps (a pause, a confirmation). For R1's window and the
+/// pause's crossings (the lead's rulings on R1 and MR2).
+fn sixty_home_deletes(extra: ExtraSteps<'_>) -> Trace {
+    let entries: Vec<Entry> = (0..60u64)
+        .map(|i| {
+            let name: &'static str = Box::leak(format!("h{i}").into_boxed_str());
+            let content: &'static str = Box::leak(format!("c{i}").into_boxed_str());
+            (name, content, 100 + i)
+        })
+        .collect();
+    let start = World {
+        hearth: entries.clone(),
+        synced: entries.clone(),
+        ..World::default()
+    };
+    let mut steps = Vec::new();
+    let mut now = start.clone();
+    for (n, (path, h, id)) in entries.iter().enumerate() {
+        steps.extend(extra(n, &now));
+        now.hearth.retain(|(p, _, _)| p != path);
+        now.synced.retain(|(p, _, _)| p != path);
+        now.kept.push((*id, *h));
+        steps.push((
+            sends(write(
+                WriteOp::DeleteFile,
+                path,
+                Some(*id),
+                Some(version(h)),
+                Some(h),
+            )),
+            now.clone(),
+        ));
+    }
+    // The engines at rest: the approval ends, and is judged.
+    steps.push((Event::Settled, now));
+    trace(&start, steps)
+}
+
+/// The pause before file `at`, naming `crossings`, and its confirmation.
+fn paused_with(
+    at: usize,
+    crossings: Vec<crate::trace::Crossing>,
+) -> impl Fn(usize, &World) -> Vec<(Event, World)> {
+    move |n, now| {
+        if n != at {
+            return Vec::new();
+        }
+        vec![
+            (
+                engine(EngineAction::Note("paused: mass change".into())),
+                World {
+                    paused: Some("mass_change"),
+                    crossings: Some(crossings.clone()),
+                    ..now.clone()
+                },
+            ),
+            (
+                Event::Confirm {
+                    device: DEVICE.into(),
+                },
+                World {
+                    crossings: Some(Vec::new()),
+                    ..now.clone()
+                },
+            ),
+        ]
+    }
+}
+
+/// A crossing on `side` of home with the items `h0` .. `h<n-1>`.
+fn home_crossing(side: &str, n: usize) -> crate::trace::Crossing {
+    crate::trace::Crossing {
+        side: side.into(),
+        mount: String::new(),
+        items: (0..n).map(|i| format!("h{i}")).collect(),
+    }
+}
+
+/// The lead's ruling on R1's window: a confirm act with no pause standing
+/// is a no-op and restarts no count. Three such confirms after twenty
+/// deletes, and sixty in all without a pause: reported once.
+#[test]
+fn ruling_r1_an_idle_confirm_restarts_no_window() {
+    let t = sixty_home_deletes(&|n, now| {
+        if n != 20 {
+            return Vec::new();
+        }
+        let confirm = || {
+            (
+                Event::Confirm {
+                    device: DEVICE.into(),
+                },
+                now.clone(),
+            )
+        };
+        vec![confirm(), confirm(), confirm()]
+    });
+    assert_eq!(
+        found(&t, Guarantee::MassChange).len(),
+        1,
+        "{:?}",
+        found(&t, Guarantee::MassChange)
+    );
+}
+
+/// The lead's MR2: the pause's crossings, as the trace gives them, are
+/// what its confirmation restarts. A pause before the 46th delete naming
+/// Hearth's side of home with 51 items: confirmed, the deletes go on, and
+/// nothing is reported. Naming only the device's side, Hearth's count runs
+/// on through the plan and passes the line unasked.
+#[test]
+fn mr2_a_confirmation_restarts_the_crossings_its_pause_named() {
+    let named = sixty_home_deletes(&paused_with(45, vec![home_crossing("hearth", 51)]));
+    assert_eq!(found(&named, Guarantee::MassChange), Vec::new());
+    let other = sixty_home_deletes(&paused_with(45, vec![home_crossing("device", 51)]));
+    assert!(
+        found(&other, Guarantee::MassChange)
+            .iter()
+            .any(|v| v.expected.contains("a pause before")),
+        "{:?}",
+        found(&other, Guarantee::MassChange)
     );
 }
