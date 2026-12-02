@@ -12,6 +12,8 @@
 //! the device removes.
 
 use super::*;
+use crate::engine::Event;
+use crate::store::Store;
 
 /// The computer's trash, as (original path, bytes).
 fn trashed(w: &World) -> Vec<(String, Vec<u8>)> {
@@ -189,4 +191,103 @@ fn e59_an_approved_change_planned_again_after_a_restart_is_not_asked_again() {
         run_to_question(&mut w, &mut e).is_some(),
         "R1: the removals ask"
     );
+}
+
+// ----- E60: a file made in a denied folder -----
+
+/// E60 (the simulator's generated seed 7097): the disk denies the engine
+/// the synced folder `p0`; the person saves `p0/n1.pdf` in it, and the web
+/// adds `n2.pdf` at the top. The permission comes back and the watcher
+/// reports only the top folder. The folder `p0` must be read again and
+/// `n1.pdf` sent: before, the web's file came down and `p0` was never read
+/// again, so `n1.pdf` was neither on Hearth nor listed.
+#[test]
+fn e60_a_file_made_in_a_denied_folder_is_sent_after_a_web_change() {
+    use crate::names::LocalPath;
+    let (mut w, mut e) = setup(6001, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["p0"]);
+    settle(&mut w, &mut e);
+    w.fs.denied.push(LocalPath::from_strs(&["p0"]));
+    w.fs.write(&["p0", "n1.pdf"], b"c2");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["p0"])));
+    w.remote.client_write(&["n2.pdf"], b"c3");
+    settle(&mut w, &mut e);
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["p0", "n1.pdf"]).as_deref(),
+        Some(&b"c2"[..]),
+        "{:#?}",
+        e.observe()
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same without the web's file. Both need the read of the top folder
+/// to be a hint for the refused folder in it: neither went up before the
+/// slow timer's turn in the test kit (the simulator's quiet point came
+/// sooner with the web's file).
+#[test]
+fn e60_a_file_made_in_a_denied_folder_is_sent_with_no_web_change() {
+    use crate::names::LocalPath;
+    let (mut w, mut e) = setup(6002, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["p0"]);
+    settle(&mut w, &mut e);
+    w.fs.denied.push(LocalPath::from_strs(&["p0"]));
+    w.fs.write(&["p0", "n1.pdf"], b"c2");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["p0"])));
+    settle(&mut w, &mut e);
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["p0", "n1.pdf"]).as_deref(),
+        Some(&b"c2"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+// ----- E57: an upload of a file moved unseen -----
+
+/// E57 (the simulator's generated seed 7140, I7): the person makes
+/// `n2.md` and, while its upload is planned, moves it into the folder `p0`;
+/// the watcher misses the move. The upload's step finds nothing at the
+/// name. The engine must settle in bounded steps (the file is missing, not
+/// yet confirmed gone, and waits for that time), and the move is found by
+/// the next full scan, never planned again and dropped for ever. Before,
+/// the upload was planned, dropped by the executor's missing guard, and
+/// planned again, with no request and no time passing.
+#[test]
+fn e57_an_upload_of_a_file_moved_unseen_does_not_loop() {
+    use crate::names::LocalPath;
+    use crate::tree::OpKind;
+    let (mut w, mut e) = setup(5701, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["p0"]);
+    settle(&mut w, &mut e);
+    w.fs.write(&["n2.md"], b"c4");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("ok")
+        .iter()
+        .any(|o| o.kind == OpKind::UploadNew || o.kind == OpKind::Upload)
+    {
+        let _ = e.step(&mut w.env()).expect("ok");
+        steps += 1;
+        assert!(steps < BOUND, "the upload is planned");
+    }
+    w.fs.rename(&["n2.md"], &["p0", "n2.md"]);
+    settle(&mut w, &mut e);
+    // The full scan's turn finds the file at its new place.
+    w.clock.advance(25 * 3600 * 1_000_000_000);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["p0", "n2.md"]).as_deref(),
+        Some(&b"c4"[..])
+    );
+    assert!(w.remote.read_path(&["n2.md"]).is_none());
+    assert_converged(&w, &e);
 }
