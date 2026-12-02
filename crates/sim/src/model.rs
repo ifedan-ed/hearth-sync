@@ -91,9 +91,10 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         Fault::Bitrot(n) => vec![Fault::Corrupt(*n)],
         // A race is told to the model as the person's acts it makes, when
         // it makes them (`SimEvent::Person`); the watcher's lateness is
-        // the engine's affair. A clean reboot loses nothing and shows only
-        // as time that passed without the machine's time on (`on_time` in
-        // every snapshot); a reused number is the disk's own doing, which
+        // the engine's affair. A clean reboot loses nothing: it shows as
+        // time that passed without the machine's time on (`on_time` in
+        // every snapshot), and its restart as the process's end
+        // (`SimEvent::Died`, recorded where the runner reboots); a reused number is the disk's own doing, which
         // the model expects of a disk (docs/model-needs.md, a folder's
         // birth time).
         Fault::WatcherOverflow

@@ -459,6 +459,11 @@ pub struct SimDisk {
     root_away: Rc<Cell<bool>>,
     /// The volume while the root is replaced or missing.
     stashed: Option<Volume>,
+    /// The volume as it was just before the last power cut (`power_cut`),
+    /// until the runner's next step forgets it (`forget_cut`): what the
+    /// cut itself took away is told from what the step that died had
+    /// already taken away (`files_before_cut`).
+    before_cut: Option<Volume>,
     clock: Rc<SimClock>,
     /// The faults armed now.
     pub faults: DiskFaults,
@@ -541,6 +546,7 @@ impl SimDisk {
             root_state: RootState::Present,
             root_away: Rc::new(Cell::new(false)),
             stashed: None,
+            before_cut: None,
             clock,
             faults: DiskFaults::default(),
             calls: 0,
@@ -904,6 +910,7 @@ impl SimDisk {
     /// lost, in one of the two patterns of the module comment. Returns a
     /// line for the run's log.
     pub fn power_cut(&mut self, rng: &mut SimRng) -> String {
+        self.before_cut = Some(self.cur.clone());
         let journal = rng.chance(50);
         let pending_names = self
             .log
@@ -1013,6 +1020,21 @@ impl SimDisk {
     #[must_use]
     pub fn files_while_away(&self) -> Vec<DiskFile> {
         self.files_of(self.stashed.as_ref().unwrap_or(&self.cur))
+    }
+
+    /// Every file on the volume as it was just before the last power cut,
+    /// since the runner's last `forget_cut`: what the engine's dying step
+    /// had left (I11 judges only what the cut itself took). `None` when
+    /// no cut came since.
+    #[must_use]
+    pub fn files_before_cut(&self) -> Option<Vec<DiskFile>> {
+        self.before_cut.as_ref().map(|v| self.files_of(v))
+    }
+
+    /// Forgets the volume kept at the last power cut: called as each
+    /// engine step begins, so a cut is judged only in its own step.
+    pub fn forget_cut(&mut self) {
+        self.before_cut = None;
     }
 
     /// The files of a volume, by path from its root.
@@ -1593,6 +1615,23 @@ impl SimDisk {
                 return Err(FsError::PermissionDenied);
             }
             if writes && self.faults.in_use.iter().any(|d| keys == *d) {
+                self.refused_in_use.push(p.clone());
+                return Err(FsError::InUse);
+            }
+            // NTFS refuses to move or remove a folder while a file below
+            // it is open without delete sharing (a sharing violation; the
+            // engine's NTFS ruling, core-fix 1c82f71). The refusal is the
+            // folder's, and is told to the model as such (model-fix
+            // 7c9d85e: `DiskRefused` at the folder, `in_use`).
+            if writes
+                && self.kind.rules().windows_names
+                && self.is_folder(p)
+                && self
+                    .faults
+                    .in_use
+                    .iter()
+                    .any(|d| d.len() > keys.len() && d.starts_with(&keys))
+            {
                 self.refused_in_use.push(p.clone());
                 return Err(FsError::InUse);
             }

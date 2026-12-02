@@ -847,6 +847,24 @@ fn a_lock_below_a_folder_stops_the_folders_move_and_delete() {
     assert!(h.delete_folder(&d, &c).is_ok());
 }
 
+/// 9.5's 423 counts the entry, the occupant, or what is below a folder:
+/// a lock the operator set on a name nothing holds stops no move to it
+/// (quick seed 20387).
+#[test]
+fn a_lock_on_a_free_name_stops_no_move_to_it() {
+    let mut h = hearth();
+    assert!(h.web_write("f", b"x".to_vec(), true));
+    h.refuse_path("g", Refusal::Locked);
+    let (f, root) = (id_at(&h, "f"), id_at(&h, ""));
+    let req = MoveRequest {
+        parent: root,
+        name: "g".into(),
+        condition: MoveCondition::File(FileCondition::IfMatch(etag_at(&h, "f"))),
+    };
+    assert!(h.move_entry(&f, &req).is_ok());
+    assert!(h.at_path("g").is_some() && h.at_path("f").is_none());
+}
+
 /// Finding 5 of the review: rights are per mount (5.2).
 #[test]
 fn a_right_taken_back_is_the_mounts_rights_and_tag_changing() {
