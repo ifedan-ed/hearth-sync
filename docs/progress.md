@@ -2,7 +2,7 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-02: the fourth review's findings (sync-model, branch model-fix, not merged, in progress: the proof on 74b7b45 running)
+## 2026-12-02: the fourth review's findings and the lead's rulings of 2026-12-02 (sync-model, branch model-fix, not merged, in progress: the proof is not clean, 26 seeds open)
 
 Continued from feaf097. Answers docs/reviews/2026-12-01-model.md on
 origin/review-model4 (d5d3307). Built against the same plan and contract
@@ -38,8 +38,68 @@ a folder holding a file in use is `EngineAction::DiskRefused { path:
 the device lists the folder `other_name:<Hearth's place>` and Hearth's
 folder `in_use`.
 
-Next: the proof on 74b7b45 (`.scratch/runs18/spans.sh`, seeds 0 to
-53999, with determinism pairs 0, 17000 and 52000).
+Mutants: the review's K4, K5, K7 (now the reverse: the wider reset put
+back), K9, K11, K13, K18 and six of this round's own (knowledge kept
+after the folder left the disk; the synced-row identity dropped; the
+listed-once rule dropped; the R6 watch at Hearth's place only; the name
+refusal dropped from `e2ee_refused`; the `no_trash` row at the device's
+place dropped) are each caught by the new tests.
+
+Also folded in, from the lead on 2026-12-02 (docs/model.md has each in
+the lead's words): contract (r) at 48b8c555 (nothing in the model relies
+on the restored name; docs/model-needs.md says what a runner adding a
+trash restore needs); the simulator's quick seeds 20055 (a lock below a
+folder), 20137 (an R-E2EE-MOVE item Hearth deleted), 20377 and the Q1
+wording (any item the mount lacks, an empty folder too, and names below
+the place compared exactly: seed 7137's reading withdrawn, its seed kept
+with the new outcome) and seed 7122 (R52 widened; the model already
+judged by the content Hearth kept). Commits 74b7b45, 1b9ad08, e4969ea,
+e31cc8b, 7326fa1, 6aadc38.
+
+The proofs this round:
+
+- On 74b7b45 (stopped for the rulings): spans 0 clean, 2000 failed 2599
+  and 2634 (R6 by Hearth's place for a person's folder the mount was
+  moved onto), fixed in e4969ea.
+- On e31cc8b (`.scratch/runs19/spans.sh`, seeds 0 to 53999; stopped
+  after span 44000): 0, 2000, 12000, 14000, 22000 and 24000 clean; 31
+  failing seeds in the rest. Their shrunk texts were replayed on feaf097
+  (the head the fourth review judged) and on this round's head: 28 of
+  them fail on feaf097 as well, faults older than this round that the
+  generator's new cases (probes A, B, C) and the new spans reach. The
+  three that were this round's own are fixed: 7452 (7326fa1: a folder
+  deleted by itself and then with a folder above it, unseen between,
+  holds R8 as a file does), 43047 and 28892 (6aadc38: Hearth's pointer
+  into a folder listed once), 29936 (6aadc38: a replaced root comes back
+  with its departed folders).
+
+Open, each to be fixed at the root with its regression (shrink with
+`MODEL_FIRST_SEED=<n> MODEL_SEEDS=1 MODEL_REPORT_EVERY=1` on 6aadc38):
+
+- Probe B's shape (a mount moved onto a folder the person made
+  offline: the mount's folder kept at its old place while the mount
+  waits): 10299, 17438, 37640, 9865 (I10, `read_only_create` inside the
+  kept folder untrue), 35929 (I10, Hearth's `mount_place_taken` after
+  another device retyped the folder), 38558 (I10, with the encryption
+  policy), 27879, 43461 (I1, `check_mount_moves`: the kept folder's
+  delete read as a delete of the moved mount's entries), 38581 (I9, an
+  upload into the moved mount).
+- Probes A and C's shapes and R6: 33687 (I10, a case variant `team` of
+  home beside the mount's folder made again, HFS+), 35107 (I10, a share
+  that left and came back, a lost database, a delete behind Hearth's
+  back), 19132 (I10, a create sent into a departed share's folder),
+  36603 (I10, `.htaccess` listed `no_longer_shared`).
+- Contract (p): 10749 (I10, a refused `virus` path on a folder refused
+  `e2ee_required`).
+- Others: 21008, 38834, 41927 (I9), 29999 (I10 `holds_listed`), 30987
+  (I1), 36407, 37817 (I3), 38177 (I10 `in_use`), 38792 (I10
+  `other_name` to a reserved name), 39393, 44307, 5539 (I8).
+
+Then the whole proof again on one head (`.scratch/runs19/spans.sh`:
+seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
+0, 17000 and 52000), and the "ready for the delta review" entry only on
+an all-clean result. The proof worktree and its two volumes, and the
+worktree and volume used to replay on feaf097, are removed.
 
 ## 2026-12-01: the proof's seeds after the third review, the clean proof on 7211042 (sync-model, branch model-fix, not merged, ready for the delta review)
 
