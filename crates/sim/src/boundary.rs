@@ -42,8 +42,9 @@
 //!   Whatever a cut leaves of them, the next step resumes or reads again,
 //!   and checks the hash before anything is visible (I4, I5).
 //! - The planner's own bookkeeping is not depended on: a dirty mark, a
-//!   wait, a pending listing of a folder, a mass-change count, a problem
-//!   listed. A start reads everything again and finds them anew.
+//!   wait, a pending listing of a folder, a mass-change count and its
+//!   approval, a problem listed. A start reads everything again and finds
+//!   them anew (an approval lost is asked for again).
 //! - An id counter written with a batch is not depended on: it is in the
 //!   batch whose rows use its ids.
 //! - A mount's row is depended on by a call at its place (its path on the
@@ -200,6 +201,10 @@ impl Touch {
             | Write::PutMassCount(_)
             | Write::DelMassCount(..)
             | Write::PutMassCounted(..)
+            // The mass-change approval of the items counted (E59): lost,
+            // the engine asks the person again, which loses nothing.
+            | Write::ApproveMassCounted(..)
+            | Write::DelApprovedMassCounted(_)
             | Write::PutProblem(_)
             | Write::DelProblem(_) => return None,
             // Id counters, in the batch whose rows use their ids.
