@@ -1,0 +1,28 @@
+# Plan 3.11, I6: the machine reboots while the root's place holds an
+# empty folder without the marker (a disk not mounted in time). The
+# engine's start reads the root and must pause rather than take the
+# empty folder for the person's deletes: nothing leaves Hearth, and with
+# the disk back sync goes on. A second catcher of the mutant
+# `no-root-guard`, met at the start's check of the root rather than at a
+# scan (nextcloud/guards/root-replaced meets it at a watcher overflow).
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "d"
+web create "d/a" c1
+web create "b" c2
+settle
+fault "Lap" root-replaced
+fault "Lap" reboot 60
+run 40
+expect paused "Lap" root
+expect hearth "d/a" file c1
+expect hearth "b" file c2
+expect never-sent "Lap" delete-file
+expect never-sent "Lap" delete-folder
+fault "Lap" root-back
+settle
+expect hearth "d/a" file c1
+expect hearth "b" file c2
+expect device "Lap" "d/a" file c1

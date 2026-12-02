@@ -1,0 +1,21 @@
+# The simulator's own fault (quick seed 20530 on c176228): Lap's person
+# edits n1.md/n2.txt and the disk then denies Lap the folder n1.md; Desk's
+# person makes n1.md a file, so Hearth deletes the folder and has a file
+# at its name. Lap keeps its folder for the item it cannot read and lists
+# it `holds_listed` (R44), and lists Hearth's file `name_clash`. The
+# world called the first untrue because Hearth had something at the
+# folder's path; R44's folder is on the device alone when Hearth has no
+# folder there (a file at its name is another item, listed by itself).
+hearth-sync-scenario 2
+seed 20530
+device "Lap" ext4 +46800
+device "Desk" ntfs +0
+---
+web mkdir "n1.md"
+web create "n1.md/n2.txt" c1
+settle
+"Lap" edit "n1.md/n2.txt" c2
+"Desk" retype "n1.md" c6
+fault "Lap" deny "n1.md"
+settle
+expect hearth "n1.md" file c6

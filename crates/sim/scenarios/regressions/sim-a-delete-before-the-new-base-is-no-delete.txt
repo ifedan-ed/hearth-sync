@@ -1,0 +1,17 @@
+# The simulator's own fault (quick seed 20755 on c176228): the device's
+# database is deleted, and its person deletes a synced folder before the
+# new engine has paired it with Hearth's. Without a base that removal is no
+# delete (I12, R22): the folder comes back to the device. The world's rule
+# for a folder's delete (plan 3.5, F) took the entries of the last settled
+# point for the device's base after the base was lost.
+hearth-sync-scenario 2
+seed 20755
+device "Phone-1" fat -18000
+---
+web mkdir "d3"
+settle
+fault "Phone-1" db-deleted
+"Phone-1" delete "d3"
+settle
+expect hearth "d3" folder
+expect device "Phone-1" "d3" folder

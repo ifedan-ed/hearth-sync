@@ -876,7 +876,7 @@ impl Hearth {
             return false;
         };
         let p = self.state.entries[&pid].clone();
-        if p.kind != Kind::Folder || name_refusal(name).is_some() {
+        if self.web_refuses_in(&p, name, Kind::File) {
             return false;
         }
         self.commit_create(&p, name, Kind::File, bytes, now, false);
@@ -894,17 +894,55 @@ impl Hearth {
             return false;
         };
         let p = self.state.entries[&pid].clone();
-        // Contract (p): the web refuses a plain folder directly in home's
-        // root under an "end-to-end required" policy, as the sync API does.
-        if p.kind != Kind::Folder
-            || name_refusal(name).is_some()
-            || (self.e2ee_required() && self.is_home_root(&p))
-        {
+        if self.web_refuses_in(&p, name, Kind::Folder) {
             return false;
         }
         let now = self.time.now_us();
         self.commit_create(&p, name, Kind::Folder, Vec::new(), now, false);
         true
+    }
+
+    /// Whether the web refuses to make an item of `kind` called `name` in
+    /// the folder `p`: `p` is not a folder, Hearth refuses the name, or
+    /// (contract (p)) a plain folder directly in home's root under an
+    /// "end-to-end required" policy, as the sync API does.
+    fn web_refuses_in(&self, p: &Ent, name: &str, kind: Kind) -> bool {
+        p.kind != Kind::Folder
+            || name_refusal(name).is_some()
+            || (kind == Kind::Folder && self.e2ee_required() && self.is_home_root(p))
+    }
+
+    /// The web user turns a file into a folder, or a folder into a file
+    /// holding `bytes`, at one path: the entry is deleted and the other
+    /// kind made in its place. All or nothing: false, with nothing
+    /// changed, when the deletion or the making would be refused. Done
+    /// halfway, a refused making would leave the entry deleted while the
+    /// act counts as not carried out, and every judge that follows the
+    /// acts (the model's among them) would still expect the entry's
+    /// content on Hearth (quick 20691 on c176228: a file retyped into a
+    /// folder in home's root under an "end-to-end required" policy).
+    pub fn web_retype(&mut self, path: &str, bytes: Vec<u8>) -> bool {
+        let path: String = path.nfc().collect();
+        let Some(id) = self.at_path(&path) else {
+            return false;
+        };
+        let e = &self.state.entries[&id];
+        let to = match e.kind {
+            Kind::File => Kind::Folder,
+            Kind::Folder => Kind::File,
+        };
+        let Some(p) = e.parent.map(|pid| self.state.entries[&pid].clone()) else {
+            return false;
+        };
+        if self.web_refuses_in(&p, split_last(&path).1, to) || !self.web_delete(&path) {
+            return false;
+        }
+        let made = match to {
+            Kind::Folder => self.web_mkdir(&path),
+            Kind::File => self.web_write(&path, bytes, true),
+        };
+        debug_assert!(made, "checked before the deletion");
+        made
     }
 
     /// The web user renames or moves (also between mounts, keeping the id).

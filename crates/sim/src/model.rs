@@ -1252,6 +1252,16 @@ fn list_one(
     }
     let name_of = |path: &str| path.rsplit('/').next().unwrap_or("").to_owned();
     let at_root = |path: &str| !path.contains('/');
+    // The lead's ruling of 2026-12-02: a mount whose folder the person
+    // removed is listed on Hearth's side, at the mount root's place
+    // wherever Hearth moves it, whatever the person has put on the device
+    // at the place since (that is the person's own, `mount_place_taken`).
+    if p.kind == ProblemKind::MountRootMissing {
+        let at = remote.unwrap_or_else(|| p.path.clone());
+        let code = listing_code(p, &name_of(&at), at_root(&at), node, disk.kind());
+        listed.insert(mt::ListedAt::Hearth(at), code);
+        return;
+    }
     match (local, remote) {
         // One item under two paths: the reason on the side where the
         // obstacle is, the pointer on the other.
@@ -1333,6 +1343,13 @@ fn listing_code(
     volume: VolumeKind,
 ) -> String {
     let word = leading_word(&p.reason);
+    // The lead's ruling of 2026-12-02: a mount's folder the person moved
+    // is the device's end of a pair whose Hearth end, the mount's root,
+    // is listed `mount_root`, the contract's own word (sync-api 5.2); the
+    // engine names it by that word.
+    if word == "mount_root" {
+        return word.to_owned();
+    }
     match p.kind {
         ProblemKind::NameNotHoldable => {
             if word == "engine_name"
@@ -1388,6 +1405,9 @@ fn listing_code(
         // The lead's ruling on E49 (core-fix 81d155f): a folder of the
         // person's own at a mount's place, and the mount.
         ProblemKind::MountPlaceTaken => "mount_place_taken".into(),
+        // The lead's ruling of 2026-12-02: the mount whose folder the
+        // device's person deleted or made a file.
+        ProblemKind::MountRootMissing => "mount_root_missing".into(),
         ProblemKind::Recovered => "recovered".into(),
         ProblemKind::NoTrash => "no_trash".into(),
         ProblemKind::SwapInterrupted => "swap_interrupted".into(),

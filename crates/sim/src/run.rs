@@ -2323,14 +2323,7 @@ impl<'r> World<'r> {
             Act::Rename { from, to } => h.web_rename(from, to),
             Act::Delete { path } => h.web_delete(path),
             Act::Copy { from, to } => h.web_copy(from, to),
-            Act::Retype { path, content } => match h.content_at(path) {
-                Some(_) => h.web_delete(path) && h.web_mkdir(path),
-                None => {
-                    h.at_path(path).is_some()
-                        && h.web_delete(path)
-                        && h.web_write(path, content_bytes(content), true)
-                }
-            },
+            Act::Retype { path, content } => h.web_retype(path, content_bytes(content)),
             Act::Restore { path } => h.web_restore(path),
             // Not things a person does in the web app.
             Act::Symlink { .. } | Act::Touch { .. } => false,
@@ -2371,6 +2364,7 @@ impl<'r> World<'r> {
     fn person_on_device(&mut self, d: usize, act: &Act) -> Option<Vec<LocalPath>> {
         let shift = self.mtime_shift();
         let now_ns = self.time.now_ns();
+        let removed_mounts = self.mount_folders_taken_away(d, act);
         let dev = &mut self.devices[d];
         let before: BTreeSet<Hash> = real_contents(&dev.disk);
         let disk = &mut dev.disk;
@@ -2464,9 +2458,43 @@ impl<'r> World<'r> {
             self.person_saves(content);
         }
         if ok {
+            for m in &removed_mounts {
+                self.devices[d].witness.mount_folder_removed(m);
+            }
             self.note_person_move(d, act);
         }
         ok.then_some(touched)
+    }
+
+    /// The present mounts whose folder on device `d` this act, a delete
+    /// or a change of kind, takes away (the folder itself or one above
+    /// it), read before the act: the folder at the mount's place must be
+    /// the one the device knows as the mount's (`Witness::
+    /// is_mount_folder`), not a folder of the person's own standing there
+    /// (the lead's rulings on E49 and of 2026-12-02). A rename or move is
+    /// not a removal: the folder stays the device's end of a pair.
+    fn mount_folders_taken_away(&self, d: usize, act: &Act) -> Vec<String> {
+        let (Act::Delete { path: gone } | Act::Retype { path: gone, .. }) = act else {
+            return Vec::new();
+        };
+        let dev = &self.devices[d];
+        let gone: String = gone.nfc().collect();
+        self.hearth
+            .borrow()
+            .state
+            .mounts
+            .iter()
+            .filter(|m| m.present && !m.path.is_empty() && judge::within(&m.path, &gone))
+            .filter(|m| {
+                let place = lp(&m.path);
+                dev.disk.is_folder(&place)
+                    && dev
+                        .disk
+                        .item_id(&place)
+                        .is_some_and(|i| dev.witness.is_mount_folder(i))
+            })
+            .map(|m| m.id.clone())
+            .collect()
     }
 
     /// Keeps the account `undone_moves` judges: a person's move or rename
@@ -2479,6 +2507,12 @@ impl<'r> World<'r> {
         | Act::Retype { path: gone, .. } = act
         {
             dev.witness.person_took_away(gone);
+            // What the device listed below it as not synced stays on
+            // Hearth (plan 3.17, R21 part 3), whatever the listing does
+            // after this moment.
+            if let Some(o) = dev.obs.as_ref() {
+                dev.witness.unsynced_below_taken(gone, &o.problems);
+            }
         }
         if let Act::Create { path: put, .. }
         | Act::Mkdir { path: put }
@@ -2502,6 +2536,7 @@ impl<'r> World<'r> {
             if !into_ignored {
                 dev.witness.person_moved_from(from);
             }
+            dev.witness.person_moved(from, to);
         }
         // The folders the person made or moved into place, by the disk's
         // item: what the world's rule on a mount's place takes for the
