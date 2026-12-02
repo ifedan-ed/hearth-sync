@@ -139,12 +139,19 @@ Model: `seeds/m-a-file-replaced-twice-is-counted-twice-for-the-mass-pause`
 (quick 20619): MR1's kind, a file replaced twice counted twice; the
 hand-written scenario passes since model-fix b8296ea (marked fixed).
 
-- MR2 (quick 20619, listed in quick-expected-20400.txt): the full seed
-  still fails on a7b7211: the model finds 51 files of Desk's (and Lap's)
-  65 deleted or overwritten since the last confirmation with no pause,
-  where the world's count (each file once, by the item, the lead's ruling
-  of 2026-12-02) stays within R1's thresholds. One of the two counts is
-  wrong; which is for the lead (sent).
+- MR2 (quick 20619, listed in quick-expected-20400.txt): on f15af99
+  (model-fix 308eabe, R1 counted by item) the model finds 51 of Desk's
+  and of Lap's 65 files deleted or overwritten "since the last
+  confirmation" with no pause. The device did pause for a mass change and
+  was confirmed three times (home, device side: 51, 62, 62 files
+  approved); the world restarts the count at those answers only (never at
+  a `confirm` with no pause standing, as the lead ruled), and its highest
+  counts are Desk 10, Lap 2, Phone-1 49. The trace does not carry the
+  pause's crossings (docs/model-needs.md, "(wanted) the pause's
+  crossings"), so the model infers them from its own count and keeps
+  counting where its count had not crossed. Open until the model's trace
+  type has the field; the simulator then fills it from the engine's
+  `PauseReason::MassChange` items, which the world already uses.
 
 The simulator's own, fixed (each with its regression scenario or unit
 test):
