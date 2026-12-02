@@ -1767,6 +1767,7 @@ impl World {
                         d.paused = None;
                         d.tree = old.tree;
                         d.local_only = old.local_only;
+                        d.departed = old.departed;
                         d.recovered = old.recovered;
                         d.listed = old.listed;
                     }
@@ -1781,6 +1782,7 @@ impl World {
                         d.replaced_disk = Some(Box::new(ReplacedDisk {
                             tree,
                             local_only: d.local_only.clone(),
+                            departed: d.departed.clone(),
                             recovered: d.recovered.clone(),
                             listed: d.listed.clone(),
                         }));
@@ -5358,6 +5360,10 @@ impl MassApproval {
 struct ReplacedDisk {
     tree: IdTree,
     local_only: BTreeSet<NodeId>,
+    /// The departed shares' folders on it (R6), back with it (seed
+    /// 29936: without them the folder's listing ended at the person's
+    /// next act, `let_go_of_departed_moved`).
+    departed: BTreeMap<NodeId, String>,
     recovered: BTreeSet<Hash>,
     listed: BTreeMap<ListedAt, String>,
 }
@@ -5378,13 +5384,21 @@ fn listed_once(listed: &mut BTreeMap<ListedAt, String>) {
             _ => None,
         })
         .collect();
-    listed.retain(|at, _| match at {
-        ListedAt::Device(p) => {
-            let p = nfc(p);
-            !whole
-                .iter()
-                .any(|folder| p != *folder && is_within(&p, folder))
-        }
-        _ => true,
+    let inside = |p: &str| {
+        let p = nfc(p);
+        whole
+            .iter()
+            .any(|folder| p != *folder && is_within(&p, folder))
+    };
+    // (Hearth's end of an item waiting inside such a folder is covered by
+    // the folder's listing too, R-E2EE-MOVE: "not listed on its own";
+    // seeds 28892, 43047: a synced file moved into a refused folder under
+    // a name Hearth refuses.)
+    listed.retain(|at, why| match at {
+        ListedAt::Device(p) => !inside(p),
+        ListedAt::Hearth(_) => why
+            .strip_prefix("other_name:")
+            .is_none_or(|device| !inside(device)),
+        ListedAt::Recovered(_) => true,
     });
 }
