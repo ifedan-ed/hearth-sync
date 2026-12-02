@@ -1268,6 +1268,25 @@ narrowed a rule has its companion.
   holds (probe B) waits with it, by the lead's principle (seed 44307: a
   checker fault).
 
+From the proof on 308eabe (stopped at its first two spans, nine seeds),
+each with its regression:
+
+- "The same device under another name" answers for I1 only at the moment
+  the content leaves: a content a download brings back later is not
+  staying, and the stand-in trashes the file (seeds 3498, 1846, 3989,
+  679: brought out by the R52 ruling, Hearth's copy no longer answering).
+- A file the person made under a name outside sync and renamed out is one
+  version (seed 2482: seed 41927's rule counted it twice).
+- Deleting a mount's folder retires nothing the mount holds on Hearth,
+  but a file of the person's own in it, never sent, leaves with the
+  delete (seeds 899, 1375); and the run's start is taken in before its
+  first step is judged (`History::note`; seeds 1375, 3350).
+- A home folder another device makes at the old name of a mount waiting
+  under probe B is another item that wants the place: `name_clash` on
+  Hearth (seeds 395, 3350: a stand-in fault).
+- A retype takes the person's spelling, as the disk reads it (the
+  simulator's MR-retype-spelling; `apply_act`), with its companion.
+
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 
 Each with its seed and regression in tests/regressions.rs; each that

@@ -1286,9 +1286,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 _ => Vec::new(),
             };
             for file in superseded(&trace.scenario.devices, &act, &side, before) {
-                if removed_mounts
-                    .iter()
-                    .any(|m| is_within(&nfc_path(&file.path), m))
+                // (Only what the mount holds on Hearth, a file the device
+                // synced there with that content: a file of the person's
+                // own made in the folder and never sent leaves with the
+                // person's delete like any other; seeds 899, 1375.)
+                let synced_there = match &side {
+                    Side::Device(d) => before.device(d).is_some_and(|dv| {
+                        dv.synced.hash_at(&nfc_path(&file.path)) == Some(&file.hash)
+                    }),
+                    Side::Web => false,
+                };
+                if synced_there
+                    && removed_mounts
+                        .iter()
+                        .any(|m| is_within(&nfc_path(&file.path), m))
                 {
                     continue;
                 }
@@ -1470,9 +1481,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     && !crate::check::outside_sync(&dv.tree, to, vol)
                 {
                     let to_n = nfc_path(to);
+                    let from_n = nfc_path(from);
+                    // (Not a content the person made under that name: it
+                    // was live from its making, and the rename is the same
+                    // file; seed 2482: made as `.~lock.report.odt#`,
+                    // renamed to `n3` and deleted, it was looked for after.)
+                    let made_under_it = |h: &Hash| {
+                        made_at.get(d).is_some_and(|m| {
+                            m.iter().any(|(p, made)| made == h && is_within(p, &from_n))
+                        })
+                    };
                     for (q, k) in &dv.tree.entries {
                         if let Some(h) = k.hash()
                             && is_within(&nfc_path(q), &to_n)
+                            && !made_under_it(h)
                         {
                             *live.entry(h.clone()).or_insert(0) += 1;
                         }

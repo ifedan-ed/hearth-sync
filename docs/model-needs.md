@@ -410,6 +410,9 @@ other does not is a bug in one of the two checkers.
   allows (seed 38177).
 - A device's delete never reaches into an item of Hearth's it lists as
   waiting (`name_clash`, `device_refused`): the delete waits.
+- A retype on a disk that folds names takes the act's spelling: the
+  folder (or file) is deleted and the new item made under the name the
+  act gave, as the disk reads it (MR-retype-spelling).
 
 ## A restore from the trash (contract (r), Hearth main 48b8c555)
 

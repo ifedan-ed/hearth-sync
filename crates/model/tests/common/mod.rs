@@ -3154,10 +3154,13 @@ impl World {
                     "mount_root_missing" => &hearth_paths,
                     _ => &paths,
                 };
+                // (The waiting end holds what the disk has in it now: an
+                // item of Hearth's the round would put there is another
+                // item that wants the place, `newcomers_at_waiting_ends`.)
                 candidates.iter().any(|p| is_within(p, b))
                     || (r == "mount_place_taken"
                         && waiting_ends.iter().any(|(place, end)| {
-                            place == b && local_paths.iter().any(|p| is_within(p, end))
+                            place == b && here.iter().any(|p| is_within(p, end))
                         }))
             }) else {
                 continue;
@@ -3195,6 +3198,7 @@ impl World {
             }
             blocked_why.push((id, root.clone(), reason.clone()));
         }
+        Self::newcomers_at_waiting_ends(dev, s, listed, &waiting_ends);
         self.newcomers_wait_on_hearth(dev, s, listed, &blocked_nodes);
         // What waits with a folder held whole covers the folders held
         // for it: they are listed nothing of their own (the lead's ruling
@@ -3502,6 +3506,45 @@ impl World {
                     listed.insert(ListedAt::Hearth(h), format!("other_name:{d}"));
                 }
                 listed.insert(ListedAt::Device(d), "name_clash".into());
+            }
+        }
+    }
+
+    /// Probe B's waiting end (a mount's own folder kept where the device
+    /// knew it while the mount waits at a place the person's folder
+    /// holds) keeps its place on the disk: an item of Hearth's new to this
+    /// device that the round would put at that place, or in it, is another
+    /// item that wants the name. It waits on Hearth, listed `name_clash`
+    /// (R42: a name another item holds is a name the device cannot give;
+    /// seeds 395 and 3350: Hearth moved the mount onto the person's
+    /// folder, another device made a home folder at the mount's old name,
+    /// and the stand-in held that folder as part of the waiting end,
+    /// listed nothing).
+    fn newcomers_at_waiting_ends(
+        dev: &Dev,
+        s: &mut Settled,
+        listed: &mut BTreeMap<ListedAt, String>,
+        waiting_ends: &[(String, String)],
+    ) {
+        for (_, end) in waiting_ends {
+            let newcomers: Vec<(NodeId, String)> = s
+                .device
+                .nodes
+                .keys()
+                .filter(|id| !dev.tree.has(**id) && s.server.has(**id))
+                .filter_map(|id| {
+                    let p = nfc(&s.device.path(*id)?.join("/"));
+                    is_within(&p, end).then_some((*id, p))
+                })
+                .collect();
+            for (id, p) in newcomers {
+                s.device.nodes.remove(&id);
+                s.base.nodes.remove(&id);
+                if p == *end
+                    && let Some(h) = s.server.path(id)
+                {
+                    listed.insert(ListedAt::Hearth(h.join("/")), "name_clash".into());
+                }
             }
         }
     }
@@ -4581,12 +4624,23 @@ impl World {
         if !dev.no_trash || self.mutant == Mutant::UnlinksWhereHearthKeepsNothing {
             return kept;
         }
-        let after: BTreeSet<Hash> = s
-            .device
+        // (What stays on the disk throughout, as `pull_to_device` reads it:
+        // a content a download brings back comes after the removal.)
+        let mut after: BTreeSet<Hash> = dev
+            .tree
             .nodes
-            .values()
-            .filter_map(|n| n.kind.hash().cloned())
+            .iter()
+            .filter_map(|(id, n)| {
+                let h = n.kind.hash()?;
+                (s.device.get(*id).and_then(|now| now.kind.hash()) == Some(h)).then(|| h.clone())
+            })
             .collect();
+        after.extend(
+            s.copies
+                .iter()
+                .filter(|c| dev.tree.get(c.from).and_then(|n| n.kind.hash()) == Some(&c.hash))
+                .map(|c| c.hash.clone()),
+        );
         // What the round itself puts on Hearth as a new file before it
         // touches the disk (it sends first, and touches the disk only
         // when every write went through): a conflict copy of the local
@@ -4905,14 +4959,30 @@ impl World {
     #[allow(clippy::too_many_lines)]
     fn pull_to_device(&mut self, name: &str, dev: &Dev, s: &Settled) {
         let kept = moved_shape(&dev.tree, &s.device);
-        // What is still on the disk afterwards needs no place: the same
-        // device under another name (I1).
-        let stays: BTreeSet<Hash> = s
-            .device
+        // What stays on the disk needs no place: the same device under
+        // another name (I1), at the moment it leaves. So only a content a
+        // file the disk holds now keeps through the round (the same node,
+        // moved or not), or that the round's conflict copy keeps from the
+        // disk's own file: a content that arrives by a download only comes
+        // after the removal (seed 3498: since the lead's R52 ruling Hearth's
+        // copy elsewhere no longer answers, and the file was unlinked before
+        // the download of that copy put the content back on the disk).
+        let mut stays: BTreeSet<Hash> = dev
+            .tree
             .nodes
-            .values()
-            .filter_map(|n| n.kind.hash().cloned())
+            .iter()
+            .filter_map(|(id, n)| {
+                let h = n.kind.hash()?;
+                (s.device.get(*id).and_then(|after| after.kind.hash()) == Some(h))
+                    .then(|| h.clone())
+            })
             .collect();
+        stays.extend(
+            s.copies
+                .iter()
+                .filter(|c| dev.tree.get(c.from).and_then(|n| n.kind.hash()) == Some(&c.hash))
+                .map(|c| c.hash.clone()),
+        );
         // Without a trash (`fault no-trash`) nothing goes there: what
         // leaves then is what the person's Remove lets go for good (3.7).
         let has_trash = !dev.no_trash;

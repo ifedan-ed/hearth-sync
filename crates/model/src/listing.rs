@@ -370,6 +370,10 @@ impl History {
     pub fn note(&mut self, event: &Event, before: &Snapshot, after: &Snapshot) {
         self.seen += 1;
         self.note_mounts(before, after);
+        // (The start before the first step is judged: seed 1375.)
+        if self.seen == 1 {
+            self.note_start_mount_folders(before);
+        }
         self.note_known_folders(event, before, after);
         self.note_departed_folders(after);
         self.note_in_use_places(event, before, after);
@@ -668,6 +672,28 @@ impl History {
                 if !place.is_empty()
                     && holds(&d.synced)
                     && newly
+                    && d.root == RootState::Present
+                    && has_folder(&d.tree, &nfc_path(place))
+                {
+                    self.known_folders
+                        .insert((name.clone(), nfc_path(place)), mount.id.clone());
+                }
+            }
+        }
+    }
+
+    /// The folders the devices know as mounts' at the run's start
+    /// (`known_folders`): a mount's root synced at its place, its folder
+    /// on the disk there. Taken in before the first step is judged (seed
+    /// 1375: the person's first act deleted a mount's folder, and the
+    /// removal went unseen while the start was taken in only after it).
+    fn note_start_mount_folders(&mut self, start: &Snapshot) {
+        for (name, d) in &start.devices {
+            for (place, mount) in &start.server.mounts {
+                let root = start.server.tree.id_at(place);
+                if !place.is_empty()
+                    && root.is_some()
+                    && d.synced.id_at(place) == root
                     && d.root == RootState::Present
                     && has_folder(&d.tree, &nfc_path(place))
                 {

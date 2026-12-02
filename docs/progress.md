@@ -26,6 +26,11 @@ readings; docs/model-needs.md says what a runner must do.
 | 5539 | both, by the lead's ruling | `mount_place_taken` read as R-E2EE-MOVE: held whole, no pointers (`folders_held_whole`, `keeps_folder_local`, stand-in `listed_once`, `hold_back`); seed 4299's companion turned (a pointer there is untrue) |
 | MR1 | both, the lead's correction | the guard counts by item (`Items`, `ItemNo`): moved-then-removed and replaced-twice (the simulator's quick seed 20619) are one |
 | R52 | both, the lead's ruling | equal content elsewhere on Hearth answers only for E61's case (`Removal::on_hearth`, stand-in `hearth_keeps_nothing`) |
+| 3498, 1846, 3989, 679 (proof on 308eabe) | stand-in | "the same device under another name" only for what the disk holds throughout (`pull_to_device`, `keep_without_trash`) |
+| 2482 (proof on 308eabe) | checker (`outcome`) | a file made under an ignored name and renamed out is one version |
+| 899, 1375 (proof on 308eabe) | checker | a person's own unsent file in a removed mount folder leaves with the delete; the start taken in before the first step (`History::note`) |
+| 395, 3350 (proof on 308eabe) | stand-in | a newcomer at a probe B waiting end waits, `name_clash` |
+| MR-retype-spelling (the simulator) | model (`apply_act`) | a retype takes the act's spelling |
 
 ## 2026-12-02 (later): the proof's older seeds, the lead's rulings on a mount's folder, MR1 and seed 10749 (sync-model, branch model-fix, not merged, in progress: 11 seeds open, no proof run yet)
 

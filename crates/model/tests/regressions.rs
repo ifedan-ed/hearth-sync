@@ -13329,6 +13329,218 @@ fn sim_7122_companion_hearths_trash_holding_the_content_needs_no_computer_trash(
     );
 }
 
+const SEED_3498: &str = r#"hearth-sync-scenario 2
+seed 3498
+device "Desk" ntfs -18000
+---
+web create "n1" c1
+fault "Desk" offline
+web copy "n1" "n2"
+admin backend-retype "n1" c12
+settle
+"#;
+
+const SEED_1846: &str = r#"hearth-sync-scenario 2
+seed 1846
+device "My:PC|with a name over thirty characters" ntfs +46800
+---
+web mkdir "d1"
+web create "d1/n2" c3
+fault "My:PC|with a name over thirty characters" root-vanish-at 1
+web copy "d1/n2" "d1/n3"
+admin backend-retype "d1/n2" c7
+settle
+"#;
+
+const SEED_3989: &str = r#"hearth-sync-scenario 2
+seed 3989
+device "Desk" ntfs +46800
+---
+web mkdir "d2"
+web mkdir "d3"
+web create "d2/n3" c3
+fault "Desk" offline
+web copy "d2/n3" "d3/n4"
+admin backend-delete "d2/n3"
+settle
+"#;
+
+const SEED_679: &str = r#"hearth-sync-scenario 2
+seed 679
+device "Desk" ext4 -18000
+device "Phone-1" ntfs +3600
+---
+"Phone-1" mkdir "n1"
+"Phone-1" create "n1/n2" c17
+fault "Desk" offline
+fault "Phone-1" offline
+admin backend-retype "n1/n2" c22
+fault "Desk" db-deleted
+settle
+"#;
+
+/// Seeds 3498, 1846, 3989 and 679 (I1; a stand-in fault the lead's R52
+/// ruling brought out). A content leaves the device where its entry is
+/// gone `deleted` (a backend delete or change of kind), while Hearth holds
+/// a copy elsewhere that the round downloads after the removal. Hearth's
+/// copy no longer answers (R52 with no exception), and "the same device
+/// under another name" answers only at the moment the content leaves: the
+/// stand-in counted a content the download would bring back as staying,
+/// and unlinked the file. It now counts only what the disk holds
+/// throughout, or a conflict copy keeps from it, and trashes the rest.
+#[test]
+fn seeds_3498_1846_3989_679_a_content_a_download_brings_back_is_trashed_first() {
+    for text in [SEED_3498, SEED_1846, SEED_3989, SEED_679] {
+        passes_text(text);
+    }
+}
+
+const SEED_2482: &str = r#"hearth-sync-scenario 2
+seed 2482
+device "My:PC|with a name over thirty characters" ext4 +46800
+---
+web mkdir "d1"
+"My:PC|with a name over thirty characters" create "d1/.~lock.report.odt#" c3
+"My:PC|with a name over thirty characters" rename "d1/.~lock.report.odt#" "d1/n3"
+"My:PC|with a name over thirty characters" delete "d1/n3"
+settle
+"#;
+
+/// Seed 2482 (I1; a checker fault in `outcome`, from seed 41927's rule): a
+/// file the person made under a name outside sync (`.~lock.report.odt#`),
+/// renamed to `n3` and deleted. The rename out counted it as one more
+/// version, beside the one its making counted, and after the delete it
+/// was looked for. A file the person made under that name was live from
+/// its making.
+#[test]
+fn seed_2482_a_file_made_under_an_ignored_name_is_one_version() {
+    passes_text(SEED_2482);
+}
+
+const SEED_899: &str = r#"hearth-sync-scenario 2
+seed 899
+device "Lap" apfs +19800
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+"Lap" create "Club/ " c12
+"Lap" delete "Club"
+settle
+"#;
+
+const SEED_1375: &str = r#"hearth-sync-scenario 2
+seed 1375
+device "My:PC|with a name over thirty characters" ntfs -18000
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=share
+mount "Team (2)" trash=no versions=yes perms=31 at-start=yes kind=share
+---
+"My:PC|with a name over thirty characters" delete "Team (2)"
+"My:PC|with a name over thirty characters" mkdir "Team (2)"
+"My:PC|with a name over thirty characters" create "Team (2)/n2" c7
+"My:PC|with a name over thirty characters" delete "Team (2)"
+settle
+"#;
+
+/// Seeds 899 and 1375 (I1, and for 1375 I10; checker faults). A file the
+/// person made in a mount's folder, never sent, then the folder deleted:
+/// the delete of a mount's folder retires nothing of what the mount holds
+/// on Hearth (the lead's `mount_root_missing`), but a file of the
+/// person's own leaves with their delete like any other (`outcome`). And
+/// the run's start is taken in before its first step is judged, so a
+/// mount's folder deleted by the very first act is known removed
+/// (`History::note`; seed 1375, also seed 3350's first act).
+#[test]
+fn seeds_899_1375_a_persons_own_file_in_a_removed_mount_folder_leaves() {
+    for text in [SEED_899, SEED_1375] {
+        passes_text(text);
+    }
+}
+
+const SEED_395: &str = r#"hearth-sync-scenario 2
+seed 395
+device "Lap" ntfs -18000
+device "Phone-1" apfs +19800
+mount "Team" trash=yes versions=no perms=1 at-start=no kind=share
+---
+admin share-arrive "Team"
+fault "Lap" offline
+"Lap" mkdir "n1"
+"Lap" create "n1/n2" c134
+admin mount-move "Team" "n1"
+"Phone-1" mkdir "Team"
+settle
+"#;
+
+const SEED_3350: &str = r#"hearth-sync-scenario 2
+seed 3350
+device "Lap" ext4 -18000
+device "Desk" hfsplus +46800
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=team
+mount "Club" trash=no versions=no perms=5 at-start=yes kind=team
+---
+"Lap" delete "Club"
+"Lap" mkdir "Club"
+fault "Desk" offline
+"Desk" mkdir "n2"
+"Desk" create "n2/n3" c25
+admin mount-move "Club" "n2"
+settle
+"#;
+
+/// Seeds 395 and 3350 (I8; a stand-in fault). Hearth moved a mount onto a
+/// folder the person made offline (probe B: the device keeps the mount's
+/// folder at its old place, the waiting end), and another device then made
+/// a home folder at the mount's old name. The stand-in held that new
+/// folder as part of the waiting end and listed nothing; it is another
+/// item that wants the place, and waits on Hearth, `name_clash`
+/// (`newcomers_at_waiting_ends`).
+#[test]
+fn seeds_395_3350_a_newcomer_at_a_waiting_mount_folder_waits() {
+    for text in [SEED_395, SEED_3350] {
+        passes_text(text);
+    }
+}
+
+/// The simulator's MR-retype-spelling (its quick seed 138): on NTFS, whose
+/// names fold case, Tab's person turns the synced folder `n1` into a file
+/// through the spelling `N1`. The folder is deleted and a file made under
+/// the name the act gave: the disk, every device and Hearth end with `N1`.
+/// The model's act kept the old spelling, and its settled outcome asked
+/// for `n1`. The companion: the same act through the old spelling keeps
+/// `n1`.
+fn retype_spelling(spelling: &str) -> String {
+    format!(
+        "hearth-sync-scenario 2\nseed 138\ndevice \"Lap\" ext4 +46800\ndevice \"Desk\" hfsplus -18000\n\
+         device \"Work\" hfsplus +19800\ndevice \"Old\" hfsplus +19800\ndevice \"Tab\" ntfs +0\n---\n\
+         web mkdir \"n1\"\nsettle\nfault \"Lap\" offline\nfault \"Old\" offline\nfault \"Tab\" offline\n\
+         fault \"Old\" stall 1\n\"Tab\" retype \"{spelling}\" c4\nsettle\n"
+    )
+}
+
+#[test]
+fn mr_retype_spelling_a_retype_takes_the_persons_spelling() {
+    let text = retype_spelling("N1");
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_at("N1").map(String::as_str),
+        Some("c4")
+    );
+    assert!(end.server.tree.get("n1").is_none());
+}
+
+#[test]
+fn mr_retype_spelling_companion_the_old_spelling_keeps_the_name() {
+    let text = retype_spelling("n1");
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_at("n1").map(String::as_str),
+        Some("c4")
+    );
+}
+
 /// Seed 44307 (I8; a checker fault). Paused for a mass change, Lap's
 /// person moved the home folder `d6` into `Club`'s folder and made a
 /// folder `n55` of their own; Hearth then moved `Club` onto `n55` (probe
