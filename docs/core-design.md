@@ -136,9 +136,9 @@ The condition. An item is confirmed gone when either holds:
    gathering) have passed since a read first missed it, every folder
    hinted until then has been read (the scan queue is empty), and no
    other node's local picture holds its file id as rule 3 of 3.4 would
-   pair them (of its kind; a file with its size and mtime; a folder
-   with its birth time, or, where either has none, holding one of its
-   known children), asked of the store's (volume,
+   pair them (of its kind; a file or a folder with its birth time, or,
+   where either has none, a file with its size and mtime and a folder
+   holding one of its known children; E67), asked of the store's (volume,
    file id) index. If one does, the quiet rule does not decide: a full
    scan is queued and decides.
 2. A full scan, begun after it went missing, has read every folder.

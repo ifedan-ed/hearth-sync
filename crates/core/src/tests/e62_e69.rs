@@ -1,0 +1,178 @@
+//! The simulator's faults E62 to E69 (sim-fix runs 11), each fixed at its
+//! root, with its regressions here; and the lead's rulings of 2026-12-02 on
+//! a mount's folder the person moves, renames or deletes on the device, and
+//! on a top folder under the encryption policy at a path Hearth refuses.
+//!
+//! E62 (the simulator's quick seeds 129, 31 and 159, I3): a folder of the
+//! person's own at a mount's place, which the device never knew as that
+//! mount's folder, is listed `mount_place_taken`, and nothing in it goes up
+//! into the share; also when a creation of it was journalled before the
+//! mount was known, and Hearth refuses it with 409 `exists` naming the
+//! mount's root (that root is the mount's, not a home entry: `mount_of_answer`).
+//!
+//! E68 (quick seed 20445, I6 and I1): nothing is made on the disk while the
+//! root is not the one set up, so nothing made in a replaced root is
+//! recorded as synced and later read as the person's delete.
+
+use super::*;
+use crate::engine::Event;
+use crate::names::LocalPath;
+use crate::tree::ProblemKind;
+
+/// What the engine lists, as (kind, path).
+fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
+    e.observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect()
+}
+
+// ----- E62: a folder of the person's own at a mount's place -----
+
+/// The device is offline and never sees the team folder `Team`; its person
+/// makes a folder `Team` with a file in it. Online, Hearth has the mount at
+/// that place. By the ruling on E49 (and Q1) a folder of the person's own
+/// holding something, at the place of a mount the device never knew there,
+/// is listed `mount_place_taken` and left untouched: nothing in it goes up
+/// into the mount. `first` starts from no database at all; otherwise the
+/// device synced home once before going offline, and its plan of the
+/// folder's creation is journalled before the mount appears.
+fn e62_scene(seed: u64, first: bool) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    if !first {
+        w.remote.client_write(&["h.txt"], b"home");
+        settle(&mut w, &mut e);
+    }
+    w.remote
+        .faults
+        .extend(std::iter::repeat_n(crate::testkit::Fault::LostBefore, 400));
+    w.remote.add_mount("team:1", "team", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.fs.write(&["Team", "f10.txt"], b"c8");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    for _ in 0..200 {
+        let _ = e.step(&mut w.env()).expect("ok");
+    }
+    w.remote.faults.clear();
+    let before = w.remote.log.len();
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert!(
+        matches!(r, Settled::Idle { .. }),
+        "{r:?} {:?} {:?}",
+        &w.remote.log[w.remote.log.len() - 12..],
+        e.observe().expect("ok").problems
+    );
+    assert!(
+        w.remote.read_path(&["Team", "f10.txt"]).is_none(),
+        "nothing of the person's folder goes into the mount: {:?}",
+        &w.remote.log[before..]
+    );
+    // Hearth's 409 to a creation planned before the mount was known names
+    // the mount's root; it is that mount's, and the creation is not sent
+    // again (it looped: make_folder, mounts, tree, changes, make_folder).
+    let made = w.remote.log[before..]
+        .iter()
+        .filter(|r| r.as_str() == "make_folder")
+        .count();
+    assert!(made <= 1, "{:?}", &w.remote.log[before..]);
+    assert_eq!(w.fs.read_file(&["Team", "f10.txt"]).as_deref(), Some(&b"c8"[..]));
+    // The mount's own file is not brought into the person's folder either.
+    assert!(!w.fs.exists(&["Team", "theirs.txt"]));
+    let l = listed(&e);
+    assert!(
+        l.contains(&(ProblemKind::MountPlaceTaken, "Team".into())),
+        "{l:?}"
+    );
+}
+
+#[test]
+fn e62_a_folder_of_the_persons_own_at_a_mounts_place_is_not_sent_into_it() {
+    e62_scene(6201, false);
+}
+
+#[test]
+fn e62_the_same_on_a_first_sync_with_no_database() {
+    e62_scene(6202, true);
+}
+
+
+// ----- E68: nothing made in a replaced root becomes a delete -----
+
+/// E68 (the simulator's quick seed 20445, I6 and I1): the device's root is
+/// replaced, unnoticed, by an empty folder without the marker; meanwhile
+/// another device makes a folder and a file on Hearth. Nothing is made in
+/// the replaced root: the folder made on disk checks the root first, as a
+/// download does, and the engine pauses. When the real root is back, both
+/// come down there, and nothing is deleted on Hearth.
+#[test]
+fn e68_a_folder_made_on_hearth_while_the_root_was_replaced_is_not_deleted() {
+    let (mut w, mut e) = setup(6801, VolumeRules::LINUX);
+    w.remote.client_write(&["a.txt"], b"a");
+    settle(&mut w, &mut e);
+    let real = std::mem::replace(&mut w.fs, crate::testkit::FakeFs::new(VolumeRules::LINUX));
+    w.remote.client_mkdir(&["f2.txt"]);
+    w.remote.client_write(&["d", "n.txt"], b"n");
+    let r = run_to_idle(&mut e, &mut w, BOUND).expect("ok");
+    assert!(matches!(r, Settled::Paused(_)), "{r:?}");
+    assert!(
+        !w.fs.exists(&["f2.txt"]) && !w.fs.exists(&["d"]),
+        "nothing is made in the replaced root"
+    );
+    w.fs = real;
+    e.resume();
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(w.remote.id_at(&["f2.txt"]).is_some(), "Hearth keeps the folder");
+    assert!(w.fs.exists(&["f2.txt"]));
+    assert_eq!(w.fs.read_file(&["d", "n.txt"]).as_deref(), Some(&b"n"[..]));
+}
+
+// ----- E67: an edit and a rename here, a rename on the web -----
+
+/// E67 (the simulator's quick seed 20475): offline, the person edits
+/// `d1/f3.txt` and renames it `d1/f6.txt`; the web renames it `d1/f7.txt`.
+/// The table's cell both / move is C, then upload: Hearth's place wins, the
+/// file moves here to `d1/f7.txt`, and the edit goes up as the entry's next
+/// version. Nothing is made new and nothing is deleted on Hearth.
+#[test]
+fn e67_an_edit_and_rename_here_against_a_rename_on_the_web_goes_up_at_hearths_place() {
+    let (mut w, mut e) = setup(6701, VolumeRules::LINUX);
+    w.remote.client_write(&["d1", "f3.txt"], b"c2");
+    settle(&mut w, &mut e);
+    let id = w.remote.id_at(&["d1", "f3.txt"]).expect("on Hearth");
+    w.fs.write(&["d1", "f3.txt"], b"c8");
+    w.fs.rename(&["d1", "f3.txt"], &["d1", "f6.txt"]);
+    w.remote.client_move(&["d1", "f3.txt"], &["d1", "f7.txt"]);
+    let before = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.remote.id_at(&["d1", "f7.txt"]), Some(id), "{:?}", &w.remote.log[before..]);
+    assert_eq!(w.remote.read_path(&["d1", "f7.txt"]).as_deref(), Some(&b"c8"[..]));
+    assert!(w.remote.read_path(&["d1", "f6.txt"]).is_none());
+    assert_eq!(w.fs.read_file(&["d1", "f7.txt"]).as_deref(), Some(&b"c8"[..]));
+}
+
+/// The reuse half of the rule for files: the person deletes `a.txt` and
+/// makes `b.txt`, which the volume gives `a.txt`'s inode number with a new
+/// birth time. The new birth time decides: taken for `a.txt` moved, `a.txt`'s
+/// entry (its versions and shares) would pass to a file the person never
+/// shared. It is a delete and a new file.
+#[test]
+fn e67_a_file_on_a_reused_inode_with_a_new_birth_time_is_a_delete_and_a_creation() {
+    let (mut w, mut e) = setup(6702, VolumeRules::LINUX);
+    w.remote.client_write(&["a.txt"], b"c1");
+    settle(&mut w, &mut e);
+    let a = w.remote.id_at(&["a.txt"]).expect("a");
+    let inode = w.fs.file_id_at(&["a.txt"]).expect("on disk");
+    w.fs.remove(&["a.txt"]);
+    w.fs.write_reusing_id(&["b.txt"], inode, b"c2");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    let b = w.remote.id_at(&["b.txt"]).expect("b made on Hearth");
+    assert_ne!(b, a, "a new file, not a.txt's entry");
+    assert!(w.remote.id_at(&["a.txt"]).is_none());
+}

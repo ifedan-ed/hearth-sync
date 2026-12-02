@@ -1240,7 +1240,20 @@ impl<S: Store> Engine<S> {
     /// across mounts is listed in the same batch, as the feed's upsert
     /// would have it (rule 4; review note 39): the feed's own upsert of it
     /// is then no newer, and would never list it.
+    ///
+    /// An entry with no parent that is no known mount's root is the root of
+    /// a mount the device has not been told of yet: only the mounts answer
+    /// brings a mount (5.2), so it is not taken in here (E62).
     fn take_in_entry(&mut self, env: &mut Env<'_>, n: NodeId, e: &Entry) -> EngineResult<()> {
+        if e.parent.is_none()
+            && !self
+                .store
+                .mounts()?
+                .iter()
+                .any(|m| m.root_remote == e.id)
+        {
+            return Ok(());
+        }
         let mount_id = match self.store.node(n)? {
             Some(rec) => self.mount_of_answer(&rec, e)?,
             None => return Ok(()),
@@ -1563,7 +1576,20 @@ impl<S: Store> Engine<S> {
     /// finding 5). Where the parent is not held (it left the picture
     /// between the plan and the answer), the mount the node's entry was
     /// held in: rule 4 moves the row when the feed brings it elsewhere.
+    /// An entry with no parent is a mount's root, and it is that mount's
+    /// (a 409 `exists` names the root of a mount at the place a creation
+    /// went to, contract (o)); taken for the node's own mount, a share's
+    /// root became a home entry with no place, planned for ever (E62).
     fn mount_of_answer(&self, rec: &NodeRecord, e: &Entry) -> EngineResult<MountId> {
+        if e.parent.is_none()
+            && let Some(m) = self
+                .store
+                .mounts()?
+                .into_iter()
+                .find(|m| m.root_remote == e.id)
+        {
+            return Ok(m.id);
+        }
         if let Some(p) = &e.parent
             && let Some(pn) = self.store.node_by_remote(p)?
             && let Some(pr) = self.store.node(pn)?.and_then(|x| x.remote)

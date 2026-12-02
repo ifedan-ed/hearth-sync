@@ -36,13 +36,19 @@ use crate::view;
 /// Whether an operation may only run while the sync root is the one set
 /// up (3.11, I6): what removes or replaces something on either side, and
 /// a move on Hearth, which a tree that vanished from under the scan could
-/// cause as well as a person.
+/// cause as well as a person; and what puts a new item on the disk (a
+/// download, a folder made). An item made in a root that replaced the real
+/// one is recorded as synced there, and when the real root returns without
+/// it, that record reads as the person's delete and goes to Hearth (E68:
+/// a folder another device made while this root was replaced was deleted
+/// on Hearth).
 pub(super) fn needs_root_check(kind: OpKind) -> bool {
     matches!(
         kind,
         OpKind::DeleteLocal
             | OpKind::RemoveLocalFolder
             | OpKind::Download
+            | OpKind::MkdirLocal
             | OpKind::DeleteRemote
             | OpKind::DeleteRemoteFolder
             | OpKind::MoveRemote

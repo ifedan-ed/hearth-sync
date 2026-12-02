@@ -14,6 +14,7 @@ mod e30;
 mod e36;
 mod e40;
 mod e54_e61;
+mod e62_e69;
 mod faults;
 mod guards;
 mod in_use;
