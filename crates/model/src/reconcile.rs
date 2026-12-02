@@ -453,12 +453,29 @@ fn settled_base(out: &Settled, old_base: &IdTree) -> IdTree {
             Some(Listing::DeviceRefused(_) | Listing::NameClash)
         ) && let Some(d) = out.device.get(*id)
         {
+            // Under the name it keeps here, unless that place on Hearth
+            // is another entry's: the synced tree is by Hearth's paths, and
+            // a row there would stand for that entry (seed 39393: on a
+            // read-only mount the person swapped two files' names, and
+            // Hearth renamed one to a spelling the other now holds here;
+            // its row at `n3` met the row of the entry Hearth has at `n3`,
+            // and was lost). Then it is synced at Hearth's place, which the
+            // pair names as well.
+            let place_is_anothers =
+                out.server.nodes.iter().any(|(other, n)| {
+                    other != id && n.parent == d.parent && n.name == nfc(&d.name)
+                });
             if d.kind.same_content(&s.kind) {
+                let (parent, name) = if place_is_anothers {
+                    (s.parent, s.name.clone())
+                } else {
+                    (d.parent, nfc(&d.name))
+                };
                 base.nodes.insert(
                     *id,
                     Node {
-                        parent: d.parent,
-                        name: nfc(&d.name),
+                        parent,
+                        name,
                         kind: s.kind.clone(),
                     },
                 );
@@ -1241,6 +1258,7 @@ pub fn reconcile(
         ctx,
         &mut out,
     );
+    keep_what_waits_on_hearth(&mut decided, remote, &merged);
 
     // R21 part 3, for what stage 8 leaves on Hearth (a name this device
     // cannot hold, the second of a name clash): a folder
@@ -1742,6 +1760,54 @@ fn spread_device_only(
         }
         if !changed {
             break;
+        }
+    }
+}
+
+/// A device's delete never reaches into what waits on Hearth (I10: a
+/// Hearth item listed as waiting, and what is in it, is not written by
+/// this device; R21 part 3: a folder's delete leaves on Hearth what this
+/// device does not sync). An item gone from the outcome that Hearth has
+/// inside an item that waits there (`server_only`, stage 8) stays on
+/// Hearth as it is, waiting with it (seed 37817: Desk deleted `d1` while
+/// Lap moved it into `F5.TXT`, which waits on Desk for the name its own
+/// `f5.txt` holds; the delete was sent into the waiting folder).
+fn keep_what_waits_on_hearth(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    remote: &IdTree,
+    merged: &BTreeMap<NodeId, NodeId>,
+) {
+    let waiting: BTreeSet<NodeId> = decided
+        .iter()
+        .filter(|(_, d)| d.alive && d.server_only)
+        .map(|(id, _)| *id)
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    let inside_waiting = |id: NodeId| {
+        let mut at = remote.get(id).map_or(ROOT, |n| n.parent);
+        for _ in 0..=remote.nodes.len() {
+            if at == ROOT {
+                return false;
+            }
+            if waiting.contains(&at) {
+                return true;
+            }
+            at = remote.get(at).map_or(ROOT, |n| n.parent);
+        }
+        false
+    };
+    for (id, d) in decided.iter_mut() {
+        // (A node made one with another, R51's folder and folder, is not
+        // gone: it lives on as that one.)
+        if d.alive || merged.contains_key(id) || !inside_waiting(*id) {
+            continue;
+        }
+        if let Some(r) = remote.get(*id) {
+            d.alive = true;
+            d.server = r.clone();
+            d.server_only = true;
         }
     }
 }

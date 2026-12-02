@@ -1104,7 +1104,13 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // live: made there by its person since the share left, or counted by
     // a restore's recount of the disks.
     let mut made_while_away: BTreeMap<String, BTreeSet<Hash>> = BTreeMap::new();
-    // (content, file) pairs retired since the last settled point.
+    // Per device, where its person's acts put each content (NFC path,
+    // content): a file the person made is live from the making, so moving
+    // it out of their folder at a mount's place makes no second version
+    // (seed 30987).
+    let mut made_at: BTreeMap<String, BTreeSet<(String, Hash)>> = BTreeMap::new();
+    // (content, file) pairs retired since the last settled point or
+    // restore (one device's lost database clears nothing: seed 21008).
     let mut retired: BTreeSet<(Hash, Place)> = BTreeSet::new();
     // What may stay on Hearth in this window beyond what is live.
     let mut may: MayStay = MayStay::new();
@@ -1430,10 +1436,20 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         .collect();
                     let inside = |p: &str| shut_out.iter().any(|f| is_within(p, f));
                     let (from_n, to_n) = (nfc_path(from), nfc_path(to));
+                    // (Not a content the person made in that folder: it was
+                    // live from its making, and moving it out is the same
+                    // file; seed 30987: made there, moved out, then edited,
+                    // and counted twice it was looked for after the edit.)
+                    let made_in_the_folder = |h: &Hash| {
+                        made_at.get(d).is_some_and(|m| {
+                            m.iter().any(|(p, made)| made == h && is_within(p, &from_n))
+                        })
+                    };
                     if inside(&from_n) && !inside(&to_n) {
                         for (q, k) in &dv.tree.entries {
                             if let Some(h) = k.hash()
                                 && is_within(&nfc_path(q), &to_n)
+                                && !made_in_the_folder(h)
                             {
                                 *live.entry(h.clone()).or_insert(0) += 1;
                             }
@@ -1485,6 +1501,12 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         .entry(d.clone())
                         .or_default()
                         .insert(h.clone());
+                }
+                if let (Side::Device(d), Some(p)) = (&side, lands) {
+                    made_at
+                        .entry(d.clone())
+                        .or_default()
+                        .insert((nfc_path(p), h.clone()));
                 }
                 *live.entry(h).or_insert(0) += 1;
             }
@@ -1776,7 +1798,14 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     }
                 }
                 excuse_all(&mut may, before.server.tree.hash_counts());
-                retired.clear();
+                // What was retired stays retired: the files are Hearth's
+                // entries, which one device's lost database does not
+                // change, and that device's own replaces from now on are
+                // known by their paths (no synced row names an entry).
+                // Seed 21008: the web replaced `d1/n2`'s `c5`; Lap lost its
+                // database; Desk's stale delete of the same entry retired
+                // `c5` a second time, and the conflict copy Lap's loss
+                // keeps (I12) read as one copy too many.
             }
             Event::Settled => {
                 let after = &step.after;
@@ -2053,6 +2082,26 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                         .collect()
                 });
             pending.extend(changes.held_under(&waiting_mounts, &step.after.server.tree));
+            // And a change of a file Hearth has inside an item of Hearth's
+            // that waits on this device (`name_clash`, `device_refused`):
+            // the device writes nothing into it (I10; R21 part 3), so the
+            // person's delete there waits (seed 37817: Desk made `d1` a
+            // file while Lap moved it into `F5.TXT`, which waits on Desk).
+            let waiting_on_hearth: Vec<String> =
+                step.after.device(device).map_or_else(Vec::new, |d| {
+                    d.listed
+                        .iter()
+                        .filter_map(|(at, why)| match at {
+                            ListedAt::Hearth(p)
+                                if why == "name_clash" || why.starts_with("device_refused:") =>
+                            {
+                                Some(nfc_path(p))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                });
+            pending.extend(changes.held_under(&waiting_on_hearth, &step.after.server.tree));
             if let Some(paths) = in_use.get_mut(device) {
                 // (Only while the disk has the file: 3.10.)
                 if let Some(d) = step.after.device(device)

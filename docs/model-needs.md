@@ -380,6 +380,37 @@ so that its judgement stays independent of the engine's. The simulator
 may run both and report both; a guarantee one side finds broken and the
 other does not is a bug in one of the two checkers.
 
+## What the lead's rulings of 2026-12-02 (evening) ask of a runner
+
+- A move into a folder held out of sync waits with that folder, and the
+  folder's one listing covers everything waiting on it: a folder listed
+  `e2ee_required`, `no_longer_shared` or `mount_place_taken`, and the
+  device end of a mount waiting at a place the person's folder holds
+  (probe B). Hearth's old place of what was moved in, and everything
+  Hearth has below it, Hearth-only items included, is listed nothing of
+  its own: no `other_name` pointer, no `name_clash`, no `holds_listed`.
+  A folder whose delete cannot go because something moved out of it
+  waits there is covered the same way (seed 29999: Hearth's `d1` is
+  listed nothing). Once the folder is made or freed, the move goes
+  first by the ordinary rows, then such a delete.
+- R52 with no exception but E61: a replace on a mount without versions,
+  a delete on a mount without trash and every `deleted` removal put the
+  device's content in the computer's trash (or list it `no_trash`), even
+  when another of Hearth's files holds equal content. Only a `trashed`
+  removal on a mount with a trash and no versions may rest on a current
+  file of Hearth's holding the exact content.
+- MR1 by item: the guard counts each file once by its identity (on
+  Hearth its entry, through moves and through a replace that puts a new
+  entry id at its path in the same step; on the disk its path through
+  the moves a step's shape shows): a file replaced twice, or replaced,
+  moved and removed, is one file.
+- A listing holds its item only while the run keeps it for the same
+  reason: a run may end one listing and list the same path for another
+  reason, and between the two the item may move as the first one's end
+  allows (seed 38177).
+- A device's delete never reaches into an item of Hearth's it lists as
+  waiting (`name_clash`, `device_refused`): the delete waits.
+
 ## A restore from the trash (contract (r), Hearth main 48b8c555)
 
 The scenario format has no word for a web restore from the trash, so no

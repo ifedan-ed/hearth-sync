@@ -27,8 +27,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hearth_sync_model::apply::{Namespace, apply_act, lookup};
 use hearth_sync_model::check::{
-    ApprovalWatch, CheckConfig, DiskChange, Loss, QUIET_DAY_US, Sides, approved_loss, disk_change,
-    disk_losses, files_changed_at, hearth_losses,
+    ApprovalWatch, CheckConfig, DiskChange, ItemNo, Items, Loss, QUIET_DAY_US, Sides,
+    approved_loss, disk_change, disk_losses, files_changed_at, hearth_losses,
 };
 use hearth_sync_model::name::{
     Stamp, conflict_name, hearth_refuses_local, name_key, nfc, swap_name, volume_key,
@@ -1405,11 +1405,19 @@ impl World {
         // under its name while the mount waited (seeds 2287, 2576, 3888:
         // a lowercase `team` on a case-blind disk was shut out as the
         // departed `Team`, and its row read as deleted on Hearth).
+        // A folder at the place that is already a departed share's (R6)
+        // is not this mount's: "if something else on Hearth later wants
+        // that name, it is listed as a name clash and waits", and the
+        // mount that waited there leaves without it (seed 19132: `Team`
+        // arrived at `Team (2)`, where the departed `Team (2)`'s folder
+        // stood; at `Team`'s own leaving that folder was taken for its, and
+        // at `Team`'s return it was synced with `Team` and uploaded).
+        let departed = &d.departed;
         let folder = disk.and_then(|t| {
             if t.has(root) {
                 Some(root)
             } else {
-                folder_at_place(t, path)
+                folder_at_place(t, path).filter(|f| !departed.contains_key(f))
             }
         });
         // What the disk holds of the mount: the folder and all in it.
@@ -2686,6 +2694,30 @@ impl World {
                 }
             }
         }
+        // One row per Hearth path: a row kept for an item that no longer
+        // stands for Hearth's entry there (its old state, kept for a
+        // listing) gives way to the row of the entry Hearth has at that
+        // path (seed 36407: Desk's edited file, renamed to a name Hearth
+        // refuses, kept its old row at `n1`; the web had made a new `n1`,
+        // which Desk synced, and when that was deleted the old row read
+        // as the synced tree taking up `c4` again).
+        let mut by_path: BTreeMap<Vec<String>, Vec<NodeId>> = BTreeMap::new();
+        for id in base.nodes.keys() {
+            if let Some(p) = base.path(*id) {
+                by_path.entry(p).or_default().push(*id);
+            }
+        }
+        for (p, ids) in by_path {
+            let entry_here = |id: &NodeId| self.server.path(*id).as_ref() == Some(&p);
+            if ids.len() > 1 && ids.iter().any(entry_here) {
+                for id in ids.iter().filter(|id| !entry_here(id)) {
+                    let leaf = base.get(*id).is_some_and(|n| !n.kind.is_folder());
+                    if leaf {
+                        base.nodes.remove(id);
+                    }
+                }
+            }
+        }
         let changed = d.base != base || d.listed != listed;
         d.base = base;
         d.listed = listed;
@@ -3164,7 +3196,20 @@ impl World {
             blocked_why.push((id, root.clone(), reason.clone()));
         }
         self.newcomers_wait_on_hearth(dev, s, listed, &blocked_nodes);
-        let kept_folders = self.keep_folders_of_kept_back(dev, s, listed, &blocked_nodes);
+        // What waits with a folder held whole covers the folders held
+        // for it: they are listed nothing of their own (the lead's ruling
+        // on seed 29999).
+        let covered: BTreeSet<NodeId> = blocked_why
+            .iter()
+            .filter(|(_, _, r)| {
+                matches!(
+                    r.as_str(),
+                    "e2ee_required" | "mount_place_taken" | "no_longer_shared"
+                )
+            })
+            .map(|(id, _, _)| *id)
+            .collect();
+        let kept_folders = self.keep_folders_of_kept_back(dev, s, listed, &blocked_nodes, &covered);
         for (id, root, reason) in &blocked_why {
             // Listed on the side whose path the block covers; when the
             // other side has the item under another path, a pointer there
@@ -3212,9 +3257,15 @@ impl World {
                 // (Hearth's old place of an item waiting in a folder
                 // refused `e2ee_required` is listed nothing of its own:
                 // the folder's listing covers it, the lead's R-E2EE-MOVE.)
+                // (Nor one moved into the person's folder at a mount's
+                // place: the lead's ruling on seed 5539, read as
+                // R-E2EE-MOVE.)
                 if device_in
                     && !hearth_in
-                    && !matches!(reason.as_str(), "e2ee_required" | "no_longer_shared")
+                    && !matches!(
+                        reason.as_str(),
+                        "e2ee_required" | "no_longer_shared" | "mount_place_taken"
+                    )
                 {
                     listed.insert(ListedAt::Hearth(h.clone()), format!("other_name:{d}"));
                 } else if hearth_in && !device_in {
@@ -3461,16 +3512,19 @@ impl World {
     /// it" (I10), and a folder cannot go while something remains in it.
     /// The folder is listed `holds_listed` (seed 8177: a denied file was
     /// removed from the disk with the folder Hearth had deleted around
-    /// it).
+    /// it), unless the item waits with a folder held whole (`covered`):
+    /// that folder's one listing covers it (the lead on seed 29999).
     fn keep_folders_of_kept_back(
         &self,
         dev: &Dev,
         s: &mut Settled,
         listed: &mut BTreeMap<ListedAt, String>,
         kept_back: &[NodeId],
+        covered: &BTreeSet<NodeId>,
     ) -> Vec<NodeId> {
         let mut kept_folders = Vec::new();
         for id in kept_back {
+            let own_listing = !covered.contains(id);
             // On the device: the folders above it, as they are there.
             let mut at = dev.tree.get(*id).map_or(ROOT, |n| n.parent);
             while at != ROOT {
@@ -3516,6 +3570,7 @@ impl World {
                     kept_folders.push(at);
                     if let Some(p) = dev.tree.path(at)
                         && !s.server.has(at)
+                        && own_listing
                     {
                         listed.insert(ListedAt::Device(p.join("/")), "holds_listed".into());
                     }
@@ -3536,6 +3591,7 @@ impl World {
                     }
                     if let Some(p) = self.server.path(at)
                         && !s.device.has(at)
+                        && own_listing
                     {
                         listed.insert(ListedAt::Hearth(p.join("/")), "holds_listed".into());
                     }
@@ -3793,9 +3849,17 @@ impl World {
         tree_before: &IdTree,
         s: &Settled,
         server_before: &IdTree,
-    ) -> (Vec<(Loss, usize)>, DiskMoves) {
+    ) -> (Vec<(Loss, usize, ItemNo)>, DiskMoves) {
         let mount = |p: &str| self.mount_at(&nfc(p)).map_or_default(|m| m.path.clone());
         let mut losses = Vec::new();
+        // Which file each loss is (MR1): the device's own record followed
+        // to now, then through the round's stages, on a copy.
+        let mut items = self
+            .devs
+            .get(name)
+            .map_or_else(Items::new, |d| d.mass.items.clone());
+        items.catch_up(&self.trace, name, self.trace.steps.len());
+        let hearth_then = server_before.to_paths_with_ids();
         let mut stages = self.move_stages(name, tree_before, &moved_shape(tree_before, &s.device));
         let placed = stages
             .last()
@@ -3817,24 +3881,24 @@ impl World {
                     path,
                     hash,
                 };
-                losses.push((loss, moves.len()));
+                let item = items.item(&loss, &hearth_then);
+                losses.push((loss, moves.len(), item));
             }
+            items.follow_disk(&prev, &next);
             if let DiskChange::Moved { from, to } = disk_change(&prev, &next) {
                 moves.push((from, to));
             }
             prev = next;
         }
-        for (path, hash) in hearth_losses(
-            &server_before.to_paths_with_ids(),
-            &s.server.to_paths_with_ids(),
-        ) {
+        for (path, hash) in hearth_losses(&hearth_then, &s.server.to_paths_with_ids()) {
             let loss = Loss {
                 side: "hearth",
                 mount: mount(&path),
                 path,
                 hash,
             };
-            losses.push((loss, 0));
+            let item = items.item(&loss, &hearth_then);
+            losses.push((loss, 0, item));
         }
         (losses, moves)
     }
@@ -3851,7 +3915,7 @@ impl World {
         &self,
         name: &str,
         dev: &Dev,
-        planned: &[(Loss, usize)],
+        planned: &[(Loss, usize, ItemNo)],
         plan_moves: &[(String, String)],
     ) -> (MassCounts, MassCounts) {
         let mut approved = MassCounts::new();
@@ -3868,7 +3932,7 @@ impl World {
             synced: &synced,
         };
         let mut taken = approval.map_or_else(BTreeSet::new, |a| a.taken.clone());
-        for (loss, moves_before) in planned {
+        for (loss, moves_before, item) in planned {
             let is_approved = shown.is_some_and(|(a, shown)| {
                 let moves: Vec<(String, String)> = a
                     .watch
@@ -3880,12 +3944,11 @@ impl World {
                 !taken.contains(loss) && approved_loss(shown, now, &a.watch, &moves, loss)
             });
             let key = (loss.side == "hearth", loss.mount.clone());
-            let file = hearth_sync_model::tree::nfc_path(&loss.path);
             if is_approved {
                 taken.insert(loss.clone());
-                approved.entry(key).or_default().insert(file);
+                approved.entry(key).or_default().insert(*item);
             } else {
-                afresh.entry(key).or_default().insert(file);
+                afresh.entry(key).or_default().insert(*item);
             }
         }
         (approved, afresh)
@@ -3995,6 +4058,9 @@ impl World {
             {
                 a.watch.catch_up(&self.trace, i);
             }
+            if let Some(d) = self.devs.get_mut(name) {
+                d.mass.items.catch_up(&self.trace, name, i);
+            }
             let before = if i == 0 {
                 &self.trace.start
             } else {
@@ -4012,14 +4078,16 @@ impl World {
                 .as_ref()
                 .and_then(|a| Sides::of(&a.shown, name).map(|sides| (a, sides)));
             let at_start = Sides::of(before, name);
-            let losses: Vec<(Loss, bool)> = files_changed_at(before, after, name)
+            let mut items = dev.mass.items.clone();
+            let losses: Vec<(Loss, bool, ItemNo)> = files_changed_at(before, after, name)
                 .into_iter()
                 .map(|loss| {
                     let approved = shown.zip(at_start).is_some_and(|((a, shown), now)| {
                         !a.taken.contains(&loss)
                             && approved_loss(shown, now, &a.watch, a.watch.moves(), &loss)
                     });
-                    (loss, approved)
+                    let item = items.item(&loss, &before.server.tree);
+                    (loss, approved, item)
                 })
                 .collect();
             // A quiet day since the last counted change of a side and mount
@@ -4028,7 +4096,7 @@ impl World {
             // never runs out (R1, the quiet day).
             let quiet: BTreeSet<(bool, String)> = losses
                 .iter()
-                .map(|(loss, _)| (loss.side == "hearth", loss.mount.clone()))
+                .map(|(loss, _, _)| (loss.side == "hearth", loss.mount.clone()))
                 .filter(|key| dev.mass.approval.is_none() && self.quiet_day_since(dev, key, now))
                 .collect();
             if quiet.iter().any(|key| mass_len(&dev.mass.counted, key) > 0) {
@@ -4039,10 +4107,10 @@ impl World {
                 for key in &quiet {
                     d.mass.counted.remove(key);
                 }
-                for (loss, approved) in losses {
+                d.mass.items = items;
+                for (loss, approved, file) in losses {
                     let key = (loss.side == "hearth", loss.mount.clone());
                     d.mass.last_change.insert(key.clone(), now);
-                    let file = hearth_sync_model::tree::nfc_path(&loss.path);
                     let counted = match &mut d.mass.approval {
                         Some(a) if approved => {
                             a.taken.insert(loss);
@@ -4453,14 +4521,37 @@ impl World {
         }))
     }
 
-    /// Whether Hearth keeps nothing of content `h` that the device's copy
-    /// of entry `id` would lose (sync.md 3.7, 3.17 R52), so that the copy
-    /// goes to the computer's trash instead of being unlinked: not among
-    /// Hearth's current files, not what Hearth's write kept of that entry,
-    /// and not, for a replace, a content a backend edit replaced on a mount
-    /// with versions (the accepted risk: unlinked).
-    fn hearth_keeps_nothing(&self, id: NodeId, h: &Hash, replace: bool) -> bool {
-        if self.server.to_paths().holds(h) || self.kept.get(&id).is_some_and(|k| k.contains(h)) {
+    /// Whether Hearth keeps nothing of content `h` that the device's item
+    /// `node` would lose (sync.md 3.7, 3.17 R52), so that the copy goes to
+    /// the computer's trash instead of being unlinked: not in the entry it
+    /// stands for, still on Hearth; not what Hearth's write kept of that
+    /// entry; not, for a replace, a content a backend edit replaced on a
+    /// mount with versions (the accepted risk: unlinked). Equal content in
+    /// another of Hearth's files answers only for E61's case, a `trashed`
+    /// removal on a mount with a trash and no versions (the lead,
+    /// 2026-12-02: a replace without versions, a delete without a trash
+    /// and every `deleted` removal go to the computer's trash "with no
+    /// exception, even when Hearth holds equal content elsewhere").
+    fn hearth_keeps_nothing(&self, dev: &Dev, node: NodeId, h: &Hash, replace: bool) -> bool {
+        let id = dev.entry_of(node);
+        let same_entry = self.server.get(id).and_then(|n| n.kind.hash()) == Some(h);
+        if same_entry || self.kept.get(&id).is_some_and(|k| k.contains(h)) {
+            return false;
+        }
+        // E61: gone `trashed` (Hearth's writes kept something of it, which
+        // a `deleted` removal never has) from a mount with a trash and no
+        // versions, by the mount the device's row is in.
+        let row = dev
+            .base
+            .path(node)
+            .or_else(|| dev.base.path(id))
+            .map(|p| p.join("/"));
+        let trashed_without_versions = !self.server.has(id)
+            && self.kept.get(&id).is_some_and(|k| !k.is_empty())
+            && row
+                .and_then(|r| self.mount_at(&nfc(&r)))
+                .is_some_and(|m| m.trash && !m.versions);
+        if trashed_without_versions && self.server.to_paths().holds(h) {
             return false;
         }
         // By the record, never by a mount's flag: the file may have been
@@ -4486,6 +4577,7 @@ impl World {
         let mut kept = Vec::new();
         let mut held_folders = Vec::new();
         let mut kept_items: Vec<(NodeId, String)> = Vec::new();
+        let mut planned: Vec<Vec<String>> = Vec::new();
         if !dev.no_trash || self.mutant == Mutant::UnlinksWhereHearthKeepsNothing {
             return kept;
         }
@@ -4527,10 +4619,15 @@ impl World {
             // the old content of that entry; listed `no_trash`, untrue).
             if after.contains(h)
                 || sent_new.contains(h)
-                || !self.hearth_keeps_nothing(dev.entry_of(*id), h, replace)
+                || !self.hearth_keeps_nothing(dev, *id, h, replace)
                 || dev.remove_allowed.contains(&(nfc(&path), h.clone()))
             {
                 continue;
+            }
+            // Where the round would have put it: what the merge listed
+            // there is about an item that now stays where it is.
+            if let Some(p) = s.device.path(*id) {
+                planned.push(p);
             }
             s.device.nodes.insert(*id, now.clone());
             // The row keeps the old content; its place is the round's when
@@ -4584,6 +4681,16 @@ impl World {
         for at in held_folders {
             if let Some(p) = s.device.path(at) {
                 listed.insert(ListedAt::Device(p.join("/")), "holds_listed".into());
+            }
+        }
+        // A listing the merge made at a place a kept item no longer
+        // goes to names nothing on the disk (seed 38792: Hearth moved the
+        // file to `d2/COM1`, which FAT cannot hold, and the merge listed
+        // the device's `d2/n3` `other_name:d2/COM1`; the file stays at its
+        // old place, its replace waiting, and nothing is at `d2/n3`).
+        for p in planned {
+            if s.device.at_path(&p).is_none() {
+                listed.remove(&ListedAt::Device(p.join("/")));
             }
         }
         for (id, was_at) in kept_items {
@@ -4815,7 +4922,7 @@ impl World {
                     has_trash
                         && !stays.contains(h)
                         && this.mutant != Mutant::UnlinksWhereHearthKeepsNothing
-                        && this.hearth_keeps_nothing(dev.entry_of(*id), h, replace)
+                        && this.hearth_keeps_nothing(dev, *id, h, replace)
                 })
                 .filter_map(|(id, h)| at.path(*id).map(|p| (p.join("/"), h.clone())))
                 .collect::<Vec<_>>()
@@ -5447,9 +5554,10 @@ fn moved_shape(now: &IdTree, outcome: &IdTree) -> IdTree {
 }
 
 /// The files deleted or overwritten per side (`true`: Hearth) and mount,
-/// each once by its path in NFC (the lead's MR1, 2026-12-02: a file
-/// replaced and later removed is one file of the count).
-type MassCounts = BTreeMap<(bool, String), BTreeSet<String>>;
+/// each once as the item it is (`check::Items`; the lead's MR1,
+/// 2026-12-02: a file replaced, or moved, and later removed is one file
+/// of the count; "count by item, its identity, not its path").
+type MassCounts = BTreeMap<(bool, String), BTreeSet<ItemNo>>;
 
 /// Adds every file of `more` to `counts`.
 fn add_mass(counts: &mut MassCounts, more: &MassCounts) {
@@ -5457,7 +5565,7 @@ fn add_mass(counts: &mut MassCounts, more: &MassCounts) {
         counts
             .entry(key.clone())
             .or_default()
-            .extend(files.iter().cloned());
+            .extend(files.iter().copied());
     }
 }
 
@@ -5483,6 +5591,9 @@ struct MassGuard {
     /// (the stand-in's device never reboots, so its elapsed time is
     /// Hearth's): a quiet day since ends the count (R1, option (b)).
     last_change: BTreeMap<(bool, String), i64>,
+    /// Which file is which, as the checker follows them (MR1), through
+    /// the recorded steps.
+    items: Items,
 }
 
 /// A plan a confirmation approved, while it runs (3.11, R1W, and the
@@ -5527,7 +5638,7 @@ impl MassApproval {
                 if !named.contains(key) {
                     out.entry(key.clone())
                         .or_default()
-                        .extend(files.iter().cloned());
+                        .extend(files.iter().copied());
                 }
             }
         }
@@ -5562,7 +5673,9 @@ struct ReplacedDisk {
 fn listed_once(listed: &mut BTreeMap<ListedAt, String>) {
     let whole: Vec<String> = listed
         .iter()
-        .filter(|(_, why)| *why == "e2ee_required" || *why == "no_longer_shared")
+        .filter(|(_, why)| {
+            *why == "e2ee_required" || *why == "no_longer_shared" || *why == "mount_place_taken"
+        })
         .filter_map(|(at, _)| match at {
             ListedAt::Device(p) => Some(nfc(p)),
             _ => None,
