@@ -47,7 +47,12 @@ runner records a step for:
   file is in use by another program (sync.md 3.10, Hearth main
   c609e721), as `EngineAction::DiskRefused { path, reason: "in_use" }`
   at that engine's step, path as on the disk: the listing "in use" is
-  true only after two of them in a row for that file, and a settled
+  true only after two of them in a row for that file. A refused move of
+  a folder that holds a file in use (NTFS, a sharing violation) is
+  recorded the same way with the folder's path, and counts for every
+  file in use at or below it (the lead's ruling of 2026-12-01: the move
+  waits and is tried again later; the device lists its folder
+  `other_name:<Hearth's place>` and Hearth's folder `in_use`). A settled
   device's slow retry of it (its download, then the refusal) is judged
   as R46's. The scenario's `fault <device> in-use <path>` and
   `in-use-end <path>` say when the disk reports the file in use; only a
@@ -372,3 +377,16 @@ section 4 suggests it): the model depends on no crate of the workspace,
 so that its judgement stays independent of the engine's. The simulator
 may run both and report both; a guarantee one side finds broken and the
 other does not is a bug in one of the two checkers.
+
+## A restore from the trash (contract (r), Hearth main 48b8c555)
+
+The scenario format has no word for a web restore from the trash, so no
+trace the model judges holds one, and nothing in the model relies on
+the restored name. A runner that adds one needs a scenario word for it
+(the entry restored, by its path in the trash) first; the model then
+accepts, as a name nobody typed, exactly `<stem> (restored YYYY-MM-DD
+HH.MM)<ext>` for that entry where its own name was held (sync-api 4: the
+extension split for files only, from the last dot when it is not the
+first character; the minute in the server's local time), and a second
+clash refused 409 `exists` with nothing changed. Today such a name is
+reported by the I10 rule on invented names (R15).

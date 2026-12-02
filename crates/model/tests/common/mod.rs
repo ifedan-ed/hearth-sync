@@ -1088,6 +1088,9 @@ impl World {
                         }
                     }
                 }
+                if applied && let Some(d) = self.devs.get_mut(name) {
+                    d.let_go_of_departed_moved();
+                }
                 applied
             }
         };
@@ -1467,12 +1470,26 @@ impl World {
             .filter(|id| *id == root || !d.base.has(*id))
             .collect();
         let renumbered = renumber(tree, &left, &mut next);
-        d.local_only.extend(renumbered.values().copied());
         let kept_root = renumbered.get(&root).copied().unwrap_or(root);
+        // A folder under a name outside sync is not looked into, and no
+        // such name is listed (R16, R21): the person moved it out of sync
+        // before the share left, and it is theirs, as unseen as any
+        // ignored folder (seed 52979: `~$lock.docx/n2/d12`, the share's
+        // folder moved under a folder the person renamed to an ignored
+        // name, was listed `no_longer_shared`).
+        let unseen = tree.path(kept_root).is_some_and(|p| {
+            hearth_sync_model::check::outside_sync(&tree.to_paths(), &p.join("/"), d.ctx.volume)
+        });
+        if unseen {
+            self.next_id = next;
+            return;
+        }
+        d.local_only.extend(renumbered.values().copied());
         if let Some(p) = tree.path(kept_root) {
             d.listed
                 .insert(ListedAt::Device(p.join("/")), "no_longer_shared".into());
             d.departed.insert(kept_root, mount.to_string());
+            listed_once(&mut d.listed);
         }
         self.next_id = next;
     }
@@ -1587,7 +1604,7 @@ impl World {
                     && matches!(at, ListedAt::Device(p) if {
                         let place = nfc_path(p);
                         !places.contains(&place)
-                            || !holds_own_content(&tree, p, &place, &hearth, volume)
+                            || !hearth_sync_model::listing::holds_own_items(&tree, p, &place, &hearth, volume)
                     })
             })
             .map(|(at, _)| at.clone())
@@ -1629,7 +1646,7 @@ impl World {
                 continue;
             }
             if d.tree.get(folder).is_some_and(|n| n.kind.is_folder())
-                && holds_own_content(&tree, &at, &place, &hearth, volume)
+                && hearth_sync_model::listing::holds_own_items(&tree, &at, &place, &hearth, volume)
             {
                 // The person's folder, with ids of its own: after a lost
                 // database the disk's folder may still carry the mount's
@@ -2559,8 +2576,9 @@ impl World {
     /// round leaves them, recorded as a step of the engine when either
     /// changed (the checkers read the synced tree before and after each
     /// engine step: I3's second rule, R27).
-    fn commit(&mut self, name: &str, mut base: IdTree, listed: BTreeMap<ListedAt, String>) {
+    fn commit(&mut self, name: &str, mut base: IdTree, mut listed: BTreeMap<ListedAt, String>) {
         let stale = self.mutant == Mutant::RecordsStaleContent;
+        listed_once(&mut listed);
         let Some(d) = self.devs.get_mut(name) else {
             return;
         };
@@ -4912,6 +4930,60 @@ impl Dev {
         });
     }
 
+    /// R6's watch of a departed share's folder ends at its person's act
+    /// on the folder or above it: deleted, made a file, or moved away
+    /// (itself or with a folder above it), it is no longer the folder the
+    /// share left, and its listing ends with it ("The person then deletes
+    /// it, moves it out ..."; the checker's `History::departed_folder`).
+    /// What stays of it on the disk is the person's own and syncs from
+    /// where it is (seed 53819: the person deleted the departed folder,
+    /// and its listing stayed; the fourth review's probe A: that stale
+    /// listing then let a new folder of the person's at the place merge
+    /// into the returning share).
+    fn let_go_of_departed_moved(&mut self) {
+        if self.root != RootState::Present {
+            return;
+        }
+        let ns = Namespace::Device(self.ctx.volume);
+        let departed_at = |p: &str| {
+            lookup(&self.tree, ns, p).filter(|id| {
+                self.departed.contains_key(id)
+                    && self.tree.get(*id).is_some_and(|n| n.kind.is_folder())
+            })
+        };
+        let mut still: BTreeSet<NodeId> = BTreeSet::new();
+        let mut stale: Vec<ListedAt> = Vec::new();
+        for (at, why) in &self.listed {
+            if let ListedAt::Device(p) = at
+                && why == "no_longer_shared"
+            {
+                match departed_at(p) {
+                    Some(id) => {
+                        still.insert(id);
+                    }
+                    None => stale.push(at.clone()),
+                }
+            }
+        }
+        for at in stale {
+            self.listed.remove(&at);
+        }
+        let gone: Vec<NodeId> = self
+            .departed
+            .keys()
+            .filter(|id| !still.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.departed.remove(&id);
+            if self.tree.has(id) {
+                for inside in self.tree.subtree(id) {
+                    self.local_only.remove(&inside);
+                }
+            }
+        }
+    }
+
     /// A device of the scenario at the run's start: its disk and synced
     /// tree as Hearth's, online, with nothing pending.
     fn new(
@@ -5012,34 +5084,6 @@ impl Dev {
         }
         id
     }
-}
-
-/// Whether the disk's folder at `at` (the disk's spelling of the mount's
-/// place `place`, in NFC) holds a file of its own: one in sync whose
-/// content the mount does not have at that path below its place, names
-/// read as the volume reads them (the lead's `mount_place_taken`, Q1;
-/// seed 7137). The place below the folder is read only of what is in it.
-fn holds_own_content(
-    tree: &PathTree,
-    at: &str,
-    place: &str,
-    hearth: &PathTree,
-    volume: hearth_sync_model::name::Volume,
-) -> bool {
-    tree.entries.iter().any(|(q, kind)| {
-        q != at
-            && is_within(q, at)
-            && !hearth_sync_model::check::outside_sync(tree, q, volume)
-            && kind.hash().is_some_and(|h| {
-                !hearth_sync_model::listing::mount_holds_below(
-                    hearth,
-                    place,
-                    &q[at.len()..],
-                    h,
-                    volume,
-                )
-            })
-    })
 }
 
 /// The folder of `tree` at exactly `place`, every name compared in NFC
@@ -5316,4 +5360,31 @@ struct ReplacedDisk {
     local_only: BTreeSet<NodeId>,
     recovered: BTreeSet<Hash>,
     listed: BTreeMap<ListedAt, String>,
+}
+
+/// A folder listed `e2ee_required` (contract (p)) or `no_longer_shared`
+/// (R6) is "listed once, as the folder": the items inside it are held by
+/// that one listing and are not listed separately, whatever reason of
+/// their own they would have (the lead; the fourth review's finding 4:
+/// the stand-in listed `Secret/.htaccess` `name_refused:reserved` inside
+/// a folder refused `e2ee_required`). Every other listing inside such a
+/// folder is dropped.
+fn listed_once(listed: &mut BTreeMap<ListedAt, String>) {
+    let whole: Vec<String> = listed
+        .iter()
+        .filter(|(_, why)| *why == "e2ee_required" || *why == "no_longer_shared")
+        .filter_map(|(at, _)| match at {
+            ListedAt::Device(p) => Some(nfc(p)),
+            _ => None,
+        })
+        .collect();
+    listed.retain(|at, _| match at {
+        ListedAt::Device(p) => {
+            let p = nfc(p);
+            !whole
+                .iter()
+                .any(|folder| p != *folder && is_within(&p, folder))
+        }
+        _ => true,
+    });
 }

@@ -166,12 +166,19 @@ and the protocol alone.
   wherever the server places it: a shared folder that leaves and comes
   back under another name, or another one placed where a departed one
   was, is judged by which mount it is, and a person's own folder at an
-  arriving mount's place is judged from the trees, listed or not.
+  arriving mount's place is judged from the trees, listed or not. A
+  device knows a mount's folder as that very folder, followed through
+  its moves: a folder the person deletes and makes again at the mount's
+  place is their own, and stays out of the mount.
 - Scenarios can move a mount on the server (`admin mount-move`) and
   switch on an organisation's encryption policy (`admin e2ee-required
   on|off`): a plain folder made at the top of home is then refused,
-  kept on the device and listed once, tried again only when the policy
-  changes, and synced once it is lifted.
+  kept on the device and listed once, as the folder (nothing inside it
+  is listed separately), tried again only when the policy changes or
+  home is listed again, and synced once it is lifted.
+- A folder whose move the computer refuses because a file in it is in
+  use may wait, as the file does, or go along with the file where the
+  system allows; either is accepted, a change to the file in use never.
 
 See `docs/model.md`.
 

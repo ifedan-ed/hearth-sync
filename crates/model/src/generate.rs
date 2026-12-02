@@ -522,7 +522,14 @@ impl Gen {
     /// - a device's person, offline, makes a folder with a file of its
     ///   own at an absent mount's place, and the mount arrives meanwhile
     ///   (the lead's `mount_place_taken`, and R42 for another case);
-    /// - a mount's change of path (`admin mount-move`, contract (o));
+    /// - a mount's change of path (`admin mount-move`, contract (o)), now
+    ///   and then onto a folder a device's person made offline at the new
+    ///   place (the fourth review's probe B);
+    /// - a device's person, offline, deletes a mount's folder and makes a
+    ///   folder of that name again with a file of their own, the mount
+    ///   leaving and coming back between the two half the time (probes C
+    ///   and A: the device knew the old folder as the mount's, not this
+    ///   one);
     /// - a departed folder meets another mount: `Team (2)` leaves, home
     ///   takes `Team`, and `Team` arrives at `Team (2)` (R6);
     /// - an organisation's encryption policy (contract (p)): a device's
@@ -542,12 +549,15 @@ impl Gen {
             .filter(|(_, present)| *present)
             .map(|(m, _)| m.clone())
             .collect();
-        match self.fifth.below(5) {
+        match self.fifth.below(6) {
             0 if !names.is_empty() => self.home_at_a_mounts_name(&names, &absent),
             1 if !absent.is_empty() && !self.devices.is_empty() => {
                 self.folder_at_an_arriving_mount(&absent);
             }
             2 if !present.is_empty() => self.move_a_mount(&present),
+            5 if !present.is_empty() && !self.devices.is_empty() => {
+                self.mount_folder_made_again(&present);
+            }
             3 if present.iter().any(|m| m == NUMBERED_MOUNT)
                 && absent.iter().any(|m| m == MOUNT) =>
             {
@@ -573,7 +583,11 @@ impl Gen {
     /// mount then arrives (contract (o): numbered where home holds its
     /// name).
     fn home_at_a_mounts_name(&mut self, names: &[String], absent: &[String]) {
-        let m = self.fifth.pick(names).cloned().unwrap_or_default();
+        let m = self
+            .fifth
+            .pick(names)
+            .expect("a mount, by the caller's guard")
+            .clone();
         let path = self.spelled(&m);
         let file = format!("{path}/{}", self.plain_name(false));
         let content = self.content();
@@ -603,8 +617,16 @@ impl Gen {
     /// mount's place, and the mount arrives meanwhile, with a file of its
     /// own (the lead's `mount_place_taken`).
     fn folder_at_an_arriving_mount(&mut self, absent: &[String]) {
-        let m = self.fifth.pick(absent).cloned().unwrap_or_default();
-        let d = self.fifth.pick(&self.devices).cloned().unwrap_or_default();
+        let m = self
+            .fifth
+            .pick(absent)
+            .expect("an absent mount, by the caller's guard")
+            .clone();
+        let d = self
+            .fifth
+            .pick(&self.devices)
+            .expect("a device, by the caller's guard")
+            .clone();
         let path = self.spelled(&m);
         if !self.offline_now.contains(&d) {
             self.fault(&d, FaultOp::Offline);
@@ -638,10 +660,39 @@ impl Gen {
         });
     }
 
-    /// A mount's change of path (contract (o)).
+    /// A mount's change of path (contract (o)); now and then onto a folder
+    /// with a file that a device's person made offline at the new place
+    /// (probe B: the device never knew that folder as the mount's).
     fn move_a_mount(&mut self, present: &[String]) {
-        let m = self.fifth.pick(present).cloned().unwrap_or_default();
+        let m = self
+            .fifth
+            .pick(present)
+            .expect("a present mount, by the caller's guard")
+            .clone();
         let to = format!("{m} {}", self.plain_name(true));
+        if !self.devices.is_empty() && self.fifth.chance(30) {
+            let d = self
+                .fifth
+                .pick(&self.devices)
+                .expect("a device, by the guard above")
+                .clone();
+            if !self.offline_now.contains(&d) {
+                self.fault(&d, FaultOp::Offline);
+            }
+            let file = format!("{to}/{}", self.plain_name(false));
+            let content = self.content();
+            self.ops.push(Op::Person {
+                side: Side::Device(d.clone()),
+                act: Act::Mkdir { path: to.clone() },
+            });
+            self.ops.push(Op::Person {
+                side: Side::Device(d),
+                act: Act::Create {
+                    path: file,
+                    content,
+                },
+            });
+        }
         let mut next = self.next_id;
         apply_act(
             &mut self.world,
@@ -656,6 +707,51 @@ impl Gen {
         self.next_id = next;
         self.ops
             .push(Op::Admin(AdminOp::MountMove { mount: m, to }));
+    }
+
+    /// A device's person, offline, deletes a present mount's folder and
+    /// makes a folder of that name again, with a file of their own: the
+    /// lead on probe C (the new folder is not the one the device knew; it
+    /// is listed `mount_place_taken`). Half the time the mount leaves
+    /// before the delete and comes back after the new folder is made
+    /// (probe A: the departed folder deleted, a new one at its place).
+    fn mount_folder_made_again(&mut self, present: &[String]) {
+        let m = self
+            .fifth
+            .pick(present)
+            .expect("a present mount, by the caller's guard")
+            .clone();
+        let d = self
+            .fifth
+            .pick(&self.devices)
+            .expect("a device, by the caller's guard")
+            .clone();
+        let away = self.fifth.chance(50);
+        if away {
+            self.ops
+                .push(Op::Admin(AdminOp::ShareLeave { path: m.clone() }));
+        }
+        if !self.offline_now.contains(&d) {
+            self.fault(&d, FaultOp::Offline);
+        }
+        let file = format!("{m}/{}", self.plain_name(false));
+        let content = self.content();
+        for act in [
+            Act::Delete { path: m.clone() },
+            Act::Mkdir { path: m.clone() },
+            Act::Create {
+                path: file,
+                content,
+            },
+        ] {
+            self.ops.push(Op::Person {
+                side: Side::Device(d.clone()),
+                act,
+            });
+        }
+        if away {
+            self.ops.push(Op::Admin(AdminOp::ShareArrive { path: m }));
+        }
     }
 
     /// `Team (2)` leaves, home takes `Team`, and `Team` arrives at `Team
@@ -690,7 +786,11 @@ impl Gen {
     /// directly in the root, a file in it, and a folder inside another;
     /// lifted again half the time.
     fn encryption_policy(&mut self) {
-        let d = self.fifth.pick(&self.devices).cloned().unwrap_or_default();
+        let d = self
+            .fifth
+            .pick(&self.devices)
+            .expect("a device, by the caller's guard")
+            .clone();
         self.ops.push(Op::Admin(AdminOp::E2eeRequired { on: true }));
         let top = self.plain_name(true);
         let inner = self.folder();
@@ -1438,6 +1538,7 @@ mod tests {
     #[test]
     fn mount_rulings_and_contracts_o_and_p_are_generated() {
         let (mut home_names, mut taken, mut moved, mut met, mut policy) = (0, 0, 0, 0, 0);
+        let (mut onto, mut again) = (0, 0);
         let mut spellings = std::collections::BTreeSet::new();
         for seed in 0..3000 {
             let sc = generate(seed, &GenConfig::small());
@@ -1454,7 +1555,23 @@ mod tests {
                             Side::Device(_) => taken += 1,
                         }
                     }
-                    Op::Admin(AdminOp::MountMove { .. }) => moved += 1,
+                    Op::Admin(AdminOp::MountMove { to, .. }) => {
+                        moved += 1;
+                        let made = sc.ops[..i].iter().any(|o| {
+                            matches!(o, Op::Person { side: Side::Device(_), act: Act::Mkdir { path } } if path == to)
+                        });
+                        if made {
+                            onto += 1;
+                        }
+                    }
+                    Op::Person {
+                        side: Side::Device(_),
+                        act: Act::Delete { path },
+                    } if names.contains(&path.as_str())
+                        && matches!(sc.ops.get(i + 1), Some(Op::Person { act: Act::Mkdir { path: p }, .. }) if p == path) =>
+                    {
+                        again += 1;
+                    }
                     Op::Admin(AdminOp::ShareLeave { path }) if path == NUMBERED_MOUNT => {
                         if matches!(sc.ops.get(i + 2), Some(Op::Admin(AdminOp::ShareArrive { path })) if path == MOUNT)
                         {
@@ -1472,6 +1589,8 @@ mod tests {
             ("a mount's change of path", moved),
             ("a departed folder meeting another mount", met),
             ("the encryption policy", policy),
+            ("a mount moved onto a device's own folder", onto),
+            ("a mount's folder deleted and made again", again),
         ] {
             assert!(n > 0, "{what} never generated");
         }
