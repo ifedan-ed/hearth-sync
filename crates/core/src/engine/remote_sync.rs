@@ -784,6 +784,7 @@ impl<S: Store> Engine<S> {
             self.after_abort.remove(&op.id);
             self.swap_refusal.remove(&op.id);
             self.awaiting_echo.remove(&op.id);
+            self.aborts_answered.remove(&op.id);
             if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
                 continue;
             }

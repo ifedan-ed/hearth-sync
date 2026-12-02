@@ -617,3 +617,50 @@ fn ruling_an_encrypted_top_folder_at_a_refused_path_is_listed_once_by_its_refusa
         &w.remote.log[from..]
     );
 }
+
+// ----- E74: a file edited again while its upload joins -----
+
+/// E74 (the simulator's quick seed 20671): the person edits a synced file,
+/// the device uploads it in chunks, and the finish is answered 202 (Hearth
+/// is joining). The person edits it again; the device aborts the session,
+/// and the abort is answered 503 while the join makes the first edit
+/// visible, then 204 (10.6: the file stays). That file is the device's own
+/// content: it becomes the base, and the newer edit goes up as its next
+/// version. No conflict copy is made against the device's own content.
+#[test]
+fn e74_a_file_edited_again_while_its_upload_joins_ends_with_the_newest_edit() {
+    use super::rulings_r20_r41::{sessions, step_to_finish};
+    let (mut w, mut e) = sessions(7401);
+    w.remote.client_write(&["big.bin"], b"the first content");
+    settle(&mut w, &mut e);
+    w.fs.write(&["big.bin"], b"an edit sent in chunks");
+    e.notify(Event::WatcherOverflow);
+    w.remote.slow_finishes = 1000;
+    step_to_finish(&mut w, &mut e);
+    w.fs.write(&["big.bin"], b"a newer edit, while Hearth joins");
+    w.remote.slow_finishes = 0;
+    w.remote.join_lands_on_abort = true;
+    w.remote
+        .faults
+        .push_back(crate::testkit::Fault::RefuseRequest(
+            "upload_abort".into(),
+            503,
+            "unavailable".into(),
+        ));
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["big.bin"]).as_deref(),
+        Some(&b"a newer edit, while Hearth joins"[..]),
+        "{:?}",
+        w.remote.log
+    );
+    assert_eq!(
+        w.remote.files().len(),
+        1,
+        "no conflict copy: {:?}",
+        w.remote.files().keys()
+    );
+    assert_eq!(w.fs.user_files().len(), 1, "{:?}", w.fs.user_files().keys());
+}

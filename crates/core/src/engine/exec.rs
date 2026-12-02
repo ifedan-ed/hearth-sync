@@ -484,6 +484,45 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The end of an operation that is complete: it leaves the journal in
+    /// the batch that records what it changed (`w`), and its node is
+    /// planned again. A transfer that verified ends the count of failed
+    /// ones; a request that went through ends a refusal's hold.
+    fn op_done(&mut self, op: &OpRow, w: Batch) -> EngineResult<()> {
+        // A transfer that verified ends the count of failed ones;
+        // a request that went through ends a refusal's hold.
+        self.mismatches.remove(&op.node);
+        self.refused.remove(&op.node);
+        self.in_use.remove(&op.node);
+        // The change a mass-change approval carried for the node
+        // is carried out: its next change counts afresh (E59).
+        let mut b = vec![Write::DelOp(op.id), Write::DelApprovedMassCounted(op.node)];
+        let gone = w
+            .iter()
+            .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
+        b.extend(w);
+        self.served(op)?;
+        if gone {
+            self.with_problem.remove(&op.node);
+        } else {
+            b.push(Write::MarkDirty(op.node));
+            // A folder made again because Hearth keeps in it what
+            // this device does not sync stays listed (R21): the
+            // planner takes the listing away when its cause goes.
+            let stays_listed = op.kind == OpKind::MkdirLocal
+                && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored);
+            if !stays_listed {
+                self.clear_problem(op.node, &mut b);
+            }
+        }
+        self.runtime.remove(&op.id);
+        if op.kind == OpKind::MoveLocal {
+            self.refused_moves.remove(&op.node);
+        }
+        self.commit(b)?;
+        Ok(())
+    }
+
     /// `run_op`'s step itself.
     fn run_op_step(&mut self, env: &mut Env<'_>, op: OpRow) -> EngineResult<()> {
         if op.state == OpState::Aborting {
@@ -525,39 +564,7 @@ impl<S: Store> Engine<S> {
         };
         match outcome {
             Outcome::Continue(w) => self.commit(w)?,
-            Outcome::Done(w) => {
-                // A transfer that verified ends the count of failed ones;
-                // a request that went through ends a refusal's hold.
-                self.mismatches.remove(&op.node);
-                self.refused.remove(&op.node);
-                self.in_use.remove(&op.node);
-                // The change a mass-change approval carried for the node
-                // is carried out: its next change counts afresh (E59).
-                let mut b = vec![Write::DelOp(op.id), Write::DelApprovedMassCounted(op.node)];
-                let gone = w
-                    .iter()
-                    .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
-                b.extend(w);
-                self.served(&op)?;
-                if gone {
-                    self.with_problem.remove(&op.node);
-                } else {
-                    b.push(Write::MarkDirty(op.node));
-                    // A folder made again because Hearth keeps in it what
-                    // this device does not sync stays listed (R21): the
-                    // planner takes the listing away when its cause goes.
-                    let stays_listed = op.kind == OpKind::MkdirLocal
-                        && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored);
-                    if !stays_listed {
-                        self.clear_problem(op.node, &mut b);
-                    }
-                }
-                self.runtime.remove(&op.id);
-                if op.kind == OpKind::MoveLocal {
-                    self.refused_moves.remove(&op.node);
-                }
-                self.commit(b)?;
-            }
+            Outcome::Done(w) => self.op_done(&op, w)?,
             Outcome::Listed(w, kind, why) => {
                 self.runtime.remove(&op.id);
                 let mut b = vec![Write::DelOp(op.id)];
@@ -1082,7 +1089,9 @@ impl<S: Store> Engine<S> {
     /// through the feed like anyone's write.
     fn step_abort(&mut self, env: &mut Env<'_>, mut op: OpRow) -> EngineResult<()> {
         let session = self.session_id(&op)?;
-        if let Err(e) = self.outside(env)?.remote.upload_abort(&session) {
+        if self.aborts_answered.contains(&op.id) {
+            // Answered already: only the feed round is awaited (below).
+        } else if let Err(e) = self.outside(env)?.remote.upload_abort(&session) {
             match classify_remote(&e) {
                 Failure::Retry { after_s } => {
                     op.attempt = op.attempt.saturating_add(1);
@@ -1106,6 +1115,28 @@ impl<S: Store> Engine<S> {
                 // which ends by its own time limit (10.1). (An abort
                 // carries no epochs: `Resync` is never its answer.)
                 Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {}
+            }
+        }
+        // Answered: no file of this session can still appear (10.6). But
+        // a finish answered 202 may have made it before the abort came,
+        // and the file is then this device's own content: it is settled as
+        // a write whose answer was lost (8.5), after a feed round, before
+        // the node is planned again. Taken for somebody else's change, it
+        // made the person's newer edit a conflict copy of the device's own
+        // earlier content (E74). A session given up for a refusal made
+        // nothing of its own and leaves as before.
+        if matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
+            && !self.after_abort.contains_key(&op.id)
+            && let Some(rec) = self.rec(op.node)?
+        {
+            if !self.feed_read_since_asked(&op, &rec)? {
+                self.aborts_answered.insert(op.id);
+                op.next_try_ns = Some(env.clock.now_ns());
+                return self.commit(vec![Write::PutOp(op)]);
+            }
+            self.aborts_answered.remove(&op.id);
+            if let Outcome::Done(w) = self.own_write_settled(&op, &rec, rec.local.as_ref())? {
+                return self.op_done(&op, w);
             }
         }
         self.leave_after_giving_up(env, &op)
@@ -1168,6 +1199,7 @@ impl<S: Store> Engine<S> {
     /// restart, or a refusal that plans again).
     fn leave_after_giving_up(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<()> {
         self.runtime.remove(&op.id);
+        self.aborts_answered.remove(&op.id);
         let mut b = vec![Write::DelOp(op.id)];
         match self.after_abort.remove(&op.id) {
             Some((kind, why)) => {
@@ -2869,6 +2901,20 @@ impl<S: Store> Engine<S> {
         if !self.feed_read_since_asked(op, rec)? {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         }
+        self.own_write_settled(op, rec, l)
+    }
+
+    /// Contract 8.5's decision, once the feed has been read past the write
+    /// (`feed_read_since_asked`): Hearth's entry holds exactly what this
+    /// operation sent, so it is this device's own write and becomes the
+    /// base (`Outcome::Done`); anything else, nothing was made (a failure
+    /// that plans the node again).
+    fn own_write_settled(
+        &mut self,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+    ) -> EngineResult<Outcome> {
         match op.kind {
             OpKind::Upload => {
                 let (Some(expect), Some(r), Some(s)) = (op.expect_hash, &rec.remote, &rec.synced)

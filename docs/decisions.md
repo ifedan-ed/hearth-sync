@@ -2,6 +2,23 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-03: an aborted upload whose join landed is the device's own write (E74)
+
+- Contract 10.6: once Hearth has answered an abort, no file of the session
+  can still appear, but a finish that was already making the file visible
+  is waited for, and its file stays. The engine left the journal at that
+  answer and took the file, when it arrived by the feed, for somebody
+  else's change: the person's newer edit became a conflict copy of the
+  device's own earlier content (the simulator's quick seed 20671).
+- Now an upload whose abort was answered, and which was not given up for a
+  refusal, is settled as a write whose answer was lost (8.5): after a feed
+  round that began after the abort's answer, an entry holding exactly the
+  hash the session sent is this device's own write and becomes the base,
+  and the newer edit goes up as its next version; anything else, nothing
+  was made, and the node is planned again as before. The abort is not
+  asked again while the round is awaited (in memory; a restart asks once
+  more, answered 204).
+
 ## 2026-12-03: an encrypted top folder at a path Hearth refuses (the lead's ruling, checked)
 
 - Listed exactly once, by the refusal that decided its fate. Sent, it is

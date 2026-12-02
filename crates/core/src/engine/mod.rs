@@ -378,6 +378,11 @@ pub struct Engine<S: Store> {
     /// no removal. In memory: forgotten in a restart, the file goes to the
     /// computer's trash instead, the safe side (`a_current_file_may_keep_it`).
     split_off: BTreeSet<NodeId>,
+    /// Upload sessions whose abort Hearth has answered, waiting for a feed
+    /// round before the operation is settled (`step_abort`, E74): the abort
+    /// is not asked again. In memory: a restart asks once more, which
+    /// Hearth answers 204 (10.6).
+    aborts_answered: BTreeSet<OpId>,
     runtime: BTreeMap<OpId, OpRuntime>,
     /// Members of a circle whose last carrying through Hearth was refused
     /// at their move (R53 point 3): in that circle, one of them steps aside
@@ -483,6 +488,7 @@ impl<S: Store> Engine<S> {
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
             split_off: BTreeSet::new(),
+            aborts_answered: BTreeSet::new(),
             runtime: BTreeMap::new(),
             swap_refused: BTreeSet::new(),
             swap_refusal: BTreeMap::new(),
