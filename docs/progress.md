@@ -47,15 +47,22 @@ seeds 20400 to 20799", has the detail):
   `nextcloud/guards/root-replaced` and the new
   `world/root-replaced-found-at-a-reboot` (caught by I6[World]).
 
+- `transfer-ignores-places`: its second catcher is
+  `world/a-file-replaced-on-the-web-while-edited-under-another-case`
+  (quick 111, shrunk on the mutant: an edit through another spelling on
+  FAT while the web replaces the file). Single-device power cuts at an
+  upload's chunks and finish, and a folder retyped through its own
+  spelling, do not reach it. The hunt found the model's retype through
+  another spelling (archived, sent).
+- crates/sim/quick-expected-20400.txt lists the fresh range on this head
+  with the helpers' findings.
+- model-fix 308eabe merged (f15af99): R1 counted by item. Quick 20619
+  still differs (MR2): being shrunk to send the lead both judges' counts.
+
 Not yet done (next):
 
-1. `transfer-ignores-places`'s second catcher: single-device power cuts at
-   an upload's chunks and finish do not reach it; a hunt of quick seeds
-   on the mutant (runs12/mut2-quick.log in the simulator's output folder)
-   is under way to find a world to name.
-2. crates/sim/quick-expected-20400.txt: the fresh range listed on this
-   head, with the helpers' findings.
-3. The final set once the lead says core-fix and model-fix are ready,
+1. MR2: the shrunk seed and each judge's count per device to the lead.
+2. The final set once the lead says core-fix and model-fix are ready,
    with a fresh range from 20800.
 
 ## 2026-12-02: the second simulator review (2026-12-01) answered, P1 to P12; not yet ready (sim-fix, simulator author 11)
