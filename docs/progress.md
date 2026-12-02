@@ -2,6 +2,119 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-02: the fifth review answered; E58 and the NTFS ruling; E10, E54 to E57 open (core-fix, after b520032)
+
+The review of b520032 (review-core5 550c8ce,
+docs/reviews/2026-12-01-core-delta.md), H1 to H11, answered; the lead's
+NTFS ruling built; E58 fixed. Built against the contract at cf74324b;
+contract (r) (Hearth 48b8c555, docs only) is met, but the pin waits for
+contract (s), as the lead asked. The commits after b520032:
+
+- dc80642: H10, 42a6c86's flag removed (Q1's marker read every pass).
+- 49b022a: H8, watch.rs's opening text gives `hash_unknown` as 409.
+- 8ba5f29: H1, listings by path (below).
+- eb16a19: H5, every node of a dropped operation planned again; and H11,
+  plan/mod.rs's opening text on R44 widened.
+- 27836a2: H2 and H3 (below); the test kit's restore takes contract (r)'s
+  restored name.
+- aa0c832: the NTFS ruling, and the in-use loop it found.
+- 9a9180f: E58.
+- 1c82f71: clippy and formatting.
+- this commit: progress and decisions.
+
+Each H (the reviewer's scenes are kept, renamed `review5_*`, in
+`tests/delta_review5.rs`, with the author's):
+
+- H1: one read moves each listing with the deepest moved folder over it
+  (`review5_h1_one_read_moves_a_listing_with_the_deepest_folder`), and a
+  folder read drops what is listed below a name it no longer holds as a
+  folder (`review5_h1_a_listing_inside_a_removed_folder_goes`, a folder
+  removed with a link two levels down, which stayed listed for good
+  before). The reviewer's S1, S1c and S1d pass; S1b (hint on the root
+  only, the folder `x` not told, against the hint contract of scan.rs)
+  is kept, checking that nothing is listed below `e/` and that the full
+  rescan lists `x/c/link`. A move into another folder kills R-G12a.
+- H2: `review5_h2_g1_a_locks_end_goes_with_the_resync` (R-G1a),
+  `..._a_count_of_failed_hashes_goes_with_the_resync` (an upload damaged
+  twice, then a restore: never listed), `..._the_reason_after_an_abort_
+  goes_with_the_resync` (R-G1b: a finish refused 503 `scan_unavailable`,
+  the abort's first try failing, a restore between),
+  `review5_h2_g9_a_listing_from_the_future_is_due_at_a_start` (R-G9b).
+  R-E52a and R-G11a are equivalent (decisions.md); the scenes the
+  reviewer asked for are kept. Not given a scene of its own: a move
+  refused for rights, a circle's step-aside choice, its refusal and the
+  wait for an echo (each removed alone was not run; the grouped mutants
+  are caught).
+- H3: the changed-item branch matters (R-R44a): an edit in the moved
+  folder goes up as the entry's next version, with no conflict copy
+  (`review5_h3_an_edit_in_the_moved_folder_goes_up_as_its_next_version`).
+  R-R44b's check matters too: an item the person moved in keeps their
+  move (`..._an_item_moved_into_the_folder_keeps_the_persons_move`). R-R44f
+  showed the folder rule left a subfolder's ignored items behind, listed,
+  for good: folders now follow by a move, whole
+  (`..._a_folder_inside_follows_whole_with_its_ignored_items`); a change
+  of the lead's R44 text, for the lead to confirm (decisions.md).
+  R-R44d is equivalent, said at the code.
+- H4, H7: notes; nothing to change.
+- H5: `review5_h5_a_circle_dropped_by_a_hold_is_planned_again_whole` (the
+  web moves a member of a planned circle; with the old marking `b.txt`
+  never moved).
+- H6, H9: answered in decisions.md.
+- H8, H10, H11: as above.
+
+The NTFS ruling: `in_use::in_use_a_folder_holding_an_open_file_waits_to_
+move_and_is_never_forced`. It looped for ever before the fix in
+`Fail::rescan` (a refused in-use step asked for a read of its folder,
+which planned it again at once).
+
+E58: `e58_a_file_moved_out_of_a_remote_mount_goes_up_before_its_delete`
+(a power cut after each of the first 40 steps; Hearth holds the bytes
+after every step), `e58_a_folder_moved_out_...` and
+`e58_a_file_moved_into_a_remote_mount_...`. Mutant checks: the file
+wait off fails all three; the folder guard (no one-request delete over a
+moved file not sent) off fails none, since in these scenes the folder is
+planned before its files are split. The guard is kept for the order
+where they are split first; a scene that forces that order is still to
+write.
+
+Checked by reading, as the lead asked: Q1 lists a share's folder that
+holds any item the mount lacks, an extra empty folder included
+(`same_as_on_hearth` compares folders as folders, both ways down); and
+an item waiting with an `e2ee_required` folder has no shield from
+Hearth's own deletes: the only rule of (q) in the planner is the
+folder's own `NotReady` (`mkdir_remote`), and the waiting item is
+decided by the ordinary rows of 3.5.
+
+Proof at 1c82f71: core 503 tests pass; store 21 with the crash test
+(`a_killed_writer_leaves_whole_batches_only`) and the SQLite engine run;
+`cargo fmt --all --check` and `cargo clippy --workspace --all-targets
+--locked -- -D warnings` clean; properties at PROPTEST_CASES=20000:
+all 32 pass (release, 120 s).
+
+Not done in this round, by the lead's plan change: the reviewer's 27
+mutants rerun and the bench machine benchmark. The next author runs both once,
+at the end of the round. The mutant runner and a copy of the reviewer's
+list stay in review-core5-out/mut (mutants.py). After this round R-G13
+cannot apply (the flag is gone), and R-R44a, b, d and f are on the new
+lines.
+
+Open, for the next author (the lead's faults of 2026-12-02; seeds in
+sim-fix-out/runs11/cls/seeds/):
+
+- E54: a local folder at an "ask" mount not allowed is listed `Stuck`
+  instead of `NotSelected` (3.13), also after a lost database.
+- E10: a synced folder the web renames to a name this device ignores is
+  listed `Stuck` for good (R21 part 2: a delete on Hearth for this
+  device; include a folder holding a device-side edit).
+- E55: a share whose folder the person deleted stays listed
+  `MountRootMissing` after the share leaves; no mount-scoped listing may
+  outlive its mount.
+- E56: after a confirmed replaced root (R5), a share's folder is never
+  made again (read-only and writable shares).
+- E57: an upload of a file moved unseen (NFS) is planned and dropped for
+  ever.
+- The CONTRACT pin to contract (s), when the lead sends its commit.
+
 ## 2026-12-01: ready for the delta review (core-fix, after 32cc9dc)
 
 The delta review of 32cc9dc (review-core4 7cb78aa,
