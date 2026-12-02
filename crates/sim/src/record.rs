@@ -24,7 +24,7 @@ use std::rc::Rc;
 use hearth_sync_core::ids::Hash;
 use hearth_sync_core::observe::Observation;
 
-use crate::disk::SimDisk;
+use crate::disk::{DiskMoment, SimDisk};
 use crate::hearth::Hearth;
 use crate::link::Logged;
 use crate::scenario::{Act, Admin, Fault, Side};
@@ -159,6 +159,11 @@ pub struct DeviceView<'a> {
     pub name: &'a str,
     /// Its disk.
     pub disk: &'a SimDisk,
+    /// The disk as it stood at a moment inside the engine step being
+    /// recorded (another program's write, `fault edit-after-rename`): the
+    /// records of the step up to that moment show its files, folders
+    /// and trash from here, not from `disk`; none at every other record.
+    pub moment: Option<&'a DiskMoment>,
     /// The engine's observation now (none while no engine runs).
     pub obs: Option<&'a Observation>,
     /// Whether it has network.
