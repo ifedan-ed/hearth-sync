@@ -11,8 +11,9 @@
 //!   act, a person's act and a fault end none (R1W). A quiet day of the
 //!   device's elapsed time ends one (R1 (b)).
 //! - A loss is a content that left a path ([`super::disk`]), counted
-//!   once, at the step it left, never netted against equal content
-//!   elsewhere.
+//!   at the step it left, never netted against equal content elsewhere.
+//!   A count holds files, each once by its path (the lead's MR1): a file
+//!   replaced and later removed in one window is one file.
 //! - A confirmation counts only where a `mass_change` pause is shown when
 //!   it is given, and approves exactly the plan that was shown: each loss
 //!   it lets through is of an item the pause showed, due then, and
@@ -28,8 +29,10 @@ use crate::trace::{Event, Snapshot, Trace};
 use crate::tree::{EntryId, Hash, PathTree, nfc_path, parent_path};
 
 /// The files deleted or overwritten, by side (`device`, `hearth`) and
-/// mount: the unit R1 counts in.
-type Counted = BTreeMap<(&'static str, String), usize>;
+/// mount: the unit R1 counts in. Each file once, by its path (in NFC):
+/// a file replaced and later removed is one file of the count, not two
+/// (the lead, 2026-12-02, MR1: "count each file once"; E31 the same).
+type Counted = BTreeMap<(&'static str, String), BTreeSet<String>>;
 
 /// One file the guard counts (sync.md 3.11, R1): a content that left a
 /// path at an engine step, on one side of one mount. The lead's ruling
@@ -56,17 +59,23 @@ impl Loss {
     }
 }
 
-/// Adds one file per loss to `counted`.
+/// Adds the file of each loss to `counted`, once per file.
 fn add_losses<'a>(counted: &mut Counted, losses: impl IntoIterator<Item = &'a Loss>) {
     for loss in losses {
-        *counted.entry(loss.key()).or_insert(0) += 1;
+        counted
+            .entry(loss.key())
+            .or_default()
+            .insert(nfc_path(&loss.path));
     }
 }
 
-/// Adds every count of `more` to `counted`.
+/// Adds every file of `more` to `counted`.
 fn add_counts(counted: &mut Counted, more: &Counted) {
-    for (key, n) in more {
-        *counted.entry(key.clone()).or_insert(0) += n;
+    for (key, files) in more {
+        counted
+            .entry(key.clone())
+            .or_default()
+            .extend(files.iter().cloned());
     }
 }
 
@@ -429,7 +438,9 @@ fn elapsed(s: &Snapshot, device: &str) -> (bool, i64) {
 /// pause. A file counts when a content leaves a path and no new path of
 /// that side takes it in the same step: a move and a conflict copy (the
 /// old content at a new name) do not count, and sixty deletes of one
-/// content count sixty (the review's finding 15). The denominator is the
+/// content count sixty (the review's finding 15). Each file counts once
+/// in a window, by its path: one replaced and then removed is one (the
+/// lead's MR1, 2026-12-02). The denominator is the
 /// mount's files in the device's synced tree at the start of the present
 /// run of its engine (the last outside event concerning it, another
 /// device's write among them): the plan that crosses is made within that
@@ -826,9 +837,12 @@ impl Guard {
             self.flagged.remove(key);
         }
         for step in &approval.steps {
-            for (key, n) in &step.approved {
+            for (key, files) in &step.approved {
                 if !named.contains(key) {
-                    *self.counted.entry(key.clone()).or_insert(0) += n;
+                    self.counted
+                        .entry(key.clone())
+                        .or_default()
+                        .extend(files.iter().cloned());
                 }
             }
             add_counts(&mut self.counted, &step.afresh);
@@ -873,7 +887,8 @@ fn past_thresholds(
     let synced = at.device(device).map(|d| &d.synced);
     counted
         .iter()
-        .filter_map(|((side, mount), n)| {
+        .filter_map(|((side, mount), files)| {
+            let n = files.len();
             let total = synced
                 .map_or(0, |t| {
                     t.entries
@@ -886,8 +901,8 @@ fn past_thresholds(
                         .count()
                 })
                 .max(1);
-            (*n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0)
-                .then(|| (*side, mount.clone(), *n, total))
+            (n > cfg.mass_files && n * cfg.mass_fraction.1 > total * cfg.mass_fraction.0)
+                .then(|| (*side, mount.clone(), n, total))
         })
         .collect()
 }

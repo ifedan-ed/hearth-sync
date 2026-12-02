@@ -230,6 +230,7 @@ pub fn check_trace(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
     out.extend(check_mount_place_taken(trace));
     out.extend(check_e2ee_refusals(trace));
     out.extend(check_mount_moves(trace));
+    out.extend(check_mount_roots(trace));
     out.extend(crate::outcome::check_outcomes(trace));
     out
 }
@@ -527,6 +528,8 @@ fn act_paths(act: &Act) -> Vec<&String> {
 /// For [`check_mount_moves`]: one mount's change of path, as Hearth and
 /// the devices held it when it moved.
 struct MountMoved {
+    /// The mount's identity (`MountView::id`).
+    id: String,
     from: String,
     to: String,
     /// The devices whose synced tree held the mount's root at `from`.
@@ -551,6 +554,7 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
         let tree = &before.server.tree;
         let below = |p: &str| p[from.len()..].trim_start_matches('/').to_string();
         moved.push(MountMoved {
+            id: view.id.clone(),
             from: from.clone(),
             to: to.clone(),
             devices: before
@@ -594,10 +598,14 @@ fn mounts_moved(before: &Snapshot, after: &Snapshot) -> Vec<MountMoved> {
 ///   person's own delete in it is theirs, and so is a change of kind: a
 ///   path the person deleted or retyped since the last settled point,
 ///   before the move or after it, holds no item of the mount's any more,
-///   whatever stands there now; seed 3764);
-/// - no upload of a new file into the mount's new place with a content the
-///   mount held at that very place below its root when it moved (I9: a
-///   second copy of what it already holds).
+///   whatever stands there now; seed 3764; and so is one from before it
+///   that the device still held back at it, seeds 27879 and 43461);
+/// - no upload of a new file into the mount's new place, while the mount
+///   is still there, with a content the mount held at that very place
+///   below its root when it moved (I9: a second copy of what it already
+///   holds). A restore that puts the mount back where it was before the
+///   move (R22) makes that place home's again, and what the device sends
+///   there goes into home, not into the mount (seed 38581).
 ///
 /// That the device's folder is at the new place at the settled point is
 /// I8's.
@@ -613,7 +621,21 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
         match &step.event {
             Event::Settled => {
                 moved.clear();
-                gone.clear();
+                // A delete or change of kind the device still holds back
+                // outlives the settled point, as in
+                // `check_folder_deletes` (seed 32831): the change only
+                // waits (seeds 27879 and 43461: the person deleted the
+                // mount's folder and made a folder of their own at its
+                // place, probe C; the delete waited, listed, until Hearth
+                // moved the mount away and freed the place).
+                for (d, paths) in &mut gone {
+                    let after = step.after.device(d);
+                    paths.retain(|p| {
+                        after
+                            .and_then(|v| v.synced.id_at(p))
+                            .is_some_and(|id| held_back(after, id))
+                    });
+                }
                 continue;
             }
             Event::Person {
@@ -667,7 +689,13 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
                     path,
                     entry: None,
                     hash,
-                } if is_within(&nfc_path(path), &m.to) => {
+                } if is_within(&nfc_path(path), &m.to)
+                    && before
+                        .server
+                        .mounts
+                        .get(&m.to)
+                        .is_some_and(|v| v.id == m.id) =>
+                {
                     let rel = nfc_path(path)[m.to.len()..]
                         .trim_start_matches('/')
                         .to_string();
@@ -684,6 +712,88 @@ pub fn check_mount_moves(trace: &Trace) -> Vec<Violation> {
                 }
                 _ => {}
             }
+        }
+    }
+    out
+}
+
+/// Contract 5.2: "A mount's root entry cannot be moved, renamed, deleted
+/// or replaced through this API (403 `mount_root`)". The lead
+/// (2026-12-02): a mount's folder the person deletes on the device, or
+/// makes a file, is never sent to Hearth; the device lists the mount
+/// `mount_root_missing`. So any write a device sends, whatever Hearth
+/// answered, that deletes or moves the root entry of a mount Hearth has
+/// before the step, or moves another entry onto a mount's place, is a
+/// write the device must not make (I3). And at every settled point such
+/// a mount is listed `mount_root_missing`, once, at its root's place on
+/// Hearth (I10).
+#[must_use]
+pub fn check_mount_roots(trace: &Trace) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let mut history = History::default();
+    for (i, step) in trace.steps.iter().enumerate() {
+        history.note(&step.event, trace.before(i), &step.after);
+        // At a settled point the mount whose folder a device's person
+        // removed is listed `mount_root_missing` there, once, as its root
+        // (I10; the lead, 2026-12-02).
+        if matches!(step.event, Event::Settled) {
+            for (name, d) in &step.after.devices {
+                for (place, m) in &step.after.server.mounts {
+                    if !place.is_empty()
+                        && history.root_missing(name, &m.id)
+                        && d.listed
+                            .get(&ListedAt::Hearth(place.clone()))
+                            .map(String::as_str)
+                            != Some("mount_root_missing")
+                    {
+                        out.push(violation(
+                            Guarantee::I10,
+                            i,
+                            Some(name),
+                            Some(place),
+                            "a mount whose folder the person removed is listed mount_root_missing (the lead, 2026-12-02)".into(),
+                            format!("listed {:?}", d.listed.get(&ListedAt::Hearth(place.clone()))),
+                        ));
+                    }
+                }
+            }
+        }
+        let Some((dev, r)) = request(&step.event) else {
+            continue;
+        };
+        let RequestKind::Write(w) = &r.kind else {
+            continue;
+        };
+        let server = &trace.before(i).server;
+        let root_of = |place: &String| {
+            (!place.is_empty())
+                .then(|| server.tree.id_at(place))
+                .flatten()
+        };
+        let roots: BTreeSet<EntryId> = server.mounts.keys().filter_map(root_of).collect();
+        let at_root = w.entry.is_some_and(|e| roots.contains(&e))
+            && matches!(
+                w.op,
+                WriteOp::DeleteFile | WriteOp::DeleteFolder | WriteOp::Move(_)
+            );
+        let onto_root = match &w.op {
+            WriteOp::Move(to) => {
+                let to = nfc_path(to);
+                !to.is_empty()
+                    && server.mounts.contains_key(&to)
+                    && w.entry != server.tree.id_at(&to)
+            }
+            _ => false,
+        };
+        if at_root || onto_root {
+            out.push(violation(
+                Guarantee::I3,
+                i,
+                Some(dev),
+                Some(&w.path),
+                "a mount's root is never deleted, moved or replaced (contract 5.2, 403 mount_root; the lead, 2026-12-02)".into(),
+                format!("{:?} sent for {:?}", w.op, w.path),
+            ));
         }
     }
     out
@@ -5130,7 +5240,9 @@ fn unlisted_engine_names(step: usize, facts: &Facts<'_>) -> Vec<Violation> {
         .listed
         .iter()
         .filter_map(|(at, why)| match at {
-            ListedAt::Hearth(p) if why == "mount_place_taken" => Some(nfc_path(p)),
+            ListedAt::Hearth(p) if why == "mount_place_taken" || why == "mount_root_missing" => {
+                Some(nfc_path(p))
+            }
             _ => None,
         })
         .collect();
