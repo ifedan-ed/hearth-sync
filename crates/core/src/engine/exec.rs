@@ -2764,7 +2764,10 @@ impl<S: Store> Engine<S> {
                     let len = t.chunk_size.min(t.total - off);
                     let bytes = match self.outside(env)?.fs.read(&path, off, len) {
                         Ok(b) => b,
-                        Err(e) => return fail(Fail::fs(&e)),
+                        // Not where the tree says (moved or removed with
+                        // no word from the watcher): its folder is read
+                        // before the node is planned again (E57).
+                        Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
                     };
                     if bytes.len() as u64 != len {
                         // The file shrank under the upload (10.4): the
@@ -2975,7 +2978,12 @@ impl<S: Store> Engine<S> {
                     .read(path, off, self.cfg.range_size.min(l.size - off))
                 {
                     Ok(p) => p,
-                    Err(e) => return fail(Fail::fs(&e)),
+                    // Not where the tree says (moved or removed with no
+                    // word from the watcher): its folder is read before
+                    // the node is planned again, or the same upload was
+                    // planned and dropped for ever with nothing changing
+                    // (E57, I7).
+                    Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
                 };
             if piece.is_empty() {
                 break;

@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::store::Store;
 
 /// The computer's trash, as (original path, bytes).
 fn trashed(w: &World) -> Vec<(String, Vec<u8>)> {
@@ -244,5 +245,49 @@ fn e60_a_file_made_in_a_denied_folder_is_sent_with_no_web_change() {
         w.remote.read_path(&["p0", "n1.pdf"]).as_deref(),
         Some(&b"c2"[..])
     );
+    assert_converged(&w, &e);
+}
+
+// ----- E57: an upload of a file moved unseen -----
+
+/// E57 (the simulator's generated seed 7140, I7): the person makes
+/// `n2.md` and, while its upload is planned, moves it into the folder `p0`;
+/// the watcher misses the move. The upload's step finds nothing at the
+/// name. The engine must settle in bounded steps (the file is missing, not
+/// yet confirmed gone, and waits for that time), and the move is found by
+/// the next full scan, never planned again and dropped for ever. Before,
+/// the upload was planned, dropped by the executor's missing guard, and
+/// planned again, with no request and no time passing.
+#[test]
+fn e57_an_upload_of_a_file_moved_unseen_does_not_loop() {
+    use crate::names::LocalPath;
+    use crate::tree::OpKind;
+    let (mut w, mut e) = setup(5701, VolumeRules::LINUX);
+    w.remote.client_mkdir(&["p0"]);
+    settle(&mut w, &mut e);
+    w.fs.write(&["n2.md"], b"c4");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("ok")
+        .iter()
+        .any(|o| o.kind == OpKind::UploadNew || o.kind == OpKind::Upload)
+    {
+        let _ = e.step(&mut w.env()).expect("ok");
+        steps += 1;
+        assert!(steps < BOUND, "the upload is planned");
+    }
+    w.fs.rename(&["n2.md"], &["p0", "n2.md"]);
+    settle(&mut w, &mut e);
+    // The full scan's turn finds the file at its new place.
+    w.clock.advance(25 * 3600 * 1_000_000_000);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["p0", "n2.md"]).as_deref(),
+        Some(&b"c4"[..])
+    );
+    assert!(w.remote.read_path(&["n2.md"]).is_none());
     assert_converged(&w, &e);
 }
