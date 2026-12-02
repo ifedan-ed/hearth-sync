@@ -741,11 +741,29 @@ impl History {
         // that mount, if its folder there is that mount's still: from the
         // place on Hearth, or from where the device's synced tree held its
         // root.
+        // Hearth's place stands for the device's folder only where the
+        // device synced the mount's root nowhere when it left (after a
+        // lost database: the fourth review's K11): a device that did knows
+        // its folder where it synced it, and a folder of the person's at
+        // Hearth's place is theirs (seeds 2599, 2634: offline, the person
+        // made `n1`, Hearth moved the mount onto it, and the mount left;
+        // `n1` is the person's own and uploads into home).
+        let synced_elsewhere = |step: usize, id: &str| {
+            self.left_on_devices
+                .iter()
+                .any(|((d, _), (was, at))| d == device && was == id && *at == step)
+        };
         let left_here = |at: &str| -> Option<(usize, String)> {
             let on_hearth = self
                 .departed_at(at, server)
                 .then(|| self.left_at.get(at).cloned())
-                .flatten();
+                .flatten()
+                .filter(|(step, id)| {
+                    self.left_on_devices
+                        .get(&(device.to_string(), at.to_string()))
+                        .is_some_and(|(was, when)| was == id && when == step)
+                        || !synced_elsewhere(*step, id)
+                });
             let on_device = self
                 .left_on_devices
                 .get(&(device.to_string(), at.to_string()))
@@ -797,6 +815,20 @@ impl History {
         self.refused
             .iter()
             .any(|(p, c)| c == code && is_within(path, p))
+    }
+
+    /// Whether Hearth refuses writes to the folder at `path` (NFC) with
+    /// `code`: as [`History::refuses`], or, for `locked`, a lock anywhere
+    /// below it (sync-api 9.5 and 9.7: 423 `locked` is "the entry, the
+    /// occupant, or for a folder anything below it"; the simulator's quick
+    /// seed 20055: a folder's move refused for a locked file in it).
+    fn refuses_folder(&self, path: &str, code: &str) -> bool {
+        self.refuses(path, code)
+            || (code == "locked"
+                && self
+                    .refused
+                    .iter()
+                    .any(|(p, c)| c == code && is_within(p, path)))
     }
 
     /// Whether `device`'s disk reports the file at `path` (NFC) in use, and
@@ -1304,6 +1336,10 @@ fn device_listing_is_true(
         // Hearth refuses writes where this item would go: its own path
         // there, or the path of the Hearth item it stands for.
         Reason::E2eeRequired => e2ee_refused(path, facts),
+        Reason::Refused(code) if here.is_folder() => {
+            facts.history.refuses_folder(&nfc_path(path), code)
+                || facts.history.refuses_folder(&hearth_path, code)
+        }
         Reason::Refused(code) => {
             facts.history.refuses(&nfc_path(path), code)
                 || facts.history.refuses(&hearth_path, code)
@@ -1471,7 +1507,8 @@ fn hearth_lets_it_go(id: crate::tree::EntryId, hash: &str, facts: &Facts<'_>) ->
 ///   (same content) is the mount's folder, adopted (I12: nothing in it
 ///   would be uploaded; Q1, also after a lost database): empty, or with
 ///   only names outside sync, it is so too. A folder with a file that
-///   differs, or that the mount lacks, takes the place.
+///   differs, or with a file or a folder the mount lacks, takes the place
+///   ([`holds_own_items`]).
 /// - The folder a mount left behind at its place, still on the disk, is
 ///   that mount's folder (R6: `no_longer_shared`): its own return takes
 ///   it back, and another mount placed there is "something else" that
@@ -1501,29 +1538,43 @@ pub fn place_taken<'f>(path: &str, facts: &Facts<'f>) -> Option<&'f String> {
     if !folder || synced_live || known || departed {
         return None;
     }
-    // (The place below the folder is read only of what is in it.)
-    let own_content = facts.device.tree.entries.iter().any(|(q, kind)| {
-        let Some(hash) = kind.hash() else {
-            return false;
-        };
-        if q == path
-            || !is_within(q, path)
-            || crate::check::outside_sync(&facts.device.tree, q, facts.volume)
-        {
-            return false;
-        }
-        !mount_holds_below(
-            &facts.server.tree,
-            mount,
-            &q[path.len()..],
-            hash,
-            facts.volume,
-        )
-    });
-    own_content.then_some(mount)
+    holds_own_items(
+        &facts.device.tree,
+        path,
+        mount,
+        &facts.server.tree,
+        facts.volume,
+    )
+    .then_some(mount)
 }
 
-/// Whether the mount at `mount` holds a file with content `hash` at the
+/// The lead's Q1, as worded again on the simulator's quick seed 20377
+/// (2026-12-02): whether the device folder at `at` (in `disk`) holds an
+/// item the mount at `mount` (in `hearth`) does not have at the same
+/// place below it: a file the mount lacks or holds with another content,
+/// or a folder the mount lacks, even an empty one ("adopting it would
+/// create that folder in someone else's share"). What is outside sync in
+/// it is not looked at. Names below the place are compared as
+/// [`mount_holds_below`] does. The stand-in asks the same function.
+#[must_use]
+pub fn holds_own_items(
+    disk: &PathTree,
+    at: &str,
+    mount: &str,
+    hearth: &PathTree,
+    volume: Volume,
+) -> bool {
+    // (The place below the folder is read only of what is in it.)
+    disk.entries.iter().any(|(q, kind)| {
+        q != at
+            && is_within(q, at)
+            && !crate::check::outside_sync(disk, q, volume)
+            && !mount_holds_below(hearth, mount, &q[at.len()..], kind, volume)
+    })
+}
+
+/// Whether the mount at `mount` holds an item like `kind` (a folder, or a
+/// file with the same content) at the
 /// place `rel` (a device path below the mount's folder, starting with
 /// `/`) as the engine compares names on the volume (`name_key`: NFC, and
 /// case folded where the volume folds case): below the mount's place a
@@ -1537,7 +1588,7 @@ pub fn mount_holds_below(
     hearth: &PathTree,
     mount: &str,
     rel: &str,
-    hash: &Hash,
+    kind: &crate::tree::Kind,
     volume: Volume,
 ) -> bool {
     let key = |p: &str| -> Vec<String> {
@@ -1548,7 +1599,8 @@ pub fn mount_holds_below(
     };
     let want = key(rel);
     hearth.entries.iter().any(|(p, k)| {
-        k.hash() == Some(hash)
+        k.is_folder() == kind.is_folder()
+            && k.hash() == kind.hash()
             && is_within(p, mount)
             && p.len() > mount.len()
             && key(&p[mount.len()..]) == want
@@ -1648,6 +1700,7 @@ fn hearth_listing_is_true(
             .history
             .denies(facts.device_name, &all.to_device(path)),
         Reason::InUse => hearth_item_in_use(path, all, facts),
+        Reason::Refused(code) if there.is_folder() => facts.history.refuses_folder(path, code),
         Reason::Refused(code) => facts.history.refuses(path, code),
         // The mount's root that waits for the device's folder at its
         // place (the engine lists both ends; the lead's ruling of

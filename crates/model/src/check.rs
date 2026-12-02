@@ -5296,6 +5296,9 @@ fn moved_back(b: &DeviceView, a: &DeviceView, listed: &str, p: &str, kind: &Kind
 ///   other end of an item kept back on the device, is not written by
 ///   this device. (One listed for an engine name is outside sync, which
 ///   [`outside_sync_touched`] holds every device to.)
+// One loop over the listings, a branch per side, each rule's reason
+// beside it: split, each part would need the run's whole context.
+#[allow(clippy::too_many_lines)]
 fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -> Vec<Violation> {
     let mut out = Vec::new();
     let step = &trace.steps[i];
@@ -5374,7 +5377,17 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                     continue;
                 }
                 let end = run_end.device(dev).unwrap_or(now);
-                for (touched, kind) in touched_device_item(was, now, end, &listings, path, reason) {
+                let server = &trace.before(i).server.tree;
+                for (touched, kind) in touched_device_item(was, now, end, &listings, path, reason)
+                    .into_iter()
+                    .filter(|(touched, _)| {
+                        !(reason == Reason::E2eeRequired
+                            && *touched != path
+                            && waits_for_an_entry_hearth_deleted(
+                                dev, was, history, server, touched,
+                            ))
+                    })
+                {
                     out.push(violation(
                         Guarantee::I10,
                         i,
@@ -5491,6 +5504,37 @@ fn touched_device_item<'a>(
             !kept
         })
         .collect()
+}
+
+/// Whether the device item at `path`, inside a folder listed
+/// `e2ee_required`, is a synced item its person moved in (R-E2EE-MOVE)
+/// whose every entry Hearth no longer has (`server`): the lead's ruling
+/// on the simulator's quick seed 20137 (2026-12-02): "an item waiting with
+/// an `e2ee_required` folder is not shielded from Hearth's own deletes";
+/// the ordinary rows of 3.5 decide it, as for any pending move, and its
+/// removal from the device by them is no touch of the listed folder. (A
+/// device-side edit still wins: the edited content is I1's to keep.) The
+/// item's entries are those of the synced rows of the places its
+/// person's moves took it from.
+fn waits_for_an_entry_hearth_deleted(
+    dev: &str,
+    was: &DeviceView,
+    history: &History,
+    server: &PathTree,
+    path: &str,
+) -> bool {
+    let mut entries: BTreeSet<crate::tree::EntryId> = history
+        .rows_when_moved(dev, path)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    entries.extend(
+        history
+            .earlier_places(dev, path)
+            .iter()
+            .filter_map(|place| was.synced.id_at(place)),
+    );
+    !entries.is_empty() && entries.iter().all(|id| server.path_of(*id).is_none())
 }
 
 /// The one write a waiting item may get from the device that lists it:

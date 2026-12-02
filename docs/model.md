@@ -827,6 +827,17 @@ three things the model had answered on its own. The lead:
   file that differs, or that the mount lacks, is listed
   mount_place_taken and left untouched, and nothing in it is uploaded.
   Exactly one of the two is accepted in each case, not both."
+  Worded again by the lead on the simulator's quick seed 20377
+  (2026-12-02): "the folder is adopted only if every item in it, files
+  and folders alike, is the mount's at the same exact path; files must
+  also have the same hash. Any item the mount lacks, even an empty
+  folder, means mount_place_taken, because adopting it would create that
+  folder in someone else's share." Built in `listing::holds_own_items`,
+  which the checker and the stand-in both ask; regression
+  `sim_20377_an_empty_folder_the_share_lacks_takes_its_place` (both
+  ways). Names below the place are still compared as the volume reads
+  them (seed 7137's reading, which the lead's ruling on seed 20536
+  rests on); the place itself is exact.
 - Q2, an unsynced folder `team` at mount `Team`'s place on a
   case-insensitive volume: "this is R42, not mount_place_taken.
   Contract (o) compares exactly, so `team` is the person's home folder
@@ -951,6 +962,38 @@ tests/rulings.rs: it waits, then moves by id; moved back out, nothing
 sent; the folder deleted, its contents deleted; and the companion (a
 pointer, or no folder listing, reported).
 
+The lead, on the simulator's quick seed 20137 (2026-12-02): "An item
+waiting with an e2ee_required folder (R-E2EE-MOVE) is not shielded from
+Hearth's own deletes. If Hearth deletes the item while the move waits,
+the ordinary rows (plan 3.5) decide it, as for any pending move, and a
+device-side edit still wins. Removing it from the device by those rows
+is not 'touching a listed item'." Built in `check::touched_listed_items`
+(`waits_for_an_entry_hearth_deleted`: an item inside the folder whose
+every entry, by the rows of the places its person's moves took it from,
+Hearth no longer has); an edited content's survival is I1's. Regression
+`sim_20137_a_waiting_item_hearth_deleted_is_deleted` (the companion:
+the same removal with Hearth still holding the entry is reported).
+
+### R52 widened: a `trashed` removal on a mount without versions (2026-12-02; the simulator's seed 7122)
+
+The lead: "A `trashed` removal on a mount that keeps no versions also
+goes to the computer's trash, unless the device can show that Hearth's
+trash holds the very content it is removing (for example, the trashed
+entry's hash equals the local content's hash). The reason: with trash
+on and versions off, the device's synced content may already have been
+replaced on Hearth before the delete, so Hearth's trash holds the newer
+content and nothing of the device's. I1 says the device keeps it in the
+computer's trash whenever Hearth keeps nothing of what leaves. R52
+assumed the predecessor is among the trashed file's versions, which is
+false on such a mount."
+
+The model already read it so: I1 and R52's `no_trash` judge by the
+contents Hearth's writes kept of the entry (`ServerView::kept`), never by
+how a removal is reported, and the stand-in trashes by the same test.
+Regressions `sim_7122_a_trashed_removal_without_versions_keeps_the_devices_content`
+(the run without the computer's trash reported, I1) and
+`sim_7122_companion_hearths_trash_holding_the_content_needs_no_computer_trash`.
+
 ### Probe C, a mount's folder deleted and made again (2026-12-01; the fourth review's note 12)
 
 The case: offline, the person deletes the synced mount folder and makes
@@ -1000,6 +1043,17 @@ waiting) and its companion (the file changed, the file lost).
 ### Readings of the model's own, from the fourth review (2026-12-01)
 
 Each with its regression; each that narrowed a rule has its companion.
+
+- 423 `locked` is "for a folder anything below it" (sync-api 9.5, 9.7):
+  a lock anywhere below a folder makes that folder's `refused:locked`
+  listing true (`History::refuses_folder`; the simulator's quick seed
+  20055).
+- R6's departed folder by Hearth's place holds only for a device that
+  synced the mount's root nowhere when it left (after a lost database,
+  K11); a device that did knows its folder where it synced it, and a
+  folder of the person's at Hearth's place is theirs (seeds 2599, 2634:
+  Hearth moved the mount onto a folder the person had made offline, and
+  the mount then left).
 
 - R6's departed folder is never one under a name outside sync, now or
   at any place its person's renames took it through: such a name is

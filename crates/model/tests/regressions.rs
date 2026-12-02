@@ -12999,3 +12999,295 @@ fn seed_33273_companion_the_allowance_ends_once_the_folder_went_up() {
         all_found(&wrong)
     );
 }
+
+// The simulator's fresh seeds of 2026-12-02, with the lead's rulings.
+
+/// The simulator's quick seed 20055 (I10 reported wrongly; a checker
+/// fault): Hearth holds `d2/f5.txt` locked; Lap renames `d2` to `D2`, and
+/// Hearth answers the folder's move 423 `locked`, which sync-api 9.5 gives
+/// "for a folder anything below it". Lap keeps `D2` and lists Hearth's
+/// `d2` `refused:locked`. A lock anywhere below a folder makes that
+/// folder's `refused:locked` listing true (`History::refuses_folder`).
+/// The rule widened for folders and `locked` only; the companion: a lock
+/// beside the folder, not below it, makes the listing untrue.
+const SIM_20055: &str = r#"hearth-sync-scenario 2
+seed 20055
+device "Lap" apfs +3600
+---
+web mkdir "d2"
+web create "d2/f5.txt" c1
+admin refuse "d2/f5.txt" locked
+"Lap" rename "d2" "D2"
+settle
+"#;
+
+#[test]
+fn sim_20055_a_lock_below_a_folder_refuses_its_move() {
+    passes_text(SIM_20055);
+    let text = SIM_20055.replace(
+        "admin refuse \"d2/f5.txt\" locked",
+        "web create \"e.txt\" c2\nadmin refuse \"e.txt\" locked",
+    );
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.devices.get_mut("Lap").expect("device").listed.insert(
+            hearth_sync_model::trace::ListedAt::Hearth("D2".into()),
+            "refused:locked".into(),
+        );
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// The simulator's quick seed 20137 (I10 reported wrongly; the lead's
+/// ruling of 2026-12-02 on R-E2EE-MOVE): under the policy Lap makes `d12`
+/// (refused, listed `e2ee_required`) and moves the synced `d3` into it;
+/// the web deletes `d3`. "An item waiting with an `e2ee_required` folder is
+/// not shielded from Hearth's own deletes": the ordinary rows of 3.5
+/// decide it, and Lap's removal of `d12/d13` is no touch of the listed
+/// folder (`waits_for_an_entry_hearth_deleted`). The rule narrowed; the
+/// companion: without the web's delete, the same removal is reported.
+const SIM_20137: &str = r#"hearth-sync-scenario 2
+seed 20137
+device "Lap" ntfs +46800
+---
+web mkdir "d3"
+admin e2ee-required on
+"Lap" mkdir "d12"
+"Lap" rename "d3" "d12/d13"
+web delete "d3"
+settle
+"#;
+
+#[test]
+fn sim_20137_a_waiting_item_hearth_deleted_is_deleted() {
+    passes_text(SIM_20137);
+    let text = SIM_20137.replace("web delete \"d3\"\n", "");
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let wrong = before_last_settle(&t, "Lap", |start| {
+        let mut at = start.clone();
+        let lap = at.devices.get_mut("Lap").expect("device");
+        lap.tree = edited(&lap.tree, |tree| {
+            tree.entries.remove("d12/d13");
+        });
+        vec![disk_step("Lap", "remove d12/d13", at)]
+    });
+    assert!(
+        reported(
+            &wrong,
+            Guarantee::I10,
+            "listed item (e2ee_required) left untouched"
+        ),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// The simulator's quick seed 20377 (I10 reported wrongly; the lead's Q1,
+/// worded again 2026-12-02): after a lost database Lap's `Team (2)` holds
+/// the empty folder `d4`, which the share lacks. "The folder is adopted
+/// only if every item in it, files and folders alike, is the mount's ...
+/// Any item the mount lacks, even an empty folder, means
+/// `mount_place_taken`, because adopting it would create that folder in
+/// someone else's share" (`listing::holds_own_items`, in the checker and
+/// the stand-in). The rule narrowed; its companions: the listing taken
+/// away is reported, and with `d4` still in the share the folder is the
+/// mount's, listed nothing.
+const SIM_20377: &str = r#"hearth-sync-scenario 2
+seed 20377
+device "Lap" apfs -18000
+mount "Team (2)" trash=no versions=yes perms=31 at-start=yes kind=share
+---
+web mkdir "Team (2)/d4"
+confirm "Lap"
+web delete "Team (2)/d4"
+fault "Lap" db-deleted
+settle
+"#;
+
+/// Seed 20377's state as the stand-in reaches it: Lap is away when the web
+/// deletes `d4`, so its folder still holds it when the database is lost.
+const SIM_20377_AWAY: &str = r#"hearth-sync-scenario 2
+seed 20377
+device "Lap" apfs -18000
+mount "Team (2)" trash=no versions=yes perms=31 at-start=yes kind=share
+---
+web mkdir "Team (2)/d4"
+settle
+fault "Lap" offline
+web delete "Team (2)/d4"
+fault "Lap" db-deleted
+settle
+"#;
+
+#[test]
+fn sim_20377_an_empty_folder_the_share_lacks_takes_its_place() {
+    passes_text(SIM_20377);
+    passes_text(SIM_20377_AWAY);
+    let sc = Scenario::parse(SIM_20377_AWAY).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.devices["Lap"]
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Device(
+                "Team (2)".into()
+            ))
+            .map(String::as_str),
+        Some("mount_place_taken")
+    );
+    assert!(
+        end.server.tree.get("Team (2)/d4").is_none(),
+        "not made in the share"
+    );
+    let wrong = last_settled_changed(&sc, |s| {
+        s.devices.get_mut("Lap").expect("device").listed.clear();
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "listed mount_place_taken"),
+        "{}",
+        all_found(&wrong)
+    );
+    let kept = SIM_20377_AWAY.replace("web delete \"Team (2)/d4\"\n", "");
+    passes_text(&kept);
+    let t = run(&Scenario::parse(&kept).expect("the scenario"), Mutant::None);
+    assert!(
+        t.steps.last().expect("steps").after.devices["Lap"]
+            .listed
+            .is_empty()
+    );
+}
+
+/// The simulator's seed 7122 and the lead's ruling widening R52
+/// (2026-12-02): "A `trashed` removal on a mount that keeps no versions
+/// also goes to the computer's trash, unless the device can show that
+/// Hearth's trash holds the very content it is removing." On `Team`
+/// (trash on, versions off) Work replaces `n1` while Desk is away, and the
+/// web deletes it: Hearth's trash holds Work's `c7`, nothing of Desk's
+/// `c2`. Desk's removal of `c2` must go to the computer's trash: I1
+/// judges by the content Hearth kept of that entry
+/// (`ServerView::kept`), never by the removal being reported `trashed`.
+/// The run one change away (no computer trash) is reported. Its
+/// companion: without Work's replace Hearth's trash holds `c2` itself,
+/// and the device's removal needs no computer trash.
+const SIM_7122: &str = r#"hearth-sync-scenario 2
+seed 7122
+device "Desk" hfsplus +0
+device "Work" ext4 +46800
+mount "Team" trash=yes versions=no perms=7 at-start=yes kind=share
+---
+web create "Team/n1" c2
+settle
+fault "Desk" offline
+"Work" edit "Team/n1" c7
+web delete "Team/n1"
+settle
+"#;
+
+/// `t` with nothing ever put in `device`'s computer's trash.
+fn without_computer_trash(t: &Trace, device: &str) -> Trace {
+    let mut wrong = t.clone();
+    for s in &mut wrong.steps {
+        if let Some(d) = s.after.devices.get_mut(device) {
+            d.trash.clear();
+        }
+    }
+    wrong
+}
+
+#[test]
+fn sim_7122_a_trashed_removal_without_versions_keeps_the_devices_content() {
+    passes_text(SIM_7122);
+    let t = run(
+        &Scenario::parse(SIM_7122).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("steps").after;
+    assert!(
+        end.devices["Desk"].trash.iter().any(|(_, h)| h == "c2"),
+        "{:?}",
+        end.devices["Desk"].trash
+    );
+    let wrong = without_computer_trash(&t, "Desk");
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I1),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+#[test]
+fn sim_7122_companion_hearths_trash_holding_the_content_needs_no_computer_trash() {
+    let text = SIM_7122.replace("\"Work\" edit \"Team/n1\" c7\n", "");
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    assert_eq!(
+        t.steps.last().expect("steps").after.devices["Desk"].trash,
+        Vec::new()
+    );
+    let plain = without_computer_trash(&t, "Desk");
+    assert!(
+        check_trace(&plain, &CheckConfig::plan_defaults()).is_empty(),
+        "{}",
+        all_found(&plain)
+    );
+}
+
+/// Seeds 2599 and 2634 (I10 reported wrongly; a checker fault of the
+/// fourth review's finding 6): offline, Lap's person made `n1`; Hearth
+/// moved the mount onto it (probe B's shape), and the mount then left.
+/// Lap knew the mount's folder at `Team`, where it synced the root: that
+/// is the departed folder, and `n1` is the person's own, which uploads
+/// into home. R6's watch started from Hearth's place as well. Hearth's
+/// place now stands for the device's folder only where the device synced
+/// the root nowhere (`History::departed_folder`). The rule narrowed; the
+/// companion: `n1` listed `no_longer_shared` is untrue, and `Team` is
+/// listed so.
+const SEED_2599: &str = r#"hearth-sync-scenario 2
+seed 2599
+device "Lap" hfsplus +19800
+mount "Team" trash=no versions=no perms=31 at-start=yes kind=team
+---
+fault "Lap" offline
+"Lap" mkdir "n1"
+"Lap" create "n1/f" c8
+admin mount-move "Team" "n1"
+admin share-leave "Team"
+settle
+"#;
+
+#[test]
+fn seed_2599_a_persons_folder_at_a_departed_mounts_place_is_theirs() {
+    passes_text(SEED_2599);
+    let sc = Scenario::parse(SEED_2599).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_at("n1/f").map(String::as_str),
+        Some("c8")
+    );
+    assert_eq!(
+        end.devices["Lap"]
+            .listed
+            .get(&hearth_sync_model::trace::ListedAt::Device("Team".into()))
+            .map(String::as_str),
+        Some("no_longer_shared")
+    );
+    let wrong = last_settled_changed(&sc, |s| {
+        s.devices.get_mut("Lap").expect("device").listed.insert(
+            hearth_sync_model::trace::ListedAt::Device("n1".into()),
+            "no_longer_shared".into(),
+        );
+    });
+    assert!(
+        reported(&wrong, Guarantee::I10, "true of this item"),
+        "{}",
+        all_found(&wrong)
+    );
+}

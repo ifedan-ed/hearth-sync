@@ -1604,7 +1604,7 @@ impl World {
                     && matches!(at, ListedAt::Device(p) if {
                         let place = nfc_path(p);
                         !places.contains(&place)
-                            || !holds_own_content(&tree, p, &place, &hearth, volume)
+                            || !hearth_sync_model::listing::holds_own_items(&tree, p, &place, &hearth, volume)
                     })
             })
             .map(|(at, _)| at.clone())
@@ -1646,7 +1646,7 @@ impl World {
                 continue;
             }
             if d.tree.get(folder).is_some_and(|n| n.kind.is_folder())
-                && holds_own_content(&tree, &at, &place, &hearth, volume)
+                && hearth_sync_model::listing::holds_own_items(&tree, &at, &place, &hearth, volume)
             {
                 // The person's folder, with ids of its own: after a lost
                 // database the disk's folder may still carry the mount's
@@ -5084,34 +5084,6 @@ impl Dev {
         }
         id
     }
-}
-
-/// Whether the disk's folder at `at` (the disk's spelling of the mount's
-/// place `place`, in NFC) holds a file of its own: one in sync whose
-/// content the mount does not have at that path below its place, names
-/// read as the volume reads them (the lead's `mount_place_taken`, Q1;
-/// seed 7137). The place below the folder is read only of what is in it.
-fn holds_own_content(
-    tree: &PathTree,
-    at: &str,
-    place: &str,
-    hearth: &PathTree,
-    volume: hearth_sync_model::name::Volume,
-) -> bool {
-    tree.entries.iter().any(|(q, kind)| {
-        q != at
-            && is_within(q, at)
-            && !hearth_sync_model::check::outside_sync(tree, q, volume)
-            && kind.hash().is_some_and(|h| {
-                !hearth_sync_model::listing::mount_holds_below(
-                    hearth,
-                    place,
-                    &q[at.len()..],
-                    h,
-                    volume,
-                )
-            })
-    })
 }
 
 /// The folder of `tree` at exactly `place`, every name compared in NFC
