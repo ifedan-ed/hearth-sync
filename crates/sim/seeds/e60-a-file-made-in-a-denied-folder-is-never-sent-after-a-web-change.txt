@@ -1,0 +1,15 @@
+# found: on 2f0eff8 (generated seed 7097, shrunk 17 -> 5 ops, then written by hand), as E60:
+# The disk denies Desk the folder p0; the person saves p0/n1.pdf in it, and the web adds n2.pdf at the top. The settle gives the permission back and the watcher reports the top folder: Desk downloads n2.pdf, never reads p0 again, and n1.pdf is neither on Hearth nor listed. Without the web's file it goes up.
+# outcome: I8[World]+I8 equal after convergence[Model]+I1 no saved bytes lost[Model] @"p0/n1.pdf"
+# detail: on the device, not on Hearth
+# status: open
+hearth-sync-scenario 2
+seed 7097
+device "Desk" hfsplus +19800
+---
+web mkdir "p0"
+settle
+fault "Desk" deny "p0"
+"Desk" create "p0/n1.pdf" c2
+web create "n2.pdf" c3
+settle

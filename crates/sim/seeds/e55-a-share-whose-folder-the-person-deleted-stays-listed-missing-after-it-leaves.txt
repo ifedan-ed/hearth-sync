@@ -1,0 +1,14 @@
+# found: on 2f0eff8 (quick seed 20007, shrunk by hand; the shrinker drifted to another listing at the mount's old place, so the scenario keeps the seed's own acts):
+# The read-only share Club is synced on Phone-1; Phone-1's person deletes the folder Club, and Phone-1 lists it MountRootMissing ("the folder of this mount is missing on disk"). Then the share leaves Hearth and Phone-1 reads the mounts without it, yet at the settled point it still lists MountRootMissing at Club, for a mount that is no longer there and a folder that is not on the disk. The world and the model both find the listing untrue (I10).
+# outcome: I10[World]+I10 unsyncable items listed and untouched[Model] @"Club"
+# detail: listed MountRootMissing, which is not so: the mount's folder is on the disk, or the mount is not on Hearth
+# status: open
+hearth-sync-scenario 2
+seed 20007
+device "Phone-1" ntfs -18000
+mount "Club" trash=no versions=yes perms=1 at-start=yes kind=share
+---
+settle
+"Phone-1" delete "Club"
+admin share-leave "Club"
+settle
