@@ -360,7 +360,9 @@ struct Device {
     /// The watcher misses the next change.
     watcher_miss: bool,
     /// Until this world time a change the watcher missed may be waiting
-    /// for the periodic scan: settling lets the time pass to it.
+    /// for the periodic scan, or an item a closed file blocked for the
+    /// engine's slow retry (`files_closed`): settling lets the time pass
+    /// to it.
     missed_until: Option<i64>,
     /// The scenario's `confirm` stands: every pause of the device is
     /// answered, up to the end of the next settle.
@@ -467,6 +469,24 @@ impl Device {
 }
 
 impl Device {
+    /// Another program closed files it held open on this device, at world
+    /// time `now_ns` (the scenario's `in-use-end`, or a settle lifting
+    /// every `in-use`). Nothing tells the engine a file was closed: it
+    /// tries the item again on its slow timer (3.10, R46), armed at its
+    /// last failure and so due within `problem_retry_s` of now. Settling
+    /// lets time pass to that retry, as to the periodic scan after a
+    /// missed change (the model: a settled device lists `in_use` only
+    /// while the file is in use). Quick seed 20307 closed its file before
+    /// the settle and had no such wait: the listing stood at the settled
+    /// point, for a file nobody held open.
+    fn files_closed(&mut self, now_ns: i64) {
+        let slow = i64::try_from(self.cfg.problem_retry_s)
+            .unwrap_or(i64::MAX / 2)
+            .saturating_mul(1_000_000_000);
+        let until = now_ns.saturating_add(slow.saturating_add(1));
+        self.missed_until = Some(self.missed_until.map_or(until, |t| t.max(until)));
+    }
+
     /// The root is there again after it was missing, replaced or another
     /// volume's (`root-back`, or the host plugging the disk in while
     /// settling). The host's watcher saw nothing while the volume was
@@ -2908,6 +2928,9 @@ impl<'r> World<'r> {
                 let keys = path_keys(&dev.disk, p);
                 dev.disk.close(&keys);
                 dev.in_use_paths.retain(|x| x != p);
+                // The scenario's close is as silent as the settle's: the
+                // next settle waits for the engine's slow retry too.
+                dev.files_closed(self.time.now_ns());
             }
             Fault::Bitrot(n) => {
                 let at = dev.disk.reads() + u64::from((*n).max(1));
@@ -3091,6 +3114,7 @@ impl<'r> World<'r> {
             // R5: the folder found in the root's place becomes the root.
             Some(PauseReason::RootUnavailable) if dev.disk.root_state() == RootState::Replaced => {
                 dev.disk.root_accept();
+                dev.witness.root_accepted();
                 let mut env = Env {
                     fs: &mut dev.disk,
                     remote: &mut dev.link,
@@ -3099,7 +3123,6 @@ impl<'r> World<'r> {
                     scheduler: &mut dev.sched,
                 };
                 failed = e.confirm_replaced_root(&mut env).err();
-                dev.witness.history_dropped();
             }
             Some(_) => e.resume(),
             None => {}
@@ -3142,16 +3165,7 @@ impl<'r> World<'r> {
             dev.disk.faults.in_use.clear();
             let was_open = std::mem::take(&mut dev.in_use_paths);
             if !was_open.is_empty() {
-                // Nothing tells the engine a file was closed: it tries the
-                // item again on its slow timer (3.10), and the settle lets
-                // time pass to that retry, as to the periodic scan after a
-                // missed change (the model: a settled device lists `in_use`
-                // only while the file is in use).
-                let slow = i64::try_from(dev.cfg.problem_retry_s)
-                    .unwrap_or(i64::MAX / 2)
-                    .saturating_mul(1_000_000_000);
-                let until = self.time.now_ns().saturating_add(slow.saturating_add(1));
-                dev.missed_until = Some(dev.missed_until.map_or(until, |t| t.max(until)));
+                dev.files_closed(self.time.now_ns());
             }
             for p in was_open {
                 closed.push((dev.spec.name.clone(), p));

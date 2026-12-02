@@ -212,7 +212,8 @@ pub struct Witness {
     /// device took an item away from since the last settled point: a
     /// delete, a rename's or move's old place, a retype. A folder this
     /// device deletes on Hearth must be at or below one of them
-    /// (`folder_deletes_follow_a_person`).
+    /// (`folder_deletes_follow_a_person`). With `moved_from` and `put`, it
+    /// starts again when the base is lost (`base_lost`).
     taken_away: BTreeSet<String>,
     /// Of those, the places a person's move or rename took an item from
     /// (NFC): the item itself lives on at its new place, so a delete of
@@ -244,8 +245,8 @@ pub struct Witness {
     /// Paths (NFC) this device's person took away (deleted, moved from,
     /// retyped) since the device's history last began: kept across
     /// settled points, dropped with the history (a lost database, a
-    /// replaced root confirmed: R5, I12), when something is put back
-    /// there. What `MountRootMissing` stands on: a mount's folder the
+    /// replaced root confirmed: R5, I12; `base_lost`), when something is
+    /// put back there. What `MountRootMissing` stands on: a mount's folder the
     /// person removed, which the device holds as synced and leaves
     /// removed (the lead's ruling after E56).
     removed_since_history: BTreeSet<String>,
@@ -364,10 +365,10 @@ impl Witness {
         if database_lost {
             self.lost_after_crash |= self.crashed;
             self.swap_names_ordinary = true;
+            self.base_lost();
             // The person's yes to an outside mount was in the database:
             // the new one asks again (4, `prompt: ask`).
             self.allowed_mounts.clear();
-            self.removed_since_history.clear();
         } else {
             self.crashed = true;
         }
@@ -395,6 +396,33 @@ impl Witness {
     /// among them (R53 point 6).
     pub fn hearth_history_lost(&mut self) {
         self.swap_names_ordinary = true;
+        self.base_lost();
+    }
+
+    /// The person confirmed the folder found in the root's place as the
+    /// root (plan 3.17, R5): it is synced as after a lost database, and
+    /// what the person did on the volume that left is gone with it.
+    pub fn root_accepted(&mut self) {
+        self.base_lost();
+    }
+
+    /// The base this device's sync stood on is gone: its database, Hearth's
+    /// history (a restore, a rebuilt instance), or the root itself (R5).
+    /// The engine then pairs the disk with Hearth without a base (I12,
+    /// R22), and that pairing deletes nothing on either side: an item only
+    /// Hearth has is downloaded. So a removal the person made since the
+    /// last settled point that had not reached Hearth is no delete any
+    /// more, and plan 3.5's F has nothing to apply (quick seeds 20025,
+    /// 20049, 20149, 20299, 20333: the folder came back, as R5 and I12
+    /// say). What the person does from here on counts again.
+    /// So too the removals `MountRootMissing` stands on: without a base
+    /// the engine makes a mount's folder again (the lead's ruling after
+    /// E56).
+    fn base_lost(&mut self) {
+        self.removed_since_history.clear();
+        self.taken_away.clear();
+        self.moved_from.clear();
+        self.put.clear();
     }
 
     /// A new engine started on an empty database: its first start, from
@@ -407,12 +435,6 @@ impl Witness {
     /// the place of the item at this path.
     pub fn item_changed(&mut self, path: &str) {
         self.changed_since_confirmed.insert(path.nfc().collect());
-    }
-
-    /// The device's history began again (R5's replaced root confirmed):
-    /// what its person removed before is no longer known to it.
-    pub fn history_dropped(&mut self) {
-        self.removed_since_history.clear();
     }
 
     /// Somebody other than this device's person (the web, another device)
@@ -3934,6 +3956,55 @@ mod tests {
         assert!(holds_saved_content(&d, f));
     }
 
+    /// A person's delete stands only while the base it was made against
+    /// does: after the device's database is lost, Hearth's history is lost
+    /// or a replaced root is confirmed (R5), the engine pairs without a
+    /// base and deletes nothing, so a folder's delete on Hearth after that
+    /// is no person's act (`folder_deletes_follow_a_person`), and plan
+    /// 3.5's F asks nothing of the folder (`base_lost`; quick seeds 20025,
+    /// 20049, 20149, 20299, 20333 on 2f0eff8).
+    #[test]
+    fn a_lost_base_forgets_the_persons_deletes() {
+        let d = disk();
+        let before = d.files();
+        let folder = [request("delete-folder", WriteFacts::DeleteFolder, "d", b"known")];
+        let by_nobody = |found: &[Found]| {
+            found
+                .iter()
+                .any(|f| f.detail.contains("no person of this device took it away"))
+        };
+        let lose: [fn(&mut Witness); 3] = [
+            |w| w.restarted(true),
+            Witness::hearth_history_lost,
+            Witness::root_accepted,
+        ];
+        for lose in lose {
+            let mut w = Witness::default();
+            w.person_took_away("d");
+            let kept = judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[("d/known", b"known")]),
+                &folder,
+                RootState::Present,
+                &[b"known"],
+            );
+            assert!(!by_nobody(&kept), "{kept:?}");
+            lose(&mut w);
+            let forgotten = judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[("d/known", b"known")]),
+                &folder,
+                RootState::Present,
+                &[b"known"],
+            );
+            assert!(by_nobody(&forgotten), "{forgotten:?}");
+        }
+    }
+
     /// R27: what a request removes from Hearth must be the device's
     /// synced content for that entry.
     #[test]
@@ -4297,7 +4368,7 @@ mod tests {
         assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "merely missing");
         w.person_took_away("Team");
         assert_none(&listing_found_with(&w, &d, &h, "Team", missing).0);
-        w.history_dropped();
+        w.root_accepted();
         assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "after R5");
         w.person_took_away("Team");
         w.person_put("Team");
