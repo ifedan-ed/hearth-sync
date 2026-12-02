@@ -24,8 +24,9 @@
 //!   removal (I2, 3.7).
 //! - What a removal takes away is only ever the synced content: anything
 //!   else goes back to its name, or beside it as a conflict copy. The
-//!   synced content is removed where Hearth keeps it (a `trashed` marker,
-//!   R37; a current file of the entry), and otherwise moved to the
+//!   synced content is removed where Hearth keeps it (a `trashed` marker
+//!   on a mount with versions, R37 and E61; a current file holding it),
+//!   and otherwise moved to the
 //!   computer's trash (`Fs::move_to_system_trash`, as the journalled state
 //!   `Trashing`); where the computer has none, it goes back to its name
 //!   and is listed `no_trash` (R52). The engine never removes such a file
@@ -3641,11 +3642,12 @@ impl<S: Store> Engine<S> {
     ///    sends an edit up again). No edit can slip in between the look and
     ///    the removal.
     /// 3. The synced content is taken away: removed where Hearth keeps it
-    ///    (its trash took the entry, R37, or a current file of the entry
-    ///    holds it: the person stopped syncing the folder), or else moved
-    ///    to the computer's trash (`Trashing`): a delete on a mount without
-    ///    a trash, a removal Hearth reported `deleted`, a listing that
-    ///    lacked the entry. The person's Remove of a `no_trash` listing
+    ///    (its trash took the entry on a mount with versions, R37 and E61,
+    ///    or a current file holds it: the person stopped syncing the
+    ///    folder), or else moved to the computer's trash (`Trashing`): a
+    ///    delete on a mount without a trash, a `trashed` removal on a mount
+    ///    without versions, a removal Hearth reported `deleted`, a listing
+    ///    that lacked the entry. The person's Remove of a `no_trash` listing
     ///    removes it for good (`Engine::remove_without_trash`).
     /// 4. Where the computer has no trash for it, the file goes back to its
     ///    name (`Restoring`) and is listed `no_trash`; nothing is removed.
@@ -3831,7 +3833,8 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
-        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec) {
+        let versions = self.mount_of(rec)?.is_some_and(|m| m.versions);
+        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, versions) {
             true
         } else {
             match Self::a_current_file_holds(self.outside(env)?, rec, content) {
@@ -3860,17 +3863,32 @@ impl<S: Store> Engine<S> {
     /// Whether Hearth keeps the content a removal from the disk takes, by
     /// the pictures alone, so that the device's copy is unlinked rather
     /// than moved to the computer's trash (3.7, R52): Hearth's trash took
-    /// the entry (a `trashed` marker, R37; never the mount's flag). That a
-    /// current file holds the content (the person stopped syncing the
-    /// folder, 3.13) is asked of Hearth at that moment instead
+    /// the entry (a `trashed` marker, R37; never the mount's trash flag),
+    /// and the mount keeps versions (`versions`, the node's mount as listed
+    /// now; a mount that left counts as keeping none).
+    ///
+    /// Why the versions: the marker says only that the entry went to the
+    /// trash, not with which content. The feed gives an entry once, at its
+    /// latest change, so a replace on Hearth followed by the delete reaches
+    /// the device as the marker alone; on a mount without versions the
+    /// replaced content is then nowhere on Hearth, and the device's copy
+    /// may be the last one (E61, I1; the lead's widening of R52,
+    /// docs/decisions.md 2026-12-02). With versions, the replaced content
+    /// is a version of the trashed entry. Without them, only a current
+    /// file holding the very content shows that Hearth keeps it
+    /// (`a_current_file_holds`, asked by the caller), and failing that the
+    /// file goes to the computer's trash.
+    ///
+    /// That a current file holds the content (the person stopped syncing
+    /// the folder, 3.13) is asked of Hearth at that moment instead
     /// (`a_current_file_holds`): the remote picture is as of the last feed
     /// page, and a replace on a mount without versions since then leaves the
     /// device's copy the only one (I1 "at that moment"; review 2026-11-29
     /// finding 9). Every other removal (a `deleted` marker, a mount
     /// without a trash, a listing that lacked the entry) goes to the trash,
     /// unless the person chose Remove for it (`removal_approval`).
-    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord) -> bool {
-        rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
+    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, versions: bool) -> bool {
+        versions && rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
     }
 
     /// Whether one of Hearth's current files in the node's mount holds this

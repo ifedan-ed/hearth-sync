@@ -2,6 +2,32 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-02: R52 widened, a `trashed` removal on a mount without versions (E61)
+
+- The lead's ruling on the simulator's seed 7122 (E61, I1): a `trashed`
+  removal on a mount that keeps no versions also goes to the computer's
+  trash, unless the device can show that Hearth's trash holds the very
+  content it is removing. This widens R52's list of removals that go to
+  the trash (the entry of 2026-11-28 below).
+- Why: the marker names the entry, not its content, and the feed gives an
+  entry once, at its latest change. The web replacing a file and then
+  deleting it reaches a device as the `trashed` marker alone; on a mount
+  without versions the replaced content is nowhere on Hearth, and a
+  device holding it may hold the last copy anywhere.
+- What the device can show today: the contract carries no hash on a
+  marker and no listing of the trash (the hash check answers for current
+  files only, section 12). So the one proof is a current file of the mount
+  holding the very content (`a_current_file_holds`, asked at that moment);
+  otherwise the file goes to the computer's trash. A plain delete on such
+  a mount thus leaves a second copy in the computer's trash: the cost the
+  ruling accepts. On a mount with versions the marker suffices as before
+  (the replaced content is a version of the trashed entry).
+- R37 stands: "Hearth's trash has it" is still recorded only from a
+  marker; the mount's `versions` flag only narrows when that record is
+  enough. A node whose mount has left counts as a mount without versions.
+- Regressions: tests/e61.rs (the scene, a plain trash, a current file
+  holding the content, a mount with versions).
+
 ## 2026-12-02: the delta review of b520032 (review-core5, H1 to H11), the NTFS ruling and E58
 
 - H1, I10: a listing by path never stays where nothing is. One read that
