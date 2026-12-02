@@ -46,8 +46,9 @@
 //! start after `resume` scans everything, so nothing hinted while the root
 //! was away waits for a watcher event. A folder the disk refuses to list
 //! for another reason is listed and kept (`Engine::unread`), and read
-//! again on the slow timer or a hint until a read succeeds, which takes
-//! the listing away. A file the system refuses the engine reading is
+//! again on the slow timer or a hint, its own or its parent folder's
+//! (E60: a right given back is a change the disk reports in the parent),
+//! until a read succeeds, which takes the listing away. A file the system refuses the engine reading is
 //! listed at once and read again the same way (E22); its picture keeps no
 //! hash meanwhile, and a picture with no hash is never planned as clean:
 //! a pass that meets one makes sure its read is queued or listed.
@@ -689,6 +690,21 @@ impl<S: Store> Engine<S> {
                     op.next_try_ns = None;
                     batch.push(Write::PutOp(op));
                 }
+            }
+        }
+        // E60: a read of the folder is a hint for a folder in it whose
+        // read the disk refused (`unread`): the person may have given the
+        // right back, which the disk reports as a change here, not in the
+        // refused folder. It is read again now; while still refused, it
+        // stays listed and nothing else follows. Left to the slow timer,
+        // what was saved in it meanwhile waited an hour, or was never sent
+        // when the engine went quiet first.
+        for c in self.store.local_children(dir)? {
+            if let Some(&r) = self.unread.get(&c) {
+                self.scan_queue
+                    .entry(c)
+                    .and_modify(|x| *x |= r)
+                    .or_insert(r);
             }
         }
         // E39, E47: a read of the folder is a hint, too, for a download into
