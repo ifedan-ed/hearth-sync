@@ -101,13 +101,19 @@ kept with the server. `CONTRACT` names the version this code implements.
   that drops, stalls, loses and repeats requests, and clocks that move
   only when told; several devices and a web user changing things at any
   moment, random runs among them with outside storage and folders that
-  may be read and not written; crashes, power cuts and database failures at numbered points;
+  may be read and not written; crashes, power cuts and database failures at numbered points,
+  a power cut right after a request among them;
   a person's change landing between the engine's plan of an operation
   and the step that carries it out (a race), at every step of a
   transfer.
   Every step is judged, the step a process dies in included, by a judge
   of the simulator's own that reads the disk, Hearth and the requests,
-  by the engine's guarantee functions, and by the reference model. A
+  by the engine's guarantee functions, and by the reference model. The
+  durability boundary (every call to the outside made with what its
+  recovery depends on durable) is judged at every call by the
+  simulator's own judge, from its record of every batch not yet durable,
+  beside the engine's test-kit witness; where the two differ, the run
+  says so. A
   failure prints its seed, shrinks to a short scenario, is saved in
   `crates/sim/seeds/` and replays exactly (`hearth-sim replay <file>`
   takes a saved seed, a named scenario's file, or a generated scenario's

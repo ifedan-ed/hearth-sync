@@ -62,6 +62,16 @@ Engine:
   true wherever the folder was missing; now true only where the device's
   person removed the folder within the device's history (the lead's
   ruling after E56; `judge::tests::mount_root_missing_is_true_only_of_a_folder_the_person_removed`).
+  The scenario's expect lines were changed once after the engine's fix
+  (b0e8897), and on these grounds only: Team's `perms=1` is read alone
+  (contract 4, the mounts answer: "1 read, 2 update, 4 create, 8 delete";
+  5.2), so Desk's `create "Team/f7.txt"` is refused 403 `no_permission`
+  (14.2) and never reaches Hearth; the plan's permission rows (3.5) keep
+  the file on Desk, listed `read_only`. A file Hearth never held cannot be
+  on Lap. The scenario says so itself now (`expect hearth "Team/f7.txt"
+  absent`, `expect listed "Desk" "Team/f7.txt" ReadOnly`) and asks of Lap
+  what R5 asks: Team made again, home's folders made again, nothing
+  listed.
   The other listings of a missing item were checked for the same
   looseness: `mount_gone` asks for a mount that left at that path,
   `name_not_holdable` and the rest ask their own cause; none else is
@@ -101,6 +111,18 @@ Engine:
   the device can show Hearth's trash holds that very content. Generated
   7122; `regressions/e61-a-trashed-file-on-a-mount-without-versions-goes-to-the-computers-trash`
   (listed).
+
+- E62 (found on c176228 by the quick set 0 to 199, whose seeds the
+  generator's changes of this sitting moved): a device that never saw a
+  team folder (offline from its start) holds a folder of its person's
+  own at the mount's place, with a file in it; once online it uploads
+  the file into the mount, where the lead's ruling on E49 leaves such a
+  folder untouched and lists it `mount_place_taken`. The model's I3, and
+  the world's I10 since its own rule on a mount's place
+  (`judge::mount_places_kept`, from the simulator's record of the
+  folders the person made, the lead's ruling after E62). Quick 31, 129,
+  159 (listed in quick-expected.txt);
+  `seeds/e62-a-folder-of-the-persons-own-at-a-mounts-place-goes-up-into-the-mount`.
 
 Model (sent to the lead for the model's author):
 
