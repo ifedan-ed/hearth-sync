@@ -1,0 +1,31 @@
+# The simulator's own fault (quick seed 20354 on 2f0eff8, shrunk): Work
+# deletes Budget.xlsx, and Lap carries the delete out: it removes its
+# synced copy (Hearth's trash holds the content) and the power is cut in
+# the database write that follows. The world's I11 judge took every
+# synced content gone after a cut for one the cut lost; this one the
+# dying step had taken away itself before the power went, which I1 and
+# I2 judge as in any step. The disk now keeps the volume as the cut
+# found it (`SimDisk::files_before_cut`), and I11 judges only what the
+# cut took. (The reboot is the generator's; the model judges it right
+# since `regressions/sim-a-reboot-after-a-settled-point-starts-a-new-life`.)
+hearth-sync-scenario 2
+seed 20354
+device "Lap" apfs -18000
+device "Desk" hfsplus +46800
+device "Work" hfsplus +46800
+---
+settle
+settle
+fault "Lap" offline
+fault "Work" reboot 3600
+"Work" create "Budget.xlsx" c1
+"Work" create "n1.jpg" c2
+fault "Lap" online
+settle
+"Work" delete "n1.jpg"
+"Work" delete "Budget.xlsx"
+fault "Lap" power-cut 15
+web create "n3.md" c4
+settle
+expect device "Lap" "Budget.xlsx" absent
+expect trash c1

@@ -37,6 +37,13 @@
 //!   by what stands then (judge.rs, `listing_untrue`).
 //! - Acts on paths that turn out not to exist are harmless: the runner
 //!   skips them and logs `applied false`.
+//! - A device's person never acts at or below `.hearthsync` at the
+//!   device's sync root: that is the engine's own folder there (plan 3.7:
+//!   hidden, never synced), and taking it away is the root marker's case
+//!   (plan 3.11), which the root faults meet. The web may use the name:
+//!   on Hearth it is an ordinary one, listed `engine_name` on the devices
+//!   (R14). The draws are made as before, so every other op of a seed
+//!   stays as it was.
 
 use std::collections::BTreeSet;
 
@@ -570,7 +577,15 @@ impl Gen {
         }
     }
 
+    /// A person's act, left out when it is a device's in the engine's
+    /// own folder (`in_engine_folder`; quick seeds 20172 and 20342 on
+    /// 2f0eff8 had a person retype that folder, or copy a file into it,
+    /// and the world's R52 judge took the file there for a copy the
+    /// engine kept).
     fn person(&mut self, side: Side, act: Act) {
+        if matches!(side, Side::Device(_)) && act_paths(&act).iter().any(|p| in_engine_folder(p)) {
+            return;
+        }
         self.ops.push(Op::Person { side, act });
     }
 
@@ -1158,6 +1173,32 @@ impl Gen {
     }
 }
 
+/// Every path an act names.
+fn act_paths(act: &Act) -> Vec<&str> {
+    match act {
+        Act::Create { path, .. }
+        | Act::Edit { path, .. }
+        | Act::Mkdir { path }
+        | Act::Delete { path }
+        | Act::Retype { path, .. }
+        | Act::Touch { path, .. }
+        | Act::Symlink { path, .. }
+        | Act::Restore { path } => vec![path.as_str()],
+        Act::Rename { from, to } | Act::Copy { from, to } => vec![from.as_str(), to.as_str()],
+    }
+}
+
+/// Whether a scenario path is at or below `.hearthsync` at a device's
+/// sync root, the engine's own folder there. Compared without case: on a
+/// volume that ignores case (APFS, HFS+, NTFS, as most roots are) a case
+/// flip of the name, which the generator's case-only renames make, is the
+/// same folder.
+fn in_engine_folder(path: &str) -> bool {
+    path.split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(hearth_sync_core::names::ENGINE_DIR))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1199,5 +1240,31 @@ mod tests {
             restores > 0,
             "no seed of 400 restores: the test tests nothing"
         );
+    }
+
+    /// A device's person never acts in the engine's own folder at the
+    /// root, while the web does use the name (the corpus has it).
+    #[test]
+    fn no_device_act_is_in_the_engine_folder() {
+        let mut on_web = 0;
+        for seed in 0..400 {
+            let sc = generate(seed, &GenConfig::small());
+            for op in &sc.ops {
+                let Op::Person { side, act } = op else {
+                    continue;
+                };
+                let inside = act_paths(act).iter().any(|p| in_engine_folder(p));
+                match side {
+                    Side::Device(d) => assert!(!inside, "seed {seed}: {d} {act:?}"),
+                    Side::Web => on_web += usize::from(inside),
+                }
+            }
+        }
+        assert!(
+            on_web > 0,
+            "the web never used the name: the test tests nothing"
+        );
+        assert!(in_engine_folder(".HearthSync/n2"));
+        assert!(!in_engine_folder("d/.hearthsync"));
     }
 }

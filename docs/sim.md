@@ -207,7 +207,7 @@ From docs/sync-api.md:
   The trace's `MountView::id` is the mount's `id`, `storage` and `root`
   together.
 - An organisation's encryption policy (contract (p), Hearth 4a7f1208; the
-  simulator's reference is now cf74324b, with (q)):
+  simulator's reference is now 904d7d83, through (s); `CONTRACT` moves with the engine at the merge):
   under `admin e2ee-required on`, `POST /sync/folders` directly in the
   person's home root is 403 `e2ee_required` and makes nothing; a folder
   inside another, at a share's top, or moved to the top (9.5) is not
@@ -248,14 +248,17 @@ From docs/sync-api.md:
   onto a mount's name is 409 `exists` naming the mount's root, as any
   move there (o), not 412 (review P10). A web restore from the trash
   whose own name is held, by an entry or a mount, takes its restored name
-  in the same folder (contract (r), Hearth 48b8c555, section 4):
+  in the same folder (contracts (r) and (s), Hearth 904d7d83, section 4):
   `<stem> (restored YYYY-MM-DD HH.MM)<ext>`, the extension split for
   files only, from a last dot that is not the first character; if that
   name is held too it is refused 409 `exists` and changes nothing
   (`Hearth::web_restore`, `restored_name`). The minute is written in
-  UTC, the zone of the coming (s); the world's clock makes it the same
-  every run. A restore whose folder is gone is not simulated (the web
-  refuses it here; (r) makes the folders again). `details.entry` is
+  UTC, as (s) says; the world's clock makes it the same every run. A
+  restore whose folder is gone is not simulated (the web refuses it
+  here; (r) makes the folders again, and (s) refuses one that would be
+  made under a mount's name with `details.entry`). The web's refusals
+  reach no client in the simulator (a web act is carried out or not), so
+  (s)'s `details.entry` on the web door has nothing to show here. `details.entry` is
   always given on a mount's 409: one person in the world, who may read
   every mount's root.
 - Moves of the sync API into or out of it answer 409 `cross_storage`
@@ -932,7 +935,7 @@ should know:
   | `fault throttle`, `unavailable`, `draining` | `fault drop` | `Event::Fault(Drop)` |
   | `fault server-error` | `fault lose-answer` | `Event::Fault(LoseAnswer)` |
   | `fault bitrot` | `fault corrupt` | `Event::Fault(Corrupt)` |
-  | `fault in-use <path>`, `in-use-end <path>` | the same | `Event::Fault(InUse)`, `Event::Fault(InUseEnd)` (a settle records an `in-use-end` for every file it closes); each refusal of the disk for that file is `EngineAction::DiskRefused` |
+  | `fault in-use <path>`, `in-use-end <path>` | the same | `Event::Fault(InUse)`, `Event::Fault(InUseEnd)` (a settle records an `in-use-end` for every file it closes); each refusal of the disk for that file is `EngineAction::DiskRefused`; on NTFS a folder holding such a file cannot be moved or removed either (the engine's NTFS ruling), and that refusal is `DiskRefused` at the folder, `in_use` (model-fix 7c9d85e) |
   | `fault root-vanish-at <n>` | the same | `Event::Fault(RootVanishAt)` when armed; where the root goes, an engine step of its own that sends no request (`SimEvent::RootWent`, `EngineAction::Note("the sync root went")`): the device as the step found it, but for its disk, now out of sight, and the engine's local picture as the step left it (I6 judges that picture across this step); placed after the step's requests sent while the root was there and before those sent after it (each request's record says which: `Logged::root_away`) |
   | `fault edit-after-rename <n> <content>` | the same | `Event::Fault(EditAfterRename)` when armed; the content in the device's `temporary` at the records of the engine step the program wrote it in, though that step put the file back at its name before it ended; that step is recorded in two, split at the write (`SimDisk::take_moment`): its records up to the write show the disk as the write left it, and the rest of the step is a record of its own, so no record holds two visible changes (quick 7015, 20139, 20383; `regressions/sim-a-programs-write-inside-a-swap-splits-the-step`) |
   | `fault network-change` | the same | `Event::Fault(NetworkChange)` |
@@ -940,7 +943,8 @@ should know:
   | the guard's finding of a restore by hand (at a request or a restart, when it renews the epochs) | - | `SimEvent::RestoreFound`, the model's `Event::Admin(RestoreFound)` with Hearth as the finding left it; at a request it lands inside that device's engine step, the device shown as the step found it (the lead's ruling on MQ11) |
   | `fault restore-under-write` | the same | `Event::Fault(RestoreUnderWrite)` when armed; when it takes effect `Event::Admin(Restore)`, with Hearth as the restore left it, just before the request it landed under |
   | `fault duplicate`, `watcher-overflow`, `watcher-miss` | left out | no event |
-  | `fault reboot <s>`, `fault reuse-number` | left out | no event: a reboot shows as time passing without the device's `on_time`, a reused number as the disk's own doing |
+  | `fault reboot <s>` | left out | `EngineAction::Died` where the reboot stops the process (its restart is a new life: hello and the feed are a start-up's, R25); the time off shows as time passing without the device's `on_time` |
+  | `fault reuse-number` | left out | no event: a reused number is the disk's own doing |
   | a device on NFS | the model has no words (no volume without birth times) | the run is not judged by the model |
   | `run <n>`, `expect ...` | left out | no event |
   | `admin backend-change`, `hash-all`; `symlink`, `touch`, `web restore`; `admin new-instance`, `quota`, `unrefuse`, `refuse ... forbidden`, `share-move`, `share-perms`, `maintenance`; the faults that stop Hearth serving a device; `corrupt-upload`, `change-during-read`, `volume-changed`, `read-only` | the model has no words | the run is not judged by the model and is counted so |

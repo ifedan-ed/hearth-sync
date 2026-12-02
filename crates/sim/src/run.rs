@@ -842,6 +842,8 @@ impl<'r> World<'r> {
         // A race's change comes before the files the step is judged
         // against are read: it is the person's, between two steps.
         self.race_before_step(d);
+        // A cut is judged in the step it ends (`SimDisk::files_before_cut`).
+        self.devices[d].disk.forget_cut();
         let tick = self.tick;
         let before_files = self.devices[d].disk.files();
         let before_held = judge::held_saved_content(&self.devices[d].disk, &before_files);
@@ -2978,6 +2980,16 @@ impl<'r> World<'r> {
             Fault::Reboot(secs) => {
                 dev.disk.shut_down();
                 dev.quiet_watch = 0;
+                // The process ended, cleanly, and a new life starts: its
+                // hello and its read of the feed are a start-up's, never a
+                // settled engine's requests (R25 ends at a death). The
+                // recorder is told so, as of any death (quick seeds 20118,
+                // 20244, generated 7065, 7157 on 2f0eff8: a reboot after a
+                // settled point, whose restart the model took for a
+                // settled engine's requests).
+                let name = dev.spec.name.clone();
+                self.record(SimEvent::Died { device: name });
+                let dev = &mut self.devices[d];
                 let consistent = dev.start_again();
                 dev.clock
                     .reboot(i64::from(*secs).saturating_mul(1_000_000_000));

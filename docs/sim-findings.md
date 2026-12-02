@@ -1337,3 +1337,46 @@ test:
     present outside mount this device's person has not allowed (plan
     3.13; E54's half here;
     `judge::tests::not_selected_is_true_only_on_the_device_in_a_mount_not_allowed`).
+- The generator let a device's person act in the engine's own folder at
+  the root (a retype of `.hearthsync`, a copy into it: quick 20172 and
+  20342 on 2f0eff8, from the corpus name the web uses on purpose), and
+  the world's R52 judge took the person's file there for a copy the
+  engine kept. Taking that folder away is the root marker's case (plan
+  3.11), met by the root faults; a device's act there is left out
+  (`generate::tests::no_device_act_is_in_the_engine_folder`).
+- A `reboot` was told to the model as nothing (time passing), though
+  the engine starts a new life after it: a reboot after a settled point
+  had its hello and feed judged as a settled engine's requests (I7 by
+  the model alone; quick 20118, 20244, generated 7065, 7157 on
+  2f0eff8). It is told as the process's end, `EngineAction::Died`
+  (`regressions/sim-a-reboot-after-a-settled-point-starts-a-new-life`).
+- The world's R53 and R15 judges took any name holding the device's
+  swap marker for its transient name; a conflict copy another device
+  made of an item under a transient name (`f4 (swap Desk, ...)
+  (conflict Lap, ...).txt`, quick 20241 on 2f0eff8) is an ordinary
+  name. The marker must close the name, before the extension alone
+  (`judge::tests::a_transient_name_is_told_by_its_whole_form`,
+  `regressions/sim-a-conflict-copy-of-a-transient-name-is-an-ordinary-name`).
+- The world's R24 (b) judge took an item parked to follow a circle of
+  moves (`.<node>.moving.hearthtmp`, R53 point 8, R15) for a replaced
+  file in its swap window, and called the engine's next request a
+  breach (quick 20387 on 2f0eff8). A parking is a rename; (a), (c) and
+  (e) still judge it
+  (`judge::tests::a_parking_name_is_told_from_an_operations_temporary_name`,
+  `regressions/sim-a-parked-item-is-no-replace-window`).
+- The world's I11 judge at a power cut took every synced content gone
+  after the cut for one the cut lost, also one the dying step had taken
+  away itself before the power went (a remote delete carried out, the
+  cut in the database write after it; quick 20354 on 2f0eff8). The disk
+  keeps the volume as the cut found it (`SimDisk::files_before_cut`);
+  I11 judges what the cut took, I1 and I2 the step's own act
+  (`judge::tests::a_power_cut_is_judged_for_what_it_took`,
+  `regressions/sim-a-power-cut-is-judged-for-what-it-took`).
+- The simulated Hearth refused a move 423 for a lock the operator set
+  on a name nothing held, the name a device's rename was about to give
+  (quick 20387 on 2f0eff8, once its R24 (b) finding was fixed: the model
+  called the device's `refused:locked` listing untrue). 9.5 counts the
+  entry, the occupant, or what is below a folder; a lock at the target
+  counts only through the entry holding the name
+  (`hearth::tests::a_lock_on_a_free_name_stops_no_move_to_it`,
+  `regressions/sim-a-lock-on-a-free-name-stops-no-move`).

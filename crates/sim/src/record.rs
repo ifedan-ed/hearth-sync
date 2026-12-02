@@ -129,7 +129,8 @@ pub enum SimEvent {
     },
     /// The engine's process died (a `crash` fault, a power cut, a kill at
     /// a request, a cut inside a database write), recorded after what that
-    /// life did in its last step. What the engine does next is a new life.
+    /// life did in its last step, or stopped cleanly between two steps (a
+    /// `reboot`). What the engine does next is a new life.
     Died {
         /// Which device.
         device: String,

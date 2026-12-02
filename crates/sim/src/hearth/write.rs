@@ -680,19 +680,24 @@ impl Hearth {
             Some((r, c)) => Some(self.replace_checks_of_move(&e, &target, &req.name, r, c)?),
         };
         let from = self.path_of(e.id).unwrap_or_default();
-        let to = format!(
-            "{}/{}",
-            self.path_of(target.id).unwrap_or_default(),
-            req.name
-        );
         let moved = if e.kind == Kind::Folder {
             WriteKind::Subtree
         } else {
             WriteKind::Place
         };
+        // 9.5's 423: "the entry, the occupant, or for a folder anything
+        // below it". A lock counts at the target only through the entry
+        // that holds the name there (`replace`); a lock the operator set
+        // on a name nothing holds stops no move to it (quick seed 20387 on
+        // 2f0eff8: a refusal set at the name a device's rename was about
+        // to give, answered 423 to that move).
+        let at_occupant = |o: u64| {
+            self.path_of(o)
+                .and_then(|p| self.refusal_at(p.trim_start_matches('/'), WriteKind::Place))
+        };
         if let Some(err) = self
             .refusal_at(&from, moved)
-            .or_else(|| self.refusal_at(to.trim_start_matches('/'), WriteKind::Place))
+            .or_else(|| occupant.and_then(at_occupant))
         {
             return Err(err);
         }

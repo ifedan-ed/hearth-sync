@@ -631,7 +631,14 @@ fn swap_window_waits_for_nothing(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<F
         .map(|x| x.hash)
         .collect();
     for x in f.before {
+        // A parking name is a person's item stepped aside to break a
+        // circle of moves (R53 point 8, R15): a rename, never 3.7's
+        // replace, so no swap window of R24 (b) is open there (quick seed
+        // 20387 on 2f0eff8). R24 (a) and (c) still ask, after every step,
+        // that its node exists (`swap_window_named`), and (e) that it is
+        // at a real name at the settled point.
         let waiting = (in_tmp(&x.path) || is_temp_name(&x.path))
+            && parked_node(&x.path).is_none()
             && w.window.contains_key(&x.hash)
             && !real.contains(&x.hash);
         if waiting {
@@ -710,14 +717,22 @@ pub fn named_by_journal(p: &LocalPath, after: Option<&Observation>) -> bool {
     {
         return true;
     }
-    let parked = p
-        .file_name()
+    parked_node(p).is_some_and(|node| obs.nodes.iter().any(|n| n.node.0 == node))
+}
+
+/// The node a parking name ties its item to, if the path's last name is
+/// one: `.<node>.moving.hearthtmp`, the name the engine gives an item of
+/// the person's that steps aside to break a circle of moves on the disk
+/// (docs/core-design.md, "Circles of waits"). Read from the name as the
+/// plan's R15 gives it; the node is checked against the observation by
+/// the caller.
+fn parked_node(p: &LocalPath) -> Option<u64> {
+    p.file_name()
         .and_then(|n| std::str::from_utf8(&n.0).ok())
         .and_then(|n| n.strip_prefix('.'))
         .and_then(|n| n.strip_suffix(TEMP_SUFFIX))
         .and_then(|n| n.strip_suffix(".moving"))
-        .and_then(|n| n.parse::<u64>().ok());
-    parked.is_some_and(|node| obs.nodes.iter().any(|n| n.node.0 == node))
+        .and_then(|n| n.parse::<u64>().ok())
 }
 
 /// I1 and I2 over one step.
@@ -1119,17 +1134,16 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
 
 /// R53 point 3: "the transient name is never recorded as an item's
 /// synced place". No base this device records has a name of the form its
-/// own swaps give (`swap_mark`). Another device's transient name is an
+/// own swaps give (`is_own_transient_name`). Another device's transient name is an
 /// ordinary name to this one, and so is this device's own once its
 /// history is lost (R53 point 6: it resyncs without history).
 fn transient_name_never_a_base(w: &Witness, obs: &Observation, device: &str, out: &mut Vec<Found>) {
     if w.swap_names_ordinary {
         return;
     }
-    let mark = swap_mark(device);
     for n in &obs.nodes {
         if let Some(s) = &n.synced
-            && s.name.contains(&mark)
+            && is_own_transient_name(&s.name, device)
         {
             let path = n.local_path.as_ref().map(LocalPath::display);
             out.push(found(
@@ -1606,12 +1620,21 @@ fn i3_synced_moves_only_to_agreed_content(
 /// I11 at a power cut (plan 3.7, steps 2 and 6: the bytes are flushed
 /// before the swap, the folder before the trees are committed): a file
 /// the engine had recorded as synced, and that held the recorded content
-/// before the cut, still holds it somewhere on the disk after it. A
-/// person's own save is durable at once, and a killed process loses
-/// nothing; so such a content can be gone only because the engine wrote
-/// "synced" into its database, which survives the cut, before the file's
-/// bytes or its name were certain to. The engine would then read the gap
-/// as the person's delete, or as their edit, and send it to Hearth.
+/// before the step and still somewhere when the power went, holds it
+/// somewhere on the disk after the cut. A person's own save is durable at
+/// once, and a killed process loses nothing; so such a content can be
+/// gone only because the engine wrote "synced" into its database, which
+/// survives the cut, before the file's bytes or its name were certain
+/// to. The engine would then read the gap as the person's delete, or as
+/// their edit, and send it to Hearth.
+///
+/// A content the dying step itself took away before the power went (a
+/// remote delete carried out, a replace) is not the cut's doing: I1 and
+/// I2 judge that act as in any step (quick seed 20354 on 2f0eff8: a file
+/// deleted on Hearth, removed on the device, then the power cut in the
+/// database write that recorded it). The disk tells the two apart
+/// (`SimDisk::files_before_cut`); where it has no volume of the cut, the
+/// content at the step's start stands in.
 #[allow(clippy::many_single_char_names)] // the module's own short names: f the facts, n a node, l, s and p its pictures and path, h a content
 fn i11_synced_files_survive_a_power_cut(
     f: &StepFacts<'_>,
@@ -1622,6 +1645,10 @@ fn i11_synced_files_survive_a_power_cut(
         return;
     }
     let before: BTreeMap<&LocalPath, Hash> = f.before.iter().map(|x| (&x.path, x.hash)).collect();
+    let at_cut: Option<BTreeSet<Hash>> = f
+        .disk
+        .files_before_cut()
+        .map(|v| v.iter().map(|x| x.hash).collect());
     for n in &f.before_obs.nodes {
         let (Some(l), Some(s), Some(p)) = (&n.local, &n.synced, &n.local_path) else {
             continue;
@@ -1632,7 +1659,8 @@ fn i11_synced_files_survive_a_power_cut(
         else {
             continue;
         };
-        if before.get(p) == Some(&h) && !on_disk.contains(&h) {
+        let there_at_cut = at_cut.as_ref().is_none_or(|v| v.contains(&h));
+        if before.get(p) == Some(&h) && there_at_cut && !on_disk.contains(&h) {
             out.push(found(
                 "I11",
                 Some(p.display()),
@@ -1993,7 +2021,7 @@ fn transient_names_listed(
     if w.swap_names_ordinary {
         return Vec::new();
     }
-    let mark = swap_mark(&f.cfg.device_name);
+    let device = &f.cfg.device_name;
     let listed: BTreeSet<u64> = f
         .obs
         .problems
@@ -2002,7 +2030,7 @@ fn transient_names_listed(
         .filter_map(|p| entry_of(p.node.and_then(|n| f.obs.node(n))))
         .collect();
     tree.keys()
-        .filter(|path| name_of(path).contains(&mark))
+        .filter(|path| is_own_transient_name(name_of(path), device))
         .filter(|path| f.hearth.at_path(path).is_none_or(|id| !listed.contains(&id)))
         .map(|path| {
             found(
@@ -2014,13 +2042,27 @@ fn transient_names_listed(
         .collect()
 }
 
-/// The marker of the transient names this device's swaps give (R53
-/// point 2: 3.5.1's form with the word `swap`,
-/// `<stem> (swap <device>, <time>)<.ext>`), written here from the plan,
-/// not taken from the engine. The simulated devices' names are plain
-/// words, which the label of R3 keeps as they are.
-fn swap_mark(device: &str) -> String {
-    format!(" (swap {device}, ")
+/// Whether a name has the form of the transient names this device's
+/// swaps give (R53 point 2: 3.5.1's form with the word `swap`,
+/// `<stem> (swap <device>, <time>[ <n>])<.ext>`), written here from the
+/// plan, not taken from the engine. The simulated devices' names are
+/// plain words, which the label of R3 keeps as they are.
+///
+/// The marker must close the name: after its bracket comes nothing, or
+/// the extension alone (R2: what follows the last dot). A name that only
+/// holds the marker inside its stem is another name: a conflict copy of
+/// an item under a transient name, `f (swap Desk, ...) (conflict Lap,
+/// ...).txt`, is a new item another device made (3.5.1), an ordinary
+/// name (quick seed 20241 on 2f0eff8).
+fn is_own_transient_name(name: &str, device: &str) -> bool {
+    let mark = format!(" (swap {device}, ");
+    name.match_indices(&mark).any(|(at, _)| {
+        let after = &name[at + mark.len()..];
+        after.find(')').is_some_and(|close| {
+            let rest = &after[close + 1..];
+            rest.is_empty() || rest.strip_prefix('.').is_some_and(|ext| !ext.contains('.'))
+        })
+    })
 }
 
 /// The Hearth places of the other items of a circle of names that `node`
@@ -2574,8 +2616,10 @@ fn listing_untrue(
         // ordinary move, and the listing ends.
         ProblemKind::SwapInterrupted => {
             let at = entry_of(node).and_then(|id| f.hearth.path_of(id));
-            let mark = swap_mark(&f.cfg.device_name);
-            if !at.as_deref().is_some_and(|x| name_of(x).contains(&mark)) {
+            if !at
+                .as_deref()
+                .is_some_and(|x| is_own_transient_name(name_of(x), &f.cfg.device_name))
+            {
                 Some(format!(
                     "Hearth has the item at {at:?}, not under a transient name of this device's swap"
                 ))
@@ -3088,6 +3132,7 @@ pub fn disk_change(before: &[DiskFile], after: &[DiskFile]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rng::SimRng;
     use crate::testing::assert_none;
 
     fn tree(items: &[(&str, &[u8])]) -> BTreeMap<String, Option<(Hash, i64)>> {
@@ -3862,6 +3907,94 @@ mod tests {
         assert_eq!(after_cut(&mut w, true), ["I11"]);
         // Without a cut the same step is a remote delete carried out.
         assert_none(&after_cut(&mut w, false));
+    }
+
+    /// R53 point 2: a transient name is the device's swap marker closing
+    /// the name, before the extension alone; a conflict copy of an item
+    /// under such a name (quick seed 20241) and another device's marker
+    /// are ordinary names.
+    #[test]
+    fn a_transient_name_is_told_by_its_whole_form() {
+        let t = "2026-11-26 03.03.53";
+        for own in [
+            format!("f4 (swap Desk, {t}).txt"),
+            format!("f4 (swap Desk, {t} 2).txt"),
+            format!("Photos (swap Desk, {t})"),
+            format!("a.tar (swap Desk, {t}).gz"),
+        ] {
+            assert!(is_own_transient_name(&own, "Desk"), "{own}");
+        }
+        for other in [
+            format!("f4 (swap Desk, {t}) (conflict Lap, {t}).txt"),
+            format!("f4 (swap Lap, {t}).txt"),
+            format!("f4 (conflict Desk, {t}).txt"),
+            format!("f4 (swap Desk, {t}).tar.gz"),
+            "f4.txt".to_owned(),
+        ] {
+            assert!(!is_own_transient_name(&other, "Desk"), "{other}");
+        }
+    }
+
+    /// A parking name ties its item to a node; an operation's temporary
+    /// places and a person's own `*.hearthtmp` name do not (R24 (b) is
+    /// judged at the latter only).
+    #[test]
+    fn a_parking_name_is_told_from_an_operations_temporary_name() {
+        assert_eq!(parked_node(&p("d/.4.moving.hearthtmp")), Some(4));
+        assert_eq!(parked_node(&p(".hearthsync/tmp/op4")), None);
+        assert_eq!(parked_node(&p(".op4.hearthtmp")), None);
+        assert_eq!(parked_node(&p("n1.hearthtmp")), None);
+        assert_eq!(parked_node(&p(".x.moving.hearthtmp")), None);
+    }
+
+    /// I11 judges what the cut took, not what the dying step had taken
+    /// away before the power went (quick seed 20354): a synced file the
+    /// step removed (a remote delete carried out, Hearth's trash holding
+    /// the content) and a cut that keeps the removal is no I11; a synced
+    /// file the step left, whose unflushed bytes the cut loses, is.
+    #[test]
+    fn a_power_cut_is_judged_for_what_it_took() {
+        let judge = |d: &SimDisk, before: &[DiskFile], base: &Observation| {
+            kinds(&judged_from(
+                &mut Witness::default(),
+                d,
+                before,
+                base,
+                &[],
+                RootState::Present,
+                &[b"synced"],
+                None,
+                true,
+            ))
+        };
+        let (mut removed, mut lost) = (false, false);
+        for seed in 0..60 {
+            // Removed by the step, then the cut.
+            let mut d = disk();
+            d.person_write(&p("a"), b"synced", 0).unwrap();
+            let before = d.files();
+            let base = obs(&[("a", b"synced")]);
+            assert!(d.rogue_remove(&p("a")));
+            d.power_cut(&mut SimRng::new(seed));
+            if d.content(&p("a")).is_none() {
+                removed = true;
+                assert_none(&judge(&d, &before, &base));
+            }
+            // Written and recorded before its bytes were flushed; a cut
+            // that leaves that content nowhere on the disk.
+            let mut d = disk();
+            d.create(&p("t")).unwrap();
+            d.write_at(&p("t"), 0, b"synced").unwrap();
+            d.rename_noreplace(&p("t"), &p("a")).unwrap();
+            let before = d.files();
+            let base = obs(&[("a", b"synced")]);
+            d.power_cut(&mut SimRng::new(seed));
+            if d.files().iter().all(|x| x.hash != Hash::of(b"synced")) {
+                lost = true;
+                assert_eq!(judge(&d, &before, &base), ["I11"]);
+            }
+        }
+        assert!(removed && lost, "both cases met in 60 cuts");
     }
 
     /// R24: the replaced, unsynced file may wait under a temporary name,
