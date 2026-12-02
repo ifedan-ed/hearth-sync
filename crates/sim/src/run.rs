@@ -2720,6 +2720,7 @@ impl<'r> World<'r> {
     }
 
     /// The operator's act; whether it changed anything.
+    #[allow(clippy::too_many_lines)] // one arm per operator's act of the scenario format
     fn admin(&mut self, a: &Admin) -> bool {
         let mut h = self.hearth.borrow_mut();
         let applied = match a {

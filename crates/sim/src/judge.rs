@@ -261,7 +261,8 @@ pub struct Witness {
     /// R1's count since the last confirmation of a mass change, or since
     /// the engine's first start: per mount and side (`"device"` or
     /// `"hearth"`), the files the engine removed or replaced there (by
-    /// file id on the device, by entry id on Hearth), the most synced
+    /// the item on the device, by entry id on Hearth: one file counts
+    /// once, whatever happened to it), the most synced
     /// files the mount had meanwhile, and whether the crossing was found
     /// already (`mass_change_window`).
     mass: BTreeMap<(String, &'static str), MassCount>,
@@ -1065,10 +1066,14 @@ fn mass_change_window(w: &mut Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) 
         let kept = after.get(&x.file_id.id).is_some_and(|(_, h)| *h == x.hash);
         if !kept && f.root_before == RootState::Present && f.disk.root_state() == RootState::Present
         {
+            // By the item, not by its file id: a file replaced (a new
+            // file at its name) and later removed is one file of R1's
+            // count, not two (the lead's ruling, 2026-12-02: R1 counts
+            // files, and E31 counts a file once).
             counted.push((
                 n.mount.0.clone(),
                 "device",
-                x.file_id.id.to_string(),
+                format!("node {}", n.node.0),
                 x.path.display(),
             ));
         }
@@ -2344,8 +2349,7 @@ fn e2ee_moves_kept(w: &mut Witness, f: &SettledFacts<'_>, ex: &Excused) -> Vec<F
     };
     let touched = |at: &str| {
         w.others_acted_everywhere
-            || w
-                .others_acted
+            || w.others_acted
                 .iter()
                 .any(|o| within(at, o) || within(o, at))
     };
@@ -2353,7 +2357,10 @@ fn e2ee_moves_kept(w: &mut Witness, f: &SettledFacts<'_>, ex: &Excused) -> Vec<F
         if !still_listed(*node) || touched(at) {
             continue;
         }
-        let now = f.hearth.path_of(*entry).map(|p| p.nfc().collect::<String>());
+        let now = f
+            .hearth
+            .path_of(*entry)
+            .map(|p| p.nfc().collect::<String>());
         if now.as_deref() != Some(at.as_str()) {
             out.push(found(
                 "I8",
@@ -2719,10 +2726,7 @@ fn listing_untrue(
             untrue(
                 !local.contains_key(&any_path)
                     && tree.contains_key(&any_path)
-                    && w
-                        .removed_since_history
-                        .iter()
-                        .any(|r| within(&nfc, r)),
+                    && w.removed_since_history.iter().any(|r| within(&nfc, r)),
                 "the mount's folder is on the disk, the mount is not on Hearth, or the device's person did not remove it since its history began",
             )
         }
@@ -2983,10 +2987,7 @@ fn i8_trees_equal(
             .any(|(at, id)| within(&nfc, at) && f.hearth.at_path(at) == Some(*id))
     };
     for (k, (p, h, _)) in &remote {
-        if covered(&ex.paths, k)
-            || ex.exact.contains(k)
-            || held_entry(p)
-            || ignored(p, h.is_none())
+        if covered(&ex.paths, k) || ex.exact.contains(k) || held_entry(p) || ignored(p, h.is_none())
         {
             continue;
         }
@@ -4100,7 +4101,12 @@ mod tests {
     fn a_lost_base_forgets_the_persons_deletes() {
         let d = disk();
         let before = d.files();
-        let folder = [request("delete-folder", WriteFacts::DeleteFolder, "d", b"known")];
+        let folder = [request(
+            "delete-folder",
+            WriteFacts::DeleteFolder,
+            "d",
+            b"known",
+        )];
         let by_nobody = |found: &[Found]| {
             found
                 .iter()
@@ -4498,14 +4504,26 @@ mod tests {
         let d = disk();
         let missing = ProblemKind::MountRootMissing;
         let mut w = Witness::default();
-        assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "merely missing");
+        assert_eq!(
+            listing_found_with(&w, &d, &h, "Team", missing).0.len(),
+            1,
+            "merely missing"
+        );
         w.person_took_away("Team");
         assert_none(&listing_found_with(&w, &d, &h, "Team", missing).0);
         w.root_accepted();
-        assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "after R5");
+        assert_eq!(
+            listing_found_with(&w, &d, &h, "Team", missing).0.len(),
+            1,
+            "after R5"
+        );
         w.person_took_away("Team");
         w.person_put("Team");
-        assert_eq!(listing_found_with(&w, &d, &h, "Team", missing).0.len(), 1, "put back");
+        assert_eq!(
+            listing_found_with(&w, &d, &h, "Team", missing).0.len(),
+            1,
+            "put back"
+        );
     }
 
     /// Review 2026-12-01 P2: `e2ee_required` is true of a folder on the
@@ -4531,12 +4549,19 @@ mod tests {
         let (untrue, ex) = listing_found_on(&d, &h, "Secret", e2ee);
         assert_none(&untrue);
         assert!(ex.exact.contains("Secret") && ex.device_only_below.contains("Secret"));
-        assert!(!covered(&ex.paths, "Secret/x"), "Hearth's side below is compared");
+        assert!(
+            !covered(&ex.paths, "Secret/x"),
+            "Hearth's side below is compared"
+        );
         for wrong in ["top.txt", "held.txt", "Held", "Held/in", "Absent"] {
             assert_eq!(listing_found_on(&d, &h, wrong, e2ee).0.len(), 1, "{wrong}");
         }
         assert!(h.set_e2ee_required(false));
-        assert_eq!(listing_found_on(&d, &h, "Secret", e2ee).0.len(), 1, "lifted");
+        assert_eq!(
+            listing_found_on(&d, &h, "Secret", e2ee).0.len(),
+            1,
+            "lifted"
+        );
     }
 
     fn with_share(perms: u32) -> Hearth {
@@ -4591,9 +4616,19 @@ mod tests {
         assert_none(&found);
         assert!(covered(&ex.paths, "Ext/n1"));
         // Not on the device: nothing there to choose about.
-        assert_eq!(listing_found_with(&not_allowed, &d, &h, "Ext/gone", sel).0.len(), 1);
+        assert_eq!(
+            listing_found_with(&not_allowed, &d, &h, "Ext/gone", sel)
+                .0
+                .len(),
+            1
+        );
         // Not in such a mount: no scenario unselects a folder.
-        assert_eq!(listing_found_with(&not_allowed, &d, &h, "mine", sel).0.len(), 1);
+        assert_eq!(
+            listing_found_with(&not_allowed, &d, &h, "mine", sel)
+                .0
+                .len(),
+            1
+        );
         // The person said yes: the mount is synced here.
         let mut allowed = Witness::default();
         allowed.allowed_mounts.insert("Ext".to_owned());

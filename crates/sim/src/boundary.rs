@@ -206,9 +206,9 @@ impl Touch {
             | Write::ApproveMassCounted(..)
             | Write::DelApprovedMassCounted(_)
             | Write::PutProblem(_)
-            | Write::DelProblem(_) => return None,
+            | Write::DelProblem(_)
             // Id counters, in the batch whose rows use their ids.
-            Write::PutMeta(
+            | Write::PutMeta(
                 MetaKey::NextNode
                 | MetaKey::NextOp
                 | MetaKey::NextRecovered
@@ -472,7 +472,10 @@ impl Pending {
         }
         let related = |a: &LocalPath, b: &LocalPath| {
             let n = a.0.len().min(b.0.len());
-            a.0[..n].iter().zip(&b.0[..n]).all(|(x, y)| key(x) == key(y))
+            a.0[..n]
+                .iter()
+                .zip(&b.0[..n])
+                .all(|(x, y)| key(x) == key(y))
         };
         self.first(|t| t.wide || t.local.iter().any(|q| paths.iter().any(|p| related(p, q))))
     }
@@ -515,9 +518,10 @@ impl Pending {
                 return true;
             }
             // A waiting place is the call's.
-            if t.places.iter().any(|(pp, pn)| {
-                places.iter().any(|(cp, cn)| cp == pp && nfc(cn) == nfc(pn))
-            }) {
+            if t.places
+                .iter()
+                .any(|(pp, pn)| places.iter().any(|(cp, cn)| cp == pp && nfc(cn) == nfc(pn)))
+            {
                 return true;
             }
             // The call names a folder above a waiting entry or place.
@@ -547,6 +551,7 @@ mod tests {
     use hearth_sync_core::names::{LocalName, LocalPath, NameKey};
     use hearth_sync_core::store::{MetaKey, Store, Write};
 
+    #[allow(clippy::unnecessary_wraps)] // the shape `disk_depends` takes for the volume's names
     fn key(n: &LocalName) -> Option<NameKey> {
         Some(NameKey(String::from_utf8_lossy(&n.0).into_owned()))
     }
@@ -556,7 +561,8 @@ mod tests {
     }
 
     /// Records one batch against a store and applies it unsynced.
-    fn commit(store: &mut MemStore, pending: &Pending, b: Vec<Write>) {
+    fn commit(store: &mut MemStore, pending: &Pending, b: &[Write]) {
+        let b = b.to_vec();
         let before = Pending::touches(store, &b);
         store.apply_unsynced(b.clone()).expect("applies");
         let after = Pending::touches(store, &b);
@@ -574,16 +580,23 @@ mod tests {
         commit(
             &mut s,
             &pending,
-            vec![
+            &[
                 Write::PutMeta(MetaKey::NextNode, "2".into()),
                 Write::MarkDirty(NodeId(1)),
             ],
         );
         assert_eq!(pending.len(), 1);
         assert!(pending.disk_depends(&[&p("a")], true, &key).is_none());
-        commit(&mut s, &pending, vec![Write::PutMeta(MetaKey::IgnoreRules, "x".into())]);
+        commit(
+            &mut s,
+            &pending,
+            &[Write::PutMeta(MetaKey::IgnoreRules, "x".into())],
+        );
         assert!(pending.disk_depends(&[&p("a")], true, &key).is_some());
-        assert!(pending.disk_depends(&[&p("a")], false, &key).is_none(), "a read");
+        assert!(
+            pending.disk_depends(&[&p("a")], false, &key).is_none(),
+            "a read"
+        );
         pending.flushed();
         assert!(pending.disk_depends(&[&p("a")], true, &key).is_none());
     }
@@ -594,7 +607,11 @@ mod tests {
     fn a_call_depends_on_waiting_places_above_and_below_and_not_beside() {
         let mut s = MemStore::new();
         let pending = Pending::default();
-        commit(&mut s, &pending, vec![Write::PutMeta(MetaKey::RootMarker, "m".into())]);
+        commit(
+            &mut s,
+            &pending,
+            &[Write::PutMeta(MetaKey::RootMarker, "m".into())],
+        );
         pending.cut(0);
         assert!(pending.is_empty());
         let t = super::Touch {
@@ -606,10 +623,22 @@ mod tests {
             commit: 2,
             touches: vec![t],
         });
-        assert!(pending.disk_depends(&[&p("d/f")], true, &key).is_some(), "the place");
-        assert!(pending.disk_depends(&[&p("d")], true, &key).is_some(), "a folder above");
-        assert!(pending.disk_depends(&[&p("d/f/g")], true, &key).is_some(), "below");
-        assert!(pending.disk_depends(&[&p("d/g")], true, &key).is_none(), "beside");
+        assert!(
+            pending.disk_depends(&[&p("d/f")], true, &key).is_some(),
+            "the place"
+        );
+        assert!(
+            pending.disk_depends(&[&p("d")], true, &key).is_some(),
+            "a folder above"
+        );
+        assert!(
+            pending.disk_depends(&[&p("d/f/g")], true, &key).is_some(),
+            "below"
+        );
+        assert!(
+            pending.disk_depends(&[&p("d/g")], true, &key).is_none(),
+            "beside"
+        );
         assert!(pending.disk_depends(&[&p("e")], true, &key).is_none());
     }
 }

@@ -539,14 +539,14 @@ impl Link {
         let Request::MakeFolder { parent, name } = req else {
             return;
         };
-        if let Some(left) = self.e2ee_held.get_mut(&(parent.clone(), name.clone())) {
-            if !std::mem::take(left) {
-                self.e2ee_repeats.push((
-                    Some(name.clone()),
-                    "a folder refused e2ee_required sent again with no policy item or listing of home since"
-                        .to_owned(),
-                ));
-            }
+        if let Some(left) = self.e2ee_held.get_mut(&(parent.clone(), name.clone()))
+            && !std::mem::take(left)
+        {
+            self.e2ee_repeats.push((
+                Some(name.clone()),
+                "a folder refused e2ee_required sent again with no policy item or listing of home since"
+                    .to_owned(),
+            ));
         }
     }
 
@@ -1820,7 +1820,11 @@ mod tests {
         assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
         crate::testing::assert_none(&link.take_e2ee_repeats());
         assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
-        assert_eq!(link.take_e2ee_repeats().len(), 1, "the second item gave none");
+        assert_eq!(
+            link.take_e2ee_repeats().len(),
+            1,
+            "the second item gave none"
+        );
         // A second listing of home: one more send.
         link.tree(&home, None, None, max).expect("a listing");
         assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
