@@ -1,7 +1,7 @@
 # found: on 2f0eff8 (seed 20377, the quick set, shrunk): Lap syncs the share "Team (2)"; the web makes "Team (2)/d4", Lap makes it too, the web deletes it, and Lap's state database is lost before Lap removes it. After the restart Lap's "Team (2)" holds the empty folder d4, which the share lacks; Lap lists the folder and the mount mount_place_taken and sends nothing (the lead's Q1 as docs/decisions.md writes it: every item the mount's, "each folder a folder there", else listed; adopting it would make d4 in the share). The world passes; the model's I10 calls the listing untrue, reading Q1 by files alone.
-# outcome: I10 unsyncable items listed and untouched[Model] @"Team (2)"
-# detail: expected a listing reason the documents give, true of this item; found Device("Team (2)") listed as "mount_place_taken"
-# status: open
+# fixed: passes every judge on model-fix 7326fa1 (merged into sim-fix with 1064eb5).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 20377
 device "Lap" apfs -18000

@@ -1,7 +1,7 @@
 # found: on 2f0eff8 (seed 20055, the quick set, shrunk; the locked file put back): Hearth holds d2/f5.txt under a lock (admin refuse locked); Lap renames d2 to D2 and Hearth answers the folder's move 423 locked (sync-api 9.5: "for a folder anything below it"). Lap keeps D2, lists Hearth's d2 refused:locked and D2 as its other name. The world passes; the model's I10 calls the listing of d2 untrue, as if a lock counted only at or above the listed path.
-# outcome: I10 unsyncable items listed and untouched[Model] @"d2"
-# detail: expected a listing reason the documents give, true of this item; found Hearth("d2") listed as "refused:locked"
-# status: open
+# fixed: passes every judge on model-fix 7326fa1 (merged into sim-fix with 1064eb5).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 20055
 device "Lap" apfs +3600
