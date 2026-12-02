@@ -1,0 +1,21 @@
+# The device deletes a synced folder while it is offline, and meanwhile
+# the web edits a file in it (review 2026-12-01 P6: a second catcher of
+# the mutant `folder-delete-ignores-412`, which one scenario alone met).
+# The folder's one-request delete carries its condition and is refused
+# 412: something below changed. Plan 3.5 F keeps what another side wrote
+# since: the edited file stays on Hearth and comes back to the device.
+hearth-sync-scenario 1
+seed 0
+device "Lap" ext4 +0
+---
+web mkdir "D"
+web create "D/old" c1
+web create "D/keep" c2
+settle
+fault "Lap" offline
+"Lap" delete "D"
+web edit "D/old" c5
+fault "Lap" online
+settle
+expect hearth "D/old" file c5
+expect device "Lap" "D/old" file c5

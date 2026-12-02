@@ -1,0 +1,20 @@
+# As edit-after-the-move-to-the-temporary-name, on an APFS volume with a
+# second file beside it (review 2026-12-01 P6: a second catcher of the
+# mutant `local-delete-unchecked`, which one scenario alone met). Hearth's
+# file is deleted on the web; right after the device moves its file to the
+# engine's temporary name to take it away, a program that holds it open
+# writes new bytes into it. The compare under the temporary name must
+# find them: the file goes back to its name, the edit wins and goes up.
+hearth-sync-scenario 1
+seed 0
+device "Mac" apfs +0
+---
+web create "g.txt" c1
+web create "other.txt" c3
+settle
+fault "Mac" edit-after-rename 1 c2
+web delete "g.txt"
+settle
+expect device "Mac" "g.txt" file c2
+expect hearth "g.txt" file c2
+expect hearth "other.txt" file c3
