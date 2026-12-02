@@ -627,7 +627,7 @@ impl<'a> Planner<'a> {
             && let Some(why) = self.remote_filtered(&rec)?
         {
             if !remote_only {
-                return Ok(self.split_remote(&rec));
+                return self.split_remote(&rec);
             }
             return Ok(match why {
                 Filtered::Ignored => Decision::Clean,
@@ -839,21 +839,34 @@ impl<'a> Planner<'a> {
     /// entry stays held, so a folder above it is never deleted over it
     /// (part 3); the node it leaves is, for the table, deleted on Hearth.
     /// Nothing under the ignored name is touched on either side.
-    fn split_remote(&self, rec: &NodeRecord) -> Decision {
+    ///
+    /// A folder's entries on Hearth are below the ignored name now too, and
+    /// are each split the same way when planned: they are planned again
+    /// here, as the feed brought news of the folder alone (E10: a synced
+    /// folder the web renamed into an ignored name kept its files linked to
+    /// the entries below it, waiting to follow it there, and the folder
+    /// stayed on the device, listed `Stuck` for good).
+    fn split_remote(&self, rec: &NodeRecord) -> StoreResult<Decision> {
         let Some(r) = &rec.remote else {
-            return Decision::Clean;
+            return Ok(Decision::Clean);
         };
         let new = NodeId(self.next_node.get());
         self.next_node.set(new.0 + 1);
         let mut moved = r.clone();
         moved.node = new;
-        Decision::Record(vec![
+        let mut w = vec![
             Write::PutNode(new, r.mount.clone()),
             Write::DelRemote(rec.node),
             Write::PutRemote(moved),
             Write::MarkDirty(new),
             Write::MarkDirty(rec.node),
-        ])
+        ];
+        if r.kind == Kind::Folder {
+            for c in self.store.remote_children(&r.id)? {
+                w.push(Write::MarkDirty(c));
+            }
+        }
+        Ok(Decision::Record(w))
     }
 
     /// The entry at or below an entry on Hearth that this device does not
