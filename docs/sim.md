@@ -840,6 +840,10 @@ the order first found and the path of the first, for example
   does not exist.
 - `crates/sim/quick-expected.txt`: the same for the quick set's seeds
   (`seed-<n>`), checked by `quick --expect` in CI.
+- `crates/sim/quick-expected-20400.txt`: the same for the fresh range
+  20400 to 20799 of review 2026-12-01 P1, with the findings its seeds
+  were classed under (`quick --model --first 20400 --count 400 --expect
+  crates/sim/quick-expected-20400.txt`); not run in CI.
 - `crates/sim/seeds/*.txt`: an archived seed says `# status: open` with
   its `# outcome:`, or `# status: fixed`; the archive test fails on any
   other result.

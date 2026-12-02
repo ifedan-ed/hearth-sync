@@ -208,7 +208,9 @@ MUTANTS = {
         "a file's transfer goes ahead of a pending batch that gave or took a place the step names (rule 2's place check gone; its nodes still checked)",
         # No engine test reaches the place check (the lead, 2026-11-29).
         # Met by a power cut at the upload's finish after a restart
-        # (REQUIRED, world/power-cut-at-request/request-22) and by seed 27:
+        # (REQUIRED, world/power-cut-at-request/request-22), and by
+        # world/a-file-replaced-on-the-web-while-edited-under-another-case
+        # (quick seed 111, shrunk on the mutant; seed 27 no longer meets it):
         # the row at the place is the planner's wait of Hearth's item there,
         # which the core's witness counts and the world's judge does not
         # (its recovery does not read a wait), so the catch is the
@@ -271,7 +273,14 @@ REQUIRED = {
     # the file right after its move there (the lead, the same day); the
     # world's I1 sees the edit lost within the step (`written_meanwhile`).
     "local-delete-unchecked": ["races/edit-after-the-move-to-the-temporary-name"],
-    "transfer-ignores-places": ["world/power-cut-at-request/request-22"],
+    # Two independent catchers: a power cut at a repeated finish whose
+    # place the feed's row took meanwhile, and an edit uploaded through
+    # another spelling on a FAT device while the web replaces the file
+    # (quick seed 111, shrunk on the mutant). Both by the core's witness.
+    "transfer-ignores-places": [
+        "world/power-cut-at-request/request-22",
+        "world/a-file-replaced-on-the-web-while-edited-under-another-case",
+    ],
     # Review 2026-12-01 P5 and P6: the reviewer's probes, now in the corpus.
     "r-e2ee-held-below-the-top": [
         "world/e2ee-required/a-refused-folder-moved-below-the-top-syncs",
