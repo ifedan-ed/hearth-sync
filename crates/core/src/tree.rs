@@ -981,6 +981,26 @@ pub struct MassCountRow {
     pub quiet: Option<QuietStamp>,
 }
 
+/// An item counted in a mass-change count of a mount and side
+/// (`Write::PutMassCounted`): the change it was counted for, and whether
+/// the person's approval of the count carries it
+/// (`Write::ApproveMassCounted`).
+///
+/// An item counted since the count's last approval is counted once, for
+/// whatever change (R1 counts files: a file replaced and then removed is
+/// one file). An item an approval carries is skipped only for the very
+/// change approved (the same kind of operation planned again after a
+/// refusal, a restart or a resync); any other change of it is new and
+/// counts afresh (E59, MQ12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MassItem {
+    /// The kind of the operation it was counted for; `None` for an item
+    /// of a database older than schema 14, which recorded none.
+    pub kind: Option<OpKind>,
+    /// Whether the last approval of the count carries it.
+    pub approved: bool,
+}
+
 /// How long a mass-change count has gone without a counted change (R1's
 /// quiet period), read on the machine's elapsed time, never on the wall
 /// clock: a clock that is skewed or jumps never ends a count early.

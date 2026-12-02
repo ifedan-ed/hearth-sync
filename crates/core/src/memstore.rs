@@ -25,8 +25,8 @@ use crate::ids::{ConflictId, FileId, Hash, Kind, MountId, NodeId, OpId, Recovere
 use crate::names::{LocalName, NameKey};
 use crate::store::{Batch, MetaKey, Store, StoreError, StoreResult, Write, WriteAbout};
 use crate::tree::{
-    ConflictRow, FolderListRow, LocalRow, MassCountRow, MountRow, NodeRecord, OpKind, OpRow,
-    OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
+    ConflictRow, FolderListRow, LocalRow, MassCountRow, MassItem, MountRow, NodeRecord, OpKind,
+    OpRow, OpState, ProblemRow, RecoveredRow, RemoteRow, Side, Subject, SwapMemberRow, SyncedRow,
     TransferRow,
 };
 
@@ -57,7 +57,7 @@ pub struct MemStore {
     mass_counts: BTreeMap<(MountId, Side), MassCountRow>,
     /// Each counted item, and whether the person's approval of its count
     /// carries it (`Write::ApproveMassCounted`).
-    mass_counted: BTreeMap<(MountId, Side, NodeId), bool>,
+    mass_counted: BTreeMap<(MountId, Side, NodeId), MassItem>,
     removal_approvals: BTreeMap<NodeId, Hash>,
     swap_members: BTreeMap<(OpId, u32), SwapMemberRow>,
     fail_after: Option<usize>,
@@ -95,7 +95,7 @@ enum Undo {
     Unselected(NodeId, bool),
     FolderList((MountId, RemoteId), Option<FolderListRow>),
     MassCount((MountId, Side), Option<MassCountRow>),
-    MassCounted((MountId, Side, NodeId), Option<bool>),
+    MassCounted((MountId, Side, NodeId), Option<MassItem>),
     RemovalApproval(NodeId, Option<Hash>),
     SwapMember((OpId, u32), Option<SwapMemberRow>),
 }
@@ -660,35 +660,46 @@ impl MemStore {
                 let old = self.mass_counts.remove(&k);
                 undo.push(Undo::MassCount(k, old));
             }
-            Write::PutMassCounted(m, side, n) => {
+            Write::PutMassCounted(m, side, n, kind) => {
                 let k = (m, side, n);
-                if !self.mass_counted.contains_key(&k) {
-                    self.mass_counted.insert(k.clone(), false);
-                    undo.push(Undo::MassCounted(k, None));
+                let old = self.mass_counted.get(&k).copied();
+                if old.is_none_or(|i| i.approved) {
+                    let item = MassItem {
+                        kind: Some(kind),
+                        approved: false,
+                    };
+                    self.mass_counted.insert(k.clone(), item);
+                    undo.push(Undo::MassCounted(k, old));
                 }
             }
             Write::ApproveMassCounted(m, side) => {
                 let items: Vec<_> = self
                     .mass_counted
                     .iter()
-                    .filter(|((im, is, _), approved)| *im == m && *is == side && !**approved)
-                    .map(|(k, _)| k.clone())
+                    .filter(|((im, is, _), i)| *im == m && *is == side && !i.approved)
+                    .map(|(k, i)| (k.clone(), *i))
                     .collect();
-                for k in items {
-                    self.mass_counted.insert(k.clone(), true);
-                    undo.push(Undo::MassCounted(k, Some(false)));
+                for (k, i) in items {
+                    self.mass_counted.insert(
+                        k.clone(),
+                        MassItem {
+                            approved: true,
+                            ..i
+                        },
+                    );
+                    undo.push(Undo::MassCounted(k, Some(i)));
                 }
             }
             Write::DelApprovedMassCounted(n) => {
                 let items: Vec<_> = self
                     .mass_counted
                     .iter()
-                    .filter(|((_, _, x), approved)| *x == n && **approved)
+                    .filter(|((_, _, x), i)| *x == n && i.approved)
                     .map(|(k, _)| k.clone())
                     .collect();
                 for k in items {
-                    self.mass_counted.remove(&k);
-                    undo.push(Undo::MassCounted(k, Some(true)));
+                    let was = self.mass_counted.remove(&k);
+                    undo.push(Undo::MassCounted(k, was));
                 }
             }
             Write::PutRemovalApproval(n, h) => {
@@ -802,7 +813,7 @@ impl MemStore {
                 }
                 Undo::MassCounted(k, was) => {
                     match was {
-                        Some(approved) => self.mass_counted.insert(k, approved),
+                        Some(item) => self.mass_counted.insert(k, item),
                         None => self.mass_counted.remove(&k),
                     };
                 }
@@ -1014,15 +1025,20 @@ impl Store for MemStore {
         Ok(self.mass_counts.values().cloned().collect())
     }
 
-    fn mass_counted(&self, mount: &MountId, side: Side, node: NodeId) -> StoreResult<bool> {
-        Ok(self.mass_counted.contains_key(&(mount.clone(), side, node)))
+    fn mass_counted(
+        &self,
+        mount: &MountId,
+        side: Side,
+        node: NodeId,
+    ) -> StoreResult<Option<MassItem>> {
+        Ok(self.mass_counted.get(&(mount.clone(), side, node)).copied())
     }
 
     fn mass_counted_nodes(&self, mount: &MountId, side: Side) -> StoreResult<Vec<NodeId>> {
         Ok(self
             .mass_counted
             .iter()
-            .filter(|((m, s, _), approved)| m == mount && *s == side && !**approved)
+            .filter(|((m, s, _), i)| m == mount && *s == side && !i.approved)
             .map(|((_, _, n), _)| *n)
             .collect())
     }
