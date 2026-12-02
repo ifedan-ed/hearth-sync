@@ -2,6 +2,20 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-03: listings of a mount end with it (E55); a place not synced (E54)
+
+- E55, I10: when a mount leaves, nothing of it that is off the disk stays
+  listed. Its folder the person deleted (`MountRootMissing`) and its items
+  gone from the disk lose their listings in the batch that records the
+  leaving. R6 lists a left mount's folder (`MountGone`) only while the
+  folder is on the disk. The planner's `absent_roots` hold no longer
+  applies to a mount that left.
+- E54, plan 3.13: an item of the person's at the place of a mount this
+  device does not sync (an "ask" mount never allowed, or one whose yes a
+  lost database forgot) is a place not synced. It is listed `NotSelected`
+  and left alone, never taken as the mount's root, and never `Stuck`
+  waiting for a root that does not come.
+
 ## 2026-12-02: an approval carries its items for the change approved only (E59, MQ12)
 
 - R1 counts "between two confirmations". The approval kept every item it

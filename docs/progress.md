@@ -253,6 +253,84 @@ seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
 an all-clean result. The proof worktree and its two volumes, and the
 worktree and volume used to replay on feaf097, are removed.
 
+## 2026-12-03: E54 to E61 and E10 fixed, contract (s) pinned; E62, two rulings and the proof round left (core-fix, after 571ab28)
+
+Built against the contract at Hearth 904d7d83 (contract (s)), now the
+`CONTRACT` pin. The commits after 571ab28, each a root fix with named
+regressions (most in `tests/e54_e61.rs`):
+
+- 06996ef: E61 (I1). A `trashed` removal on a mount without versions goes
+  to the computer's trash unless a current file on Hearth holds the very
+  content (R52 widened, decisions.md).
+- 652eb95: E58's folder guard now has a scene that kills it
+  (`e58_a_folder_is_not_deleted_whole_over_files_not_yet_sent`, home's quota
+  full so the uploads wait).
+- a754a2d, b0e8897: E59 and MQ12. An approval carries its items only for
+  the change approved, and only until an operation of their node is done.
+  Items now record the kind of operation they were counted for (schema
+  14: `mass_counted.approved`, `mass_counted.kind`, `tree::MassItem`).
+  Within one count a file counts once (the lead's ruling). The full seed
+  (quick 20119) replays "ok" on a scratch simulator tree with this core.
+  The public store trait changed (`Store::mass_counted` returns
+  `Option<MassItem>`, `Write::PutMassCounted` takes an `OpKind`, and
+  `ApproveMassCounted` and `DelApprovedMassCounted` are new). For the
+  simulator's owner: crates/sim/src/store.rs line 394 must return
+  `StoreResult<Option<hearth_sync_core::tree::MassItem>>`, and until it
+  does, the workspace does not build.
+- ab5b11e: E60. A folder read is a hint for a child folder whose read was
+  refused.
+- 74376cd: E57 (I7). An upload whose read meets nothing reads its folder
+  before it is planned again.
+- b0e8897: E56. Confirming a replaced root forgets the old disk's pictures
+  even before the mounts are read (the root node comes from
+  `MetaKey::RootNode`). It also forgets the scans' notes in memory, so
+  every mount's folder, read-only and writable, is made again.
+- b144a68: E55, no listing of a mount outlives it where nothing of it is
+  on disk. E54, an item at the place of a mount not synced here is listed
+  `NotSelected` (3.13), never `Stuck`, both never allowed and after a lost
+  database.
+- baa8ec9: E10. A folder the web renames into an ignored name leaves the
+  device: splitting its entry plans its entries on Hearth again. An edit
+  on the device present when the rename arrives goes up under the old
+  place. An edit sent before the device learns of the rename goes to the
+  entry wherever the web put it, as for any move on the web. Contract (s)
+  is pinned, and the test kit's restore minute is stated as UTC.
+- this commit: clippy (`map_or_else`, a test assert), progress and decisions. Proof at this head: core 521 tests pass; store 21 contract tests and its other suites pass; clippy -D warnings and fmt --check clean for core and store (the workspace waits on the simulator store wrapper above).
+
+Checked, nothing to change: Q1 compares exact NFC paths, and a case-only
+difference after a lost database is `mount_place_taken`
+(`delta_review::review_q1_names_are_compared_exactly`, MACOS and WINDOWS
+rules).
+
+Open, for the next author (state at this commit):
+
+- E62 (I3, first in line). Draft regressions are kept in
+  core23-out/e62_tests.rs. On a first sync with no database the person's
+  `Team` is listed `mount_place_taken` and nothing goes up (passes). With
+  home synced first and the device then offline, the `mkdir Team` that was
+  planned before the mounts answer brought the team mount is answered
+  409, and the engine loops: `make_folder`, `mounts`, `tree`, `changes`,
+  `make_folder`, and so on, while the folder is listed `mount_place_taken`.
+  The journalled `MkdirRemote` is not dropped when the planner lists its
+  node. Fix that at the root, then check the simulator's upload into the
+  mount (quick 129, 31, 159).
+- The lead's ruling on a mount's folder moved or renamed on the device
+  (R10 pattern). Today `plan_mount_root` moves it back (`move_local`). A
+  draft that lists it `other_name` and leaves it where the person put it
+  is kept in core23-out/mount_root_move.rs. It is untested, and Hearth's
+  `mount_root` listing at the mount's place is not built.
+- The lead's ruling on a mount's folder deleted on the device (four
+  points): not yet checked by tests. Point 3, the mount moved by Hearth
+  after the person's removal, especially.
+- The lead's ruling on a top folder under the encryption policy at a
+  refused path (one listing, by the refusal that decided): not yet
+  checked.
+- The round's end, none of it done: the reviewer's 27 mutants updated and
+  rerun with new ones for each fix; properties at PROPTEST_CASES=20000;
+  the store suite with its crash test (the store tests pass, run without
+  the crash test's long mode); the bench machine benchmark of b520032 against the
+  head; the "ready for the delta review" entry.
+
 ## 2026-12-02: the fifth review answered; E58 and the NTFS ruling; E10, E54 to E57 open (core-fix, after b520032)
 
 The review of b520032 (review-core5 550c8ce,

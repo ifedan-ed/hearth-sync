@@ -704,8 +704,7 @@ impl<S: Store> Engine<S> {
                         row.side,
                         &new_items
                             .get(&key)
-                            .map(|f| f.keys().copied().collect())
-                            .unwrap_or_default(),
+                            .map_or_else(BTreeSet::new, |f| f.keys().copied().collect()),
                     )?,
                 };
                 row.total = Some(total);

@@ -619,10 +619,11 @@ impl<S: Store> Engine<S> {
         // planner lists it when the read brings it in (R6's listing of a
         // left mount's root, `plan`). Listed before, it showed at the sync
         // root's path.
-        if self
-            .store
-            .node(m.root_node)?
-            .is_some_and(|r| r.local.is_some())
+        if !self.absent_roots.contains(&m.root_node)
+            && self
+                .store
+                .node(m.root_node)?
+                .is_some_and(|r| r.local.is_some())
         {
             batch.push(self.problem_write(
                 Subject::Node(m.root_node),
@@ -630,6 +631,21 @@ impl<S: Store> Engine<S> {
                 crate::plan::NO_LONGER_SHARED.into(),
                 now,
             )?);
+        }
+        // No listing of the mount outlives it where nothing of it is on the
+        // disk (I10; E55): its folder the person deleted (listed
+        // `MountRootMissing`; its picture is kept while the mount is
+        // there, `absent_roots`), or an item of it gone from the disk, is
+        // neither on Hearth for this device any more nor anywhere to be
+        // shown. What is on the disk keeps its listing, and R6's planning
+        // lists the folder `MountGone` once it is read.
+        for n in self.store.mount_nodes(&m.id)? {
+            let gone_from_disk = (n == m.root_node && self.absent_roots.contains(&n))
+                || self.store.node(n)?.is_some_and(|r| r.local.is_none());
+            if self.with_problem.contains(&n) && gone_from_disk {
+                batch.push(Write::DelProblem(Subject::Node(n)));
+                self.with_problem.remove(&n);
+            }
         }
         batch.push(Write::Unselect(m.root_node));
         if rehome.is_none() {

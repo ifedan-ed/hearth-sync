@@ -1276,10 +1276,14 @@ impl FakeRemote {
         let Some(taken) = self.bin.get(&top) else {
             return;
         };
-        // Contract (r), section 4: an item whose own name is held comes
-        // back under its restored name in the same folder; if that is
-        // held too, the restore is refused 409 `exists` and changes
-        // nothing. (The folders above are never gone in these tests.)
+        // Contract (r) and (s), section 4: an item whose own name is held
+        // comes back under its restored name (its minute in UTC) in the
+        // same folder; if that is held too, the restore is refused 409
+        // `exists` with no details and changes nothing. A folder above
+        // that would be made again under a mount's name is refused 409
+        // `exists` naming the mount's root; that is the web door's answer,
+        // which no device sees, and the folders above are never gone in
+        // these tests.
         let mut name = None;
         if let Some(e) = taken.iter().find(|e| e.id == top)
             && let Some(p) = e.parent
@@ -2261,8 +2265,11 @@ impl Remote for FakeRemote {
     }
 }
 
-/// The minute the fake takes every restore at, written as the contract
-/// writes it (section 4: Go's layout "2006-01-02 15.04").
+/// The minute the fake takes every restore at, in UTC and written as the
+/// contract writes it (section 4, changelog (s): the minute in UTC
+/// whatever the server's time zone, Go's layout "2006-01-02 15.04"). The
+/// fake keeps no clock of its own, so every restore is taken at this one
+/// UTC minute, and a device's local time zone never enters the name.
 pub const RESTORE_MINUTE: &str = "2026-12-02 10.00";
 
 /// A restored item's name when its own is held (contract (r), section 4):

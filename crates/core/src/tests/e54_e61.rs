@@ -385,3 +385,190 @@ fn e59_a_file_replaced_then_removed_in_one_count_is_one_file() {
     assert_converged(&w, &e);
     assert_eq!(w.fs.user_files().len(), 40);
 }
+// ----- E55: a mount's listings end when the mount leaves -----
+
+/// E55 (the simulator's quick seed 20007): the person deletes a read-only
+/// share's folder, and it is listed `MountRootMissing`; then the share
+/// leaves Hearth. Nothing of the mount is on the disk or on Hearth for
+/// this device any more, so nothing of it stays listed. Before, the
+/// listing stayed at the settled point for good. A file of the share listed
+/// for its own reason, and gone with the folder, goes with it.
+#[test]
+fn e55_a_shares_listing_ends_when_the_share_leaves() {
+    use crate::names::LocalPath;
+    let (mut w, mut e) = setup(5501, VolumeRules::LINUX);
+    let i = w
+        .remote
+        .add_mount("share:1", "share", "home:9", "Club", "ada");
+    w.remote.mounts[i].perms = 1;
+    w.remote.client_write(&["Club", "a.txt"], b"a");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Club", "a.txt"]));
+    w.fs.remove(&["Club"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let kinds: Vec<_> = e
+        .observe()
+        .expect("ok")
+        .problems
+        .iter()
+        .map(|p| p.kind)
+        .collect();
+    assert!(
+        kinds.contains(&crate::tree::ProblemKind::MountRootMissing),
+        "{kinds:?}"
+    );
+    w.remote.mount_mut("share:1").listed = false;
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_converged(&w, &e);
+}
+
+// ----- E54: a folder at an "ask" mount not allowed -----
+
+/// An outside storage the mounts answer says to ask about, with a file.
+fn ask_mount(r: &mut crate::testkit::FakeRemote) {
+    let i = r.add_mount("ext:1", "remote", "ext:1", "Ext", "Maintainer");
+    r.mounts[i].prompt = "ask".into();
+    r.mounts[i].trash = false;
+    r.mounts[i].versions = false;
+    r.client_write(&["Ext", "on-hearth.txt"], b"on hearth");
+}
+
+/// The kinds listed, with their paths.
+fn listed_kinds(e: &Engine<MemStore>) -> Vec<(crate::tree::ProblemKind, String)> {
+    e.observe()
+        .expect("ok")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect()
+}
+
+/// E54 (the simulator's quick seed 20040), first form: the person makes a
+/// folder, with a file, at the place of an "ask" mount this device never
+/// allowed. It is left alone and listed not synced (3.13), never `Stuck`.
+#[test]
+fn e54_a_folder_at_an_ask_mount_never_allowed_is_listed_not_selected() {
+    use crate::names::LocalPath;
+    use crate::tree::ProblemKind;
+    let (mut w, mut e) = setup(5401, VolumeRules::LINUX);
+    ask_mount(&mut w.remote);
+    settle(&mut w, &mut e);
+    w.fs.write(&["Ext", "mine.txt"], b"mine");
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    settle(&mut w, &mut e);
+    let l = listed_kinds(&e);
+    assert!(
+        l.iter().all(|(k, _)| *k == ProblemKind::NotSelected),
+        "{l:?}"
+    );
+    assert!(l.iter().any(|(_, p)| p == "Ext"), "{l:?}");
+    assert_eq!(
+        w.fs.read_file(&["Ext", "mine.txt"]).as_deref(),
+        Some(&b"mine"[..])
+    );
+    assert!(w.remote.read_path(&["Ext", "mine.txt"]).is_none());
+}
+
+/// E54, second form: the person allowed the mount and its folder was
+/// made; then the database is lost, and with it the yes. The folder is
+/// left alone and listed not synced, never `Stuck`, until the person
+/// allows the mount again.
+#[test]
+fn e54_a_folder_at_an_ask_mount_whose_yes_was_lost_is_listed_not_selected() {
+    use crate::tree::ProblemKind;
+    let (mut w, mut e) = setup(5402, VolumeRules::LINUX);
+    ask_mount(&mut w.remote);
+    settle(&mut w, &mut e);
+    e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+        .expect("ok");
+    settle(&mut w, &mut e);
+    assert!(w.fs.exists(&["Ext", "on-hearth.txt"]));
+    drop(e);
+    let store = new_store(&mut w);
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    let l = listed_kinds(&e);
+    assert!(
+        l.iter().all(|(k, _)| *k == ProblemKind::NotSelected),
+        "{l:?}"
+    );
+    assert!(l.iter().any(|(_, p)| p == "Ext"), "{l:?}");
+    assert!(w.fs.exists(&["Ext", "on-hearth.txt"]));
+    e.select_mount(&crate::ids::MountId("ext:1".into()), true)
+        .expect("ok");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_empty(&e.observe().expect("ok").problems);
+}
+
+// ----- E10: a folder the web renames into an ignored name -----
+
+/// E10 (the simulator's quick seeds 20195 and 20305): the web renames the
+/// synced folder `d2` to a name this device ignores. For this device that
+/// is a delete on Hearth (R21 part 2): its copy leaves by the ordinary
+/// rows, and the folder under the ignored name is never touched. Before,
+/// `d2` stayed with its file, listed `Stuck` for good.
+#[test]
+fn e10_a_folder_the_web_renames_into_an_ignored_name_leaves_the_device() {
+    let (mut w, mut e) = synced(1001, VolumeRules::LINUX, &[(&["d2", "f8.txt"], b"c5")]);
+    w.remote.client_move(&["d2"], &[".~lock.report.odt#"]);
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert!(!w.fs.exists(&["d2"]), "{:?}", w.fs.user_files());
+    assert!(!w.fs.exists(&[".~lock.report.odt#"]));
+    assert_eq!(
+        w.remote
+            .read_path(&[".~lock.report.odt#", "f8.txt"])
+            .as_deref(),
+        Some(&b"c5"[..]),
+        "never touched on Hearth"
+    );
+    assert_nothing_lost(&w, &[b"c5"]);
+}
+
+/// E10 with an edit on the device not yet sent: the edit wins and goes up
+/// as a new file under its old place (`d2/f8.txt`); the folder's other,
+/// unchanged file leaves the device; nothing under the ignored name is
+/// touched.
+#[test]
+fn e10_an_edit_in_a_folder_renamed_into_an_ignored_name_goes_up_at_its_old_place() {
+    let (mut w, mut e) = synced(
+        1002,
+        VolumeRules::LINUX,
+        &[(&["d2", "f8.txt"], b"c5"), (&["d2", "g.txt"], b"g")],
+    );
+    w.remote.client_move(&["d2"], &[".~lock.report.odt#"]);
+    // The edit is on the disk when the rename arrives, the watcher's word
+    // of it not yet read: the removal's examination finds it (I2), and
+    // row B sends it up as new under its old place. (An edit sent before
+    // the device learns of the rename goes to the entry wherever the web
+    // put it, as for any move on the web.)
+    w.fs.write(&["d2", "f8.txt"], b"edited here");
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("ok").problems);
+    assert_eq!(
+        w.remote.read_path(&["d2", "f8.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert_eq!(
+        w.remote
+            .read_path(&[".~lock.report.odt#", "f8.txt"])
+            .as_deref(),
+        Some(&b"c5"[..])
+    );
+    assert_eq!(
+        w.remote
+            .read_path(&[".~lock.report.odt#", "g.txt"])
+            .as_deref(),
+        Some(&b"g"[..])
+    );
+    assert!(!w.fs.exists(&["d2", "g.txt"]));
+    assert_eq!(
+        w.fs.read_file(&["d2", "f8.txt"]).as_deref(),
+        Some(&b"edited here"[..])
+    );
+    assert_nothing_lost(&w, &[b"c5", b"g", b"edited here"]);
+}

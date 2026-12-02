@@ -547,7 +547,9 @@ impl<'a> Planner<'a> {
         let Some(mount) = self.mounts.get(&rec.mount) else {
             return Ok(Decision::Clean);
         };
-        if self.absent_roots.contains(&mount.root_node) {
+        // A mount that left is shut out by R6 below, also when its folder
+        // is gone from the disk: then nothing of it is listed (E55).
+        if self.absent_roots.contains(&mount.root_node) && !mount.has_left() {
             return Ok(if n == mount.root_node {
                 Decision::Problem(
                     ProblemKind::MountRootMissing,
@@ -590,11 +592,13 @@ impl<'a> Planner<'a> {
             // R6: the folder of a mount that left is listed once, at its
             // top; what is in it is shut out of sync and not listed item
             // by item.
-            return Ok(if n == mount.root_node && rec.local.is_some() {
-                Decision::Problem(ProblemKind::MountGone, NO_LONGER_SHARED.into())
-            } else {
-                Decision::Clean
-            });
+            return Ok(
+                if n == mount.root_node && rec.local.is_some() && !self.absent_roots.contains(&n) {
+                    Decision::Problem(ProblemKind::MountGone, NO_LONGER_SHARED.into())
+                } else {
+                    Decision::Clean
+                },
+            );
         }
         if !mount.selected {
             return Ok(if local_only {
@@ -623,7 +627,7 @@ impl<'a> Planner<'a> {
             && let Some(why) = self.remote_filtered(&rec)?
         {
             if !remote_only {
-                return Ok(self.split_remote(&rec));
+                return self.split_remote(&rec);
             }
             return Ok(match why {
                 Filtered::Ignored => Decision::Clean,
@@ -835,21 +839,34 @@ impl<'a> Planner<'a> {
     /// entry stays held, so a folder above it is never deleted over it
     /// (part 3); the node it leaves is, for the table, deleted on Hearth.
     /// Nothing under the ignored name is touched on either side.
-    fn split_remote(&self, rec: &NodeRecord) -> Decision {
+    ///
+    /// A folder's entries on Hearth are below the ignored name now too, and
+    /// are each split the same way when planned: they are planned again
+    /// here, as the feed brought news of the folder alone (E10: a synced
+    /// folder the web renamed into an ignored name kept its files linked to
+    /// the entries below it, waiting to follow it there, and the folder
+    /// stayed on the device, listed `Stuck` for good).
+    fn split_remote(&self, rec: &NodeRecord) -> StoreResult<Decision> {
         let Some(r) = &rec.remote else {
-            return Decision::Clean;
+            return Ok(Decision::Clean);
         };
         let new = NodeId(self.next_node.get());
         self.next_node.set(new.0 + 1);
         let mut moved = r.clone();
         moved.node = new;
-        Decision::Record(vec![
+        let mut w = vec![
             Write::PutNode(new, r.mount.clone()),
             Write::DelRemote(rec.node),
             Write::PutRemote(moved),
             Write::MarkDirty(new),
             Write::MarkDirty(rec.node),
-        ])
+        ];
+        if r.kind == Kind::Folder {
+            for c in self.store.remote_children(&r.id)? {
+                w.push(Write::MarkDirty(c));
+            }
+        }
+        Ok(Decision::Record(w))
     }
 
     /// The entry at or below an entry on Hearth that this device does not
@@ -2979,6 +2996,25 @@ impl<'a> Planner<'a> {
                     "a folder of yours stands where {:?} would go",
                     m.local_path.join("/")
                 ),
+            )));
+        }
+        // The place of a mount this device does not sync (an "ask" mount
+        // never allowed, or whose yes a lost database forgot) is a place
+        // not synced: an item of the person's there is left alone and
+        // listed as such (3.13), not sent into the mount around it, and
+        // not taken as the mount's root (E54: it waited for a root that
+        // never came, and was listed `Stuck`).
+        if rec.remote.is_none()
+            && rec.synced.is_none()
+            && let Some(root) = at_mount_place
+            && self
+                .mounts
+                .values()
+                .any(|m| m.root_node == root && !m.selected)
+        {
+            return Ok(Target::Instead(Decision::Problem(
+                ProblemKind::NotSelected,
+                "at the place of a mount not synced on this device; not uploaded".into(),
             )));
         }
         if rec.remote.is_none()
