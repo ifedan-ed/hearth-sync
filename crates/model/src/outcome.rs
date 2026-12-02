@@ -1251,7 +1251,41 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // `d1` and made `d1` a file, while the web moved `d2/n3` into
             // a share; on Hearth the folder deleted with it is `d2`).
             let deleted_folders = folder_places(&side, &act, before, made_here, volume);
+            // The folders of present mounts this act removes on the
+            // device: the removal is never sent and nothing of the mount
+            // leaves Hearth (the lead, 2026-12-02, `mount_root_missing`),
+            // so what is in them is retired by nothing.
+            let removed_mounts: Vec<String> = match (&side, &act) {
+                (Side::Device(d), Act::Delete { path } | Act::Retype { path, .. }) => {
+                    before.device(d).map_or_default(|dv| {
+                        before
+                            .server
+                            .mounts
+                            .keys()
+                            .filter(|m| !m.is_empty())
+                            .filter_map(|m| before.server.tree.id_at(m))
+                            .filter_map(|root| dv.synced.path_of(root))
+                            .map(|row| nfc_path(row))
+                            .filter(|row| {
+                                is_within(row, &nfc_path(path))
+                                    && dv
+                                        .tree
+                                        .entries
+                                        .iter()
+                                        .any(|(q, k)| k.is_folder() && nfc_path(q) == *row)
+                            })
+                            .collect()
+                    })
+                }
+                _ => Vec::new(),
+            };
             for file in superseded(&trace.scenario.devices, &act, &side, before) {
+                if removed_mounts
+                    .iter()
+                    .any(|m| is_within(&nfc_path(&file.path), m))
+                {
+                    continue;
+                }
                 // A file in a departed share's folder on a device is shut
                 // out of sync (R6). A content the share held when it left
                 // was retired then and kept aside for the share's return:
@@ -2517,6 +2551,13 @@ fn compare_exact(trace: &Trace, w: &Window, i: usize) -> Option<Vec<Violation>> 
 /// new files to upload; so such a window is not exact. The ruling's own
 /// checks judge it (`check::check_mount_place_taken`, the listing's truth
 /// in `listing::place_taken`), and the general statement the rest.
+///
+/// So is a window whose device lost the mount's folder the window began
+/// with (its person deleted it or made it a file): the lead (2026-12-02)
+/// rules that the removal is never sent and nothing is downloaded back,
+/// the mount listed `mount_root_missing`, where the merge would delete
+/// the mount on Hearth (`check::check_mount_roots` and the listing's
+/// truth judge it).
 fn mount_folder_replaced(base: &IdTree, local: &IdTree, after: &Snapshot) -> bool {
     after
         .server
@@ -2525,8 +2566,11 @@ fn mount_folder_replaced(base: &IdTree, local: &IdTree, after: &Snapshot) -> boo
         .filter(|m| !m.is_empty())
         .any(|m| {
             let now = lookup(local, Namespace::Hearth, m);
-            now.is_some_and(|id| local.get(id).is_some_and(|n| n.kind.is_folder()))
-                && now != lookup(base, Namespace::Hearth, m)
+            let then = lookup(base, Namespace::Hearth, m);
+            let replaced = now.is_some_and(|id| local.get(id).is_some_and(|n| n.kind.is_folder()))
+                && now != then;
+            let removed = then.is_some_and(|id| !local.get(id).is_some_and(|n| n.kind.is_folder()));
+            replaced || removed
         })
 }
 

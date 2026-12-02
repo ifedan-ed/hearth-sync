@@ -316,6 +316,14 @@ pub enum Listing {
     /// A local move out of or within a read-only folder: "undone locally,
     /// listed".
     ReadOnlyMove,
+    /// A mount's folder its person renamed or moved on the device (the
+    /// lead, 2026-12-02, after R10): Hearth cannot move a mount's root
+    /// (contract 5.2, 403 `mount_root`), so the move is never sent; the
+    /// folder stays where the person put it, the device end of a pair
+    /// whose Hearth end is the root, and what is in it syncs through the
+    /// pair by identity. Listed `mount_root` on Hearth's root, with a
+    /// pointer on the device's folder.
+    MountRoot,
     /// A synced item the device moved into a folder that stays on the
     /// device for its name (Hearth refuses the name, or the folder is
     /// new there and may not go up): the move cannot be sent, so Hearth's
@@ -354,6 +362,7 @@ impl Listing {
             Listing::KeptForIgnored => "kept_for_ignored".into(),
             Listing::HoldsListed => "holds_listed".into(),
             Listing::MovedIntoKept => "moved_into_kept".into(),
+            Listing::MountRoot => "mount_root".into(),
         }
     }
 }
@@ -827,7 +836,23 @@ pub fn reconcile(
         // the old place to keep, and the person's move is a new item
         // where it lands (seed 20841: a folder of a read-only share that
         // Hearth made a file, moved by the person into home).
-        if d.local.moves() && d.place_from == Pick::Local && !d.device_only {
+        // A mount's root moved by its person stays where they put it,
+        // and Hearth keeps it where it is: the pair of `Listing::MountRoot`
+        // (the lead, 2026-12-02). Before the rights: a mount's root is
+        // never undone into its place nor judged by the folders around it,
+        // into another mount's folder too (rule 6).
+        if d.local.moves()
+            && d.place_from == Pick::Local
+            && remote.has(*id)
+            && ctx.mounts.iter().any(|m| m.root == *id)
+        {
+            if let Some(back) = remote.get(*id) {
+                d.server.parent = back.parent;
+                d.server.name.clone_from(&back.name);
+                d.place_from = Pick::Remote;
+                out.listed.insert(*id, Listing::MountRoot);
+            }
+        } else if d.local.moves() && d.place_from == Pick::Local && !d.device_only {
             let target_perms = folder_perms(local, d.server.parent, ctx);
             let source_holds = source_perms & perms::DELETE == 0 && remote.has(*id);
             if source_holds || target_perms & perms::CREATE == 0 {

@@ -18,7 +18,7 @@ contract through (m) at 8cf3ad8e (R52 as Maintainer decided it, and the
 points of section 12, answer 8, that he confirmed there), (n)'s mount
 kinds, (o) at f6fb4f35 (a mount's name; numbered places; a mount's
 change of path), (p) at 4a7f1208 (`e2ee_required`), (q) at cf74324b (the feed's policy
-item) and (r) at 48b8c555 (the restored name's form, `<stem> (restored
+item) and (r) at 48b8c555, through (s) at 904d7d83 (the restored name's form, `<stem> (restored
 YYYY-MM-DD HH.MM)<ext>`, and a second clash refused 409 `exists`). No
 checker and no part of the stand-in relies on the restored name: a
 restore from the trash is a door of the web API only, and the scenario
@@ -1050,6 +1050,88 @@ folder waits, `other_name` on the device's folder, `in_use` on Hearth's.
 Regressions `ruling_in_use_a_folder_move_either_goes_with_the_file_or_waits`
 (the stand-in's run, and the run with the move refused twice and
 waiting) and its companion (the file changed, the file lost).
+
+### A mount's folder removed or moved on the device (2026-12-02; seeds 35929, 27879, 43461, 22635)
+
+The contract (sync-api 5.2): "A mount's root entry cannot be moved,
+renamed, deleted or replaced through this API (403 `mount_root`)". The
+plan had no row for the person's act on a mount's folder; the probe C
+ruling's "the plan's existing rules for a mount's folder deleted on the
+device" meant this one. The lead:
+
+- Deleted (or a folder above it): "Deleting a mount's folder on the
+  device is never sent to Hearth. No DeleteFolder of a mount's root, and
+  nothing inside it is deleted on Hearth: a person cannot empty someone
+  else's share by deleting its folder." The device lists the mount
+  `mount_root_missing` once ("the folder of this mount is missing on
+  disk; nothing is changed") and changes nothing on either side. The
+  folder is not downloaded back; it stays absent until the person asks
+  to sync the share again, the database is lost, or a replaced root is
+  confirmed (E56): then it is made again.
+- Made a file, or a folder of the person's own made there (probe C):
+  "the item at the mount's place is the person's own, listed
+  mount_place_taken; nothing of it is uploaded into the share, and
+  nothing is sent about the root."
+- Then Hearth moves the mount away: the place is free, the person's
+  item there is an ordinary home item and goes up into home; the mount
+  at its new place stays `mount_root_missing`, not downloaded.
+- Renamed or moved (after R10): the move is never sent; the folder
+  stays where the person put it, the device end of a pair whose Hearth
+  end is the root, listed `other_name:<Hearth's place>`, and Hearth's
+  root listed `mount_root`, "the contract's own word. Make no new
+  word." While the pair stands everything inside syncs through it by
+  identity, both ways. Moved back, or the mount moved by Hearth to where
+  the folder is, nothing is sent and both listings end. Moved into
+  another mount's folder, it stays the pair of the same mount. If the
+  mount leaves meanwhile, R6 applies to the folder where it is.
+- "The stand-in must never send a Move, delete or retype of a mount's
+  root. The checker must report any request that would delete, move or
+  replace a mount's root, under I3."
+
+Built in `check::check_mount_roots` (I3: a delete or move of a present
+mount's root entry, or a move onto a mount's place, whatever Hearth
+answered; I10: at every settled point a mount whose folder its device's
+person removed is listed `mount_root_missing`), `History::root_missing`
+(begun where a known folder, `known_folders`, leaves the disk at its
+person's delete or change of kind while the mount is there; ended by a
+lost database or a confirmed replaced root), the listings' truth
+(`mount_root_missing`, `mount_root`, and `place_taken`: any item at the
+place of a mount whose folder is missing takes it), the merge
+(`Listing::MountRoot`: a mount's root moved by its person keeps Hearth's
+place, the device's folder where the person put it), the settled
+outcome (a window whose device lost the mount's folder it began with is
+not exact, `outcome::mount_folder_replaced`; what is in a removed mount
+is retired by nothing), and the stand-in (`roots_missing`, held back on
+Hearth's side by `hold_back`). Regressions in tests/regressions.rs:
+`review4_probe_c_companion_the_delete_alone_is_never_sent` (with the
+delete sent and the listing dropped, each reported),
+`ruling_mount_root_missing_*` (a retype; probe C then a mount move, with
+seeds 27879 and 43461; a lost database makes the folder again),
+`ruling_mount_root_*` (a rename in place, with the move sent reported; a
+move into a home folder with an edit and a new file inside; a move back;
+the mount leaving while moved), `seed_35929_*`; seed 22635's regression
+holds by it unchanged.
+
+### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
+
+Each with its seed and regression in tests/regressions.rs; each that
+narrowed a rule has its companion.
+
+- A mount that waits at a place the person's folder holds (probe B) has
+  its own folder on the device at its old place; what is in that folder
+  waits with the mount, held by the one listing of its root, and is not
+  merged item by item (seeds 10299, 17438, 37640, 9865: a stand-in
+  fault; the companion lists a file in it again).
+- `check_mount_moves` judges an upload into a moved mount's new place
+  only while the mount is still there: a restore that put the mount back
+  where it was makes that place home's (seed 38581; the companion is
+  the third review's finding 8 test, an upload into the mount there).
+- A delete the device still holds back at a settled point outlives it
+  in `check_mount_moves`, as in `check_folder_deletes` (seeds 27879,
+  43461; both now never send the delete, by the ruling above).
+- A folder refused `e2ee_required` as a create in home, at whose name a
+  returning share takes its old place, is judged as any folder at a
+  mount's place (seed 38558: a stand-in fault).
 
 ### Readings of the model's own, from the fourth review (2026-12-01)
 
