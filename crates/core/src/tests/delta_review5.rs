@@ -1099,3 +1099,40 @@ fn e58_a_file_moved_into_a_remote_mount_goes_up_before_its_delete() {
     assert!(w.remote.read_path(&["h.txt"]).is_none());
     assert_converged(&w, &e);
 }
+
+/// E58's folder guard: the folder's one-request delete is planned only
+/// after its files have been found at their new place, and while they have
+/// not reached Hearth. Home's quota is full, so the uploads (and the new
+/// folder) are refused 507 and wait for the slow period: every planning
+/// pass in that time sees the files split and unsent. The folder must not
+/// be deleted in one request over them meanwhile: on a storage without a
+/// trash that request took the files' only copy on Hearth. When the
+/// quota frees, the files go up, then the old folder goes.
+#[test]
+fn e58_a_folder_is_not_deleted_whole_over_files_not_yet_sent() {
+    let (mut w, mut e) = outside_mount_synced(9670, true);
+    w.remote.quota_full.insert("Maintainer".into());
+    w.fs.rename(&["Ext", "f"], &["f"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["Ext"])));
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["f"])));
+    settle(&mut w, &mut e);
+    for b in [&b"only copy a"[..], b"only copy b"] {
+        assert!(
+            hearth_holds(&w, b),
+            "Hearth lost {:?} while the uploads waited",
+            String::from_utf8_lossy(b)
+        );
+    }
+    assert!(w.remote.read_path(&["f", "a.txt"]).is_none(), "not sent yet");
+    w.remote.quota_full.clear();
+    w.clock.advance(3601 * 1_000_000_000);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["f", "a.txt"]).as_deref(),
+        Some(&b"only copy a"[..])
+    );
+    assert!(w.remote.read_path(&["Ext", "f", "a.txt"]).is_none());
+    assert_nothing_lost(&w, &[b"only copy a", b"only copy b"]);
+    assert_converged(&w, &e);
+}
