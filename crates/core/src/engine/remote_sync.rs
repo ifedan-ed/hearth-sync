@@ -665,7 +665,15 @@ impl<S: Store> Engine<S> {
         let mut left = Vec::new();
         for id in lines.lines() {
             // The home mount's place is the sync root, which no folder of
-            // the person's can stand at.
+            // the person's can stand at. A share's line goes once its root
+            // holds the place as synced. "On the disk" alone would do the
+            // same today (mutant R-G11a of the review of 2026-12-01 is
+            // equivalent): once the root has a local picture, any folder
+            // read at that name is the root's by rule 2 of the scan, so Q1
+            // is not asked about the place again before the root's base is
+            // recorded, its next planning pass; only a folder confirmed
+            // gone after a quiet period frees the place. The base is the
+            // rule's word, "Q1 has decided and it held", and is kept.
             let rooted = match mounts.iter().find(|m| m.id.0 == id) {
                 Some(m) if m.local_path.is_empty() => true,
                 Some(m) => self

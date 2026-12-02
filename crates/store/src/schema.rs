@@ -17,7 +17,7 @@ use hearth_sync_core::store::{StoreError, StoreResult};
 use crate::sql_err;
 
 /// The schema this build writes.
-pub(crate) const CURRENT: i64 = 13;
+pub(crate) const CURRENT: i64 = 14;
 
 /// The settings of 3.2, each explicit.
 pub(crate) fn configure(conn: &Connection) -> StoreResult<()> {
@@ -445,6 +445,40 @@ fn to_v13(conn: &Connection) -> StoreResult<()> {
     step(conn, 12, 13, add)
 }
 
+/// Version 14 (the simulator's E59): on a mass-change count's item,
+/// whether the person's approval of the count carries it
+/// (`Write::ApproveMassCounted`). An item of an earlier version is taken
+/// as counted since the last approval, the reading it had before: it is
+/// not counted again until the count ends, which can only make the guard
+/// ask later for that one file, as every version before did. As version
+/// 12, the step looks for the column first. The index finds the items an
+/// approval carried for a node, read in the batch of every operation done.
+fn to_v14(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('mass_counted') WHERE name = 'approved'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    let add = if has == 0 {
+        "ALTER TABLE mass_counted ADD COLUMN approved INTEGER NOT NULL DEFAULT 0;"
+    } else {
+        ""
+    };
+    // `DelApprovedMassCounted` is in the batch of every operation done:
+    // found by the node through this index, never by a walk of the items.
+    step(
+        conn,
+        13,
+        14,
+        &format!(
+            "{add} CREATE INDEX IF NOT EXISTS mass_counted_approved \
+             ON mass_counted(node) WHERE approved = 1;"
+        ),
+    )
+}
+
 /// Brings the database to the current schema, one version at a time.
 pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     let version: i64 = conn
@@ -478,6 +512,9 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     }
     if version < 13 {
         to_v13(conn)?;
+    }
+    if version < 14 {
+        to_v14(conn)?;
     }
     Ok(())
 }

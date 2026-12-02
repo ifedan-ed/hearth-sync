@@ -1,0 +1,192 @@
+//! The simulator's faults E54 to E61 (sim-fix runs 11; docs/progress.md,
+//! 2026-12-02), each fixed at its root, with its regressions here.
+//!
+//! E61 (the simulator's seed 7122, I1; the lead's widening of R52,
+//! docs/decisions.md 2026-12-02): a `trashed` marker says the entry went to
+//! Hearth's trash, not with which content. The feed gives an entry once, at
+//! its latest change, so a replace on the web followed by its delete reaches
+//! the device as the marker alone. On a mount that keeps no versions the
+//! replaced content is then nowhere on Hearth, and the device's copy may be
+//! the last one anywhere. So a `trashed` removal on such a mount goes to the
+//! computer's trash, unless a current file on Hearth holds the very content
+//! the device removes.
+
+use super::*;
+
+/// The computer's trash, as (original path, bytes).
+fn trashed(w: &World) -> Vec<(String, Vec<u8>)> {
+    w.fs.trash
+        .iter()
+        .map(|t| (t.original.display(), t.bytes.clone()))
+        .collect()
+}
+
+/// A synced device whose home mount keeps a trash and no versions, with
+/// `files` synced.
+fn trash_no_versions(seed: u64, files: &[(&[&str], &[u8])]) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote.home_mut().trash = true;
+    w.remote.home_mut().versions = false;
+    for (p, b) in files {
+        w.remote.client_write(p, b);
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The simulator's scene, on one device: the web replaces the file, which
+/// keeps no version of the old content, then deletes it. Hearth's trash
+/// holds only the new content; the device learns only `trashed`, and its
+/// copy of the old content must go to the computer's trash, not away.
+#[test]
+fn e61_a_trashed_file_on_a_mount_without_versions_goes_to_the_computers_trash() {
+    let (mut w, mut e) = trash_no_versions(6101, &[(&["n1"], b"c2")]);
+    w.remote.client_write(&["n1"], b"c7");
+    w.remote.client_delete(&["n1"]);
+    assert!(
+        !w.remote.keeps(&Hash::of(b"c2")),
+        "Hearth kept nothing of c2"
+    );
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["n1"]));
+    assert_eq!(trashed(&w), vec![("n1".to_string(), b"c2".to_vec())]);
+    assert_nothing_lost(&w, &[b"c2", b"c7"]);
+}
+
+/// The same with no replace: the device cannot tell this case from the one
+/// above, so its copy goes to the computer's trash as well (a second copy
+/// of what Hearth's trash holds, the cost the ruling accepts).
+#[test]
+fn e61_a_plain_trash_on_a_mount_without_versions_also_goes_to_the_computers_trash() {
+    let (mut w, mut e) = trash_no_versions(6102, &[(&["n1"], b"c2")]);
+    w.remote.client_delete(&["n1"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(trashed(&w), vec![("n1".to_string(), b"c2".to_vec())]);
+    assert_nothing_lost(&w, &[b"c2"]);
+}
+
+/// The device can show Hearth keeps the very content when a current file
+/// of the mount holds it (the hash check): then the file is removed, not
+/// trashed.
+#[test]
+fn e61_a_trashed_file_whose_content_a_current_file_holds_is_removed() {
+    let (mut w, mut e) = trash_no_versions(6103, &[(&["n1"], b"c2"), (&["keep"], b"c2")]);
+    w.remote.client_delete(&["n1"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["n1"]));
+    assert_empty(&w.fs.trash);
+    assert_nothing_lost(&w, &[b"c2"]);
+}
+
+/// On a mount with versions the marker suffices, as before: the replaced
+/// content is a version of the trashed entry.
+#[test]
+fn e61_a_replaced_then_trashed_file_on_a_mount_with_versions_is_removed() {
+    let (mut w, mut e) = synced(6104, VolumeRules::LINUX, &[(&["n1"], b"c2")]);
+    w.remote.client_write(&["n1"], b"c7");
+    w.remote.client_delete(&["n1"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["n1"]));
+    assert_empty(&w.fs.trash);
+    assert_nothing_lost(&w, &[b"c2", b"c7"]);
+}
+
+// ----- E59: removals after a confirmed mass replace -----
+
+/// `n` files `d/fNNN.txt` synced on the home mount.
+fn many_in_d(seed: u64, n: usize) -> (World, Engine<MemStore>, Vec<String>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    let names: Vec<String> = (0..n).map(|i| format!("f{i:03}.txt")).collect();
+    for nm in &names {
+        w.remote.client_write(&["d", nm.as_str()], nm.as_bytes());
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e, names)
+}
+
+/// Runs until idle or paused for a mass change; the pause's view, if any.
+fn run_to_question(
+    w: &mut World,
+    e: &mut Engine<MemStore>,
+) -> Option<crate::observe::MassChangeView> {
+    match run_to_idle(e, w, BOUND).expect("ok") {
+        Settled::Idle { .. } => None,
+        Settled::Paused(crate::engine::PauseReason::MassChange(v)) => Some(v),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// E59 (the simulator's quick seed 20119): sixty files replaced on the web
+/// pause the device, the person approves, and they are downloaded. Later
+/// the web removes fifty-five of those files: more than 50 and more than a
+/// quarter of the mount, so the device must ask again before the first
+/// removal. Before, the approval kept the sixty as counted items for good,
+/// and the removals of the same files were never counted.
+#[test]
+fn e59_removals_after_a_confirmed_mass_replace_are_counted_afresh() {
+    let (mut w, mut e, names) = many_in_d(5901, 80);
+    for nm in &names[..60] {
+        w.remote
+            .client_write(&["d", nm.as_str()], b"replaced on the web");
+    }
+    let v = run_to_question(&mut w, &mut e).expect("the replace asks");
+    assert!(v.items.iter().any(|i| i.count == 60), "{v:?}");
+    e.approve_mass_change(v.token);
+    assert!(run_to_question(&mut w, &mut e).is_none(), "approved once");
+    assert_converged(&w, &e);
+    for nm in &names[..55] {
+        w.remote.client_delete(&["d", nm.as_str()]);
+    }
+    let v = run_to_question(&mut w, &mut e).expect("R1: the removals ask");
+    assert!(
+        v.items.iter().any(|i| i.count == 55 && i.total == 80),
+        "{v:?}"
+    );
+    assert_eq!(
+        w.fs.user_files().len(),
+        80,
+        "nothing removed before the question"
+    );
+    e.approve_mass_change(v.token);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.user_files().len(), 25);
+}
+
+/// What an approval carries is not asked about again while it is still to
+/// be carried out: the approved downloads are dropped by a restart before
+/// any runs, and planned again with no question (the reason the approval
+/// carries its items at all); once they are done, a removal of the same
+/// files counts afresh, as above.
+#[test]
+fn e59_an_approved_change_planned_again_after_a_restart_is_not_asked_again() {
+    let (mut w, mut e, names) = many_in_d(5902, 80);
+    for nm in &names[..60] {
+        w.remote
+            .client_write(&["d", nm.as_str()], b"replaced on the web");
+    }
+    let v = run_to_question(&mut w, &mut e).expect("the replace asks");
+    e.approve_mass_change(v.token);
+    // One step: the approving pass journals the plan; then a restart drops
+    // every operation not begun.
+    let _ = e.step(&mut w.env()).expect("ok");
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
+    assert!(
+        run_to_question(&mut w, &mut e).is_none(),
+        "the approved replace is not asked about again"
+    );
+    assert_converged(&w, &e);
+    for nm in &names[..55] {
+        w.remote.client_delete(&["d", nm.as_str()]);
+    }
+    assert!(
+        run_to_question(&mut w, &mut e).is_some(),
+        "R1: the removals ask"
+    );
+}

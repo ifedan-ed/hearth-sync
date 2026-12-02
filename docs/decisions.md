@@ -2,6 +2,134 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-02: an approval carries its items until their change is done (E59)
+
+- R1 counts "between two confirmations". The approval kept every item it
+  covered as counted until the count ended (a quiet day), so that the
+  approved change, planned again after a refusal, a restart or a resync,
+  was not asked about again. But the same file's next change was skipped
+  too: sixty files replaced and approved, then fifty-one of them removed
+  (the simulator's quick seed 20119), went with no question.
+- Now an approval marks its items as carried (schema 14, the column
+  `mass_counted.approved`): still skipped by the count, not among the
+  next count's items or its denominator, and taken away in the batch of
+  any operation of their node that is done. The next change of that file
+  counts afresh. One write more in every operation's last batch, found by
+  a partial index on the node.
+- Considered and not taken: forgetting the items at the approval (the
+  approved plan, carried out over many passes, would be asked about
+  again: `a_mass_deletion_larger_than_the_operations_budget_pauses`), and
+  forgetting any item when its operation is done (a file replaced and
+  then removed in one count would count twice, asking sooner than R1).
+- A limit, no worse than before: an item whose approved change is
+  overtaken before it runs (Hearth's side changed back) stays carried
+  until an operation of its node is done or the count ends.
+
+## 2026-12-02: R52 widened, a `trashed` removal on a mount without versions (E61)
+
+- The lead's ruling on the simulator's seed 7122 (E61, I1): a `trashed`
+  removal on a mount that keeps no versions also goes to the computer's
+  trash, unless the device can show that Hearth's trash holds the very
+  content it is removing. This widens R52's list of removals that go to
+  the trash (the entry of 2026-11-28 below).
+- Why: the marker names the entry, not its content, and the feed gives an
+  entry once, at its latest change. The web replacing a file and then
+  deleting it reaches a device as the `trashed` marker alone; on a mount
+  without versions the replaced content is nowhere on Hearth, and a
+  device holding it may hold the last copy anywhere.
+- What the device can show today: the contract carries no hash on a
+  marker and no listing of the trash (the hash check answers for current
+  files only, section 12). So the one proof is a current file of the mount
+  holding the very content (`a_current_file_holds`, asked at that moment);
+  otherwise the file goes to the computer's trash. A plain delete on such
+  a mount thus leaves a second copy in the computer's trash: the cost the
+  ruling accepts. On a mount with versions the marker suffices as before
+  (the replaced content is a version of the trashed entry).
+- R37 stands: "Hearth's trash has it" is still recorded only from a
+  marker; the mount's `versions` flag only narrows when that record is
+  enough. A node whose mount has left counts as a mount without versions.
+- Regressions: tests/e61.rs (the scene, a plain trash, a current file
+  holding the content, a mount with versions).
+
+## 2026-12-02: the delta review of b520032 (review-core5, H1 to H11), the NTFS ruling and E58
+
+- H1, I10: a listing by path never stays where nothing is. One read that
+  finds several folders moved (a folder, and in the same moment a folder
+  inside it moved out) moves each listing with the deepest folder that
+  covers it, once (`scan::move_path_listings` takes all the read's moves).
+  And the root of it: a folder read drops every listing below a name the
+  folder no longer holds as a folder, whatever left it there (a removed
+  folder left its listings for good before). A folder that comes back
+  has a new change time from its move and is read through; one that came
+  back with nothing changed is listed again by the next full scan, so no
+  extra read was added for it.
+- H3, R44 widened (as built, for the lead to confirm): `leave_old_place`
+  passes on only files left as synced. Every other item keeps its node
+  and its entry and follows by a move on the disk: a changed file (its
+  edit goes up as the entry's next version; passed on, it went up as a
+  conflict copy beside Hearth's unchanged copy, against I9's "one per
+  losing version"), a folder (whole, with its ignored items, as any folder
+  Hearth moves; passed on, its ignored items stayed behind at the old
+  place, listed, with the old folder), and an item the person moved in
+  (its base elsewhere: the person's move stands, the old folder staying
+  for it and made again on Hearth as any folder Hearth deleted that holds
+  one; passed on, its base was rewritten and the move undone). The first
+  is the ruling's text and the third the check the code had; the second
+  changes the ruling's text (folders were passed on), because the scene
+  shows the passed-on form leaves debris listed for good. The split base's trash marks are cleared as the rule
+  for a node with no entry; R-R44d is equivalent today (a node with an
+  entry has neither mark).
+- H5, R53: an operation E52's hold drops (still `Planned`) plans again
+  every node it had in flight (`nodes_in_flight`), each member of a
+  circle; its own node alone left the others unplanned for good.
+- H6: what a resync keeps from Hearth's past. The store's listings of the
+  mount's nodes from refusals before the restore (`Locked`, `Quota`,
+  `ScanUnavailable`, `Refused`, `HashMismatch`) and `quota_full` by owner
+  stay. Each only delays a write (later, never sooner, to the slow
+  timer's next try at most); none names an id, a base or an operation, so
+  R22's "nothing held of the mount is used again" holds, and I3 with it.
+  The listing is the person's to see until the next try says otherwise.
+- H9, MR16: a name is judged in NFC first on every volume, a case and
+  normalisation sensitive one too (the rule lives in the name check, not
+  the volume's rules); the reviewer's scene is kept
+  (`review5_mr16_on_linux`).
+- H10: 42a6c86's flag that skipped Q1's marker read is gone. It kept a
+  second copy of a store fact for a gain the reviewer measured as within
+  noise; the plain form wins (AGENTS.md).
+- R-E52a and R-G11a are equivalent today, said at the code: a node takes
+  a new id only with no entry before it (its creation, which ends the
+  hold, or its trash mark, which brings the same id back); and once a
+  share's root has a local picture, any folder read at its name is the
+  root's by the scan's rule 2, so Q1 is not asked about the place again
+  before the root's base, its next pass. Each check keeps the rule's
+  words, and holds if a later way breaks the reason.
+- The lead's ruling on NTFS (2026-12-01): the engine may try to move a
+  folder that holds a file in use. Where the system refuses it (a sharing
+  violation, `FsError::InUse`), the move waits as 3.10 says for an item in
+  use (the backoff once, listed `in_use` at the second refusal, the slow
+  timer and a read of its folder after that) and is never forced; the
+  file in use is never changed, lost or overwritten. The test disk pins a
+  folder above an open file on a volume with Windows' rules
+  (`FakeFs::open_files_pin_folders`). Building the test found a loop: a
+  refused step asked for a read of its folder, and that read, a hint for
+  what is listed in use, planned the refused step again at once, for
+  ever. A step refused for an item in use now asks for no read
+  (`Fail::rescan`): the disk refused it whole, and moved nothing.
+- E58, I1 (contract 9.5, plan 4.3): a move to or from external or remote
+  storage is an upload there and a delete here, in that order. A remote
+  delete of a synced file waits while the file's copy on the device (the
+  node whose local picture holds the base's file id) has no base of its
+  own, and a folder is not deleted in one request over such a file. On a
+  mount with no trash the first order lost the bytes from Hearth at a
+  crash between the two. A file id the volume reused for another file
+  only delays the delete until that file is sent.
+- Contract (r) (Hearth 48b8c555, docs only): the engine never restores,
+  and meets a restore only as the feed's upsert of the same id, at its
+  own name or its restored name; the node that held the id takes it there
+  by the ordinary rows. The test kit's restore now takes the restored
+  name, and refuses (409 `exists`, nothing changed) where that is held
+  too. The pin waits for contract (s), as the lead asked.
+
 ## 2026-11-30 (later): the delta review of 32cc9dc (review-core4, G1 to G12)
 
 - G1, R22: a resync of a mount (`drop_held_of_mount`) drops every hold a

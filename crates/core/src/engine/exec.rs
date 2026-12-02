@@ -24,8 +24,9 @@
 //!   removal (I2, 3.7).
 //! - What a removal takes away is only ever the synced content: anything
 //!   else goes back to its name, or beside it as a conflict copy. The
-//!   synced content is removed where Hearth keeps it (a `trashed` marker,
-//!   R37; a current file of the entry), and otherwise moved to the
+//!   synced content is removed where Hearth keeps it (a `trashed` marker
+//!   on a mount with versions, R37 and E61; a current file holding it),
+//!   and otherwise moved to the
 //!   computer's trash (`Fs::move_to_system_trash`, as the journalled state
 //!   `Trashing`); where the computer has none, it goes back to its name
 //!   and is listed `no_trash` (R52). The engine never removes such a file
@@ -201,8 +202,18 @@ impl Fail {
         f
     }
 
+    /// Reads the folder `n` before the node is planned again: the step
+    /// failed in a way that may mean the disk is not as the tree says.
+    /// Not after an in-use refusal: the disk then refused the step whole,
+    /// and moved nothing to learn about. A read of the folder is also a
+    /// hint that tries an item listed in use again at once (3.10), so a
+    /// read asked for here tried the refused step again at every pass, for
+    /// ever: a folder holding a file open on NTFS, whose move the disk
+    /// refused (the lead's ruling of 2026-12-01; `tests::in_use`).
     fn rescan(mut self, n: Option<NodeId>) -> Fail {
-        self.rescan.extend(n);
+        if !self.in_use {
+            self.rescan.extend(n);
+        }
         self
     }
 }
@@ -520,7 +531,9 @@ impl<S: Store> Engine<S> {
                 self.mismatches.remove(&op.node);
                 self.refused.remove(&op.node);
                 self.in_use.remove(&op.node);
-                let mut b = vec![Write::DelOp(op.id)];
+                // The change a mass-change approval carried for the node
+                // is carried out: its next change counts afresh (E59).
+                let mut b = vec![Write::DelOp(op.id), Write::DelApprovedMassCounted(op.node)];
                 let gone = w
                     .iter()
                     .any(|x| matches!(x, Write::DelNode(n) if *n == op.node));
@@ -931,11 +944,17 @@ impl<S: Store> Engine<S> {
         // later feed explains, and the mount was resynced whole for
         // nothing (found with mutant V9 of the delta review of
         // 2026-11-30).
+        // "Holds another" cannot be told from "holds none" today (mutant
+        // R-E52a of the review of 2026-12-01 is equivalent): a node takes
+        // a new id only with no entry before it, and then by its own
+        // creation's answer or echo, a request that went through and so
+        // ended the hold, or by its trash mark, which brings the same id
+        // back. The test says the rule, the entry no longer the node's,
+        // and holds if a later way gives a node a new id.
         let held_now = self.rec(op.node)?.and_then(|r| r.remote).map(|r| r.id);
         if held_now.as_ref() != Some(&id) {
             self.refused.remove(&op.node);
-            self.runtime.remove(&op.id);
-            self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)])?;
+            self.drop_planned_op(op)?;
             return Ok(false);
         }
         let info = match self.outside(env)?.remote.entry(&id) {
@@ -970,9 +989,22 @@ impl<S: Store> Engine<S> {
             }
             return Ok(true);
         }
-        self.runtime.remove(&op.id);
-        self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)])?;
+        self.drop_planned_op(op)?;
         Ok(false)
+    }
+
+    /// Drops an operation still `Planned` (nothing of it was done on
+    /// either side) and plans again every node it had in flight. A
+    /// `SwapRemote` holds every member of its circle (R53): marking its
+    /// own node alone left the other members unplanned until something
+    /// else marked them, and the circle did not settle (I7; review
+    /// 2026-12-01 delta, H5).
+    fn drop_planned_op(&mut self, op: &OpRow) -> EngineResult<()> {
+        let members = self.nodes_in_flight(std::slice::from_ref(op))?;
+        self.runtime.remove(&op.id);
+        let mut b = vec![Write::DelOp(op.id)];
+        b.extend(members.into_iter().map(Write::MarkDirty));
+        self.commit(b)
     }
 
     /// A transfer of `what` whose bytes failed their hash check (I5 holds:
@@ -3612,11 +3644,12 @@ impl<S: Store> Engine<S> {
     ///    sends an edit up again). No edit can slip in between the look and
     ///    the removal.
     /// 3. The synced content is taken away: removed where Hearth keeps it
-    ///    (its trash took the entry, R37, or a current file of the entry
-    ///    holds it: the person stopped syncing the folder), or else moved
-    ///    to the computer's trash (`Trashing`): a delete on a mount without
-    ///    a trash, a removal Hearth reported `deleted`, a listing that
-    ///    lacked the entry. The person's Remove of a `no_trash` listing
+    ///    (its trash took the entry on a mount with versions, R37 and E61,
+    ///    or a current file holds it: the person stopped syncing the
+    ///    folder), or else moved to the computer's trash (`Trashing`): a
+    ///    delete on a mount without a trash, a `trashed` removal on a mount
+    ///    without versions, a removal Hearth reported `deleted`, a listing
+    ///    that lacked the entry. The person's Remove of a `no_trash` listing
     ///    removes it for good (`Engine::remove_without_trash`).
     /// 4. Where the computer has no trash for it, the file goes back to its
     ///    name (`Restoring`) and is listed `no_trash`; nothing is removed.
@@ -3802,7 +3835,8 @@ impl<S: Store> Engine<S> {
             return fail(Fail::fs(&e));
         }
         let (approved, approval) = self.removal_approval(op.node, content)?;
-        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec) {
+        let versions = self.mount_of(rec)?.is_some_and(|m| m.versions);
+        let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, versions) {
             true
         } else {
             match Self::a_current_file_holds(self.outside(env)?, rec, content) {
@@ -3831,17 +3865,32 @@ impl<S: Store> Engine<S> {
     /// Whether Hearth keeps the content a removal from the disk takes, by
     /// the pictures alone, so that the device's copy is unlinked rather
     /// than moved to the computer's trash (3.7, R52): Hearth's trash took
-    /// the entry (a `trashed` marker, R37; never the mount's flag). That a
-    /// current file holds the content (the person stopped syncing the
-    /// folder, 3.13) is asked of Hearth at that moment instead
+    /// the entry (a `trashed` marker, R37; never the mount's trash flag),
+    /// and the mount keeps versions (`versions`, the node's mount as listed
+    /// now; a mount that left counts as keeping none).
+    ///
+    /// Why the versions: the marker says only that the entry went to the
+    /// trash, not with which content. The feed gives an entry once, at its
+    /// latest change, so a replace on Hearth followed by the delete reaches
+    /// the device as the marker alone; on a mount without versions the
+    /// replaced content is then nowhere on Hearth, and the device's copy
+    /// may be the last one (E61, I1; the lead's widening of R52,
+    /// docs/decisions.md 2026-12-02). With versions, the replaced content
+    /// is a version of the trashed entry. Without them, only a current
+    /// file holding the very content shows that Hearth keeps it
+    /// (`a_current_file_holds`, asked by the caller), and failing that the
+    /// file goes to the computer's trash.
+    ///
+    /// That a current file holds the content (the person stopped syncing
+    /// the folder, 3.13) is asked of Hearth at that moment instead
     /// (`a_current_file_holds`): the remote picture is as of the last feed
     /// page, and a replace on a mount without versions since then leaves the
     /// device's copy the only one (I1 "at that moment"; review 2026-11-29
     /// finding 9). Every other removal (a `deleted` marker, a mount
     /// without a trash, a listing that lacked the entry) goes to the trash,
     /// unless the person chose Remove for it (`removal_approval`).
-    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord) -> bool {
-        rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
+    fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, versions: bool) -> bool {
+        versions && rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
     }
 
     /// Whether one of Hearth's current files in the node's mount holds this
