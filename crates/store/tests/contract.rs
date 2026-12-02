@@ -638,10 +638,9 @@ fn a_version_13_database_migrates_with_its_mass_items_counted() {
     );
     s.apply(vec![Write::ApproveMassCounted(home.clone(), Side::Local)])
         .expect("applies");
-    assert!(
-        s.mass_counted_nodes(&home, Side::Local)
-            .expect("ok")
-            .is_empty()
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Local).expect("ok"),
+        Vec::<NodeId>::new()
     );
     assert!(
         s.mass_counted(&home, Side::Local, NodeId(4))
