@@ -176,3 +176,76 @@ fn e67_a_file_on_a_reused_inode_with_a_new_birth_time_is_a_delete_and_a_creation
     assert_ne!(b, a, "a new file, not a.txt's entry");
     assert!(w.remote.id_at(&["a.txt"]).is_none());
 }
+
+// ----- E69: R52 sends these to the computer's trash, no exception -----
+
+/// A synced home mount with the given trash and versions flags, holding
+/// `a.txt` and its copy `copy.txt` (the same content: a current file on
+/// Hearth that holds what a removal of `a.txt` takes).
+fn with_a_copy(seed: u64, trash: bool, versions: bool) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote.home_mut().trash = trash;
+    w.remote.home_mut().versions = versions;
+    w.remote.client_write(&["a.txt"], b"c4");
+    w.remote.client_write(&["copy.txt"], b"c4");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The computer's trash, as (original path, bytes).
+fn in_computers_trash(w: &World) -> Vec<(String, Vec<u8>)> {
+    w.fs.trash
+        .iter()
+        .map(|t| (t.original.display(), t.bytes.clone()))
+        .collect()
+}
+
+/// E69 (the simulator's quick seed 20634, R52): a removal Hearth reports
+/// `deleted` (a rename on an outside storage's far side; here a removal
+/// behind Hearth's back) goes to the computer's trash, though a current
+/// file on Hearth holds the same content: only a `trashed` removal on a
+/// mount without versions may count such a file (E61).
+#[test]
+fn e69_a_deleted_removal_goes_to_the_computers_trash_though_a_copy_holds_it() {
+    let (mut w, mut e) = with_a_copy(6901, false, false);
+    w.remote.backend_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert_eq!(in_computers_trash(&w), vec![("a.txt".to_string(), b"c4".to_vec())]);
+}
+
+/// The same for a delete on a mount without a trash.
+#[test]
+fn e69_a_delete_on_a_mount_without_trash_goes_to_the_computers_trash_though_a_copy_holds_it() {
+    let (mut w, mut e) = with_a_copy(6902, false, true);
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert_eq!(in_computers_trash(&w), vec![("a.txt".to_string(), b"c4".to_vec())]);
+}
+
+/// The same for a replace on a mount without versions.
+#[test]
+fn e69_a_replace_on_a_mount_without_versions_goes_to_the_computers_trash_though_a_copy_holds_it() {
+    let (mut w, mut e) = with_a_copy(6903, true, false);
+    w.remote.client_write(&["a.txt"], b"c9");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"c9"[..]));
+    assert_eq!(in_computers_trash(&w), vec![("a.txt".to_string(), b"c4".to_vec())]);
+}
+
+/// E61's own case keeps the exception: a `trashed` removal on a mount with a
+/// trash and no versions, whose content a current file holds, is removed.
+#[test]
+fn e69_a_trashed_removal_whose_content_a_copy_holds_is_still_removed() {
+    let (mut w, mut e) = with_a_copy(6904, true, false);
+    w.remote.client_delete(&["a.txt"]);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert!(!w.fs.exists(&["a.txt"]));
+    assert!(in_computers_trash(&w).is_empty());
+}

@@ -357,6 +357,7 @@ impl<S: Store> Engine<S> {
             for (n, holder) in planner.take_blockers() {
                 self.blocked_on.entry(holder).or_default().insert(n);
             }
+            self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {
             self.ids.node = next_node.get();

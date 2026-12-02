@@ -371,6 +371,13 @@ pub struct Engine<S: Store> {
     /// Failed adoptions of orphan temps so far, for the backoff.
     orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
+    /// Nodes whose entry the planner split off to a node of its own, still
+    /// current on Hearth under a name this device leaves out (R21 part 2):
+    /// a removal of such a node's synced file may be unlinked where a
+    /// current file on Hearth holds the content (E34), as Hearth reported
+    /// no removal. In memory: forgotten in a restart, the file goes to the
+    /// computer's trash instead, the safe side (`a_current_file_may_keep_it`).
+    split_off: BTreeSet<NodeId>,
     runtime: BTreeMap<OpId, OpRuntime>,
     /// Members of a circle whose last carrying through Hearth was refused
     /// at their move (R53 point 3): in that circle, one of them steps aside
@@ -475,6 +482,7 @@ impl<S: Store> Engine<S> {
             orphan_retry_ns: None,
             orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
+            split_off: BTreeSet::new(),
             runtime: BTreeMap::new(),
             swap_refused: BTreeSet::new(),
             swap_refusal: BTreeMap::new(),
@@ -970,6 +978,7 @@ impl<S: Store> Engine<S> {
         self.with_problem.remove(&n);
         self.refused_moves.remove(&n);
         self.split_deletes.remove(&n);
+        self.split_off.remove(&n);
         self.mismatches.remove(&n);
         self.refused.remove(&n);
         self.swap_refused.remove(&n);

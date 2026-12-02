@@ -3872,6 +3872,8 @@ impl<S: Store> Engine<S> {
         let versions = self.mount_of(rec)?.is_some_and(|m| m.versions);
         let kept = if approved || Self::hearth_keeps_what_a_delete_takes(rec, versions) {
             true
+        } else if !self.a_current_file_may_keep_it(rec, versions) {
+            false
         } else {
             match Self::a_current_file_holds(self.outside(env)?, rec, content) {
                 Ok(k) => k,
@@ -3925,6 +3927,27 @@ impl<S: Store> Engine<S> {
     /// unless the person chose Remove for it (`removal_approval`).
     fn hearth_keeps_what_a_delete_takes(rec: &NodeRecord, versions: bool) -> bool {
         versions && rec.synced.as_ref().is_some_and(|s| s.trashed.is_some())
+    }
+
+    /// Whether a current file on Hearth holding the very content may stand
+    /// for Hearth keeping what a removal takes (`a_current_file_holds`).
+    /// Of the removals Hearth reports, only a `trashed` one on a mount
+    /// without versions (E61). R52 sends every other removal Hearth keeps
+    /// nothing of to the computer's trash with no exception: a delete on a
+    /// mount without a trash, and every removal Hearth reports `deleted`
+    /// (the lead's ruling on E69: a file renamed on an outside storage's
+    /// far side, reported `deleted`, was removed for good because the web
+    /// had copied its content to a name this device ignores, on a storage
+    /// that keeps no versions).
+    ///
+    /// Outside R52's cases, where Hearth reported no removal and the
+    /// node's own entry is still current, the check stands: a folder the
+    /// person stopped syncing (the node still holds its entry; finding 9)
+    /// and a file the web renamed into a name this device leaves out (its
+    /// entry split off to a node of its own, `split_off`; R21 part 2, E34).
+    fn a_current_file_may_keep_it(&self, rec: &NodeRecord, versions: bool) -> bool {
+        let trashed = rec.synced.as_ref().is_some_and(|s| s.trashed.is_some());
+        (!versions && trashed) || rec.remote.is_some() || self.split_off.contains(&rec.node)
     }
 
     /// Whether one of Hearth's current files in the node's mount holds this

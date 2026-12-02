@@ -359,6 +359,10 @@ pub struct Planner<'a> {
     /// Nodes listed in this pass because another node holds their name,
     /// with that node: the engine plans them again when it changes.
     blockers: RefCell<BTreeMap<NodeId, NodeId>>,
+    /// The nodes whose entry this pass split off to a node of its own,
+    /// still current on Hearth under a name this device leaves out (R21
+    /// part 2, `split_remote`): taken by the engine with `take_split_off`.
+    split_off: RefCell<BTreeSet<NodeId>>,
     /// The engine's own names under this volume's rules.
     engine_names: crate::names::EngineNames,
     /// When this pass plans, in seconds of local time: the time in a
@@ -436,6 +440,7 @@ impl<'a> Planner<'a> {
             mount_places: RefCell::new(None),
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
+            split_off: RefCell::new(BTreeSet::new()),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
             planned_local_s,
             aside_first: BTreeSet::new(),
@@ -488,6 +493,12 @@ impl<'a> Planner<'a> {
     /// with that node.
     pub fn take_blockers(&self) -> BTreeMap<NodeId, NodeId> {
         std::mem::take(&mut self.blockers.borrow_mut())
+    }
+
+    /// The nodes this pass split off a current entry (`split_remote`), for
+    /// the engine's note of them (`Engine::split_off`).
+    pub fn take_split_off(&self) -> BTreeSet<NodeId> {
+        std::mem::take(&mut self.split_off.borrow_mut())
     }
 
     /// A name clash with the node that holds the name: listed, and looked
@@ -866,6 +877,7 @@ impl<'a> Planner<'a> {
                 w.push(Write::MarkDirty(c));
             }
         }
+        self.split_off.borrow_mut().insert(rec.node);
         Ok(Decision::Record(w))
     }
 

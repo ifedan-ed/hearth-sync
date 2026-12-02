@@ -2,6 +2,43 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-03: R52 has no exception but E61's (E69); a file's birth time decides a move (E67); nothing is made on the disk in a root not ours (E68)
+
+- E69, the lead's ruling on R52: a replace on a mount without versions, a
+  delete on a mount without a trash, and every removal Hearth reports
+  `deleted` go to the computer's trash, with no exception. E61's "a current
+  file on Hearth holds the very content" counts only for a `trashed`
+  removal on a mount without versions. Before, a file renamed on an outside
+  storage's far side (reported `deleted`) was removed for good because the
+  web had copied its content to a name the device ignores, on a storage
+  that keeps no versions. Outside R52's cases the check stands, because
+  Hearth reported no removal and the node's own entry is still current: a
+  folder the person stopped syncing (finding 9), and a file the web renamed
+  into a name the device leaves out (R21 part 2, E34; the planner notes the
+  split in memory, `Engine::split_off`, and a restart that forgets it sends
+  the file to the computer's trash, the safe side).
+- E67, plan 3.4 rule 3, widened for files as E36 did for folders: a file
+  found under a known file id at a new place is that file when both
+  readings have a birth time and it is unchanged, edited or not; a reused
+  inode has a new birth time. Without birth times, size and mtime must
+  match as before. An edit and a rename made while nothing watched, against
+  a rename on the web, is then cell both / move (C, then upload: Hearth's
+  place wins and the edit goes up as the entry's next version); read as a
+  delete and a creation, it was uploaded new and the web's renamed entry
+  was deleted on Hearth. `held_elsewhere` pairs by the same rule. For the
+  lead: the plan's 3.4 rule 3 text names birth time for folders only.
+- E68, I6: a folder made on the disk (`MkdirLocal`) waits for the root
+  check before it runs, as a download does. Made in a root that replaced
+  the real one, it was recorded as synced, and when the real root returned
+  without it, the record read as the person's delete and went to Hearth.
+  One marker read per such operation.
+- E62: an entry with no parent in an answer or a refusal is a mount's root,
+  and it is that mount's (`mount_of_answer`). Hearth's 409 `exists` to a
+  creation at a mount's place names the mount's root (contract (o)); taken
+  for the node's own mount, the share's root became a home entry with no
+  place, and the engine planned it for ever. A parentless entry of a mount
+  not yet known is not taken in: only the mounts answer brings a mount.
+
 ## 2026-12-03: listings of a mount end with it (E55); a place not synced (E54)
 
 - E55, I10: when a mount leaves, nothing of it that is off the disk stays
