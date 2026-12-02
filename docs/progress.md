@@ -2,6 +2,31 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: proof not yet run)
+
+Continued from 98177ec. Built against the same plan and contract (Hearth
+904d7d83, through (s)); `CONTRACT` is not moved here. Each fix at the
+root with its regression in tests/regressions.rs, a companion where a
+rule narrowed; docs/model.md has the rulings ("R52 with no exception but
+E61", "A move into a folder held out of sync", MR1 corrected) and the
+readings; docs/model-needs.md says what a runner must do.
+
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 19132 | stand-in | a departed folder is never another mount's by its place (`share_left_on`) |
+| 21008 | checker (`outcome`) | one device's lost database clears nothing of which entries were retired |
+| 29999 | both, by the lead's ruling | a parent delete held by a move into a held folder waits with it, listed nothing (`held_for_a_move_out`, `held_back`; stand-in: no `holds_listed` for what a held-whole folder covers) |
+| 30987 | checker (`outcome`) | a file the person made in their folder at a mount's place is one version when moved out |
+| 36407 | stand-in | a row kept for a listing gives way to the entry Hearth has at its path (`commit`) |
+| 37817 | merge | a device's delete never reaches into what waits on Hearth (`keep_what_waits_on_hearth`), and the outcome lets it stay |
+| 38177 | checker | a listing holds its item only while the run keeps it for the same reason |
+| 38792 | stand-in | a kept `no_trash` item takes no listing at the place it does not go to |
+| 39393 | merge | a row kept under another name is synced at Hearth's place where that name is another entry's (`settled_base`) |
+| 44307 | checker | a move into a probe B mount folder waits with it (`folders_waiting_with_a_mount`) |
+| 5539 | both, by the lead's ruling | `mount_place_taken` read as R-E2EE-MOVE: held whole, no pointers (`folders_held_whole`, `keeps_folder_local`, stand-in `listed_once`, `hold_back`); seed 4299's companion turned (a pointer there is untrue) |
+| MR1 | both, the lead's correction | the guard counts by item (`Items`, `ItemNo`): moved-then-removed and replaced-twice (the simulator's quick seed 20619) are one |
+| R52 | both, the lead's ruling | equal content elsewhere on Hearth answers only for E61's case (`Removal::on_hearth`, stand-in `hearth_keeps_nothing`) |
+
 ## 2026-12-02 (later): the proof's older seeds, the lead's rulings on a mount's folder, MR1 and seed 10749 (sync-model, branch model-fix, not merged, in progress: 11 seeds open, no proof run yet)
 
 Continued from 7c9d85e. Built against the same plan; the contract

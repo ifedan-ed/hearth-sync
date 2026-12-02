@@ -52,8 +52,8 @@ mod tests;
 
 pub use disk::{DiskChange, disk_change, disk_losses, hearth_losses};
 pub use guard::{
-    ApprovalWatch, Loss, QUIET_DAY_US, Sides, approved_loss, check_mass_change, disk_move_at,
-    files_changed_at, path_before_moves,
+    ApprovalWatch, ItemNo, Items, Loss, QUIET_DAY_US, Sides, approved_loss, check_mass_change,
+    disk_move_at, files_changed_at, path_before_moves,
 };
 
 /// Which guarantee a violation breaks.
@@ -1770,7 +1770,7 @@ impl Removal<'_> {
             .map(|spec| spec.volume);
         let now = device_places(a, self.device, self.ever);
         for h in device_places(b, self.device, self.ever) {
-            if now.contains(h) || after.server.tree.holds(h) || self.by_program == Some(h) {
+            if now.contains(h) || self.by_program == Some(h) {
                 continue;
             }
             // The entries the device held this content for: its synced
@@ -1782,9 +1782,10 @@ impl Removal<'_> {
                 .filter(|(_, k)| k.hash() == Some(h))
                 .filter_map(|(p, _)| b.synced.id_at(p).map(|id| (id, p)))
                 .collect();
-            if entries
-                .iter()
-                .any(|(id, _)| after.server.kept.get(id).is_some_and(|k| k.contains(h)))
+            if self.on_hearth(h, &entries, before)
+                || entries
+                    .iter()
+                    .any(|(id, _)| after.server.kept.get(id).is_some_and(|k| k.contains(h)))
             {
                 continue;
             }
@@ -1830,6 +1831,47 @@ impl Removal<'_> {
             ));
         }
         judged
+    }
+
+    /// Whether Hearth's current files after the step answer for content
+    /// `h`, held for the synced rows `entries` (R52, the lead's ruling of
+    /// 2026-12-02): an entry the device held it for still holds it
+    /// (nothing left Hearth: the entry moved, under a name outside sync
+    /// or into a mount this device does not have, say). Equal content in
+    /// another file answers only for E61's case, a `trashed` removal on a
+    /// mount with a trash and no versions ([`Self::trashed_without_versions`]):
+    /// a replace on a mount without versions, a delete on a mount without
+    /// a trash and every `deleted` removal go to the computer's trash
+    /// "with no exception, even when Hearth holds equal content
+    /// elsewhere". A content with no synced row (none to say which entry
+    /// it was) is answered by any current file, as before the ruling.
+    fn on_hearth(&self, h: &Hash, entries: &[(EntryId, &String)], before: &Snapshot) -> bool {
+        let hearth = &self.trace.steps[self.step].after.server.tree;
+        if entries.is_empty() {
+            return hearth.holds(h);
+        }
+        let same_entry = entries
+            .iter()
+            .any(|(id, _)| hearth.path_of(*id).and_then(|p| hearth.hash_at(p)) == Some(h));
+        same_entry
+            || (hearth.holds(h)
+                && entries
+                    .iter()
+                    .any(|(id, row)| self.trashed_without_versions(*id, row, before)))
+    }
+
+    /// E61 (the lead): entry `id`, synced at `row`, left Hearth `trashed`
+    /// (gone after the step, with what Hearth's writes kept of it, which a
+    /// removal reported `deleted` never has: R37, R52) from a mount with a
+    /// trash and no versions, by the mount the row is in before the step.
+    fn trashed_without_versions(&self, id: EntryId, row: &str, before: &Snapshot) -> bool {
+        let after = &self.trace.steps[self.step].after.server;
+        after.tree.path_of(id).is_none()
+            && after.kept.get(&id).is_some_and(|k| !k.is_empty())
+            && before
+                .server
+                .mount_of(row)
+                .is_some_and(|(_, m)| m.trash && !m.versions)
     }
 
     /// The entry whose backend act R52 accepts this removal for: on a
@@ -2674,10 +2716,22 @@ fn held_back(d: Option<&DeviceView>, entry: EntryId) -> bool {
     let Some(row) = d.synced.path_of(entry).map(|row| nfc_path(row)) else {
         return false;
     };
-    d.listed.keys().any(|at| match at {
+    let listed_inside = d.listed.keys().any(|at| match at {
         ListedAt::Device(p) | ListedAt::Hearth(p) => is_within(&nfc_path(p), &row),
         ListedAt::Recovered(_) => false,
-    })
+    });
+    // Or a delete that waits with a folder held whole (the lead's ruling
+    // on seed 29999): the folder is gone from the disk, and rows below it
+    // remain for what was moved from it into such a folder and waits
+    // there, covered by that folder's one listing.
+    let held_whole = Listings::of(d).folders_held_whole().next().is_some();
+    let waits_with_a_held_folder = held_whole
+        && d.tree.get(&row).is_none()
+        && d.synced
+            .entries
+            .keys()
+            .any(|p| *p != row && is_within(p, &row));
+    listed_inside || waits_with_a_held_folder
 }
 
 /// For [`check_folder_deletes`]: where the item of each synced entry may
@@ -4312,6 +4366,43 @@ fn hearth_item_excused(
         || listings.explains_hearth(path)
         || waits_for_remove(name, d, listings, history, server, path)
         || held
+        || held_for_a_move_out(name, d, listings, history, server, path)
+}
+
+/// The lead's ruling on seed 29999 (2026-12-02): "a move into a folder
+/// held out of sync waits with that folder, and the folder's one listing
+/// covers everything waiting on it": the folder, what was made in it,
+/// what was moved into it, "and what is held because of those moves,
+/// such as the parent delete". Whether Hearth's item at `path` is a folder
+/// whose synced row the device no longer has on its disk (the person
+/// deleted it), and from inside which an item moved into a held folder
+/// ([`Listings::folders_held_whole`]): its delete cannot go while that
+/// item waits, and waits with it. Only the folder itself: what else
+/// Hearth has in it is judged as usual.
+fn held_for_a_move_out(
+    device: &str,
+    d: &DeviceView,
+    listings: &Listings<'_>,
+    history: &History,
+    server: &PathTree,
+    path: &str,
+) -> bool {
+    let Some(row) = server.id_at(path).and_then(|id| d.synced.path_of(id)) else {
+        return false;
+    };
+    if !server.get(path).is_some_and(Kind::is_folder) || d.tree.get(row).is_some() {
+        return false;
+    }
+    let folders: Vec<&str> = listings.folders_held_whole().collect();
+    d.tree.entries.keys().any(|q| {
+        folders
+            .iter()
+            .any(|f| is_within(&nfc_path(q), &nfc_path(f)))
+            && history
+                .earlier_places(device, q)
+                .iter()
+                .any(|p| p != row && is_within(p, row))
+    })
 }
 
 /// The lead's ruling R-E2EE-MOVE (2026-11-30; the simulator's seed
@@ -4333,7 +4424,8 @@ fn moved_into_held_folder(
     history: &History,
     row: &str,
 ) -> bool {
-    let folders: Vec<&str> = listings.folders_held_whole().collect();
+    let mut folders: Vec<&str> = listings.folders_held_whole().collect();
+    folders.extend(folders_waiting_with_a_mount(d));
     let entry = d.synced.id_at(row);
     !folders.is_empty()
         && d.tree.entries.keys().any(|q| {
@@ -4351,6 +4443,30 @@ fn moved_into_held_folder(
                             .any(|(moved, _)| *moved == id)
                     }))
         })
+}
+
+/// The device's folders that are the device end of a mount waiting at a
+/// place the person's folder holds (probe B: listed `other_name:<place>`,
+/// Hearth's root at that place `mount_place_taken`): what is in such a
+/// folder waits with the mount, held by the one listing of its root, and
+/// a move into it waits with it as into any folder held out of sync (the
+/// lead's principle of 2026-12-02; seed 44307: the person moved `d6` into
+/// `Club`, and Hearth then moved `Club` onto the person's `n55`).
+fn folders_waiting_with_a_mount(d: &DeviceView) -> Vec<&str> {
+    d.listed
+        .iter()
+        .filter_map(|(at, why)| match at {
+            ListedAt::Device(p) => {
+                let place = why.strip_prefix("other_name:")?;
+                (d.listed
+                    .get(&ListedAt::Hearth(place.to_string()))
+                    .map(String::as_str)
+                    == Some("mount_place_taken"))
+                .then_some(p.as_str())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The lead's ruling E35: one listing per item names the item and its
@@ -5468,7 +5584,13 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
         if clash_on_hearth && !always {
             continue;
         }
-        if !always && !still.contains_key(at) {
+        // Listed through the run for the same reason: a listing whose
+        // reason the run changed has ended, and what it held may move as
+        // the end allows (seed 38177: the file in use was let go, the
+        // engine took it to its temporary name to remove it, a program's
+        // write there made it an edit the read-only mount refuses, and
+        // the run listed it `read_only_edit` instead).
+        if !always && still.get(at) != Some(code) {
             continue;
         }
         match at {

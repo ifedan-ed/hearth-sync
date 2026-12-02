@@ -184,13 +184,14 @@ impl<'a> Reason<'a> {
     /// Whether the reason keeps a device folder local with what the
     /// person moves into it, so that an item inside it waits there and
     /// Hearth's end of it points at it: a folder whose name Hearth refuses
-    /// (M21, the review's finding 19), or one shut out at a mount's place
-    /// (the lead's `mount_place_taken`; seed 4299). Not a folder refused
-    /// `e2ee_required`: there Hearth's old place is listed nothing of its
-    /// own, the folder's one listing covers what waits on it (the lead's
-    /// R-E2EE-MOVE; `check::moved_into_refused_folder`).
+    /// (M21, the review's finding 19). Not a folder refused
+    /// `e2ee_required` nor one shut out at a mount's place: there
+    /// Hearth's old place is listed nothing of its own, the folder's one
+    /// listing covers what waits on it (the lead's R-E2EE-MOVE, and his
+    /// ruling on seed 5539 reading `mount_place_taken` so;
+    /// `check::moved_into_held_folder`).
     fn keeps_folder_local(self) -> bool {
-        matches!(self, Reason::NameRefused(_) | Reason::MountPlaceTaken)
+        matches!(self, Reason::NameRefused(_))
     }
 
     /// Whether the reason is about a folder alone and never about what
@@ -1026,11 +1027,18 @@ impl<'a> Listings<'a> {
 
     /// The device folders listed once for everything in them, with what
     /// the person moved in waiting there: refused `e2ee_required`
-    /// (contract (p), R-E2EE-MOVE) or left by a share (R6).
+    /// (contract (p), R-E2EE-MOVE), left by a share (R6), or the person's
+    /// own at a mount's place (`mount_place_taken`; the lead's ruling on
+    /// seed 5539: read as R-E2EE-MOVE).
     pub fn folders_held_whole(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.device
             .iter()
-            .filter(|(_, r)| matches!(r, Reason::E2eeRequired | Reason::NoLongerShared))
+            .filter(|(_, r)| {
+                matches!(
+                    r,
+                    Reason::E2eeRequired | Reason::NoLongerShared | Reason::MountPlaceTaken
+                )
+            })
             .map(|(path, _)| *path)
     }
 
