@@ -2,6 +2,34 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-03: seeds 46119, 46152, 46812, 47204, 47329, 48046 and 47921, clippy and fmt on 9fc6d37 (sync-model, branch model-fix, not merged; the whole proof on this head to follow)
+
+Continued from 9fc6d37, against the same plan and contract (Hearth
+904d7d83, through (s)); `CONTRACT` is not moved here. Clippy (-D
+warnings) was clean on 9fc6d37; fmt found the regressions of 40177 and
+42228 unformatted, fixed here.
+
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 46119 (span 46000) | stand-in (`mounts_waiting_for_a_name`) | the lead's ruling on this seed: a mount waiting on Hearth as `name_clash` is not synced on that device; an unsent edit of a file Hearth moved into it goes up as new in home at its place on the device |
+| 46152 (span 46000) | checker (`EntryPlaces::restart`) | an item moved into a folder held whole keeps its places in that folder across a settled point while it waits, so the person's delete of it there is theirs |
+| 46812 (span 46000) | stand-in (`hold_back`) | what Hearth adds below a synced item waiting in a departed share's folder stays on Hearth, not written into the folder |
+| 47204 (span 46000) | checker (`Guard::judge`) | a count is judged only at a step that adds to it, never again at a later run against its smaller synced tree |
+| 47329 (span 46000) | checker (`moved_back`) | an item taken back out of a local folder may go to Hearth's present place of its entry (R18, row C) |
+| 47921 (span 46000) | none | passes with 42228's fix, confirmed by replay |
+| 48046 (span 48000) | stand-in (`hearth_keeps_nothing`) | a replace on a mount without versions trashes the old content, even after a backend edit made while the file was on a mount with versions |
+
+Each has its regression `seed_<n>_*` and, where a rule narrowed, a
+companion. The ruling is in docs/model.md ("A mount waiting for a name,
+and what Hearth moves into it"), the readings under "Readings of the
+model's own, from the open seeds of the proof on 054f9a9". What the
+simulator must follow is in docs/model-needs.md. There is no trace
+format change.
+
+Replays: cargo through the build server's lane passes MODEL_REPLAY as
+`--config 'env.MODEL_REPLAY="../../.scratch/..."' --config
+'env.MODEL_REPLAY_TRACE="1"'` (the lane passes no MODEL_REPLAY itself).
+
 ## 2026-12-03: seeds 23582, 27120, 40177 and 42228, the lead's addition to MR2 (sync-model, branch model-fix, not merged, in progress: six seeds of span 46000 open, no proof run on this head yet)
 
 Continued from 6bc709f (model code as at 054f9a9). Built against the same

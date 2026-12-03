@@ -16,6 +16,9 @@
 //!   its path (the lead's MR1, [`Items`]): a file replaced, moved, or
 //!   replaced under a new entry id and later removed in one window is
 //!   one file.
+//! - A count is judged at the engine step that adds to it, against the
+//!   synced tree its run began with: a step that removes or overwrites
+//!   nothing in a mount and side takes no count there past the line.
 //! - A confirmation counts only where a `mass_change` pause is shown when
 //!   it is given, and approves exactly the plan that was shown: each loss
 //!   it lets through is of an item the pause showed, due then, and
@@ -684,7 +687,8 @@ pub fn check_mass_change(trace: &Trace, cfg: &CheckConfig) -> Vec<Violation> {
                     continue;
                 }
                 add_losses(&mut g.counted, &losses);
-                g.judge(trace, i, start, device, cfg, &mut out);
+                let changed = losses.iter().map(|(l, _)| l.key()).collect();
+                g.judge(trace, i, start, device, &changed, cfg, &mut out);
             }
             // A confirmation answers a pause the device shows, and only
             // that: pressed where nothing waits, it lets nothing through
@@ -929,19 +933,31 @@ impl Guard {
     /// After engine step `i` of `device` outside an approval: one finding
     /// for the step that takes a count past the line, however many mounts
     /// and sides it takes there (a delete sent to Hearth leaves both sides
-    /// at once), against the synced tree before `run_start`.
+    /// at once), against the synced tree before `run_start`. Only the
+    /// counts the step itself added to (`changed`) are judged: R1's pause
+    /// comes before a removal, and a step that removes nothing there
+    /// passes no line, also where a later run's smaller synced tree makes
+    /// an old count look larger (seed 47204: 51 files of 204 deleted
+    /// unasked, within the line; the run after it, which removed nothing,
+    /// was judged against the 153 left).
+    // One more argument than clippy's default line: each is a distinct
+    // input of the judgement, and a struct for them would be used once.
+    #[allow(clippy::too_many_arguments)]
     fn judge(
         &mut self,
         trace: &Trace,
         i: usize,
         run_start: usize,
         device: &str,
+        changed: &BTreeSet<(&'static str, String)>,
         cfg: &CheckConfig,
         out: &mut Vec<Violation>,
     ) {
         let mut first = None;
         for (side, mount, n, total) in
             past_thresholds(trace.before(run_start), device, &self.counted, cfg)
+                .into_iter()
+                .filter(|(side, mount, _, _)| changed.contains(&(*side, mount.clone())))
         {
             if self.flagged.insert((side, mount.clone())) && first.is_none() {
                 first = Some(unasked(i, device, &mount, side, n, total, cfg));
@@ -1080,7 +1096,13 @@ impl Guard {
                 }
             }
             add_counts(&mut self.counted, &step.afresh);
-            self.judge(trace, step.at, step.run_start, device, cfg, out);
+            let changed = step
+                .approved
+                .keys()
+                .chain(step.afresh.keys())
+                .cloned()
+                .collect();
+            self.judge(trace, step.at, step.run_start, device, &changed, cfg, out);
         }
     }
 }

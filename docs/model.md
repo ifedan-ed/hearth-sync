@@ -1209,6 +1209,33 @@ name, and `hold_back` keeps it on Hearth as it is). Regressions
 `seeds_9157_9276_14315_a_folder_moved_into_a_removed_mount_has_left_sync`
 and `seeds_4127_5061_a_file_moved_into_a_removed_mount_leaves_the_device`.
 
+### A mount waiting for a name, and what Hearth moves into it (2026-12-03; seed 46119)
+
+The lead, on the model's proposal, read as the ruling on seeds 9157,
+9276 and 14315:
+
+- "A mount waiting as name_clash is not synced on that device."
+- "What Hearth moves into it leaves the device by the ordinary rows; its
+  content stays on Hearth in the mount."
+- "An unsent device edit is never dropped: it goes up as a new file in
+  home at its place on the device, and Hearth's moved file is left
+  alone."
+- The principle for any similar case: "the person's unsent edit must
+  always end up on Hearth (or in a kept copy), never only on a device
+  waiting on something it may never resolve."
+
+A mount waits for a name where the device's volume holds its name as
+one with an item of the disk's own that is not at exactly its place
+(Q2 of the third review's answers: R42, not `mount_place_taken`).
+Built in the stand-in (`mounts_waiting_for_a_name`: the merge is shown
+such a mount under an ignored name, and `hold_back` keeps it on Hearth
+as it is, listed `name_clash` once as its root, as for
+`roots_missing`). The checkers needed no change: I1 and I2 found the
+lost edit. Regression
+`seed_46119_an_unsent_edit_of_a_file_moved_into_a_waiting_mount_goes_up_as_new`
+and its companion (without the edit the file leaves the device and
+nothing goes up).
+
 ### The web and a mount's top (2026-12-03; seed 7119)
 
 The lead: "A web delete or retype of a mount's top is refused and
@@ -1313,6 +1340,32 @@ that waits with a folder held whole is listed nothing). Regressions
 the delete go; a `holds_listed` on Hearth's `d1` reported) and
 `seed_5539_*` (with the companion: the mount moved off its place, the
 move goes within home).
+
+### Readings of the model's own, from the open seeds of the proof on 054f9a9 (2026-12-03, night)
+
+Each with its seed and regression in tests/regressions.rs; each that
+narrowed a rule has its companion.
+
+- An item the person moved into a folder held whole keeps its place in
+  that folder across a settled point while it waits. Its row stays at
+  Hearth's old place, so the person's later delete of it there is
+  theirs (seed 46152: a checker fault in `EntryPlaces::restart`; the
+  companion, the delete sent without the person's act, is reported).
+- R18's "back to where Hearth has it" is Hearth's present place of the
+  entry: a synced item moved into the person's local folder in a
+  read-only mount, which Hearth moved meanwhile, goes there (seed 47329:
+  a checker fault in `moved_back`; the companion, taken out elsewhere,
+  is reported).
+- R1's count is judged at the step that adds to it (seed 47204: a
+  checker fault in `Guard::judge`; the companion, one more removal
+  against the smaller tree, is reported).
+- What Hearth adds below an item that waits in a departed share's
+  folder stays on Hearth (seed 46812: a stand-in fault in `hold_back`).
+- R52's accepted risk is a replace on a mount with versions: one on a
+  mount without them trashes, whatever happened behind Hearth's back
+  before the move (seed 48046: a stand-in fault in
+  `hearth_keeps_nothing`; the companion, the same replace in home,
+  passes as the accepted risk).
 
 ### Readings of the model's own, from the open seeds of the proof on e31cc8b (2026-12-02, evening)
 

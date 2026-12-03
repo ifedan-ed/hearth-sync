@@ -420,6 +420,37 @@ other does not is a bug in one of the two checkers.
   folder (or file) is deleted and the new item made under the name the
   act gave, as the disk reads it (MR-retype-spelling).
 
+## What the open seeds of the proof on 054f9a9 (span 46000 and 48000) ask of a runner
+
+No trace format changes. What an engine must do:
+
+- A mount waiting on Hearth for a name the device's volume holds as one
+  with an item of the disk's own (`name_clash`, the lead's Q2) is not
+  synced on that device (the lead's ruling on seed 46119). What Hearth
+  moves into it from home leaves the device by the ordinary rows. An
+  unsent edit of such a file goes up as a new file in home at its place
+  on the device, and Hearth's moved file stays as it is. An unsent edit
+  always ends up on Hearth or in a kept copy.
+- What Hearth adds below a synced item that waits in a departed share's
+  folder (R6) is not downloaded. It is not written into the departed
+  folder, and the device records no row for it: the folder's one
+  `no_longer_shared` listing covers it (seed 46812).
+- A replace on a mount without versions puts the device's old content
+  in the computer's trash. This holds also when the content was changed
+  behind Hearth's back while the file was on a mount with versions,
+  before it moved: R52's accepted risk is a replace on a mount with
+  versions only (seed 48046).
+- The mass-change guard counts at the step that removes or overwrites a
+  file. A run that removes nothing in a mount and side owes no pause
+  there, even when a smaller synced tree makes an old count larger
+  than a quarter (seed 47204).
+- A synced item the person moved into a folder of their own that the
+  rights keep local, which Hearth meanwhile moved too, goes to Hearth's
+  place (row C, R18) (seed 47329).
+- A synced item the person moved into a folder held whole, and then
+  deleted there, is the person's delete by the ordinary rows: the
+  delete of Hearth's entry at its old place is sent (seed 46152).
+
 ## A restore from the trash (contract (r), Hearth main 48b8c555)
 
 The scenario format has no word for a web restore from the trash, so no

@@ -1646,6 +1646,31 @@ impl World {
         self.next_id = next;
     }
 
+    /// The present mounts that wait on Hearth for a name on device
+    /// `dev`'s volume (the lead's Q2: a mount whose name the volume holds
+    /// as one with an item of the disk's own that is not at exactly its
+    /// place, R42, listed `name_clash`), by their root nodes. Such a mount
+    /// is not synced on that device, as one whose folder the person
+    /// removed is not (the lead's ruling on seed 46119, read as on seeds
+    /// 9157, 9276 and 14315): what Hearth moves into it from home leaves
+    /// the device by the ordinary rows, and an edit the device holds goes
+    /// up as new in home at its place there.
+    fn mounts_waiting_for_a_name(&self, dev: &Dev) -> Vec<NodeId> {
+        self.mounts
+            .iter()
+            .filter(|m| m.present)
+            .filter_map(|m| {
+                let root = lookup(&self.server, Namespace::Hearth, &m.path)?;
+                let holder = lookup(&dev.tree, Namespace::Device(dev.ctx.volume), &m.path)?;
+                let exact = dev
+                    .tree
+                    .path(holder)
+                    .is_some_and(|p| nfc(&p.join("/")) == nfc(&m.path));
+                (holder != root && !dev.tree.has(root) && !exact).then_some(root)
+            })
+            .collect()
+    }
+
     /// The lead's ruling of 2026-11-29 (`mount_place_taken`), with its
     /// answers Q1 and Q2, at the start of each round of device `name`: a
     /// folder of its disk at exactly the place of a present mount (in NFC:
@@ -2195,8 +2220,12 @@ impl World {
         // then leaves, or, changed, goes up as a new file at its old
         // place (seeds 9157, 9276: Hearth moved a folder of home into such
         // a mount). `hold_back` keeps it all on Hearth as it is.
+        // So is a mount that waits on Hearth for a name this volume
+        // holds as one with the disk's own item (the lead on seed 46119:
+        // the unsent edit of a file Hearth moved into it goes up as new).
         let mut remote = self.server.clone();
-        for root in &dev.roots_missing {
+        let waiting_for_a_name = self.mounts_waiting_for_a_name(&dev);
+        for root in dev.roots_missing.iter().chain(&waiting_for_a_name) {
             if let Some(n) = remote.nodes.get_mut(root) {
                 n.name = format!("~${}", n.name);
             }
@@ -3141,6 +3170,17 @@ impl World {
                 .path(*root)
                 .map(|p| (nfc(&p.join("/")), "mount_root_missing".to_string()))
         }));
+        // And one that waits for a name (`name_clash`, the lead on seed
+        // 46119): kept on Hearth as it is, the same way.
+        blocked.extend(
+            self.mounts_waiting_for_a_name(dev)
+                .into_iter()
+                .filter_map(|root| {
+                    self.server
+                        .path(root)
+                        .map(|p| (nfc(&p.join("/")), "name_clash".to_string()))
+                }),
+        );
         // A folder of the person's shut out at a mount's place (the
         // lead's ruling `mount_place_taken`) stays local as a folder
         // Hearth refused does: what the person moves into it waits with
@@ -3230,15 +3270,41 @@ impl World {
                     .into_iter()
                     .collect();
                 // (A departed share's folder holds back only an item of
-                // home on the disk inside it, by its synced row: what the
-                // share's return brings is R6's, not this.)
-                let none = Vec::new();
+                // home on the disk inside it, by its synced row, and what
+                // Hearth has below such an item that the round would put
+                // in there: Hearth's old place, with all below it, is left
+                // as it is and not downloaded, the folder's one listing
+                // covering it (the lead's principle on seeds 29999 and
+                // 5539; seed 46812: a file the web copied into Hearth's
+                // `d2`, which waits in `Team (2)`, was written into the
+                // departed folder). What the share's return brings is
+                // R6's, not this.)
+                // (By Hearth's tree: an ancestor of the item there is an
+                // item of home that waits on the disk inside the folder.)
+                let mut arriving: Vec<String> = Vec::new();
+                if self
+                    .server
+                    .path(id)
+                    .is_some_and(|p| !is_within(&nfc(&p.join("/")), b))
+                {
+                    let mut up = self.server.get(id).map(|n| n.parent);
+                    while let Some(a) = up.filter(|a| *a != ROOT) {
+                        if let Some(p) = dev.tree.path(a).map(|p| nfc(&p.join("/")))
+                            && dev.base.has(a)
+                            && is_within(&p, b)
+                        {
+                            arriving.push(p);
+                            break;
+                        }
+                        up = self.server.get(a).map(|n| n.parent);
+                    }
+                }
                 let candidates = match r.as_str() {
                     "denied" => &local_paths,
                     "in_use" => &here,
                     "no_longer_shared" if dev.base.has(id) => &here,
-                    "no_longer_shared" => &none,
-                    "mount_root_missing" => &hearth_paths,
+                    "no_longer_shared" => &arriving,
+                    "mount_root_missing" | "name_clash" => &hearth_paths,
                     _ => &paths,
                 };
                 // (The waiting end holds what the disk has in it now: an
@@ -3267,12 +3333,13 @@ impl World {
                 None => s.server.nodes.remove(&id),
             };
             // An item of the device's whose entry Hearth moved into a mount
-            // whose folder the person removed is, to this device, gone
-            // from Hearth (the merge saw it so): what the merge made of it
-            // on the disk stands, and Hearth keeps the entry (seeds 4127,
-            // 5061, 9157, 9276: kept at its old place, it was neither on
-            // Hearth there nor listed).
-            let moved_into_missing = reason == "mount_root_missing"
+            // whose folder the person removed, or into one that waits for
+            // a name (seed 46119), is, to this device, gone from Hearth
+            // (the merge saw it so): what the merge made of it on the disk
+            // stands, an unsent edit going up as new, and Hearth keeps the
+            // entry (seeds 4127, 5061, 9157, 9276: kept at its old place,
+            // it was neither on Hearth there nor listed).
+            let moved_into_missing = matches!(reason.as_str(), "mount_root_missing" | "name_clash")
                 && dev
                     .tree
                     .path(id)
@@ -3297,7 +3364,11 @@ impl World {
             // listings of their own: `held_whole`, for the merge's.)
             if matches!(
                 reason.as_str(),
-                "e2ee_required" | "mount_place_taken" | "no_longer_shared" | "mount_root_missing"
+                "e2ee_required"
+                    | "mount_place_taken"
+                    | "no_longer_shared"
+                    | "mount_root_missing"
+                    | "name_clash"
             ) {
                 held_whole.insert(id);
             }
@@ -3335,7 +3406,7 @@ impl World {
             // (A folder refused `e2ee_required`, or shut out at a mount's
             // place, is listed once, as the folder; what is in it is held
             // by that listing: the lead.)
-            if reason == "mount_root_missing" {
+            if matches!(reason.as_str(), "mount_root_missing" | "name_clash") {
                 // (Listed once, on Hearth's side, as the mount's root;
                 // the device has no item of its own for it.)
                 if let Some(h) = &hearth
@@ -4774,18 +4845,33 @@ impl World {
             .path(node)
             .or_else(|| dev.base.path(id))
             .map(|p| p.join("/"));
+        let mount = row.and_then(|r| self.mount_at(&nfc(&r)));
         let trashed_without_versions = !self.server.has(id)
             && self.kept.get(&id).is_some_and(|k| !k.is_empty())
-            && row
-                .and_then(|r| self.mount_at(&nfc(&r)))
-                .is_some_and(|m| m.trash && !m.versions);
+            && mount.is_some_and(|m| m.trash && !m.versions);
         if trashed_without_versions && self.server.to_paths().holds(h) {
             return false;
         }
-        // By the record, never by a mount's flag: the file may have been
-        // replaced on a mount without versions and moved to one with them
-        // since (seed 5373).
-        !(replace && self.backend_replaced.contains(&(id, h.clone())))
+        // R52's accepted risk, by the record and not by a mount's flag
+        // alone: a content changed behind Hearth's back while the file was
+        // on a mount with versions (the file may have been replaced on a
+        // mount without versions and moved to one with them since: seed
+        // 5373, which has no record). But a replace on a mount without
+        // versions goes to the computer's trash whatever came before
+        // (sync.md 3.7; seed 48046: changed behind Hearth's back in home,
+        // then moved by the web into `Team (2)`, which keeps no versions,
+        // and replaced there with nothing kept).
+        // (The mount is where Hearth has the file now, which the replace
+        // downloads; the device's row may still be at its old place.)
+        let replaced_where_versions_are_kept = self
+            .server
+            .path(id)
+            .map(|p| p.join("/"))
+            .map_or(mount, |p| self.mount_at(&nfc(&p)))
+            .is_none_or(|m| m.versions);
+        !(replace
+            && replaced_where_versions_are_kept
+            && self.backend_replaced.contains(&(id, h.clone())))
     }
 
     /// sync.md 3.7 and R52: where the computer has no trash for the root
