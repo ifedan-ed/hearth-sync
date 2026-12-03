@@ -3940,8 +3940,25 @@ impl World {
                 .zip(s.device.get(id))
                 .filter(|(on_hearth, on_disk)| on_hearth.kind.same_content(&on_disk.kind))
                 .map(|(on_hearth, _)| on_hearth.kind.clone());
+            // Synced under the name it keeps here, unless that place on
+            // Hearth is another entry's once the round is done: the synced
+            // tree is by Hearth's paths, and a row there would stand for
+            // that entry. Then it is synced at its own place on Hearth,
+            // which the pair names as well (the merge's rule of seed 39393,
+            // `settled_base`, for an item this stand-in makes keep its name
+            // after the merge: seed 23582, a rotation of three names on
+            // APFS with one of them refused; `hold_back` put the entry the
+            // device's name points at back there, the row met that entry's
+            // row and was dropped, and the item went up again as new).
+            let place_is_anothers = s.server.nodes.iter().any(|(other, n)| {
+                *other != id && n.parent == here.parent && n.name == nfc(&here.name)
+            });
+            let (row_parent, row_name) = match s.server.get(id) {
+                Some(there) if place_is_anothers => (there.parent, there.name.clone()),
+                _ => (here.parent, nfc(&here.name)),
+            };
             match (agreed, dev.base.get(id)) {
-                (Some(kind), _) => s.base.insert(id, here.parent, &nfc(&here.name), kind),
+                (Some(kind), _) => s.base.insert(id, row_parent, &row_name, kind),
                 (None, Some(old)) => {
                     s.base.nodes.insert(id, old.clone());
                 }

@@ -628,7 +628,10 @@ fn elapsed(s: &Snapshot, device: &str) -> (bool, i64) {
 /// with no outside event between the pause and the end of its approval
 /// must name at least one mount and side so read (by the model's own
 /// counts also where the trace gives its crossings: a runner's items are
-/// not taken on trust); a pause not due is a finding. A confirmation where no pause stands is a no-op: it
+/// not taken on trust); a pause not due is a finding, and so is a pause
+/// whose crossings name a mount and side where the model's own count
+/// holds nothing (the lead's addition to MR2: a confirmation must not
+/// restart a window the engine had no reason to name). A confirmation where no pause stands is a no-op: it
 /// restarts no count (the lead's ruling on R1's window). (Not judged where an outside event came between, another
 /// device's write among them: the plan the device paused on may then be
 /// gone.)
@@ -883,12 +886,18 @@ impl Approval {
         device: &str,
         cfg: &CheckConfig,
     ) -> BTreeSet<(&'static str, String)> {
-        let mut total = self.counted_before.clone();
-        add_counts(&mut total, &self.approved);
-        past_thresholds(trace.before(self.at), device, &total, cfg)
+        past_thresholds(trace.before(self.at), device, &self.total(), cfg)
             .into_iter()
             .map(|(side, mount, _, _)| (side, mount))
             .collect()
+    }
+
+    /// The model's own count of what the pause asked about: the count
+    /// before the confirmation with the approved plan's files.
+    fn total(&self) -> Counted {
+        let mut total = self.counted_before.clone();
+        add_counts(&mut total, &self.approved);
+        total
     }
 }
 
@@ -1029,6 +1038,32 @@ impl Guard {
                 "a pause only before deleting or overwriting more than the guard lets go unasked (3.11)".into(),
                 "paused, and the count with what the confirmation let go stayed under that".into(),
             ));
+        }
+        // The lead's addition to MR2: a confirmation must not restart a
+        // window the engine had no reason to name. A pause that names a
+        // (side, mount) where the model's own count shows nothing counted,
+        // neither before the confirmation nor in the plan it let through,
+        // is reported (judged, like the due-ness above, only where no
+        // outside event came between: the plan may then be gone).
+        if approval.owed
+            && let Some(given) = &approval.given
+        {
+            let total = approval.total();
+            for (side, mount) in given {
+                let counted = total
+                    .get(&(*side, mount.clone()))
+                    .is_some_and(|files| !files.is_empty());
+                if !counted {
+                    out.push(violation(
+                        Guarantee::MassChange,
+                        approval.at,
+                        Some(device),
+                        Some(mount),
+                        "a pause names only the mounts and sides whose files it counted (3.11, MR2)".into(),
+                        format!("the pause named {side} of this mount, where nothing was counted"),
+                    ));
+                }
+            }
         }
         self.counted = approval.counted_before;
         for key in &named {

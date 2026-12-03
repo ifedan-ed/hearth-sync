@@ -2,6 +2,43 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-03: seed 23582 and the lead's addition to MR2 (sync-model, branch model-fix, not merged, in progress: the whole proof to run on this head)
+
+Continued from 6bc709f (model code as at 054f9a9). Built against the same
+plan and contract (Hearth 904d7d83, through (s)); `CONTRACT` is not moved
+here.
+
+| Seed | Fault | Fix |
+| --- | --- | --- |
+| 23582 (proof on 054f9a9, span 22000) | stand-in (`keep_places_of_holders`) | a row of an item made to keep its name after the merge is synced at its own Hearth place where the name it keeps here is another entry's once the round is done (seed 39393's rule, now also after `hold_back`); 39393's and 36407's fixes stand |
+| MR2's addition (the lead) | checker (`check/guard.rs`) | a pause whose crossings name a (side, mount) where the model's own count (before the confirmation, with the plan it let through) holds nothing is reported, where the pause is owed its due |
+
+Seed 23582's cause: the merge (correctly, on its own inputs) moved Lap's
+`n1` (entry 1) to `n3` and undid the other two moves; the stand-in's
+`hold_back` then held back both items at the refused `n3`, putting entry
+1 back at `n1` on Hearth, and `keep_places_of_holders` made entry 8 keep
+its device name `n1` and wrote its synced row there. Two rows met at
+`n1`, and the one-row-per-path rule of seed 36407 dropped entry 8's, so
+after Desk's delete of `n1` the file went up again as new. Regressions
+`seed_23582_a_row_kept_under_a_name_hearth_gives_another_is_at_hearths_place`
+and its companion (under a name free on Hearth the row stays under the
+device's name); unit test
+`check::tests::mr2_a_pause_that_names_an_empty_window_is_reported`.
+
+For the simulator (docs/model-needs.md): a pause's `pause_crossings`
+must name only (side, mount) windows whose files it counted; one the
+model's own count shows empty is a `MassChange` finding at the
+confirmation. No trace format change.
+
+The previous driver (`.scratch/runs24`, on 054f9a9, kept job proof15a)
+goes on with spans 24000 to 52000 and the determinism pairs; span 24000
+was clean. The whole proof on this round's head then runs by
+`.scratch/runs25/proof.sh <head>`: it waits for that driver to end,
+drops proof15a, removes the worktree model-fix-proof15, and runs seeds 0
+to 53999 one span at a time in one kept Dell job (proof16a, worktree
+model-fix-proof16), then the determinism pairs 0, 17000 and 52000;
+results in `.scratch/runs25/done.txt`.
+
 ## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: the whole proof running)
 
 Continued from 98177ec. Built against the same plan and contract (Hearth

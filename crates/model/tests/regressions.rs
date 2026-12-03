@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 use common::{Mutant, run};
 use hearth_sync_model::check::{CheckConfig, Guarantee, Violation, check_trace};
 use hearth_sync_model::scenario::Scenario;
-use hearth_sync_model::trace::{Event, ListedAt, Shared, Snapshot, Trace};
+use hearth_sync_model::trace::{EngineAction, Event, ListedAt, Shared, Snapshot, Trace};
 use hearth_sync_model::tree::{Kind, PathTree};
 
 /// The scenario of a regression: `header` holds its device and mount
@@ -15629,4 +15629,101 @@ fn seed_36603_companion_a_folder_moved_after_the_return_is_not_departed() {
         "{}",
         all_found(&wrong)
     );
+}
+
+/// Seed 23582 (I9; a stand-in fault, `keep_places_of_holders`). On Lap
+/// (APFS), offline, the person rotated `n1` (`c2`), `f6.txt` (`c3`, which
+/// the web renamed `F6.TXT`) and `n3` (`c4`, refused `scan_unavailable`)
+/// through `n5`. The refusal held back both items at `n3`, so Lap's `n1`
+/// (entry 8's file) kept its name, pointing at Hearth's `F6.TXT`, while
+/// Hearth's `n1` stayed entry 1's. Its synced row was put under the name
+/// it keeps here, `n1`: it met entry 1's row there and was dropped, and
+/// once Desk deleted `n1` the file went up again as new, `c3` twice. Such
+/// a row is synced at Hearth's place, as the merge's rule of seed 39393
+/// has it.
+const SEED_23582: &str = r#"hearth-sync-scenario 2
+seed 23582
+device "Lap" apfs -18000
+device "Desk" ext4 +3600
+---
+web create "n1" c2
+web create "f6.txt" c3
+web create "n3" c4
+fault "Lap" offline
+web rename "f6.txt" "F6.TXT"
+admin refuse "n3" scan_unavailable
+"Lap" rename "n1" "n5"
+"Lap" rename "F6.TXT" "n1"
+"Lap" rename "n3" "F6.TXT"
+"Lap" rename "n5" "n3"
+fault "Lap" online
+"Desk" delete "n1"
+settle
+"#;
+
+/// The path of the row Lap's first commit after step `from` gives the
+/// entry `entry`, if it gives it one.
+fn lap_row_of(t: &Trace, entry: u64, from: usize) -> Option<String> {
+    let commit = t.steps.iter().skip(from).find(|s| {
+        matches!(&s.event, Event::Engine { device, action: EngineAction::Note(what) }
+            if device == "Lap" && what == "commit")
+    })?;
+    let synced = &commit.after.devices["Lap"].synced;
+    synced
+        .entries
+        .keys()
+        .find(|p| synced.id_at(p) == Some(entry))
+        .cloned()
+}
+
+/// The step at which Lap comes online, and the entry Hearth then has at
+/// `F6.TXT`.
+fn lap_online_and_f6(t: &Trace) -> (usize, u64) {
+    let online = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Fault { device, .. } if device == "Lap")
+                && s.after.devices["Lap"].online
+        })
+        .expect("Lap comes online");
+    let entry = t.steps[online]
+        .after
+        .server
+        .tree
+        .id_at("F6.TXT")
+        .expect("Hearth's F6.TXT");
+    (online, entry)
+}
+
+#[test]
+fn seed_23582_a_row_kept_under_a_name_hearth_gives_another_is_at_hearths_place() {
+    passes_text(SEED_23582);
+    let sc = Scenario::parse(SEED_23582).expect("the scenario");
+    let t = run(&sc, Mutant::None);
+    let (online, entry) = lap_online_and_f6(&t);
+    assert_eq!(lap_row_of(&t, entry, online).as_deref(), Some("F6.TXT"));
+}
+
+/// The rule's other half: where the name the item keeps here is free on
+/// Hearth, its row is under that name (Lap renames the file to `n9`).
+#[test]
+fn seed_23582_companion_a_row_kept_under_a_free_name_stays_there() {
+    let text = SEED_23582.replace(
+        "\"Lap\" rename \"F6.TXT\" \"n1\"\n",
+        "\"Lap\" rename \"F6.TXT\" \"n9\"\n",
+    );
+    assert_ne!(text, SEED_23582);
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let (online, entry) = lap_online_and_f6(&t);
+    let pair = ListedAt::Device("n9".into());
+    assert!(
+        t.steps.iter().skip(online).any(|s| {
+            s.after.devices["Lap"].listed.get(&pair).map(String::as_str)
+                == Some("other_name:F6.TXT")
+        }),
+        "the pair is listed"
+    );
+    assert_eq!(lap_row_of(&t, entry, online).as_deref(), Some("n9"));
 }

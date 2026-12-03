@@ -3382,3 +3382,20 @@ fn mr2_a_confirmation_restarts_the_crossings_its_pause_named() {
         found(&other, Guarantee::MassChange)
     );
 }
+
+/// The lead's addition to MR2: a pause that names a (side, mount) window
+/// where the model's own count holds nothing is reported, since its
+/// confirmation would restart a window the engine had no reason to name.
+/// Naming Hearth's side of home and of `Team` (no delete there): `Team`
+/// is reported; naming Hearth's side of home alone (the first test above):
+/// nothing.
+#[test]
+fn mr2_a_pause_that_names_an_empty_window_is_reported() {
+    let mut team = home_crossing("hearth", 1);
+    team.mount = "Team".into();
+    let t = sixty_home_deletes(&paused_with(45, vec![home_crossing("hearth", 51), team]));
+    let found = found(&t, Guarantee::MassChange);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].found.contains("nothing was counted"), "{found:?}");
+    assert_eq!(found[0].path.as_deref(), Some("Team"), "{found:?}");
+}

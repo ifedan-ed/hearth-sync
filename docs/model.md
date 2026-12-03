@@ -1233,10 +1233,12 @@ nothing counted, report it. A confirmation must not restart a window the
 engine had no reason to name."
 
 Built: the first part (`end_approval`: `due` from `Approval::named`, the
-restart from `Approval::given`). Open: the addition, a finding for a
-named (side, mount) whose count the model shows empty, with its test; it
-waits for the round after the proof on 4901640, so that the proof judges
-one head.
+restart from `Approval::given`), and the addition (2026-12-03): where the
+trace gives the crossings, each named (side, mount) whose count the model
+shows empty (`Approval::total`: the count before the confirmation with
+the plan it let through) is a finding at the confirmation, judged where
+the pause is owed its due (no outside event between). Unit test
+`check::tests::mr2_a_pause_that_names_an_empty_window_is_reported`.
 
 ### R1's window and an idle confirm (2026-12-02)
 
@@ -1395,6 +1397,18 @@ server was overloaded; 0 to 6000, 10000 and 12000 clean):
 - A move into a probe B waiting mount folder waits with it in the
   settled outcome too: an edit made there stays unsent, and Hearth keeps
   the old content (seed 14152; `local_folders_held`).
+
+From the proof on 054f9a9, each with its regression:
+
+- A row of an item the stand-in makes keep its name on the device after
+  the merge (`keep_places_of_holders`) is synced at its own place on
+  Hearth where the name it keeps here is another entry's once the round
+  is done, as the merge's rule of seed 39393 has it (seed 23582: a
+  rotation of three names on APFS, one of them refused; `hold_back`
+  put back the entry the device's name points at, the two rows met, the
+  one-row-per-path rule of seed 36407 dropped the item's, and the file
+  went up again as new). The companion: under a name free on Hearth the
+  row stays under the device's name.
 
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 
