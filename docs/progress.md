@@ -2,7 +2,7 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: the proof on 4901640 running)
+## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: the whole proof running)
 
 Continued from 98177ec. Built against the same plan and contract (Hearth
 904d7d83, through (s)); `CONTRACT` is not moved here. Each fix at the
@@ -33,13 +33,21 @@ readings; docs/model-needs.md says what a runner must do.
 | MR-retype-spelling (the simulator) | model (`apply_act`) | a retype takes the act's spelling |
 | MR2 (the simulator's quick seed 20619) | both, the lead's ruling | the trace carries the pause's crossings (`DeviceView::pause_crossings`); a confirmation restarts exactly those counts; the stand-in fills them; due-ness stays the model's own count's |
 | R1's window (the lead's ruling) | none (already so) | an idle confirm is a no-op: unit test |
+| 7119 (proof on 4901640) | stand-in, by the lead's ruling | the web refuses a delete or retype of a mount's top |
+| 7525 | both | a removed mount folder leaves no departed folder |
+| 4127, 5061 | stand-in | a file moved into a removed mount leaves the device |
+| 4783 | checker (`outcome`) | a rename through an ignored name unseen is a move |
+| 5539 (shrunk again) | stand-in | no `name_clash` in a moved-in folder's old place |
+| 6630 | stand-in and generator | a pause during an approval names its counts too; more confirmation rounds (MR2) |
 
 Proofs this round: on 308eabe stopped after spans 0 and 2000 (nine new
 seeds, all fixed in ee6c7cc); on ee6c7cc stopped for MR2 before any span
-ended; the whole proof on 4901640 is running (`.scratch/runs22/spans.sh`,
+ended; on 4901640 stopped after spans 0 to 6000 (0 and 2000 clean;
+seven seeds, fixed in the next commit); the whole proof on the next head
+is running (`.scratch/runs22/spans.sh`,
 worktree ../hearth-sync-wt/model-fix-proof15, volumes
 hearth-sync-target-model-proof15a and -proof15b, results in
-`.scratch/runs22/done.txt`). Spans 0 and 2000 clean, 40 of 40 cells.
+`.scratch/runs23/done.txt`).
 
 Open: the lead's addition to MR2 (a pause that names a (side, mount)
 whose count the model shows empty is reported), for the round after this

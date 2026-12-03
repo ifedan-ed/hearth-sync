@@ -814,8 +814,24 @@ impl History {
     /// back passes, is none (R16, R21: such a name is never listed, and a
     /// folder the person moved there left sync before the share left; seed
     /// 52979, the fourth review's finding 2): the walk stops there.
+    ///
+    /// A mount whose folder this device's person removed (the lead's
+    /// `mount_root_missing`) left none behind here: what the person made
+    /// at its place is theirs (seed 7525).
     #[must_use]
     pub fn departed_folder(
+        &self,
+        device: &str,
+        path: &str,
+        server: &ServerView,
+        volume: Volume,
+    ) -> Option<String> {
+        self.departed_folder_by_place(device, path, server, volume)
+            .filter(|id| !self.root_missing(device, id))
+    }
+
+    /// [`History::departed_folder`], by places alone.
+    fn departed_folder_by_place(
         &self,
         device: &str,
         path: &str,

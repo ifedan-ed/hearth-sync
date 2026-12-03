@@ -1194,6 +1194,19 @@ another name"), trashed, and reported without the trash; the companion
 is E61's exception (seed 7122's shape with a current file of the
 device's content: no trash, nothing reported).
 
+### The web and a mount's top (2026-12-03; seed 7119)
+
+The lead: "A web delete or retype of a mount's top is refused and
+changes nothing, as contract 5.2 says (403 mount_root: a mount's root
+entry cannot be moved, renamed, deleted or replaced). The only exception
+is a web rename of the top, which contract (o) reads as the mount's
+move. A share leaving is its own act (admin share-leave), never a
+delete." Built in the stand-in's simulated web (`web_act`: such an act
+is not carried out, `applied: false`). Regression
+`seed_7119_a_web_retype_of_a_mounts_top_is_refused` (Hearth's root
+stays; Lap's delete of its folder is listed `mount_root_missing` and
+nothing is sent).
+
 ### A pause's crossings decide only what restarts (2026-12-03; MR2)
 
 The lead: "Whether a pause was due is judged only by the model's own
@@ -1337,6 +1350,26 @@ each with its regression:
   Hearth (seeds 395, 3350: a stand-in fault).
 - A retype takes the person's spelling, as the disk reads it (the
   simulator's MR-retype-spelling; `apply_act`), with its companion.
+
+From the proof on 4901640 (stopped after spans 0 to 6000), each with its
+regression:
+
+- A mount whose folder the person removed leaves no departed folder (R6)
+  on that device: the folder they made at its place is theirs and, with
+  the mount gone, an ordinary home item (seed 7525; `History::departed_folder`
+  and the stand-in's `share_left_on`).
+- A file the web moves into a mount whose folder the person removed
+  leaves the device, as a file moved out of what it syncs (seeds 4127,
+  5061: a stand-in fault).
+- A rename out of a name outside sync is a creation only where the synced
+  file itself was not renamed through it unseen (seed 4783: seed 41927's
+  rule counted a version too many).
+- No `name_clash` in the old place of a folder moved into a folder held
+  whole (the shrunk seed 5539 again; `keep_places_of_holders`).
+- A pause shown while an approval runs names the running approval's
+  counts too, and the generator confirms for each side of each mount as
+  well: with MR2 a confirmed plan may pause again on another side (seed
+  6630; the generator's invariant says so).
 
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 

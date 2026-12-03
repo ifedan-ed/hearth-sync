@@ -1146,6 +1146,15 @@ impl World {
         {
             return false;
         }
+        // The lead's ruling on seed 7119 (2026-12-03): a web delete or
+        // retype of a mount's top is refused and changes nothing, as the
+        // contract says of the sync API (5.2, 403 `mount_root`); only the
+        // web's rename of it is the mount's move (contract (o)).
+        if let Act::Delete { path } | Act::Retype { path, .. } = act
+            && self.mounts.iter().any(|m| m.present && m.path == nfc(path))
+        {
+            return false;
+        }
         let before = self.server.clone();
         let applied = self.hearth_act(act);
         if applied {
@@ -1432,10 +1441,18 @@ impl World {
         // arrived at `Team (2)`, where the departed `Team (2)`'s folder
         // stood; at `Team`'s own leaving that folder was taken for its, and
         // at `Team`'s return it was synced with `Team` and uploaded).
+        // Nor, where the person removed this mount's folder (the lead's
+        // `mount_root_missing`), the folder they made at its place since:
+        // it is theirs, and with the mount gone it is an ordinary home
+        // item (seed 7525: it was shut out as the departed share's, and
+        // the file in it was lost to sync).
         let departed = &d.departed;
+        let removed = d.roots_missing.contains(&root);
         let folder = disk.and_then(|t| {
             if t.has(root) {
                 Some(root)
+            } else if removed {
+                None
             } else {
                 folder_at_place(t, path).filter(|f| !departed.contains_key(f))
             }
@@ -2268,6 +2285,15 @@ impl World {
                         up = tree.get(at).map(|n| n.parent);
                     }
                 }
+                // (By Hearth's paths as well: what Hearth has at or below
+                // the old place of a folder held whole, though the merge
+                // made it a node of its own; the shrunk seed 5539 of the
+                // proof on 4901640.)
+                covered |= matches!(&at, ListedAt::Hearth(h) if held_whole.iter().any(|held| {
+                    self.server
+                        .path(*held)
+                        .is_some_and(|p| is_within(&nfc(h), &nfc(&p.join("/"))))
+                }));
                 if covered {
                     continue;
                 }
@@ -3224,6 +3250,27 @@ impl World {
                 Some(n) => s.server.nodes.insert(id, n.clone()),
                 None => s.server.nodes.remove(&id),
             };
+            // A file of the device's whose entry Hearth moved into a mount
+            // whose folder the person removed leaves this device as a file
+            // moved out of what it syncs does: the mount is not synced here
+            // (the lead's `mount_root_missing`), and Hearth's entry keeps
+            // the content (seeds 4127, 5061: kept at its old place, it was
+            // neither on Hearth there nor listed).
+            let moved_into_missing = reason == "mount_root_missing"
+                && dev.tree.get(id).is_some_and(|n| !n.kind.is_folder())
+                && dev
+                    .tree
+                    .path(id)
+                    .is_some_and(|p| !is_within(&nfc(&p.join("/")), root))
+                && self
+                    .server
+                    .path(id)
+                    .is_some_and(|p| is_within(&nfc(&p.join("/")), root));
+            if moved_into_missing {
+                s.device.nodes.remove(&id);
+                s.base.nodes.remove(&id);
+                continue;
+            }
             match dev.tree.get(id) {
                 Some(n) => s.device.nodes.insert(id, n.clone()),
                 None => s.device.nodes.remove(&id),
@@ -3339,6 +3386,30 @@ impl World {
                 && reason.starts_with("refused:")
             {
                 listed.insert(ListedAt::Device(d.clone()), reason.clone());
+            }
+        }
+        // What a synced item moved into a folder held whole left on
+        // Hearth, its old place and all below it, is listed nothing of its
+        // own: the folder's one listing covers it (the lead's ruling on
+        // seed 5539; its shrunk form again: a `name_clash` the merge made
+        // inside Hearth's old place stayed listed).
+        for (id, root, reason) in &blocked_why {
+            if !matches!(
+                reason.as_str(),
+                "e2ee_required" | "mount_place_taken" | "no_longer_shared"
+            ) {
+                continue;
+            }
+            let moved_in = [dev.tree.path(*id), s.device.path(*id)]
+                .into_iter()
+                .flatten()
+                .any(|p| is_within(&nfc(&p.join("/")), root));
+            let Some(old) = s.server.path(*id).map(|p| nfc(&p.join("/"))) else {
+                continue;
+            };
+            if moved_in && !is_within(&old, root) {
+                listed
+                    .retain(|at, _| !matches!(at, ListedAt::Hearth(h) if is_within(&nfc(h), &old)));
             }
         }
         // Nor a conflict copy of a kept-back item: the item's conflict is
@@ -3806,9 +3877,18 @@ impl World {
                 // (Where it would land in a folder refused `e2ee_required`,
                 // it waits with that folder, covered by its one listing:
                 // R-E2EE-MOVE; seed 3272, second shape.)
+                // (So in any folder held whole, by the lead's principle
+                // of 2026-12-02: one at a mount's place too; the shrunk
+                // seed 5539 of the proof on 4901640.)
                 let in_refused = s.device.path(id).is_some_and(|p| {
                     let p = nfc(&p.join("/"));
                     dev.e2ee_refused.iter().any(|f| is_within(&p, f))
+                        || listed.iter().any(|(at, why)| {
+                            matches!(at, ListedAt::Device(f)
+                                if matches!(why.as_str(), "e2ee_required" | "mount_place_taken" | "no_longer_shared")
+                                    && *f != p
+                                    && is_within(&p, &nfc(f)))
+                        })
                 });
                 // Not here yet: it stays on Hearth, with all it holds.
                 for gone in s.device.subtree(id) {
@@ -4119,9 +4199,23 @@ impl World {
         let without = approval.standing(&named, &none, &none);
         let with = approval.standing(&named, approved, afresh);
         // Only a count the plan adds to can be what this plan crosses.
-        self.past_thresholds(&dev.base, &with)
+        let crossing: Vec<(bool, String)> = self
+            .past_thresholds(&dev.base, &with)
             .into_iter()
             .filter(|key| mass_len(&with, key) > mass_len(&without, key))
+            .collect();
+        // A pause shown while an approval runs asks about the whole plan
+        // left: it names the counts the running approval named as well,
+        // whose approved items are still part of it (seed 6630 of the
+        // proof on 4901640: each pause named one side, its confirmation
+        // restarted that side only, and the other side's approved items
+        // took it past the line again, pause after pause).
+        if crossing.is_empty() {
+            return MassCounts::new();
+        }
+        crossing
+            .into_iter()
+            .chain(named)
             .map(|key| {
                 let items = with.get(&key).cloned().unwrap_or_default();
                 (key, items)

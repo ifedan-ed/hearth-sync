@@ -1491,10 +1491,27 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             m.iter().any(|(p, made)| made == h && is_within(p, &from_n))
                         })
                     };
+                    // (Nor the synced file itself, renamed through the
+                    // name outside sync while its engine saw neither step:
+                    // its row still names the content, and the disk holds
+                    // it at the row's place no more. The engine finds a
+                    // move, as it is; seed 4783: Desk, offline, renamed
+                    // `n1` to `.~lock.report.odt#` and on to `n3`.)
+                    let a_move_unseen = |h: &Hash| {
+                        was.synced.entries.iter().any(|(row, k)| {
+                            k.hash() == Some(h)
+                                && !was
+                                    .tree
+                                    .entries
+                                    .iter()
+                                    .any(|(q, kk)| nfc_path(q) == *row && kk.hash() == Some(h))
+                        })
+                    };
                     for (q, k) in &dv.tree.entries {
                         if let Some(h) = k.hash()
                             && is_within(&nfc_path(q), &to_n)
                             && !made_under_it(h)
+                            && !a_move_unseen(h)
                         {
                             *live.entry(h.clone()).or_insert(0) += 1;
                         }

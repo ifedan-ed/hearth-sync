@@ -13501,6 +13501,242 @@ fn seeds_395_3350_a_newcomer_at_a_waiting_mount_folder_waits() {
     }
 }
 
+/// Seeds 4127 and 5061 of the proof on 4901640 (I8; a stand-in fault).
+/// The person deleted a mount's folder (`mount_root_missing`), and the
+/// web moved a home file into that mount. The mount is not synced here,
+/// so the device's copy leaves as a file moved out of what it syncs does
+/// (Hearth's entry keeps the content); the stand-in kept it, neither on
+/// Hearth at its path nor listed.
+const SEED_4127: &str = r#"hearth-sync-scenario 2
+seed 4127
+device "Lap" ext4 +46800
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "n1" c5
+"Lap" delete "Club"
+web rename "n1" "Club/n3"
+settle
+"#;
+
+const SEED_5061: &str = r#"hearth-sync-scenario 2
+seed 5061
+device "Lap" fat +46800
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=share
+---
+web create "n1" c2
+web mkdir "d11"
+web create "d11/n3" c11
+web create "d11/n4" c19
+web create "d11/n5" c20
+web create "d11/n6" c21
+web create "d11/n7" c22
+web create "d11/n8" c23
+web create "d11/n9" c24
+web create "d11/n10" c25
+web create "d11/n11" c26
+web create "d11/n12" c27
+web create "d11/n13" c28
+web create "d11/n14" c29
+web create "d11/n15" c30
+web create "d11/n16" c31
+web create "d11/n17" c32
+web create "d11/n18" c33
+web create "d11/n19" c34
+web create "d11/n20" c35
+web create "d11/n21" c36
+web create "d11/n22" c37
+web create "d11/n23" c38
+web create "d11/n24" c39
+web create "d11/n25" c40
+web create "d11/n26" c41
+web create "d11/n27" c42
+web create "d11/n28" c43
+web create "d11/n29" c44
+web create "d11/n30" c45
+web create "d11/n31" c46
+web create "d11/n32" c47
+web create "d11/n33" c48
+web create "d11/n34" c49
+web create "d11/n35" c50
+web create "d11/n36" c51
+web create "d11/n37" c52
+web create "d11/n38" c53
+web create "d11/n39" c54
+web create "d11/n40" c55
+web create "d11/n41" c56
+web create "d11/n42" c57
+web create "d11/n43" c58
+web create "d11/n44" c59
+web create "d11/n45" c60
+web create "d11/n46" c61
+web create "d11/n47" c62
+web create "d11/n48" c63
+web create "d11/n49" c64
+web create "d11/n50" c65
+web create "d11/n51" c66
+web create "d11/n52" c67
+web create "d11/n53" c68
+"Lap" delete "d11"
+web rename "n1" "Team/n55"
+"Lap" delete "Team"
+confirm "Lap"
+settle
+"#;
+
+#[test]
+fn seeds_4127_5061_a_file_moved_into_a_removed_mount_leaves_the_device() {
+    for text in [SEED_4127, SEED_5061] {
+        passes_text(text);
+    }
+}
+
+/// Seed 4783 of the proof on 4901640 (I1; a checker fault in `outcome`).
+/// Offline, Desk renamed its synced `n1` to `.~lock.report.odt#` and on to
+/// `n3`, while Phone edited `n1`. The engine sees one move, not a delete
+/// and a creation; seed 41927's rule counted a second version of `c8`,
+/// which Phone's edit then left nowhere. A rename out of a name outside
+/// sync is a creation only where the synced file itself is not what was
+/// renamed through it unseen.
+const SEED_4783: &str = r#"hearth-sync-scenario 2
+seed 4783
+device "Lap" ext4 +0
+device "Desk" ext4 -18000
+device "Phone-1" apfs +3600
+---
+"Lap" create "n1" c8
+fault "Desk" offline
+"Phone-1" edit "n1" c11
+"Desk" rename "n1" ".~lock.report.odt#"
+"Desk" rename ".~lock.report.odt#" "n3"
+settle
+"#;
+
+#[test]
+fn seed_4783_a_rename_through_an_ignored_name_unseen_is_a_move() {
+    passes_text(SEED_4783);
+}
+
+/// The shrunk seed 5539 of the proof on 4901640 (I10; a stand-in fault, by
+/// the lead's ruling on seed 5539): the device's own `Σοφίας` and the web's
+/// `σοφίασ` clash on FAT; then `d1` is moved into the person's folder at
+/// `Team`'s place. Hearth's old place is covered by that folder's one
+/// listing: the `name_clash` the stand-in still made there for `σοφίασ`
+/// (`keep_places_of_holders`) is untrue.
+const SEED_5539_SHRUNK: &str = r#"hearth-sync-scenario 2
+seed 5539
+device "My:PC|with a name over thirty characters" fat +3600
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web mkdir "d1"
+"My:PC|with a name over thirty characters" create "d1/\u{3a3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c2}" c10
+web create "d1/\u{3c3}\u{3bf}\u{3c6}\u{3af}\u{3b1}\u{3c3}" c11
+"My:PC|with a name over thirty characters" delete "Team"
+"My:PC|with a name over thirty characters" mkdir "Team"
+"My:PC|with a name over thirty characters" rename "d1" "Team/d14"
+settle
+"#;
+
+#[test]
+fn seed_5539_shrunk_no_name_clash_in_a_moved_in_folders_old_place() {
+    passes_text(SEED_5539_SHRUNK);
+}
+
+/// Seed 6630 of the proof on 4901640 (the runner rule, 3.11; the stand-in
+/// and the generator, by the lead's MR2). A pause names exactly its
+/// crossings, and its confirmation restarts only those counts: a confirmed
+/// plan whose approved items take another side past the line pauses once
+/// more, and one device's confirmed plan may pause the other. Three
+/// pauses in a chain on two devices outran the confirmations before the
+/// settle, and a pause shown while an approval ran named only the new
+/// side, so its confirmation left the side the running approval had named
+/// to cross again. The stand-in's pause now names the running approval's
+/// counts as well, and the generator confirms for each side of each mount
+/// too. The whole generated scenario, as the proof runs it.
+#[test]
+fn seed_6630_a_chain_of_pauses_is_answered_before_the_settle() {
+    let sc = hearth_sync_model::generate::generate(
+        6630,
+        &hearth_sync_model::generate::GenConfig::small(),
+    );
+    let t = run(&sc, Mutant::None);
+    let found = check_trace(&t, &CheckConfig::plan_defaults());
+    assert!(found.is_empty(), "{}", all_found(&t));
+}
+
+/// Seed 7525 (I1, I8, I10; the stand-in and the checker). The person
+/// deleted `Team (2)`'s folder (`mount_root_missing`) and made a folder of
+/// their own there with `n2`; the share then left and came back. The
+/// stand-in took the person's folder for the departed share's (R6) and
+/// shut it out, and the checker read it so as well: a mount whose folder
+/// the person removed leaves nothing behind on that device. With the
+/// mount gone the folder is an ordinary home item and goes up; the share
+/// comes back at a numbered place and stays `mount_root_missing`.
+const SEED_7525: &str = r#"hearth-sync-scenario 2
+seed 7525
+device "My:PC|with a name over thirty characters" fat +0
+mount "Team" trash=no versions=no perms=31 at-start=yes kind=team
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+"My:PC|with a name over thirty characters" delete "Team (2)"
+"My:PC|with a name over thirty characters" mkdir "Team (2)"
+"My:PC|with a name over thirty characters" create "Team (2)/n2" c14
+admin share-leave "Team (2)"
+admin share-arrive "Team (2)"
+settle
+"#;
+
+#[test]
+fn seed_7525_a_removed_mount_folder_leaves_no_departed_folder() {
+    passes_text(SEED_7525);
+    let t = run(
+        &Scenario::parse(SEED_7525).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.server.tree.hash_at("Team (2)/n2").map(String::as_str),
+        Some("c14")
+    );
+}
+
+/// Seed 7119 and the lead's ruling on it (2026-12-03): "A web delete or
+/// retype of a mount's top is refused and changes nothing, as contract
+/// 5.2 says (403 `mount_root`)"; only a web rename of the top is the
+/// mount's move (contract (o)). `Team` moved to `n1`; the web's retype of
+/// `n1` is refused, so `n1` stays the mount's root, and Lap's delete of
+/// its folder falls under the ruling on a mount's folder removed on the
+/// device: listed `mount_root_missing`, nothing sent. The stand-in's web
+/// had carried the retype out, and Lap then sent a delete of Hearth's new
+/// file at the mount's place.
+const SEED_7119: &str = r#"hearth-sync-scenario 2
+seed 7119
+device "Lap" ext4 +19800
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=share
+---
+admin mount-move "Team" "n1"
+web retype "n1" c3
+"Lap" delete "n1"
+settle
+"#;
+
+#[test]
+fn seed_7119_a_web_retype_of_a_mounts_top_is_refused() {
+    passes_text(SEED_7119);
+    let t = run(
+        &Scenario::parse(SEED_7119).expect("the scenario"),
+        Mutant::None,
+    );
+    let end = &t.steps.last().expect("steps").after;
+    assert!(end.server.tree.get("n1").is_some_and(Kind::is_folder));
+    assert_eq!(
+        end.devices["Lap"]
+            .listed
+            .get(&ListedAt::Hearth("n1".into()))
+            .map(String::as_str),
+        Some("mount_root_missing")
+    );
+}
+
 /// The simulator's MR-retype-spelling (its quick seed 138): on NTFS, whose
 /// names fold case, Tab's person turns the synced folder `n1` into a file
 /// through the spelling `N1`. The folder is deleted and a file made under
