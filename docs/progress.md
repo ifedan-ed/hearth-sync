@@ -42,17 +42,22 @@ readings; docs/model-needs.md says what a runner must do.
 | 9157, 9276, 14315 (proof on 2380c20) | stand-in | a removed mount has left sync for that device (R21 part 2 by analogy): the merge sees it under an ignored name |
 | 14152 | checker (`outcome`) | a probe B waiting mount folder holds what is moved into it |
 
-Proofs this round: on 308eabe stopped after spans 0 and 2000 (nine new
-seeds, all fixed in ee6c7cc); on ee6c7cc stopped for MR2 before any span
-ended; on 4901640 stopped after spans 0 to 6000 (0 and 2000 clean;
-seven seeds, fixed in 2380c20); on 2380c20 stopped after spans 0 to
-14000 (the lead stopped it: the build server was overloaded; four seeds,
-fixed in the next commit). From then on every cargo command runs on the
-Dell (`the bench runner`), the proof's spans one or two at a time; the
-whole proof on the next head is running there (`.scratch/runs22/spans.sh`,
-worktree ../hearth-sync-wt/model-fix-proof15, volumes
-hearth-sync-target-model-proof15a and -proof15b, results in
-`.scratch/runs23/done.txt`).
+Proofs this round: on 308eabe, ee6c7cc, 4901640 and 2380c20 each
+stopped once it had found seeds (all fixed and in this table). The whole
+proof on 054f9a9 (code as at 4aa4a97: the commits since are docs only)
+runs on the bench machine, one span at a time in the kept target proof15a
+(`the bench runner`; the build server's lane, server-lane.sh, only
+when the bench machine refuses), driven by `.scratch/runs24/resume.sh` and
+`spans4.sh` in this worktree, with the proof worktree
+../hearth-sync-wt/model-fix-proof15 and results in
+`.scratch/runs24/done.txt`. Finished clean (exit 0, 40 of 40 cells):
+spans 0 to 20000. Left: spans 22000 to 52000, then the determinism
+pairs 0, 17000 and 52000 (MODEL_DIGESTS=/dev/stdout, compared from the
+logs). On an all-clean result: the "ready for the delta review" entry,
+then `the bench runner's drop of proof15a`, the proof worktree removed,
+and the lane's volume hearth-sync-target-model-proof15a removed if it
+was made; the earlier volumes hearth-sync-target-model-proof15a/-b on
+the build server are to be removed too.
 
 Open: the lead's addition to MR2 (a pause that names a (side, mount)
 whose count the model shows empty is reported), for the round after this
