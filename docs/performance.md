@@ -6,6 +6,25 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-03: the round after b520032 (core-fix, a089e9d): not measured
+
+The comparison asked for (b520032 against a089e9d, `engine_first_sync`,
+the database on disk, 1,000 and 50 in flight, seven alternating runs, on
+the bench machine through `the bench runner`, each tree its own target) could
+not run: the bench machine's build area was over its disk cap (87 GB of 80, also
+with its caches emptied), and with the bench machine asked for alone the job does
+not fall back to this server, whose load (35 to 73 that evening) would
+not give figures comparable with the bench machine's. The script is
+core24-out/bench.sh; it is to be run when the bench machine has room.
+
+What of this round runs in that benchmark at all, by reading: E68 adds a
+marker read before each folder made on the disk (`MkdirLocal` now needs
+the root check), so a first sync with many folders pays one small read
+per folder; E67's pairing and E64's listing check cost nothing measurable
+on a first sync (no moves, no listings); E70's check is one store read per
+name read again under another file id. The rest runs only on refusals,
+aborts, moves or mounts.
+
 ## 2026-12-01: the delta review of 32cc9dc (core-fix, 42a6c86 against 27a47df)
 
 How: `engine_first_sync` as below (release, the capped container: 4

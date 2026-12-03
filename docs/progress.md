@@ -2,6 +2,173 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-03 (later): ready for the delta review (core-fix, after b520032; code head a089e9d)
+
+Built against the contract at Hearth 904d7d83 (contract (s), the
+`CONTRACT` pin). Every commit after b520032 is for the delta review:
+
+- dc80642, 49b022a, 8ba5f29, eb16a19, 27836a2, aa0c832, 9a9180f,
+  1c82f71, 571ab28: the fifth review answered (H1 to H11), the NTFS
+  ruling, E58 (the entry of 2026-12-02 below).
+- 06996ef, 652eb95, a754a2d, ab5b11e, 74376cd, b0e8897, b144a68, baa8ec9,
+  41f686c: E54 to E61 and E10, contract (s) pinned (the entry of
+  2026-12-03 below).
+- 105496d: E62 (I3), E68 (I6, I1), E67.
+- ae30e59: E69 (I1, the lead's ruling on R52).
+- a90576d: E64 (I10).
+- 1c60a58: E70 (I3) and the lead's ruling on a mount's folder deleted on
+  the device.
+- e57ad18: the lead's ruling on a mount's folder moved or renamed on the
+  device; the ruling on an encrypted top folder at a refused path, checked.
+- a370f1f: formatting, a clippy assert.
+- a089e9d: E74.
+- this commit: progress, performance.
+
+Each fix, at its root (regressions in `tests/e62_e69.rs`; decisions.md
+has each in full):
+
+- E62: an entry with no parent in an answer or refusal is a mount's root
+  and that mount's (`mount_of_answer`); Hearth's 409 `exists` to a creation
+  journalled before the mount was known names the share's root, which was
+  taken in as a home entry with no place and planned for ever. A
+  parentless entry of a mount not yet known is not taken in. Regressions:
+  the journalled creation (no repeat of `make_folder`), and a first sync
+  with no database.
+- E68: `MkdirLocal` waits for the root check, as a download does; a folder
+  made in a replaced root was recorded synced and, the real root back,
+  deleted on Hearth.
+- E67: a file found under a known file id at a new place is that file when
+  its birth time is unchanged (3.4 rule 3, as E36 for folders; for the
+  lead: the plan's text names birth time for folders only); an edit and a
+  rename made unseen, against a web rename, is cell C then upload, not a
+  new file and Hearth's deleted. `held_elsewhere` pairs by the same rule.
+  The reuse half has its regression (a new birth time on a reused inode).
+- E69: R52 without exception for a replace without versions, a delete
+  without trash and every `deleted` removal; a current file holding the
+  content counts only for E61's case (`trashed`, no versions), and where
+  Hearth reported no removal (a folder no longer synced; an entry split
+  off under an ignored name, noted in memory, `Engine::split_off`, a
+  restart sending the file to the computer's trash instead). Regressions
+  for each R52 case with a copy on Hearth, and E61's case.
+- E64: a place listing (`name_clash`, `name_not_holdable`) ends when the
+  planner decides a wait with no such note.
+- E70 and the ruling on a deleted mount folder: rule 2 of the scan never
+  makes a folder the person made the folder of a mount this device synced
+  (one with a base; after a lost database rule 2 stands, Q1, R-G11a's
+  scene); the mount's folder lets go of the name and stays missing,
+  durably (`Planner::root_absent`: base and no picture), so nothing of it
+  reads as deleted and it is not made again; anything at its place is the
+  person's, `mount_place_taken`; Hearth moving the mount plans the item at
+  the old place again, which goes up into home. Regressions: E70 writable
+  and read-only, points 1 to 3, a restart, a file at the place.
+- The ruling on a mount's folder moved or renamed on the device: never
+  sent, never moved back; one listing on the folder where it is (`refused`,
+  "mount_root, other_name:<Hearth's place>"; for the lead, decisions.md);
+  contents sync by identity both ways; back at its place nothing is sent
+  and the listing ends; moved into another mount's folder it stays its
+  mount's; R6 where it is when the share leaves.
+- The ruling on an encrypted top folder at a refused path: the engine
+  already listed it once, by the refusal that decided; regression added.
+- E74: an upload whose abort Hearth answered (not given up for a refusal)
+  is settled as a write whose answer was lost (8.5) after a feed round, so
+  a join that landed before the abort is the device's own content and the
+  newer edit goes up as its next version, no conflict copy. The test kit's
+  abort can meet a join making the file visible (`join_lands_on_abort`).
+- The lead's clippy note (plan_pass.rs:705): fixed in 41f686c
+  (`map_or_else`); clippy is clean as CI runs it, workspace-wide too.
+
+Proof at a089e9d (core24-out/proof.sh, logs beside it):
+
+- core: 541 tests pass (lib), the whole package's tests pass (542 with
+  this commit's R1 regression, a test only);
+- properties at PROPTEST_CASES=20000 (release): all 32 pass, 135 s;
+- store: 21 contract tests with STORE_SEEDS=2000, the killed-writer
+  crash test (`a_killed_writer_leaves_whole_batches_only`) and the rest
+  pass;
+- `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets
+  --locked -- -D warnings` (and per crate, core and store): clean.
+
+Mutants (core24-out/mut: the fifth reviewer's list brought to this head,
+R-G13 dropped as its flag is gone, R-G11c and R44's on their new lines,
+and one or more per fix of the last two rounds; each the whole core
+library suite at a089e9d, 541 tests; BASE passes clean):
+
+| mutant | result | the first test that kills it |
+| --- | --- | --- |
+| X1, X3, D15, V11, V9 | survive | the author's equivalence claims, as before |
+| R-G1a, R-G1b | killed | review5_h2_g1_* |
+| R-G5a, R-G5b, R-G9a | killed | review4_g5_quota_and_scan_refusals_* |
+| R-G9b | killed | review5_h2_g9_a_listing_from_the_future_is_due_at_a_start |
+| R-G11a, R-E52a, R-R44d | survive | equivalent, as decisions.md says |
+| R-G11b, R-G11c | killed | review4_g11_* |
+| R-G12a, G12u | killed | review5_h1_one_read_moves_a_listing_with_the_deepest_folder |
+| R-R44a, R-R44b, R-R44c, R-R44f | killed | review5_h3_* |
+| R-R44e | killed | r44_a_kept_folder_becomes_a_folder_hearth_moved_onto_its_name |
+| R-W1 | survives | as in the reviewer's run |
+| R-W2 | survives | killed in the reviewer's run by a property regression; not here (below) |
+| V2 | killed | review4_g2_an_upload_waits_for_a_batch_about_a_name_a_base_holds |
+| N-E54, N-E57, N-E58, N-E59, N-E60, N-E61, N-E10 | killed | each its own e54_e61 regression |
+| N-E55, N-E56 | survive | below |
+| N-E62 | killed | e62_a_folder_of_the_persons_own_at_a_mounts_place_is_not_sent_into_it |
+| N-E62b | survives | below |
+| N-E64, N-E67, N-E67r, N-E68, N-E70, N-E74 | killed | each its own e62_e69 regression |
+| N-E69, N-E69s | killed | e69_*, and e34_a_file_renamed_into_an_ignored_name_is_not_trashed |
+| N-E74b | killed | r26_a_confirmed_replaced_root_aborts_an_open_upload_session |
+| N-R2, N-R3a, N-R3b, N-R3c | killed | the ruling_* regressions |
+
+Survivors to look at (not settled in this round):
+
+- N-E55 (no listing removed when a share leaves) and N-E56 (the scans'
+  note of missing mount folders not cleared on a confirmed replaced root)
+  survive: E55's and E56's regressions pass without those lines. Likely
+  made redundant by this round's durable hold (`Planner::root_absent`,
+  which reads the base, and the scan dropping a found folder from
+  `absent_roots`), but not proven; a scene that needs each line, or its
+  removal, is for the next author.
+- N-E62b (a parentless entry of a mount not yet known is not taken in):
+  no scene has a refusal naming a mount's root before the mounts answer
+  brought the mount.
+- R-W2 (the witness's base place compared under any depth): the property
+  regression that killed it in the reviewer's run passes with it here.
+
+
+Speed: not measured on the bench machine, which was over its disk cap (87 GB of
+80) and refused the job; it was not run on this server instead
+(docs/performance.md, 2026-12-03, says what of this round the benchmark
+would exercise: chiefly one marker read per folder made, E68).
+
+Open, for the next author (the lead's faults of 2026-12-03, seeds in
+sim-fix-out/runs11/cls/seeds/; each needs a root fix and a named
+regression):
+
+- E63: an edit whose entry the web renamed to a name the device cannot
+  hold (CON), then deleted by another device, stays `name_not_holdable`
+  and is never sent (row B: the edit wins).
+- E66: after a restore, Hearth's file at the place of the person's edit in
+  a read-only share is never downloaded nor listed.
+- E65: a download read back altered once is never tried again after the
+  device's clock goes back three years (retry timing must survive it).
+- E72: a folder kept for a denied item (`holds_listed`) is not joined with
+  the folder another device makes at its name (R44's join, as widened).
+- E71: after a restore, a folder moved then deleted on the device is made
+  on Hearth at its new place and never on the device (I8).
+- E73: a file deleted and made again at a name a swap filled, after a
+  cursor expiry, is listed `name_clash` and `stuck` and never sent.
+- The lead's principle on a move into a folder held out of sync
+  (`e2ee_required` or `mount_place_taken`): the folder's one listing covers
+  the move, a parent delete held by it and Hearth-only items below the
+  old place; once freed, moves go first, then held deletes. To confirm
+  with tests and record.
+- The seeds of this round replayed on the simulator with this core (not
+  done here: crates/sim is not this author's).
+- Not handled (found by reading, no test): a mount's folder deleted on
+  the device while another mount's folder is inside it, and a folder of
+  the person's made at its place. The scan's freed-name step (scan.rs, E70)
+  cannot remove the outer folder's picture while the inner one keeps its
+  own, so the new folder's row would meet the name held, and the read's
+  batch would fail the store's constraint. Rare (a mount placed inside
+  another's folder); to fix with a scene first.
+
 ## 2026-12-03: E54 to E61 and E10 fixed, contract (s) pinned; E62, two rulings and the proof round left (core-fix, after 571ab28)
 
 Built against the contract at Hearth 904d7d83 (contract (s)), now the
