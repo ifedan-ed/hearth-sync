@@ -17,7 +17,16 @@ Newest first. What was done, what is half done, what is next.
 - Tests added: an older list publishes a word and a later export leaves
   that commit exactly as it is; nothing new is "up to date"; a refused
   word in a new commit on top of a published one stops it; a rule change
-  rewrites nothing and still fast-forwards.
+  rewrites nothing and still fast-forwards; a new commit removing a
+  refused word goes out; an unreadable public copy stops the export.
+- Review (a second helper, 2026-12-03): nothing blocks. Fixed from it:
+  the clone and the graft read one pinned commit of main; new commits
+  that all come out empty leave the published tip as it is (up to date,
+  not a refusal); two tests above. Fixed besides: two commits made in the
+  same second are told apart by their parents' times. Open: a private
+  record of published-to-source commits (instead of times) if a collision
+  ever stops the export (it fails closed, exit 2); whether gitleaks reads
+  merges' own changes over a range.
 
 ## 2026-12-03: the mirror's checks fail closed (branch public-checks)
 
