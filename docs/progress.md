@@ -51,9 +51,20 @@ when the bench machine refuses), driven by `.scratch/runs24/resume.sh` and
 `spans4.sh` in this worktree, with the proof worktree
 ../hearth-sync-wt/model-fix-proof15 and results in
 `.scratch/runs24/done.txt`. Finished clean (exit 0, 40 of 40 cells):
-spans 0 to 20000. Left: spans 22000 to 52000, then the determinism
-pairs 0, 17000 and 52000 (MODEL_DIGESTS=/dev/stdout, compared from the
-logs). On an all-clean result: the "ready for the delta review" entry,
+spans 0 to 20000. Span 22000 failed with one seed, 23582 (I9: `c3` twice
+on Hearth), shrunk in `.scratch/runs24/seeds/s23582.txt`, open: on Lap
+(APFS), offline, the person rotated `n1` (`c2`), `f6.txt` (`c3`, which
+the web renamed `F6.TXT`) and `n3` (`c4`, refused `scan_unavailable`)
+through `n5`; Desk then deleted `n1`; Lap uploaded its `n1` (`c3`, entry
+8's file, listed waiting at `F6.TXT`) as a new file instead of sending
+the waiting move of entry 8, because its synced row for entry 8 was gone
+after the round at step 38. Suspect: seed 39393's change to
+`reconcile::settled_base` (a row kept under another name is synced at
+Hearth's place where that name is another entry's) or the stand-in's
+one-row-per-path rule in `commit` (seed 36407); the seed passed on
+e31cc8b. The driver goes on with spans 24000 to 52000 and the
+determinism pairs, to find any other seed before the fix; after the fix
+the whole proof runs again. On an all-clean result: the "ready for the delta review" entry,
 then `the bench runner's drop of proof15a`, the proof worktree removed,
 and the lane's volume hearth-sync-target-model-proof15a removed if it
 was made; the earlier volumes hearth-sync-target-model-proof15a/-b on
