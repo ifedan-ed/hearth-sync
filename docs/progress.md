@@ -2,6 +2,42 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-03: the mirror's checks fail closed (branch public-checks)
+
+- tools/export/public-mirror.sh searched `git log` through a pipe into
+  `grep -m5` inside `if`: git died of SIGPIPE and pipefail read that as
+  "no match", so a hit could be printed and still published. Every
+  history is now written to a file first and searched by
+  tools/export/public-scan.py with one word list (public-deny.txt) over
+  file lines, file and folder paths, identities and messages; exact
+  exceptions in public-allow.txt (one: the iana-time-zone-haiku crate in
+  files named Cargo.lock). A check that cannot run stops the export (exit 2).
+- The exemption for co-author trailers before 2026-11-25 is gone: every
+  assistant trailer is stripped from messages. That changes published
+  commits from the first one on, so the next normal run refuses (not a
+  fast-forward) until Maintainer approves the prepared replacement of the
+  published main (same trees, messages without trailers; it is an
+  ancestor of what this script now makes).
+- docs/reviews/2026-11-27-chunk.md named a server folder: the export now
+  writes it as a relative path.
+- tools/export/public-mirror.test.sh: a clean history passes; a private
+  word in a file, a model name in a file, a private word in a folder
+  name, a private author address, a model name in a message and an empty
+  denylist each stop the export; a co-author trailer is stripped.
+- Review (a second helper, 2026-12-03): the first version still passed
+  binary files (crash dumps under another name), files marked -diff and,
+  under a user's log.showRoot=false, the first commit; all three are now
+  read (--root --text, no textconv or external diff) and tested. Also
+  fixed from it: the owner's name is replaced and refused in any case; a
+  message line that looks like a diff header no longer changes the
+  scanner's context (messages are read as messages only); the crate
+  exception is limited to files named Cargo.lock; tests added for the
+  private-path, big-blob and many-hits refusals. Answered, not changed:
+  AGENTS.md's "history already pushed stays as it is" is Maintainer's to
+  change when he approves the replacement of the public main; a gitleaks
+  run that cannot start still refuses (its message says "found
+  something").
+
 ## 2026-11-27: the day's sync work, where each branch stands (coordinator)
 
 Merged today: `crates/chunk` (below), with its review. Nothing else of
