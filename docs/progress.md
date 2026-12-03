@@ -2,6 +2,23 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-03: the mirror never rewrites what is published (branch public-incremental)
+
+- Maintainer: no history rewrites at all. The export no longer refilters
+  the whole history and demands a fast-forward of it: it finds the commit
+  of main the published tip was made from (by its author and committer
+  times) and lays the filtered copies of the later commits on the
+  published tip (tools/export/public-graft.py). Published commits stay
+  exactly as they are, trailers and all; the rules and checks apply to
+  new commits only (the lines they add, the paths they touch, their
+  identities and messages, new blobs, gitleaks over the new range), and a
+  private path is refused in the new tip too. The earlier entry's plan to
+  replace the published main is dropped.
+- Tests added: an older list publishes a word and a later export leaves
+  that commit exactly as it is; nothing new is "up to date"; a refused
+  word in a new commit on top of a published one stops it; a rule change
+  rewrites nothing and still fast-forwards.
+
 ## 2026-12-03: the mirror's checks fail closed (branch public-checks)
 
 - tools/export/public-mirror.sh searched `git log` through a pipe into
