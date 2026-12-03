@@ -1889,9 +1889,12 @@ impl<'a> Planner<'a> {
     /// first, it left the bytes on the device alone, and on a mount with no
     /// trash a crash before the upload lost them from Hearth for good (I1;
     /// E58). Found by the file's identity on the disk (the base's file id,
-    /// now another node's), so a renamed copy is found too; a number the
-    /// volume reused for another file only delays the delete until that
-    /// file is sent.
+    /// now another node's), so a renamed copy is found too. Only in another
+    /// mount: a move within one mount is followed by a move (the scan's
+    /// rule 3 keeps the node), so a node of the same mount holding the
+    /// number holds a number the volume reused for a new file. Waited for,
+    /// that file, made at the deleted file's own name, waited in turn for
+    /// the name the delete frees, and both were listed for good (E73).
     fn moved_copy_not_sent(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
         let Some(s) = &rec.synced else {
             return Ok(None);
@@ -1905,6 +1908,7 @@ impl<'a> Planner<'a> {
             }
             if let Some(crec) = self.store.node(c)?
                 && crec.synced.is_none()
+                && crec.mount != rec.mount
                 && crec
                     .local
                     .as_ref()

@@ -71,10 +71,17 @@ Choices with lasting effect, and why. Newest first.
   again, refused again, for ever. Now only a file not found (`NotFound`,
   `NotAFolder`) has its folder read (`exec::not_there`); a refused read is
   listed and waits, as before E57.
+- E73: the person deleted a file and made a new one at its name, which the
+  volume gave the deleted file's number (inode) again, as ext4 does. E58's
+  guard (`moved_copy_not_sent`) held the delete back for "the moved copy
+  not yet sent", found by that number, and the new file's upload waited
+  for the name the delete frees: both were listed for good. A copy moved
+  where Hearth cannot follow is always in another mount (a move within one
+  mount keeps its node by the scan's rule 3), so the guard now looks there
+  only. The core scene first missed the case: the test kit's disk gave the
+  new file a new number; the regression makes it reuse the old one.
 - E63 does not reproduce at this head (it replays "ok" on the simulator;
-  its fix came with E64's); its scene is a core regression. E73 still
-  fails on the simulator and is open: its scene in the core passes (a
-  regression kept), and the seed needs all of its 68 acts.
+  its fix came with E64's); its scene is a core regression.
 
 ## 2026-12-03: every timer runs on the engine's own timeline (E65, the lead's ruling)
 

@@ -280,6 +280,69 @@ fn e72_a_folder_kept_for_a_denied_item_is_joined_with_the_folder_hearth_makes_at
     );
 }
 
+// ----- E73: deleted and made again at a name a swap on Hearth filled -----
+
+/// Synced f8.txt and f9.txt; another device swaps them on Hearth (f8.txt
+/// to swap-c7, f9.txt to f8.txt) and this device takes the swap in. Later
+/// the person deletes f8.txt, the delete is confirmed after its quiet
+/// period, and the person makes a new f8.txt, which the volume gives the
+/// deleted file's number (inode) again, as ext4 does. The new file is not
+/// the deleted one's copy moved where Hearth cannot follow (E58 looks for
+/// that in another mount only): the delete goes, then the new file goes up
+/// at the name. Before, the delete waited for the new file to be sent, and
+/// the new file for the name the delete frees: Hearth's was listed `stuck`
+/// and the device's `name_clash`, and nothing was sent. Also when Hearth's
+/// change cursor has expired meanwhile.
+#[test]
+fn e73_a_file_deleted_and_made_again_under_its_old_number_is_sent() {
+    use crate::names::LocalPath;
+    for (seed, expire) in [(7301u64, false), (7302, true)] {
+        let (mut w, mut e) = synced(
+            seed,
+            VolumeRules::LINUX,
+            &[(&["f8.txt"], b"c5"), (&["f9.txt"], b"c6")],
+        );
+        w.remote.client_move(&["f8.txt"], &["swap-c7"]);
+        w.remote.client_move(&["f9.txt"], &["f8.txt"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(w.fs.read_file(&["f8.txt"]).as_deref(), Some(&b"c6"[..]));
+        assert_converged(&w, &e);
+        if expire {
+            w.remote.expire_markers();
+        }
+        let id = w.fs.file_id_at(&["f8.txt"]).expect("on disk");
+        w.fs.remove(&["f8.txt"]);
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        // The read misses it; its quiet period ends and it is confirmed
+        // gone, before anything is sent.
+        let gone = |e: &Engine<MemStore>| {
+            e.observe().expect("ok").nodes.iter().any(|n| {
+                n.remote_path.as_ref().is_some_and(|p| p == &["f8.txt"]) && n.local.is_none()
+            })
+        };
+        let mut steps = 0;
+        while !gone(&e) {
+            let _ = step_or_wake(&mut w, &mut e);
+            steps += 1;
+            assert!(steps < BOUND, "{seed}: confirmed gone");
+        }
+        w.fs.write_reusing_id(&["f8.txt"], id, b"c17");
+        e.notify(Event::FolderChanged(LocalPath::root()));
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.remote.read_path(&["f8.txt"]).as_deref(),
+            Some(&b"c17"[..]),
+            "{seed}: {:?}",
+            listed(&e)
+        );
+        assert!(listed(&e).is_empty(), "{seed}: {:?}", listed(&e));
+        assert_converged(&w, &e);
+        assert_nothing_lost(&w, &[b"c6", b"c17"]);
+    }
+}
+
 // ----- E63: an edit whose entry Hearth renamed to a name not holdable -----
 
 /// Synced f4.txt and folder d2 on an NTFS device. The person edits f4.txt
