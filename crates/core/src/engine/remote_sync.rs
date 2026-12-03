@@ -654,6 +654,14 @@ impl<S: Store> Engine<S> {
         // neither on Hearth for this device any more nor anywhere to be
         // shown. What is on the disk keeps its listing, and R6's planning
         // lists the folder `MountGone` once it is read.
+        // The planner comes to the same at its next pass (every node of the
+        // mount is marked dirty by `drop_held_of_mount` above, and a node
+        // of a mount that left is `Clean` but its folder, which is not
+        // listed while missing), so this changes no settled point and no
+        // test can tell it (mutant N-E55 is equivalent there): it takes the
+        // listing away at once, while a pass may wait for other mounts'
+        // listings to be read (contract 6.6 rule 7), so no status screen
+        // shows a listing of a mount already gone.
         for n in self.store.mount_nodes(&m.id)? {
             let gone_from_disk = (n == m.root_node && self.absent_roots.contains(&n))
                 || self.store.node(n)?.is_some_and(|r| r.local.is_none());

@@ -18,6 +18,7 @@ mod e62_e69;
 mod e63_e73;
 mod faults;
 mod guards;
+mod held_folders;
 mod in_use;
 mod o_mount_names;
 mod p_e2ee_required;

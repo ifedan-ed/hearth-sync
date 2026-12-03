@@ -183,11 +183,11 @@ fn review4_g4_q1_an_item_linked_or_with_a_base_is_not_adopted() {
         ("an entry of its own", own_entry),
         ("the share's item linked", theirs_linked),
     ] {
+        // Not adopted: the person's folder is listed `mount_place_taken`,
+        // once, and the share's root waits for it, unlisted (the
+        // held-folder ruling of 2026-12-03).
         let d = share_root_decision_with(false, vec![w], BTreeSet::new());
-        assert!(
-            matches!(d, Decision::Problem(ProblemKind::MountPlaceTaken, _)),
-            "{what}: {d:?}"
-        );
+        assert!(matches!(d, Decision::Wait(Some(_))), "{what}: {d:?}");
     }
 }
 

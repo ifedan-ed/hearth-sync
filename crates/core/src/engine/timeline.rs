@@ -99,7 +99,7 @@ impl Timeline {
 
     /// The moment of the timeline that a wall moment `wall` (a lock's end
     /// as Hearth gives it) falls on, as of the latest reading.
-    pub(super) fn from_wall(&self, wall: i64) -> i64 {
+    pub(super) fn at_wall(&self, wall: i64) -> i64 {
         match &*self.last.borrow() {
             Some(r) => r.at.saturating_add(wall.saturating_sub(r.wall)),
             None => wall,
@@ -126,7 +126,7 @@ mod tests {
         assert_eq!(t.to_wall(1_010 * S), -94_608_000 * S + 10 * S);
         c.jump_wall(10_000 * S);
         assert_eq!(t.now(&c), 1_005 * S, "set forward: no timer comes due");
-        assert_eq!(t.from_wall(10_060 * S), 1_065 * S);
+        assert_eq!(t.at_wall(10_060 * S), 1_065 * S);
     }
 
     #[test]

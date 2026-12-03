@@ -769,7 +769,7 @@ impl<S: Store> Engine<S> {
                 {
                     // Hearth names the end as a wall time; it is kept as
                     // the moment of the timeline it falls on now.
-                    let until = self.timeline.from_wall(until_us.saturating_mul(1_000));
+                    let until = self.timeline.at_wall(until_us.saturating_mul(1_000));
                     self.lock_ends.insert(op.node, until);
                 }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
@@ -1105,7 +1105,8 @@ impl<S: Store> Engine<S> {
                         after_s,
                     );
                     let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
-                    op.next_try_ns = Some(self.timeline.now(env.clock).saturating_add(ms * 1_000_000));
+                    op.next_try_ns =
+                        Some(self.timeline.now(env.clock).saturating_add(ms * 1_000_000));
                     return self.commit(vec![Write::PutOp(op)]);
                 }
                 Failure::Stop(r) => {
@@ -3156,7 +3157,11 @@ impl<S: Store> Engine<S> {
             Ok(FinishAnswer::Finishing(after)) => {
                 op.state = OpState::Finishing;
                 let wait = i64::try_from(after.max(1)).unwrap_or(60);
-                op.next_try_ns = Some(self.timeline.now(env.clock).saturating_add(wait * 1_000_000_000));
+                op.next_try_ns = Some(
+                    self.timeline
+                        .now(env.clock)
+                        .saturating_add(wait * 1_000_000_000),
+                );
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
             }
             Err(e) if e.code() == Some(&ErrorCode::UploadIncomplete) => {

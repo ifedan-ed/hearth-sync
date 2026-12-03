@@ -61,7 +61,9 @@ use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::{ConflictRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject};
+use crate::tree::{
+    ConflictRow, LocalRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject,
+};
 
 /// What one step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1107,11 +1109,11 @@ impl<S: Store> Engine<S> {
         }
         // A node whose local picture is written here was just seen at its
         // place (a read, or an operation's look after its own move): it is
-        // no longer missing. Otherwise the quiet rule would later drop the
+        // no longer missing (`placed_nodes` says which writes count). Otherwise the quiet rule would later drop the
         // picture of a file that is there, and the next read would take it
         // for a new item beside its own node (review 2026-11-29, finding 1:
         // a file put back at its name while a read had missed it).
-        let placed = placed_nodes(&batch);
+        let placed = self.placed_nodes(&batch)?;
         let marks = batch
             .iter()
             .filter(|w| matches!(w, Write::MarkDirty(_)))
@@ -1471,15 +1473,39 @@ impl<S: Store> Engine<S> {
     }
 }
 
-/// The nodes whose local picture a batch writes (`Engine::commit`).
-fn placed_nodes(batch: &Batch) -> Vec<NodeId> {
-    batch
-        .iter()
-        .filter_map(|w| match w {
-            Write::PutLocal(l) => Some(l.node),
-            _ => None,
-        })
-        .collect()
+impl<S: Store> Engine<S> {
+    /// The nodes a batch places on the disk (`Engine::commit`): those whose
+    /// local picture it writes, except a picture that changes nothing but
+    /// the node of the folder above it. That is a merge of that folder
+    /// with Hearth's folder of its name (3.5, creations; R44), bookkeeping
+    /// that sees nothing on the disk: a child the reads hold as missing
+    /// stays missing. Taken as seen, a folder the person had moved and
+    /// then deleted stopped being missing when a restore's resync merged
+    /// the folder it had been in, and was made on Hearth at its new place
+    /// (E71, I8).
+    fn placed_nodes(&self, batch: &Batch) -> EngineResult<Vec<NodeId>> {
+        let mut placed = Vec::new();
+        for w in batch {
+            let Write::PutLocal(l) = w else {
+                continue;
+            };
+            let reparented_only =
+                self.store
+                    .node(l.node)?
+                    .and_then(|r| r.local)
+                    .is_some_and(|old| {
+                        old.parent != l.parent
+                            && LocalRow {
+                                parent: l.parent,
+                                ..old
+                            } == *l
+                    });
+            if !reparented_only {
+                placed.push(l.node);
+            }
+        }
+        Ok(placed)
+    }
 }
 
 /// Seconds to nanoseconds, saturating.

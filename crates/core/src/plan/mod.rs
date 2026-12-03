@@ -53,8 +53,9 @@
 //! mount's place is its exact name, so a case twin of it here is R42's
 //! clash (Q2).
 //!
-//! A folder kept on the device only for ignored items it holds (R44) never
-//! blocks a folder of Hearth's that comes to its name: one Hearth made
+//! A folder kept on the device only for ignored items it holds, or for an
+//! item that cannot sync (R44, E72), never blocks a folder of Hearth's
+//! that comes to its name: one Hearth made
 //! there, or (R44 widened, the lead's ruling of 2026-11-30) a synced
 //! folder Hearth moved onto it. The kept folder becomes that folder, and
 //! Hearth's contents come into it by the creation rows. A moved folder's
@@ -561,6 +562,40 @@ impl<'a> Planner<'a> {
         // A mount that left is shut out by R6 below, also when its folder
         // is gone from the disk: then nothing of it is listed (E55).
         if self.root_absent(mount)? && !mount.has_left() {
+            // Hearth moved an item of the person's into this mount, whose
+            // folder the person removed here (the lead's ruling of
+            // 2026-12-03): the mount is not synced on this device, so the
+            // move is to a place this device leaves out, as R21 (b) has
+            // it. Hearth's entry gets a node of its own, which waits with
+            // the mount, unlisted (nothing comes down into the removed
+            // folder); the device's picture stays where it is, a node of
+            // the mount around it on the disk again, and reads as what
+            // Hearth deleted: left as synced it goes from the device by the
+            // ordinary rows (Hearth holds the content, R21 part 2), edited
+            // it goes up there as new (row B).
+            if n != mount.root_node
+                && let Some(p) = rec.local.as_ref().and_then(|l| l.parent)
+                && let Some(prec) = self.store.node(p)?
+                && prec.mount != rec.mount
+                && view::local_ancestor_in(
+                    self.store,
+                    p,
+                    &std::iter::once(mount.root_node).collect(),
+                )?
+                .is_none()
+            {
+                // An item the person made inside a moved folder has no
+                // entry to split off: it only goes back to that mount.
+                let mut w = match self.split_remote(&rec)? {
+                    Decision::Record(w) => w,
+                    _ => vec![Write::MarkDirty(n)],
+                };
+                w.push(Write::PutNode(n, prec.mount.clone()));
+                for c in self.store.local_children(n)? {
+                    w.push(Write::MarkDirty(c));
+                }
+                return Ok(Decision::Record(w));
+            }
             return Ok(if n == mount.root_node {
                 Decision::Problem(
                     ProblemKind::MountRootMissing,
@@ -2099,6 +2134,9 @@ impl<'a> Planner<'a> {
             return Ok(Decision::Clean);
         };
         if !mount.perms.allows(Perms::CREATE) {
+            if let Some(d) = self.pairs_in_read_only(rec, &place)? {
+                return Ok(d);
+            }
             return Ok(Decision::Problem(
                 ProblemKind::ReadOnly,
                 if rec.synced.is_some() {
@@ -2123,6 +2161,55 @@ impl<'a> Planner<'a> {
         ))
     }
 
+    /// A creation of the device's in a folder it may not add to, at a name
+    /// where Hearth has an entry of its own with no base here (both made
+    /// it, or the two met again after a restore or a share's return, R5):
+    /// the two are paired before the creation is listed (3.5, creations),
+    /// as anywhere else. Equal, they are one item; different, the device's
+    /// steps aside as a conflict copy, which is then listed
+    /// `read_only_create` where it is, and Hearth's comes down at the name.
+    /// Listed at once instead, the device's item held the name, and
+    /// Hearth's entry, waiting for it, was never downloaded nor listed
+    /// (E66). Only for Hearth's entry of exactly this name (another
+    /// spelling is E40's). None: no such pairing; the creation is listed.
+    fn pairs_in_read_only(&self, rec: &NodeRecord, place: &Place) -> StoreResult<Option<Decision>> {
+        if rec.synced.is_some() || rec.remote.is_some() {
+            return Ok(None);
+        }
+        // Only Hearth's entry of exactly this name: another spelling of it
+        // in a read-only folder is E40's, where the device's item is never
+        // touched.
+        let Some(pr) = place
+            .parent
+            .map(|p| self.store.node(p))
+            .transpose()?
+            .flatten()
+            .and_then(|r| r.remote)
+        else {
+            return Ok(None);
+        };
+        // The device's own spelling, before NFC: the Ångström sign is
+        // another spelling of Hearth's composed name (E40).
+        let Some(mine) = rec.local.as_ref().and_then(|l| l.name.as_str()) else {
+            return Ok(None);
+        };
+        let mut exact = false;
+        for o in self.store.remote_children(&pr.id)? {
+            exact |= self.store.node(o)?.is_some_and(|r| {
+                r.local.is_none() && r.synced.is_none() && r.remote.is_some_and(|x| x.name == mine)
+            });
+        }
+        if !exact {
+            return Ok(None);
+        }
+        Ok(match self.check_remote_target(rec, place)? {
+            Target::Instead(d @ (Decision::Op(_) | Decision::Record(_) | Decision::NotReady)) => {
+                Some(d)
+            }
+            _ => None,
+        })
+    }
+
     fn mkdir_remote(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {
         let Some(place) = self.local_place(rec) else {
             return Ok(Decision::Clean);
@@ -2140,6 +2227,9 @@ impl<'a> Planner<'a> {
             return Ok(Decision::NotReady);
         }
         if !mount.perms.allows(Perms::CREATE) {
+            if let Some(d) = self.pairs_in_read_only(rec, &place)? {
+                return Ok(d);
+            }
             return Ok(Decision::Problem(
                 ProblemKind::ReadOnly,
                 READ_ONLY_CREATE.into(),
@@ -2323,20 +2413,25 @@ impl<'a> Planner<'a> {
             }
             return Ok(Target::Instead(self.pair(&orec, rec, rec.node)?));
         }
-        // A folder that stayed on the device only because ignored files
-        // remain in it (3.14: Hearth deleted it, listed `kept_for_ignored`),
-        // and a folder of that name arriving on Hearth, made there or moved
-        // there (R44, the lead's ruling of 2026-11-30): the kept folder is
-        // that folder from now on (3.5, creations: two folders become one).
-        // Without this the folder and everything in it would wait for a
-        // name that the kept folder never gives up. What the kept folder
-        // holds follows the creation rows; ignored items are never touched.
+        // A folder that stayed on the device only because Hearth deleted it
+        // while it held what sync does not take: ignored files (3.14,
+        // listed `kept_for_ignored`) or an item that cannot sync (R44,
+        // listed `holds_listed`, E72); and a folder of that name arriving
+        // on Hearth, made there or moved there (R44, the lead's rulings of
+        // 2026-11-30 and 2026-12-03): the kept folder is that folder from
+        // now on (3.5, creations: two folders become one). Without this the
+        // folder and everything in it would wait for a name that the kept
+        // folder never gives up. What the kept folder holds follows the
+        // creation rows; ignored items are never touched.
         let moved_here = rec.synced.is_some()
             && rec.local.is_some()
             && view::base_place(rec).as_ref() != Some(place);
         if (me_remote_only || moved_here)
             && orec.remote.is_none()
-            && self.problems.get(&o) == Some(&ProblemKind::KeptForIgnored)
+            && matches!(
+                self.problems.get(&o),
+                Some(ProblemKind::KeptForIgnored | ProblemKind::HoldsListed)
+            )
             && orec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder)
             && rec.remote.as_ref().is_some_and(|r| r.kind == Kind::Folder)
             && o_name.as_deref() == Some(place.name.as_str())
@@ -2344,10 +2439,23 @@ impl<'a> Planner<'a> {
             if self.busy(o) {
                 return Ok(Target::Wait(Some(o)));
             }
-            if let Some(c) = self.store.synced_children(o)?.first() {
-                return Ok(Target::Wait(Some(*c)));
+            // An item with a base still in the kept folder leaves by its own
+            // rows first, except one that cannot sync, which never leaves:
+            // its base moves with it into the folder it is now in, at the
+            // same place, so it still reads as what Hearth deleted (an edit
+            // of it goes up as new, row B; one left as synced goes from the
+            // device), once it can be read.
+            let mut w = Vec::new();
+            for c in self.store.synced_children(o)? {
+                if !self.held_by_device(c)? {
+                    return Ok(Target::Wait(Some(c)));
+                }
+                if let Some(mut s) = self.store.node(c)?.and_then(|r| r.synced) {
+                    s.parent = Some(rec.node);
+                    w.push(Write::PutSynced(s));
+                }
             }
-            let mut w = vec![Write::DelSynced(o)];
+            w.push(Write::DelSynced(o));
             if moved_here {
                 // The folder Hearth moved here still stands at its old
                 // place on the device: that folder passes to a node of its
@@ -3447,10 +3555,12 @@ impl<'a> Planner<'a> {
         }
         match self.mount_place_taken(local, remote.node)? {
             Taken::Listed(why) => {
-                // Both are listed; the mount's root looks again when the
-                // folder changes or goes (it is the root's blocker).
+                // The person's folder is listed, once (the held-folder
+                // ruling: the folder's one listing covers what waits on
+                // it). The mount's root waits for that folder, unlisted,
+                // and looks again when it changes or goes.
                 if me == remote.node {
-                    self.blockers.borrow_mut().insert(me, local.node);
+                    return Ok(Decision::Wait(Some(local.node)));
                 }
                 return Ok(Decision::Problem(ProblemKind::MountPlaceTaken, why));
             }

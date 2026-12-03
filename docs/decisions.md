@@ -2,6 +2,68 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-03: a share whose folder the person removed, and Hearth moves into it (the lead's ruling, built)
+
+- A share whose folder the person removed on the device (listed
+  `mount_root_missing`) is not synced on that device. When Hearth moves a
+  home item into it (contract 6.6 rule 4 gives the node the share's
+  mount), the planner treats the move as one to a place this device leaves
+  out, as R21 (b): Hearth's entry gets a node of its own
+  (`split_remote`), which waits with the share, unlisted, so nothing ever
+  comes down into the removed folder; the device's picture, still where
+  it was on the disk, goes back to the mount around it there. Left as
+  synced it leaves the device by the ordinary rows (the content stays on
+  Hearth in the share, R21 part 2); edited before the device learnt of the
+  move, it goes up as new in home (row B). An item the person made inside
+  a moved folder goes back with it. Before, every such node waited on the
+  missing share folder for good. Tests: `tests/held_folders.rs`, `held_b_*`.
+
+## 2026-12-03: the held-folder principle, checked; a place-taken folder listed once
+
+- A move into a folder held out of sync (refused `e2ee_required`, or the
+  person's own folder listed `mount_place_taken`) waits with that folder;
+  the folder's one listing covers the move (Hearth's old place left as it
+  is, not downloaded), a parent delete held back by it and Hearth-only
+  items below the old place. When the folder is made on Hearth or freed,
+  the move goes first, then the held delete, by the ordinary rows; nothing
+  goes into a mount from inside a `mount_place_taken` folder. The engine
+  did this; tests for each point and both kinds: `tests/held_folders.rs`.
+- One fault found: a `mount_place_taken` folder was listed twice, by the
+  person's folder and by the mount's root (`Planner::pair` listed both).
+  Now only the person's folder is listed; the root waits for it, unlisted.
+
+## 2026-12-03: E63, E66, E71, E72, E73 (the simulator's runs 11)
+
+- E66: in a folder the device may not add to, a creation of the device's
+  at a name where Hearth has its own entry with no base (after a restore
+  or a share's return) is paired with it before it is listed
+  (`Planner::pairs_in_read_only`): equal, one item; different, the
+  device's steps aside as a conflict copy, which is listed
+  `read_only_create`, and Hearth's comes down at the name. It was listed
+  at once and Hearth's entry waited on it, unlisted, for good. Only for
+  Hearth's entry of exactly the device's spelling: another spelling in a
+  read-only folder stays E40's (the device's item is never touched).
+- The core's own I10 judge (`guarantees::listed_nodes`): a mount's root
+  that is on Hearth only and waits at the place of a listed folder of the
+  person's is covered by that listing, with what is below it (the
+  held-folder ruling's one listing). No other node is covered by a place:
+  Hearth's file at the place of a listed file of the device's is a
+  download owed (E66's fault, which the simulator's world judge passed).
+- E71: a commit takes a node whose picture it writes as seen on the disk,
+  so no longer missing. A picture that changes only the node of the folder
+  above (a merge of that folder with Hearth's folder of its name) is
+  bookkeeping and is no longer taken as a sighting (`placed_nodes`). A
+  folder the person moved and then deleted stopped being missing when a
+  restore's resync merged the folder it had been in, and was made on
+  Hearth at its new place.
+- E72: R44's join also makes a folder kept for an item that cannot sync
+  (`holds_listed`) the folder Hearth makes or moves to its name. Such an
+  item's base moves with it into the joined folder at the same place, so
+  it still reads as what Hearth deleted once it can be read.
+- E63 and E73: neither reproduces at this head (E63 replays "ok" on the
+  simulator; its fix came with E64's). Each has a core regression of its
+  scene in `tests/e63_e73.rs`.
+
 ## 2026-12-03: every timer runs on the engine's own timeline (E65, the lead's ruling)
 
 - Retry timing uses the device's monotonic elapsed time, never wall time.
