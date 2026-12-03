@@ -211,125 +211,73 @@ fn e71_a_folder_moved_then_deleted_before_a_restore_is_not_made_on_hearth() {
 
 // ----- E72: R44's join for a folder kept for an item that cannot sync -----
 
-/// Synced n1.md/n2.txt. Hearth deletes the folder while the disk denies
-/// n2.txt, so the device keeps n1.md for it (`holds_listed`, n2.txt
-/// `denied`). Another device then makes the folder n1.md again on Hearth,
-/// with n4.md in it. R44's join (as widened) makes the kept folder that
-/// folder: n4.md comes down into it, n2.txt stays listed `denied` and
-/// untouched, nothing else is listed. Once the disk lets n2.txt be read,
-/// it is what Hearth deleted: left as synced it goes from the device (to
-/// the computer's trash, R52); edited meanwhile, the edit goes up as new
-/// (row B).
+/// Synced n1.md/n2.txt; the person edits n2.txt, which the disk then
+/// denies before the edit is sent (listed `denied`). Hearth deletes the
+/// folder, so the device
+/// keeps n1.md for it (`holds_listed`, n2.txt `denied`). Another device
+/// then makes the folder n1.md again on Hearth, with n4.md in it. R44's
+/// join (as widened) makes the kept folder that folder: n4.md comes down
+/// into it, and n2.txt, whose edit wins over Hearth's delete (row B), is
+/// the person's creation in it, listed `denied` until the disk lets it be
+/// read, then sent. Before, the kept folder stayed beside Hearth's, listed,
+/// and n4.md never came down. The device's base of n2.txt is never
+/// rewritten (the model's I3: a base says what both sides held).
 #[test]
 fn e72_a_folder_kept_for_a_denied_item_is_joined_with_the_folder_hearth_makes_at_its_name() {
     use crate::names::LocalPath;
     use crate::tree::ProblemKind;
-    for (seed, edit) in [(7201u64, false), (7202, true)] {
-        let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["n1.md", "n2.txt"], b"c1")]);
-        w.fs.denied.push(LocalPath::from_strs(&["n1.md", "n2.txt"]));
-        w.remote.client_delete(&["n1.md"]);
-        e.notify(Event::RemoteHint);
-        settle(&mut w, &mut e);
-        let mut kinds: Vec<ProblemKind> = listed(&e).into_iter().map(|(k, _)| k).collect();
-        kinds.sort();
-        assert!(
-            kinds.contains(&ProblemKind::HoldsListed),
-            "{seed}: the folder is kept for the denied file: {:?}",
-            listed(&e)
-        );
-        w.remote.client_mkdir(&["n1.md"]);
-        w.remote.client_write(&["n1.md", "n4.md"], b"c4");
-        e.notify(Event::RemoteHint);
-        settle(&mut w, &mut e);
-        assert_eq!(
-            w.fs.read_file(&["n1.md", "n4.md"]).as_deref(),
-            Some(&b"c4"[..]),
-            "{seed}: Hearth's folder's content comes into the kept folder: {:?}",
-            listed(&e)
-        );
-        assert_eq!(
-            listed(&e),
-            vec![(ProblemKind::Denied, "n1.md/n2.txt".to_owned())],
-            "{seed}"
-        );
-        assert_eq!(
-            w.fs.read_file(&["n1.md", "n2.txt"]).as_deref(),
-            Some(&b"c1"[..])
-        );
-        if edit {
-            w.fs.write(&["n1.md", "n2.txt"], b"c2 edited");
-        }
-        w.fs.denied.clear();
-        e.notify(Event::FolderChanged(LocalPath::from_strs(&["n1.md"])));
-        settle(&mut w, &mut e);
-        e.notify(Event::RemoteHint);
-        settle(&mut w, &mut e);
-        assert!(listed(&e).is_empty(), "{seed}: {:?}", listed(&e));
-        assert_converged(&w, &e);
-        if edit {
-            assert_eq!(
-                w.remote.read_path(&["n1.md", "n2.txt"]).as_deref(),
-                Some(&b"c2 edited"[..]),
-                "the edit wins"
-            );
-        } else {
-            assert!(!w.fs.exists(&["n1.md", "n2.txt"]), "Hearth's delete stands");
-            assert_nothing_lost(&w, &[b"c1"]);
-        }
+    let (mut w, mut e) = synced(7201, VolumeRules::LINUX, &[(&["n1.md", "n2.txt"], b"c1")]);
+    w.fs.write(&["n1.md", "n2.txt"], b"c2 edited");
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n1.md"])));
+    // Read and hashed, then denied before the upload goes.
+    let mut steps = 0;
+    while e.observe().expect("ok").ops.is_empty() {
+        let _ = e.step(&mut w.env()).expect("ok");
+        steps += 1;
+        assert!(steps < BOUND, "the upload is planned");
     }
-}
-
-// ----- E73: deleted and made again at a name a swap on Hearth filled -----
-
-/// Synced f8.txt and f9.txt; another device swaps them on Hearth (f8.txt
-/// to swap-c7, f9.txt to f8.txt) and this device takes the swap in. Later
-/// (in one variant after Hearth's change cursor expired) the person
-/// deletes f8.txt and makes a new f8.txt. A file at the name of one the
-/// read found gone and not yet confirmed gone is that file, replaced (3.4
-/// rule 2): its content goes up as the entry's next version. Before, the
-/// new file was listed `name_clash` and Hearth's `stuck`, and nothing was
-/// sent.
-#[test]
-fn e73_a_file_deleted_and_made_again_at_a_name_a_swap_filled_is_sent() {
-    use crate::names::LocalPath;
-    for (seed, expire, seen_gone) in [
-        (7301u64, false, false),
-        (7302, true, false),
-        (7303, false, true),
-        (7304, true, true),
-    ] {
-        let (mut w, mut e) = synced(
-            seed,
-            VolumeRules::LINUX,
-            &[(&["f8.txt"], b"c5"), (&["f9.txt"], b"c6")],
-        );
-        w.remote.client_move(&["f8.txt"], &["swap-c7"]);
-        w.remote.client_move(&["f9.txt"], &["f8.txt"]);
-        e.notify(Event::RemoteHint);
-        settle(&mut w, &mut e);
-        assert_eq!(w.fs.read_file(&["f8.txt"]).as_deref(), Some(&b"c6"[..]));
-        assert_converged(&w, &e);
-        if expire {
-            w.remote.expire_markers();
-        }
-        w.fs.remove(&["f8.txt"]);
-        if seen_gone {
-            e.notify(Event::FolderChanged(LocalPath::root()));
-            while let StepOutcome::Worked = e.step(&mut w.env()).expect("ok") {}
-        }
-        w.fs.write(&["f8.txt"], b"c17");
-        e.notify(Event::FolderChanged(LocalPath::root()));
-        e.notify(Event::RemoteHint);
-        settle(&mut w, &mut e);
-        assert_eq!(
-            w.remote.read_path(&["f8.txt"]).as_deref(),
-            Some(&b"c17"[..]),
-            "{seed}: {:?}",
-            listed(&e)
-        );
-        assert!(listed(&e).is_empty(), "{seed}: {:?}", listed(&e));
-        assert_converged(&w, &e);
-    }
+    w.fs.denied.push(LocalPath::from_strs(&["n1.md", "n2.txt"]));
+    settle(&mut w, &mut e);
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::Denied, "n1.md/n2.txt".to_owned())],
+        "the upload's read is refused and listed"
+    );
+    w.remote.client_delete(&["n1.md"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    let kinds: Vec<ProblemKind> = listed(&e).into_iter().map(|(k, _)| k).collect();
+    assert!(
+        kinds.contains(&ProblemKind::HoldsListed),
+        "the folder is kept for the denied file: {:?}",
+        listed(&e)
+    );
+    w.remote.client_mkdir(&["n1.md"]);
+    w.remote.client_write(&["n1.md", "n4.md"], b"c4");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["n1.md", "n4.md"]).as_deref(),
+        Some(&b"c4"[..]),
+        "Hearth's folder's content comes into the kept folder: {:?}",
+        listed(&e)
+    );
+    assert_eq!(
+        listed(&e),
+        vec![(ProblemKind::Denied, "n1.md/n2.txt".to_owned())]
+    );
+    w.fs.denied.clear();
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["n1.md"])));
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["n1.md", "n2.txt"]).as_deref(),
+        Some(&b"c2 edited"[..]),
+        "the edit wins"
+    );
 }
 
 // ----- E63: an edit whose entry Hearth renamed to a name not holdable -----

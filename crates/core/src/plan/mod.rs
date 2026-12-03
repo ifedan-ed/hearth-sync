@@ -2440,20 +2440,26 @@ impl<'a> Planner<'a> {
                 return Ok(Target::Wait(Some(o)));
             }
             // An item with a base still in the kept folder leaves by its own
-            // rows first, except one that cannot sync, which never leaves:
-            // its base moves with it into the folder it is now in, at the
-            // same place, so it still reads as what Hearth deleted (an edit
-            // of it goes up as new, row B; one left as synced goes from the
-            // device), once it can be read.
+            // rows first. One that cannot sync never leaves: edited since
+            // its base (its content known and another), Hearth's delete of
+            // it lost to the edit (row B), so it lets go of its base and is
+            // the person's creation in the joined folder, going up once it
+            // can be read; left as synced (or not known), Hearth's delete
+            // stands and the join waits for it to go. A base is never
+            // rewritten here: it says what both sides held.
             let mut w = Vec::new();
             for c in self.store.synced_children(o)? {
-                if !self.held_by_device(c)? {
+                let edited = self.store.node(c)?.is_some_and(|r| {
+                    matches!(
+                        (r.local.as_ref().and_then(|l| l.hash), r.synced.as_ref().and_then(|s| s.hash)),
+                        (Some(now), Some(then)) if now != then
+                    )
+                });
+                if !(self.held_by_device(c)? && edited) {
                     return Ok(Target::Wait(Some(c)));
                 }
-                if let Some(mut s) = self.store.node(c)?.and_then(|r| r.synced) {
-                    s.parent = Some(rec.node);
-                    w.push(Write::PutSynced(s));
-                }
+                w.push(Write::DelSynced(c));
+                w.push(Write::MarkDirty(c));
             }
             w.push(Write::DelSynced(o));
             if moved_here {

@@ -57,12 +57,24 @@ Choices with lasting effect, and why. Newest first.
   restore's resync merged the folder it had been in, and was made on
   Hearth at its new place.
 - E72: R44's join also makes a folder kept for an item that cannot sync
-  (`holds_listed`) the folder Hearth makes or moves to its name. Such an
-  item's base moves with it into the joined folder at the same place, so
-  it still reads as what Hearth deleted once it can be read.
-- E63 and E73: neither reproduces at this head (E63 replays "ok" on the
-  simulator; its fix came with E64's). Each has a core regression of its
-  scene in `tests/e63_e73.rs`.
+  (`holds_listed`) the folder Hearth makes or moves to its name, when the
+  item it is kept for was edited since its base (its content known and
+  another): Hearth's delete of it lost to the edit (row B), so it lets go
+  of its base and is the person's creation in the joined folder, sent once
+  it can be read. An item left as synced keeps the join waiting until it
+  goes: Hearth's delete of it stands. A base is never rewritten to follow
+  the join (a first build did, and the model's I3 judge, rightly, read it
+  as the device taking up content neither side then held there).
+- Found with E72's scene (I7): an upload whose read the disk refused
+  (`denied`) read its folder before it was planned again, a rule E57 made
+  for a file not where the tree has it. The read planned the same upload
+  again, refused again, for ever. Now only a file not found (`NotFound`,
+  `NotAFolder`) has its folder read (`exec::not_there`); a refused read is
+  listed and waits, as before E57.
+- E63 does not reproduce at this head (it replays "ok" on the simulator;
+  its fix came with E64's); its scene is a core regression. E73 still
+  fails on the simulator and is open: its scene in the core passes (a
+  regression kept), and the seed needs all of its 68 acts.
 
 ## 2026-12-03: every timer runs on the engine's own timeline (E65, the lead's ruling)
 

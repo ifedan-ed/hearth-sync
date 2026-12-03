@@ -284,6 +284,17 @@ impl Refused {
     }
 }
 
+/// Whether a read of a file to upload failed because the file is not
+/// where the tree has it (moved or removed unseen), so its folder is read
+/// before it is planned again (E57). A refusal of the disk (`denied`, in
+/// use) is not: the item is listed and read again when it may be, and a
+/// read of its folder would only plan the same upload again, refused
+/// again, for ever (found with E72's scene: an edit denied after it was
+/// read, its folder deleted on Hearth).
+fn not_there(e: &FsError) -> bool {
+    matches!(e, FsError::NotFound | FsError::NotAFolder)
+}
+
 // The answer every step gives, so a step ends with `return fail(...)`.
 #[allow(clippy::unnecessary_wraps)]
 fn fail(f: Fail) -> EngineResult<Outcome> {
@@ -2821,8 +2832,10 @@ impl<S: Store> Engine<S> {
                         Ok(b) => b,
                         // Not where the tree says (moved or removed with
                         // no word from the watcher): its folder is read
-                        // before the node is planned again (E57).
-                        Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                        // before the node is planned again (E57). A read
+                        // the disk refuses is listed and waits (`not_there`).
+                        Err(e) if not_there(&e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                        Err(e) => return fail(Fail::fs(&e)),
                     };
                     if bytes.len() as u64 != len {
                         // The file shrank under the upload (10.4): the
@@ -3051,8 +3064,10 @@ impl<S: Store> Engine<S> {
                     // word from the watcher): its folder is read before
                     // the node is planned again, or the same upload was
                     // planned and dropped for ever with nothing changing
-                    // (E57, I7).
-                    Err(e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                    // (E57, I7). A read the disk refuses is listed and
+                    // waits (`not_there`).
+                    Err(e) if not_there(&e) => return fail(Fail::fs(&e).rescan(l.parent)),
+                    Err(e) => return fail(Fail::fs(&e)),
                 };
             if piece.is_empty() {
                 break;
