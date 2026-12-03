@@ -1194,6 +1194,21 @@ another name"), trashed, and reported without the trash; the companion
 is E61's exception (seed 7122's shape with a current file of the
 device's content: no trash, nothing reported).
 
+### A removed mount's folder and what Hearth moves into it (2026-12-03; seeds 9157, 9276, 14315)
+
+The lead accepted the model's reading as a ruling:
+
+- "A share whose folder the person removed (MountRootMissing) is not
+  synced on that device.
+- What Hearth moves into it from home leaves that device by the ordinary
+  rows (R21 part 2's pattern); its content stays on Hearth in the share.
+- An edit the device holds goes up as new in home."
+
+Built in the stand-in (the merge is shown such a mount under an ignored
+name, and `hold_back` keeps it on Hearth as it is). Regressions
+`seeds_9157_9276_14315_a_folder_moved_into_a_removed_mount_has_left_sync`
+and `seeds_4127_5061_a_file_moved_into_a_removed_mount_leaves_the_device`.
+
 ### The web and a mount's top (2026-12-03; seed 7119)
 
 The lead: "A web delete or retype of a mount's top is refused and
@@ -1374,11 +1389,9 @@ regression:
 From the proof on 2380c20 (stopped after spans 0 to 14000 when the build
 server was overloaded; 0 to 6000, 10000 and 12000 clean):
 
-- A mount whose folder the person removed has, to that device, left
-  sync, as an item Hearth renamed to a name outside sync has (R21 part
-  2): what Hearth moves into it from home leaves the device, or, changed,
-  goes up as a new file at its old place (seeds 9157, 9276, 14315: the
-  stand-in shows the merge that mount under an ignored name).
+- A mount whose folder the person removed is not synced on that device
+  (the lead's ruling above, "A removed mount's folder and what Hearth
+  moves into it"; seeds 9157, 9276, 14315).
 - A move into a probe B waiting mount folder waits with it in the
   settled outcome too: an edit made there stays unsent, and Hearth keeps
   the old content (seed 14152; `local_folders_held`).
