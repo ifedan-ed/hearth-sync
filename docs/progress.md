@@ -2,7 +2,7 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-03: seeds 23582 and 27120, the lead's addition to MR2 (sync-model, branch model-fix, not merged, in progress: the whole proof to run on this head)
+## 2026-12-03: seeds 23582, 27120, 40177 and 42228, the lead's addition to MR2 (sync-model, branch model-fix, not merged, in progress: six seeds of span 46000 open, no proof run on this head yet)
 
 Continued from 6bc709f (model code as at 054f9a9). Built against the same
 plan and contract (Hearth 904d7d83, through (s)); `CONTRACT` is not moved
@@ -12,6 +12,8 @@ here.
 | --- | --- | --- |
 | 23582 (proof on 054f9a9, span 22000) | stand-in (`keep_places_of_holders`) | a row of an item made to keep its name after the merge is synced at its own Hearth place where the name it keeps here is another entry's once the round is done (seed 39393's rule, now also after `hold_back`); 39393's and 36407's fixes stand |
 | 27120 (proof on 054f9a9, span 26000) | checker (`check_i8`) | a synced folder Hearth deleted, held on the device for an item in it that points into a mount waiting for the person's folder (another hand's move into it), waits with it, covered by the mount's one listing (the lead's principle on seed 29999; `Listings::holds_a_move_into_a_held_item`) |
+| 40177 (proof on 054f9a9, span 40000) | stand-in (`take_mount_places`) | a folder the person makes again at a taken mount place, after deleting the shut-out one unseen, is shut out and listed `mount_place_taken` in its turn (the standing listing no longer passes it over) |
+| 42228 (proof on 054f9a9, span 42000) | checker (`outcome`) | a file the person made in their folder at a mount's place is one version when the place lets the folder go (seed 30987's rule, for the folder let go) |
 | MR2's addition (the lead) | checker (`check/guard.rs`) | a pause whose crossings name a (side, mount) where the model's own count (before the confirmation, with the plan it let through) holds nothing is reported, where the pause is owed its due |
 
 Seed 23582's cause: the merge (correctly, on its own inputs) moved Lap's
@@ -24,7 +26,10 @@ after Desk's delete of `n1` the file went up again as new. Regressions
 `seed_23582_a_row_kept_under_a_name_hearth_gives_another_is_at_hearths_place`
 and its companion (under a name free on Hearth the row stays under the
 device's name); `seed_27120_*` with its companion (the waiting item out
-of the folder: the folder is reported); unit test
+of the folder: the folder is reported); `seed_40177_*` with its companion
+(the place left empty lists nothing but the mount's missing folder);
+`seed_42228_*` with its companion (the file lost without a delete is
+reported); unit test
 `check::tests::mr2_a_pause_that_names_an_empty_window_is_reported`.
 
 For the simulator (docs/model-needs.md): a pause's `pause_crossings`
@@ -33,13 +38,35 @@ model's own count shows empty is a `MassChange` finding at the
 confirmation. No trace format change.
 
 The previous driver (`.scratch/runs24`, on 054f9a9, kept job proof15a)
-goes on with spans 24000 to 52000 and the determinism pairs; span 24000
-was clean, span 26000 found seed 27120 (fixed above). The whole proof on this round's head then runs by
-`.scratch/runs25/proof.sh <head>`: it waits for that driver to end,
-drops proof15a, removes the worktree model-fix-proof15, and runs seeds 0
-to 53999 one span at a time in one kept Dell job (proof16a, worktree
-model-fix-proof16), then the determinism pairs 0, 17000 and 52000;
-results in `.scratch/runs25/done.txt`.
+goes on with spans 48000 to 52000 and the determinism pairs. On 054f9a9
+spans 24000, 28000 to 38000 and 44000 were clean; 26000 found 27120,
+40000 found 40177, 42000 found 42228 (all fixed above), and 46000 found
+seven seeds, six of them open (47921 has 42228's shape and should pass
+with its fix; to be confirmed by replay):
+
+| Seed | Finding (read from the shrunk scenario and the checker's message; not yet traced) |
+| --- | --- |
+| 46119 | I1/I2: after a confirmed mass-change pause, Lap's unsent edit of `d19/n53` (`c142`), which the web moved into `Club` (arrived while Lap's own `club` holds the place on APFS, read-only perms), is removed with no copy kept |
+| 46152 | I1: under the policy (`e2ee-required on`) Lap moved `d1/d8` into its own refused `d6`, then deleted `d6/d8`: a delete of Hearth's `d1/d8` was sent that the person did not make (the ruling on seed 29999: the move waits with `d6`) |
+| 46812 | I10 and I3: Desk moved `d2` into its own `Team (2)/d6` while offline, the share left (R6); the departed folder was changed by a later round, and a row took up `c10` its disk never held |
+| 47204 | 3.11: three folders of 60 web files; Desk deleted `d10` and the policy came on: 51 to 60 files removed on Hearth and on Phone-1 without a pause |
+| 47329 | I10: on the read-only `Team`, Lap moved `d1` into its own `Team/d10` (listed `read_only_create`) while the web renamed `d1` to `d14`; the listed `Team/d10/d13` left the disk |
+| 47921 | I1: as 42228 (a file made in a folder at a mount's place, the share left, the folder deleted) |
+
+Shrunk texts in `.scratch/runs24/seeds/s<seed>.txt` (47204's was
+interleaved with the harness's output in the log and was repaired by
+hand); replay each with `MODEL_REPLAY=../../.scratch/runs24/seeds/s<seed>.txt
+MODEL_REPLAY_TRACE=1` on the bench machine (`the bench runner <worktree> ...
+cargo test -p hearth-sync-model --release --locked --test replay --
+--nocapture`). Each to be fixed at the root with its regression; then
+the whole proof on the final head: `.scratch/runs25/proof.sh <head>`
+(it waits for the previous driver to end, drops proof15a, removes the
+worktree model-fix-proof15, then runs seeds 0 to 53999 one span at a
+time in the one kept job proof16a and the determinism pairs; results in
+`.scratch/runs25/done.txt`). It is not running now: a proof on this
+head would only find the open seeds again. The bench machine's queue was the
+bottleneck this round (jobs of this author waited up to three hours for
+a slot).
 
 ## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: the whole proof running)
 

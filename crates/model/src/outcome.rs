@@ -1180,9 +1180,21 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                     && !a.listed.contains_key(at)
                     && !step.after.server.mounts.contains_key(&place)
                 {
+                    // (Not a content the person made in that folder: it
+                    // was live from its making, and the folder let go is
+                    // the same file; seed 42228: made there, the share
+                    // left, the folder went up and the person deleted it,
+                    // and counted twice it was looked for after the
+                    // delete. Seed 30987's rule, for the folder let go.)
+                    let made_in_the_folder = |h: &Hash| {
+                        made_at.get(name).is_some_and(|m| {
+                            m.iter().any(|(p, made)| made == h && is_within(p, &place))
+                        })
+                    };
                     for (q, k) in &a.tree.entries {
                         if let Some(h) = k.hash()
                             && is_within(&nfc_path(q), &place)
+                            && !made_in_the_folder(h)
                         {
                             *live.entry(h.clone()).or_insert(0) += 1;
                         }

@@ -1755,11 +1755,13 @@ impl World {
             let known = d.base.has(folder)
                 || d.known_mounts.contains(&folder)
                 || (server.has(folder) && !d.after_db_loss);
-            if known
-                || d.local_only.contains(&folder)
-                || d.taken_back.contains(&folder)
-                || d.listed.contains_key(&at_key)
-            {
+            // (A listing standing at the place is no reason to pass a
+            // folder over: it is about the folder it shut out. One the
+            // person made again there, after deleting that one unseen, is
+            // theirs as well and is shut out in its turn; seed 40177: the
+            // new folder was merged as an ordinary one, and the listing,
+            // carried only for a folder shut out, was dropped.)
+            if known || d.local_only.contains(&folder) || d.taken_back.contains(&folder) {
                 continue;
             }
             if missing.contains(&place)

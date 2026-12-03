@@ -1398,7 +1398,7 @@ server was overloaded; 0 to 6000, 10000 and 12000 clean):
   settled outcome too: an edit made there stays unsent, and Hearth keeps
   the old content (seed 14152; `local_folders_held`).
 
-From the proof on 054f9a9 (spans 22000 and 26000), each with its regression:
+From the proof on 054f9a9 (spans 22000, 26000, 40000 and 42000), each with its regression:
 
 - A row of an item the stand-in makes keep its name on the device after
   the merge (`keep_places_of_holders`) is synced at its own place on
@@ -1417,6 +1417,18 @@ From the proof on 054f9a9 (spans 22000 and 26000), each with its regression:
   for a move by another hand (seed 27120: a checker fault in `check_i8`,
   `Listings::holds_a_move_into_a_held_item`). The companion: with the
   waiting item out of the folder, the folder is reported.
+- A folder the person makes again at the place of a mount whose folder
+  they removed, after deleting unseen the folder of theirs shut out
+  there, is theirs as well: listed `mount_place_taken` and shut out in
+  its turn (seed 40177: a stand-in fault in `take_mount_places`, which
+  passed it over for the listing standing at the place). The companion:
+  the place left empty lists nothing but the mount's missing folder.
+- A file the person made in their folder at a mount's place is one
+  version when the place lets the folder go (the mount left or moved
+  away): seed 30987's rule for a move out, now for the folder let go too
+  (seed 42228: a checker fault in `outcome`; the companion, the file
+  lost without a delete, is reported; seed 22805's copy of the share's
+  file kept there still counts).
 
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 

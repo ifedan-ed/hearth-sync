@@ -15783,3 +15783,105 @@ fn seed_27120_companion_a_folder_that_holds_nothing_waiting_is_reported() {
         all_found(&wrong)
     );
 }
+
+/// Seed 40177 (I8, unshrunk I1; a stand-in fault, `take_mount_places`).
+/// Desk's person deleted the folder of the share `Club` (listed
+/// `mount_root_missing`) and made a folder of their own there (listed
+/// `mount_place_taken`, shut out); offline, they deleted that folder too
+/// and made another with a file in it. The listing standing at the place
+/// made the stand-in pass the new folder over: it was merged as an
+/// ordinary folder, and the listing, carried only for a folder shut out,
+/// was dropped. A folder made again at the place is the person's as well,
+/// listed and shut out in its turn.
+const SEED_40177: &str = r#"hearth-sync-scenario 2
+seed 40177
+device "Desk" apfs +3600
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+"Desk" delete "Club"
+"Desk" mkdir "Club"
+fault "Desk" offline
+"Desk" delete "Club"
+"Desk" mkdir "Club"
+"Desk" create "Club/n2" c15
+settle
+"#;
+
+#[test]
+fn seed_40177_a_folder_made_again_at_a_taken_place_is_the_persons_too() {
+    passes_text(SEED_40177);
+    let t = run(&Scenario::parse(SEED_40177).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert_eq!(
+        end.devices["Desk"]
+            .listed
+            .get(&ListedAt::Device("Club".into()))
+            .map(String::as_str),
+        Some("mount_place_taken")
+    );
+}
+
+/// Its companion: the folder deleted and not made again, the place is
+/// empty, and nothing stays listed at it but the mount's missing folder.
+#[test]
+fn seed_40177_companion_the_taken_place_emptied_lists_it_no_more() {
+    let text = SEED_40177.replace("\"Desk\" mkdir \"Club\"\n\"Desk\" create \"Club/n2\" c15\n", "");
+    assert_ne!(text, SEED_40177);
+    passes_text(&text);
+    let t = run(&Scenario::parse(&text).expect("the scenario"), Mutant::None);
+    let end = &t.steps.last().expect("steps").after;
+    assert!(
+        !end.devices["Desk"]
+            .listed
+            .contains_key(&ListedAt::Device("Club".into())),
+        "{:?}",
+        end.devices["Desk"].listed
+    );
+}
+
+/// Seed 42228 (I1; a checker fault, `outcome`). Lap's person deleted the
+/// folder of the share `Team` and made a folder of their own there with
+/// `n2` (`c6`), listed `mount_place_taken`. The share left: the folder,
+/// let go, went up into home, and the person then deleted it. Letting
+/// the folder go counted `c6` as one more version beside the one made
+/// (seed 22805's rule, for a copy of the share's file kept there), so the
+/// person's delete retired one and the other was looked for. A file the
+/// person made in the folder is live from its making (seed 30987's rule).
+const SEED_42228: &str = r#"hearth-sync-scenario 2
+seed 42228
+device "Lap" hfsplus +0
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+"Lap" delete "Team"
+"Lap" mkdir "Team"
+"Lap" create "Team/n2" c6
+admin share-leave "Team"
+"Lap" delete "Team"
+settle
+"#;
+
+#[test]
+fn seed_42228_a_file_made_in_a_folder_let_go_is_one_version() {
+    passes_text(SEED_42228);
+}
+
+/// Its companion: without the person's delete, the file is live, and
+/// losing it from both Hearth and the disk is reported.
+#[test]
+fn seed_42228_companion_the_file_lost_without_a_delete_is_reported() {
+    let text = SEED_42228.replace("admin share-leave \"Team\"\n\"Lap\" delete \"Team\"\n", "admin share-leave \"Team\"\n");
+    assert_ne!(text, SEED_42228);
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        let server = std::sync::Arc::make_mut(&mut s.server.tree);
+        server.entries.remove("Team/n2");
+        server.ids.remove("Team/n2");
+        let lap = s.devices.get_mut("Lap").expect("device");
+        std::sync::Arc::make_mut(&mut lap.tree).entries.remove("Team/n2");
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c6"),
+        "{}",
+        all_found(&wrong)
+    );
+}
