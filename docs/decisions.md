@@ -62,7 +62,11 @@ Choices with lasting effect, and why. Newest first.
   another): Hearth's delete of it lost to the edit (row B), so it lets go
   of its base and is the person's creation in the joined folder, sent once
   it can be read. An item left as synced keeps the join waiting until it
-  goes: Hearth's delete of it stands. A base is never rewritten to follow
+  goes: Hearth's delete of it stands, and the kept folder is no folder to
+  join, so Hearth's folder is the listed name clash it was before. (A first
+  build waited on such an item, unlisted, for good: the properties at
+  20,000 cases found it, regression
+  `props::regression_a_case_twin_moved_out_of_a_folder_deleted_and_made_again`.) A base is never rewritten to follow
   the join (a first build did, and the model's I3 judge, rightly, read it
   as the device taking up content neither side then held there).
 - Found with E72's scene (I7): an upload whose read the disk refused

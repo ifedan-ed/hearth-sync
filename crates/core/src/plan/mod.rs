@@ -2444,38 +2444,47 @@ impl<'a> Planner<'a> {
                 return Ok(Target::Wait(Some(o)));
             }
             // An item with a base still in the kept folder leaves by its own
-            // rows first. One that cannot sync never leaves: edited since
+            // rows first. One that cannot sync never leaves. Edited since
             // its base (its content known and another), Hearth's delete of
-            // it lost to the edit (row B), so it lets go of its base and is
+            // it lost to the edit (row B): it lets go of its base and is
             // the person's creation in the joined folder, going up once it
-            // can be read; left as synced (or not known), Hearth's delete
-            // stands and the join waits for it to go. A base is never
-            // rewritten here: it says what both sides held.
+            // can be read. Left as synced (or not known), Hearth's delete of
+            // it stands and the kept folder is no folder to join: Hearth's
+            // folder is the name clash it was before R44's join was widened
+            // (E72), listed, never waiting unlisted on that item. A base is
+            // never rewritten here: it says what both sides held.
             let mut w = Vec::new();
+            let mut joinable = true;
             for c in self.store.synced_children(o)? {
+                if !self.held_by_device(c)? {
+                    return Ok(Target::Wait(Some(c)));
+                }
                 let edited = self.store.node(c)?.is_some_and(|r| {
                     matches!(
                         (r.local.as_ref().and_then(|l| l.hash), r.synced.as_ref().and_then(|s| s.hash)),
                         (Some(now), Some(then)) if now != then
                     )
                 });
-                if !(self.held_by_device(c)? && edited) {
-                    return Ok(Target::Wait(Some(c)));
+                if !edited {
+                    joinable = false;
+                    break;
                 }
                 w.push(Write::DelSynced(c));
                 w.push(Write::MarkDirty(c));
             }
-            w.push(Write::DelSynced(o));
-            if moved_here {
-                // The folder Hearth moved here still stands at its old
-                // place on the device: that folder passes to a node of its
-                // own with the base, read as deleted on Hearth, so what is
-                // in it moves into the kept folder by the ordinary rows
-                // and it goes once empty. Nothing of it is made on Hearth.
-                w.extend(self.leave_old_place(rec)?);
+            if joinable {
+                w.push(Write::DelSynced(o));
+                if moved_here {
+                    // The folder Hearth moved here still stands at its old
+                    // place on the device: that folder passes to a node of its
+                    // own with the base, read as deleted on Hearth, so what is
+                    // in it moves into the kept folder by the ordinary rows
+                    // and it goes once empty. Nothing of it is made on Hearth.
+                    w.extend(self.leave_old_place(rec)?);
+                }
+                w.extend(self.merge(&orec, rec)?);
+                return Ok(Target::Instead(Decision::Record(w)));
             }
-            w.extend(self.merge(&orec, rec)?);
-            return Ok(Target::Instead(Decision::Record(w)));
         }
         // E38 (the lead's ruling, E10's family): Hearth turned a folder the
         // device holds into a file (a delete and a new entry), and the
