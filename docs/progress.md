@@ -14,6 +14,11 @@ Newest first. What was done, what is half done, what is next.
   identities and messages, new blobs, gitleaks over the new range), and a
   private path is refused in the new tip too. The earlier entry's plan to
   replace the published main is dropped.
+- Matching made firmer (from Hearth Mail's export, whose upstream has
+  chains of commits made in the same second): a published commit's source
+  is found by its id when no rule touched it, by today's filtered copy
+  being exactly it, and only then by author and committer times, with
+  same-second commits told apart by their parents' sources.
 - Tests added: an older list publishes a word and a later export leaves
   that commit exactly as it is; nothing new is "up to date"; a refused
   word in a new commit on top of a published one stops it; a rule change
