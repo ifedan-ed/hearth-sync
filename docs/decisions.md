@@ -2,6 +2,34 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-03: every timer runs on the engine's own timeline (E65, the lead's ruling)
+
+- Retry timing uses the device's monotonic elapsed time, never wall time.
+  Before, timers were wall moments and a clock seen moving back brought a
+  list of them forward to now (`mind_the_clock`); the transfer backoff of
+  a download whose bytes arrived altered was not on that list, so with the
+  clock set back three years the download waited three years (the
+  simulator's quick seed 20511).
+- Now every timer (backoffs of requests and operations, a mount held
+  back, the transfer backoff, the slow timer and the listings it reads,
+  missing items' quiet periods, the rescan, the space check, the orphan
+  temps' retry, the ack period, a lock's end) is a moment on
+  `engine::timeline::Timeline`, which starts at the wall clock and moves
+  with `Clock::monotonic_ns` only within a boot; across boots the host
+  cannot tell apart it moves by the wall clock's forward steps only. It
+  never goes back. `mind_the_clock` is gone; a network change still makes
+  every backing-off operation due.
+- What is kept in the store on the timeline (an operation's next try, a
+  listing's times) reads as a wall time after a restart, since the next
+  run's timeline starts at the wall clock; a start already makes every
+  operation due and a listing "from the future" due, so a clock set back
+  between runs strands nothing.
+- Wall time is read only for dates: conflict copies' and transient names,
+  recovered files' dates, the mtime of a file Hearth dated zero. The
+  times handed to a host (`Idle::wake_at`, `WaitOutcome`'s `until_ns`
+  and `retry_at_ns`, `OpView::next_try`) are wall moments: the timer's
+  delay from the clock's present reading. Their types are unchanged.
+
 ## 2026-12-03: an aborted upload whose join landed is the device's own write (E74)
 
 - Contract 10.6: once Hearth has answered an abort, no file of the session

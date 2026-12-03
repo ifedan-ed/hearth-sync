@@ -565,7 +565,7 @@ impl<S: Store> Engine<S> {
                 failure: Failure::WaitForChange(kind, why),
                 ..
             }) => {
-                let now = env.clock.now_ns();
+                let now = self.timeline.now(env.clock);
                 for m in others {
                     b.push(self.problem_write(Subject::Node(m.node), kind, why.clone(), now)?);
                     b.push(Write::ClearDirty(m.node));
@@ -620,7 +620,7 @@ impl<S: Store> Engine<S> {
                 "swap_interrupted: names swapped on this device could not be carried through on \
              Hearth, and the item is there under a transient name until its place is free"
                     .into(),
-                env.clock.now_ns(),
+                self.timeline.now(env.clock),
             )?,
         );
         Ok(Outcome::Continue(b))

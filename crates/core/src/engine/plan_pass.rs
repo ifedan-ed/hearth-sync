@@ -377,7 +377,7 @@ impl<S: Store> Engine<S> {
             self.ids.node = next_node.get();
             self.ids.changed = true;
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         for n in cleared {
             self.clear_problem(n, &mut writes);
         }

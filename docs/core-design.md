@@ -148,8 +148,9 @@ own place), it is a move (or nothing happened), it leaves `missing`, and
 its dirty mark wakes what waited for it. Once confirmed, its picture and
 those below it go, and the ordinary rows send the delete. The set is in
 memory: a start scans everything, which finds the item missing again.
-The timer shows in `Idle { wake_at }`; a clock that moves back brings
-each quiet period's start back to now.
+The timer shows in `Idle { wake_at }`; its quiet period runs on the
+engine's timeline (below, `Clock`), so no setting of the clock lengthens
+or shortens it.
 
 For each dirty node it decides one step. The table (plan::table) names
 the cell from how each side changed against the base; the planner turns
@@ -704,8 +705,8 @@ and FAT, which the engine treats as holding one form: E40).
   returns. `Worked`: call again. Between two steps the host may do
   anything: hand over events, read `observe()`, stop for good.
 - `Idle { wake_at }`: nothing to do until an event, a change on Hearth,
-  or the time `wake_at` (nanoseconds on the `Clock`; none when no timer
-  runs). The host then calls `wait_remote`, the one request an idle
+  or the time `wake_at` (nanoseconds on the `Clock`, the next timer's
+  delay from the clock's present reading; none when no timer runs). The host then calls `wait_remote`, the one request an idle
   engine makes (`POST /sync/wait`, after a `POST /sync/ack` when a
   mount's applied cursor has moved: 6.7), which blocks for up to the seconds
   it is given: `Config::wait_s` (the recommended value; the engine caps
@@ -822,9 +823,17 @@ facts: the engine looks for itself.
 ### The other three interfaces
 
 - `Clock`: the system's real-time clock in nanoseconds since 1970, and
-  the local zone's offset for a moment. The engine reads it for timers,
-  the holding area's days and conflict copies' names only. If it moves
-  back, the engine brings every retry time forward to now.
+  the local zone's offset for a moment, and the machine's elapsed time
+  since boot with the boot's id. Every timer of the engine (backoffs,
+  retries, quiet periods, the periodic timers) runs on its own timeline,
+  which moves with elapsed time only and starts at the wall clock
+  (engine/timeline.rs, the lead's ruling on E65): a clock set back by
+  years or forward by hours neither strands nor hurries a retry. The wall
+  clock itself is read for dates only (the holding area's days, conflict
+  copies' and transient names, a recovered file's date). The times handed
+  to the host (`wake_at`, `until_ns`, `retry_at_ns`, an operation's
+  `next_try`) are wall moments: the timer's delay from the clock's
+  present reading.
 - `Random`: the system's random source (the root marker, backoff jitter).
 - `Scheduler`: `FirstReady`.
 

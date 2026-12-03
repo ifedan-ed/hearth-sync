@@ -93,8 +93,8 @@ use crate::view;
 /// An item a read found gone from its folder, not yet confirmed gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Missing {
-    /// When a read first found it gone (on the engine's clock; brought
-    /// back to now if the clock moves back).
+    /// When a read first found it gone (on the engine's timeline, which
+    /// no setting of the clock moves: `timeline`).
     pub(super) since_ns: i64,
     /// `Engine::full_scans_begun` at that moment: a full scan with a
     /// higher number began after it went missing.
@@ -240,7 +240,7 @@ impl<S: Store> Engine<S> {
         {
             return Ok(());
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let mut batch = Vec::new();
         let path = if dir == root {
             // The root's own picture: the scan is what makes it.
@@ -1040,7 +1040,7 @@ impl<S: Store> Engine<S> {
     /// is kept (and its mount left alone), and so are the folders above.
     /// True when something was settled or a full scan was queued.
     fn settle_missing(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let quiet = secs(self.cfg.missing_confirm_s);
         let mut gone = Vec::new();
         let mut undecided = false;
@@ -1190,7 +1190,7 @@ impl<S: Store> Engine<S> {
         let Some(path) = view::local_path(&self.store, n)? else {
             return Ok(());
         };
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let before = match self.outside(env)?.fs.stat(&path) {
             Ok(Some(m)) if m.kind == EntryKind::File => m,
             Ok(_) | Err(FsError::NotFound) => {

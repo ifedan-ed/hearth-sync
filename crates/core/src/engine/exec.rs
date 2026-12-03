@@ -573,7 +573,7 @@ impl<S: Store> Engine<S> {
                     Subject::Node(op.node),
                     kind,
                     why,
-                    env.clock.now_ns(),
+                    self.timeline.now(env.clock),
                 )?);
                 b.push(Write::ClearDirty(op.node));
                 self.commit(b)?;
@@ -674,7 +674,7 @@ impl<S: Store> Engine<S> {
     // beside it, read in one place.
     #[allow(clippy::too_many_lines)]
     fn fail_op(&mut self, env: &mut Env<'_>, mut op: OpRow, f: Fail) -> EngineResult<()> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let mut f = f;
         if f.epochs_owed {
             // 8.1: the write went without the epochs because this store had
@@ -767,8 +767,10 @@ impl<S: Store> Engine<S> {
                 if kind == ProblemKind::Locked
                     && let Some(until_us) = f.lock_until_us
                 {
-                    self.lock_ends
-                        .insert(op.node, until_us.saturating_mul(1_000));
+                    // Hearth names the end as a wall time; it is kept as
+                    // the moment of the timeline it falls on now.
+                    let until = self.timeline.from_wall(until_us.saturating_mul(1_000));
+                    self.lock_ends.insert(op.node, until);
                 }
                 if kind == ProblemKind::NoSpace && self.next_space_check_ns.is_none() {
                     self.next_space_check_ns =
@@ -1028,7 +1030,7 @@ impl<S: Store> Engine<S> {
         what: Transferred,
         why: &str,
     ) -> EngineResult<Outcome> {
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let m = self.mismatches.entry(op.node).or_insert(Mismatch {
             what: what.clone(),
             count: 0,
@@ -1103,7 +1105,7 @@ impl<S: Store> Engine<S> {
                         after_s,
                     );
                     let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
-                    op.next_try_ns = Some(env.clock.now_ns().saturating_add(ms * 1_000_000));
+                    op.next_try_ns = Some(self.timeline.now(env.clock).saturating_add(ms * 1_000_000));
                     return self.commit(vec![Write::PutOp(op)]);
                 }
                 Failure::Stop(r) => {
@@ -1131,7 +1133,7 @@ impl<S: Store> Engine<S> {
         {
             if !self.feed_read_since_asked(&op, &rec)? {
                 self.aborts_answered.insert(op.id);
-                op.next_try_ns = Some(env.clock.now_ns());
+                op.next_try_ns = Some(self.timeline.now(env.clock));
                 return self.commit(vec![Write::PutOp(op)]);
             }
             self.aborts_answered.remove(&op.id);
@@ -1185,7 +1187,7 @@ impl<S: Store> Engine<S> {
                 self.stop(r);
                 return Ok(());
             }
-            let now = env.clock.now_ns();
+            let now = self.timeline.now(env.clock);
             let op = self.clearing_temp(env, op, now);
             return self.commit(vec![Write::PutOp(op)]);
         }
@@ -1207,7 +1209,7 @@ impl<S: Store> Engine<S> {
                     Subject::Node(op.node),
                     kind,
                     why,
-                    env.clock.now_ns(),
+                    self.timeline.now(env.clock),
                 )?);
                 b.push(Write::ClearDirty(op.node));
             }
@@ -2192,7 +2194,7 @@ impl<S: Store> Engine<S> {
                     Subject::Path(path),
                     ProblemKind::ReadOnly,
                     crate::plan::READ_ONLY_CREATE.into(),
-                    env.clock.now_ns(),
+                    self.timeline.now(env.clock),
                 )?);
             }
             done.push(Write::DelNode(holder));
@@ -3154,7 +3156,7 @@ impl<S: Store> Engine<S> {
             Ok(FinishAnswer::Finishing(after)) => {
                 op.state = OpState::Finishing;
                 let wait = i64::try_from(after.max(1)).unwrap_or(60);
-                op.next_try_ns = Some(env.clock.now_ns().saturating_add(wait * 1_000_000_000));
+                op.next_try_ns = Some(self.timeline.now(env.clock).saturating_add(wait * 1_000_000_000));
                 Ok(Outcome::Continue(vec![Write::PutOp(op)]))
             }
             Err(e) if e.code() == Some(&ErrorCode::UploadIncomplete) => {

@@ -98,7 +98,7 @@ impl<S: Store> Engine<S> {
             self.refresh_mounts(env)?;
             return Ok(true);
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let mounts: Vec<MountRow> = self
             .store
             .mounts()?
@@ -178,7 +178,7 @@ impl<S: Store> Engine<S> {
         self.mount_holds.insert(
             mount.clone(),
             super::MountHold {
-                until_ns: env.clock.now_ns().saturating_add(ms * 1_000_000),
+                until_ns: self.timeline.now(env.clock).saturating_add(ms * 1_000_000),
                 attempt,
                 by_feed,
             },
@@ -214,8 +214,8 @@ impl<S: Store> Engine<S> {
         }
     }
 
-    /// Sets the time before which Hearth is not asked again, and returns
-    /// it.
+    /// Sets the time before which Hearth is not asked again (on the
+    /// timeline), and returns it as the wall moment a host sleeps to.
     fn back_off(&mut self, env: &mut Env<'_>, after_s: Option<u64>) -> i64 {
         self.remote_attempt = self.remote_attempt.saturating_add(1);
         let ms = backoff_ms(
@@ -226,9 +226,9 @@ impl<S: Store> Engine<S> {
             after_s,
         );
         let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
-        let at = env.clock.now_ns().saturating_add(ms * 1_000_000);
+        let at = self.timeline.now(env.clock).saturating_add(ms * 1_000_000);
         self.remote_retry_at = Some(at);
-        at
+        self.timeline.to_wall(at)
     }
 
     fn remote_ok(&mut self) {
@@ -318,7 +318,7 @@ impl<S: Store> Engine<S> {
             }
         };
         self.remote_ok();
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let held: Vec<MountRow> = self.store.mounts()?;
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
         // E49: the mounts of the instance the person replaced by confirming
@@ -1781,9 +1781,11 @@ impl<S: Store> Engine<S> {
         {
             return Ok(WaitOutcome::NotAsked);
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         if let Some(until_ns) = self.remote_retry_at.filter(|t| *t > now) {
-            return Ok(WaitOutcome::BackingOff { until_ns });
+            return Ok(WaitOutcome::BackingOff {
+                until_ns: self.timeline.to_wall(until_ns),
+            });
         }
         let cursors: Vec<(MountId, Cursor)> = self
             .store
@@ -1862,11 +1864,10 @@ impl<S: Store> Engine<S> {
         let due: Vec<(MountId, Cursor)> = cursors
             .iter()
             .filter(|(m, c)| {
-                self.acked.get(m).is_none_or(|a| {
-                    // A clock moved back counts as the minute passed, as
-                    // every timer is brought forward then.
-                    &a.cursor != c && (now < a.at_ns || now - a.at_ns >= ACK_PERIOD_NS)
-                })
+                // On the timeline (`timeline`), which never goes back.
+                self.acked
+                    .get(m)
+                    .is_none_or(|a| &a.cursor != c && now - a.at_ns >= ACK_PERIOD_NS)
             })
             .cloned()
             .collect();
