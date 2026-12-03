@@ -1194,6 +1194,22 @@ another name"), trashed, and reported without the trash; the companion
 is E61's exception (seed 7122's shape with a current file of the
 device's content: no trash, nothing reported).
 
+### A pause's crossings decide only what restarts (2026-12-03; MR2)
+
+The lead: "Whether a pause was due is judged only by the model's own
+counts. The pause's named crossings decide only which (side, mount)
+windows its confirmation restarts. That keeps the model independent of
+the engine and keeps MassCountIgnoresQuietDay reported. One addition: if
+a pause names a (side, mount) window where the model's own count shows
+nothing counted, report it. A confirmation must not restart a window the
+engine had no reason to name."
+
+Built: the first part (`end_approval`: `due` from `Approval::named`, the
+restart from `Approval::given`). Open: the addition, a finding for a
+named (side, mount) whose count the model shows empty, with its test; it
+waits for the round after the proof on 4901640, so that the proof judges
+one head.
+
 ### R1's window and an idle confirm (2026-12-02)
 
 The lead: "A confirm act with no pause standing is a no-op and restarts

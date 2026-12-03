@@ -2,7 +2,7 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: proof not yet run)
+## 2026-12-02 (evening): the eleven open seeds, MR1 by item, R52 with no exception, the lead's rulings on moves into held folders (sync-model, branch model-fix, not merged, in progress: the proof on 4901640 running)
 
 Continued from 98177ec. Built against the same plan and contract (Hearth
 904d7d83, through (s)); `CONTRACT` is not moved here. Each fix at the
@@ -33,6 +33,18 @@ readings; docs/model-needs.md says what a runner must do.
 | MR-retype-spelling (the simulator) | model (`apply_act`) | a retype takes the act's spelling |
 | MR2 (the simulator's quick seed 20619) | both, the lead's ruling | the trace carries the pause's crossings (`DeviceView::pause_crossings`); a confirmation restarts exactly those counts; the stand-in fills them; due-ness stays the model's own count's |
 | R1's window (the lead's ruling) | none (already so) | an idle confirm is a no-op: unit test |
+
+Proofs this round: on 308eabe stopped after spans 0 and 2000 (nine new
+seeds, all fixed in ee6c7cc); on ee6c7cc stopped for MR2 before any span
+ended; the whole proof on 4901640 is running (`.scratch/runs22/spans.sh`,
+worktree ../hearth-sync-wt/model-fix-proof15, volumes
+hearth-sync-target-model-proof15a and -proof15b, results in
+`.scratch/runs22/done.txt`). Spans 0 and 2000 clean, 40 of 40 cells.
+
+Open: the lead's addition to MR2 (a pause that names a (side, mount)
+whose count the model shows empty is reported), for the round after this
+proof. After the proof: the "ready for the delta review" entry only on
+an all-clean result, then remove the proof worktree and its two volumes.
 
 ## 2026-12-02 (later): the proof's older seeds, the lead's rulings on a mount's folder, MR1 and seed 10749 (sync-model, branch model-fix, not merged, in progress: 11 seeds open, no proof run yet)
 
