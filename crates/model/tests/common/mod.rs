@@ -2185,7 +2185,21 @@ impl World {
         } else {
             &dev.base
         };
-        let mut s = match reconcile(base, &local, &self.server, &ctx, self.next_id) {
+        // What Hearth has in a mount whose folder the person removed is
+        // not synced here (the lead's `mount_root_missing`): to this
+        // device it has left sync, as an item Hearth renamed to a name
+        // outside sync has (R21 part 2), and the merge is shown it so,
+        // under an ignored name. What the device holds of it elsewhere
+        // then leaves, or, changed, goes up as a new file at its old
+        // place (seeds 9157, 9276: Hearth moved a folder of home into such
+        // a mount). `hold_back` keeps it all on Hearth as it is.
+        let mut remote = self.server.clone();
+        for root in &dev.roots_missing {
+            if let Some(n) = remote.nodes.get_mut(root) {
+                n.name = format!("~${}", n.name);
+            }
+        }
+        let mut s = match reconcile(base, &local, &remote, &ctx, self.next_id) {
             Ok(s) => s,
             Err(e) => panic!(
                 "the stand-in made trees the model cannot read: {e:?}\nbase {:?}\nlocal {:?}\nremote {:?}",
@@ -3250,14 +3264,13 @@ impl World {
                 Some(n) => s.server.nodes.insert(id, n.clone()),
                 None => s.server.nodes.remove(&id),
             };
-            // A file of the device's whose entry Hearth moved into a mount
-            // whose folder the person removed leaves this device as a file
-            // moved out of what it syncs does: the mount is not synced here
-            // (the lead's `mount_root_missing`), and Hearth's entry keeps
-            // the content (seeds 4127, 5061: kept at its old place, it was
-            // neither on Hearth there nor listed).
+            // An item of the device's whose entry Hearth moved into a mount
+            // whose folder the person removed is, to this device, gone
+            // from Hearth (the merge saw it so): what the merge made of it
+            // on the disk stands, and Hearth keeps the entry (seeds 4127,
+            // 5061, 9157, 9276: kept at its old place, it was neither on
+            // Hearth there nor listed).
             let moved_into_missing = reason == "mount_root_missing"
-                && dev.tree.get(id).is_some_and(|n| !n.kind.is_folder())
                 && dev
                     .tree
                     .path(id)
@@ -3267,8 +3280,6 @@ impl World {
                     .path(id)
                     .is_some_and(|p| is_within(&nfc(&p.join("/")), root));
             if moved_into_missing {
-                s.device.nodes.remove(&id);
-                s.base.nodes.remove(&id);
                 continue;
             }
             match dev.tree.get(id) {

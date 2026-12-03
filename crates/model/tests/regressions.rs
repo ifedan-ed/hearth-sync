@@ -13641,6 +13641,113 @@ fn seed_5539_shrunk_no_name_clash_in_a_moved_in_folders_old_place() {
     passes_text(SEED_5539_SHRUNK);
 }
 
+/// Seeds 9157, 9276 and 14315 of the proof on 2380c20 (I8, and for 9276
+/// I1, I2, I3; a stand-in fault). Hearth moved a folder of home into a
+/// mount whose folder the person had removed (`mount_root_missing`). The
+/// stand-in kept the device's copy where it was, neither on Hearth there
+/// nor listed; and its first fix, the files alone taken away, recorded an
+/// unsent edit as synced. To this device such a mount has left sync, as
+/// an item Hearth renamed to a name outside sync has (R21 part 2): the
+/// merge is shown it so, and what the device holds of it elsewhere leaves,
+/// or, changed, goes up as a new file at its old place. 9276 is run as the
+/// proof runs it, the whole generated scenario.
+const SEED_9157_MOVED_IN: &str = r#"hearth-sync-scenario 2
+seed 9157
+device "Lap" fat +0
+mount "Club" trash=no versions=yes perms=31 at-start=yes kind=share
+mount "Team (2)" trash=no versions=no perms=31 at-start=no kind=share
+---
+web mkdir "d1"
+"Lap" delete "Club"
+web rename "d1" "Club/d7"
+settle
+"#;
+
+const SEED_14315: &str = r#"hearth-sync-scenario 2
+seed 14315
+device "Lap" apfs +19800
+device "Desk" ext4 +19800
+device "Phone-1" ext4 +0
+mount "Club" trash=no versions=yes perms=31 at-start=yes kind=team
+---
+"Desk" mkdir "d5"
+"Desk" mkdir "d5/n2"
+"Desk" mkdir "d5/n2/n3"
+"Desk" mkdir "d5/n2/n3/n4"
+"Desk" mkdir "d5/n2/n3/n4/n5"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24"
+"Desk" mkdir "d5/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25"
+"Lap" rename "d5" "d6"
+"Lap" rename "d6/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n19/n20/n21/n22/n23/n24/n25" "d6/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17/n18/n25"
+"Desk" delete "Club"
+"Desk" rename "d6/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n17" "d6/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n28"
+"Phone-1" rename "d6/n2/n3/n4/n5/n6/n7/n8/n9/n10/n11/n12/n13/n14/n15/n16/n28/n18/n25" "Club/n25"
+settle
+"#;
+
+#[test]
+fn seeds_9157_9276_14315_a_folder_moved_into_a_removed_mount_has_left_sync() {
+    for text in [SEED_9157_MOVED_IN, SEED_14315] {
+        passes_text(text);
+    }
+    let sc = hearth_sync_model::generate::generate(
+        9276,
+        &hearth_sync_model::generate::GenConfig::small(),
+    );
+    let t = run(&sc, Mutant::None);
+    assert!(
+        check_trace(&t, &CheckConfig::plan_defaults()).is_empty(),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Seed 14152 of the proof on 2380c20 (I7; a checker fault in `outcome`).
+/// Offline, Desk edited `d2/n2`, moved `d2` into `Team`, and made `n5`;
+/// Hearth moved `Team` onto `n5` (probe B: Desk's `Team` is the waiting
+/// end). The move into the waiting end waits with it, the edit with it,
+/// and Hearth keeps the old content: the outcome now holds that folder as
+/// it holds one listed `mount_place_taken` (`local_folders_held`).
+const SEED_14152: &str = r#"hearth-sync-scenario 2
+seed 14152
+device "Desk" ext4 -18000
+mount "Team" trash=yes versions=yes perms=5 at-start=yes kind=team
+mount "Team (2)" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web mkdir "d2"
+web create "d2/n2" c4
+fault "Desk" offline
+"Desk" edit "d2/n2" c8
+"Desk" rename "d2" "Team/d11"
+"Desk" mkdir "n5"
+"Desk" create "n5/n6" c14
+admin mount-move "Team" "n5"
+settle
+"#;
+
+#[test]
+fn seed_14152_an_edit_in_a_waiting_mount_folder_waits() {
+    passes_text(SEED_14152);
+}
+
 /// Seed 6630 of the proof on 4901640 (the runner rule, 3.11; the stand-in
 /// and the generator, by the lead's MR2). A pause names exactly its
 /// crossings, and its confirmation restarts only those counts: a confirmed

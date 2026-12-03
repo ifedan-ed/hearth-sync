@@ -39,12 +39,17 @@ readings; docs/model-needs.md says what a runner must do.
 | 4783 | checker (`outcome`) | a rename through an ignored name unseen is a move |
 | 5539 (shrunk again) | stand-in | no `name_clash` in a moved-in folder's old place |
 | 6630 | stand-in and generator | a pause during an approval names its counts too; more confirmation rounds (MR2) |
+| 9157, 9276, 14315 (proof on 2380c20) | stand-in | a removed mount has left sync for that device (R21 part 2 by analogy): the merge sees it under an ignored name |
+| 14152 | checker (`outcome`) | a probe B waiting mount folder holds what is moved into it |
 
 Proofs this round: on 308eabe stopped after spans 0 and 2000 (nine new
 seeds, all fixed in ee6c7cc); on ee6c7cc stopped for MR2 before any span
 ended; on 4901640 stopped after spans 0 to 6000 (0 and 2000 clean;
-seven seeds, fixed in the next commit); the whole proof on the next head
-is running (`.scratch/runs22/spans.sh`,
+seven seeds, fixed in 2380c20); on 2380c20 stopped after spans 0 to
+14000 (the lead stopped it: the build server was overloaded; four seeds,
+fixed in the next commit). From then on every cargo command runs on the
+Dell (`the bench runner`), the proof's spans one or two at a time; the
+whole proof on the next head is running there (`.scratch/runs22/spans.sh`,
 worktree ../hearth-sync-wt/model-fix-proof15, volumes
 hearth-sync-target-model-proof15a and -proof15b, results in
 `.scratch/runs23/done.txt`).

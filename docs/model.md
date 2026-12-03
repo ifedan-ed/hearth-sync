@@ -1371,6 +1371,18 @@ regression:
   well: with MR2 a confirmed plan may pause again on another side (seed
   6630; the generator's invariant says so).
 
+From the proof on 2380c20 (stopped after spans 0 to 14000 when the build
+server was overloaded; 0 to 6000, 10000 and 12000 clean):
+
+- A mount whose folder the person removed has, to that device, left
+  sync, as an item Hearth renamed to a name outside sync has (R21 part
+  2): what Hearth moves into it from home leaves the device, or, changed,
+  goes up as a new file at its old place (seeds 9157, 9276, 14315: the
+  stand-in shows the merge that mount under an ignored name).
+- A move into a probe B waiting mount folder waits with it in the
+  settled outcome too: an edit made there stays unsent, and Hearth keeps
+  the old content (seed 14152; `local_folders_held`).
+
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 
 Each with its seed and regression in tests/regressions.rs; each that

@@ -61,14 +61,25 @@ use crate::tree::{Hash, IdTree, Kind, NodeId, PathTree, is_within, nfc_path};
 /// lead's `mount_place_taken`). What its person changed inside one is not
 /// sent while it is listed.
 fn local_folders_held(d: &crate::trace::DeviceView) -> Vec<String> {
-    d.listed
+    let mut out: Vec<String> = d
+        .listed
         .iter()
         .filter(|(_, why)| *why == "e2ee_required" || *why == "mount_place_taken")
         .filter_map(|(at, _)| match at {
             ListedAt::Device(p) => Some(nfc_path(p)),
             _ => None,
         })
-        .collect()
+        .collect();
+    // And a mount's own folder waiting at its old place while the mount
+    // waits for the person's folder at its new one (probe B): a move into
+    // it waits with it, by the lead's principle (seed 14152: an edit of
+    // the file moved in stayed unsent, and Hearth kept the old content).
+    out.extend(
+        crate::check::folders_waiting_with_a_mount(d)
+            .into_iter()
+            .map(nfc_path),
+    );
+    out
 }
 
 /// Runs the settled-outcome checks over a trace.

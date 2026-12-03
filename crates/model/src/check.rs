@@ -4452,7 +4452,7 @@ fn moved_into_held_folder(
 /// a move into it waits with it as into any folder held out of sync (the
 /// lead's principle of 2026-12-02; seed 44307: the person moved `d6` into
 /// `Club`, and Hearth then moved `Club` onto the person's `n55`).
-fn folders_waiting_with_a_mount(d: &DeviceView) -> Vec<&str> {
+pub(crate) fn folders_waiting_with_a_mount(d: &DeviceView) -> Vec<&str> {
     d.listed
         .iter()
         .filter_map(|(at, why)| match at {
