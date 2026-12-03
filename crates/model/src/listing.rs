@@ -1157,6 +1157,31 @@ impl<'a> Listings<'a> {
         })
     }
 
+    /// Whether the device folder at `folder` holds, below it, the device
+    /// end of a pair whose Hearth end waits inside an item Hearth's side
+    /// lists once for all it holds (a mount waiting for the person's
+    /// folder at its place, `mount_place_taken`; or `e2ee_required`,
+    /// `no_longer_shared`): an item another hand moved into such an
+    /// item, which waits where the device has it (seeds 21272, 23873),
+    /// and so holds the folder around it (the lead's principle on seed
+    /// 29999: the one listing covers what is held because of such moves;
+    /// seed 27120).
+    #[must_use]
+    pub fn holds_a_move_into_a_held_item(&self, folder: &str) -> bool {
+        let folder = nfc_path(folder);
+        self.pairs.iter().any(|(device, hearth)| {
+            let device = nfc_path(device);
+            device != folder
+                && is_within(&device, &folder)
+                && self.hearth.iter().any(|(held, reason)| {
+                    matches!(
+                        reason,
+                        Reason::MountPlaceTaken | Reason::E2eeRequired | Reason::NoLongerShared
+                    ) && is_within(hearth, held)
+                })
+        })
+    }
+
     /// Whether the device item at `listed` is one end of a pair.
     pub(crate) fn device_end_of_pair(&self, listed: &str) -> bool {
         self.pairs.iter().any(|(device, _)| *device == listed)

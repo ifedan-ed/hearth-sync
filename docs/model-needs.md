@@ -393,6 +393,12 @@ other does not is a bug in one of the two checkers.
   waits there is covered the same way (seed 29999: Hearth's `d1` is
   listed nothing). Once the folder is made or freed, the move goes
   first by the ordinary rows, then such a delete.
+- The same the other way (seed 27120, 2026-12-03): where another hand
+  moved a synced item into a mount waiting for the person's folder at
+  its place, the item waits where the device has it, pointing into the
+  mount (seeds 21272, 23873), and a synced folder around it that Hearth
+  deleted stays on the device, listed nothing of its own: the mount's
+  one `mount_place_taken` listing covers it.
 - R52 with no exception but E61: a replace on a mount without versions,
   a delete on a mount without trash and every `deleted` removal put the
   device's content in the computer's trash (or list it `no_trash`), even

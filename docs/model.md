@@ -1398,7 +1398,7 @@ server was overloaded; 0 to 6000, 10000 and 12000 clean):
   settled outcome too: an edit made there stays unsent, and Hearth keeps
   the old content (seed 14152; `local_folders_held`).
 
-From the proof on 054f9a9, each with its regression:
+From the proof on 054f9a9 (spans 22000 and 26000), each with its regression:
 
 - A row of an item the stand-in makes keep its name on the device after
   the merge (`keep_places_of_holders`) is synced at its own place on
@@ -1409,6 +1409,14 @@ From the proof on 054f9a9, each with its regression:
   one-row-per-path rule of seed 36407 dropped the item's, and the file
   went up again as new). The companion: under a name free on Hearth the
   row stays under the device's name.
+- A synced folder Hearth deleted, held on the device for an item in it
+  that waits with an item of Hearth's listed once for all it holds (the
+  device end of a pair pointing into a mount waiting for the person's
+  folder at its place), waits with it, covered by that one listing and
+  listed nothing of its own: the lead's principle on seed 29999, mirrored
+  for a move by another hand (seed 27120: a checker fault in `check_i8`,
+  `Listings::holds_a_move_into_a_held_item`). The companion: with the
+  waiting item out of the folder, the folder is reported.
 
 ### Readings of the model's own, from the proof on e31cc8b (2026-12-02)
 

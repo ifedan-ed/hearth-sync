@@ -15727,3 +15727,59 @@ fn seed_23582_companion_a_row_kept_under_a_free_name_stays_there() {
     );
     assert_eq!(lap_row_of(&t, entry, online).as_deref(), Some("n9"));
 }
+
+/// Seed 27120 (I8; a checker fault). Offline, Phone-1's person made a
+/// folder `Team` with a file of their own; the mount `Team` then arrived
+/// and waits on Hearth for that folder (`mount_place_taken`). The web
+/// moved `d2/n2` into the mount, and Lap deleted `d2`, empty on Hearth by
+/// then. On Phone-1 `n2` waits where it was, pointing into the mount
+/// (seeds 21272, 23873), and holds `d2` there. By the lead's principle on
+/// seed 29999 the mount's one listing covers what is held because of a
+/// move into it: `d2` waits with it, listed nothing of its own. The
+/// checker read `d2` as a folder Hearth lacks, unlisted.
+const SEED_27120: &str = r#"hearth-sync-scenario 2
+seed 27120
+device "Lap" fat +19800
+device "Phone-1" fat +46800
+mount "Team" trash=no versions=yes perms=31 at-start=no kind=team
+---
+web mkdir "d2"
+web create "d2/n2" c2
+fault "Phone-1" offline
+"Phone-1" mkdir "Team"
+"Phone-1" create "Team/n4" c71
+admin share-arrive "Team"
+web rename "d2/n2" "Team/n2"
+"Lap" delete "d2"
+settle
+"#;
+
+#[test]
+fn seed_27120_a_folder_held_for_a_move_into_a_waiting_mount_waits_with_it() {
+    passes_text(SEED_27120);
+}
+
+/// The rule's limit: the folder is excused only while it holds the item
+/// that waits. With that item out of it (on Phone-1's disk at `n2`, its
+/// pointer with it), the folder Hearth deleted is reported.
+#[test]
+fn seed_27120_companion_a_folder_that_holds_nothing_waiting_is_reported() {
+    let wrong = last_settled_changed(&Scenario::parse(SEED_27120).expect("the scenario"), |s| {
+        let d = s.devices.get_mut("Phone-1").expect("device");
+        let tree = std::sync::Arc::make_mut(&mut d.tree);
+        let file = tree.entries.remove("d2/n2").expect("the waiting file");
+        tree.entries.insert("n2".into(), file);
+        let pointer = d
+            .listed
+            .remove(&ListedAt::Device("d2/n2".into()))
+            .expect("the pointer");
+        d.listed.insert(ListedAt::Device("n2".into()), pointer);
+    });
+    assert!(
+        check_trace(&wrong, &CheckConfig::plan_defaults())
+            .iter()
+            .any(|v| v.guarantee == Guarantee::I8 && v.path.as_deref() == Some("d2")),
+        "{}",
+        all_found(&wrong)
+    );
+}

@@ -4282,6 +4282,20 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     }
                     continue;
                 }
+                // A synced folder Hearth deleted, held on the device for
+                // an item in it that waits with an item of Hearth's listed
+                // once for all it holds, waits with it: covered by that one
+                // listing, listed nothing of its own (the lead's principle
+                // on seed 29999; seed 27120: the web moved `d2/n2` into a
+                // mount waiting for Phone-1's folder at its place, and Lap
+                // then deleted `d2`).
+                let held_for_a_move_in = kind.is_folder()
+                    && server.get(&hearth).is_none()
+                    && d.synced.get(&hearth).is_some_and(Kind::is_folder)
+                    && listings.holds_a_move_into_a_held_item(path);
+                if held_for_a_move_in {
+                    continue;
+                }
                 if !same || !matched.insert(hearth.clone()) {
                     out.push(violation(
                         Guarantee::I8,
