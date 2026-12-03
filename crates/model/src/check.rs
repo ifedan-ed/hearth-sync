@@ -4282,18 +4282,7 @@ pub fn check_i8(trace: &Trace) -> Vec<Violation> {
                     }
                     continue;
                 }
-                // A synced folder Hearth deleted, held on the device for
-                // an item in it that waits with an item of Hearth's listed
-                // once for all it holds, waits with it: covered by that one
-                // listing, listed nothing of its own (the lead's principle
-                // on seed 29999; seed 27120: the web moved `d2/n2` into a
-                // mount waiting for Phone-1's folder at its place, and Lap
-                // then deleted `d2`).
-                let held_for_a_move_in = kind.is_folder()
-                    && server.get(&hearth).is_none()
-                    && d.synced.get(&hearth).is_some_and(Kind::is_folder)
-                    && listings.holds_a_move_into_a_held_item(path);
-                if held_for_a_move_in {
+                if held_for_a_move_in(d, &listings, server, path, &hearth, kind) {
                     continue;
                 }
                 if !same || !matched.insert(hearth.clone()) {
@@ -4417,6 +4406,27 @@ fn held_for_a_move_out(
                 .iter()
                 .any(|p| p != row && is_within(p, row))
     })
+}
+
+/// The same principle the other way (seed 27120: the web moved `d2/n2`
+/// into a mount waiting for Phone-1's folder at its place, and Lap then
+/// deleted `d2`): whether the device's folder at `path` (Hearth's place
+/// `hearth`) is a synced folder Hearth deleted, held on the device for an
+/// item in it that waits with an item of Hearth's listed once for all it
+/// holds ([`Listings::holds_a_move_into_a_held_item`]). It waits with
+/// that item, covered by its one listing, listed nothing of its own.
+fn held_for_a_move_in(
+    d: &DeviceView,
+    listings: &Listings<'_>,
+    server: &PathTree,
+    path: &str,
+    hearth: &str,
+    kind: &Kind,
+) -> bool {
+    kind.is_folder()
+        && server.get(hearth).is_none()
+        && d.synced.get(hearth).is_some_and(Kind::is_folder)
+        && listings.holds_a_move_into_a_held_item(path)
 }
 
 /// The lead's ruling R-E2EE-MOVE (2026-11-30; the simulator's seed
