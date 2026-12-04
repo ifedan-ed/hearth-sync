@@ -18,6 +18,24 @@
 //! 6. a folder survives when anything placed in it survives (3.5, F, G);
 //! 7. two nodes wanting one name on Hearth (3.5, "Creations");
 //! 8. what this device cannot hold or cannot tell apart (3.8).
+//!
+//! Invariants of this module:
+//!
+//! - [`reconcile`] is a pure function of its arguments. It reads no
+//!   clock and no randomness, and walks only ordered maps, so the same
+//!   trees give the same outcome on every run (I13).
+//! - It never panics: trees it cannot read give a [`ModelError`]. Every
+//!   loop ends: it either has a stated bound, past which it gives an
+//!   error, or only ever adds to a finite set.
+//! - Given well-formed trees and a remote tree named in NFC, both trees
+//!   of the outcome are well formed (every parent a folder of the same
+//!   tree, no loops), no two nodes of Hearth's tree have one name in one
+//!   folder, and every name of Hearth's tree is in NFC.
+//! - A node the outcome lists is never changed on the side that keeps
+//!   it, and every conflict copy in [`Settled::copies`] is in the trees.
+//! - The decision tables are data, one arm per cell with the plan's
+//!   words beside it; a rule that is not in a table names its paragraph
+//!   or ruling where it is applied.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,6 +86,16 @@ pub struct DeviceContext {
     /// The mounts below the root, with their rights. A node in no listed
     /// mount has every right (the home mount).
     pub mounts: Vec<MountRule>,
+    /// Hearth's entries the change feed showed removed by a marker of
+    /// their own (sync-api 6.3, 6.10: a delete leaves "one gone for the
+    /// folder; nothing for what was in it"), as opposed to taken along
+    /// with a folder above them. R8 keeps a node only where it was
+    /// deleted "only because its folder was" (3.5); an entry Hearth
+    /// removed by itself first is row D or its mirror, whatever happened
+    /// to its folder after (the lead's ruling on seed 26800). Ids are
+    /// never given out twice (R22 part 1), so the set may hold the whole
+    /// run's; an entry that comes back leaves it.
+    pub removed_alone: BTreeSet<NodeId>,
 }
 
 /// How one side changed one node against the base (3.5, the list).
@@ -114,6 +142,7 @@ impl Change {
 /// (3.8), so a name is compared in NFC; on Hearth names are compared
 /// exactly (sync-api 13). A case-only change is a move on both sides
 /// (3.8: "A case-only rename ... is a rename").
+#[must_use]
 pub fn classify(base: Option<&Node>, now: Option<&Node>, nfc_names: bool) -> Change {
     match (base, now) {
         (None, None) => Change::Absent,
@@ -178,8 +207,11 @@ const fn cell_a(place: Pick) -> Cell {
 /// The files table of 3.5, one arm per cell, rows local, columns remote.
 /// The cell's text from the plan is beside each arm. "Place" is where the
 /// file ends; "content" whose bytes it holds.
+// One arm per cell, as the plan prints the table: two cells with one
+// outcome stay two arms, each with its own words beside it.
+#[allow(clippy::match_same_arms)]
 fn file_cell(local: Change, remote: Change) -> Option<Cell> {
-    use Change::*;
+    use Change::{Absent, Both, Create, Delete, Edit, Move, None};
     use Pick::{Base as B, Local as L, Remote as R};
     Some(match (local, remote) {
         // row none
@@ -229,8 +261,10 @@ fn file_cell(local: Change, remote: Change) -> Option<Cell> {
 /// occur. A deleted folder's "survives: false" is provisional: by F it
 /// survives after all when anything placed in it survives (stage 6), and
 /// by G that happens at the mover's place, which is the `place` here.
+// One arm per cell, as in `file_cell`.
+#[allow(clippy::match_same_arms)]
 fn folder_cell(local: Change, remote: Change) -> Option<Cell> {
-    use Change::*;
+    use Change::{Absent, Create, Delete, Move, None};
     use Pick::{Base as B, Local as L, Remote as R};
     Some(match (local, remote) {
         (None, None) => cell(true, B, B),      // nothing
@@ -263,8 +297,15 @@ pub enum Listing {
     /// A remote name this device would hold as the same name as another
     /// item already here ("name clash on this device", 3.8).
     NameClash,
-    /// A remote entry with the engine's own name at the sync root
-    /// (sync-api 13, "The engine's own names").
+    /// The device's second spelling of a name another of its items has
+    /// in NFC (3.17, R4): it "stays on the device, untouched, never
+    /// uploaded".
+    SecondSpelling,
+    /// An entry on Hearth with one of the engine's own names: outside
+    /// sync like an ignored name, but listed (sync-api 13, "The engine's
+    /// own names"; 3.17, R14 and R21 part 1: "on Hearth the engine never
+    /// makes one, so one there is somebody's file that will not arrive,
+    /// and I10 wants that said").
     EngineName,
     /// A local edit of a read-only file, kept as a conflict copy that is
     /// "not uploaded: read-only" (3.5, Permissions).
@@ -275,24 +316,53 @@ pub enum Listing {
     /// A local move out of or within a read-only folder: "undone locally,
     /// listed".
     ReadOnlyMove,
-    /// Inside a folder the device keeps at an old name because it cannot
-    /// hold Hearth's new one: left as it is with its folder (3.8; the
-    /// folder's own listing covers it).
-    InsideListed,
+    /// A mount's folder its person renamed or moved on the device (the
+    /// lead, 2026-12-02, after R10): Hearth cannot move a mount's root
+    /// (contract 5.2, 403 `mount_root`), so the move is never sent; the
+    /// folder stays where the person put it, the device end of a pair
+    /// whose Hearth end is the root, and what is in it syncs through the
+    /// pair by identity. Listed `mount_root` on Hearth's root, with a
+    /// pointer on the device's folder.
+    MountRoot,
+    /// A synced item the device moved into a folder that stays on the
+    /// device for its name (Hearth refuses the name, or the folder is
+    /// new there and may not go up): the move cannot be sent, so Hearth's
+    /// entry is kept as it is, as for a rename to a refused name (3.8,
+    /// sync-api 13: "lists the item with the reason and leaves it
+    /// alone"); the review's finding 19, contract-questions M21. Listed
+    /// on Hearth's item as a pointer to the device's path; the reason is
+    /// the folder's.
+    MovedIntoKept,
+    /// A folder that stays on the device only because an item sync
+    /// cannot take remains in it, while Hearth deleted the folder or
+    /// moved it out of this device's reach (3.17, R44): not uploaded, not
+    /// made again on Hearth; "an empty folder is removed".
+    HoldsListed,
+    /// A folder kept because of what sync leaves alone in it (one
+    /// listing for both sides, 3.17 R21 part 3): on the device, a folder
+    /// sync would remove while ignored files remain in it (sync.md 3.14:
+    /// "it stays, holding just them, and is listed once"); on Hearth, a
+    /// folder the device deleted that still holds something this device
+    /// does not sync, which stays there and is made again on the device.
+    KeptForIgnored,
 }
 
 impl Listing {
     /// The reason's name in the scenario text and in observations.
+    #[must_use]
     pub fn code(&self) -> String {
         match self {
             Listing::HearthRefused(r) => format!("name_refused:{}", r.code()),
             Listing::DeviceRefused(r) => format!("device_refused:{}", r.code()),
-            Listing::NameClash => "name_clash".into(),
+            Listing::NameClash | Listing::SecondSpelling => "name_clash".into(),
             Listing::EngineName => "engine_name".into(),
             Listing::ReadOnlyEdit => "read_only_edit".into(),
             Listing::ReadOnlyCreate => "read_only_create".into(),
             Listing::ReadOnlyMove => "read_only_move".into(),
-            Listing::InsideListed => "inside_listed".into(),
+            Listing::KeptForIgnored => "kept_for_ignored".into(),
+            Listing::HoldsListed => "holds_listed".into(),
+            Listing::MovedIntoKept => "moved_into_kept".into(),
+            Listing::MountRoot => "mount_root".into(),
         }
     }
 }
@@ -351,12 +421,21 @@ pub struct Settled {
     /// any other member is equally right.
     pub device_alternatives: Vec<BTreeSet<NodeId>>,
     /// The synced tree afterwards: what both sides hold at one place with
-    /// one content, and for a listed item that was synced before, its
-    /// synced state as it was, so that the next merge decides it the same
-    /// way again (a refused item is never retried, sync-api 13).
+    /// one content, and for a listed item that was synced before and is
+    /// still on the device, its synced state as it was, so that the next
+    /// merge decides it the same way again (a refused item is never
+    /// retried, sync-api 13).
     pub base: IdTree,
-    /// The cells of the decision table this case reached ("file:edit/
-    /// delete" and so on), for the coverage gate of 3.5 and 7.2.
+    /// Device nodes that got a new id (old to new): an item under an
+    /// ignored name on one side is told apart from the node the other
+    /// side knows (3.17, R21 part 2). A caller that keeps the device's
+    /// tree by id applies this before it applies the outcome.
+    pub renumbered: BTreeMap<NodeId, NodeId>,
+    /// The same for the synced tree the caller handed in.
+    pub renumbered_base: BTreeMap<NodeId, NodeId>,
+    /// The cells of the decision table this case reached
+    /// (`file:edit/delete` and so on), for the coverage gate of 3.5 and
+    /// 7.2.
     pub cells: BTreeSet<String>,
 }
 
@@ -364,20 +443,84 @@ pub struct Settled {
 fn settled_base(out: &Settled, old_base: &IdTree) -> IdTree {
     let mut base = IdTree::new();
     for (id, s) in &out.server.nodes {
+        // An item whose new Hearth name this device cannot hold, or
+        // cannot take because another item here holds it (R10): synced
+        // under the name it keeps here, with the content both
+        // sides agree on, so that next time neither the kept name nor an
+        // agreed content reads as a change.
+        if matches!(
+            out.listed.get(id),
+            Some(Listing::DeviceRefused(_) | Listing::NameClash)
+        ) && let Some(d) = out.device.get(*id)
+        {
+            // Under the name it keeps here, unless that place on Hearth
+            // is another entry's: the synced tree is by Hearth's paths, and
+            // a row there would stand for that entry (seed 39393: on a
+            // read-only mount the person swapped two files' names, and
+            // Hearth renamed one to a spelling the other now holds here;
+            // its row at `n3` met the row of the entry Hearth has at `n3`,
+            // and was lost). Then it is synced at Hearth's place, which the
+            // pair names as well.
+            let place_is_anothers =
+                out.server.nodes.iter().any(|(other, n)| {
+                    other != id && n.parent == d.parent && n.name == nfc(&d.name)
+                });
+            if d.kind.same_content(&s.kind) {
+                let (parent, name) = if place_is_anothers {
+                    (s.parent, s.name.clone())
+                } else {
+                    (d.parent, nfc(&d.name))
+                };
+                base.nodes.insert(
+                    *id,
+                    Node {
+                        parent,
+                        name,
+                        kind: s.kind.clone(),
+                    },
+                );
+            } else if let Some(old) = old_base.get(*id) {
+                base.nodes.insert(*id, old.clone());
+            }
+            continue;
+        }
         if out.listed.contains_key(id) {
             continue;
         }
         if let Some(d) = out.device.get(*id)
             && d.parent == s.parent
-            && d.name == s.name
+            && nfc(&d.name) == s.name
             && d.kind.same_content(&s.kind)
         {
             base.nodes.insert(*id, s.clone());
         }
     }
+    // A listed item the device still holds keeps its synced state as it
+    // was. One the outcome leaves on Hearth alone has none: the device's
+    // copy went by this very merge (the item now lies inside a folder
+    // that waits on Hearth), and kept in the synced tree it would read as
+    // deleted by the person next time, and be deleted on Hearth (seed
+    // 8712).
     for id in out.listed.keys() {
-        if let Some(old) = old_base.get(*id) {
-            base.nodes.insert(*id, old.clone());
+        if !base.has(*id)
+            && out.device.has(*id)
+            && let Some(old) = old_base.get(*id)
+        {
+            // A row names one place. Where the round gives the old place
+            // to another entry (the item stepped aside on Hearth for a
+            // newcomer, by this device's own write: seed 11410), the row
+            // follows the entry to its place on Hearth, its content as it
+            // was synced.
+            let taken = base
+                .nodes
+                .values()
+                .any(|n| n.parent == old.parent && n.name == old.name);
+            let mut row = old.clone();
+            if taken && let Some(s) = out.server.get(*id) {
+                row.parent = s.parent;
+                row.name.clone_from(&s.name);
+            }
+            base.nodes.insert(*id, row);
         }
     }
     base
@@ -400,8 +543,9 @@ pub enum ModelError {
 /// Every cell of the two tables, by the names in [`Settled::cells`]. The
 /// coverage gate (sync.md 3.5 last paragraph) compares the cells a run
 /// reached with this list.
+#[must_use]
 pub fn all_cells() -> Vec<String> {
-    use Change::*;
+    use Change::{Absent, Both, Create, Delete, Edit, Move, None};
     let mut out = Vec::new();
     let present = [None, Edit, Move, Both, Delete];
     for l in present {
@@ -426,6 +570,10 @@ pub fn all_cells() -> Vec<String> {
 
 /// A decided node while the stages run: where it goes on each side and
 /// what it holds.
+// Four facts that do not exclude each other while the stages run (a
+// node may be a folder, alive and kept on one side only); an enum would
+// need a variant per combination.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 struct Decided {
     alive: bool,
@@ -447,6 +595,16 @@ struct Decided {
 /// The settled outcome of `base`, `local` and `remote` for the device in
 /// `ctx`. `next_id` is the first id free in all three trees; conflict
 /// copies made by A are numbered from it.
+///
+/// # Errors
+///
+/// Trees the merge cannot read (one id of two kinds, a parent that is
+/// not a folder of its tree, parents that loop): a fault of whoever
+/// built them, never an outcome. See [`ModelError`].
+// The stages follow each other as the plan's paragraphs do and share
+// the decided nodes; read top to bottom against 3.5, they are checked
+// more easily in one place than through eight signatures.
+#[allow(clippy::too_many_lines)]
 pub fn reconcile(
     base: &IdTree,
     local: &IdTree,
@@ -455,8 +613,88 @@ pub fn reconcile(
     next_id: NodeId,
 ) -> Result<Settled, ModelError> {
     check_input(base, local, remote)?;
-    let mut out = Settled::default();
     let mut next_id = next_id;
+    // 3.17, R21 part 2: "Ignored names are left out of both pictures
+    // before anything is compared ... The synced tree is not filtered."
+    // Everything else follows from the table: an item renamed to an
+    // ignored name on one side is, for sync, deleted there; renamed out
+    // of one, created.
+    //
+    // The engine's own names are left out with them, on both sides: the
+    // two patterns are in every root's list and "hold whatever the list
+    // says" (3.14; R21 part 1). The one difference is the listing: on
+    // Hearth such an entry is listed `engine_name`, on a device never.
+    //
+    // The item under the ignored name is then no longer the node the
+    // other side and the synced tree know: it is told apart by a new
+    // id, so that the table's survivor (an edit that wins, rows B and E)
+    // can live beside it as the "new file" the ruling speaks of. Hearth's
+    // entries keep their ids; the device's and the synced tree's change,
+    // and the outcome says which ([`Settled::renumbered`]).
+    let ignored_remote = outside_sync(remote, ctx.volume);
+    let (mut all_local, mut all_base) = (local.clone(), base.clone());
+    let mut fresh = |ids: Vec<NodeId>| -> BTreeMap<NodeId, NodeId> {
+        ids.into_iter()
+            .map(|id| {
+                next_id += 1;
+                (id, next_id - 1)
+            })
+            .collect()
+    };
+    // Ignored on Hearth: the device's and the synced tree's node of that
+    // identity become a node of their own.
+    let on_hearth_only = fresh(
+        ignored_remote
+            .iter()
+            .copied()
+            .filter(|id| all_local.nodes.contains_key(id) || all_base.nodes.contains_key(id))
+            .collect(),
+    );
+    all_local.renumber(&on_hearth_only);
+    all_base.renumber(&on_hearth_only);
+    // Ignored on the device: its node becomes a node of its own where
+    // the synced tree or Hearth still knows that identity.
+    let on_device_only = fresh(
+        outside_sync(&all_local, ctx.volume)
+            .into_iter()
+            .filter(|id| {
+                all_base.nodes.contains_key(id)
+                    || (remote.nodes.contains_key(id) && !ignored_remote.contains(id))
+            })
+            .collect(),
+    );
+    all_local.renumber(&on_device_only);
+    let ignored_local = outside_sync(&all_local, ctx.volume);
+    let without = |t: &IdTree, ignored: &BTreeSet<NodeId>| IdTree {
+        nodes: t
+            .nodes
+            .iter()
+            .filter(|(id, _)| !ignored.contains(id))
+            .map(|(id, n)| (*id, n.clone()))
+            .collect(),
+    };
+    let all_remote = remote;
+    let (base, local, remote) = (
+        &all_base,
+        &without(&all_local, &ignored_local),
+        &without(remote, &ignored_remote),
+    );
+    let all_local = &all_local;
+    let mut out = Settled {
+        renumbered: on_hearth_only
+            .iter()
+            .chain(&on_device_only)
+            .map(|(old, new)| (*old, *new))
+            .collect(),
+        renumbered_base: on_hearth_only,
+        ..Settled::default()
+    };
+    // R14, R21 part 1: an entry of Hearth's with an engine name is
+    // listed; what is inside it is covered by that listing, and one
+    // inside an ignored folder is as unseen as the folder.
+    for id in engine_named_tops(all_remote, ctx.volume) {
+        out.listed.insert(id, Listing::EngineName);
+    }
 
     // Stages 1 and 2: classify and decide every node.
     let ids: BTreeSet<NodeId> = base
@@ -472,11 +710,7 @@ pub fn reconcile(
         let (b, l, r) = (base.get(*id), local.get(*id), remote.get(*id));
         let lc = classify(b, l, true);
         let rc = classify(b, r, false);
-        let any = b
-            .or(r)
-            .or(l)
-            .map(|n| n.kind.clone())
-            .unwrap_or(Kind::Folder);
+        let any = b.or(r).or(l).map_or(Kind::Folder, |n| n.kind.clone());
         let is_folder = any.is_folder();
         let table = if is_folder { "folder" } else { "file" };
         let found = if is_folder {
@@ -484,11 +718,38 @@ pub fn reconcile(
         } else {
             file_cell(lc, rc)
         };
-        let Some(c) = found else {
+        let Some(mut c) = found else {
             // Unreachable for well-formed input (stage 0 checked it);
             // kept as an error rather than a panic.
             return Err(ModelError::BadParent(*id));
         };
+        // R8 (3.17; 3.5 "A node moved out of a folder that the other side
+        // deleted"): deleted on one side only because its folder was, and
+        // taken out of that folder on the other side, it survives at its
+        // new place. On Hearth's side "only because its folder was" is
+        // read from the feed: an entry removed by a marker of its own was
+        // deleted by itself (`removed_alone`; the lead's ruling on seed
+        // 26800: a move beside a delete of the same unchanged file is row
+        // D). On the device's side the merge sees what the engine
+        // observed: a file and its folder found gone together (the lead's
+        // ruling on seed 14383).
+        if !c.survives && b.is_some() {
+            let moved_out = |deleter: &IdTree, mover: &IdTree, present: Option<&Node>| {
+                present.is_some() && deleted_with_folder_and_moved_out(*id, base, deleter, mover)
+            };
+            if rc == Change::Delete
+                && !ctx.removed_alone.contains(id)
+                && moved_out(remote, local, l)
+            {
+                c = cell(true, Pick::Local, Pick::Base);
+                out.cells
+                    .insert("rule:R8 moved out of a deleted folder".into());
+            } else if lc == Change::Delete && moved_out(local, remote, r) {
+                c = cell(true, Pick::Remote, Pick::Base);
+                out.cells
+                    .insert("rule:R8 moved out of a deleted folder".into());
+            }
+        }
         out.cells
             .insert(format!("{table}:{}/{}", lc.code(), rc.code()));
         let pick = |p: Pick| -> Option<&Node> {
@@ -503,9 +764,7 @@ pub fn reconcile(
             name: String::new(),
             kind: Kind::Folder,
         });
-        let content = pick(c.content)
-            .map(|n| n.kind.clone())
-            .unwrap_or(Kind::Folder);
+        let content = pick(c.content).map_or(Kind::Folder, |n| n.kind.clone());
         let mut both_edited = c.both_edited;
         if both_edited
             && let (Some(ln), Some(rn)) = (l, r)
@@ -539,80 +798,143 @@ pub fn reconcile(
 
     // Stage 3: the remote side's rights (3.5, "Permissions").
     let mut read_only_copies: Vec<NodeId> = Vec::new();
-    for (id, d) in decided.iter_mut() {
+    for (id, d) in &mut decided {
         let source_perms = mount_perms(base, remote, *id, ctx);
-        match d.local {
+        match (d.local, remote.get(*id)) {
             // A local edit of a read-only file: "remote version restored
             // at the name; the edit kept as a conflict copy beside it".
-            Change::Edit | Change::Both if source_perms & perms::UPDATE == 0 && d.alive => {
+            (Change::Edit | Change::Both, Some(r))
+                if source_perms & perms::UPDATE == 0 && d.alive =>
+            {
                 a_conflicts.retain(|x| x != id);
-                match remote.get(*id) {
-                    Some(r) => {
-                        d.server.kind = r.kind.clone();
-                        d.device.kind = r.kind.clone();
-                        read_only_copies.push(*id);
-                    }
-                    // Gone on Hearth (B in a read-only mount): it cannot
-                    // be uploaded again, so it stays local, listed.
-                    None => {
-                        d.device_only = true;
-                        out.listed.insert(*id, Listing::ReadOnlyEdit);
-                    }
-                }
+                d.server.kind = r.kind.clone();
+                d.device.kind = r.kind.clone();
+                read_only_copies.push(*id);
+            }
+            // A local edit of a file Hearth deleted (cell B): "uploaded
+            // again as a new file at its local path", which needs the
+            // right to create there and no other. Without it the file
+            // "stays local, listed" (3.5 Permissions; 3.17, R9). The
+            // right to update does not matter: the file it would update
+            // is gone.
+            (Change::Edit | Change::Both, None)
+                if d.alive
+                    && base.has(*id)
+                    && folder_perms(local, d.server.parent, ctx) & perms::CREATE == 0 =>
+            {
+                d.device_only = true;
+                out.listed.insert(*id, Listing::ReadOnlyEdit);
             }
             // "local delete in a read-only folder -> the file is
             // downloaded again".
-            Change::Delete if source_perms & perms::DELETE == 0 => {
-                if let Some(r) = remote.get(*id) {
-                    d.alive = true;
-                    d.server = Node {
-                        parent: r.parent,
-                        name: r.name.clone(),
-                        kind: r.kind.clone(),
-                    };
-                    d.device = d.server.clone();
-                    d.place_from = Pick::Remote;
-                }
+            (Change::Delete, Some(r)) if source_perms & perms::DELETE == 0 => {
+                d.alive = true;
+                d.server = Node {
+                    parent: r.parent,
+                    name: r.name.clone(),
+                    kind: r.kind.clone(),
+                };
+                d.device = d.server.clone();
+                d.place_from = Pick::Remote;
             }
             _ => {}
         }
-        // "local move out of or within a read-only folder -> undone
-        // locally, listed"; a move into a folder the person may not
-        // create in is refused the same way (5.2: the target needs 4).
-        if d.local.moves() && d.place_from == Pick::Local {
+        // A local move out of, within or into a folder without the
+        // rights is undone on the device (3.5 Permissions; 3.17 R18): the
+        // item goes back to where Hearth has it. Only if its old name is
+        // taken there does it stay where the person put it, listed, with
+        // nothing sent. An item that already stays on the device alone (a
+        // refused edit of a file Hearth deleted, R9) has no place on
+        // Hearth to go back to: it stays where the person put it, listed
+        // for what it is (seed 15703: a moved and edited file of a
+        // read-only share that Hearth's person made a folder).
+        // The source's rights hold the item only while Hearth still has
+        // it: one Hearth deleted or made another kind leaves nothing at
+        // the old place to keep, and the person's move is a new item
+        // where it lands (seed 20841: a folder of a read-only share that
+        // Hearth made a file, moved by the person into home).
+        // A mount's root moved by its person stays where they put it,
+        // and Hearth keeps it where it is: the pair of `Listing::MountRoot`
+        // (the lead, 2026-12-02). Before the rights: a mount's root is
+        // never undone into its place nor judged by the folders around it,
+        // into another mount's folder too (rule 6).
+        if d.local.moves()
+            && d.place_from == Pick::Local
+            && remote.has(*id)
+            && ctx.mounts.iter().any(|m| m.root == *id)
+        {
+            if let Some(back) = remote.get(*id) {
+                d.server.parent = back.parent;
+                d.server.name.clone_from(&back.name);
+                d.place_from = Pick::Remote;
+                out.listed.insert(*id, Listing::MountRoot);
+            }
+        } else if d.local.moves() && d.place_from == Pick::Local && !d.device_only {
             let target_perms = folder_perms(local, d.server.parent, ctx);
-            if source_perms & perms::DELETE == 0 || target_perms & perms::CREATE == 0 {
+            let source_holds = source_perms & perms::DELETE == 0 && remote.has(*id);
+            if source_holds || target_perms & perms::CREATE == 0 {
                 let back = remote.get(*id).or(base.get(*id));
                 if let Some(back) = back {
+                    let key = name_key(ctx.volume, &back.name);
+                    let taken = local.nodes.iter().any(|(o, n)| {
+                        *o != *id && n.parent == back.parent && name_key(ctx.volume, &n.name) == key
+                    });
                     d.server.parent = back.parent;
-                    d.server.name = back.name.clone();
-                    d.device.parent = back.parent;
-                    d.device.name = back.name.clone();
+                    d.server.name.clone_from(&back.name);
                     d.place_from = Pick::Remote;
-                    out.listed.insert(*id, Listing::ReadOnlyMove);
+                    if taken {
+                        out.listed.insert(*id, Listing::ReadOnlyMove);
+                        // Listed, it stays exactly as the person left it
+                        // (I10): a refused edit of it is not restored nor
+                        // copied while it waits (seed 6809: two names
+                        // swapped on a read-only mount, one then edited).
+                        if let Some(l) = local.get(*id) {
+                            d.device.kind = l.kind.clone();
+                        }
+                        read_only_copies.retain(|x| x != id);
+                    } else {
+                        d.device.parent = back.parent;
+                        d.device.name.clone_from(&back.name);
+                        out.moved_back.insert(*id);
+                    }
                 }
             }
         }
-        // "local create in a read-only folder -> stays local, listed".
-        if d.local == Change::Create && d.place_from == Pick::Local {
-            let target_perms = folder_perms(local, d.server.parent, ctx);
-            if target_perms & perms::CREATE == 0 {
-                d.device_only = true;
-                out.listed.insert(*id, Listing::ReadOnlyCreate);
-            }
+    }
+    // "local create in a read-only folder -> stays local, listed". Judged
+    // where the create lands, its folder at the folder's place in the
+    // outcome: a folder the person moved into a read-only mount goes back
+    // (R18, above), and what the person made in it goes back with it,
+    // into a place where they may create (seed 25047: judged by the disk's
+    // place, the file stayed local in one merge, and the next merge, with
+    // the folder back, uploaded it; the merge is a fixed point, the lead's
+    // ruling on seed 9779).
+    let mut placed = IdTree::new();
+    for (id, d) in &decided {
+        placed.nodes.insert(*id, d.server.clone());
+    }
+    for (id, d) in &mut decided {
+        if d.local == Change::Create
+            && d.place_from == Pick::Local
+            && folder_perms(&placed, d.server.parent, ctx) & perms::CREATE == 0
+        {
+            d.device_only = true;
+            out.listed.insert(*id, Listing::ReadOnlyCreate);
         }
     }
 
     // Stage 4: a local name Hearth refuses stays local, listed (3.8). A
     // new item stays only on the device; a renamed one keeps Hearth's
     // place and content on Hearth and the local ones on the device.
-    for (id, d) in decided.iter_mut() {
+    for (id, d) in &mut decided {
         if d.place_from != Pick::Local || !d.alive {
             continue;
         }
         let Some(l) = local.get(*id) else { continue };
         if let Some(why) = hearth_refuses_local(&l.name) {
             out.listed.insert(*id, Listing::HearthRefused(why));
+            // It stays local (3.8): no side of a conflict, no copy.
+            a_conflicts.retain(|x| x != id);
             match remote.get(*id) {
                 Some(r) => {
                     d.server = r.clone();
@@ -627,18 +949,28 @@ pub fn reconcile(
         }
     }
     // Whatever is inside a device-only folder is device-only too: there
-    // is nowhere on Hearth to put it.
-    propagate_flag(
-        &mut decided,
-        |d| d.device_only,
-        |d| d.device_only = true,
-        |d| &d.device,
-    );
+    // is nowhere on Hearth to put it. Except a synced item the person
+    // moved in there: the move cannot be sent, so Hearth keeps its entry
+    // as it is, "as it treats a rename to a refused name" (the review's
+    // finding 19, contract-questions M21), and what is inside that item
+    // goes on syncing by identity, as inside a folder renamed to a
+    // refused name.
+    let mut kept_apart: BTreeSet<NodeId> = BTreeSet::new();
+    spread_device_only(&mut decided, base, remote, &mut kept_apart, &mut out);
+    // A kept-apart item stays as it is on both sides: no side of a
+    // conflict, no copy (as a rename to a refused name, above).
+    a_conflicts.retain(|x| !kept_apart.contains(x));
 
     // Stages 5 and 6, repeated until nothing changes: undo local moves in
     // cycles (Hearth's wins), then bring back every folder that holds a
     // survivor (F, G, and "a node moved into a folder that the other side
-    // deleted ... the folder does" survive).
+    // deleted ... the folder does" survive). A survivor that stays on the
+    // device (a name Hearth refuses, a create or an edit the rights
+    // refuse) brings its folder back on the device alone: R44, "The
+    // folder is not uploaded and not made again on Hearth" (the review's
+    // finding 8); a survivor that goes to Hearth brings it back on both
+    // sides, also when a device-only one did first.
+    let mut kept_for_device: BTreeSet<NodeId> = BTreeSet::new();
     loop {
         let mut changed = false;
         while let Some(cycle) = find_cycle(&decided) {
@@ -649,9 +981,9 @@ pub fn reconcile(
                     && let Some(back) = remote.get(*id).or(base.get(*id))
                 {
                     d.server.parent = back.parent;
-                    d.server.name = back.name.clone();
+                    d.server.name.clone_from(&back.name);
                     d.device.parent = back.parent;
-                    d.device.name = back.name.clone();
+                    d.device.name.clone_from(&back.name);
                     d.place_from = Pick::Remote;
                     out.moved_back.insert(*id);
                     undone = true;
@@ -664,23 +996,41 @@ pub fn reconcile(
             }
             changed = true;
         }
-        let alive: Vec<NodeId> = decided
+        let alive: Vec<(NodeId, bool)> = decided
             .iter()
             .filter(|(_, d)| d.alive)
-            .map(|(id, _)| *id)
+            .map(|(id, d)| (*id, d.device_only))
             .collect();
-        for id in alive {
-            for parent in [
-                decided.get(&id).map(|d| d.server.parent),
-                decided.get(&id).map(|d| d.device.parent),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if let Some(p) = decided.get_mut(&parent)
-                    && !p.alive
-                {
+        for (id, device_only) in alive {
+            let parents = decided
+                .get(&id)
+                .map_or_default(|d| [d.server.parent, d.device.parent]);
+            for parent in parents {
+                let Some(p) = decided.get_mut(&parent) else {
+                    continue;
+                };
+                if device_only {
+                    if !p.alive {
+                        // Back on the device alone, where the disk has it.
+                        p.alive = true;
+                        p.device_only = true;
+                        if let Some(l) = local.get(parent) {
+                            p.device = Node {
+                                parent: l.parent,
+                                name: nfc(&l.name),
+                                kind: Kind::Folder,
+                            };
+                            p.server = p.device.clone();
+                        }
+                        kept_for_device.insert(parent);
+                        changed = true;
+                    }
+                } else if !p.alive {
                     p.alive = true;
+                    changed = true;
+                } else if kept_for_device.remove(&parent) {
+                    // A survivor that goes to Hearth needs it there too.
+                    p.device_only = false;
                     changed = true;
                 }
             }
@@ -688,6 +1038,9 @@ pub fn reconcile(
         if !changed {
             break;
         }
+    }
+    for id in &kept_for_device {
+        out.listed.entry(*id).or_insert(Listing::HoldsListed);
     }
     for (id, d) in &decided {
         let l = local.get(*id);
@@ -697,6 +1050,96 @@ pub fn reconcile(
             && classify(base.get(*id), l, true).moves()
         {
             out.moved_back.insert(*id);
+        }
+    }
+
+    // 3.14: "a folder cannot be removed locally by sync while ignored
+    // files remain in it: it stays, holding just them, and is listed
+    // once." Such a folder is decided here, before the name stages, so
+    // that it holds its name on the device like any item that stays: an
+    // item of Hearth's that then wants the name is the clash and waits
+    // (stage 8), instead of landing on top of the folder.
+    //
+    // Unless Hearth has a folder of its own at that very place and name
+    // by now: then the two are one folder (3.5, "folder and folder: one
+    // folder"), Hearth's, and what the device's held outside sync is in
+    // that one from now on (seed 9168).
+    //
+    // `merged` records every node made one with another, gone to kept:
+    // these folders, the kept folders R44 joins, stage 7's folders made
+    // one and its files of equal content adopted as one. Stage 8 reads it
+    // to know which outcome node a disk item is (`on_disk_as`).
+    let mut merged: BTreeMap<NodeId, NodeId> = BTreeMap::new();
+    for id in &ignored_local {
+        let mut at = all_local.get(*id).map_or(ROOT, |n| n.parent);
+        while at != ROOT {
+            let Some(folder) = all_local.get(at) else {
+                break;
+            };
+            let removed =
+                !ignored_local.contains(&at) && decided.get(&at).is_some_and(|d| !d.alive);
+            // R43: "A folder on Hearth, of the same mount, that wants the
+            // name (not a mount's root: a share that arrives at that name
+            // waits, as in R6): the two are one folder".
+            let twin = decided
+                .iter()
+                .find(|(other, d)| {
+                    **other != at
+                        && d.alive
+                        && d.is_folder
+                        && !d.device_only
+                        && d.server.parent == folder.parent
+                        && d.server.name == nfc(&folder.name)
+                        && !ctx.mounts.iter().any(|m| m.root == **other)
+                })
+                .map(|(other, _)| *other);
+            match (removed, twin) {
+                (true, Some(twin)) => {
+                    merged.insert(at, twin);
+                }
+                (true, None) => {
+                    if let Some(d) = decided.get_mut(&at) {
+                        d.alive = true;
+                        d.device_only = true;
+                        d.device = Node {
+                            parent: folder.parent,
+                            name: nfc(&folder.name),
+                            kind: Kind::Folder,
+                        };
+                        d.server = d.device.clone();
+                    }
+                    out.listed.insert(at, Listing::KeptForIgnored);
+                }
+                (false, _) => {}
+            }
+            at = folder.parent;
+        }
+    }
+
+    // 3.17, R21 part 3: "What a device does not hold as synced, it does
+    // not delete on Hearth ... whatever this device does not sync ...
+    // stays on Hearth, and so do the folders above it. Those folders are
+    // then made again on the device, without what it does not sync, and
+    // listed once, `kept_for_ignored`." Here for what Hearth holds under
+    // ignored names and engine names; for what stage 8 leaves on Hearth,
+    // after it.
+    for id in &ignored_remote {
+        let mut at = all_remote.get(*id).map_or(ROOT, |n| n.parent);
+        while at != ROOT {
+            let Some(folder) = all_remote.get(at) else {
+                break;
+            };
+            if !ignored_remote.contains(&at)
+                && let Some(d) = decided.get_mut(&at)
+                && !d.alive
+            {
+                d.alive = true;
+                d.server = folder.clone();
+                d.device = folder.clone();
+                d.place_from = Pick::Remote;
+                out.listed.insert(at, Listing::KeptForIgnored);
+            }
+            at = folder.parent;
         }
     }
 
@@ -720,6 +1163,7 @@ pub fn reconcile(
         if !d.alive {
             continue;
         }
+        let may_create = folder_perms(remote, d.server.parent, ctx) & perms::CREATE != 0;
         let copy_id = next_id;
         next_id += 1;
         let node = Node {
@@ -736,7 +1180,10 @@ pub fn reconcile(
                 device: node,
                 place_from: Pick::Local,
                 local: Change::Create,
-                device_only: reason == CopyReason::ReadOnly,
+                // A copy of a refused edit is a new file: it goes to Hearth
+                // when the person may create there, else it stays here,
+                // "not uploaded: read-only" (3.5 Permissions).
+                device_only: reason == CopyReason::ReadOnly && !may_create,
                 server_only: false,
             },
         );
@@ -747,31 +1194,99 @@ pub fn reconcile(
             from: id,
             reason,
         });
-        if reason == CopyReason::ReadOnly {
+        if reason == CopyReason::ReadOnly && !may_create {
             out.listed.insert(copy_id, Listing::ReadOnlyEdit);
         }
     }
     // Name them in id order, each against the names already taken.
-    for copy in out.copies.iter() {
+    for copy in &out.copies {
         let Some(c) = copies.get(&copy.id).cloned() else {
             continue;
         };
-        let stamp = Stamp::local(mtime(&c.server.kind), ctx.utc_offset_secs);
+        let stamp = Stamp::local(c.server.kind.mtime(), ctx.utc_offset_secs);
         let mut all = decided.clone();
         all.extend(copies.clone());
         let name = free_conflict_name(&all, c.server.parent, &copy.original_name, ctx, stamp);
         if let Some(c) = copies.get_mut(&copy.id) {
-            c.server.name = name.clone();
+            c.server.name.clone_from(&name);
             c.device.name = name;
         }
     }
     decided.extend(copies);
 
+    join_kept_folders(&mut decided, ctx, &mut out, &mut merged);
+
+    // Before the names are settled: a new file of the disk and a new
+    // file of Hearth's that are one name on this volume and one content
+    // are one file (stage 8's rule, the lead's ruling on seed 20536), also
+    // where a third file holds the disk's very spelling on Hearth (seed
+    // 20536 again, with Lap's edit sent first as `f3.txt`): the disk's
+    // file is Hearth's equal one, and the other is the clash.
+    adopt_equal_new_files(&mut decided, (base, local, remote), ctx, &mut merged);
+
     // Stage 7: two nodes wanting one name on Hearth (3.5, "Creations").
-    resolve_server_clashes(&mut decided, remote, ctx, &mut out)?;
+    resolve_server_clashes(
+        &mut decided,
+        base,
+        local,
+        remote,
+        ctx,
+        &mut out,
+        &mut merged,
+        &mut kept_apart,
+    )?;
 
     // Stage 8: what this device cannot hold (3.8).
-    resolve_device_names(&mut decided, local, remote, ctx, &mut out);
+    // What the disk holds outside sync holds its name there all the
+    // same: (folder, name as the volume keys it), the folder being the
+    // one it is in once folders have become one.
+    let held_outside: BTreeSet<(NodeId, String)> = ignored_local
+        .iter()
+        .filter_map(|id| all_local.get(*id))
+        .map(|n| {
+            (
+                merged_into(&merged, n.parent),
+                name_key(ctx.volume, &n.name),
+            )
+        })
+        .collect();
+    resolve_device_names(
+        &mut decided,
+        (base, local, remote),
+        &mut merged,
+        &held_outside,
+        ctx,
+        &mut out,
+    );
+    keep_what_waits_on_hearth(&mut decided, remote, &merged);
+
+    // R21 part 3, for what stage 8 leaves on Hearth (a name this device
+    // cannot hold, the second of a name clash): a folder
+    // the device deleted that stays because of such an item is listed.
+    let left_on_hearth: Vec<NodeId> = decided
+        .iter()
+        .filter(|(_, d)| d.alive && d.server_only)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in left_on_hearth {
+        let mut at = decided.get(&id).map_or(ROOT, |d| d.server.parent);
+        for _ in 0..=decided.len() {
+            let Some(folder) = decided.get(&at) else {
+                break;
+            };
+            if folder.alive
+                && !folder.server_only
+                && folder.local == Change::Delete
+                && !out.listed.contains_key(&at)
+            {
+                out.listed.insert(at, Listing::KeptForIgnored);
+            }
+            at = folder.server.parent;
+        }
+    }
+
+    keep_folders_of_what_stays(&mut decided, local, &mut out);
+    join_kept_folders(&mut decided, ctx, &mut out, &mut merged);
 
     for (id, d) in &decided {
         if !d.alive {
@@ -781,11 +1296,350 @@ pub fn reconcile(
             out.server.nodes.insert(*id, d.server.clone());
         }
         if !d.server_only {
-            out.device.nodes.insert(*id, d.device.clone());
+            // A device's tree is kept by the names on its disk, never
+            // collapsed by NFC (3.17, R4): an item the device holds under
+            // another spelling of the same name keeps its spelling.
+            let mut node = d.device.clone();
+            if let Some(l) = all_local.get(*id)
+                && l.parent == node.parent
+                && nfc(&l.name) == node.name
+            {
+                node.name.clone_from(&l.name);
+            }
+            out.device.nodes.insert(*id, node);
         }
     }
     out.base = settled_base(&out, base);
+    // Each side keeps what it holds under ignored names, as it is (R16:
+    // never uploaded, downloaded, deleted, moved or overwritten).
+    // (In the folder its folder has become, where two became one.)
+    for id in &ignored_local {
+        if let Some(n) = all_local.get(*id) {
+            let mut n = n.clone();
+            n.parent = merged_into(&merged, n.parent);
+            out.device.nodes.insert(*id, n);
+        }
+    }
+    for id in &ignored_remote {
+        if let Some(n) = all_remote.get(*id) {
+            out.server.nodes.insert(*id, n.clone());
+        }
+    }
     Ok(out)
+}
+
+/// 3.17, R44: "A folder so kept holds its name as R43 says", and R43:
+/// "A folder on Hearth, of the same mount, that wants the name (not a
+/// mount's root ...): the two are one folder (3.5, 'folder and folder')".
+/// A folder the device keeps alone for an item kept back in it
+/// (`holds_listed`) meets a folder of Hearth's at its place and name: the
+/// kept folder becomes Hearth's (its id, so its row and Hearth's entry
+/// are one), what it holds is in that one from now on, and the listing
+/// ends (seeds 10544, 11162, 12047: a new folder of another device's at
+/// the name kept the two apart, and the kept one stayed listed beside a
+/// folder Hearth has). A file of Hearth's at that name is not joined: it
+/// waits, as R43 says (stage 8). Run where the kept folders are known:
+/// after stages 5 and 6, and after [`keep_folders_of_what_stays`].
+fn join_kept_folders(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    ctx: &DeviceContext,
+    out: &mut Settled,
+    merged: &mut BTreeMap<NodeId, NodeId>,
+) {
+    // Each pass joins one kept folder, and a joined one is no longer
+    // alive, so there are no more passes than nodes.
+    for _ in 0..=decided.len() {
+        let pair = decided.iter().find_map(|(kept, k)| {
+            let held = k.alive
+                && k.is_folder
+                && k.device_only
+                && out.listed.get(kept) == Some(&Listing::HoldsListed);
+            if !held {
+                return None;
+            }
+            decided
+                .iter()
+                .find(|(twin, t)| {
+                    *twin != kept
+                        && t.alive
+                        && t.is_folder
+                        && !t.device_only
+                        && !t.server_only
+                        && t.server.parent == k.device.parent
+                        && t.server.name == k.device.name
+                        && !ctx.mounts.iter().any(|m| m.root == **twin)
+                })
+                .map(|(twin, _)| (*kept, *twin))
+        });
+        let Some((kept, twin)) = pair else { return };
+        for d in decided.values_mut() {
+            if d.server.parent == kept {
+                d.server.parent = twin;
+            }
+            if d.device.parent == kept {
+                d.device.parent = twin;
+            }
+        }
+        if let Some(k) = decided.get_mut(&kept) {
+            k.alive = false;
+        }
+        out.listed.remove(&kept);
+        merged.insert(kept, twin);
+    }
+}
+
+/// The review's finding 7 and 3.17, R44: whatever the outcome keeps on
+/// the device keeps the folders above it on the device too ("left
+/// untouched on the side that has them"). A folder Hearth deleted, or
+/// moved where this device cannot follow (into a folder it cannot hold),
+/// stays on the device where the disk has it, "holding just that, and
+/// is listed `holds_listed`"; it is not made again on Hearth. An item
+/// whose new folder is not on the device at all stays where the disk has
+/// it (R42, point 4: "otherwise it stays where it is").
+fn keep_folders_of_what_stays(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    local: &IdTree,
+    out: &mut Settled,
+) {
+    // Each pass keeps one more folder or puts one item back; a tree has
+    // fewer of either than it has nodes.
+    for _ in 0..=decided.len() {
+        let stray = decided.iter().find_map(|(id, d)| {
+            let parent = d.device.parent;
+            let on_device = |p: &Decided| p.alive && !p.server_only;
+            let lost = d.alive
+                && !d.server_only
+                && parent != ROOT
+                && !decided.get(&parent).is_some_and(on_device);
+            lost.then_some((*id, parent))
+        });
+        let Some((id, parent)) = stray else { return };
+        match local.get(parent) {
+            Some(folder) if folder.kind.is_folder() => {
+                if let Some(p) = decided.get_mut(&parent) {
+                    if !p.alive {
+                        p.alive = true;
+                        p.device_only = true;
+                    }
+                    p.server_only = false;
+                    p.device = Node {
+                        parent: folder.parent,
+                        name: nfc(&folder.name),
+                        kind: Kind::Folder,
+                    };
+                    if p.device_only {
+                        p.server = p.device.clone();
+                    }
+                }
+                out.listed.entry(parent).or_insert(Listing::HoldsListed);
+            }
+            _ => match local.get(id) {
+                Some(here) if here.parent != parent => {
+                    if let Some(d) = decided.get_mut(&id) {
+                        d.device.parent = here.parent;
+                    }
+                }
+                // Nowhere on the device to keep it: it waits on Hearth.
+                _ => {
+                    if let Some(d) = decided.get_mut(&id) {
+                        d.server_only = true;
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Whether a name is outside sync in its folder: one the default rules
+/// ignore (sync.md 3.14) or one of the engine's own, as `volume`
+/// compares names (3.17, R14). `at_root`: the folder is the sync root.
+fn outside_sync_name(n: &Node, volume: Volume) -> bool {
+    is_engine_name(&n.name, n.parent == ROOT, volume)
+        || crate::name::is_ignored(&n.name, n.parent == ROOT, n.kind.is_folder())
+}
+
+/// The nodes of `tree` that are outside sync, with all below them (3.17,
+/// R16 and R21 part 2): never uploaded, downloaded, deleted, moved or
+/// overwritten, and left out of the picture before anything is compared.
+/// The same rule for a device's tree and for Hearth's.
+fn outside_sync(tree: &IdTree, volume: Volume) -> BTreeSet<NodeId> {
+    let mut out = BTreeSet::new();
+    for (id, n) in &tree.nodes {
+        if outside_sync_name(n, volume) {
+            out.extend(tree.subtree(*id));
+        }
+    }
+    out
+}
+
+/// The nodes of Hearth's tree that bear an engine name and are not
+/// inside something already outside sync: the entries a device lists
+/// `engine_name` (3.17, R14, R21 part 1).
+fn engine_named_tops(remote: &IdTree, volume: Volume) -> Vec<NodeId> {
+    let inside_outside = |id: NodeId| {
+        let mut at = remote.get(id).map_or(ROOT, |n| n.parent);
+        // Bounded by the tree's size: a malformed tree was refused by
+        // `check_input`.
+        for _ in 0..=remote.nodes.len() {
+            match remote.get(at) {
+                Some(folder) if outside_sync_name(folder, volume) => return true,
+                Some(folder) => at = folder.parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    remote
+        .nodes
+        .iter()
+        .filter(|(id, n)| {
+            is_engine_name(&n.name, n.parent == ROOT, volume) && !inside_outside(**id)
+        })
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// The folder that `folder` is once folders that became one are taken
+/// for the one that stays (`merged`: gone to kept).
+fn merged_into(merged: &BTreeMap<NodeId, NodeId>, folder: NodeId) -> NodeId {
+    let mut at = folder;
+    // Each step follows one merge; there are no more than `merged` holds.
+    for _ in 0..=merged.len() {
+        match merged.get(&at) {
+            Some(kept) => at = *kept,
+            None => break,
+        }
+    }
+    at
+}
+
+/// The disk's items that node `id` of the outcome is on the device: the
+/// disk's own node of that id, and every disk node that stage 7 made one
+/// with it (`merged`, followed to the end). A disk folder that became
+/// Hearth's folder of its name, or a disk file adopted as Hearth's file of
+/// equal content, is the outcome's node there; its name on the disk is
+/// the name that node holds on the device.
+fn on_disk_as<'a>(
+    id: NodeId,
+    local: &'a IdTree,
+    merged: &BTreeMap<NodeId, NodeId>,
+) -> Vec<&'a Node> {
+    let mut out: Vec<&Node> = local.get(id).into_iter().collect();
+    for gone in merged.keys() {
+        if *gone != id
+            && merged_into(merged, *gone) == id
+            && let Some(n) = local.get(*gone)
+        {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Stage 8's adoption ([`adopted_spelling`]) made before stage 7, in each
+/// folder: every new file of the disk is paired with a new file of
+/// Hearth's of the same content whose name is one with its own on this
+/// volume, the exact spelling first, and the two become Hearth's one
+/// file.
+fn adopt_equal_new_files(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    (base, local, remote): (&IdTree, &IdTree, &IdTree),
+    ctx: &DeviceContext,
+    merged: &mut BTreeMap<NodeId, NodeId>,
+) {
+    let disk_new: Vec<NodeId> = decided
+        .iter()
+        .filter(|(id, d)| d.alive && local.has(**id) && !remote.has(**id) && !base.has(**id))
+        .map(|(id, _)| *id)
+        .collect();
+    for holder in disk_new {
+        let Some(h) = decided.get(&holder) else {
+            continue;
+        };
+        let key = name_key(ctx.volume, &h.server.name);
+        let mut pairs: Vec<(bool, NodeId)> = decided
+            .iter()
+            .filter(|(c, d)| {
+                **c != holder
+                    && d.alive
+                    && d.server.parent == h.server.parent
+                    && name_key(ctx.volume, &d.server.name) == key
+                    && !merged.values().any(|kept| kept == *c)
+            })
+            .filter(|(c, _)| adopted_spelling(decided, holder, **c, base, local, remote).is_some())
+            .map(|(c, d)| (d.server.name != h.server.name, *c))
+            .collect();
+        pairs.sort_unstable();
+        if let Some((_, kept)) = pairs.first().copied() {
+            if let Some(d) = decided.get_mut(&holder) {
+                d.alive = false;
+            }
+            merged.insert(holder, kept);
+        }
+    }
+}
+
+/// Whether `holder`, the disk's file under a name, and `claimant`,
+/// Hearth's file that wants that name as this volume compares names, are
+/// both new to this device's synced tree (the disk's not on Hearth, and
+/// Hearth's not on the disk) and hold equal content: then they are one
+/// file, Hearth's (`claimant`, returned), as stage 8 says.
+fn adopted_spelling(
+    decided: &BTreeMap<NodeId, Decided>,
+    holder: NodeId,
+    claimant: NodeId,
+    base: &IdTree,
+    local: &IdTree,
+    remote: &IdTree,
+) -> Option<NodeId> {
+    let (h, c) = (decided.get(&holder)?, decided.get(&claimant)?);
+    let disk_new = local.has(holder) && !remote.has(holder) && !base.has(holder);
+    let hearth_new = remote.has(claimant) && !local.has(claimant) && !base.has(claimant);
+    let files = !h.is_folder && !c.is_folder && !h.device_only && !c.server_only;
+    (disk_new && hearth_new && files && h.device.kind.same_content(&c.server.kind))
+        .then_some(claimant)
+}
+
+/// R8's test: on the deleting side the node's folder in the base is gone
+/// too (the node was deleted only with its folder), and on the other side
+/// the node is no longer inside the highest base folder above it that the
+/// deleting side removed.
+fn deleted_with_folder_and_moved_out(
+    id: NodeId,
+    base: &IdTree,
+    deleter: &IdTree,
+    mover: &IdTree,
+) -> bool {
+    let Some(b) = base.get(id) else { return false };
+    if b.parent == ROOT || deleter.has(b.parent) {
+        return false;
+    }
+    let limit = base.nodes.len() + mover.nodes.len() + 1;
+    // The highest deleted folder, along the base's chain.
+    let mut highest = b.parent;
+    let mut at = b.parent;
+    for _ in 0..limit {
+        if at == ROOT || deleter.has(at) {
+            break;
+        }
+        highest = at;
+        match base.get(at) {
+            Some(p) => at = p.parent,
+            None => break,
+        }
+    }
+    // Still inside it on the mover's side?
+    let mut at = mover.get(id).map_or(ROOT, |n| n.parent);
+    for _ in 0..limit {
+        if at == highest {
+            return false;
+        }
+        match mover.get(at) {
+            Some(p) => at = p.parent,
+            None => return true,
+        }
+    }
+    false
 }
 
 /// Stage 0: the trees are well formed: one kind per id, parents are
@@ -868,6 +1722,96 @@ fn propagate_flag(
     }
 }
 
+/// Makes device-only everything whose device parent is device-only
+/// (there is nowhere on Hearth to put it), until nothing changes, but
+/// for a synced item moved into such a folder by the device: that one
+/// keeps Hearth's place and content on Hearth (`kept_apart`, listed
+/// [`Listing::MovedIntoKept`]) and stays where the person put it on the
+/// device, and what is in it is no longer under a device-only folder.
+fn spread_device_only(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    base: &IdTree,
+    remote: &IdTree,
+    kept_apart: &mut BTreeSet<NodeId>,
+    out: &mut Settled,
+) {
+    loop {
+        let flagged: BTreeSet<NodeId> = decided
+            .iter()
+            .filter(|(_, d)| d.device_only)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut changed = false;
+        for (id, d) in decided.iter_mut() {
+            if d.device_only || kept_apart.contains(id) || !flagged.contains(&d.device.parent) {
+                continue;
+            }
+            let moved_in = d.place_from == Pick::Local
+                && base.get(*id).is_some_and(|b| b.parent != d.device.parent);
+            match (moved_in, remote.get(*id)) {
+                (true, Some(r)) => {
+                    d.server = r.clone();
+                    kept_apart.insert(*id);
+                    out.listed.insert(*id, Listing::MovedIntoKept);
+                }
+                _ => d.device_only = true,
+            }
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// A device's delete never reaches into what waits on Hearth (I10: a
+/// Hearth item listed as waiting, and what is in it, is not written by
+/// this device; R21 part 3: a folder's delete leaves on Hearth what this
+/// device does not sync). An item gone from the outcome that Hearth has
+/// inside an item that waits there (`server_only`, stage 8) stays on
+/// Hearth as it is, waiting with it (seed 37817: Desk deleted `d1` while
+/// Lap moved it into `F5.TXT`, which waits on Desk for the name its own
+/// `f5.txt` holds; the delete was sent into the waiting folder).
+fn keep_what_waits_on_hearth(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    remote: &IdTree,
+    merged: &BTreeMap<NodeId, NodeId>,
+) {
+    let waiting: BTreeSet<NodeId> = decided
+        .iter()
+        .filter(|(_, d)| d.alive && d.server_only)
+        .map(|(id, _)| *id)
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    let inside_waiting = |id: NodeId| {
+        let mut at = remote.get(id).map_or(ROOT, |n| n.parent);
+        for _ in 0..=remote.nodes.len() {
+            if at == ROOT {
+                return false;
+            }
+            if waiting.contains(&at) {
+                return true;
+            }
+            at = remote.get(at).map_or(ROOT, |n| n.parent);
+        }
+        false
+    };
+    for (id, d) in decided.iter_mut() {
+        // (A node made one with another, R51's folder and folder, is not
+        // gone: it lives on as that one.)
+        if d.alive || merged.contains_key(id) || !inside_waiting(*id) {
+            continue;
+        }
+        if let Some(r) = remote.get(*id) {
+            d.alive = true;
+            d.server = r.clone();
+            d.server_only = true;
+        }
+    }
+}
+
 /// A set of live nodes whose server parents loop, if there is one.
 fn find_cycle(decided: &BTreeMap<NodeId, Decided>) -> Option<Vec<NodeId>> {
     for start in decided.keys() {
@@ -885,13 +1829,6 @@ fn find_cycle(decided: &BTreeMap<NodeId, Decided>) -> Option<Vec<NodeId>> {
         }
     }
     None
-}
-
-fn mtime(kind: &Kind) -> i64 {
-    match kind {
-        Kind::File { mtime, .. } => *mtime,
-        Kind::Folder => 0,
-    }
 }
 
 /// The first conflict copy name for `original` in `parent` that no live
@@ -922,26 +1859,49 @@ fn free_conflict_name(
 }
 
 /// Stage 7: in each folder of Hearth's tree, two live nodes with one name
-/// (same bytes, sync-api 13) are resolved by the creation rows of 3.5:
+/// (same bytes, sync-api 13) are resolved, first by R4 and then by the
+/// creation rows of 3.5:
 ///
+/// - two items of the device's own folder whose names on disk differ and
+///   are one in NFC (3.17, R4): "One of them syncs under the NFC name: the
+///   one already synced if either is; else the one whose name on disk is
+///   already NFC; else the one whose name sorts first as bytes. The other
+///   stays on the device, untouched, never uploaded, listed as
+///   `name_clash`." Items, folders as well as files (the review's finding
+///   9), and before the rows below, which speak of the two sides;
 /// - folder and folder: one folder, contents merged (and then merged by
-///   the same rules, which the loop does);
+///   the same rules, which the loop does), but never two entries Hearth
+///   holds (R51: "Two entries that both exist on Hearth are never made
+///   one"): then the device's steps aside under a conflict copy's name;
 /// - file and folder: the folder keeps the name, the file becomes a
 ///   conflict copy;
-/// - file and file, equal hash: adopted as one node;
+/// - file and file, equal hash: adopted as one node, unless both are
+///   entries Hearth holds (R51: the device's steps aside, "the one place
+///   a conflict copy's name is given where two contents are equal");
 /// - file and file, different: "remote keeps the name", the other
 ///   becomes a conflict copy.
 ///
 /// "Remote" is the node Hearth already holds at that name; a node placed
-/// there by this device is the one that steps aside.
+/// there by this device is the one that steps aside, by a rename of its
+/// own entry where Hearth has it (R11, R51).
+// One branch per rule, in the order above. It reads the three trees and
+// the context and writes the four things the stage decides (the nodes,
+// the outcome, the folders made one, the items kept apart); bundling them
+// into a struct for this one call would hide which it changes.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn resolve_server_clashes(
     decided: &mut BTreeMap<NodeId, Decided>,
+    base: &IdTree,
+    local: &IdTree,
     remote: &IdTree,
     ctx: &DeviceContext,
     out: &mut Settled,
+    merged: &mut BTreeMap<NodeId, NodeId>,
+    kept_apart: &mut BTreeSet<NodeId>,
 ) -> Result<(), ModelError> {
-    // Each pass removes a node or renames one to a free name, so the
-    // loop ends; the bound is a guard against a model bug, not a rule.
+    // Each pass removes a node, renames one to a free name or sets one
+    // apart on the device, so the loop ends; the bound is a guard against
+    // a model bug, not a rule.
     for _ in 0..=(decided.len() * 4 + 8) {
         let mut groups: BTreeMap<(NodeId, String), Vec<NodeId>> = BTreeMap::new();
         for (id, d) in decided.iter() {
@@ -960,6 +1920,81 @@ fn resolve_server_clashes(
                 .get(*id)
                 .is_some_and(|r| r.parent == parent && r.name == wanted)
         };
+        // R4: the device's own spellings of this name in this folder.
+        let spellings: Vec<NodeId> = group
+            .iter()
+            .copied()
+            .filter(|id| {
+                local
+                    .get(*id)
+                    .is_some_and(|l| l.parent == parent && nfc(&l.name) == wanted)
+            })
+            .collect();
+        let names: BTreeSet<&str> = spellings
+            .iter()
+            .filter_map(|id| local.get(*id).map(|l| l.name.as_str()))
+            .collect();
+        if names.len() > 1 {
+            let mut ranked = spellings;
+            // "the one already synced if either is" (and most of all the
+            // one Hearth holds under this very name); "else the one whose
+            // name on disk is already NFC; else the one whose name sorts
+            // first as bytes".
+            ranked.sort_by_key(|f| {
+                let on_disk = local.get(*f).map_or_default(|n| n.name.clone());
+                (
+                    !on_hearth(f),
+                    !base.has(*f),
+                    nfc(&on_disk) != on_disk,
+                    on_disk.into_bytes(),
+                )
+            });
+            // The lead's ruling on seed 9779: R4's listing lasts while two
+            // spellings compete for the name. Where Hearth holds another
+            // item at it and the first spelling loses the name to that
+            // item (a file against Hearth's folder, or against Hearth's
+            // file of another content: it becomes a conflict copy), the
+            // first leaves the name now, and the next pass ranks the
+            // spellings left against Hearth's item again: the outcome is
+            // the same whether the window is merged at once or round by
+            // round.
+            let hearths = group
+                .iter()
+                .copied()
+                .find(|id| on_hearth(id) && !ranked.contains(id));
+            if let (Some(h), Some(top)) = (hearths, ranked.first().copied()) {
+                let (t, held) = (&decided[&top], &decided[&h]);
+                let loses = !t.is_folder
+                    && (held.is_folder || !t.server.kind.same_content(&held.server.kind));
+                if loses {
+                    rename_to_copy(decided, top, &wanted, ctx, out);
+                    continue;
+                }
+            }
+            for f in ranked.iter().skip(1) {
+                // A new item stays on the device only, with what is in it.
+                // One that Hearth has under another name (the person
+                // renamed a synced item into the second spelling, seed
+                // 2208) stays as it is on both sides: the rename cannot
+                // go up, and nothing of it is deleted there.
+                if let (Some(d), Some(l)) = (decided.get_mut(f), local.get(*f)) {
+                    match remote.get(*f) {
+                        Some(r) => {
+                            d.server = r.clone();
+                            d.device = Node {
+                                parent: l.parent,
+                                name: nfc(&l.name),
+                                kind: l.kind.clone(),
+                            };
+                        }
+                        None => d.device_only = true,
+                    }
+                }
+                out.listed.insert(*f, Listing::SecondSpelling);
+            }
+            spread_device_only(decided, base, remote, kept_apart, out);
+            continue;
+        }
         let folders: Vec<NodeId> = group
             .iter()
             .copied()
@@ -971,24 +2006,31 @@ fn resolve_server_clashes(
             .filter(|id| !decided[id].is_folder)
             .collect();
         if folders.len() > 1 {
-            // folder and folder: one folder. Hearth's keeps its id.
+            // folder and folder: one folder; Hearth's keeps its id. But
+            // another entry of Hearth's moved here by the device steps
+            // aside (R51).
             let keeper = folders
                 .iter()
                 .copied()
                 .find(on_hearth)
                 .unwrap_or(folders[0]);
-            for gone in folders.iter().copied().filter(|f| *f != keeper) {
+            for other in folders.iter().copied().filter(|f| *f != keeper) {
+                if remote.has(other) && remote.has(keeper) {
+                    rename_to_copy(decided, other, &wanted, ctx, out);
+                    continue;
+                }
                 for d in decided.values_mut() {
-                    if d.server.parent == gone {
+                    if d.server.parent == other {
                         d.server.parent = keeper;
                     }
-                    if d.device.parent == gone {
+                    if d.device.parent == other {
                         d.device.parent = keeper;
                     }
                 }
-                if let Some(d) = decided.get_mut(&gone) {
+                if let Some(d) = decided.get_mut(&other) {
                     d.alive = false;
                 }
+                merged.insert(other, keeper);
             }
             continue;
         }
@@ -999,29 +2041,19 @@ fn resolve_server_clashes(
             }
             continue;
         }
-        // file and file.
-        let keeper = files.iter().copied().find(on_hearth);
-        let Some(keeper) = keeper else {
-            // No node of Hearth's: two of the device's own files with
-            // one name on Hearth (an NFC and an NFD spelling on a volume
-            // that keeps both). Not in the table; the model's reading
-            // (docs/contract-questions.md M4): the first by id keeps the
-            // name, the others stay local, listed as a name clash.
-            for f in files.iter().skip(1) {
-                if let Some(d) = decided.get_mut(f) {
-                    d.device_only = true;
-                }
-                out.listed.insert(*f, Listing::NameClash);
-            }
-            continue;
-        };
+        // file and file: the one Hearth holds at this name keeps it; with
+        // none, any one (two new files of two devices cannot both be
+        // here: one is Hearth's by now).
+        let keeper = files.iter().copied().find(on_hearth).unwrap_or(files[0]);
         let keeper_kind = decided[&keeper].server.kind.clone();
         for f in files.into_iter().filter(|f| *f != keeper) {
-            if decided[&f].server.kind.same_content(&keeper_kind) {
+            let two_entries = remote.has(f) && remote.has(keeper);
+            if decided[&f].server.kind.same_content(&keeper_kind) && !two_entries {
                 // equal hash: adopt as one node, no transfer.
                 if let Some(d) = decided.get_mut(&f) {
                     d.alive = false;
                 }
+                merged.insert(f, keeper);
             } else {
                 rename_to_copy(decided, f, &wanted, ctx, out);
             }
@@ -1040,12 +2072,20 @@ fn rename_to_copy(
     out: &mut Settled,
 ) {
     let Some(d) = decided.get(&id) else { return };
-    let stamp = Stamp::local(mtime(&d.server.kind), ctx.utc_offset_secs);
+    let stamp = Stamp::local(d.server.kind.mtime(), ctx.utc_offset_secs);
     let parent = d.server.parent;
     let name = free_conflict_name(decided, parent, wanted, ctx, stamp);
+    // An item the device keeps under a place of its own (a name Hearth
+    // refuses, stage 4) steps aside on Hearth only: on the device it is
+    // left as it is, listed (seed 11410: renamed on the disk too, the
+    // item lost its listing and its row, and its synced content was
+    // overwritten).
+    let kept_apart = d.device.parent != d.server.parent || d.device.name != d.server.name;
     if let Some(d) = decided.get_mut(&id) {
-        d.server.name = name.clone();
-        d.device.name = name;
+        d.server.name.clone_from(&name);
+        if !kept_apart {
+            d.device.name = name;
+        }
         out.copies.push(CopyMade {
             id,
             hash: d.server.kind.hash().cloned().unwrap_or_default(),
@@ -1056,107 +2096,120 @@ fn rename_to_copy(
     }
 }
 
+/// R10 and R42 for item `id`, which the device holds and which cannot
+/// take on the device the name Hearth gave it: "the item keeps its old
+/// name on the device"; "If Hearth also moved it to another folder: it
+/// moves there under the name it has on the device when that name is
+/// free there under the volume's rules; otherwise it stays where it is,
+/// listed the same. This holds for R10's own case too."
+fn keep_own_name(
+    decided: &mut BTreeMap<NodeId, Decided>,
+    id: NodeId,
+    local: &IdTree,
+    held_outside: &BTreeSet<(NodeId, String)>,
+    ctx: &DeviceContext,
+) {
+    let Some(here) = local.get(id) else { return };
+    let name = nfc(&here.name);
+    let key = name_key(ctx.volume, &name);
+    let target = decided.get(&id).map_or(here.parent, |d| d.server.parent);
+    let target_on_device = target == ROOT
+        || decided
+            .get(&target)
+            .is_some_and(|t| t.alive && !t.server_only && t.is_folder);
+    let free = !held_outside.contains(&(target, key.clone()))
+        && !decided.iter().any(|(other, o)| {
+            *other != id
+                && o.alive
+                && !o.server_only
+                && o.device.parent == target
+                && name_key(ctx.volume, &o.device.name) == key
+        });
+    let parent = if target != here.parent && target_on_device && free {
+        target
+    } else {
+        here.parent
+    };
+    if let Some(d) = decided.get_mut(&id) {
+        d.device.parent = parent;
+        d.device.name = name;
+    }
+}
+
 /// Stage 8: the device's side of names (3.8). Hearth's entries that the
 /// device cannot hold, or that it would hold under the same name as
-/// another item, stay on Hearth and are listed; so does an entry with the
-/// engine's own name at the root.
+/// another item (one of sync's, or one the disk holds outside sync:
+/// `held_outside`), stay on Hearth and are listed. (The engine's own names
+/// never reach this stage: they are left out of both pictures with the
+/// ignored names, 3.17 R21.)
+///
+/// When Hearth gives an item the device already holds such a name, only
+/// the name stays behind (3.17, R10): the item keeps its old name on the
+/// device, listed, and everything else about it (a file's content, a
+/// folder's contents) goes on syncing by identity.
+///
+/// Which item is "on the device under this very name" is read through
+/// `merged` (stage 7's folders made one and files adopted as one, gone to
+/// kept): the disk's folder or file that became Hearth's node of that
+/// name is that node on the disk (seed 15506: after a restore, the disk's
+/// `D8` made one with Hearth's `D8` held its name against Hearth's `d8`
+/// on a volume that holds the two as one, and lost it).
 fn resolve_device_names(
     decided: &mut BTreeMap<NodeId, Decided>,
-    local: &IdTree,
-    remote: &IdTree,
+    (base, local, remote): (&IdTree, &IdTree, &IdTree),
+    merged: &mut BTreeMap<NodeId, NodeId>,
+    held_outside: &BTreeSet<(NodeId, String)>,
     ctx: &DeviceContext,
     out: &mut Settled,
 ) {
-    let mut stale: Vec<NodeId> = Vec::new();
-    for (id, d) in decided.iter_mut() {
+    for (id, d) in &mut *decided {
         if !d.alive || d.device_only {
             continue;
         }
-        let why = if is_engine_name(&d.device.name, d.device.parent == ROOT) {
-            Listing::EngineName
-        } else if let Some(why) = device_refuses(ctx.volume, &d.device.name) {
-            Listing::DeviceRefused(why)
-        } else {
+        let Some(why) = device_refuses(ctx.volume, &d.device.name).map(Listing::DeviceRefused)
+        else {
             continue;
         };
-        match local.get(*id) {
-            // Hearth renamed a file this device holds to a name it cannot
-            // hold: the local file is left untouched where it is (I10).
-            // It is a stale copy of Hearth's item, so it is no side of a
-            // conflict: no copy is made of it.
-            Some(l) => {
-                d.device = Node {
-                    parent: l.parent,
-                    name: nfc(&l.name),
-                    kind: l.kind.clone(),
-                };
-                d.server.kind = remote
-                    .get(*id)
-                    .map_or(d.server.kind.clone(), |r| r.kind.clone());
-                stale.push(*id);
-            }
-            None => d.server_only = true,
+        if local.get(*id).is_none() {
+            d.server_only = true;
         }
         out.listed.insert(*id, why);
     }
-    // A folder kept at its old local name keeps what is in it as it is
-    // locally: the device does not sync into a folder it stopped syncing.
-    let kept: Vec<NodeId> = decided
+    // R10 and R42, point 4: an item the device holds keeps the name it
+    // has here; where Hearth also moved it to another folder, it follows
+    // there under that name when the name is free there.
+    let refused: Vec<NodeId> = decided
         .iter()
         .filter(|(id, d)| {
-            d.is_folder && out.listed.contains_key(*id) && local.has(**id) && !d.server_only
+            d.alive
+                && !d.server_only
+                && matches!(out.listed.get(id), Some(Listing::DeviceRefused(_)))
         })
         .map(|(id, _)| *id)
         .collect();
-    for folder in kept {
-        for id in local.subtree(folder).into_iter().filter(|id| *id != folder) {
-            if let (Some(d), Some(l)) = (decided.get_mut(&id), local.get(id)) {
-                d.alive = true;
-                d.device = Node {
-                    parent: l.parent,
-                    name: nfc(&l.name),
-                    kind: l.kind.clone(),
-                };
-                out.listed.entry(id).or_insert(Listing::InsideListed);
-                stale.push(id);
-            }
-        }
-        for (id, d) in decided.iter_mut() {
-            if !local.has(*id)
-                && d.server.parent != ROOT
-                && local.subtree(folder).contains(&d.server.parent)
-            {
-                d.server_only = true;
-                out.listed.entry(*id).or_insert(Listing::InsideListed);
-            }
-        }
-    }
-    // No conflict copy of a stale local copy, nor of anything kept with
-    // its folder: they are no side of a conflict.
-    for id in &stale {
-        let gone: Vec<NodeId> = out
-            .copies
-            .iter()
-            .filter(|c| c.from == *id && c.id != *id && c.reason == CopyReason::BothEdited)
-            .map(|c| c.id)
-            .collect();
-        for c in gone {
-            if let Some(d) = decided.get_mut(&c) {
-                d.alive = false;
-            }
-        }
-        out.copies
-            .retain(|c| !(c.from == *id && c.id != *id && c.reason == CopyReason::BothEdited));
+    for id in refused {
+        keep_own_name(decided, id, local, held_outside, ctx);
     }
     propagate_flag(
         decided,
-        |d| d.server_only,
+        // (What stays on the device alone is never Hearth's alone: the
+        // review's finding 7.)
+        |d| d.server_only || d.device_only,
         |d| d.server_only = true,
         |d| &d.server,
     );
-    // Name clashes by the volume's key. The item already on the device
-    // keeps its name ("the first to arrive is synced"); among items none
-    // of which is here yet, any one may arrive first.
+    // Name clashes by the volume's key (3.8: "the first to arrive is
+    // synced, the second is listed as 'name clash on this device' and
+    // left on Hearth"). An item that is on the device under this very
+    // name stays as it is (the disk holds it, whatever the key
+    // estimates, 3.17 R7). Every other item that wants the name is the
+    // clash and waits, listed: one that is not on the device stays on
+    // Hearth; one that is here under another name, and which Hearth
+    // renamed into the clash, keeps the name it has here while its
+    // content goes on syncing (R10: "only the name stays behind"; a name
+    // another item holds is a name this device cannot give it). Where no
+    // item holds the name yet, one takes it, and when none of them is on
+    // the device any one may arrive first.
     loop {
         let mut groups: BTreeMap<(NodeId, String), Vec<NodeId>> = BTreeMap::new();
         for (id, d) in decided.iter() {
@@ -1167,24 +2220,76 @@ fn resolve_device_names(
                     .push(*id);
             }
         }
-        let Some((_, group)) = groups.into_iter().find(|(_, g)| g.len() > 1) else {
-            break;
-        };
-        let here: Vec<NodeId> = group.iter().copied().filter(|id| local.has(*id)).collect();
-        let keeper = here.first().copied().unwrap_or(group[0]);
-        if here.is_empty() {
-            out.device_alternatives
-                .push(group.iter().copied().collect());
-        }
-        for id in group.into_iter().filter(|id| *id != keeper) {
-            if let Some(d) = decided.get_mut(&id) {
-                d.server_only = true;
+        let mut changed = false;
+        for (name, group) in groups {
+            // An item outside sync that is on the disk under this name
+            // holds it like any other (the disk cannot hold two): every
+            // item that wants the name waits (seed 9809: a folder Hearth
+            // renamed to `thumbs.db` beside the device's own, ignored,
+            // `Thumbs.db` on a volume that holds the two as one).
+            let outside = held_outside.contains(&name);
+            if group.len() < 2 && !outside {
+                continue;
             }
-            out.listed.insert(id, Listing::NameClash);
+            let holds_it = |id: &NodeId| {
+                let Some(d) = decided.get(id) else {
+                    return false;
+                };
+                on_disk_as(*id, local, merged).into_iter().any(|here| {
+                    merged_into(merged, here.parent) == d.device.parent
+                        && name_key(ctx.volume, &here.name) == name_key(ctx.volume, &d.device.name)
+                })
+            };
+            let (holders, claimants): (Vec<NodeId>, Vec<NodeId>) =
+                group.iter().copied().partition(|id| holds_it(id));
+            // A new file of the disk and a new file of Hearth's, unknown to
+            // each other, under one name as this volume compares names,
+            // with equal content: one file (3.8: "the same name in another
+            // form is the same file, never a new one"; 3.5's creation row,
+            // "file and file, equal hash: adopt as one node, no
+            // transfer"). Hearth's entry and its spelling stay (3.8: "The
+            // remote name is the truth of how a name is spelled"); the
+            // disk's file is that entry from now on (seed 20536: after a
+            // lost database, the disk's `f3.txt` went up as a second file
+            // beside Hearth's `F3.TXT` of the same content). Different
+            // contents stay the clash below (the lead's ruling on the
+            // simulator's seed 43).
+            if let ([holder], [claimant]) = (holders.as_slice(), claimants.as_slice())
+                && let Some(kept) =
+                    adopted_spelling(decided, *holder, *claimant, base, local, remote)
+            {
+                if let Some(d) = decided.get_mut(holder) {
+                    d.alive = false;
+                }
+                merged.insert(*holder, kept);
+                changed = true;
+                continue;
+            }
+            let waiting: Vec<NodeId> = if holders.is_empty() && !outside {
+                if claimants.iter().all(|id| !local.has(*id)) {
+                    out.device_alternatives
+                        .push(group.iter().copied().collect());
+                }
+                claimants.into_iter().skip(1).collect()
+            } else {
+                claimants
+            };
+            for id in waiting {
+                if local.has(id) {
+                    keep_own_name(decided, id, local, held_outside, ctx);
+                } else if let Some(d) = decided.get_mut(&id) {
+                    d.server_only = true;
+                }
+                out.listed.insert(id, Listing::NameClash);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
         propagate_flag(
             decided,
-            |d| d.server_only,
+            |d| d.server_only || d.device_only,
             |d| d.server_only = true,
             |d| &d.server,
         );

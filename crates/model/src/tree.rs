@@ -7,6 +7,22 @@
 //!   (sync.md 1 and 3.4: "Files are known by identity, not by path").
 //! - [`PathTree`]: entries by path. What an observer sees on a disk or on
 //!   Hearth, and what the checkers compare.
+//!
+//! Invariants of this module:
+//!
+//! - Both trees are ordered maps: every walk gives the same order on
+//!   every run (I13). Nothing here depends on a hash map's order.
+//! - A node's identity never changes kind; a tree may still be handed a
+//!   malformed shape (a missing parent, a loop), and then [`IdTree::path`]
+//!   answers `None` instead of looping or panicking.
+//! - [`ROOT`] is never stored as a node and always counts as held.
+//! - A path is names joined by `/`, never starting or ending with one;
+//!   the empty path is the root.
+//! - Times never decide equality of content ([`Kind::same_content`]).
+//! - A [`PathTree`]'s `ids` name only paths of its `entries`: a tree that
+//!   carries Hearth's entry ids (Hearth's tree, a device's synced tree and
+//!   its view of Hearth, sync.md 3.17 R50) has one for every entry; a
+//!   disk's tree has none, because a disk knows no ids of Hearth's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +38,11 @@ pub type NodeId = u64;
 
 /// The id of the sync root (or a mount's top), never stored as a node.
 pub const ROOT: NodeId = 0;
+
+/// The id of one of Hearth's entries (sync-api 1.4), as a trace carries
+/// it (sync.md 3.17, R50). Compared for equality and nothing else: no id
+/// stands for two things in one run (R22 part 1).
+pub type EntryId = u64;
 
 /// What a node is. A node never changes kind: "type ... never changes for
 /// an id" (sync-api 5), so a type change is a delete and a create
@@ -41,7 +62,18 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// A file's modification time (microseconds), 0 for a folder: what
+    /// names a conflict copy (3.5.1, R11), and nothing else.
+    #[must_use]
+    pub fn mtime(&self) -> i64 {
+        match self {
+            Kind::File { mtime, .. } => *mtime,
+            Kind::Folder => 0,
+        }
+    }
+
     /// The content hash of a file, `None` for a folder.
+    #[must_use]
     pub fn hash(&self) -> Option<&Hash> {
         match self {
             Kind::File { hash, .. } => Some(hash),
@@ -50,12 +82,14 @@ impl Kind {
     }
 
     /// Whether this is a folder.
+    #[must_use]
     pub fn is_folder(&self) -> bool {
         matches!(self, Kind::Folder)
     }
 
     /// Equal as content: same kind and, for files, same hash. Times are
     /// not content (sync.md 3.5.1: "Never for a difference in times").
+    #[must_use]
     pub fn same_content(&self, other: &Kind) -> bool {
         match (self, other) {
             (Kind::Folder, Kind::Folder) => true,
@@ -86,16 +120,19 @@ pub struct IdTree {
 
 impl IdTree {
     /// An empty tree (just the root).
+    #[must_use]
     pub fn new() -> Self {
         IdTree::default()
     }
 
     /// The node `id`, if this tree holds it.
+    #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id)
     }
 
     /// Whether this tree holds `id` (the root always counts as held).
+    #[must_use]
     pub fn has(&self, id: NodeId) -> bool {
         id == ROOT || self.nodes.contains_key(&id)
     }
@@ -113,6 +150,7 @@ impl IdTree {
     }
 
     /// The ids of the nodes directly in `folder`, in id order.
+    #[must_use]
     pub fn children(&self, folder: NodeId) -> Vec<NodeId> {
         self.nodes
             .iter()
@@ -122,6 +160,7 @@ impl IdTree {
     }
 
     /// `id` and every node below it.
+    #[must_use]
     pub fn subtree(&self, id: NodeId) -> BTreeSet<NodeId> {
         let mut out = BTreeSet::new();
         let mut todo = vec![id];
@@ -133,7 +172,24 @@ impl IdTree {
         out
     }
 
+    /// The nodes of this tree that `after` no longer has and whose folder
+    /// it still has (or that sat at the root): each removed by itself, as
+    /// Hearth's feed shows it by a marker of its own (sync-api 6.10: "A
+    /// folder deleted: one gone for the folder; nothing for what was in
+    /// it"). What went along with such a node is not among them. Read
+    /// from one change at a time, so that a file removed before its
+    /// folder is told from one its folder took along.
+    #[must_use]
+    pub fn removed_by_themselves(&self, after: &IdTree) -> BTreeSet<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|(id, n)| !after.has(**id) && (n.parent == ROOT || after.has(n.parent)))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
     /// The node directly in `folder` whose name is exactly `name`.
+    #[must_use]
     pub fn child_named(&self, folder: NodeId, name: &str) -> Option<NodeId> {
         self.nodes
             .iter()
@@ -144,6 +200,7 @@ impl IdTree {
     /// The names from the root down to `id`, or `None` when a parent is
     /// missing or the parents loop (a malformed tree; the model's own
     /// trees never are, and an observed one is reported, not trusted).
+    #[must_use]
     pub fn path(&self, id: NodeId) -> Option<Vec<String>> {
         let mut names = Vec::new();
         let mut at = id;
@@ -160,6 +217,7 @@ impl IdTree {
     }
 
     /// The node at `path` (names from the root), if any.
+    #[must_use]
     pub fn at_path(&self, path: &[String]) -> Option<NodeId> {
         let mut at = ROOT;
         for name in path {
@@ -169,7 +227,9 @@ impl IdTree {
     }
 
     /// The same tree by path. Nodes whose path cannot be formed (see
-    /// [`IdTree::path`]) are left out.
+    /// [`IdTree::path`]) are left out. No ids are carried: this is the
+    /// picture of a disk, or of a tree whose ids are the model's own.
+    #[must_use]
     pub fn to_paths(&self) -> PathTree {
         let mut out = PathTree::default();
         for (id, node) in &self.nodes {
@@ -180,7 +240,42 @@ impl IdTree {
         out
     }
 
+    /// The same tree by path, with each node's id carried as the id of
+    /// Hearth's entry at that path: for a tree whose node ids are
+    /// Hearth's entry ids (a runner that numbers its nodes so, as the
+    /// model's own test runner does).
+    #[must_use]
+    pub fn to_paths_with_ids(&self) -> PathTree {
+        let mut out = PathTree::default();
+        for (id, node) in &self.nodes {
+            if let Some(path) = self.path(*id) {
+                let path = path.join("/");
+                out.ids.insert(path.clone(), *id);
+                out.entries.insert(path, node.kind.clone());
+            }
+        }
+        out
+    }
+
+    /// Gives nodes new ids: every node whose id is a key of `new_ids`
+    /// takes the id it maps to, and every parent link follows. The shape
+    /// of the tree does not change. (The caller sees to it that the new
+    /// ids are free.)
+    pub fn renumber(&mut self, new_ids: &BTreeMap<NodeId, NodeId>) {
+        for (old, new) in new_ids {
+            if let Some(node) = self.nodes.remove(old) {
+                self.nodes.insert(*new, node);
+            }
+        }
+        for node in self.nodes.values_mut() {
+            if let Some(parent) = new_ids.get(&node.parent) {
+                node.parent = *parent;
+            }
+        }
+    }
+
     /// One more than the largest id in use: a fresh id for this tree.
+    #[must_use]
     pub fn next_id(&self) -> NodeId {
         self.nodes.keys().next_back().map_or(1, |id| id + 1)
     }
@@ -193,15 +288,21 @@ impl IdTree {
 pub struct PathTree {
     /// The entries, by path, ordered.
     pub entries: BTreeMap<String, Kind>,
+    /// For each path, the id of the Hearth entry it is or stands for,
+    /// where the tree carries ids (sync.md 3.17, R50): Hearth's own tree,
+    /// and a device's synced tree and view of Hearth. Empty for a disk.
+    pub ids: BTreeMap<String, EntryId>,
 }
 
 impl PathTree {
     /// An empty tree.
+    #[must_use]
     pub fn new() -> Self {
         PathTree::default()
     }
 
     /// The entry at `path`.
+    #[must_use]
     pub fn get(&self, path: &str) -> Option<&Kind> {
         self.entries.get(path)
     }
@@ -212,6 +313,7 @@ impl PathTree {
     }
 
     /// Every file's hash, with how many files hold it.
+    #[must_use]
     pub fn hash_counts(&self) -> BTreeMap<Hash, usize> {
         let mut out = BTreeMap::new();
         for kind in self.entries.values() {
@@ -222,28 +324,33 @@ impl PathTree {
         out
     }
 
+    /// The id of Hearth's entry at `path`, where the tree carries ids.
+    #[must_use]
+    pub fn id_at(&self, path: &str) -> Option<EntryId> {
+        self.ids.get(path).copied()
+    }
+
+    /// The path of the entry with id `id`, where the tree carries ids.
+    /// One path at most: an id stands for one entry (R22 part 1).
+    #[must_use]
+    pub fn path_of(&self, id: EntryId) -> Option<&String> {
+        self.ids
+            .iter()
+            .find(|(_, other)| **other == id)
+            .map(|(path, _)| path)
+    }
+
     /// Whether any file here holds `hash`.
+    #[must_use]
     pub fn holds(&self, hash: &str) -> bool {
         self.entries
             .values()
             .any(|k| k.hash().is_some_and(|h| h == hash))
     }
 
-    /// The same tree with every name in NFC: how a device's tree is
-    /// compared with Hearth's (I8: "names are equal as byte strings in
-    /// NFC").
-    pub fn nfc(&self) -> PathTree {
-        PathTree {
-            entries: self
-                .entries
-                .iter()
-                .map(|(p, k)| (nfc_path(p), k.clone()))
-                .collect(),
-        }
-    }
-
     /// The tree as id nodes, numbering from `first_id` in path order (so
     /// the same paths always get the same ids).
+    #[must_use]
     pub fn to_ids(&self, first_id: NodeId) -> IdTree {
         let mut tree = IdTree::new();
         let mut ids: BTreeMap<&str, NodeId> = BTreeMap::new();
@@ -270,16 +377,19 @@ pub fn nfc_path(path: &str) -> String {
 }
 
 /// The folder part of a path ("" at the top).
+#[must_use]
 pub fn parent_path(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
 /// The last name of a path.
+#[must_use]
 pub fn base_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, n)| n)
 }
 
 /// `parent/name`, or `name` at the top.
+#[must_use]
 pub fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         name.to_string()
@@ -289,6 +399,7 @@ pub fn join(parent: &str, name: &str) -> String {
 }
 
 /// Whether `path` is `ancestor` or lies below it.
+#[must_use]
 pub fn is_within(path: &str, ancestor: &str) -> bool {
     ancestor.is_empty()
         || path == ancestor
