@@ -348,6 +348,102 @@ pub fn race_scenarios() -> Vec<(String, Scenario)> {
             }
         }
     }
+    out.extend(local_race_scenarios());
+    out
+}
+
+/// The races on the engine's local operations (the lead, 2026-12-04,
+/// after the engine's re-review found two data-loss paths in this
+/// window that no seed had met): a person's change to the item of a
+/// local operation between the planning pass that made it and the step
+/// that carries it out, `races/local-<operation>-<kind>[-then-scan]`.
+/// The operations: Hearth's rename of a file and of a folder
+/// (`move-file`, `move-folder`), a share's move (`move-mount`), Hearth's
+/// delete of a file and of an empty folder (`delete-file`,
+/// `remove-folder`), and the conflict copy's rename where both sides
+/// edited (`conflict-aside`). Each with every kind that can act on such
+/// an item, in both orders. An operation that makes an item (a folder
+/// made, a new file's download) has nothing on the disk for a race to
+/// change and is not here.
+fn local_race_scenarios() -> Vec<(String, Scenario)> {
+    use RaceKind::{Delete, Edit, Move, Remake, RemakeFull, Rename};
+    const FILE: [RaceKind; 5] = [Edit, Rename, Move, Delete, Remake];
+    const FOLDER: [RaceKind; 5] = [Rename, Move, Delete, Remake, RemakeFull];
+    // The operation's word, what is synced before the race is armed, and
+    // the act that makes the engine plan the operation.
+    let families: [(&str, &str, &str, &[RaceKind]); 6] = [
+        (
+            "move-file",
+            "web create \"D/f.txt\" c1\n",
+            "web rename \"D/f.txt\" \"D/g.txt\"\n",
+            &FILE,
+        ),
+        (
+            "move-folder",
+            "web mkdir \"D/sub\"\nweb create \"D/sub/f.txt\" c1\n",
+            "web rename \"D/sub\" \"D/sub2\"\n",
+            &FOLDER,
+        ),
+        (
+            "move-mount",
+            "web create \"Team/plan.txt\" c1\nweb create \"Team/theirs.txt\" c2\n",
+            "admin mount-move \"Team\" \"Crew\"\n",
+            &FOLDER,
+        ),
+        (
+            "delete-file",
+            "web create \"D/f.txt\" c1\n",
+            "web delete \"D/f.txt\"\n",
+            &FILE,
+        ),
+        (
+            "remove-folder",
+            "web mkdir \"D/sub\"\n",
+            "web delete \"D/sub\"\n",
+            &FOLDER,
+        ),
+        (
+            "conflict-aside",
+            "web create \"D/f.txt\" c1\n",
+            "fault \"Lap\" offline\n\"Lap\" edit \"D/f.txt\" c2\nweb edit \"D/f.txt\" c3\nfault \"Lap\" online\n",
+            &FILE,
+        ),
+    ];
+    let mut out = Vec::new();
+    for (word, synced, act, kinds) in families {
+        let mount = if word == "move-mount" {
+            "mount \"Team\" trash=yes versions=no perms=31 at-start=yes kind=share\n"
+        } else {
+            ""
+        };
+        for kind in kinds {
+            for (tail, suffix) in [("", ""), (" then-scan", "-then-scan")] {
+                let text = format!(
+                    "{}\nseed 0\ndevice \"Lap\" ext4 +0\n{mount}---\nweb mkdir \"D\"\n{synced}settle\nfault \"Lap\" race {} 1{tail}\n{act}settle\n",
+                    crate::scenario::HEADER,
+                    kind.word()
+                );
+                let name = format!("races/local-{word}-{}{suffix}", kind.word());
+                // Three scenes cannot happen in the `then-scan` order: the
+                // engine's read of the change takes the operation away
+                // before its step, so the order is never seen and the
+                // fault would be reported as one that never happened.
+                if [
+                    "races/local-conflict-aside-delete-then-scan",
+                    "races/local-move-mount-delete-then-scan",
+                    "races/local-remove-folder-remake-full-then-scan",
+                ]
+                .contains(&name.as_str())
+                {
+                    continue;
+                }
+                out.push((
+                    name,
+                    Scenario::parse(&text).expect("the local race scenarios parse"),
+                ));
+            }
+        }
+    }
     out
 }
 
