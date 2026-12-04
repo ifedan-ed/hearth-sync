@@ -2208,11 +2208,16 @@ impl World {
         // mount: the return is an arrival, the folder is made again and
         // synced ... Only a device never told of the leave keeps the
         // hold").
-        for left in self
+        // (The answer is the mounts list, read anew: a step of its own,
+        // ahead of anything the device does about the leave.)
+        let untold = self
             .devs
             .get_mut(name)
-            .map_or_default(|d| std::mem::take(&mut d.untold_leaves))
-        {
+            .map_or_default(|d| std::mem::take(&mut d.untold_leaves));
+        if !untold.is_empty() {
+            self.request(name, RequestKind::Mounts, Outcome::Done);
+        }
+        for left in untold {
             self.share_left_on(name, &left.mount, left.root, &left.path);
             if let Some(d) = self.devs.get_mut(name) {
                 d.roots_missing.remove(&left.root);

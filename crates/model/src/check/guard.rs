@@ -1053,16 +1053,17 @@ impl Guard {
         // the trace gives, those the model's count has past both
         // thresholds restart; any other count runs on, and "a removal
         // later that only passes because such a count was restarted" is
-        // found where the count that ran on crosses. (Where an outside
-        // event came between the pause and the end of its approval the
-        // plan the device paused on may be gone, and the model cannot
-        // say what was over: the trace's crossings are then taken as
-        // given, as the pause's due-ness is not judged.)
+        // found where the count that ran on crosses. This holds also
+        // where an outside event came between the pause and the end of
+        // its approval (the lead, closing the exception: "a count
+        // restarts only by a confirmation the device took for a (mount,
+        // side) that was truly over"): what was counted and what the
+        // approval let go are facts of the run whatever became of the
+        // plan, so a device that asked again with the count it had (ten
+        // removed before the pause, forty-three to come) restarts, and
+        // one whose plan shrank under the thresholds does not.
         let named: BTreeSet<(&'static str, String)> = match &approval.given {
-            Some(given) if approval.owed => {
-                given.intersection(&counted_crossings).cloned().collect()
-            }
-            Some(given) => given.clone(),
+            Some(given) => given.intersection(&counted_crossings).cloned().collect(),
             None => counted_crossings.clone(),
         };
         if !due && approval.owed {

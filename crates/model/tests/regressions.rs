@@ -21280,3 +21280,552 @@ fn pause_crossings_companion_without_named_crossings_the_counts_decide() {
         assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
     }
 }
+
+// The simulator's seed 21581 (2026-12-05): an I1 the settled outcome
+// reported for a content its own person's program had written over.
+
+/// A scene of seed 21581's shape: the phone's person edits `f5.txt`
+/// offline while the web edits it, and a program is set to write into
+/// the phone's first file moved to a temporary name.
+const SEED_21581: &str = r#"hearth-sync-scenario 2
+seed 21581
+device "Phone-1" ntfs +46800
+---
+web create "f5.txt" c2
+settle
+fault "Phone-1" offline
+web edit "f5.txt" c4
+"Phone-1" edit "f5.txt" c5
+fault "Phone-1" edit-after-rename 1 c11
+fault "Phone-1" online
+settle
+"#;
+
+/// `tree` with every file of content `from` holding `to`.
+fn rehashed(tree: &Shared, from: &str, to: &str) -> Shared {
+    edited(tree, |t| {
+        for kind in t.entries.values_mut() {
+            if let Kind::File { hash, .. } = kind
+                && hash == from
+            {
+                *hash = to.into();
+            }
+        }
+    })
+}
+
+/// `s` with every file of content `from`, in every tree, holding `to`.
+fn snapshot_rehashed(s: &Snapshot, from: &str, to: &str) -> Snapshot {
+    let mut s = s.clone();
+    s.server.tree = rehashed(&s.server.tree, from, to);
+    for d in s.devices.values_mut() {
+        d.tree = rehashed(&d.tree, from, to);
+        d.synced = rehashed(&d.synced, from, to);
+        d.remote_view = rehashed(&d.remote_view, from, to);
+        d.local_view = rehashed(&d.local_view, from, to);
+    }
+    s
+}
+
+/// The event `e`, an upload among them sending the content `to`.
+fn upload_rehashed(e: &Event, to: &str) -> Event {
+    match e {
+        Event::Engine {
+            device,
+            action: EngineAction::Request(r),
+        } => {
+            let mut r = r.clone();
+            if let hearth_sync_model::trace::RequestKind::Upload { hash, .. } = &mut r.kind {
+                *hash = to.into();
+            }
+            Event::Engine {
+                device: device.clone(),
+                action: EngineAction::Request(r),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+/// The run of `SEED_21581` as the engine made it on the simulator (the
+/// stand-in takes for that fault only a file whose content Hearth holds,
+/// so its own run never loses a content this way). The engine moves the
+/// person's file `c5` to its temporary name to make the conflict copy,
+/// and there the program writes `written` over it; Hearth's `c4` comes
+/// to the name, the copy holds the program's content and goes up. Built
+/// from the stand-in's right run: the steps of the copy in the engine's
+/// order, and `c5` replaced by `written` from the write on.
+fn seed_21581_as_the_engine_ran_it(written: &str) -> Trace {
+    let t = run(
+        &Scenario::parse(SEED_21581).expect("the scenario"),
+        Mutant::None,
+    );
+    let copy_made = |s: &hearth_sync_model::trace::Step| {
+        s.after.devices["Phone-1"]
+            .tree
+            .entries
+            .keys()
+            .any(|p| p.contains("(conflict"))
+    };
+    let disk_step = t.steps.iter().position(copy_made).expect("the copy's step");
+    let upload = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Engine { action: EngineAction::Request(r), .. }
+                if matches!(r.kind, hearth_sync_model::trace::RequestKind::Upload { .. }))
+        })
+        .expect("the copy's upload");
+    let copy = t.steps[disk_step].after.devices["Phone-1"]
+        .tree
+        .entries
+        .keys()
+        .find(|p| p.contains("(conflict"))
+        .cloned()
+        .expect("the copy");
+    let fix = |s: &Snapshot| snapshot_rehashed(s, "c5", written);
+    let fix_event = |e: &Event| upload_rehashed(e, written);
+    let mut steps: Vec<hearth_sync_model::trace::Step> = t.steps[..upload].to_vec();
+    let base = steps.last().expect("a step").after.clone();
+    // The download (it changes nothing the snapshot shows).
+    let mut download = t.steps[disk_step - 1].clone();
+    download.after = base.clone();
+    steps.push(download);
+    // The move to the temporary name with the program's write, and
+    // Hearth's content put at the name.
+    let mut moved = t.steps[disk_step].clone();
+    moved.after = base.clone();
+    {
+        let d = moved.after.devices.get_mut("Phone-1").expect("the device");
+        let hearths = t.steps[disk_step].after.devices["Phone-1"].tree.entries["f5.txt"].clone();
+        d.tree = edited(&d.tree, |tree| {
+            tree.entries.insert("f5.txt".into(), hearths);
+        });
+        d.temporary.insert(written.into());
+    }
+    steps.push(moved);
+    // The copy made from the temporary name.
+    let mut made = t.steps[disk_step].clone();
+    made.after = base;
+    made.after
+        .devices
+        .get_mut("Phone-1")
+        .expect("the device")
+        .tree = rehashed(
+        &t.steps[disk_step].after.devices["Phone-1"].tree,
+        "c5",
+        written,
+    );
+    assert!(
+        made.after.devices["Phone-1"]
+            .tree
+            .entries
+            .contains_key(&copy)
+    );
+    steps.push(made);
+    // Its upload and write, then the rest of the run.
+    for step in &t.steps[upload..disk_step - 1] {
+        let mut step = step.clone();
+        step.event = fix_event(&step.event);
+        let mut after = fix(&step.after);
+        after.devices.get_mut("Phone-1").expect("the device").tree =
+            steps.last().expect("a step").after.devices["Phone-1"]
+                .tree
+                .clone();
+        step.after = after;
+        steps.push(step);
+    }
+    for step in &t.steps[disk_step + 1..] {
+        let mut step = step.clone();
+        step.event = fix_event(&step.event);
+        step.after = fix(&step.after);
+        steps.push(step);
+    }
+    Trace { steps, ..t }
+}
+
+/// The content a program wrote over under a file's temporary name is
+/// replaced by its person, as by an edit: the settled outcome does not
+/// look for it (before, it reported `c5` as lost at the settled point,
+/// where the step's own I1 rule had rightly let it go).
+#[test]
+fn sim_21581_a_content_a_program_wrote_over_is_not_looked_for() {
+    let t = seed_21581_as_the_engine_ran_it("c11");
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: where the copy holds a content no program was set to
+/// write, the person's `c5` was lost by the engine, and I1 says so.
+#[test]
+fn sim_21581_companion_a_content_lost_without_the_programs_write_is_reported() {
+    let t = seed_21581_as_the_engine_ran_it("c12");
+    assert!(
+        reported(&t, Guarantee::I1, "content c5"),
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// The lead, closing the exception of the rule on named crossings: where
+/// an outside event came between the pause and the end of its approval,
+/// "a count restarts only by a confirmation the device took for a
+/// (mount, side) that was truly over". The first scene of
+/// `pause_scene` with a web act between home's pause and its
+/// confirmation: the right run still asks twice; the device that named
+/// the share's forty in home's pause no longer has them restarted for
+/// the outside event's sake, and its last twenty are unasked removals.
+/// And "a device asked again with the count it had: 10 removed before
+/// the first pause, 43 to come, named 53: that is right behaviour and
+/// must pass".
+#[test]
+fn pause_crossings_an_outside_event_restarts_nothing_that_was_not_over() {
+    let mut ops = String::from(
+        "web mkdir \"M\"\nweb mkdir \"Team/b\"\nweb mkdir \"Team/c\"\nweb mkdir \"Team/rest\"\n",
+    );
+    for i in 0..60 {
+        let _ = writeln!(ops, "web create \"M/f{i}\" m{i}");
+    }
+    for (folder, n) in [("b", 40), ("c", 20), ("rest", 40)] {
+        for i in 0..n {
+            let _ = writeln!(ops, "web create \"Team/{folder}/f{i}\" {folder}{i}");
+        }
+    }
+    ops.push_str(
+        "settle\nweb delete \"Team/b\"\nconfirm \"A\"\nsettle\n\
+         web delete \"M\"\nfault \"A\" offline\nfault \"A\" online\nfault \"A\" offline\n\
+         web create \"other\" x1\nfault \"A\" online\nconfirm \"A\"\nsettle\n\
+         web delete \"Team/c\"\nconfirm \"A\"\nsettle\n",
+    );
+    let sc = scenario(
+        "device \"A\" ext4 +0\n\
+         mount \"Team\" trash=yes versions=yes perms=31 at-start=yes",
+        &ops,
+    );
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "A"), 2, "{}", all_found(&t));
+    let wrong = run(&sc, Mutant::NamesEveryCount);
+    assert_eq!(mass_pauses(&wrong, "A"), 1, "{}", all_found(&wrong));
+    assert!(unasked_burst(&wrong), "{}", all_found(&wrong));
+
+    // Ten removed unasked, forty-three to come: the pause names the
+    // fifty-three, an outside event comes, the confirmation is taken,
+    // and the count restarts: seven more go unasked afterwards.
+    let mut ops = String::from("web mkdir \"a\"\nweb mkdir \"b\"\nweb mkdir \"c\"\n");
+    for (folder, n) in [("a", 10), ("b", 43), ("c", 7)] {
+        for i in 0..n {
+            let _ = writeln!(ops, "web create \"{folder}/f{i}\" {folder}{i}");
+        }
+    }
+    ops.push_str(
+        "settle\nweb delete \"a\"\nsettle\n\
+         web delete \"b\"\nfault \"A\" offline\nfault \"A\" online\nfault \"A\" offline\n\
+         web create \"other\" x1\nfault \"A\" online\nconfirm \"A\"\nsettle\n\
+         web delete \"c\"\nsettle\n",
+    );
+    let sc = scenario("device \"A\" ext4 +0", &ops);
+    let t = run(&sc, Mutant::None);
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+    assert_eq!(mass_pauses(&t, "A"), 1, "{}", all_found(&t));
+}
+
+// The simulator's race scenes `local-move-mount-*` (2026-12-05): I7
+// reported for a share's files after the person deleted the share's
+// folder at its old place.
+
+/// Hearth moves the share `Team` to `Crew`; the person deletes the
+/// share's folder, still at its old place on the disk.
+const MOUNT_MOVED_THEN_ITS_FOLDER_DELETED: &str = r#"hearth-sync-scenario 2
+seed 1
+device "Lap" ext4 +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "Team/plan.txt" c1
+web create "Team/theirs.txt" c2
+settle
+fault "Lap" offline
+admin mount-move "Team" "Crew"
+"Lap" delete "Team"
+fault "Lap" online
+settle
+"#;
+
+/// The stand-in's run of that scene as the engine made it on the
+/// simulator: the engine takes Hearth's move into its synced tree (the
+/// rows of `Team` stand at `Crew`) a step before it would move the
+/// folder, and the person's delete falls in between. From the mount's
+/// move to the stand-in's own next commit the device's synced rows
+/// stand at `Crew`.
+fn folder_deleted_after_the_rows_moved() -> Trace {
+    let mut t = run(
+        &Scenario::parse(MOUNT_MOVED_THEN_ITS_FOLDER_DELETED).expect("the scenario"),
+        Mutant::None,
+    );
+    let moved = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Admin(_)))
+        .expect("the mount's move");
+    let rows_moved = |tree: &Shared| {
+        edited(tree, |tree| {
+            let old = std::mem::take(&mut tree.entries);
+            tree.entries = old
+                .into_iter()
+                .map(|(p, k)| (p.replacen("Team", "Crew", 1), k))
+                .collect();
+            let old = std::mem::take(&mut tree.ids);
+            tree.ids = old
+                .into_iter()
+                .map(|(p, id)| (p.replacen("Team", "Crew", 1), id))
+                .collect();
+        })
+    };
+    let mut commit = t.steps[moved].clone();
+    commit.event = Event::Engine {
+        device: "Lap".into(),
+        action: EngineAction::Note("commit".into()),
+    };
+    t.steps.insert(moved + 1, commit);
+    for step in &mut t.steps[moved + 1..] {
+        let lap = step.after.devices.get_mut("Lap").expect("the device");
+        if !lap.synced.entries.contains_key("Team") {
+            break;
+        }
+        lap.synced = rows_moved(&lap.synced);
+    }
+    t
+}
+
+/// "By the 2026-12-02 ruling a person's delete of a mount's folder is
+/// never sent: `mount_root_missing`, the share's files stay on Hearth."
+/// The folder is the mount's also while the device's synced rows of the
+/// mount stand at Hearth's new place and the folder at the old one: its
+/// delete retires nothing of the share (before: the files read as
+/// deleted by the person, and I7 reported them on Hearth).
+#[test]
+fn race_a_moved_mounts_folder_deleted_at_its_old_place_retires_nothing() {
+    let t = folder_deleted_after_the_rows_moved();
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: a file of the person's own in that folder, never sent,
+/// leaves with their delete as before; on Hearth afterwards it is
+/// reported.
+#[test]
+fn race_companion_the_persons_own_file_in_that_folder_is_deleted_with_it() {
+    let text = MOUNT_MOVED_THEN_ITS_FOLDER_DELETED.replace(
+        "\"Lap\" delete \"Team\"\n",
+        "\"Lap\" create \"Team/mine.txt\" c9\n\"Lap\" delete \"Team\"\n",
+    );
+    let sc = Scenario::parse(&text).expect("the scenario");
+    assert_eq!(violations(&sc), vec![]);
+    let wrong = last_settled_changed(&sc, |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.insert(
+                "Crew/mine.txt".into(),
+                Kind::File {
+                    hash: "c9".into(),
+                    mtime: 0,
+                },
+            );
+            t.ids.insert("Crew/mine.txt".into(), 9_000);
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I7, "content c9 gone"),
+        "{}",
+        all_found(&wrong)
+    );
+}
+
+/// The simulator's seed 21463, its shape: the engine moves a synced file
+/// to its temporary name to follow Hearth's rename of it, and there the
+/// person's program writes `c7` over `c4`, which Hearth's entry still
+/// holds. The write is an edit of `c4`: sent as one, `c4` goes to the
+/// entry's versions, and the settled outcome does not look for it (it
+/// did: `replaced_by_program` took a synced content for one retired
+/// before). Built from the stand-in's run of the same scene with the
+/// person's own edit after the move: that edit's step taken out, the
+/// fault set before the move, and the move shown as the engine makes it.
+fn seed_21463_as_the_engine_ran_it(written: &str) -> Trace {
+    let text = "hearth-sync-scenario 2\nseed 21463\ndevice \"Lap\" ext4 +0\n---\n\
+                web create \"f7.txt\" c4\nsettle\nfault \"Lap\" offline\n\
+                web rename \"f7.txt\" \"F7.TXT\"\nfault \"Lap\" online\n\
+                \"Lap\" edit \"F7.TXT\" c7\nsettle\n";
+    let t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let edit = t
+        .steps
+        .iter()
+        .position(|s| matches!(&s.event, Event::Person { side, .. } if *side != hearth_sync_model::scenario::Side::Web)
+            && s.after.devices["Lap"].tree.hash_at("F7.TXT").is_some_and(|h| h == "c7"))
+        .expect("the person's edit");
+    let moved = edit - 1;
+    assert!(
+        t.steps[moved].after.devices["Lap"]
+            .tree
+            .entries
+            .contains_key("F7.TXT")
+    );
+    let mut steps: Vec<hearth_sync_model::trace::Step> = t.steps[..moved].to_vec();
+    let mut fault = steps.last().expect("a step").clone();
+    fault.event = Event::Fault {
+        device: "Lap".into(),
+        fault: hearth_sync_model::scenario::FaultOp::EditAfterRename(1, written.into()),
+    };
+    steps.push(fault);
+    // The move to the temporary name, with the program's write.
+    let mut away = t.steps[moved].clone();
+    {
+        let lap = away.after.devices.get_mut("Lap").expect("the device");
+        lap.tree = edited(&lap.tree, |tree| {
+            tree.entries.remove("F7.TXT");
+        });
+        lap.temporary.insert(written.into());
+    }
+    steps.push(away);
+    // The file at its new name, holding what the program wrote.
+    let mut back = t.steps[moved].clone();
+    back.after.devices.get_mut("Lap").expect("the device").tree =
+        rehashed(&t.steps[edit].after.devices["Lap"].tree, "c7", written);
+    steps.push(back);
+    for step in &t.steps[edit + 1..] {
+        let mut step = step.clone();
+        step.event = upload_rehashed(&step.event, written);
+        step.after = snapshot_rehashed(&step.after, "c7", written);
+        steps.push(step);
+    }
+    Trace { steps, ..t }
+}
+
+#[test]
+fn sim_21463_a_synced_content_a_program_wrote_over_is_an_edit_of_it() {
+    let t = seed_21463_as_the_engine_ran_it("c7");
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: the same steps where no program was set to write that
+/// content: the engine put a content nobody made into the person's file,
+/// and that is reported.
+#[test]
+fn sim_21463_companion_a_content_nobody_wrote_is_reported() {
+    let mut t = seed_21463_as_the_engine_ran_it("c7");
+    for step in &mut t.steps {
+        if let Event::Fault {
+            fault: hearth_sync_model::scenario::FaultOp::EditAfterRename(_, content),
+            ..
+        } = &mut step.event
+        {
+            *content = "c8".into();
+        }
+    }
+    assert_ne!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "nothing reported"
+    );
+}
+
+/// The simulator's seed 21285, its shape: a download fetched while the
+/// share was there is put in place just after the share left, before
+/// any answer has told the device. The folder is a present mount's to
+/// the device until it is told (the lead on seed 20837), and the watch
+/// over a departed share's folder (R6: it "stays exactly as it is")
+/// begins then. Built from the stand-in's run, in which the download is
+/// done before the share leaves: the share's leaving is moved to just
+/// after the download's request.
+fn share_left_between_a_download_and_its_file() -> Trace {
+    let text = "hearth-sync-scenario 2\nseed 21285\ndevice \"Desk\" ext4 +0\n\
+                mount \"Team\" trash=yes versions=yes perms=1 at-start=yes kind=share\n---\n\
+                web create \"Team/kk\" c9\nadmin share-leave \"Team\"\nsettle\n";
+    let mut t = run(&Scenario::parse(text).expect("the scenario"), Mutant::None);
+    let download = t
+        .steps
+        .iter()
+        .position(|s| {
+            matches!(&s.event, Event::Engine { action: EngineAction::Request(r), .. }
+                if matches!(r.kind, hearth_sync_model::trace::RequestKind::Download { .. }))
+        })
+        .expect("the download");
+    let left = t
+        .steps
+        .iter()
+        .position(|s| matches!(s.event, Event::Admin(_)))
+        .expect("the share's leaving");
+    assert!(download < left);
+    let gone = t.steps[left].after.server.clone();
+    let mut leave = t.steps.remove(left);
+    leave.after = t.steps[download].after.clone();
+    leave.after.server = gone.clone();
+    for step in &mut t.steps[download + 1..left] {
+        step.after.server = gone.clone();
+    }
+    t.steps.insert(download + 1, leave);
+    t
+}
+
+#[test]
+fn sim_21285_a_download_put_in_place_before_the_device_is_told_the_share_left() {
+    let t = share_left_between_a_download_and_its_file();
+    assert_eq!(
+        check_trace(&t, &CheckConfig::plan_defaults()),
+        vec![],
+        "{}",
+        all_found(&t)
+    );
+}
+
+/// Its companion: once the device is told, the folder is watched as
+/// before: a file taken out of it at the last settled point is reported.
+#[test]
+fn sim_21285_companion_a_departed_folder_changed_after_the_device_is_told_is_reported() {
+    let mut t = share_left_between_a_download_and_its_file();
+    let last = t.steps.len() - 1;
+    let lap = t.steps[last]
+        .after
+        .devices
+        .get_mut("Desk")
+        .expect("the device");
+    assert_eq!(
+        lap.listed
+            .get(&ListedAt::Device("Team".to_string()))
+            .map(String::as_str),
+        Some("no_longer_shared")
+    );
+    lap.tree = edited(&lap.tree, |tree| {
+        tree.entries.remove("Team/kk").expect("the file");
+    });
+    assert!(
+        reported(
+            &t,
+            Guarantee::I10,
+            "a departed share's folder stays exactly as it is"
+        ),
+        "{}",
+        all_found(&t)
+    );
+}

@@ -139,6 +139,79 @@ fn kept_for_return(
         })
 }
 
+/// The content a program's write of `content` replaced at this step of
+/// `device` (`fault edit-after-rename`), for the settled outcome: the one
+/// content the disk lost in the step that is now under no temporary name
+/// (`check::overwritten_by_program` reads the step the same way for I1),
+/// where that content was still the file's live one: its own unsent
+/// version (the synced row at its path records another content; seed
+/// 21581), or the synced content that Hearth's entry still held (the
+/// simulator's seed 21463: the engine moved the file to follow Hearth's
+/// rename of it, and the write there was an edit of `c4`). A synced
+/// content Hearth's entry no longer holds was replaced or deleted
+/// before, by whoever made the engine move the file, and is retired by
+/// that act; nothing more is retired for it.
+fn replaced_by_program(
+    before: &Snapshot,
+    after: &Snapshot,
+    device: &str,
+    content: &Hash,
+) -> Option<Hash> {
+    let (b, a) = (before.device(device)?, after.device(device)?);
+    match crate::check::disk_losses(&b.tree, &a.tree).as_slice() {
+        [(path, h)] if h != content && !a.temporary.contains(h) => {
+            let row = nfc_path(path);
+            let unsent = b.synced.hash_at(&row) != Some(h);
+            let hearth_has_it = b
+                .synced
+                .id_at(&row)
+                .and_then(|id| before.server.tree.path_of(id))
+                .is_some_and(|p| before.server.tree.hash_at(p) == Some(h));
+            (unsent || hearth_has_it).then(|| h.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Notes, for each device of `s` and each present mount, the folder on
+/// its disk that is the mount's: the place of its synced row of the
+/// mount's root, where the disk has a folder there. A place noted before
+/// stays while the row stands elsewhere without a folder (the engine has
+/// not moved the folder yet) and the disk still has a folder at the
+/// place noted.
+fn note_mount_folders(folders: &mut BTreeMap<(String, String), String>, s: &Snapshot) {
+    for (name, d) in &s.devices {
+        if d.root != RootState::Present {
+            continue;
+        }
+        let has_folder = |place: &str| {
+            d.tree
+                .entries
+                .iter()
+                .any(|(q, k)| k.is_folder() && nfc_path(q) == place)
+        };
+        for (m, view) in s.server.mounts.iter().filter(|(m, _)| !m.is_empty()) {
+            let key = (name.clone(), view.id.clone());
+            let row = s
+                .server
+                .tree
+                .id_at(m)
+                .and_then(|root| d.synced.path_of(root))
+                .map(|row| nfc_path(row));
+            match row {
+                Some(row) if has_folder(&row) => {
+                    folders.insert(key, row);
+                }
+                _ => {
+                    if folders.get(&key).is_some_and(|place| !has_folder(place)) {
+                        folders.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Retires one live file with content `h`.
 fn retire(live: &mut Live, h: &Hash) {
     if let Some(n) = live.get_mut(h) {
@@ -1180,6 +1253,10 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
     // the device was told ... not Hearth's history").
     // Each as (device, mount).
     let mut told_gone: BTreeSet<(String, String)> = BTreeSet::new();
+    // Per (device, mount), the folder on the device's disk that is the
+    // mount's: where its synced row of the mount's root last stood with
+    // a folder at that place ([`note_mount_folders`]).
+    let mut mount_folders: BTreeMap<(String, String), String> = BTreeMap::new();
     // Per device, the contents in a departed share's folder that count as
     // live: made there by its person since the share left, or counted by
     // a restore's recount of the disks.
@@ -1242,6 +1319,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         .map(|(name, d)| (name.clone(), d.tree.clone()))
         .collect();
     for (i, step) in trace.steps.iter().enumerate() {
+        note_mount_folders(&mut mount_folders, trace.before(i));
         if let Event::Engine {
             device,
             action:
@@ -1362,6 +1440,11 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
         {
             to_be_written.insert((device.clone(), content.clone()));
         }
+        // And the content it wrote over is replaced by that person, as by
+        // an edit: retired (the simulator's seed 21581: the unsent `c5`
+        // of a file moved to its temporary name for a conflict copy was
+        // written over there, and the settled outcome still looked for
+        // it). [`replaced_by_program`] says which content that is.
         to_be_written.retain(|(device, content)| {
             let shown = step
                 .after
@@ -1369,6 +1452,9 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 .is_some_and(|d| d.temporary.contains(content));
             if shown {
                 *live.entry(content.clone()).or_insert(0) += 1;
+                if let Some(old) = replaced_by_program(before, &step.after, device, content) {
+                    retire(&mut live, &old);
+                }
             }
             !shown
         });
@@ -1427,24 +1513,33 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
             // device: the removal is never sent and nothing of the mount
             // leaves Hearth (the lead, 2026-12-02, `mount_root_missing`),
             // so what is in them is retired by nothing.
-            let removed_mounts: Vec<String> = match (&side, &act) {
+            // Each as (the folder on the disk, the mount's place in the
+            // device's synced tree). The two differ while the engine has
+            // taken Hearth's move of the mount into its synced tree and
+            // not yet carried it out on the disk (the simulator's race
+            // scenes `local-move-mount-*`: the person deleted the folder
+            // at its old place in between, and the files of the share
+            // read as deleted by them).
+            let removed_mounts: Vec<(String, String)> = match (&side, &act) {
                 (Side::Device(d), Act::Delete { path } | Act::Retype { path, .. }) => {
                     before.device(d).map_or_default(|dv| {
                         before
                             .server
                             .mounts
-                            .keys()
-                            .filter(|m| !m.is_empty())
-                            .filter_map(|m| before.server.tree.id_at(m))
-                            .filter_map(|root| dv.synced.path_of(root))
-                            .map(|row| nfc_path(row))
-                            .filter(|row| {
-                                is_within(row, &nfc_path(path))
+                            .iter()
+                            .filter(|(m, _)| !m.is_empty())
+                            .filter_map(|(m, view)| {
+                                let row = dv.synced.path_of(before.server.tree.id_at(m)?)?;
+                                let folder = mount_folders.get(&(d.clone(), view.id.clone()))?;
+                                Some((folder.clone(), nfc_path(row)))
+                            })
+                            .filter(|(folder, _)| {
+                                is_within(folder, &nfc_path(path))
                                     && dv
                                         .tree
                                         .entries
                                         .iter()
-                                        .any(|(q, k)| k.is_folder() && nfc_path(q) == *row)
+                                        .any(|(q, k)| k.is_folder() && nfc_path(q) == *folder)
                             })
                             .collect()
                     })
@@ -1456,17 +1551,18 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                 // synced there with that content: a file of the person's
                 // own made in the folder and never sent leaves with the
                 // person's delete like any other; seeds 899, 1375.)
-                let synced_there = match &side {
+                let at = nfc_path(&file.path);
+                let synced_in_a_removed_mount = match &side {
                     Side::Device(d) => before.device(d).is_some_and(|dv| {
-                        dv.synced.hash_at(&nfc_path(&file.path)) == Some(&file.hash)
+                        removed_mounts.iter().any(|(folder, row)| {
+                            is_within(&at, folder)
+                                && dv.synced.hash_at(&format!("{row}{}", &at[folder.len()..]))
+                                    == Some(&file.hash)
+                        })
                     }),
                     Side::Web => false,
                 };
-                if synced_there
-                    && removed_mounts
-                        .iter()
-                        .any(|m| is_within(&nfc_path(&file.path), m))
-                {
+                if synced_in_a_removed_mount {
                     continue;
                 }
                 // A file in a departed share's folder on a device is shut
