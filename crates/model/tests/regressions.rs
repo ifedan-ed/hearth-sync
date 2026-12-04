@@ -17159,3 +17159,56 @@ fn seed_42299_companion_the_version_renamed_back_is_live() {
         all_found(&wrong)
     );
 }
+
+/// Seed 40177 again, generated whole (I1 reported wrongly, of the proof
+/// on 276d118, span 40000). A checker fault, in `outcome::check_outcome`:
+/// Desk deleted the share `Club`'s folder, made one of its own there
+/// (`mount_place_taken`) and moved its synced `n1/n2` into it; the share
+/// left, the folder went up as home's, and Desk deleted it. The folder
+/// let go counted every file in it as one more version of the person's,
+/// and so `n1/n2`, the same file its engine moved on Hearth, twice.
+/// Fixed: a synced file the person moved into such a folder is one file.
+const SEED_40177_WHOLE: &str = r#"hearth-sync-scenario 2
+seed 40177
+device "Desk" apfs +3600
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "n1" c1
+"Desk" retype "n1" c5
+web create "n1/n2" c6
+"Desk" delete "Club"
+"Desk" mkdir "Club"
+"Desk" rename "n1/n2" "Club/n2"
+admin share-leave "Club"
+"Desk" delete "Club"
+settle
+"#;
+
+#[test]
+fn seed_40177_a_synced_file_moved_into_a_folder_let_go_is_one_file() {
+    passes_text(SEED_40177_WHOLE);
+}
+
+/// Its companion: kept, that file is live, and losing it from Hearth and
+/// the disk is reported.
+#[test]
+fn seed_40177_companion_the_file_in_the_folder_let_go_is_live() {
+    let text = SEED_40177_WHOLE.replace("admin share-leave \"Club\"\n\"Desk\" delete \"Club\"\n", "admin share-leave \"Club\"\n");
+    assert_ne!(text, SEED_40177_WHOLE);
+    passes_text(&text);
+    let wrong = last_settled_changed(&Scenario::parse(&text).expect("the scenario"), |s| {
+        s.server.tree = edited(&s.server.tree, |t| {
+            t.entries.remove("Club/n2");
+            t.ids.remove("Club/n2");
+        });
+        let desk = s.devices.get_mut("Desk").expect("device");
+        desk.tree = edited(&desk.tree, |t| {
+            t.entries.remove("Club/n2");
+        });
+    });
+    assert!(
+        reported(&wrong, Guarantee::I1, "c6"),
+        "{}",
+        all_found(&wrong)
+    );
+}
