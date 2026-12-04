@@ -1846,6 +1846,26 @@ impl Hearth {
         self.split_path(path).map(|(m, _)| m.perms)
     }
 
+    /// Whose quota a write at `path` counts against (section 4, `owner`;
+    /// R35): the owner of the storage of the mount the path is in.
+    #[must_use]
+    pub fn owner_at(&self, path: &str) -> String {
+        let storage = self
+            .split_path(path)
+            .map_or("home:1", |(m, _)| m.storage.as_str());
+        owner_of(storage).0
+    }
+
+    /// The refusals standing now, by path: what a device that writes
+    /// there is answered.
+    #[must_use]
+    pub fn refusals_standing(&self) -> Vec<(String, Refusal)> {
+        self.refused
+            .iter()
+            .map(|(p, r)| (p.clone(), r.clone()))
+            .collect()
+    }
+
     /// Whether writing `adding` more bytes at `path` would be refused for
     /// the quota now (14.2), as the server's own check answers.
     #[must_use]
