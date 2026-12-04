@@ -293,6 +293,14 @@ impl FakeRemote {
     /// Adds a mount with an empty root folder on a storage (made if new),
     /// at a path in the person's tree, with every right, a trash and
     /// versions. Returns its place in `mounts`.
+    ///
+    /// A mount that arrives never takes a name an entry or another mount
+    /// holds in the folder it is placed in (contract (o), section 4): it is
+    /// placed under the first free numbered name there instead ("Team
+    /// (2)"), as Hearth does, so no test builds by this door a world Hearth
+    /// cannot (review 2026-12-04, finding 3). A world from before (o), a
+    /// mount sitting on a home entry's name, is built on purpose: by
+    /// `legacy_home_folder`, or by setting the placed mount's `path`.
     pub fn add_mount(
         &mut self,
         id: &str,
@@ -301,6 +309,7 @@ impl FakeRemote {
         path: &str,
         owner: &str,
     ) -> usize {
+        let path = self.arriving_path(path);
         let root = self.next_id;
         self.next_id += 1;
         let seq = self.bump(storage);
@@ -324,7 +333,7 @@ impl FakeRemote {
             kind: kind.to_owned(),
             storage: storage.to_owned(),
             root,
-            path: path.to_owned(),
+            path,
             perms: 31,
             owner: owner.to_owned(),
             owner_name: format!("{owner} (shown)"),
@@ -335,6 +344,39 @@ impl FakeRemote {
             prompt: "always".into(),
         });
         self.mounts.len() - 1
+    }
+
+    /// Where a mount asked for at `path` is placed (contract (o), section
+    /// 4): there, when nothing holds its name in the folder that holds it;
+    /// otherwise under the first free numbered name in that folder. The
+    /// home mount (the empty path) and a path whose folder Hearth does not
+    /// have (nothing holds a name there) are placed as asked.
+    fn arriving_path(&self, path: &str) -> String {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let Some((last, dirs)) = parts.split_last() else {
+            return path.to_owned();
+        };
+        let Some(parent) = self.locate(dirs) else {
+            return path.to_owned();
+        };
+        if self.name_holder(parent, last).is_none() {
+            return path.to_owned();
+        }
+        let mut placed: Vec<String> = dirs.iter().map(|d| (*d).to_owned()).collect();
+        placed.push(self.first_free_numbered(parent, last));
+        placed.join("/")
+    }
+
+    /// The first numbered name of `name` that nothing holds in the folder
+    /// `parent`, neither an entry nor a mount: "Team (2)", then "Team (3)"
+    /// (contract (o), section 4). A mount's root is a folder here, so the
+    /// number follows the whole name.
+    fn first_free_numbered(&self, parent: u64, name: &str) -> String {
+        // Fewer holders than numbers tried: one of these is free.
+        (2..=self.mounts.len() + self.entries.len() + 2)
+            .map(|n| format!("{name} ({n})"))
+            .find(|c| self.name_holder(parent, c).is_none())
+            .unwrap_or_default()
     }
 
     /// Gives a mount another root entry (a new, empty folder) under the
@@ -1094,14 +1136,7 @@ impl FakeRemote {
             if path.is_empty() || path.contains('/') || self.child_named(home, &path).is_none() {
                 continue;
             }
-            // Fewer mounts than numbers: one of these is free.
-            let free = (2..=self.mounts.len() + self.entries.len() + 2)
-                .map(|n| format!("{path} ({n})"))
-                .find(|p| {
-                    self.child_named(home, p).is_none() && !self.mounts.iter().any(|m| m.path == *p)
-                })
-                .unwrap_or_default();
-            self.mounts[i].path = free;
+            self.mounts[i].path = self.first_free_numbered(home, &path);
         }
     }
 

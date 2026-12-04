@@ -9,11 +9,15 @@
 //!   last approved that mount and side or since the first start (R1,
 //!   R1W: a settle does not end it), across passes and stops; it is
 //!   written in the batch that journals what it counts.
-//! - An item the person approved is carried by the approval until an
-//!   operation of its node is done: the change approved, planned again
-//!   meanwhile (a refusal, a restart, a resync), is not counted again; any
-//!   other change of it, or a change after that, counts afresh (E59, MQ12). Approved items are never in the next
-//!   count's denominator as items of their own.
+//! - An item the person approved is carried by the approval until the
+//!   operation that covers its node is done (its own; for a file counted
+//!   with its folder's delete on Hearth, that delete; for a member of a
+//!   circle, the circle's: `Engine::op_done`) or its node is forgotten
+//!   (`Write::DelNode`): the change approved, planned again meanwhile (a
+//!   refusal, a restart, a resync), is not counted again; any other change
+//!   of it, or a change after that, counts afresh (E59, MQ12). So no
+//!   approved item outlives its change or its node. Approved items are
+//!   never in the next count's denominator as items of their own.
 //! - The pause comes before the plan's first removal (R1, R52): a pass cut
 //!   at the operations budget counts the rest of the dirty nodes too,
 //!   once per counting period, before it journals anything.
@@ -599,8 +603,8 @@ impl<S: Store> Engine<S> {
     /// mount of one paused the engine as "51 of 1". The items counted are
     /// kept with the count (`Write::PutMassCounted`); an approval starts
     /// the number afresh and carries them (`Write::ApproveMassCounted`),
-    /// so what the person approved is not asked about again, until an
-    /// operation of the item's node is done: a later change of that file
+    /// so what the person approved is not asked about again, until the
+    /// operation that covers the item's node is done: a later change of that file
     /// is a new change, counted afresh (E59: sixty files replaced and
     /// approved, then fifty-one of them removed, went with no question).
     /// For a folder's delete

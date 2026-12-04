@@ -703,6 +703,12 @@ fn rv6_a_file_moved_out_of_a_share_whose_folder_is_then_removed_stays_in_home() 
         w.remote.read_path(&["mine.txt"]).as_deref(),
         Some(&b"theirs"[..])
     );
+    assert_eq!(
+        w.remote.read_path(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..]),
+        "the share's copy is left as it is while its folder is removed"
+    );
+    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"theirs", b"keep"]);
 }
 
@@ -736,87 +742,6 @@ fn rv6_a_move_out_of_a_share_read_before_its_folder_is_removed_stays_in_home() {
         w.remote.files().values().any(|v| v == b"theirs"),
         "the file is on Hearth"
     );
+    assert_empty(&w.fs.trash);
     assert_nothing_lost(&w, &[b"theirs", b"keep"]);
-}
-
-/// The lead's ruling on seed 14152 (the 46119 principle wins over the
-/// held-folder principle): offline, the device edits `d2/n2` and moves
-/// `d2` into its own new folder `n5`; Hearth then moves the share `Team`
-/// onto `n5` (an admin's mount move). The mount waits on the person's
-/// folder, which holds the place, and stays listed; but the unsent edit
-/// inside it never waits on the device only: holds keep names and moves,
-/// never unsent content. The edit goes onto the entry it was synced from,
-/// `d2/n2`, where Hearth still holds its base; only the move of `d2`
-/// stays held, and the share's entries are left as they are.
-#[test]
-fn ruling_14152_an_unsent_edit_in_a_folder_a_mount_arrives_on_goes_up_in_home() {
-    let (mut w, mut e) = setup(14_152, VolumeRules::LINUX);
-    w.remote
-        .add_mount("team:1", "share", "team:1", "Team", "ada");
-    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
-    w.remote.client_write(&["d2", "n2"], b"n2 synced");
-    settle(&mut w, &mut e);
-    assert_converged(&w, &e);
-    w.fs.write(&["d2", "n2"], b"n2 edited here");
-    w.fs.mkdir_all(&["n5"]);
-    w.fs.rename(&["d2"], &["n5", "d2"]);
-    w.remote.mount_mut("team:1").path = "n5".into();
-    e.notify(Event::FolderChanged(LocalPath::root()));
-    e.notify(Event::RemoteHint);
-    settle(&mut w, &mut e);
-    e.notify(Event::RemoteHint);
-    settle(&mut w, &mut e);
-    let files = w.remote.files();
-    assert_eq!(
-        w.remote.read_path(&["d2", "n2"]).as_deref(),
-        Some(&b"n2 edited here"[..]),
-        "the edit goes onto the entry it was synced from: {files:?} {:?}",
-        listed(&e)
-    );
-    assert!(
-        !files.keys().any(|p| p.starts_with("Team")),
-        "no home folder Team, no new name: {files:?}"
-    );
-    assert_eq!(
-        w.remote.read_path(&["n5", "theirs.txt"]).as_deref(),
-        Some(&b"theirs"[..])
-    );
-    assert_eq!(
-        w.fs.read_file(&["n5", "d2", "n2"]).as_deref(),
-        Some(&b"n2 edited here"[..]),
-        "the device's file stays where the person put it"
-    );
-    assert_nothing_lost(&w, &[b"theirs", b"n2 synced", b"n2 edited here"]);
-}
-
-/// The lead's ruling on seed 14152, for both kinds of held folder (no
-/// exception for `mount_place_taken`): the person moves `a/f.txt` into the
-/// held folder and edits it there. The move waits with the folder, listed
-/// once; the edit goes onto Hearth's `a/f.txt`, the entry it was synced
-/// from, which stays at its place.
-#[test]
-fn ruling_14152_an_edit_inside_a_held_folder_goes_onto_its_entry() {
-    for (seed, held) in [(14_153, Held::E2eeRequired), (14_154, Held::PlaceTaken)] {
-        let (mut w, mut e, id) = scene(seed, held, &[]);
-        move_in(&mut w, &mut e, held);
-        w.fs.write(&[held.folder(), "f.txt"], b"f edited here");
-        e.notify(Event::FolderChanged(LocalPath::from_strs(&[held.folder()])));
-        settle(&mut w, &mut e);
-        e.notify(Event::RemoteHint);
-        settle(&mut w, &mut e);
-        assert_eq!(w.remote.id_at(&["a", "f.txt"]).as_ref(), Some(&id), "{held:?}");
-        assert_eq!(
-            w.remote.read_path(&["a", "f.txt"]).as_deref(),
-            Some(&b"f edited here"[..]),
-            "{held:?}: the edit is not held: {:?}",
-            listed(&e)
-        );
-        assert_eq!(
-            listed(&e),
-            vec![(held.kind(), held.folder().to_owned())],
-            "{held:?}"
-        );
-        held.assert_nothing_in_the_mount(&w);
-        assert_nothing_lost(&w, &[b"f", b"f edited here"]);
-    }
 }

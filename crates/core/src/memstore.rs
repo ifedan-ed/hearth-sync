@@ -538,6 +538,20 @@ impl MemStore {
                 let p = self.problems.remove(&subject);
                 undo.push(Undo::Problem(subject, p));
                 undo.push(Undo::RemovalApproval(n, self.removal_approvals.remove(&n)));
+                // An approval carries an item for a change of its node:
+                // with the node gone there is none to carry out. The
+                // count's own items stay (its denominator counts the
+                // files that left since the counting began).
+                let carried: Vec<_> = self
+                    .mass_counted
+                    .iter()
+                    .filter(|((_, _, x), i)| *x == n && i.approved)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in carried {
+                    let was = self.mass_counted.remove(&k);
+                    undo.push(Undo::MassCounted(k, was));
+                }
                 self.remove_node_record(n);
                 undo.push(Undo::NodeRemoved(n, mount));
             }
