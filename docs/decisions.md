@@ -2,6 +2,92 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: no copy of a copy (the lead's ruling on the simulator's seeds 21101 and 43; I9, MQ10)
+
+The ruling, from the plan's 3.5 in order. The device's change is "both"
+(an edit, and a move of `f3.txt` to `p6`), Hearth's is an edit: the cell
+is "A, at the local's new place". Hearth's version belongs at the
+entry's new name and the device's content becomes the one conflict copy
+beside it, uploaded as a new file; the person's move of the entry is
+honoured and sent. The entry's new name is held on Hearth by another
+file, so the name-clash rule applies to the moved entry: Hearth's `p6`
+keeps the name and the entry steps aside under a conflict copy's name.
+Row A comes first (the losing content takes the first name), then the
+clash (the entry takes the next free one). Never a marker inside a
+marker.
+
+Two faults, each fixed where it was:
+
+- The order. The planner takes the place step of a composite cell
+  first; here the place step was the step aside (the name is Hearth's
+  other file's), so the entry was renamed to the conflict name the
+  losing copy needed, the move sent, and row A then made a copy of that
+  conflict-named file. Now, in "A, at the local's new place", when the
+  move's answer is to step aside, the content step goes first
+  (`Planner::content_before_stepping_aside`): Hearth's version comes
+  down at the file's place and the device's content becomes the
+  conflict copy; the entry then steps aside and its move goes up.
+- The name. `names::marked_name` read the end of a conflict marker's
+  time (`.28)`) as an extension and put the new marker before it, and
+  knew nothing of a marker already there. A name that carries a marker
+  of the same word now gives the stem before it (`split_marked`): the
+  new marker takes the old one's place, the caller's next number where
+  that name is taken, and nothing inside a marker is an extension.
+
+Regressions: `rulings::ruling_21101_a_moved_edit_against_an_edit_and_a_taken_name_makes_no_copy_of_a_copy`,
+`names::tests::a_conflict_copys_name_is_never_marked_twice`. In the
+scene the two names carry different times (each the time of the file it
+was made for, 3.5.1), so neither is numbered; with one time the entry's
+is ` 2`, as the unit test shows. Seed 43 has no scene of its own in the
+core: by reading, its rows are a resync's row A (the device's content
+set aside as a conflict copy, not yet sent) followed by the creation
+row "file and folder" (Hearth's file moved aside for the person's new
+folder, to the same conflict name, which Hearth knew nothing of); the
+device's copy then met its own name on Hearth and nested. With the
+name fixed it takes the next number. To be confirmed by the simulator.
+
+## 2026-12-04: a held edit steps aside once (the independent re-review of f9904aa, review-core7)
+
+Blocking finding: a file moved into a held folder and edited, whose
+entry the web deleted and replaced by a new file of that name, was
+renamed on the device at every pass, without end; the edit never
+reached Hearth. Row B sent it up as new at its last synced folder
+under the base's name (`Planner::place_onto_hearth`), where Hearth's
+new file holds that name: two creations of one name, the device's steps
+aside by a local rename. The next pass aimed at the base's name again.
+The place now carries the name the item has on the device, so the name
+sent follows the step aside: one rename, one conflict copy, uploaded at
+the last synced folder. The other new branches send to the item's own
+place on the device (B.1, B.2, B.4, B.5) or to the entry's folder under
+the device's name (a conflict copy beside its entry), so none aims at a
+name a step aside cannot change. Regression: the reviewer's scene,
+`held_folders::rv7_q3_a_held_edit_whose_entry_was_deleted_and_replaced_by_a_new_file`
+(fails before as `Settled::Unbounded`).
+
+## 2026-12-04: a folder put in place of a file the mount will not delete (the lead's ruling on seed 21452)
+
+A retype is a delete of the base node plus a create at the same name
+(plan 3.5), and the rows for each apply. Where the mount's rights refuse
+the delete of Hearth's file, the read-only delete row applies: the file
+is downloaded again and keeps its name. The person's new folder then
+meets the name-clash rule: the folder is renamed on the device to a
+conflict copy's name and made on Hearth under that name with what is in
+it. Where the mount gives no CREATE either, the folder stays on the
+device, listed `read_only_create`. Nothing the rights refuse is sent;
+Hearth's file is never moved.
+
+21452 without CREATE: the folder cannot step aside onto Hearth, so it
+stays on the device untouched at its name, listed itself with what is in
+it; Hearth's file is untouched, listed as waiting for its name, and is
+not brought down while the folder holds it.
+
+The engine did this already; nothing changed. Pinned by two scenes
+(`tests/held_folders.rs`, `ruling_21452_*`). What the second shows,
+exactly: with no CREATE nothing is sent and nothing is brought down; the
+folder stays at its own name, untouched, listed read-only with the file
+in it, and Hearth's file is not downloaded while the folder holds its
+name: it waits, listed `name_clash`.
+
 ## 2026-12-04: holds keep names and moves, never unsent content (the lead's rulings A and B, seeds 14152, 46119 and 28211)
 
 Ruling A. An unsent edit goes up as an edit of the Hearth entry it was
@@ -49,7 +135,9 @@ Ruling B (seed 28211).
 
 This replaces one point of the held-folder principle of 2026-12-03: a
 move into a held folder still waits with it, but an edit of the moved
-file no longer waits with the move.
+file no longer waits with the move. Contract (p)'s folder, refused
+`e2ee_required`, is not under these rulings: an edit made inside it
+waits with the move, as before.
 
 What was wrong, and what the planner does now (`plan/mod.rs`):
 
@@ -58,7 +146,11 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
   move, which waited for the folder: the edit waited with it, unlisted,
   for as long as the hold lasted. `Planner::hold_above` now names the
   topmost folder above a node that Hearth does not have, and whether it
-  is held: listed, for a reason the slow timer does not try again. Then
+  is held: listed, for a reason the slow timer does not try again, and
+  not `e2ee_required` (contract (p): an edit made inside a folder
+  Hearth refuses for the encryption policy waits with the move, so it
+  never goes up unencrypted to the place it left; R-E2EE-MOVE,
+  2026-11-30, stands). Then
   the content step goes first (`content_at_the_entry`): an upload to the
   entry's id under its version condition, wherever Hearth has it; the
   base keeps its place, so the move stays as it was, held. Where the
@@ -67,7 +159,8 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
   goes up beside the entry, in the entry's folder
   (`place_onto_hearth`, `folder_of_the_original`), not into the held
   folder's wait. Where the entry was deleted, the file goes up as new at
-  its last synced place and name (row B, sent to the base's place); the
+  the folder of its last synced place, under its name on the device
+  (row B, sent to the base's folder); the
   base then records that place and the file's place on the device reads
   as the person's move, which waits. Where the last synced folder was
   deleted too and still stands on the device, it is made again on Hearth
@@ -94,9 +187,15 @@ What was wrong, and what the planner does now (`plan/mod.rs`):
   waits for that item.
 - B.3: with the entry as the base has it and no right to update in its
   mount, a file inside a held folder takes 3.5's permission row as
-  anywhere (`read_only_edit`): Hearth's version comes back at the name,
-  the edit is kept as a conflict copy beside it, listed. The right to
-  create is `upload_new`'s ordinary listing, unchanged.
+  anywhere (`read_only_edit`): Hearth's version comes back at the name
+  and the edit is kept as a conflict copy beside it. The copy is a new
+  file: with the right to create it goes up beside the entry and nothing
+  is left to list; without it, it is listed `read_only_create` itself.
+  The lead's sentence: "A conflict copy made by the read-only edit row
+  syncs as an ordinary file (I9): where the mount gives CREATE it goes
+  up beside the entry and nothing stays listed; it is listed 'not
+  uploaded: read-only' only where it cannot go up." The right to create
+  is `upload_new`'s ordinary listing, unchanged.
 - B.4 to B.6 needed no code of their own: a file the person made in the
   moved folder is a new file of the folder that stays in home, and goes
   up when the folder is made again; a file at the folder's name on
@@ -140,17 +239,23 @@ Ruling C: finding 3 of the delta review, below.
 - Finding 2: an approval's items were removed for the finished
   operation's own node only. A folder's delete on Hearth is counted by
   the files below it, so their items stayed approved after it was done.
-  `Engine::op_done` now removes the approved items of every node the
-  operation covers (its own, every member of a circle, every entry a
-  folder's delete took), and `Write::DelNode` takes the items an approval
-  carried for the node it forgets, in both stores (an item of a running
+  `Write::DelNode` now takes the items an approval carried for the node
+  it forgets, in both stores: a folder's delete forgets the files it
+  took in its own result. `Engine::op_done` removes them for the
+  operation's node and every member of a circle (an item of a running
   count stays: the denominator counts the files that left). The
   invariant of `engine/plan_pass.rs` says so. No schema change: no
   column is new. Regressions:
   `e59_a_folder_delete_approved_and_done_leaves_no_approved_item`,
-  `e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval`
-  (a node that outlives the folder's delete), and the store contract's
-  `removing_a_node_cascades`.
+  `e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval`,
+  and the store contract's `removing_a_node_cascades`. A further
+  removal in `op_done`, for the entries a folder's delete took, was
+  drafted and taken out again: no test reached it (its mutant survived),
+  and a build that panics where a node outlives its folder's delete ran
+  the whole core suite and the properties at 20,000 cases without
+  meeting one. Staged by hand (the device learns of a file moved out
+  while the approved delete is under way), the planner sends the file's
+  move first and the delete takes nothing of it.
 - Finding 3: the test kit's Hearth placed a mount anywhere; contract (o),
   section 4, places a mount that arrives at a taken name under the first
   free numbered name. `FakeRemote::add_mount` now does (`arriving_path`),

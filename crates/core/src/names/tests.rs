@@ -208,6 +208,37 @@ fn conflict_names_follow_the_plan() {
     assert!(c.contains("(conflict dev, "));
 }
 
+/// I9, the simulator's seeds 21101 and 43: a conflict copy that loses a
+/// name again never becomes a copy of a copy. The new marker takes the
+/// old one's place (the caller's next number where that name is taken),
+/// and nothing inside a marker is read as an extension.
+#[test]
+fn a_conflict_copys_name_is_never_marked_twice() {
+    let t = 1_795_615_408; // 2026-11-25 14:03:28 UTC
+    let first = conflict_name("p6", "Lap", t, 1, 250).unwrap();
+    assert_eq!(first, "p6 (conflict Lap, 2026-11-25 14.03.28)");
+    assert_eq!(conflict_name(&first, "Lap", t, 1, 250).unwrap(), first);
+    assert_eq!(
+        conflict_name(&first, "Lap", t, 2, 250).unwrap(),
+        "p6 (conflict Lap, 2026-11-25 14.03.28 2)"
+    );
+    let numbered = "f4 (conflict Lap, 2026-11-25 09.03.22 2).txt";
+    assert_eq!(
+        conflict_name(numbered, "Desk", t, 1, 250).unwrap(),
+        "f4 (conflict Desk, 2026-11-25 14.03.28).txt"
+    );
+    // A bracket of the person's own is no marker, and a marker of
+    // another word is left where it is.
+    assert_eq!(
+        conflict_name("notes (conflict of interest) v2.txt", "Lap", t, 1, 250).unwrap(),
+        "notes (conflict of interest) v2 (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+    assert_eq!(
+        conflict_name("a (swap Lap, 2026-11-25 14.03.28).txt", "Lap", t, 1, 250).unwrap(),
+        "a (swap Lap, 2026-11-25 14.03.28) (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+}
+
 /// R53's transient name: 3.5.1's form with `swap`; a folder's whole
 /// name is the stem, a file keeps its extension after the marker.
 #[test]

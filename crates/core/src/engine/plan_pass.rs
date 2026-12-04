@@ -10,10 +10,10 @@
 //!   R1W: a settle does not end it), across passes and stops; it is
 //!   written in the batch that journals what it counts.
 //! - An item the person approved is carried by the approval until the
-//!   operation that covers its node is done (its own; for a file counted
-//!   with its folder's delete on Hearth, that delete; for a member of a
+//!   operation that covers its node is done (its own; for a member of a
 //!   circle, the circle's: `Engine::op_done`) or its node is forgotten
-//!   (`Write::DelNode`): the change approved, planned again meanwhile (a
+//!   (`Write::DelNode`: so for every file counted with its folder's
+//!   delete on Hearth, whose result forgets it): the change approved, planned again meanwhile (a
 //!   refusal, a restart, a resync), is not counted again; any other change
 //!   of it, or a change after that, counts afresh (E59, MQ12). So no
 //!   approved item outlives its change or its node. Approved items are

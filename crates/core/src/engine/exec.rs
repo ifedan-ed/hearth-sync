@@ -507,20 +507,12 @@ impl<S: Store> Engine<S> {
         self.in_use.remove(&op.node);
         // The change a mass-change approval carried is carried out for
         // every node the operation covers: its next change counts afresh
-        // (E59). That is each member of a circle (`nodes_in_flight`), and
-        // for a folder's delete on Hearth every item it took with it, by
-        // whose files it was counted (its result's `DelRemote`s). A node
-        // the result forgets loses its items with it (`Write::DelNode`);
-        // one that stays (found on the disk again meanwhile) loses them
-        // here. The folder's node alone left the files' items approved
-        // (review 2026-12-04, finding 2).
-        let mut covered = self.nodes_in_flight(std::slice::from_ref(op))?;
-        if op.kind == OpKind::DeleteRemoteFolder {
-            covered.extend(w.iter().filter_map(|x| match x {
-                Write::DelRemote(n) => Some(*n),
-                _ => None,
-            }));
-        }
+        // (E59). That is its own node and each member of a circle
+        // (`nodes_in_flight`). The files a folder's delete on Hearth was
+        // counted by are forgotten in its result, and lose their items
+        // with their nodes (`Write::DelNode`: review 2026-12-04, finding
+        // 2; the folder's node alone left the files' items approved).
+        let covered = self.nodes_in_flight(std::slice::from_ref(op))?;
         let mut b = vec![Write::DelOp(op.id)];
         b.extend(covered.into_iter().map(Write::DelApprovedMassCounted));
         let gone = w
