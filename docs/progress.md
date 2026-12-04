@@ -73,6 +73,86 @@ with this core (the simulator is not this branch's to run); the
 executor's looks before a move or removal on the disk still compare the
 number alone (decisions.md says why that is not this fault).
 
+## 2026-12-04 (later): three seeds that never converged and listed nothing (core-fix-conv, on core-fix 3f2bd7e; not merged)
+
+Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin). A
+second author's branch for the main author to merge. Three seeds the
+simulator found on core-fix 50b5342, in each of which nothing is lost
+but the device never converges and lists nothing (I7, I8, I10); the
+lead ruled on each. All three fixes are in `crates/core/src/plan/mod.rs`
+(`check_local_target`, `remote_place` and three new helpers), none in
+the held-folder or conflict-name code; decisions.md has each in full.
+
+- b84c1d1, seed 20925: Hearth's entry at the name of the device's own
+  file that the disk will not let the engine read got the pairing's
+  "not ready", which only its own hash ends; it is now the listed name
+  clash of that file, planned again when the file is read.
+- fb66ad4, seed 21177: a creation listed `read_only_create` before
+  Hearth made an entry of exactly its name was never paired with it
+  (E66 in two rounds); the entry that finds it now has it planned
+  again (`stale_read_only_holder`).
+- 15d7d02, seed 20983: a synced item Hearth moved into a folder this
+  device cannot hold waited for it, unlisted; it now stays at its
+  synced place listed `other_name` with Hearth's place, syncs by
+  identity, and follows when the folder can be held
+  (`below_not_holdable`).
+- 4c86ad0, 77a1549: rustfmt's order of the test modules; what the
+  mutants showed (two conditions removed, three scenes added).
+
+Regressions: `tests/unconverged.rs`, 12 tests. Each seed's tests with
+the planner of the commit below, then with its fix (the test machine):
+20925, 0 of 2 passed, then 2 of 2; 21177, 1 of 3 (the E40 limit, which
+passes both ways), then 3 of 3; 20983, 1 of 4 (the R10 limit, which
+passes both ways), then 4 of 4.
+
+Proof at 77a1549 (the test machine):
+
+- core: 610 tests (lib) and the whole package pass;
+- properties at PROPTEST_CASES=20000 (release): 33 pass;
+- store: the 21 contract tests at STORE_SEEDS=2000 and the crash test
+  pass (run with the three fixes, before 77a1549, which does not touch
+  the store);
+- clippy workspace-wide, all targets, -D warnings: clean; fmt --check:
+  clean.
+
+Mutants of the new branches, each the whole core library suite:
+
+| mutant | result | the first test that kills it |
+| --- | --- | --- |
+| 20925: the branch removed | killed | seed_20925_hearths_file_comes_down_once_the_unread_file_of_its_name_stepped_aside |
+| 20925: any kind of holder, or any hash | killed | cells and e40 tests (33 and 6 fail) |
+| 21177: the wake removed | killed | seed_21177_hearths_file_takes_the_name_a_listed_read_only_creation_held |
+| 21177: the dirty test removed, or read from the wrong position | killed | seed_21177_an_entry_known_first_and_renamed_onto_a_listed_creation |
+| 21177: the `read_only_create` test removed | survives | no scene has a settled holder listed for another reason; the test keeps the change to the ruled case |
+| 20983: the base-place test removed | killed | seed_20983_the_waiting_file_renamed_on_the_device_loses_and_sends_nothing |
+| 20983: a folder on the disk no longer ends the walk | killed | seed_20983_a_move_into_a_folder_kept_under_its_old_name_is_followed |
+| 20983: no walk above the folder | killed | seed_20983_a_file_moved_below_a_folder_the_device_cannot_hold_waits_listed |
+| 20983: the blocker removed | killed | seed_20983_the_waiting_file_follows_when_its_folder_is_merged_with_one_here |
+| 20983: the two-folders test removed | survives | equivalent: it spares the walk for the common item (said at the code) |
+| 20983: `at_root` always false | survives | differs only for a folder named `.hearthsync` at the root, which the engine-name filter takes first |
+
+Not done:
+
+- Speed: not measured. The test machine does not measure time. The
+  common path gains one comparison in `remote_place`; the walk and the
+  two other branches run only in the cases they are for.
+- The seeds were not replayed on the simulator (crates/sim is not this
+  author's); the scenes are core tests built from the seeds' scripts.
+- README.md, AGENTS.md and the Hearth repository's todo and roadmap
+  are the merge's to update: no command, setting or rule changed.
+
+Open, for the lead or the next author:
+
+- The person renames the file waiting under seed 20983's rule: not
+  ruled; decisions.md records the scene and what happens today.
+- A settled holder listed for another reason than `read_only_create`
+  (a refused upload, say) that Hearth then gives an entry of its name:
+  the entry waits for the holder's slow retry. Not asked for, not
+  built.
+- While a read is refused, the path of seed 20925 carries two
+  listings (the file's, and Hearth's entry's `name_clash`): accepted by
+  the lead; the simulator's judges read listings by path.
+
 ## 2026-12-04: ready for the delta review (core-fix, after b520032; code head: this commit)
 
 Built against the contract at Hearth 904d7d83 (contract (s), the
@@ -322,7 +402,6 @@ Survivors to look at (not settled in this round):
   brought the mount.
 - R-W2 (the witness's base place compared under any depth): the property
   regression that killed it in the reviewer's run passes with it here.
-
 
 Speed: not measured on the bench machine, which was over its disk cap (87 GB of
 80) and refused the job; it was not run on this server instead
@@ -3746,8 +3825,6 @@ The queue, in the lead's order (none begun but as said):
   folder_hearth_deleted_then_deleted_here`.
 
 ## 2026-11-27, night: E23 and E26, no refused request is sent again unchanged (core-fix)
-
-
 
 - E23's cause (quick seed 177; the same fault as seed 20 and E26, seed
   73): a request Hearth refused for the state it assumed (412, 404, 409

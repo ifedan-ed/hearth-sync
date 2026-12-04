@@ -133,6 +133,139 @@ Regressions, all failing on the planner before:
 The seed's scene was also run at 196 points of the engine's progress
 between the three changes; all end as above.
 
+## 2026-12-04: a synced item Hearth moves into a folder this device cannot hold (the simulator's seed 20983; the lead's ruling; I10, R10, R42)
+
+The ruling. The web makes a folder `what?`, a name the device's volume
+cannot hold (listed, 3.8: never made here), and moves the synced
+`f8.txt` into it. Where the destination folder is not on the device at
+all, the file stays at its synced place, untouched, listed
+`other_name` with Hearth's place; its content and its delete sync by
+identity; the move is followed when the folder can be held (I10; 3.5,
+"names the other side cannot hold"; R42's fourth point, which holds
+for R10's case too). The limit: where the destination folder IS on the
+device under its old name (R10: everything inside it, under the old
+name), the move is followed into that folder and nothing more is
+listed.
+
+The fault. The file's move waited for the folder (`move_local`, the
+folder not on the disk), covered by the folder's listing as the engine
+counts it, so it was listed nowhere: on the device it sat at a place
+where Hearth has nothing, outside any listed folder. The held-folder
+principle's one listing (2026-12-03) is for the person's own move into
+a held folder, where the item sits inside the listed folder on the
+device.
+
+The fix, in `Planner::remote_place`, beside R10's and R42's cases: for
+an item the device keeps where the base has it, a place Hearth gives
+it in another folder that is not on the disk because a name on the way
+to it cannot be held (`below_not_holdable`: that folder's, or one
+above it not on the disk either; a folder on the disk ends the walk)
+reads as the item's place here, with the note that lists it (kind
+`NameNotHoldable`, `other_name: Hearth has it at "what?/f8.txt", in a
+folder this device cannot hold`). The table then sees no move, and the
+other cells apply by identity. The folder it would go into is its
+blocker (`blocked_on`): made here, it is marked dirty, which plans the
+item again, and the move is followed. Another item Hearth then gives
+the old name is the name clash of the listed holder, as R10 says.
+
+Open, not ruled (the lead: recorded, no rule built). The person
+renames the waiting file on the device (`f8.txt` to `g8.txt`) while
+Hearth has it in `what?`. Today: both sides moved it, so cell C gives
+Hearth's place; the move onto the disk waits for the folder; the file
+stays as `g8.txt`, the rename is not sent, and it is not listed (the
+folder's listing covers it as the engine counts it; the simulator's
+judge of the two trees would count `g8.txt` as on the device and not
+on Hearth). Nothing is lost and nothing loops.
+
+Regressions (`tests/unconverged.rs`):
+`seed_20983_a_file_moved_into_a_folder_the_device_cannot_hold_waits_listed`
+(with an edit each way and the folder's rename),
+`seed_20983_a_file_moved_below_a_folder_the_device_cannot_hold_waits_listed`,
+`seed_20983_the_waiting_file_restarted_moved_back_or_deleted`,
+`seed_20983_the_waiting_file_follows_when_its_folder_is_merged_with_one_here`
+(the blocker's wake),
+`seed_20983_the_waiting_file_renamed_on_the_device_loses_and_sends_nothing`
+(the open point below: only that nothing is lost or sent), and the
+limit, which passes before and after,
+`seed_20983_a_move_into_a_folder_kept_under_its_old_name_is_followed`.
+
+## 2026-12-04: a creation listed read-only, then Hearth's entry of exactly its name (the simulator's seed 21177; the lead's ruling; E66 in two rounds)
+
+The ruling. The person makes `Café.txt` in a share without the right
+to create (listed `read_only_create`); the web then makes a file of
+that name. Sent decomposed, Hearth keeps it in NFC: exactly the
+device's name, so neither E40 (another spelling) nor R4 (two items on
+the device). It is E66's own sentence arriving in two rounds instead
+of one: 3.5's creation row (Hearth keeps the name, the device's file
+becomes a conflict copy), then the permission row for the copy.
+Hearth's file comes down at the name; the device's file steps aside as
+a conflict copy, listed `read_only_create`; nothing is sent. Equal
+content is one item, no copy, the listing gone. A device's file in
+another spelling stays E40's: never renamed.
+
+The fault. E66's pairing (`pairs_in_read_only`) runs when the device's
+creation is planned. Listed before the entry arrived, it was not
+planned again: nothing in its own rows changes when Hearth gains an
+entry of its name. The entry waited for it to step aside by its own
+decision, covered by its listing, for good: never downloaded, never
+listed.
+
+The fix. The entry that finds such a holder has it planned again
+before it waits (`Planner::stale_read_only_holder`, in
+`check_local_target`; the way E48's folder wakes the file parked on
+it): only when the holder is
+listed `read_only_create`, is not already to be planned (`is_dirty`:
+an entry planned before the holder in every pass would otherwise ask
+again for ever), and its own decision would now be the pairing. So it
+cannot repeat without a new change: once planned the holder pairs, and
+a holder whose decision would be its listing again is left alone.
+
+Regressions (`tests/unconverged.rs`):
+`seed_21177_hearths_file_takes_the_name_a_listed_read_only_creation_held`
+(ext4, APFS and NTFS rules),
+`seed_21177_a_listed_read_only_creation_met_by_an_equal_file_or_a_folder`,
+`seed_21177_an_entry_known_first_and_renamed_onto_a_listed_creation`
+(the entry planned before the holder),
+and the limit, which passes before and after,
+`seed_21177_a_listed_creation_in_another_spelling_stays_e40s`.
+
+## 2026-12-04: Hearth's entry at the name of a file the disk will not let the engine read (the simulator's seed 20925; I7, I8, I10)
+
+The fault. After a lost database the device holds `f5.txt` with an
+unsent edit, and the disk refuses the engine reading it (listed
+`denied`); Hearth has its own `f5.txt`. The two cannot be paired
+without the device's hash. Hearth's entry, planned beside the unread
+file, got the pairing's "not ready" (`Planner::pair`), which takes a
+node off the dirty set until its own hash arrives. The hash was the
+other node's to bring: when the file could be read it was marked
+dirty, stepped aside as the conflict copy and went up (right, I12),
+and nothing planned Hearth's entry again. Its file was never
+downloaded, the name stayed free on the device, and nothing was
+listed, before or after.
+
+The rule. "Not ready" is the answer of the node whose own hash is
+missing, never of another. An entry of Hearth's whose name on the
+device is held by the device's own file with no hash (a pass runs only
+when no file waits to be read, so it is one the disk will not let the
+engine read: listed `denied`, `in_use` or still being written) is the
+name clash of that moment: listed `name_clash` with the holder
+(`Planner::check_local_target`, before any pairing), so it is planned
+again when the holder is read or goes, as every clash is
+(`Engine::blocked_on`). Nothing waits unlisted meanwhile (I10): the
+unread file has its own listing and Hearth's entry this one, both at
+the one path. Once the file is read the creation rows decide as ever:
+equal, one item; different, the device's steps aside as a conflict
+copy and Hearth's file comes down.
+
+Why a listing and not a silent wait on the holder: the core's I8 judge
+counts Hearth's file at the place of a listed file of the device's as a
+download owed (E66), so a wait there must be said.
+
+Regressions (`tests/unconverged.rs`):
+`seed_20925_hearths_file_comes_down_once_the_unread_file_of_its_name_stepped_aside`
+(denied, and held open by another program),
+`seed_20925_an_unread_file_equal_to_hearths_is_adopted_once_read`.
+
 ## 2026-12-04: a mount moved onto the person's folder (the simulator's seeds 21031 and 21045; the ruling on a mount at a deleted folder's name; E49, E62, I3)
 
 The fault. Hearth moves a share the device already syncs (its folder

@@ -250,7 +250,11 @@ the cell into its first step and checks that step's preconditions:
   it on Hearth survives (E10); with no base on either side, a name pairs
   with the entry of exactly that name first and with one of the same
   name under the volume's rules only when none has it exactly, on both
-  sides alike (R42);
+  sides alike (R42); an entry of Hearth's whose name the device's own
+  file holds that the disk will not let the engine read is listed
+  `name_clash` with it before any pairing, and planned again when that
+  file is read or goes (seed 20925: the pairing's "not ready" is for the
+  node whose own hash is missing, never for another's);
 - a folder Hearth deleted that stays here for what it holds, and is made
   again on Hearth where Hearth now has a file of its name, waits for that
   file to step aside on Hearth (E38). The file may have decided earlier,
@@ -268,7 +272,12 @@ the cell into its first step and checks that step's preconditions:
   renames and deletes sync by identity, as R10's; moved by Hearth to
   another folder too, it goes there under its own name when that is free
   there, and otherwise stays, listed the same; the holder's change or
-  departure plans it again (`Planner::staying_holder`);
+  departure plans it again (`Planner::staying_holder`); an item Hearth
+  moved into a folder that is not on the disk because a name on the way
+  to it cannot be held stays where the base has it, listed `other_name`
+  with Hearth's place, syncing by identity, and follows when that folder
+  is made here (seed 20983, `Planner::below_not_holdable`); into a
+  folder kept here under its old name (R10) the move is followed;
 - the mount's rights allow the write, else the read-only rows of 3.5;
   a new file of Hearth's whose name the device's own unsynced item holds
   in another spelling (one name in NFC, other bytes) in a folder the
@@ -279,7 +288,10 @@ the cell into its first step and checks that step's preconditions:
   down under its own spelling and the device's item gives up its node as
   it lands, listed `read_only_create` by its path; elsewhere the device's
   item keeps its node, listed `read_only_create`, and Hearth's entry is
-  listed `name_clash` until the name is free;
+  listed `name_clash` until the name is free; a creation listed
+  `read_only_create` before Hearth made an entry of exactly its name is
+  planned again by that entry when it arrives, and paired then (E66 in
+  two rounds, seed 21177, `Planner::stale_read_only_holder`);
 - no cycle (Hearth's move wins, the local one is undone);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
