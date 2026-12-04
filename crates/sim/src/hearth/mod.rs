@@ -1824,6 +1824,21 @@ impl Hearth {
                     .any(|m| !m.present && !m.path.is_empty() && m.path == path))
     }
 
+    /// The mounts (ids) a departed mount's place is one for
+    /// (`is_departed_mount_path`): those that left from it, back
+    /// elsewhere or not, and those not present whose place it is.
+    #[must_use]
+    pub fn departed_from(&self, path: &str) -> BTreeSet<&str> {
+        let left = self.left_from.get(path).into_iter().flatten();
+        let away = self
+            .state
+            .mounts
+            .iter()
+            .filter(|m| !m.present && !m.path.is_empty() && m.path == path)
+            .map(|m| &m.id);
+        left.chain(away).map(String::as_str).collect()
+    }
+
     /// The rights bits of the present mount a path of the person's tree
     /// is in (the innermost), if any.
     #[must_use]

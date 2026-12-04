@@ -271,6 +271,17 @@ pub struct Witness {
     /// `mount_places_kept` (`history_lost`).
     person_folders: BTreeSet<u128>,
     known_mount_folders: BTreeSet<u128>,
+    /// The folder (disk item) this device held as each mount's own, by
+    /// the mount's id: the one that stood at the mount's place, the
+    /// mount's and not the person's (`is_mount_folder`), at a settled
+    /// point or when the person moved it from there. What tells a moved
+    /// mount's folder (`mount_root`), a departed mount's (`MountGone`
+    /// where another mount is placed since) and a mount's folder waiting
+    /// at its old place (`mount_place_taken`) from any other folder (the
+    /// delta review of 2026-12-04, B2a and B2b). Ends with the device's
+    /// own record (`base_lost`) and is kept through a restore of Hearth,
+    /// as what `MountRootMissing` stands on is.
+    mount_folders: BTreeMap<String, u128>,
     /// The device's history was lost since its start (a lost database, a
     /// restore, a confirmed replaced root): which folders it knew is not
     /// the world's to say any more.
@@ -443,8 +454,10 @@ impl Witness {
     pub fn hearth_history_lost(&mut self) {
         self.swap_names_ordinary = true;
         let removed = std::mem::take(&mut self.mounts_folder_removed);
+        let folders = std::mem::take(&mut self.mount_folders);
         self.base_lost();
         self.mounts_folder_removed = removed;
+        self.mount_folders = folders;
     }
 
     /// The person confirmed the folder found in the root's place as the
@@ -480,6 +493,7 @@ impl Witness {
         self.history_lost = true;
         self.settled_ids.clear();
         self.mounts_folder_removed.clear();
+        self.mount_folders.clear();
         self.taken_away.clear();
         self.moved_from.clear();
         self.put.clear();
@@ -515,6 +529,7 @@ impl Witness {
     /// 0a9c495, where the world's judge was silent for that reason).
     pub fn person_new_folder(&mut self, item: u128) {
         self.known_mount_folders.remove(&item);
+        self.mount_folders.retain(|_, held| *held != item);
         self.person_folders.insert(item);
     }
 
@@ -543,6 +558,20 @@ impl Witness {
     #[must_use]
     pub fn is_mount_folder(&self, item: u128) -> bool {
         self.known_mount_folders.contains(&item) || !self.person_folders.contains(&item)
+    }
+
+    /// The device holds this folder (disk item) as the mount's own
+    /// (`mount_folders`): it stands at the mount's place and is the
+    /// mount's, or the person is moving it from there.
+    pub fn mount_folder_held(&mut self, mount: &str, item: u128) {
+        self.mount_folders.insert(mount.to_owned(), item);
+    }
+
+    /// The folder (disk item) the device held as this mount's own, if the
+    /// world saw one since the device's record last began.
+    #[must_use]
+    pub fn mount_folder_of(&self, mount: &str) -> Option<u128> {
+        self.mount_folders.get(mount).copied()
     }
 
     /// The person's delete or retype took away the folder of this present
@@ -2262,6 +2291,7 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
     out.extend(untrue);
     out.extend(e2ee_moves_kept(w, f, &excused));
     out.extend(mount_places_kept(w, f));
+    mount_folders_held(w, f);
     out.extend(i8_trees_equal(f, &tree, &excused));
     out.extend(folder_deletes_keep_what_f_keeps(w, f));
     let kind = f.disk.kind();
@@ -2524,6 +2554,15 @@ fn listings(
             (ProblemKind::NameNotHoldable, Some(l), Some(r)) if l != r => {
                 ex.renamed.push((r.nfc().collect(), key(kind, l)));
             }
+            // A moved mount's folder (docs/model-needs.md, `mount_root`:
+            // "What is in it syncs through the pair by identity"): only
+            // the place differs. The folder and all below it are compared
+            // through the pair, nothing is left out (the delta review of
+            // 2026-12-04, B2a: as a `Refused` listing it left out the
+            // whole mount on both sides).
+            (ProblemKind::Refused, Some(l), Some(r)) if l != r && moved_mount_root(&p.reason) => {
+                ex.renamed.push((r.nfc().collect(), key(kind, l)));
+            }
             // A problem that passes on its own excuses nothing at a
             // settled point (docs/model-needs.md, `transient`).
             (ProblemKind::HashMismatch | ProblemKind::StillChanging, _, _) => {}
@@ -2750,6 +2789,34 @@ pub enum Blocked {
     Denied,
     /// Another program holds it open (`fault in-use`): `in_use`.
     InUse,
+}
+
+/// Records, at a settled point, the folder the device holds as each
+/// present mount's own (`Witness::mount_folders`): the folder at the
+/// mount's place, unless it is one of the person's own that the device
+/// never knew as a mount's (`mount_places_kept` has just judged those).
+fn mount_folders_held(w: &mut Witness, f: &SettledFacts<'_>) {
+    for m in &f.hearth.state.mounts {
+        if !m.present || m.path.is_empty() || m.kind == "home" {
+            continue;
+        }
+        let place = LocalPath::from_strs(&m.path.split('/').collect::<Vec<_>>());
+        if f.disk.is_folder(&place)
+            && let Some(item) = f.disk.item_id(&place)
+            && w.is_mount_folder(item)
+        {
+            w.mount_folder_held(&m.id, item);
+        }
+    }
+}
+
+/// Where on the device the folder stands that the device held as this
+/// mount's own, if it is still a folder there (`Witness::mount_folders`).
+fn mount_folder_place(w: &Witness, disk: &SimDisk, mount: &str) -> Option<LocalPath> {
+    let item = w.mount_folder_of(mount)?;
+    disk.folders()
+        .into_iter()
+        .find(|p| !engine_path(p) && disk.item_id(p) == Some(item))
 }
 
 fn excused_below(k: ProblemKind) -> Below {
@@ -3048,12 +3115,22 @@ fn listing_untrue(
                         .iter()
                         .any(|m| m.present && key(kind, &m.path) == key(kind, r))
             });
+            // The folder held as that mount's own, not any folder the
+            // person did not make (every folder the engine downloaded is
+            // one of those: the delta review of 2026-12-04, B2a).
             let known = node
                 .and_then(|n| n.local.as_ref())
-                .is_some_and(|x| w.is_mount_folder(x.file_id.id));
+                .zip(r.as_deref())
+                .is_some_and(|(x, r)| {
+                    f.hearth.state.mounts.iter().any(|m| {
+                        m.present
+                            && key(kind, &m.path) == key(kind, r)
+                            && w.mount_folder_of(&m.id) == Some(x.file_id.id)
+                    })
+                });
             untrue(
                 pair && known,
-                "no folder the device knew as a present mount's stands at another place than the mount has on Hearth",
+                "no folder the device held as a present mount's own stands at another place than that mount has on Hearth",
             )
         }
         // "Hearth refused for another reason": never the device's own
@@ -3145,10 +3222,33 @@ fn listing_untrue(
         // R6: a mount that left; its folder stays and is listed once, as
         // the folder: an item below it is not a mount that left (review
         // N3).
-        ProblemKind::MountGone => untrue(
-            f.hearth.is_departed_mount_path(&any_path),
-            "no mount that left was at that path",
-        ),
+        // Where another mount is placed there since (Q3: it waits behind
+        // the folder), the listing is of the departed mount's folder
+        // itself: true only while the folder the device held as that
+        // mount's own still stands there. With no such folder nothing
+        // keeps the present mount from its place, and the listing must
+        // not leave it out of the comparison (the delta review of
+        // 2026-12-04, B2b).
+        ProblemKind::MountGone => {
+            let folder_there = || {
+                let place = LocalPath::from_strs(&any_path.split('/').collect::<Vec<_>>());
+                f.disk.is_folder(&place)
+                    && f.disk.item_id(&place).is_some_and(|item| {
+                        f.hearth
+                            .departed_from(&any_path)
+                            .into_iter()
+                            .any(|m| w.mount_folder_of(m) == Some(item))
+                    })
+            };
+            if f.hearth.is_departed_mount_path(&any_path) {
+                untrue(
+                    !f.hearth.is_mount_path(&any_path) || folder_there(),
+                    "another mount is placed there now, and the folder the device held as the departed mount's is not there",
+                )
+            } else {
+                Some("no mount that left was at that path".to_owned())
+            }
+        }
         // The lead's ruling on E49: a mount Hearth has at this path, where
         // the device holds a folder of the person's own with something in
         // it (a folder the device knew as that mount's, or an empty one,
@@ -5237,8 +5337,18 @@ mod tests {
         let word = "mount_root, other_name:\"Team\": Hearth keeps this mount's folder there";
         let mut d = disk();
         d.person_mkdir(&p("Ours")).expect("made");
-        let w = Witness::default();
+        d.person_mkdir(&p("docs")).expect("made");
+        let w = holding(&h, "Team", &d, "Ours");
         assert_none(&listed(&d, &w, "Ours", "Team", word));
+        // A folder the device never held as that mount's own: any other
+        // folder the engine made (the delta review of 2026-12-04, B2a,
+        // its second probe), and this one where the world saw no mount's
+        // folder at all.
+        assert_eq!(kinds(&listed(&d, &w, "docs", "Team", word)), ["I10"]);
+        assert_eq!(
+            kinds(&listed(&d, &Witness::default(), "Ours", "Team", word)),
+            ["I10"]
+        );
         // The same folder under a refusal nobody gave.
         assert_eq!(
             kinds(&listed(&d, &w, "Ours", "Team", "refused again")),
@@ -5250,18 +5360,70 @@ mod tests {
         );
         // Hearth's end is no mount's place.
         assert_eq!(kinds(&listed(&d, &w, "Ours", "Other", word)), ["I10"]);
-        // A folder the person made is theirs, never the mount's.
-        let mut own = Witness::default();
-        own.person_made_folder(d.item_id(&p("Ours")).expect("there"));
+        // A folder newly made by the person is theirs, never the mount's,
+        // whatever number the volume gives it.
+        let mut own = holding(&h, "Team", &d, "Ours");
+        own.person_new_folder(d.item_id(&p("Ours")).expect("there"));
         assert_eq!(kinds(&listed(&d, &own, "Ours", "Team", word)), ["I10"]);
         // At the mount's own place nothing was moved.
         let mut d = disk();
         d.person_mkdir(&p("Team")).expect("made");
+        let w = holding(&h, "Team", &d, "Team");
         assert_eq!(kinds(&listed(&d, &w, "Team", "Team", word)), ["I10"]);
         // A file is no mount's folder.
         let mut d = disk();
         d.person_write(&p("Ours"), b"f", 0).expect("written");
+        let w = holding(&h, "Team", &d, "Ours");
         assert_eq!(kinds(&listed(&d, &w, "Ours", "Team", word)), ["I10"]);
+    }
+
+    /// docs/model-needs.md, `mount_root`: "What is in it syncs through the
+    /// pair by identity" (the delta review of 2026-12-04, B2a, its first
+    /// probe). A moved mount's folder truly listed leaves nothing out: a
+    /// file of Hearth's never brought down and one of the device's never
+    /// sent are both found, each below the other side's name.
+    #[test]
+    fn a_moved_mounts_folder_still_has_its_contents_compared() {
+        let mut h = with_share(31);
+        assert!(h.web_write("Team/hearths.txt", b"h".to_vec(), true));
+        assert!(h.web_write("Team/both.txt", b"b".to_vec(), true));
+        let mut d = disk();
+        d.person_mkdir(&p("Ours")).expect("made");
+        d.person_write(&p("Ours/devices.txt"), b"d", 0)
+            .expect("written");
+        d.person_write(&p("Ours/both.txt"), b"b", 0)
+            .expect("written");
+        let mut o = obs(&[("Team", b"")]);
+        let node = &mut o.nodes[0];
+        node.local_path = Some(p("Ours"));
+        if let (Some(l), Some(id)) = (node.local.as_mut(), d.item_id(&p("Ours"))) {
+            l.file_id.id = id;
+        }
+        o.problems.push(ProblemView {
+            node: Some(NodeId(1)),
+            path: "Ours".to_owned(),
+            kind: ProblemKind::Refused,
+            reason: "mount_root, other_name:\"Team\": Hearth keeps this mount's folder there"
+                .to_owned(),
+            count: 1,
+        });
+        let ours = holding(&h, "Team", &d, "Ours");
+        assert_none(&settled_on(&d, &h, &o, &ours));
+        let ex = {
+            let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+            let names = BTreeSet::new();
+            let facts = SettledFacts {
+                device: "Lap",
+                disk: &d,
+                obs: &o,
+                cfg: &cfg,
+                hearth: &h,
+                person_names: &names,
+            };
+            listings(&ours, &facts, &h.person_tree()).1
+        };
+        let differ = tree_differences(&d, &h, &o, &ex);
+        assert_eq!(differ, ["Team/hearths.txt", "Ours/devices.txt"]);
     }
 
     /// R44 (quick seed 20530 on c176228): a folder Hearth deleted, kept on
@@ -5450,6 +5612,37 @@ mod tests {
         );
     }
 
+    /// The paths the comparison of trees reports, in its order.
+    fn tree_differences(d: &SimDisk, h: &Hearth, o: &Observation, ex: &Excused) -> Vec<String> {
+        let cfg = Config::recommended("Lap", VolumeKind::Ext4.rules());
+        let names = BTreeSet::new();
+        let f = SettledFacts {
+            device: "Lap",
+            disk: d,
+            obs: o,
+            cfg: &cfg,
+            hearth: h,
+            person_names: &names,
+        };
+        i8_trees_equal(&f, &h.person_tree(), ex)
+            .into_iter()
+            .filter_map(|x| x.path)
+            .collect()
+    }
+
+    /// The id of the mount set up under this name.
+    fn mount_id(h: &Hearth, name: &str) -> String {
+        let m = h.state.mounts.iter().find(|m| m.name == name);
+        m.expect("a mount of that name").id.clone()
+    }
+
+    /// A witness that holds the folder at `at` on `d` as the mount's own.
+    fn holding(h: &Hearth, mount: &str, d: &SimDisk, at: &str) -> Witness {
+        let mut w = Witness::default();
+        w.mount_folder_held(&mount_id(h, mount), d.item_id(&p(at)).expect("there"));
+        w
+    }
+
     fn with_share(perms: u32) -> Hearth {
         Hearth::new(
             crate::clock::WorldTime::new(),
@@ -5498,7 +5691,29 @@ mod tests {
         assert!(h.web_mkdir("Team"));
         assert!(h.set_share_present("Team", true));
         assert!(h.is_mount_path("Team (2)"), "placed at the free name");
-        assert_none(&listing_found(&h, "Team (2)", ProblemKind::MountGone).0);
+        assert!(h.web_write("Team (2)/new.txt", b"n".to_vec(), true));
+        let mut d = disk();
+        d.person_mkdir(&p("Team (2)")).expect("made");
+        let w = holding(&h, "Team (2)", &d, "Team (2)");
+        let gone = ProblemKind::MountGone;
+        assert_none(&listing_found_with(&w, &d, &h, "Team (2)", gone).0);
+        // Only of the departed share's own folder, still there (the delta
+        // review of 2026-12-04, B2b, its probe): another folder at the
+        // place, or none, keeps no mount from it, and the listing then
+        // leaves nothing of the present mount out.
+        let other = holding(&h, "Team", &d, "Team (2)");
+        assert_eq!(
+            listing_found_with(&other, &d, &h, "Team (2)", gone).0.len(),
+            1
+        );
+        let empty = disk();
+        let (untrue, ex) = listing_found_with(&w, &empty, &h, "Team (2)", gone);
+        assert_eq!(untrue.len(), 1);
+        let differ = tree_differences(&empty, &h, &obs(&[]), &ex);
+        assert!(
+            differ.contains(&"Team (2)/new.txt".to_owned()),
+            "{differ:?}"
+        );
     }
 
     /// The plan's 3.13 for a mount Hearth said to ask about (4, `prompt:
