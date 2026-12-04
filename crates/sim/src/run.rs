@@ -1557,6 +1557,23 @@ impl<'r> World<'r> {
                 };
                 vec![Act::Delete { path: text(path) }, again]
             }
+            RaceKind::RemakeFull => {
+                let mut acts = vec![Act::Delete { path: text(path) }];
+                if file {
+                    acts.push(Act::Create {
+                        path: text(path),
+                        content: fresh,
+                    });
+                } else {
+                    let inside = path.join(&LocalName(b"private.txt".to_vec()));
+                    acts.push(Act::Mkdir { path: text(path) });
+                    acts.push(Act::Create {
+                        path: text(&inside),
+                        content: fresh,
+                    });
+                }
+                acts
+            }
         }
     }
 

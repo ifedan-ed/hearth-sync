@@ -512,6 +512,12 @@ pub enum RaceKind {
     /// file with new bytes, or a new empty folder (a new file id either
     /// way).
     Remake,
+    /// As `Remake`, and a new folder holds a file of the person's
+    /// (`private.txt`, the race's content): what an engine that takes
+    /// the new folder for the old one would send into Hearth's folder.
+    /// Written by named scenarios only (`races/local-*`); the generator
+    /// does not draw it, so earlier readings of seeds stay comparable.
+    RemakeFull,
 }
 
 /// When the engine hears of a race's change (`Fault::Race`).
@@ -552,6 +558,17 @@ impl RaceKind {
         RaceKind::Remake,
     ];
 
+    /// Every kind a scenario's text may name: the drawn ones and
+    /// `remake-full`.
+    const WORDS: [RaceKind; 6] = [
+        RaceKind::Edit,
+        RaceKind::Rename,
+        RaceKind::Move,
+        RaceKind::Delete,
+        RaceKind::Remake,
+        RaceKind::RemakeFull,
+    ];
+
     /// The scenario word.
     #[must_use]
     pub fn word(self) -> &'static str {
@@ -561,11 +578,12 @@ impl RaceKind {
             RaceKind::Move => "move",
             RaceKind::Delete => "delete",
             RaceKind::Remake => "remake",
+            RaceKind::RemakeFull => "remake-full",
         }
     }
 
     fn parse(w: &str) -> Result<RaceKind, String> {
-        RaceKind::ALL
+        RaceKind::WORDS
             .into_iter()
             .find(|k| k.word() == w)
             .ok_or_else(|| format!("unknown race {w:?}"))
