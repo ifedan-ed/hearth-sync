@@ -1,7 +1,8 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20483, shrunk 104 -> 7 ops), as E64: on a FAT device the web's d2/report.pdf is listed name_clash with d2/Report.pdf, and the folder d9/COM1 is listed name_not_holdable. The web renames report.pdf to d9/COM1/f14.txt; the device keeps listing it name_clash ("with Report.pdf") at its new place, where nothing shares its name (both judges).
-# outcome: I10[World]+I10 unsyncable items listed and untouched[Model] @"d9/COM1/f14.txt"
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
 # detail: listed NameClash, which is not so: no other item in its folder has that name here or on Hearth
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20483
 device "Desk" apfs +3600

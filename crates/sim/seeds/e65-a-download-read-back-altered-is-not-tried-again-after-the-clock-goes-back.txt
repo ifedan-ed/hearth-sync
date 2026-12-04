@@ -1,7 +1,8 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20511, shrunk 52 -> 7 ops), as E65: Lap edits f2.txt; Desk downloads it, and the disk's read of what it wrote returns other bytes once (fault corrupt); then Desk's clock is set back three years. Desk goes quiet with the old content and never reads f2.txt again, unlisted (all three judges). Without either the altered read or the clock going back it converges.
-# outcome: I8[Engine]+I8[World]+I8 equal after convergence[Model]
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
 # detail: n4 not converged: local Some("f2.txt") in Some(NodeId(1)) Some(sha256:15f21ba52ebe..), remote "f2.txt" in Some(RemoteId("100")) Some(sha256:278c19f6eb3b..), base in Some(NodeId(1)) Some(sha256:15f21ba52ebe..)
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20511
 device "Lap" ntfs +3600

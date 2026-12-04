@@ -1,7 +1,8 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20701, from the model's generator, shrunk 101 -> 68 acts; every single act taken out makes it pass), as E73: while Lap is offline, Desk swaps two synced files (f8.txt renamed to swap-c7, then f9.txt, c6, renamed to f8.txt); Lap takes the swap in and holds f8.txt c6 at the following settled points. Several periods later, after Hearth's change cursor has expired, Lap's person deletes f8.txt and makes a new f8.txt (c17). Lap lists its f8.txt name_clash ("the name is held on Hearth by an item that cannot sync") and Hearth's f8.txt stuck ("waiting for another item that cannot change"), and neither sends c17 nor brings c6 back (the world's I10; the model's I8, I10 and I7).
-# outcome: I10[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I7 convergence and quiescence[Model] @"f8.txt"
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
 # detail: listed Stuck, which is not so: nothing in this world gives that reason
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20701
 device "Lap" ext4 +46800

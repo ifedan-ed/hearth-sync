@@ -1,9 +1,10 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20645, shrunk 4 acts; quick 20633 fails the same way, there with a read-only team folder, where the file is listed read_only_create instead of uploaded, and the folder is not listed mount_place_taken):
 # Desk has synced the share's folder Team. Its person deletes that folder, then makes a new folder Team with a file f9.txt in it. Desk uploads f9.txt into the share; nothing is listed. The lead's rulings on E49 and of 2026-12-02 (mount_root_missing) leave what the person puts at a mount's place after deleting its folder the person's own: listed mount_place_taken, nothing in it uploaded. Unlike E62, the device knew the mount's folder here.
-# outcome: I10[World]+I3 no remote write without a seen condition[Model]+I10 unsyncable items listed and untouched[Model] @"Team"
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
 # rewritten: on sim-fix with model-fix 98177ec (the model's mount_root_missing) and the world's own rule on a mount's place (judge::mount_places_kept): the same fault, seen by more judges
 # detail: expected nothing in a folder that takes a mount's place uploaded or written into the mount (mount_place_taken, the lead's ruling, 2026-11-29); found Upload { path: "Team/f9.txt", entry: None, hash: "c14" }
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20645
 device "Desk" ntfs +3600

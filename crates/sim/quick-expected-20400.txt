@@ -1,17 +1,5 @@
 # Quick seeds 20400 to 20799 (the fresh range of review 2026-12-01 P1),
 # run with `quick --model --first 20400 --count 400 --expect crates/sim/quick-expected-20400.txt`.
-seed-20445 E68 I8[World]+I1 no saved bytes lost[Model] @"f2.txt"
-seed-20467 E63 I10[World]+I8[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"d11/f10.txt"
-seed-20471 E62 I3 no remote write without a seen condition[Model] @"Team/f8.txt"
-seed-20475 E67 I7 convergence and quiescence[Model] @"d1/f6.txt"
-seed-20483 E64 I10[World]+I10 unsyncable items listed and untouched[Model] @"d9/COM1/f14.txt"
+seed-20471 E62 I10[World]+I3 no remote write without a seen condition[Model] @"Team"
 seed-20511 E65 I8[Engine]+I8[World]+I8 equal after convergence[Model]
-seed-20530 E72 I10[World]+I10 unsyncable items listed and untouched[Model] @"n1.md"
-seed-20539 E66 I8[Engine]+I10[Engine]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]
-seed-20575 E71 I8[World]+I3 no remote write without a seen condition[Model]+I8 equal after convergence[Model] @"d2/d1"
-seed-20619 MR2 3.11 mass change pauses[Model] @""
-seed-20633 E70 I10[World]+I10 unsyncable items listed and untouched[Model]+I1 no saved bytes lost[Model] @"Team"
-seed-20634 E69 R52[World] @"Ext/n5.md"
 seed-20645 E70 I10[World]+I3 no remote write without a seen condition[Model] @"Team"
-seed-20671 E74 I7 convergence and quiescence[Model] @"d3/f9.txt"
-seed-20701 E73 I10[World]+I8 equal after convergence[Model]+I10 unsyncable items listed and untouched[Model]+I3 no remote write without a seen condition[Model]+I7 convergence and quiescence[Model] @"f8.txt"

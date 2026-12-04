@@ -1,8 +1,9 @@
 # found: on sim-fix c176228 (core-fix b0e8897, model-fix 7c9d85e; quick seed 20671, shrunk 64 acts):
 # Lap's person edits d3/f9.txt (c11), and Lap uploads it in chunks; the finish is answered 202 (joining). The person edits the file again (c12); Lap aborts the session, the abort is answered 503 while Hearth makes c11 visible, and again 204 (the session finished; its file stays, contract 10.6). Lap then takes Hearth's c11, the content it sent itself, for another's change: it keeps c12 as "d3/f9 (conflict Lap, ...).txt" and leaves c11 at d3/f9.txt on Hearth and every device, where the person replaced c11 with c12.
-# outcome: I7 convergence and quiescence[Model] @"d3/f9.txt"
+# fixed: passes every judge on sim-final 0a9c495 (core-fix 50b5342, model-fix a4e67a1).
+# outcome: pass
 # detail: expected content c11 gone: a person replaced or deleted it after seeing it; found it is on Hearth again
-# status: open
+# status: fixed
 hearth-sync-scenario 2
 seed 20671
 device "Lap" ntfs -18000
