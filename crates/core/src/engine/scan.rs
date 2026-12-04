@@ -53,8 +53,17 @@
 //! hash meanwhile, and a picture with no hash is never planned as clean:
 //! a pass that meets one makes sure its read is queued or listed.
 //!
+//! A folder is never known by its file number alone: a volume gives a
+//! freed number to the next new item, so a folder deleted and made again
+//! can hold the number it had. Wherever a read recognises a folder (at its
+//! own place, `folder_known_here`; at a new place, `same_folder`; in the
+//! store's index, `held_elsewhere`) its identity is the number and the
+//! birth time, and, where a reading has no birth time, the one rule of
+//! docs/core-design.md, "A folder's identity".
+//!
 //! Matching, in the plan's order: same folder and name key is the same
-//! node, whatever its file id (rule 1 and 2: editors save by rename); a
+//! node, whatever its file id (rule 1 and 2: editors save by rename; but a
+//! synced mount's folder, which is itself only by identity, E70); a
 //! known file id elsewhere whose old place is empty, with equal size and
 //! mtime for a file, and for a folder the birth time it was known by (or,
 //! where either reading has none, a known child still inside: E36), is a
@@ -209,11 +218,74 @@ impl<S: Store> Engine<S> {
 
     /// Whether `n` is the folder of a mount (not the sync root) that this
     /// device holds as synced: it has a base. Such a folder is known by
-    /// its file id alone (E70).
+    /// its identity alone, never by its name (E70; `folder_known_here`).
     fn is_synced_mount_folder(&self, n: NodeId) -> EngineResult<bool> {
         Ok(Some(n) != self.root
             && self.is_mount_root(n)?
             && self.store.node(n)?.is_some_and(|r| r.synced.is_some()))
+    }
+
+    /// Whether the folder found at its own place (`path`, read as `meta`)
+    /// is the folder the picture `l` knows there, and not another made
+    /// under its number: a volume hands a freed number to the next new
+    /// item (ext4), so a folder deleted and made again can come back with
+    /// the number it had. Taken for the known one, a mount's folder made
+    /// again by the person had what they put in it sent into the mount and
+    /// what the mount held deleted on Hearth (the simulator's seeds 20943,
+    /// 20837 and 20471; I3).
+    ///
+    /// The identity is the number and the birth time. With a birth time on
+    /// both readings it decides alone. With none on either (a volume that
+    /// keeps none, or a picture from before birth times were stored), the
+    /// one rule is (docs/core-design.md, "A folder's identity"):
+    ///
+    /// - a folder that is not a synced mount's folder is the known one by
+    ///   its number: whichever way it is read, rule 2 keeps its node by
+    ///   the name, so the answer changes nothing and no read is spent;
+    /// - a synced mount's folder is the known one only while one of its
+    ///   known children is still inside it, as rule 3 asks of a moved
+    ///   folder (E36), or when it had none (nothing then tells the two
+    ///   apart, and nothing of the mount can read as deleted).
+    ///
+    /// A folder the disk will not list is taken as the known one: nothing
+    /// inside it is read, so nothing of it reads as deleted or new, and the
+    /// read that succeeds decides.
+    fn folder_known_here(
+        &mut self,
+        env: &mut Env<'_>,
+        l: &LocalRow,
+        path: &LocalPath,
+        meta: &Meta,
+    ) -> EngineResult<bool> {
+        if meta.file_id != l.file_id {
+            return Ok(false);
+        }
+        if let (Some(known), Some(found)) = (l.birth_ns, meta.birth_ns) {
+            return Ok(known == found);
+        }
+        if !self.is_synced_mount_folder(l.node)? {
+            return Ok(true);
+        }
+        let known = self.known_children(l.node)?;
+        if known.is_empty() {
+            return Ok(true);
+        }
+        match self.outside(env)?.fs.list_dir(path) {
+            Ok(inside) => Ok(inside.iter().any(|x| is_known_child(&known, &x.meta))),
+            Err(_) => Ok(true),
+        }
+    }
+
+    /// The local pictures of the items the tree has in folder `n`: what a
+    /// folder without a birth time is known by (`is_known_child`).
+    fn known_children(&self, n: NodeId) -> EngineResult<Vec<LocalRow>> {
+        let mut known = Vec::new();
+        for k in self.store.local_children(n)? {
+            if let Some(kl) = self.store.node(k)?.and_then(|r| r.local) {
+                known.push(kl);
+            }
+        }
+        Ok(known)
     }
 
     /// Reads one folder and brings the local picture in line with it.
@@ -288,8 +360,11 @@ impl<S: Store> Engine<S> {
                 }
                 other => other,
             };
+            // A folder under the known number is not yet the known folder:
+            // a volume gives a freed number to the next new item, so one
+            // deleted and made again can hold it (`folder_known_here`).
             if let (Some(l), Ok(Some(m))) = (&dir_rec.local, here)
-                && (m.kind != EntryKind::Folder || m.file_id != l.file_id)
+                && (m.kind != EntryKind::Folder || !self.folder_known_here(env, l, &p, &m)?)
             {
                 if let Some(up) = l.parent {
                     self.scan_queue.entry(up).or_insert(false);
@@ -555,12 +630,19 @@ impl<S: Store> Engine<S> {
         // same name and same file id; (rule 3) a file id known elsewhere
         // whose old place no longer holds it; (rule 2) same name, other file
         // id, the node not claimed by a move; (rule 4) new.
+        // Rule 1's "same file id" is, for a folder, the same identity: the
+        // number and the birth time (`folder_known_here`). A folder made
+        // again under a freed number is left to the rules below: in home
+        // rule 2 keeps its node by the name; a mount's folder is never
+        // taken by rule 2 (E70), so the new folder is the person's own.
         let mut claimed: Vec<Option<NodeId>> = vec![None; cands.len()];
         for (i, (e, key, kind)) in cands.iter().enumerate() {
             if let Some(n) = by_key.get(key).copied()
                 && let Some(l) = self.store.node(n)?.and_then(|r| r.local)
                 && l.file_id == e.meta.file_id
                 && l.kind == *kind
+                && (*kind != Kind::Folder
+                    || self.folder_known_here(env, &l, &path.join(&e.name), &e.meta)?)
             {
                 claimed[i] = Some(n);
                 seen.insert(n);
@@ -993,14 +1075,9 @@ impl<S: Store> Engine<S> {
         dir: NodeId,
         meta: &Meta,
     ) -> EngineResult<bool> {
-        // The known children's file ids: any one of them inside the found
-        // folder (under any name: it may have been renamed too) will do.
-        let mut known = BTreeSet::new();
-        for k in self.store.local_children(c)? {
-            if let Some(kl) = self.store.node(k)?.and_then(|r| r.local) {
-                known.insert(kl.file_id);
-            }
-        }
+        // Any known child inside the found folder (under any name: it may
+        // have been renamed too) will do.
+        let known = self.known_children(c)?;
         if known.is_empty() {
             return Ok(false);
         }
@@ -1017,7 +1094,7 @@ impl<S: Store> Engine<S> {
         for e in entries {
             if e.meta.file_id == meta.file_id
                 && let Ok(inside) = self.outside(env)?.fs.list_dir(&dir_path.join(&e.name))
-                && inside.iter().any(|x| known.contains(&x.meta.file_id))
+                && inside.iter().any(|x| is_known_child(&known, &x.meta))
             {
                 return Ok(true);
             }
@@ -1144,6 +1221,49 @@ impl<S: Store> Engine<S> {
             }
         }
         Ok(false)
+    }
+
+    /// A mount that left has come back at its place (R6): what the scans
+    /// hold of its folder being gone from the disk goes, with the pictures
+    /// of the folder and of what was in it. The person removed that folder
+    /// while it was their own (R6: a left mount's folder is kept and not
+    /// synced), or before the mount left, and a mount's listings and holds
+    /// end with it (E55); the mount that arrives is a mount without
+    /// history, whose folder is made as any arriving mount's. Kept, the
+    /// note (`absent_roots`) read as "the person removed this mount's
+    /// folder": the arrived share was listed `mount_root_missing` and never
+    /// made (the simulator's seed 20645, I8 and I10).
+    ///
+    /// The folder is also looked for on the disk: removed while the mount
+    /// was away and not yet read as gone, it would be noted at the next
+    /// read, after the mount is back, and held the same way. A folder that
+    /// is on the disk keeps its pictures: it is the mount's again, synced by
+    /// content.
+    pub(super) fn forget_removed_folder_of_returned_mount(
+        &mut self,
+        env: &mut Env<'_>,
+        root: NodeId,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        let mut gone = self.absent_roots.remove(&root);
+        if !gone && let Some(p) = view::local_path(&self.store, root)? {
+            gone = matches!(self.outside(env)?.fs.stat(&p), Ok(None));
+        }
+        if !gone {
+            return Ok(());
+        }
+        let mut all = true;
+        let mut removed = BTreeSet::new();
+        for c in self.store.local_children(root)? {
+            all &= self.remove_local_subtree(c, batch, &mut removed)?;
+        }
+        // A mount's folder inside it keeps its picture (its own mount
+        // decides it), and then so does this one, above it.
+        if all && self.store.node(root)?.is_some_and(|r| r.local.is_some()) {
+            batch.push(Write::DelLocal(root));
+        }
+        batch.push(Write::MarkDirty(root));
+        Ok(())
     }
 
     /// Post-order removal; returns whether `n`'s picture was removed.
@@ -1491,7 +1611,28 @@ impl<S: Store> Engine<S> {
     }
 }
 
-/// The local picture from a directory entry, keeping the known hash when
+/// Whether an entry read inside a folder (`found`) is one of the items the
+/// tree knows in it (`known`): the evidence that a folder without a birth
+/// time is the known folder (3.4 rule 3, E36; `Engine::folder_known_here`).
+/// The child's number alone is no evidence: where a folder and what it held
+/// were deleted, the volume gives their freed numbers to what is made next,
+/// so a new file in the folder made again can hold a deleted child's number
+/// (it did, in the scene of seed 20837 without birth times). A file must
+/// also be the known file by `same_file`; a folder child has nothing more
+/// to compare here than its kind and number.
+fn is_known_child(known: &[LocalRow], found: &Meta) -> bool {
+    known.iter().any(|k| {
+        k.file_id == found.file_id
+            && match (k.kind, &found.kind) {
+                (Kind::File, EntryKind::File) => {
+                    same_file(k, (found.birth_ns, found.size, found.mtime_ns))
+                }
+                (Kind::Folder, EntryKind::Folder) => true,
+                _ => false,
+            }
+    })
+}
+
 /// Whether a file found at a new place under the file id of the known file
 /// `l` is that file (3.4 rule 3). With a birth time on both readings, the
 /// birth time decides alone, as for a folder (E36): the same one is the same
@@ -1515,6 +1656,7 @@ fn same_file(l: &LocalRow, found: (Option<i64>, u64, i64)) -> bool {
     }
 }
 
+/// The local picture from a directory entry, keeping the known hash when
 /// the metadata the scanner compares has not changed.
 fn local_row(
     n: NodeId,

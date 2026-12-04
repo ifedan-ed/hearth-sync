@@ -1603,7 +1603,10 @@ fn seed_21031_a_folder_with_a_file_where_a_share_is_moved_to_is_listed_and_sends
     assert_empty(&writes_since(&w, from));
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "p2".to_owned())
+        ]
     );
     assert_eq!(
         w.fs.read_file(&["p2", "mine.txt"]).as_deref(),
@@ -1658,7 +1661,10 @@ fn seed_21031_a_file_arriving_in_the_empty_folder_before_its_removal_survives() 
     );
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "p2".to_owned())
+        ]
     );
     assert_eq!(
         w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
@@ -1715,7 +1721,10 @@ fn ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing() {
     assert_empty(&writes_since(&w, from));
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "n5".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "n5".to_owned())
+        ]
     );
     assert_eq!(
         w.fs.read_file(&["n5", "f"]).as_deref(),
@@ -1750,11 +1759,347 @@ fn seed_21031_a_file_of_the_persons_where_a_share_is_moved_to_is_listed() {
     assert_empty(&writes_since(&w, from));
     assert_eq!(
         listed(&e),
-        vec![(ProblemKind::MountPlaceTaken, "p2".to_owned())]
+        vec![
+            (ProblemKind::Refused, "Team".to_owned()),
+            (ProblemKind::MountPlaceTaken, "p2".to_owned())
+        ]
     );
     assert_eq!(w.fs.read_file(&["p2"]).as_deref(), Some(&b"mine"[..]));
     assert_eq!(
         w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
         Some(&b"theirs"[..])
     );
+}
+
+/// A device that synced `d6` and, in the read-only share `Club`, the
+/// folder `Club/f4.txt` holding `g` (the simulator's seed 20841).
+fn a_folder_in_a_read_only_share(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_mkdir(&["d6"]);
+    w.remote.client_write(&["Club", "f4.txt", "g"], b"g");
+    w.remote.mount_mut("club:1").perms = 1;
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The web turns the folder into a file (a delete and a create, 3.5).
+fn the_web_makes_the_folder_a_file(w: &mut World) {
+    w.remote.client_delete(&["Club", "f4.txt"]);
+    w.remote.client_write(&["Club", "f4.txt"], b"c22");
+}
+
+/// The simulator's seed 20841: in a read-only share the web makes the
+/// folder `Club/f4.txt` a file while the person puts a file into that
+/// folder and moves the folder out of the share. Hearth deleted the
+/// folder, and it holds something of the person's: it stays where the
+/// person put it and is made on Hearth there, in home, with the new file;
+/// the unedited file Hearth deleted with the folder leaves (row D);
+/// Hearth's new file comes down at its name. Nothing is listed. Before,
+/// the move was undone into the share (R18) for an entry Hearth no longer
+/// has: the folder waited for a name Hearth's file held, listed `Stuck`,
+/// and the new file was listed `read_only_create` outside the share.
+#[test]
+fn seed_20841_a_folder_moved_out_of_a_read_only_share_that_hearth_made_a_file() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_841);
+    w.fs.write(&["Club", "f4.txt", "p3"], b"c18");
+    the_web_makes_the_folder_a_file(&mut w);
+    w.fs.mkdir_all(&["d6", "p5"]);
+    w.fs.rename(&["Club", "f4.txt"], &["d6", "p5", "f15.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote
+            .read_path(&["d6", "p5", "f15.txt", "p3"])
+            .as_deref(),
+        Some(&b"c18"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "f4.txt"]).as_deref(),
+        Some(&b"c22"[..])
+    );
+    assert!(
+        !w.fs.exists(&["d6", "p5", "f15.txt", "g"]),
+        "row D: {:?} {:?}",
+        w.fs.user_files().keys().collect::<Vec<_>>(),
+        w.remote.files().keys().collect::<Vec<_>>()
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same where the device first sees the web's file while the folder
+/// still holds the name with the person's new file in it: the file is
+/// listed `name_clash` (the share lets nothing step aside), and the
+/// listing goes when the person moves the folder off the name. Before,
+/// nothing woke the file, which stayed listed and never came down.
+#[test]
+fn seed_20841_the_clash_of_hearths_file_ends_when_the_folder_leaves_the_name() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_842);
+    w.fs.write(&["Club", "f4.txt", "p3"], b"c18");
+    the_web_makes_the_folder_a_file(&mut w);
+    look_at_both(&mut w, &mut e);
+    assert!(
+        listed(&e).contains(&(ProblemKind::NameClash, "Club/f4.txt".to_owned())),
+        "{:?}",
+        listed(&e)
+    );
+    w.fs.mkdir_all(&["d6", "p5"]);
+    w.fs.rename(&["Club", "f4.txt"], &["d6", "p5", "f15.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote
+            .read_path(&["d6", "p5", "f15.txt", "p3"])
+            .as_deref(),
+        Some(&b"c18"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["Club", "f4.txt"]).as_deref(),
+        Some(&b"c22"[..])
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same with nothing of the person's in the folder: Hearth's delete
+/// is applied where the folder now stands (row D), not after a move back
+/// into the share; Hearth's file comes down. Nothing is listed or sent.
+#[test]
+fn seed_20841_an_unchanged_folder_moved_out_leaves_with_hearths_delete() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_843);
+    let from = w.remote.log.len();
+    the_web_makes_the_folder_a_file(&mut w);
+    w.fs.mkdir_all(&["d6", "p5"]);
+    w.fs.rename(&["Club", "f4.txt"], &["d6", "p5", "f15.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert!(!w.fs.exists(&["d6", "p5", "f15.txt"]));
+    // Taken away by the ordinary removal (3.7: examined first, removed
+    // where Hearth's trash keeps the content, else the computer's trash).
+    assert_nothing_lost(&w, &[b"g", b"c22"]);
+    assert_eq!(
+        w.fs.read_file(&["Club", "f4.txt"]).as_deref(),
+        Some(&b"c22"[..])
+    );
+    assert_eq!(
+        writes_since(&w, from),
+        vec!["make_folder", "read"],
+        "d6/p5 made, Hearth's file read"
+    );
+    assert_converged(&w, &e);
+}
+
+/// The same for a file: edited, moved out of the read-only share, and
+/// deleted on Hearth. Row B: the edit goes up as a new file where the
+/// person put it, in home. Nothing is listed, nothing goes back.
+#[test]
+fn seed_20841_an_edited_file_moved_out_of_a_read_only_share_that_hearth_deleted_goes_up_new() {
+    let (mut w, mut e) = a_folder_in_a_read_only_share(20_844);
+    w.fs.write(&["Club", "f4.txt", "g"], b"g edited here");
+    w.remote.client_delete(&["Club", "f4.txt", "g"]);
+    w.fs.rename(&["Club", "f4.txt", "g"], &["d6", "g"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.remote.read_path(&["d6", "g"]).as_deref(),
+        Some(&b"g edited here"[..])
+    );
+    assert!(!w.fs.exists(&["Club", "f4.txt", "g"]));
+    assert_converged(&w, &e);
+}
+
+/// review-core7, finding 2 (the reviewer's scene): home's folder `Team`
+/// is renamed `Old` on the web, a share arrives at `Team`, and the web
+/// moves `h.txt`, which the device has edited, into the share. The
+/// renamed folder is on its way off the name, so it does not hold the
+/// share's place for good: the share syncs here, and the edit follows
+/// its entry into it. One file; nothing through the trash.
+#[test]
+fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_edit_moved_into_it() {
+    let (mut w, mut e) = synced(
+        47_070,
+        VolumeRules::LINUX,
+        &[(&["Team", "old.txt"], b"old"), (&["h.txt"], b"h synced")],
+    );
+    w.fs.write(&["h.txt"], b"h edited here");
+    w.remote.client_move(&["Team"], &["Old"]);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    e.notify(Event::WatcherOverflow);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.remote.read_path(&["Team", "h.txt"]).as_deref(),
+        Some(&b"h edited here"[..]),
+        "the share syncs here: the edit follows its entry"
+    );
+    assert!(
+        w.remote.read_path(&["h.txt"]).is_none(),
+        "no second file in home"
+    );
+    assert_empty(&w.fs.trash);
+    assert_converged(&w, &e);
+}
+
+/// The same with the file unchanged on the device: it moves into the
+/// share on the disk; nothing goes through the trash or is read again.
+#[test]
+fn rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_file_moved_into_it() {
+    let (mut w, mut e) = synced(
+        47_071,
+        VolumeRules::LINUX,
+        &[(&["Team", "old.txt"], b"old"), (&["h.txt"], b"h synced")],
+    );
+    w.remote.client_move(&["Team"], &["Old"]);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "ada");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    w.remote.client_move(&["h.txt"], &["Team", "h.txt"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "h.txt"]).as_deref(),
+        Some(&b"h synced"[..])
+    );
+    assert_empty(&w.fs.trash);
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// review-core7, finding 4 (mutant A8): what a held edit sends is sent
+/// only inside the node's own mount. A file of a share this device syncs
+/// is moved into the held folder (the person's, in home) and edited; the
+/// web edits the share's entry too. Row A at the entry: Hearth's version
+/// comes down at the file's place, and the device's content is the
+/// conflict copy beside it, a new item of home's in the held folder. Its
+/// original's entry is in the share, another mount: the copy is not sent
+/// there under home's rights (a place in another mount is E58's copy,
+/// not this step's); it waits in the held folder under the folder's one
+/// listing and goes up with the folder when the hold ends.
+#[test]
+fn rv7_a8_a_held_conflict_copy_is_not_sent_into_another_mount() {
+    let held = Held::PlaceTaken;
+    let (mut w, mut e, _) = scene(47_080, held, &[]);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "g.txt"], b"g");
+    look_at_both(&mut w, &mut e);
+    w.fs.write(&["Club", "g.txt"], b"g edited here");
+    w.fs.rename(&["Club", "g.txt"], &[held.folder(), "g.txt"]);
+    w.remote
+        .client_write(&["Club", "g.txt"], b"g edited on the web");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    let club: Vec<String> = w
+        .remote
+        .files()
+        .into_keys()
+        .filter(|k| k.starts_with("Club/"))
+        .collect();
+    assert_eq!(club, vec!["Club/g.txt"], "nothing new in the share");
+    assert_eq!(
+        w.remote.read_path(&["Club", "g.txt"]).as_deref(),
+        Some(&b"g edited on the web"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&[held.folder(), "g.txt"]).as_deref(),
+        Some(&b"g edited on the web"[..])
+    );
+    let copies = conflict_copies(&w);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert!(
+        copies.keys().all(|k| k.starts_with("Team/")),
+        "the copy waits in the held folder: {copies:?}"
+    );
+    assert_eq!(listed(&e), vec![(held.kind(), held.folder().to_owned())]);
+    held.assert_nothing_in_the_mount(&w);
+    assert_nothing_lost(&w, &[b"g", b"g edited here", b"g edited on the web"]);
+}
+
+/// The lead's ruling of 2026-12-04 (R42 with R10; the simulator's seed
+/// 21045): while the share's folder waits at its old place for the
+/// person's folder to leave the share's new place, it is listed there
+/// with Hearth's place (`other_name`), beside the listing of the person's
+/// folder. Both go when the place is free.
+#[test]
+fn seed_21045_the_waiting_shares_folder_is_listed_with_hearths_place() {
+    let (mut w, mut e, from) = a_share_moved_onto_the_persons_folder(21_045, 31);
+    w.fs.write(&["p2", "f6.txt"], b"c6");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    let problems = e.observe().expect("observable").problems;
+    let team = problems
+        .iter()
+        .find(|p| p.path == "Team")
+        .unwrap_or_else(|| panic!("the share's folder is not listed: {problems:?}"));
+    assert_eq!(team.kind, ProblemKind::Refused);
+    assert!(team.reason.contains("other_name:\"p2\""), "{}", team.reason);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    w.fs.rename(&["p2"], &["Mine"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// The lead's ruling on the simulator's seed 21031 (R10: "If Hearth later
+/// has another item that wants the old name in that folder, that one is
+/// the name clash and waits"): while the share's folder waits at `Team`,
+/// another device makes a folder `Team` in home. It is listed
+/// `name_clash` on this device, and it and what is below it are not
+/// brought down; nothing of the share's folder steps aside and nothing
+/// is merged into it. When the person frees the share's place, the
+/// share's folder moves there and home's `Team` comes down. Before,
+/// home's folder waited for ever with nothing listed.
+#[test]
+fn seed_21031_a_home_folder_at_the_waiting_shares_old_name_is_the_clash_and_waits() {
+    let (mut w, mut e, from) = a_share_moved_onto_the_persons_folder(21_031, 1);
+    w.fs.write(&["p2", "f18.txt"], b"c79");
+    look_at_both(&mut w, &mut e);
+    w.remote.client_write(&["Team", "home.txt"], b"home");
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&writes_since(&w, from));
+    let mut l = listed(&e);
+    l.sort();
+    let mut want = vec![
+        (ProblemKind::NameClash, "Team".to_owned()),
+        (ProblemKind::Refused, "Team".to_owned()),
+        (ProblemKind::MountPlaceTaken, "p2".to_owned()),
+    ];
+    want.sort();
+    assert_eq!(l, want);
+    assert!(!w.fs.exists(&["Team", "home.txt"]), "nothing merged in");
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    w.fs.rename(&["p2"], &["Mine"]);
+    look_at_both(&mut w, &mut e);
+    look_at_both(&mut w, &mut e);
+    assert_empty(&listed(&e));
+    assert_eq!(
+        w.fs.read_file(&["Team", "home.txt"]).as_deref(),
+        Some(&b"home"[..])
+    );
+    assert_eq!(
+        w.fs.read_file(&["p2", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_eq!(
+        w.remote.read_path(&["Mine", "f18.txt"]).as_deref(),
+        Some(&b"c79"[..])
+    );
+    assert_converged(&w, &e);
 }

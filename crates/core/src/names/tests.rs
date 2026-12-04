@@ -239,6 +239,57 @@ fn a_conflict_copys_name_is_never_marked_twice() {
     );
 }
 
+/// review-core7, finding 3: a marker is only what the engine's own
+/// format wrote in full. A device label with a bracket in it is
+/// recognised (no marker inside a marker, no `.28)` read as an
+/// extension), and a name of the person's own that ends in
+/// ` (conflict ...)` keeps their words.
+#[test]
+fn a_marker_is_only_what_the_engine_wrote_in_full() {
+    let t = 1_795_615_408; // 2026-11-25 14:03:28 UTC
+    let label = "Laptop (work)";
+    let first = conflict_name("p6", label, t, 1, 250).unwrap();
+    assert_eq!(first, "p6 (conflict Laptop (work), 2026-11-25 14.03.28)");
+    assert_eq!(
+        conflict_name(&first, label, t, 2, 250).unwrap(),
+        "p6 (conflict Laptop (work), 2026-11-25 14.03.28 2)"
+    );
+    assert_eq!(
+        conflict_name(
+            "f (conflict MacBook Pro (2), 2026-11-25 09.03.22 3).txt",
+            "Lap",
+            t,
+            1,
+            250
+        )
+        .unwrap(),
+        "f (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+    // The person's own words are kept whole.
+    assert_eq!(
+        conflict_name("Meeting (conflict with Bob).txt", "Lap", t, 1, 250).unwrap(),
+        "Meeting (conflict with Bob) (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+    assert_eq!(
+        conflict_name("Plans (conflict zone)", "Lap", t, 1, 250).unwrap(),
+        "Plans (conflict zone) (conflict Lap, 2026-11-25 14.03.28)"
+    );
+    // Nearly a marker is not one: no label, a time of another shape, a
+    // number that is not one, no comma.
+    for own in [
+        "a (conflict , 2026-11-25 14.03.28)",
+        "a (conflict Lap, 2026-11-25 14:03:28)",
+        "a (conflict Lap, 2026-11-25 14.03.28 x)",
+        "a (conflict Lap 2026-11-25 14.03.28)",
+    ] {
+        assert_eq!(super::strip_marker(own, "conflict"), None, "{own}");
+    }
+    assert_eq!(
+        conflict_name("a (conflict Lap, 2026-11-25 14:03:28)", "Lap", t, 1, 250).unwrap(),
+        "a (conflict Lap, 2026-11-25 14:03:28) (conflict Lap, 2026-11-25 14.03.28)"
+    );
+}
+
 /// R53's transient name: 3.5.1's form with `swap`; a folder's whole
 /// name is the stem, a file keeps its extension after the marker.
 #[test]

@@ -694,18 +694,42 @@ fn split_marked<'a>(original: &'a str, word: &str, keep_extension: bool) -> (&'a
     }
 }
 
-/// `name` without the marker of `word` it ends with, ` (<word> ...)`, if
-/// it ends with one: the last such opening, closed by the name's last
-/// character, with no bracket between the two.
+/// `name` without the marker of `word` it ends with, if it ends with one.
+/// A marker is only what `marked_name` writes in full, read from the end:
+/// `)`, an optional ` n`, the time `yyyy-MM-dd HH.mm.ss`, `, `, a device
+/// label (whatever it holds: a label may carry brackets, as "Laptop
+/// (work)" does), and the opening ` (<word> `. Anything else is the
+/// person's own name and is kept whole: "Meeting (conflict with Bob)"
+/// ends with no marker (review-core7, finding 3: a bracket in the label
+/// hid the marker, and any ` (conflict ...)` of the person's was taken
+/// for one and their words dropped).
 fn strip_marker<'a>(name: &'a str, word: &str) -> Option<&'a str> {
     let inside = name.strip_suffix(')')?;
+    let before_time = strip_marker_time(inside).or_else(|| {
+        // ` n`, the number of a name found taken (2 and up, no sign).
+        let (rest, n) = inside.rsplit_once(' ')?;
+        let numbered = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+        numbered.then(|| strip_marker_time(rest)).flatten()
+    })?;
+    let labelled = before_time.strip_suffix(", ")?;
     let open = format!(" ({word} ");
-    let at = inside.rfind(&open)?;
-    let marker = &inside[at + open.len()..];
-    if marker.contains(['(', ')']) {
-        return None;
-    }
-    Some(&name[..at])
+    let at = labelled.rfind(&open)?;
+    // A marker has a label.
+    (at + open.len() < labelled.len()).then(|| &name[..at])
+}
+
+/// `s` without the time it ends with, in `format_local_time`'s shape
+/// (`yyyy-MM-dd HH.mm.ss`), if it ends with one.
+fn strip_marker_time(s: &str) -> Option<&str> {
+    const SHAPE: &[u8] = b"dddd-dd-dd dd.dd.dd";
+    let at = s.len().checked_sub(SHAPE.len())?;
+    let time = s.as_bytes().get(at..)?;
+    let fits = time.iter().zip(SHAPE).all(|(c, shape)| match shape {
+        b'd' => c.is_ascii_digit(),
+        other => c == other,
+    });
+    // Every byte of a time is ASCII, so `at` is a character's start.
+    fits.then(|| &s[..at])
 }
 
 /// Whether a name looks like one `conflict_name` makes. Used to tell the

@@ -2,6 +2,91 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-04: a conflict marker is only what the engine wrote in full (review-core7, finding 3)
+
+The marker rule of the 21101 ruling took any ending ` (conflict ...)`
+without a bracket inside for a marker. A device label may hold brackets
+("Laptop (work)"), so such a device's copies were not recognised (a
+marker inside a marker, the time's `.28)` read as an extension), and a
+name of the person's own ("Meeting (conflict with Bob).txt") lost their
+words. `names::strip_marker` now reads the engine's own shape from the
+end: `)`, an optional ` n`, the time `yyyy-MM-dd HH.mm.ss`, `, `, a
+label of any content, and the opening ` (<word> `. Anything else is the
+person's name and is kept whole. Regression:
+`names::tests::a_marker_is_only_what_the_engine_wrote_in_full`.
+
+## 2026-12-04: an item on its way off a name does not hold a mount's place (review-core7, finding 2)
+
+`Planner::place_holder` read any item with an entry or a base at a
+mount's exact name as holding the place for good, so the mount counted
+as one this device does not sync (ruling B.1). Home's `Team` renamed
+`Old` on the web, a share arriving at `Team`, and `h.txt` (edited on
+the device, unsent) moved into the share by the web: the edit went up
+as a second `h.txt` in home; unedited, the file went through the
+computer's trash and was downloaded again. A regression against
+967222a. Now the holder is "for good" only if it stays: Hearth has it
+at this very place. One Hearth moved, renamed or deleted is leaving the
+name (R42's reading of names: an item that is itself waiting to go does
+not hold one); the mount's items wait for it, and the mount syncs here
+once it is off. The edit lands on `Team/h.txt`, one file. Regressions,
+failing before:
+`rv7_a_share_arriving_where_a_renamed_home_folder_stood_takes_the_edit_moved_into_it`
+(the reviewer's) and `..._takes_the_file_moved_into_it` (nothing
+through the trash).
+
+On seed 20841's entry below: the unedited file that leaves by row D is
+taken away by the ordinary removal of 3.7 (examined first; removed
+where Hearth's trash keeps the content, else moved to the computer's
+trash), pinned by `assert_nothing_lost` in
+`seed_20841_an_unchanged_folder_moved_out_leaves_with_hearths_delete`.
+
+## 2026-12-04: a move out of a mount is not undone for an entry Hearth deleted (the simulator's seed 20841)
+
+The scene. In a read-only share the web makes the folder `Club/f4.txt`
+a file while the person puts a file into that folder and moves the
+folder out of the share, to `d6/p5/f15.txt`. The device ended with the
+folder listed `Stuck`, the person's file in it listed
+`read_only_create` (outside the share), and Hearth's file `name_clash`.
+
+The outcome, from the plan's rows. A retype is a delete of the base
+node plus a create at the same name (3.5). Hearth deleted the folder;
+the device moved it and put something new in it. A folder Hearth
+deleted that holds something of the person's stays and is made again on
+Hearth (F), where the person put it: in home, with the new file. The
+unedited files Hearth deleted with it leave (row D). Hearth's new file
+comes down at its name, which nothing holds any more. Nothing is
+listed.
+
+Two faults, each fixed where it was:
+
+- The undo. A move out of a mount without the right to delete is undone
+  on the device (R18), so that the entry's synced place is never the one
+  it left. That was applied to an entry Hearth no longer has: the folder
+  went back for a name Hearth's new file held, and each waited for the
+  other. Now, in the planner's cross-mount step, an item whose entry
+  Hearth deleted is neither undone nor copied: one that leaves by the
+  rows leaves by them where it stands (row D), and one that stays
+  (edited, or holding something that stays:
+  `Planner::local_child_survives`) passes to the mount around it
+  (`Write::PutNode`) and goes up new there by the ordinary rows. The
+  node keeps its identity, so what is unedited inside a kept folder is
+  still at its base's place in it and leaves by row D; given a new node,
+  those files read as moved out of a deleted folder (R8) and went up
+  again.
+- The stale listing. Where the device saw Hearth's file while the
+  folder still held the name, the file was listed `name_clash` (the
+  share lets nothing step aside: `Planner::aside_on_hearth`) with
+  nothing to wake it when the folder left the name. It now looks again
+  when the folder changes or goes, as every other clash does.
+
+Regressions, all failing on the planner before:
+`seed_20841_a_folder_moved_out_of_a_read_only_share_that_hearth_made_a_file`,
+`seed_20841_the_clash_of_hearths_file_ends_when_the_folder_leaves_the_name`,
+`seed_20841_an_unchanged_folder_moved_out_leaves_with_hearths_delete`,
+`seed_20841_an_edited_file_moved_out_of_a_read_only_share_that_hearth_deleted_goes_up_new`.
+The seed's scene was also run at 196 points of the engine's progress
+between the three changes; all end as above.
+
 ## 2026-12-04: a mount moved onto the person's folder (the simulator's seeds 21031 and 21045; the ruling on a mount at a deleted folder's name; E49, E62, I3)
 
 The fault. Hearth moves a share the device already syncs (its folder
@@ -19,9 +104,16 @@ root is not at that place on the device.
 
 - The person's folder there with anything in it stays as it is, listed
   `mount_place_taken`; nothing is sent. The mount's folder stays at its
-  old place and waits for it, unlisted, under that one listing; when
-  the person moves theirs away, the mount's folder moves to its place
-  and the person's goes up in home.
+  old place, goes on syncing both ways there, and is listed there with
+  Hearth's place while it waits (`other_name`, R42 with R10: the
+  listing `refused`, reason `mount_root, other_name:"<place>"`, as for
+  a mount's folder the person moved); when the person moves theirs
+  away, the mount's folder moves to its place, the person's goes up in
+  home, and both listings go. An item Hearth then has at the mount's
+  old name (another device made a home folder there, seed 21031 whole)
+  is the name clash and waits, listed `name_clash`, with what is below
+  it (R10); nothing of the mount's folder steps aside and nothing is
+  merged into it; it comes down when the mount's folder has moved.
 - An empty folder there is taken as the mount's: it is removed, only by
   the operation that fails on a folder that is not empty
   (`OpKind::RemoveLocalFolder`; never a check followed by a recursive
@@ -49,6 +141,11 @@ before: the four `seed_21031_*` scenes (empty, with a file, a file
 arriving before the removal, the mount's folder moving with an unsent
 edit), `seed_21031_a_file_of_the_persons_where_a_share_is_moved_to_is_listed`
 and `ruling_a_mount_on_the_name_of_a_deleted_folder_with_an_edit_sends_nothing`.
+The listing with Hearth's place and the clash at the old name:
+`seed_21045_the_waiting_shares_folder_is_listed_with_hearths_place` and
+`seed_21031_a_home_folder_at_the_waiting_shares_old_name_is_the_clash_and_waits`
+(both fail without the listing: the home folder waited with nothing
+listed).
 
 ## 2026-12-04: no copy of a copy (the lead's ruling on the simulator's seeds 21101 and 43; I9, MQ10)
 
@@ -111,6 +208,88 @@ the device's name (a conflict copy beside its entry), so none aims at a
 name a step aside cannot change. Regression: the reviewer's scene,
 `held_folders::rv7_q3_a_held_edit_whose_entry_was_deleted_and_replaced_by_a_new_file`
 (fails before as `Settled::Unbounded`).
+
+## 2026-12-04: a folder is known by its number and its birth time, also at its own place (seeds 20943, 20837, 20471); a returned mount's folder (20645); listings below a removed mount folder (20823)
+
+- The fault (I3). A volume gives a freed file number to the next new
+  item (ext4). The person deletes a mount's folder and makes a folder of
+  its name: the new folder has the old number and a new birth time. The
+  scanner knew a folder at its own place by the number alone, at two
+  looks: 3.4 rule 1 in the read of the folder above, and the look before
+  a folder is read as itself. So the new folder was the mount's: what the
+  mount held read as deleted and was deleted on Hearth (20943, another
+  person's file), and what the person put in it was created in the mount
+  (20837, 20471). E70's guard (rule 2 never takes a synced mount's
+  folder) was never reached, because rule 1 had already claimed it.
+  Confirmed by the scenes on a test volume that reuses numbers; the same
+  scenes pass on a volume that does not.
+- The rule. A folder's identity is its number and its birth time
+  wherever the scanner recognises a folder by what the disk reports:
+  rule 1 and the look before a read (`Engine::folder_known_here`, new),
+  rule 3 (`same_folder`, E36) and the store's index (`held_elsewhere`).
+  A folder made again at a mount's place is then decided by the rules
+  that were already there: the mount `mount_root_missing`, the folder
+  the person's own, `mount_place_taken`, nothing sent into or removed
+  from the mount (the lead's ruling of 2026-12-02). In home, rule 2
+  keeps the node by the name, on every kind of volume alike: the
+  folder's Hearth entry stays, what it held is deleted there, what is
+  new in it is created.
+- A volume without birth times, one rule (docs/core-design.md, "A
+  folder's identity"): a synced mount's folder under its number at its
+  place is the known one only while a known child is still inside it, or
+  when the tree knows no child of it; any other folder at its place is
+  the known one by its number, since rule 2 gives the same node either
+  way. Two consequences, chosen and stated, for the lead to overrule if
+  wanted: a mount's folder synced empty and made again is the mount's
+  (nothing tells them apart); and a mount's folder whose known children
+  are all gone at one read is taken as made again also when the person
+  only emptied it in one go (listed, nothing deleted on Hearth), because
+  the evidence fits a folder made again and nothing of a mount is
+  removed on such evidence.
+- Found on the way: the known-child test took a child's number alone as
+  evidence, in E36's rule too. The numbers of what a deleted folder held
+  are freed with it and go to the next items made, so the first file put
+  into the folder made again had a deleted child's number and "proved"
+  the folder was the old one (the scene of 20837 without birth times
+  failed on it). A known child is now of the known kind and, a file, the
+  known file by rule 3's own test (`is_known_child`), for both uses.
+- Not changed, and why: the executor's looks before a move or a removal
+  on the disk compare the number only. They ask whether the place holds
+  another item than the planned one; a folder made again in that window
+  at a home name is that name's node by rule 2, and a mount's folder
+  moved in that window is decided by the read at its new place, by
+  identity.
+- Seed 20645 (I8, I10): a share leaves, the person deletes its folder
+  (their own by R6), the share arrives again. The scans' note of a
+  mount's folder gone (`absent_roots`) and the folder's pictures outlived
+  the mount's absence, so the arrived share read as "its folder removed
+  by the person": listed `mount_root_missing`, never made. When the same
+  mount comes back at its place, the note and the pictures of a folder
+  not on the disk go (`forget_removed_folder_of_returned_mount`; the
+  disk is looked at, so a deletion not yet read is covered), and the
+  share is made as any arriving one. A folder still on the disk is
+  untouched: synced by content (R6).
+- Its neighbour, read from E55 and R6: the folder deleted while the
+  share is present (`mount_root_missing`), then the share leaves and
+  arrives again. E55: nothing of a mount that left stays listed, and the
+  hold no longer applies to a mount that left; R6 and R5: the mount that
+  comes back is a root without history; and the ruling of 2026-12-02
+  ends the hold with whatever drops the base, which the leaving does. So
+  the share is made on the disk again. For the lead to confirm: the
+  ruling's list of what ends the hold does not name "the share left and
+  came back" in words.
+- Seed 20823 (I10): a listing of an item inside a mount (a conflict copy
+  listed read-only) stayed for ever after the person deleted the mount's
+  folder with the item in it. An item that waits for its mount's removed
+  folder has its listing ended by the planning pass, and the folder's
+  one listing stands for the mount; a mount's folder found removed has
+  what is listed of the mount decided again, since nothing else wakes an
+  item whose rows did not change (`engine/plan_pass.rs`). If the folder
+  comes back, the item is decided again and listed again when its reason
+  holds. I1 owes nothing: the copy held the person's unsent edit and the
+  person deleted it. The planner's rows are untouched; `root_absent` is
+  now visible to the pass (one word).
+- Tests: `tests/mount_folder_remade.rs`.
 
 ## 2026-12-04: a folder put in place of a file the mount will not delete (the lead's ruling on seed 21452)
 
