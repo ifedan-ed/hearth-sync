@@ -27,7 +27,7 @@ fn run(w: &mut World, e: &mut Engine<MemStore>) {
 fn r18_a_read_only_move_is_undone_and_not_listed() {
     let (mut w, mut e) = synced(100, VolumeRules::LINUX, &[(&["a", "f.txt"], b"f")]);
     w.remote.client_mkdir(&["b"]);
-    w.remote.perms = 1;
+    w.remote.home_mut().perms = 1;
     run(&mut w, &mut e);
     w.fs.rename(&["a", "f.txt"], &["b", "f.txt"]);
     run(&mut w, &mut e);
@@ -63,8 +63,8 @@ fn r19_an_unknown_hash_converges_and_a_wrong_one_is_downloaded() {
     w.remote.client_set_hash(&["f.txt"], false, false);
     run(&mut w, &mut e);
     let obs = e.observe().expect("ok");
-    assert!(guarantees::i8_converged(&obs).is_empty());
-    assert!(kinds(&e).is_empty());
+    assert_empty(&guarantees::i8_converged(&obs));
+    assert_empty(&kinds(&e));
     let before = w.remote.log.len();
     w.remote.client_set_hash(&["f.txt"], true, true);
     run(&mut w, &mut e);
@@ -207,14 +207,20 @@ fn r14_engine_names_are_never_synced() {
 /// R14, R17: a file in the engine's temp folder that no operation names is
 /// moved to the holding area at start, never unlinked, and listed once.
 #[test]
-fn r17_an_orphan_temp_file_is_held_not_removed() {
+fn r17_an_orphan_temp_file_is_kept_in_recovered_not_removed() {
     let (mut w, e) = synced(110, VolumeRules::LINUX, &[(&["f.txt"], b"f")]);
     w.fs.write(&[".hearthsync", "tmp", "op999"], b"a replaced file");
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     settle(&mut w, &mut e);
     assert!(!w.fs.exists(&[".hearthsync", "tmp", "op999"]));
     let obs = e.observe().expect("ok");
-    assert_eq!(obs.held.len(), 1);
+    assert_eq!(obs.recovered.len(), 1);
+    assert!(
+        obs.recovered[0]
+            .path
+            .display()
+            .starts_with(".hearthsync/recovered/")
+    );
     assert!(
         obs.problems
             .iter()
@@ -244,19 +250,65 @@ fn r5_a_confirmed_replaced_root_deletes_nothing() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     assert_eq!(w.remote.files().len(), 3, "{:?}", w.remote.files().keys());
-    assert!(conflict_copies(&w).is_empty());
+    assert_empty(&conflict_copies(&w));
 }
 
-/// R12: short of space, a proven holding-area entry is emptied before its
-/// days; an unproven one never.
+/// The lead's ruling on the simulator's seed 21101 (I9, MQ10). The device
+/// edits `d1/f3.txt` and renames it to `d1/p6`; the web edits `d1/f3.txt`
+/// too and makes a file `d1/p6` of its own. The cell is "A, at the
+/// local's new place", and the entry's new name is held on Hearth by
+/// another file. Row A first: the device's losing content becomes the one
+/// conflict copy, under the first conflict name of `p6`. Then the clash:
+/// Hearth's `p6` keeps the name and the entry, with the web's edit, steps
+/// aside under the next free conflict name, to which its move is sent.
+/// No `f3.txt` is left, and no name carries a marker inside a marker.
 #[test]
-fn r12_low_space_empties_only_proven_entries() {
-    let (mut w, mut e) = synced(112, VolumeRules::LINUX, &[(&["a.txt"], b"a")]);
-    w.remote.client_delete(&["a.txt"]);
-    run(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 1);
-    w.fs.free = 1;
-    w.clock.advance(120 * 1_000_000_000);
-    settle(&mut w, &mut e);
-    assert_eq!(e.observe().expect("ok").held.len(), 0);
+fn ruling_21101_a_moved_edit_against_an_edit_and_a_taken_name_makes_no_copy_of_a_copy() {
+    let (mut w, mut e) = synced(21_101, VolumeRules::LINUX, &[(&["d1", "f3.txt"], b"c1")]);
+    let id = w.remote.id_at(&["d1", "f3.txt"]).expect("synced");
+    w.fs.write(&["d1", "f3.txt"], b"c5");
+    w.fs.rename(&["d1", "f3.txt"], &["d1", "p6"]);
+    w.remote.client_write(&["d1", "f3.txt"], b"c6");
+    w.remote.client_write(&["d1", "p6"], b"c8");
+    for _ in 0..2 {
+        e.notify(crate::engine::Event::WatcherOverflow);
+        e.notify(crate::engine::Event::RemoteHint);
+        settle(&mut w, &mut e);
+    }
+    let hearth = w.remote.files();
+    assert_eq!(hearth.len(), 3, "{hearth:?}");
+    assert_eq!(hearth.get("d1/p6").map(Vec::as_slice), Some(&b"c8"[..]));
+    assert!(
+        hearth.keys().all(|k| k.matches("(conflict").count() <= 1),
+        "no copy of a copy: {hearth:?}"
+    );
+    let name_of = |content: &[u8]| -> String {
+        hearth
+            .iter()
+            .find(|(_, v)| v.as_slice() == content)
+            .map_or_else(
+                || panic!("{content:?} is not on Hearth: {hearth:?}"),
+                |(k, _)| k.clone(),
+            )
+    };
+    let (copy, entry) = (name_of(b"c5"), name_of(b"c6"));
+    assert!(copy.starts_with("d1/p6 (conflict "), "{hearth:?}");
+    assert!(entry.starts_with("d1/p6 (conflict "), "{hearth:?}");
+    let entry_parts: Vec<&str> = entry.split('/').collect();
+    assert_eq!(
+        w.remote.id_at(&entry_parts).as_ref(),
+        Some(&id),
+        "the entry moved, with the web's edit: {hearth:?}"
+    );
+    // Each name carries the time of the file it was made for (3.5.1): the
+    // copy the device's edit's, the entry the downloaded version's. Where
+    // the two times are one, the entry's is the next number
+    // (`names::tests::a_conflict_copys_name_is_never_marked_twice`).
+    assert_ne!(entry, copy);
+    assert!(
+        !copy.ends_with(" 2)"),
+        "the losing copy has the first name of its time: {hearth:?}"
+    );
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"c1", b"c5", b"c6", b"c8"]);
 }

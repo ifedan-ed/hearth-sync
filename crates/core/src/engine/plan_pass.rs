@@ -1,35 +1,209 @@
-//! A planning pass over the dirty nodes, the guards around it (the root
-//! marker before deletions, the mass-change pause), and the holding area's
-//! trimming (docs/sync.md 3.5, 3.7, 3.11).
+//! A planning pass over the dirty nodes and the guards around it (the root
+//! marker before deletions, the mass-change pause): docs/sync.md 3.5,
+//! 3.11.
+//!
+//! What this module keeps true:
+//!
+//! - The mass-change count of a mount and side covers every file planned
+//!   for removal or a plain overwrite, each file once, since the person
+//!   last approved that mount and side or since the first start (R1,
+//!   R1W: a settle does not end it), across passes and stops; it is
+//!   written in the batch that journals what it counts.
+//! - An item the person approved is carried by the approval until the
+//!   operation that covers its node is done (its own; for a member of a
+//!   circle, the circle's: `Engine::op_done`) or its node is forgotten
+//!   (`Write::DelNode`: so for every file counted with its folder's
+//!   delete on Hearth, whose result forgets it): the change approved, planned again meanwhile (a
+//!   refusal, a restart, a resync), is not counted again; any other change
+//!   of it, or a change after that, counts afresh (E59, MQ12). So no
+//!   approved item outlives its change or its node. Approved items are
+//!   never in the next count's denominator as items of their own.
+//! - The pause comes before the plan's first removal (R1, R52): a pass cut
+//!   at the operations budget counts the rest of the dirty nodes too,
+//!   once per counting period, before it journals anything.
+//! - No operation that removes or replaces anything on either side, or
+//!   moves anything on Hearth, is journalled unless the root marker and
+//!   the volume were found to be the ones set up in the same pass (I6).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineResult, PauseReason};
-use crate::env::Env;
-use crate::fs::layout;
+use crate::env::{Clock, Env};
 use crate::ids::{MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
-use crate::store::{MetaKey, Store, Write};
-use crate::tree::{OpKind, OpRow, OpState, ProblemKind, PurgeBasis, Subject};
+use crate::store::{Store, Write};
+use crate::tree::{MassCountRow, OpKind, OpRow, OpState, ProblemKind, QuietStamp, Subject};
 use crate::view;
+
+/// Whether an operation may only run while the sync root is the one set
+/// up (3.11, I6): what removes or replaces something on either side, and
+/// a move on Hearth, which a tree that vanished from under the scan could
+/// cause as well as a person; and what puts a new item on the disk (a
+/// download, a folder made). An item made in a root that replaced the real
+/// one is recorded as synced there, and when the real root returns without
+/// it, that record reads as the person's delete and goes to Hearth (E68:
+/// a folder another device made while this root was replaced was deleted
+/// on Hearth).
+pub(super) fn needs_root_check(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::DeleteLocal
+            | OpKind::RemoveLocalFolder
+            | OpKind::Download
+            | OpKind::MkdirLocal
+            | OpKind::DeleteRemote
+            | OpKind::DeleteRemoteFolder
+            | OpKind::MoveRemote
+            | OpKind::SwapRemote
+    )
+}
+
+/// Whether an operation's kind may count for the mass-change guard: a
+/// removal on either side, or a replace of a content (R1; whether a
+/// download counts, a plain overwrite or not, `mass_change` decides).
+fn counts_for_mass(kind: OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::DeleteLocal
+            | OpKind::Download
+            | OpKind::DeleteRemote
+            | OpKind::Upload
+            | OpKind::DeleteRemoteFolder
+    )
+}
+
+/// How many example paths a mass-change count keeps for the person.
+const MASS_EXAMPLES: usize = 10;
+
+/// What the mass-change guard counted in one pass: the counts with this
+/// pass added (to be written with the pass's operations), and the pause
+/// to ask for, if any count is over the thresholds.
+struct MassCounted {
+    view: Option<MassChangeView>,
+    rows: Vec<MassCountRow>,
+    /// The items counted for the first time by this pass, to be recorded
+    /// with the counts (`Write::PutMassCounted`).
+    items: Vec<(MountId, Side, NodeId, OpKind)>,
+    /// The counts whose quiet period has run out (R1): they end before
+    /// this pass's are written (`Write::DelMassCount`), and what this pass
+    /// counts there starts from zero.
+    ended: Vec<(MountId, Side)>,
+    /// When the guard asks: the counts it asks about as they were stored,
+    /// with no quiet reading. A count whose question stands never runs
+    /// out, also across a restart, until the next counted change reads it
+    /// again (in doubt, the count goes on).
+    asked: Vec<MassCountRow>,
+}
+
+/// Whether an operation's creation on Hearth may have been made without
+/// this device hearing the answer: a one-request upload tried before (a
+/// stop or a lost answer, `start_recover` marks it), or a session whose
+/// finish was sent. Until it is settled, an entry of that name that the
+/// feed brings may be the device's own.
+fn creation_possibly_sent(o: &OpRow) -> Option<crate::ids::Kind> {
+    let tried = (o.state == OpState::Planned && o.attempt > 0) || o.state == OpState::Finishing;
+    match o.kind {
+        OpKind::UploadNew if tried => Some(crate::ids::Kind::File),
+        OpKind::MkdirRemote if tried => Some(crate::ids::Kind::Folder),
+        _ => None,
+    }
+}
 
 /// How many dirty nodes are read from the store at a time.
 const DIRTY_PAGE: usize = 1024;
 
 impl<S: Store> Engine<S> {
+    /// Nodes (each with the creating node) that hold only Hearth's picture
+    /// of an item at the place a
+    /// creation of this device's may already have made (contract 8.5):
+    /// the device's own echo, not somebody else's new file. They are not
+    /// planned (no download) until the creation's operation has settled
+    /// what Hearth holds (`settle_own_upload` pairs the entry with the
+    /// device's node, or finds none and lets go). Without this, a file
+    /// the person removed after the request went out came back from
+    /// Hearth as a new file.
+    fn possible_own_echoes(&self, ops: &[OpRow]) -> EngineResult<BTreeMap<NodeId, NodeId>> {
+        let mut out = BTreeMap::new();
+        for o in ops {
+            let Some(kind) = creation_possibly_sent(o) else {
+                continue;
+            };
+            let (Some(parent), Some(name)) = (o.target_parent, &o.target_name) else {
+                continue;
+            };
+            let Some(pid) = self
+                .store
+                .node(parent)?
+                .and_then(|r| r.remote)
+                .map(|r| r.id)
+            else {
+                continue;
+            };
+            let name = crate::names::to_nfc(name);
+            for c in self.store.remote_children(&pid)? {
+                let Some(rec) = self.store.node(c)? else {
+                    continue;
+                };
+                if let Some(r) = &rec.remote
+                    && r.kind == kind
+                    && r.name == name
+                    && rec.local.is_none()
+                    && rec.synced.is_none()
+                {
+                    out.insert(c, o.node);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// One planning pass. True when it changed anything (or paused).
+    // One pass with the guards around it (3.11), in the order they must run.
+    #[allow(clippy::too_many_lines)]
+    // `planner` and `planned_at` are the pass's own words.
+    #[allow(clippy::similar_names)]
     pub(super) fn plan_pass(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let ops = self.store.ops()?;
-        let budget = self.cfg.max_ops_in_flight.saturating_sub(ops.len());
+        // The budget from a count: a full journal (the first sync, most of
+        // the time) ends the pass before anything is read of it.
+        let budget = self
+            .cfg
+            .max_ops_in_flight
+            .saturating_sub(self.store.op_count()?);
         if budget == 0 {
             return Ok(false);
         }
         let Some(root) = self.root else {
             return Ok(false);
         };
-        let in_flight: BTreeSet<NodeId> = ops.iter().map(|o| o.node).collect();
+        self.settle_lost_database_mounts()?;
+        let ops = self.store.ops()?;
+        let in_flight = self.nodes_in_flight(&ops)?;
+        let echoes = self.possible_own_echoes(&ops)?;
+        // The names on disk that operations in flight are about to take.
+        let mut claimed = BTreeMap::new();
+        for o in &ops {
+            if matches!(
+                o.kind,
+                OpKind::Download | OpKind::MkdirLocal | OpKind::MoveLocal
+            ) && let (Some(p), Some(name)) = (o.target_parent, &o.target_name)
+            {
+                claimed.insert(
+                    (p, crate::names::key_of_str(name, &self.cfg.volume)),
+                    o.node,
+                );
+            }
+        }
+        let listed: BTreeMap<NodeId, ProblemKind> = self
+            .store
+            .problems()?
+            .into_iter()
+            .filter_map(|p| match p.subject {
+                Subject::Node(n) => Some((n, p.kind)),
+                Subject::Path(_) => None,
+            })
+            .collect();
         let mounts: BTreeMap<MountId, _> = self
             .store
             .mounts()?
@@ -39,27 +213,43 @@ impl<S: Store> Engine<S> {
         let unselected: BTreeSet<NodeId> = self.store.unselected()?.into_iter().collect();
         let name_max = self.hello.as_ref().map_or(250, |h| h.limits.name_bytes_max);
         let next_node = Cell::new(self.ids.node);
+        let unconfirmed: BTreeSet<NodeId> = self.missing.keys().copied().collect();
+        // The time in a transient name on Hearth (R53), in local time.
+        let planned_at = env.clock.now_ns();
+        let planned_local_s =
+            planned_at.div_euclid(1_000_000_000) + i64::from(env.clock.utc_offset_s(planned_at));
         let mut planned: Vec<(NodeId, PlannedOp)> = Vec::new();
+        // The removals and overwrites past the operations budget, planned
+        // for the mass-change count only (never journalled by this pass).
+        let mut ahead: Vec<(NodeId, PlannedOp)> = Vec::new();
+        let mut cut = false;
         let mut writes = Vec::new();
         let mut record: Option<Vec<Write>> = None;
         let mut problems: Vec<(NodeId, ProblemKind, String)> = Vec::new();
         let mut cleared: Vec<NodeId> = Vec::new();
+        let mut unhashed: Vec<NodeId> = Vec::new();
         {
-            let planner = Planner::new(
+            let mut planner = Planner::new(
                 &self.store,
                 &self.cfg,
                 &mounts,
                 &unselected,
                 &self.absent_roots,
+                &unconfirmed,
                 &self.ignore,
+                &self.ignored_names,
                 in_flight,
                 &self.split_deletes,
                 name_max,
-                &self.with_problem,
+                &listed,
                 &self.refused_moves,
                 root,
                 &next_node,
-            );
+                claimed,
+                planned_local_s,
+            )
+            .with_aside_first(self.swap_refused.clone());
+            planner.listed_against.clone_from(&self.blocked_on);
             let mut after = None;
             'pages: loop {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;
@@ -68,24 +258,82 @@ impl<S: Store> Engine<S> {
                 };
                 after = Some(last);
                 for n in page {
+                    if let Some(creator) = echoes.get(&n) {
+                        // Possibly the device's own echo: it waits for the
+                        // creation's operation, whose end makes the
+                        // creating node dirty and so wakes it.
+                        writes.push(Write::Wait(n, *creator));
+                        continue;
+                    }
                     let decision = planner.plan(n)?;
-                    // R10: a name this device cannot hold is listed while
-                    // everything else about the item syncs.
+                    // Decided afresh: what an earlier pass recorded of
+                    // this node being listed against a holder ends here,
+                    // and is recorded again after the pass if it still
+                    // is (`take_blockers`). Kept, a node later listed
+                    // `name_clash` for a reason of its own would still
+                    // read as listed for its old holder alone
+                    // (`Planner::cannot_sync`). No scene tells the
+                    // difference: it needs that later listing to come
+                    // by another route than a holder's.
+                    self.blocked_on.remove(&n);
+                    // R10, R42: a name this device cannot hold, or that
+                    // another item here holds, is listed while everything
+                    // else about the item syncs.
                     let note = planner.take_note(n);
-                    if let Some(why) = &note
+                    if let Some((kind, why)) = &note
                         && !matches!(decision, Decision::Problem(..))
                     {
-                        problems.push((n, ProblemKind::NameNotHoldable, why.clone()));
+                        problems.push((n, *kind, why.clone()));
                     }
                     match decision {
-                        Decision::Clean | Decision::NotReady => {
+                        Decision::Clean => {
                             writes.push(Write::ClearDirty(n));
                             if note.is_none() {
                                 cleared.push(n);
                             }
                         }
+                        // Not decidable yet: a content is not known. Its
+                        // listing, if any, stays (a file the system
+                        // refused to read is not settled clean, E22); a
+                        // file of the device with no hash, not listed,
+                        // has its read queued, so the hash that ends the
+                        // wait is sure to come.
+                        Decision::NotReady => {
+                            writes.push(Write::ClearDirty(n));
+                            unhashed.push(n);
+                        }
                         Decision::Wait(on) => {
                             writes.push(Write::Wait(n, on.unwrap_or(crate::store::WAIT_ANY)));
+                            // A listing of the item's place (a name clash,
+                            // a name this device cannot hold) is the
+                            // planner's, decided afresh on every pass: one
+                            // that waits with no such note has left it (the
+                            // web moved the item into a folder listed
+                            // itself, which covers it: E64).
+                            if note.is_none()
+                                && matches!(
+                                    listed.get(&n),
+                                    Some(ProblemKind::NameClash | ProblemKind::NameNotHoldable)
+                                )
+                            {
+                                cleared.push(n);
+                            }
+                            // An item that waits for its mount's folder,
+                            // which the person removed from the disk, went
+                            // with that folder: its own listing ends, and
+                            // the folder's one listing (`mount_root_missing`)
+                            // stands for the mount (I10; the simulator's
+                            // seed 20823, E55's rule for a mount that left).
+                            // If the folder comes back, the item is decided
+                            // again and listed again when its reason holds.
+                            else if listed.contains_key(&n)
+                                && let Some(rec) = self.store.node(n)?
+                                && let Some(m) = mounts.get(&rec.mount)
+                                && on == Some(m.root_node)
+                                && planner.root_absent(m)?
+                            {
+                                cleared.push(n);
+                            }
                         }
                         Decision::Record(w) => {
                             // A change of the store alone: applied before
@@ -96,65 +344,197 @@ impl<S: Store> Engine<S> {
                         }
                         Decision::Problem(k, why) => {
                             writes.push(Write::ClearDirty(n));
+                            // A mount's folder found removed: what is
+                            // listed of the mount below it is decided
+                            // again, so that its listing ends with it (the
+                            // wait above). Nothing else would wake an item
+                            // whose own rows did not change.
+                            if k == ProblemKind::MountRootMissing
+                                && let Some(root) = self.store.node(n)?
+                            {
+                                for other in listed.keys().filter(|o| **o != n) {
+                                    if self
+                                        .store
+                                        .node(*other)?
+                                        .is_some_and(|r| r.mount == root.mount)
+                                    {
+                                        writes.push(Write::MarkDirty(*other));
+                                    }
+                                }
+                            }
                             problems.push((n, k, why));
                         }
                         Decision::Op(op) => {
                             planner.mark_busy(n);
+                            for m in &op.swap {
+                                planner.mark_busy(m.node);
+                            }
                             planned.push((n, op));
                             if planned.len() >= budget {
+                                cut = true;
                                 break 'pages;
                             }
                         }
                     }
                 }
             }
+            // R1 (R52: "the pause comes before the plan's first removal"):
+            // a pass cut at the budget would journal its removals before
+            // the rest of the plan is counted, and a mass change larger
+            // than one pass would start before the question. So the first
+            // cut pass with something to count since the counting began
+            // plans every other dirty node too, for the count alone. Once
+            // per counting period: what it counted is recorded and not
+            // counted again, and the nodes it planned stay dirty for the
+            // passes that journal them.
+            if cut
+                && !self.mass_counted_ahead
+                && planned.iter().any(|(_, op)| counts_for_mass(op.kind))
+            {
+                let busy: BTreeSet<NodeId> = planned
+                    .iter()
+                    .flat_map(|(n, op)| std::iter::once(*n).chain(op.swap.iter().map(|m| m.node)))
+                    .collect();
+                let mut after = None;
+                loop {
+                    let page = self.store.dirty(after, DIRTY_PAGE)?;
+                    let Some(last) = page.last().copied() else {
+                        break;
+                    };
+                    after = Some(last);
+                    for n in page {
+                        if busy.contains(&n) || echoes.contains_key(&n) {
+                            continue;
+                        }
+                        let decision = planner.plan(n)?;
+                        let _ = planner.take_note(n);
+                        if let Decision::Op(op) = decision
+                            && counts_for_mass(op.kind)
+                        {
+                            ahead.push((n, op));
+                        }
+                    }
+                }
+                self.mass_counted_ahead = true;
+            }
+            self.blocked_on.extend(planner.take_blockers());
+            self.split_off.extend(planner.take_split_off());
         }
         if next_node.get() != self.ids.node {
             self.ids.node = next_node.get();
             self.ids.changed = true;
         }
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         for n in cleared {
             self.clear_problem(n, &mut writes);
+        }
+        for n in unhashed {
+            let no_hash = self
+                .store
+                .node(n)?
+                .and_then(|r| r.local)
+                .is_some_and(|l| l.kind == crate::ids::Kind::File && l.hash.is_none());
+            if no_hash && !self.with_problem.contains(&n) {
+                self.hash_queue.insert(n);
+            }
         }
         for (n, k, why) in problems {
             writes.push(self.problem_write(Subject::Node(n), k, why, now)?);
         }
         if let Some(r) = record {
-            // The record first; the decisions made before it stand too.
-            let mut b = r;
-            b.extend(writes);
+            // The decisions made before it stand, and the record comes
+            // after them in the batch: what it changes is newer than they
+            // are. A node decided clean earlier in this pass that the
+            // record then changes (a split moves it into a new folder)
+            // must stay dirty; with the record first, its `ClearDirty`
+            // undid the record's `MarkDirty`, and the node was never
+            // planned again (its old folder waited for it for ever).
+            let mut b = writes;
+            b.extend(r);
             self.commit(b)?;
             return Ok(true);
         }
-        // Guards before anything leaves the disk (3.11).
-        let local_destructive = planned.iter().any(|(_, op)| {
-            matches!(
-                op.kind,
-                OpKind::DeleteLocal | OpKind::RemoveLocalFolder | OpKind::Download
-            )
-        });
-        if local_destructive && !self.root_is_ours(env)? {
+        // The root guard before anything is removed or replaced on either
+        // side, or moved on Hearth (3.11, I6): an emptied or unmounted root
+        // looks to the scan like everything deleted or moved away, and the
+        // plan made from it must never be sent. The executor checks again
+        // before each such request (`run_op`).
+        if planned.iter().any(|(_, op)| needs_root_check(op.kind)) && !self.root_is_ours(env)? {
             return Ok(true);
         }
-        if let Some(view) = self.mass_change(&planned, &mounts)? {
+        let mut counted =
+            self.mass_change(planned.iter().chain(ahead.iter()), &mounts, env.clock)?;
+        // The counts the person approved in this pass: their items are
+        // written as carried by the approval, after this pass's own.
+        let mut approved = Vec::new();
+        if let Some(view) = &counted.view {
             if self.mass_approved == Some(view.token) {
+                // The person approved exactly what is shown: it is not
+                // counted again, and the counting of those mounts and sides
+                // starts afresh (R1: between two confirmations, never more
+                // than the thresholds). Each item approved is carried until
+                // an operation of its node is done, so that the change
+                // approved is not asked about again when it is planned
+                // again, but a later change of the same file counts afresh
+                // (E59).
                 self.mass_approved = None;
+                for row in &mut counted.rows {
+                    if view
+                        .items
+                        .iter()
+                        .any(|i| i.mount == row.mount && i.side == row.side)
+                    {
+                        row.count = 0;
+                        row.examples.clear();
+                        // The next crossing takes the mount's files then
+                        // (R1: "at the time").
+                        row.total = None;
+                        approved.push(Write::ApproveMassCounted(row.mount.clone(), row.side));
+                    }
+                }
             } else {
-                self.pause = Some(PauseReason::MassChange(view));
+                // Nothing of this pass is written, its count ahead
+                // included: the pass after the person's answer counts the
+                // same plan again, so the token it shows is the one
+                // approved.
+                self.mass_counted_ahead = false;
+                self.pause = Some(PauseReason::MassChange(view.clone()));
+                let asked = std::mem::take(&mut counted.asked);
+                self.commit(asked.into_iter().map(Write::PutMassCount).collect())?;
                 return Ok(true);
             }
         }
+        // The counts and their items go in the batch that journals what
+        // they count, after the ends of the counts whose quiet period ran
+        // out.
+        writes.extend(
+            counted
+                .ended
+                .into_iter()
+                .map(|(m, side)| Write::DelMassCount(m, side)),
+        );
+        writes.extend(counted.rows.into_iter().map(Write::PutMassCount));
+        writes.extend(
+            counted
+                .items
+                .into_iter()
+                .map(|(m, side, n, kind)| Write::PutMassCounted(m, side, n, kind)),
+        );
+        writes.extend(approved);
         let progressed = !writes.is_empty() || !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();
             if let Some((k, why)) = &op.problem {
                 writes.push(self.problem_write(Subject::Node(n), *k, why.clone(), now)?);
             }
+            // A circle carried through on Hearth is journalled on the member
+            // that steps aside first, with every member (R53 point 3); each
+            // is no longer dirty while it is in the journal.
+            let node = op.swap.first().map_or(n, |m| m.node);
             writes.push(Write::PutOp(OpRow {
                 id,
                 kind: op.kind,
-                node: n,
+                node,
                 state: OpState::Planned,
                 attempt: 0,
                 next_try_ns: None,
@@ -164,22 +544,51 @@ impl<S: Store> Engine<S> {
                 expect_hash: op.expect_hash,
                 created_ns: now,
             }));
+            for mut m in op.swap {
+                m.op = id;
+                writes.push(Write::ClearDirty(m.node));
+                writes.push(Write::PutSwapMember(m));
+            }
             writes.push(Write::ClearDirty(n));
         }
         let changed = !writes.is_empty();
         self.commit(writes)?;
-        if !progressed && self.store.ops()?.is_empty() && !self.store.waiting(1)?.is_empty() {
-            self.list_stuck(now)?;
+        // Waiting while an item is missing, not yet confirmed, is not
+        // stuck: the scanner finds it or confirms it gone, and that wakes
+        // what waits for it.
+        if !progressed
+            && self.missing.is_empty()
+            && self.store.op_count()? == 0
+            && !self.store.waiting(1)?.is_empty()
+            && self.list_stuck(now)?
+        {
             return Ok(true);
         }
         Ok(progressed || changed)
     }
 
-    /// Nodes that wait for something no operation in flight will bring: a
-    /// fault in the engine's reasoning. They are listed (I10) instead of
+    /// Nodes that wait for something no operation in flight and no item
+    /// missing, not yet confirmed, will bring: a fault in the engine's
+    /// reasoning. They are listed (I10) instead of
     /// spinning, and planned again when anything about them changes.
-    fn list_stuck(&mut self, now: i64) -> EngineResult<()> {
-        let stuck = self.store.waiting(usize::MAX)?;
+    ///
+    /// A node that waits, directly or through other waiting nodes, for a
+    /// listed item (the folder it goes into cannot be made because Hearth
+    /// refuses its name, say) is not stuck: it is inside that listing
+    /// (docs/model-needs.md, `inside_listed`), which covers it, and it is
+    /// woken when the listed item changes. Listing it `Stuck` said there
+    /// was a fault where there was none (E10).
+    fn list_stuck(&mut self, now: i64) -> EngineResult<bool> {
+        let covered = self.inside_listed()?;
+        let stuck: Vec<NodeId> = self
+            .store
+            .waiting(usize::MAX)?
+            .into_iter()
+            .filter(|n| !covered.contains(n))
+            .collect();
+        if stuck.is_empty() {
+            return Ok(false);
+        }
         let mut b = Vec::new();
         for n in stuck {
             if self.store.node(n)?.is_none() {
@@ -193,23 +602,105 @@ impl<S: Store> Engine<S> {
             )?);
             b.push(Write::ClearDirty(n));
         }
-        self.commit(b)
+        self.commit(b)?;
+        Ok(true)
     }
 
-    /// The mass-change guard (3.11): files a plan would delete or
-    /// overwrite, per mount and side, against the thresholds.
-    fn mass_change(
+    /// The waiting nodes covered by a listing: those that wait for a
+    /// listed node, and, through them, those that wait for those.
+    fn inside_listed(&self) -> EngineResult<BTreeSet<NodeId>> {
+        let mut todo: Vec<NodeId> = self
+            .store
+            .problems()?
+            .into_iter()
+            .filter_map(|p| match p.subject {
+                Subject::Node(n) => Some(n),
+                Subject::Path(_) => None,
+            })
+            .collect();
+        let mut covered = BTreeSet::new();
+        while let Some(n) = todo.pop() {
+            for w in self.store.waiters_on(n)? {
+                if covered.insert(w) {
+                    todo.push(w);
+                }
+            }
+        }
+        Ok(covered)
+    }
+
+    /// The mass-change guard (3.11, R1): the files this pass would delete
+    /// or overwrite, per mount and side, added to what was counted since
+    /// the counting began (the last settle, or the person's last approval
+    /// for that mount and side), against the thresholds.
+    ///
+    /// Why the count spans passes: a pass plans at most the operations
+    /// budget, so a count of one pass never reaches a quarter of a mount
+    /// four times that size, and a large removal would go through pass by
+    /// pass without a question. The count is kept in the store, so a stop
+    /// does not reset it either.
+    ///
+    /// Each item is counted once from the last settle (E31): an item
+    /// planned again (a refused request, an operation dropped at a
+    /// restart, a resync) was counted once per pass, and one file of a
+    /// mount of one paused the engine as "51 of 1". The items counted are
+    /// kept with the count (`Write::PutMassCounted`); an approval starts
+    /// the number afresh and carries them (`Write::ApproveMassCounted`),
+    /// so what the person approved is not asked about again, until the
+    /// operation that covers the item's node is done: a later change of that file
+    /// is a new change, counted afresh (E59: sixty files replaced and
+    /// approved, then fifty-one of them removed, went with no question).
+    /// For a folder's delete
+    /// on Hearth the items are the files below it.
+    ///
+    /// The denominator is the mount's files when the count first goes over
+    /// the absolute threshold (R1: "when the plan is made"): those in the
+    /// synced tree then, and those counted since the counting began that
+    /// have left it (removals carried out meanwhile, files on Hearth the
+    /// device did not hold). It is kept until the next approval, so that
+    /// removals carried out later do not shrink it, and it grows by any
+    /// item counted later that was not yet a file when it was taken. So the
+    /// count is never more than the mount's files.
+    ///
+    /// A count ends after `Config::mass_change_quiet_s` of quiet, on the
+    /// machine's elapsed time (R1, Maintainer 2026-11-28: "fewer questions"):
+    /// a count that has run out is left out here, and what this pass
+    /// counts there starts from zero. Every counted change reads the
+    /// quiet period afresh.
+    // The mass-change guard (R1) in one place: the counts, the thresholds and
+    // the pause.
+    #[allow(clippy::too_many_lines)]
+    fn mass_change<'p>(
         &self,
-        planned: &[(NodeId, PlannedOp)],
+        planned: impl IntoIterator<Item = &'p (NodeId, PlannedOp)>,
         mounts: &BTreeMap<MountId, crate::tree::MountRow>,
-    ) -> EngineResult<Option<MassChangeView>> {
-        let mut counts: BTreeMap<(MountId, Side), (u64, Vec<String>)> = BTreeMap::new();
+        clock: &dyn Clock,
+    ) -> EngineResult<MassCounted> {
+        let stored: BTreeMap<(MountId, Side), MassCountRow> = self
+            .store
+            .mass_counts()?
+            .into_iter()
+            .map(|r| ((r.mount.clone(), r.side), r))
+            .collect();
+        let mut ended = Vec::new();
+        let mut counts = BTreeMap::new();
+        for (key, row) in &stored {
+            if self.quiet_ran_out(row, clock) {
+                ended.push(key.clone());
+            } else {
+                counts.insert(key.clone(), row.clone());
+            }
+        }
+        let mut touched: BTreeSet<(MountId, Side)> = BTreeSet::new();
+        // The items this pass counts for the first time, by mount and side,
+        // with the kind of operation each is counted for.
+        let mut new_items: BTreeMap<(MountId, Side), BTreeMap<NodeId, OpKind>> = BTreeMap::new();
         for (n, op) in planned {
             let Some(rec) = self.store.node(*n)? else {
                 continue;
             };
-            let (side, weight) = match op.kind {
-                OpKind::DeleteLocal => (Side::Local, 1),
+            let (side, items) = match op.kind {
+                OpKind::DeleteLocal => (Side::Local, vec![*n]),
                 // A plain overwrite of a synced file counts; a replace that
                 // keeps the local version as a conflict copy does not (R1).
                 OpKind::Download
@@ -217,44 +708,114 @@ impl<S: Store> Engine<S> {
                         l.hash.is_some() && rec.synced.as_ref().is_some_and(|s| s.hash == l.hash)
                     }) =>
                 {
-                    (Side::Local, 1)
+                    (Side::Local, vec![*n])
                 }
-                OpKind::DeleteRemote | OpKind::Upload => (Side::Remote, 1),
+                OpKind::DeleteRemote | OpKind::Upload => (Side::Remote, vec![*n]),
                 OpKind::DeleteRemoteFolder => (Side::Remote, self.remote_files_below(*n)?),
                 _ => continue,
             };
-            let e = counts.entry((rec.mount.clone(), side)).or_default();
-            e.0 += weight;
-            if e.1.len() < 10 {
-                let p = view::local_path(&self.store, *n)?
-                    .map(|p| p.display())
-                    .or(view::remote_path(&self.store, mounts, *n)?.map(|v| v.join("/")))
-                    .unwrap_or_default();
-                e.1.push(p);
+            let key = (rec.mount.clone(), side);
+            let row = counts.entry(key.clone()).or_insert_with(|| MassCountRow {
+                mount: rec.mount.clone(),
+                side,
+                count: 0,
+                total: None,
+                examples: Vec::new(),
+                quiet: None,
+            });
+            let fresh = new_items.entry(key.clone()).or_default();
+            // The items of a count that ended are counted again from zero.
+            let ran_out = ended.contains(&key);
+            for item in items {
+                if fresh.contains_key(&item) {
+                    continue;
+                }
+                // Counted since the last approval: once, for any change (R1
+                // counts files). Carried by the last approval: skipped only
+                // for the very change approved, planned again; any other
+                // change of it is new (E59, MQ12).
+                let mark = if ran_out {
+                    None
+                } else {
+                    self.store.mass_counted(&rec.mount, side, item)?
+                };
+                if mark.is_some_and(|m| !m.approved || m.kind == Some(op.kind)) {
+                    continue;
+                }
+                fresh.insert(item, op.kind);
+                row.count = row.count.saturating_add(1);
+                row.quiet = Some(QuietStamp::fresh(clock));
+                if row.examples.len() < MASS_EXAMPLES {
+                    let p = view::local_path(&self.store, item)?
+                        .map(|p| p.display())
+                        .or(view::remote_path(&self.store, mounts, item)?.map(|v| v.join("/")))
+                        .unwrap_or_default();
+                    row.examples.push(p);
+                }
+                touched.insert(key.clone());
             }
         }
         let mut items = Vec::new();
-        for ((mount, side), (count, examples)) in counts {
-            if count <= self.cfg.mass_change_count {
+        let mut rows = Vec::new();
+        for key in touched {
+            let Some(mut row) = counts.remove(&key) else {
                 continue;
+            };
+            if row.count > self.cfg.mass_change_count {
+                let total = match row.total {
+                    // Only an item that became a file of the mount after
+                    // the denominator was taken (made and synced since, then
+                    // counted) can take the count past it; it joins it.
+                    Some(t) => t.max(row.count),
+                    None => self.mass_denominator(
+                        &row.mount,
+                        row.side,
+                        &new_items
+                            .get(&key)
+                            .map_or_else(BTreeSet::new, |f| f.keys().copied().collect()),
+                    )?,
+                };
+                row.total = Some(total);
+                if row.count.saturating_mul(1000)
+                    > self.cfg.mass_change_per_mille.saturating_mul(total)
+                {
+                    items.push(MassChangeItem {
+                        mount: row.mount.clone(),
+                        side: row.side,
+                        count: row.count,
+                        total,
+                        examples: row.examples.clone(),
+                    });
+                }
             }
-            let total = self.synced_files(&mount)?;
-            if count > self.cfg.mass_change_count
-                && count.saturating_mul(1000) > self.cfg.mass_change_per_mille.saturating_mul(total)
-            {
-                items.push(MassChangeItem {
-                    mount,
-                    side,
-                    count,
-                    total,
-                    examples,
-                });
-            }
+            rows.push(row);
         }
+        let counted: Vec<(MountId, Side, NodeId, OpKind)> = new_items
+            .into_iter()
+            .flat_map(|((m, side), set)| {
+                set.into_iter()
+                    .map(move |(n, kind)| (m.clone(), side, n, kind))
+            })
+            .collect();
         if items.is_empty() {
-            return Ok(None);
+            return Ok(MassCounted {
+                view: None,
+                rows,
+                items: counted,
+                ended,
+                asked: Vec::new(),
+            });
         }
-        // The token names exactly this plan's sizes, so an approval does not
+        let asked = items
+            .iter()
+            .filter_map(|i| stored.get(&(i.mount.clone(), i.side)))
+            .filter(|r| !ended.contains(&(r.mount.clone(), r.side)))
+            .map(|r| MassCountRow {
+                quiet: None,
+                ..r.clone()
+            })
+            .collect();
+        // The token names exactly these counts, so an approval does not
         // carry over to a different plan.
         let mut token: u64 = 0xcbf2_9ce4_8422_2325;
         for i in &items {
@@ -269,98 +830,123 @@ impl<S: Store> Engine<S> {
                 token = token.wrapping_mul(0x0100_0000_01b3);
             }
         }
-        Ok(Some(MassChangeView { token, items }))
+        Ok(MassCounted {
+            view: Some(MassChangeView { token, items }),
+            rows,
+            items: counted,
+            ended,
+            asked,
+        })
     }
 
-    /// The files of a mount in the synced tree: the guard's denominator
-    /// (R1). Read only when a plan's count is over the absolute threshold.
-    fn synced_files(&self, mount: &MountId) -> EngineResult<u64> {
-        let mut n = 0;
-        for x in self.store.mount_nodes(mount)? {
-            if self
+    /// Whether a count's quiet period has run out (R1): at least
+    /// `mass_change_quiet_s` of the machine's elapsed time with no counted
+    /// change. A count without a reading (one the guard asks about, or
+    /// one from an older schema) never runs out.
+    pub(super) fn quiet_ran_out(&self, row: &MassCountRow, clock: &dyn Clock) -> bool {
+        let limit_ns = self.cfg.mass_change_quiet_s.saturating_mul(1_000_000_000);
+        row.quiet
+            .as_ref()
+            .is_some_and(|q| q.read_again(clock).quiet_ns >= limit_ns)
+    }
+
+    /// The slow timer's reading of the quiet periods (R1): each count is
+    /// read again and stored, so that a reboot, after which elapsed time
+    /// starts again, loses at most one period of the timer's quiet time
+    /// (never adds any); a count whose quiet period ran out ends.
+    pub(super) fn read_quiet_periods(&mut self, clock: &dyn Clock) -> EngineResult<()> {
+        let mut b = Vec::new();
+        for row in self.store.mass_counts()? {
+            let Some(q) = &row.quiet else {
+                continue;
+            };
+            if self.quiet_ran_out(&row, clock) {
+                b.push(Write::DelMassCount(row.mount.clone(), row.side));
+            } else {
+                b.push(Write::PutMassCount(MassCountRow {
+                    quiet: Some(q.read_again(clock)),
+                    ..row
+                }));
+            }
+        }
+        self.commit(b)
+    }
+
+    /// When the engine has carried out everything it planned and nothing
+    /// waits to be planned, the next cut pass may count ahead again (a new
+    /// burst of changes). The mass-change counts themselves do not end
+    /// here (R1W): R1 counts "between two confirmations", so a count runs
+    /// from the last approval of that mount and side, or from the first
+    /// start, whatever settles in between. Before, a settle ended them, and
+    /// deletes that reached the device a few per feed read were mirrored
+    /// in full without a question.
+    pub(super) fn count_ahead_again_if_settled(&mut self) -> EngineResult<()> {
+        if self.store.op_count()? == 0
+            && self.store.dirty(None, 1)?.is_empty()
+            && self.store.waiting(1)?.is_empty()
+        {
+            self.mass_counted_ahead = false;
+        }
+        Ok(())
+    }
+
+    /// The guard's denominator (R1), read when a count first goes over
+    /// the absolute threshold: the mount's files in the synced tree, and
+    /// the items counted since the counting began (`fresh` are this pass's,
+    /// not yet in the store) that are not among them: files removed
+    /// meanwhile, files on Hearth below a folder's delete that the device
+    /// did not hold. Every counted item is in it, so the count never
+    /// exceeds it.
+    fn mass_denominator(
+        &self,
+        mount: &MountId,
+        side: Side,
+        fresh: &BTreeSet<NodeId>,
+    ) -> EngineResult<u64> {
+        let is_synced_file = |x: NodeId| -> EngineResult<bool> {
+            Ok(self
                 .store
                 .node(x)?
                 .and_then(|r| r.synced)
-                .is_some_and(|s| s.kind == crate::ids::Kind::File)
-            {
+                .is_some_and(|s| s.kind == crate::ids::Kind::File))
+        };
+        let mut n = 0;
+        for x in self.store.mount_nodes(mount)? {
+            if is_synced_file(x)? {
+                n += 1;
+            }
+        }
+        let mut counted: BTreeSet<NodeId> = self
+            .store
+            .mass_counted_nodes(mount, side)?
+            .into_iter()
+            .collect();
+        counted.extend(fresh.iter().copied());
+        for x in counted {
+            // A node of another mount now (moved since it was counted) is
+            // not among this mount's synced files.
+            let here = self.store.node(x)?.is_some_and(|r| &r.mount == mount);
+            if !(here && is_synced_file(x)?) {
                 n += 1;
             }
         }
         Ok(n)
     }
 
-    /// Files on Hearth below a folder (for the mass-change count).
-    fn remote_files_below(&self, n: NodeId) -> EngineResult<u64> {
-        let mut count = 0;
+    /// The files on Hearth below a folder (the mass-change guard's items
+    /// for the folder's delete).
+    fn remote_files_below(&self, n: NodeId) -> EngineResult<Vec<NodeId>> {
+        let mut files = Vec::new();
         let mut stack = vec![n];
         while let Some(x) = stack.pop() {
             let Some(r) = self.store.node(x)?.and_then(|r| r.remote) else {
                 continue;
             };
             if r.kind == crate::ids::Kind::File {
-                count += 1;
+                files.push(x);
             }
             stack.extend(self.store.remote_children(&r.id)?);
         }
-        Ok(count)
-    }
-
-    /// Empties one holding-area entry whose days are over, when its bytes
-    /// are proven to exist elsewhere (3.7). At most one per step; checked
-    /// at most once an hour.
-    pub(super) fn purge_held(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
-        let last: i64 = self
-            .store
-            .meta(MetaKey::LastPurge)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        // Short of space, the age does not wait (R12); the proof always
-        // does: what is not known to exist elsewhere is never emptied.
-        let low = env
-            .fs
-            .free_space()
-            .is_ok_and(|f| f < self.cfg.disk_reserve_bytes);
-        if now - last < super::secs(if low { 60 } else { 3600 }) {
-            return Ok(false);
-        }
-        let keep_ns = super::secs(u64::from(self.cfg.held_days) * 86_400);
-        for h in self.store.held()? {
-            if !low && h.at_ns.saturating_add(keep_ns) > now {
-                continue;
-            }
-            let proven = match h.basis {
-                PurgeBasis::RemoteTrash
-                | PurgeBasis::RemoteVersions
-                | PurgeBasis::RemoteFile
-                | PurgeBasis::IdenticalReplacement => true,
-                PurgeBasis::Unproven => match h.hash {
-                    Some(hash) if self.hello.as_ref().is_some_and(|x| x.has("hashes")) => env
-                        .remote
-                        .hashes_have(&h.mount, &[hash])
-                        .map(|v| v.iter().any(|x| x.hash == hash))
-                        .unwrap_or(false),
-                    _ => false,
-                },
-            };
-            if !proven {
-                continue;
-            }
-            match env.fs.remove_held(&h.held) {
-                Ok(()) | Err(crate::fs::FsError::NotFound) => {}
-                Err(_) => continue,
-            }
-            if let Some(dir) = h.held.parent()
-                && dir != layout::held_root()
-            {
-                let _ = env.fs.remove_empty_dir(&dir);
-            }
-            self.commit(vec![
-                Write::DelHeld(h.id),
-                Write::DelProblem(crate::tree::Subject::Path(h.held.clone())),
-            ])?;
-            return Ok(true);
-        }
-        self.commit(vec![Write::PutMeta(MetaKey::LastPurge, now.to_string())])?;
-        Ok(false)
+        Ok(files)
     }
 }

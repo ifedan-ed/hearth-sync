@@ -9,18 +9,84 @@
 //! `gone` removes the entry and what is below it, or marks it departed for
 //! a move (5); stale markers are ignored (6); planning waits until every
 //! followed mount has answered `more: false` and departed entries are
-//! resolved by a round over the other mounts (7).
+//! resolved by a round over the other mounts (7); an entry leaves the
+//! remote picture only by the feed, never by a 404 (8); an answer that
+//! cannot be true is not applied, and its mount is resynced without its
+//! base and its ids (9).
+//!
+//! What this module keeps true:
+//!
+//! - A remote row is written only from an entry Hearth sent, and removed
+//!   only by a marker, a mount that left, a finished listing, or a resync.
+//! - A node arriving from another mount takes the arriving state and
+//!   number, whatever number it held (rule 4, R23): numbers of two
+//!   storages are never compared.
+//! - A base is marked removed by itself (`SyncedRow::removed_alone`, R8)
+//!   only at a `trashed` or `deleted` marker naming its own entry, never
+//!   for what such a marker takes from below it; both marks go when the
+//!   id comes back.
+//! - A base is marked "in Hearth's trash" only when a `trashed` marker
+//!   removes its entry (R37), and the mark goes when the entry comes back.
+//! - A mounts answer without the home mount changes nothing (R31).
+//! - A new instance the person confirmed forgets every mount row, but an
+//!   ask mount the person allowed stays allowed: the first mounts answer
+//!   of the new instance selects it again under its id (E49).
+//! - After `epoch`, `ahead`, `invalid` or an impossible answer, nothing
+//!   held of that mount from Hearth is used again (R22). An answer whose
+//!   epoch is not the mount's is never applied: it starts that resync.
+//! - A folder Hearth said to list is a row (`FolderListRow`) from the
+//!   batch that applies its upsert to the batch that applies its listing's
+//!   last page; planning, and every removal not yet begun, wait for it.
+//! - `/sync/ack` names only cursors already committed, each mount at most
+//!   once a minute and once per cursor; nothing waits for its answer.
 
 use super::overlay::Overlay;
-use super::{Engine, EngineResult, PauseReason};
+use super::{Engine, EngineResult, PauseReason, WaitOutcome};
 use crate::env::Env;
-use crate::failure::{Failure, StopReason, backoff_ms, classify_remote};
+use crate::failure::{Failure, StopReason, backoff_ms, classify_feed};
 use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
-use crate::remote::{Change, Entry, ErrorCode, GoneReason, RemoteError};
+use crate::remote::{Change, E2eePolicy, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
-    Crypt, ListReason, Listing, MountKind, MountRow, ProblemKind, RemoteRow, Subject,
+    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
+    RemoteRow, RowSource, Subject,
 };
+use crate::view;
+
+/// The mount a refusal names as down, with its `Retry-After`, when it is
+/// that refusal: 503 `unavailable` with `details.mount` (R31).
+pub(super) fn mount_named_down(e: &RemoteError) -> Option<(MountId, Option<u64>)> {
+    match e {
+        RemoteError::Api(a) if a.code == ErrorCode::Unavailable => {
+            a.details.mount.clone().map(|m| (m, a.retry_after_s))
+        }
+        _ => None,
+    }
+}
+
+/// The contract's "at most once a minute per mount" for `/sync/ack`
+/// (6.7), in nanoseconds of the engine's clock.
+const ACK_PERIOD_NS: i64 = 60_000_000_000;
+
+/// The last `/sync/ack` sent for one mount (`Engine::send_acks`).
+#[derive(Clone, Debug)]
+pub(super) struct Acked {
+    /// The cursor it named.
+    cursor: Cursor,
+    /// When it was sent, on the engine's clock.
+    at_ns: i64,
+}
+
+/// What applying one entry to the remote picture came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Upserted {
+    /// Applied by the feed's rules (or rightly ignored as stale).
+    Applied,
+    /// Not applied: its `type` is not the one held for its id, which no
+    /// honest answer says (sync-api.md 5, 6.6 rule 9). The mount that
+    /// holds the id.
+    KindChanged(MountId),
+}
 
 impl<S: Store> Engine<S> {
     /// One request to Hearth if one is due. False when none is.
@@ -32,58 +98,125 @@ impl<S: Store> Engine<S> {
             self.refresh_mounts(env)?;
             return Ok(true);
         }
-        let mounts = self.store.mounts()?;
+        let now = self.timeline.now(env.clock);
+        let mounts: Vec<MountRow> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .filter(|m| !self.held_back(&m.id, now))
+            .collect();
         for m in &mounts {
             if m.selected && m.listing.is_some() {
                 self.listing_page(env, m.clone())?;
                 return Ok(true);
             }
         }
-        if let Some(((mount, folder), page)) = self
-            .folder_lists
-            .iter()
-            .next()
-            .map(|(k, v)| (k.clone(), v.clone()))
+        if let Some(f) = self
+            .store
+            .folder_lists()?
+            .into_iter()
+            .find(|f| !self.held_back(&f.mount, now))
         {
-            self.folder_list_page(env, &mount, &folder, page)?;
+            self.folder_list_page(env, f)?;
             return Ok(true);
         }
         for m in &mounts {
             if m.selected && m.cursor.is_some() && (self.wake.contains(&m.id) || !m.caught_up) {
-                self.changes_page(env, m.clone())?;
+                self.changes_page(env, m)?;
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// A request failed: stop the root, or back off before the next one.
-    /// Returns true when the engine is now paused.
-    pub(super) fn remote_unreachable(
+    /// Whether Hearth's side has a request it would send now if it could:
+    /// the mounts to read, a listing, a folder listing, or a feed page.
+    pub(super) fn wants_feed(&self) -> EngineResult<bool> {
+        if self.hello.is_none() {
+            return Ok(false);
+        }
+        if self.mounts_stale || !self.store.folder_lists()?.is_empty() {
+            return Ok(true);
+        }
+        Ok(self.store.mounts()?.iter().any(|m| {
+            m.selected
+                && (m.listing.is_some()
+                    || m.cursor.is_some() && (self.wake.contains(&m.id) || !m.caught_up))
+        }))
+    }
+
+    /// Whether a mount's requests are held back now (R31).
+    pub(super) fn held_back(&self, mount: &MountId, now: i64) -> bool {
+        self.mount_holds
+            .get(mount)
+            .is_some_and(|h| h.until_ns > now)
+    }
+
+    /// Hearth said a mount's storage is down (503 `unavailable` naming
+    /// it): that mount's transfers and reads wait together, with a backoff
+    /// of their own; the others go on. Never read as the mount having
+    /// left (R31).
+    pub(super) fn hold_mount(
         &mut self,
         env: &mut Env<'_>,
-        e: &RemoteError,
-    ) -> EngineResult<bool> {
-        match classify_remote(e) {
+        mount: &MountId,
+        after_s: Option<u64>,
+        by_feed: bool,
+    ) {
+        let attempt = self
+            .mount_holds
+            .get(mount)
+            .map_or(1, |h| h.attempt.saturating_add(1));
+        let ms = backoff_ms(
+            attempt,
+            self.cfg.backoff_base_ms,
+            self.cfg.backoff_cap_ms,
+            env.random.next_u64(),
+            after_s,
+        );
+        let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
+        self.mount_holds.insert(
+            mount.clone(),
+            super::MountHold {
+                until_ns: self.timeline.now(env.clock).saturating_add(ms * 1_000_000),
+                attempt,
+                by_feed,
+            },
+        );
+    }
+
+    /// A request failed: stop the root, hold back the mount it names as
+    /// down, or back off before the next one. Returns true when the
+    /// engine is now paused.
+    pub(super) fn remote_unreachable(&mut self, env: &mut Env<'_>, e: &RemoteError) -> bool {
+        if let Some((mount, after_s)) = mount_named_down(e) {
+            self.hold_mount(env, &mount, after_s, true);
+            return false;
+        }
+        match classify_feed(e) {
             Failure::Stop(r) => {
                 self.stop(r);
-                Ok(true)
+                true
             }
             Failure::Retry { after_s } => {
                 self.back_off(env, after_s);
-                Ok(false)
+                false
             }
             // A feed request refused for another reason: read the mounts
-            // again (a share may be gone), after a pause.
-            Failure::Replan | Failure::WaitForChange(..) => {
+            // again (a share may be gone), after a pause. (A read carries
+            // no epochs, so `Resync` is never its answer; were it given,
+            // reading the mounts again is what finds a new epoch.)
+            Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {
                 self.mounts_stale = true;
                 self.back_off(env, None);
-                Ok(false)
+                false
             }
         }
     }
 
-    fn back_off(&mut self, env: &mut Env<'_>, after_s: Option<u64>) {
+    /// Sets the time before which Hearth is not asked again (on the
+    /// timeline), and returns it as the wall moment a host sleeps to.
+    fn back_off(&mut self, env: &mut Env<'_>, after_s: Option<u64>) -> i64 {
         self.remote_attempt = self.remote_attempt.saturating_add(1);
         let ms = backoff_ms(
             self.remote_attempt,
@@ -93,7 +226,9 @@ impl<S: Store> Engine<S> {
             after_s,
         );
         let ms = i64::try_from(ms).unwrap_or(i64::MAX / 2_000_000);
-        self.remote_retry_at = Some(env.clock.now_ns().saturating_add(ms * 1_000_000));
+        let at = self.timeline.now(env.clock).saturating_add(ms * 1_000_000);
+        self.remote_retry_at = Some(at);
+        self.timeline.to_wall(at)
     }
 
     fn remote_ok(&mut self) {
@@ -101,23 +236,36 @@ impl<S: Store> Engine<S> {
         self.remote_retry_at = None;
     }
 
+    /// A read of this mount's feed or tree was answered: if it was such a
+    /// read that Hearth had refused naming the mount as down, it is up.
+    fn feed_ok(&mut self, mount: &MountId) {
+        self.remote_ok();
+        if self.mount_holds.get(mount).is_some_and(|h| h.by_feed) {
+            self.mount_holds.remove(mount);
+        }
+    }
+
     /// Stops the root for a reason the person must act on.
     pub(super) fn stop(&mut self, r: StopReason) {
-        self.pause = Some(match r {
+        self.pause = Some(self.pause_for(r));
+    }
+
+    /// The pause a stop reason means.
+    fn pause_for(&self, r: StopReason) -> PauseReason {
+        match r {
             StopReason::SignedOut(m) => PauseReason::SignedOut(m),
             StopReason::ClientRefused(m) => PauseReason::ClientRefused(m),
+            StopReason::Forbidden(m) => PauseReason::Forbidden(m),
             StopReason::ApiVersion => PauseReason::ApiVersion,
             StopReason::InstanceChanged(now) => PauseReason::InstanceChanged {
                 was: self
                     .hello
                     .as_ref()
-                    .map(|h| h.instance_id.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|h| h.instance_id.clone()),
                 now,
             },
             StopReason::RootUnavailable => PauseReason::RootUnavailable,
-            StopReason::DiskFull => PauseReason::DiskFull,
-        });
+        }
     }
 
     pub(super) fn wake_all_mounts(&mut self) {
@@ -141,22 +289,52 @@ impl<S: Store> Engine<S> {
         g
     }
 
-    /// `GET /sync/mounts`, and the mount rows brought in line with it.
+    /// `GET /sync/mounts`, and the mount rows brought in line with it
+    /// (sync-api.md 4).
+    ///
+    /// What makes a mount the one held: its `id`, `storage` and `root`,
+    /// all three (R22 part 5). Absent from the answer means gone, and only
+    /// that (R31): the answer is acted on only when it holds the home
+    /// mount, since Hearth never leaves a mount out because something
+    /// failed and the home mount is in every answer.
+    // Every case of the mounts answer (4, R6, R22 part 5, R31) in one place.
+    #[allow(clippy::too_many_lines)]
     fn refresh_mounts(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
-        let ans = match env.remote.mounts() {
+        let ans = match self.outside(env)?.remote.mounts() {
             Ok(a) => a,
             Err(e) => {
-                self.remote_unreachable(env, &e)?;
+                self.remote_unreachable(env, &e);
+                return Ok(());
+            }
+        };
+        // R31: a list without the home mount is not acted on at all; it is
+        // treated as a 500 (nothing written, tried again after a backoff).
+        let homes: Vec<_> = ans.mounts.iter().filter(|m| m.kind == "home").collect();
+        let home = match homes.as_slice() {
+            [h] if h.path.is_empty() => (*h).clone(),
+            _ => {
+                self.back_off(env, None);
                 return Ok(());
             }
         };
         self.remote_ok();
-        let now = env.clock.now_ns();
+        let now = self.timeline.now(env.clock);
         let held: Vec<MountRow> = self.store.mounts()?;
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
-        let Some(home) = ans.mounts.iter().find(|m| m.path.is_empty()) else {
-            self.pause = Some(PauseReason::NoHomeMount);
-            return Ok(());
+        // E49: the mounts of the instance the person replaced by confirming
+        // a new one. This answer uses them and they are dropped with it.
+        // Q1: the first mounts answer after a lost database names the
+        // mounts the device synced before the loss.
+        if self.store.meta(MetaKey::LostDatabaseMounts)?.as_deref() == Some("") {
+            let ids: Vec<&str> = ans.mounts.iter().map(|m| m.id.0.as_str()).collect();
+            batch.push(Write::PutMeta(MetaKey::LostDatabaseMounts, ids.join("\n")));
+        }
+        let forgotten = match self.store.meta(MetaKey::ForgottenMounts)? {
+            Some(v) => {
+                batch.push(Write::DelMeta(MetaKey::ForgottenMounts));
+                ForgottenMount::decode(&v)
+            }
+            None => Vec::new(),
         };
         let mut changed_storages = std::collections::BTreeSet::new();
         let mut infos = ans.mounts.clone();
@@ -171,90 +349,79 @@ impl<S: Store> Engine<S> {
                 .filter(|p| !p.is_empty())
                 .map(crate::names::to_nfc)
                 .collect();
+            let is_home = info.id == home.id;
             let old = held.iter().find(|m| m.id == info.id).cloned();
+            let same = old
+                .as_ref()
+                .is_some_and(|m| m.storage == info.storage && m.root_remote == info.root);
             let mut row = match old.clone() {
-                Some(m) => m,
+                Some(m) if same => m,
+                Some(mut m) if is_home => {
+                    // The home mount under another storage or root: the
+                    // held one has left and this one is new (R22 part 5),
+                    // but the sync root is the home mount's place whatever
+                    // its id. So it is synced with the new one as after a
+                    // lost database: nothing held of the old is trusted.
+                    changed_storages.insert(m.storage.clone());
+                    changed_storages.insert(info.storage.clone());
+                    m.storage.clone_from(&info.storage);
+                    m.root_remote = info.root.clone();
+                    self.resync_untrusted(env, &mut m, &mut batch)?;
+                    m
+                }
+                Some(m) => {
+                    // Another mount under a held id: the held one has left
+                    // (R6), and the listed one is new. Nothing of the old
+                    // one's folder is ever sent into the new one: a mount
+                    // id given out twice must not move one share's files
+                    // into another (R22).
+                    changed_storages.insert(m.storage.clone());
+                    self.mount_left(env, &m, Some(&home.id), now, &mut batch)?;
+                    self.new_mount(info, kind, &path, false, None, &mut batch)?
+                }
                 None => {
                     changed_storages.insert(info.storage.clone());
-                    let root_node = if info.id == home.id {
-                        match self.store.meta(MetaKey::RootNode)? {
-                            Some(v) => NodeId(v.parse().unwrap_or(0)),
-                            None => {
-                                let n = self.alloc_node();
-                                batch.push(Write::PutMeta(MetaKey::RootNode, n.0.to_string()));
-                                n
-                            }
-                        }
-                    } else {
-                        match self.store.node_by_remote(&info.root)? {
-                            Some(n) => n,
-                            None => self.alloc_node(),
-                        }
-                    };
-                    let generation = self.new_generation();
-                    MountRow {
-                        id: info.id.clone(),
-                        kind,
-                        storage: info.storage.clone(),
-                        epoch: info.epoch.clone(),
-                        root_remote: info.root.clone(),
-                        root_node,
-                        local_path: path.clone(),
-                        perms: Perms(info.perms),
-                        trash: info.trash,
-                        versions: info.versions,
-                        prompt_ask: info.prompt == "ask",
-                        selected: info.prompt != "ask",
-                        cursor: None,
-                        listing: Some(Listing {
-                            reason: ListReason::First,
-                            page: None,
-                            cursor: None,
-                            generation,
-                        }),
-                        caught_up: false,
-                        caught_up_round: 0,
-                    }
+                    let before = forgotten.iter().find(|f| f.id == info.id);
+                    let mut m = self.new_mount(info, kind, &path, is_home, before, &mut batch)?;
+                    m.selected |= before.is_some_and(|f| f.allowed);
+                    m
                 }
             };
-            if row.cursor.is_none() && row.listing.is_none() {
-                // A mount that came back after it left (R6): its folder is
-                // synced with it again as a root without history (R5), by
-                // content. Or one that never finished its first listing.
-                let came_back = self.store.unselected()?.contains(&row.root_node);
-                if came_back {
-                    row.selected = info.prompt != "ask";
-                    batch.push(Write::Reselect(row.root_node));
-                }
-                let generation = self.new_generation();
-                row.listing = Some(Listing {
-                    reason: if came_back {
-                        ListReason::Untrusted
-                    } else {
-                        ListReason::Retention
-                    },
-                    page: None,
-                    cursor: None,
-                    generation,
-                });
-            }
-            if old.is_some() && row.epoch != info.epoch {
-                // Hearth was restored: nothing it lacks is a deletion.
-                let generation = self.new_generation();
-                row.listing = Some(Listing {
-                    reason: ListReason::Untrusted,
-                    page: None,
-                    cursor: None,
-                    generation,
-                });
+            if same && row.has_left() && row.local_path != path {
+                // The same mount came back at another place (the lead's
+                // ruling Q3, 2026-11-29): it is synced at Hearth's place in
+                // a folder of its own. The old folder stays as it is,
+                // shut out and listed `no_longer_shared`, until the person
+                // acts; its nodes pass to the home mount, as a mount's
+                // whose id another took. Moving the old folder there would
+                // carry what the person did to it since into the share.
+                changed_storages.insert(info.storage.clone());
+                self.mount_left(env, &row, Some(&home.id), now, &mut batch)?;
+                row = self.new_mount(info, kind, &path, false, None, &mut batch)?;
+            } else if same && row.has_left() {
+                // The same mount came back (R6): its folder is synced with
+                // it again as a root without history (R5), by content.
+                changed_storages.insert(info.storage.clone());
+                row.selected = info.prompt != "ask";
+                batch.push(Write::Reselect(row.root_node));
+                self.resync_untrusted(env, &mut row, &mut batch)?;
+                // Its folder removed from the disk before it came back was
+                // not this mount's folder removed: it is made again.
+                self.forget_removed_folder_of_returned_mount(env, row.root_node, &mut batch)?;
+            } else if same && row.epoch != info.epoch {
+                // Hearth was restored (6.8, R22 part 2). A listing under
+                // way starts again, as a resync without the base.
+                self.resync_untrusted(env, &mut row, &mut batch)?;
             }
             let rights_changed = row.perms.0 != info.perms;
             let path_changed = row.local_path != path;
+            let old_path = row.local_path.clone();
             row.kind = kind;
-            row.storage = info.storage.clone();
-            row.epoch = info.epoch.clone();
+            row.epoch.clone_from(&info.epoch);
             row.local_path = path;
             row.perms = Perms(info.perms);
+            row.owner.clone_from(&info.owner);
+            row.owner_name.clone_from(&info.owner_name);
             row.trash = info.trash;
             row.versions = info.versions;
             row.prompt_ask = info.prompt == "ask";
@@ -266,38 +433,57 @@ impl<S: Store> Engine<S> {
                     batch.push(Write::MarkDirty(n));
                 }
             }
-            if info.id == home.id {
+            // What the person keeps at the mount's old place (listed
+            // `mount_place_taken`, a node of the mount around it) is planned
+            // again too: the place is free now, and it goes up there (the
+            // lead's ruling of 2026-12-02, a mount Hearth moves after its
+            // folder was deleted on the device).
+            if path_changed
+                && !old_path.is_empty()
+                && let Some(root) = self.root
+                && let Some(n) =
+                    view::local_node_at(&self.store, root, &old_path, &self.cfg.volume)?
+                && n != row.root_node
+            {
+                batch.push(Write::MarkDirty(n));
+            }
+            if is_home {
                 self.root = Some(row.root_node);
             }
-            batch.push(Write::DelProblem(Subject::Node(row.root_node)));
+            // What is listed of the mount's folder is decided again
+            // with the mount as it now is, by the planner, which lists
+            // it again where its reason stands. Taken away and not
+            // decided again, a mount whose folder the person removed
+            // lost its `mount_root_missing` at the next mounts answer
+            // (another mount moved), though that hold is durable (the
+            // ruling of 2026-12-02, point 1; the simulator's seed
+            // 20645).
+            if self.with_problem.remove(&row.root_node) {
+                batch.push(Write::DelProblem(Subject::Node(row.root_node)));
+                batch.push(Write::MarkDirty(row.root_node));
+            }
             batch.push(Write::PutMount(row));
         }
         // Mounts that are gone: the person left a share, or it was
-        // withdrawn. Its local folder is left alone and listed; nothing is
-        // deleted on either side (the conservative reading; see
-        // docs/contract-questions.md).
+        // withdrawn (R6).
         for m in &held {
-            if infos.iter().any(|i| i.id == m.id) || !m.selected && m.cursor.is_none() {
+            if infos.iter().any(|i| i.id == m.id) || m.has_left() {
                 continue;
             }
             changed_storages.insert(m.storage.clone());
-            let mut gone = m.clone();
-            gone.selected = false;
-            gone.cursor = None;
-            gone.listing = None;
-            for n in self.store.mount_nodes(&m.id)? {
-                batch.push(Write::DelRemote(n));
-                batch.push(Write::DelSynced(n));
-                batch.push(Write::MarkDirty(n));
+            if Some(m.root_node) == self.root {
+                // The home mount under another id: the sync root cannot
+                // leave. What was held of the old one is dropped and its
+                // nodes pass to the new home mount, which is listed from
+                // the start: a sync by content, as after a lost database.
+                self.drop_held_of_mount(env, m, &mut batch)?;
+                for n in self.store.mount_nodes(&m.id)? {
+                    batch.push(Write::PutNode(n, home.id.clone()));
+                }
+                batch.push(Write::DelMount(m.id.clone()));
+                continue;
             }
-            batch.push(self.problem_write(
-                Subject::Node(m.root_node),
-                ProblemKind::MountGone,
-                "no_longer_shared: the local folder is kept as it is and not synced".into(),
-                now,
-            )?);
-            batch.push(Write::Unselect(m.root_node));
-            batch.push(Write::PutMount(gone));
+            self.mount_left(env, m, None, now, &mut batch)?;
         }
         // Entries may have passed between mounts of a storage that gained
         // or lost a mount: list those mounts again (sync-api.md 4).
@@ -315,7 +501,7 @@ impl<S: Store> Engine<S> {
                 {
                     again = r.clone();
                 }
-                if again.listing.is_none() {
+                if again.listing.is_none() && again.cursor.is_some() {
                     let generation = self.new_generation();
                     again.listing = Some(Listing {
                         reason: ListReason::Relist,
@@ -333,13 +519,418 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The root node a mount of a replaced instance had, when its folder is
+    /// still at the new mount's place on the disk: the device's store knew
+    /// that folder as this mount's (the lead's ruling on E49, case (a)),
+    /// so it is the new mount's root and is synced by content, as after a
+    /// restore without a base (R22). Without it the folder kept a node of
+    /// its own, was planned as a new folder of the mount around it and
+    /// made at the mount's place in the person's own files, and the new
+    /// root waited for its name for good. Any other folder at the place is
+    /// not taken here: the planner decides it by the ruling's case (b)
+    /// (`Planner::mount_place_taken`).
+    fn known_folder_of(
+        &self,
+        before: &ForgottenMount,
+        path: &[String],
+    ) -> EngineResult<Option<NodeId>> {
+        let root = match self.root {
+            Some(r) => r,
+            None => match self.store.meta(MetaKey::RootNode)? {
+                Some(v) => NodeId(v.parse().unwrap_or(0)),
+                None => return Ok(None),
+            },
+        };
+        if path.is_empty()
+            || view::local_node_at(&self.store, root, path, &self.cfg.volume)? != Some(before.root)
+        {
+            return Ok(None);
+        }
+        let is_folder = self
+            .store
+            .node(before.root)?
+            .and_then(|r| r.local)
+            .is_some_and(|l| l.kind == Kind::Folder);
+        Ok(is_folder.then_some(before.root))
+    }
+
+    /// The row of a mount the engine did not hold: listed from the start.
+    fn new_mount(
+        &mut self,
+        info: &crate::remote::MountInfo,
+        kind: MountKind,
+        path: &[String],
+        is_home: bool,
+        before: Option<&ForgottenMount>,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<MountRow> {
+        let root_node = if is_home {
+            if let Some(v) = self.store.meta(MetaKey::RootNode)? {
+                NodeId(v.parse().unwrap_or(0))
+            } else {
+                let n = self.alloc_node();
+                batch.push(Write::PutMeta(MetaKey::RootNode, n.0.to_string()));
+                n
+            }
+        } else {
+            // Its root entry may already be held as an entry of the mount
+            // around it (overlapping shares, section 4): the same node.
+            match self.store.node_by_remote(&info.root)? {
+                Some(n) => n,
+                None => match before
+                    .map(|b| self.known_folder_of(b, path))
+                    .transpose()?
+                    .flatten()
+                {
+                    Some(n) => n,
+                    None => self.alloc_node(),
+                },
+            }
+        };
+        let generation = self.new_generation();
+        Ok(MountRow {
+            id: info.id.clone(),
+            kind,
+            storage: info.storage.clone(),
+            epoch: info.epoch.clone(),
+            root_remote: info.root.clone(),
+            root_node,
+            local_path: path.to_vec(),
+            perms: Perms(info.perms),
+            owner: info.owner.clone(),
+            owner_name: info.owner_name.clone(),
+            trash: info.trash,
+            versions: info.versions,
+            prompt_ask: info.prompt == "ask",
+            selected: info.prompt != "ask",
+            cursor: None,
+            listing: Some(Listing {
+                reason: ListReason::First,
+                page: None,
+                cursor: None,
+                generation,
+            }),
+            caught_up: false,
+            caught_up_round: 0,
+        })
+    }
+
+    /// A mount left Hearth's list (R6): its local folder stays exactly as
+    /// it is, shut out of sync like a folder chosen as not synced, and is
+    /// listed once, `no_longer_shared`. Nothing is deleted on either side
+    /// and nothing in it is uploaded anywhere. What was held of it from
+    /// Hearth is dropped, operations in flight included, and the proofs
+    /// that rested on its storage (R22).
+    ///
+    /// With `rehome` the mount's id is being taken by another mount: its
+    /// nodes pass to the home mount (they sit inside the person's own
+    /// files on disk), still shut out, so the row can be given to the new
+    /// mount. Without, the row is kept in its "left" state, so that the
+    /// same mount coming back is recognised.
+    fn mount_left(
+        &mut self,
+        env: &mut Env<'_>,
+        m: &MountRow,
+        rehome: Option<&MountId>,
+        now: i64,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        self.drop_held_of_mount(env, m, batch)?;
+        if let Some(home) = rehome {
+            for n in self.store.mount_nodes(&m.id)? {
+                batch.push(Write::PutNode(n, home.clone()));
+            }
+        }
+        // Listed at its folder, and only once that folder has been read
+        // (E44): a root with no local picture yet (a lost database, the
+        // folder not read since) has no place to be shown at, and the
+        // planner lists it when the read brings it in (R6's listing of a
+        // left mount's root, `plan`). Listed before, it showed at the sync
+        // root's path.
+        if !self.absent_roots.contains(&m.root_node)
+            && self
+                .store
+                .node(m.root_node)?
+                .is_some_and(|r| r.local.is_some())
+        {
+            batch.push(self.problem_write(
+                Subject::Node(m.root_node),
+                ProblemKind::MountGone,
+                crate::plan::NO_LONGER_SHARED.into(),
+                now,
+            )?);
+        }
+        // No listing of the mount outlives it where nothing of it is on the
+        // disk (I10; E55): its folder the person deleted (listed
+        // `MountRootMissing`; its picture is kept while the mount is
+        // there, `absent_roots`), or an item of it gone from the disk, is
+        // neither on Hearth for this device any more nor anywhere to be
+        // shown. What is on the disk keeps its listing, and R6's planning
+        // lists the folder `MountGone` once it is read.
+        // The planner comes to the same at its next pass (every node of the
+        // mount is marked dirty by `drop_held_of_mount` above, and a node
+        // of a mount that left is `Clean` but its folder, which is not
+        // listed while missing), so this changes no settled point and no
+        // test can tell it (mutant N-E55 is equivalent there): it takes the
+        // listing away at once, while a pass may wait for other mounts'
+        // listings to be read (contract 6.6 rule 7), so no status screen
+        // shows a listing of a mount already gone.
+        for n in self.store.mount_nodes(&m.id)? {
+            let gone_from_disk = (n == m.root_node && self.absent_roots.contains(&n))
+                || self.store.node(n)?.is_some_and(|r| r.local.is_none());
+            if self.with_problem.contains(&n) && gone_from_disk {
+                batch.push(Write::DelProblem(Subject::Node(n)));
+                self.with_problem.remove(&n);
+            }
+        }
+        batch.push(Write::Unselect(m.root_node));
+        if rehome.is_none() {
+            let mut gone = m.clone();
+            gone.selected = false;
+            gone.cursor = None;
+            gone.listing = None;
+            gone.caught_up = false;
+            batch.push(Write::PutMount(gone));
+        }
+        self.wake.remove(&m.id);
+        self.mount_holds.remove(&m.id);
+        Ok(())
+    }
+
+    /// Q1's marker, mount by mount: a mount whose root holds its place on
+    /// the device as synced (taken by Q1's adoption, or made by a download
+    /// where nothing stood) needs the marker no more, and its line goes;
+    /// with the last line the marker itself goes. Kept, it let a folder
+    /// equal by hash at a mount's later place ((o) b, Q3) be adopted months
+    /// after the loss, and what the person added there go into the share
+    /// (review 2026-11-30 delta, G11). Read once a planning pass; a store
+    /// that lost nothing has no marker and reads one meta value.
+    pub(super) fn settle_lost_database_mounts(&mut self) -> EngineResult<()> {
+        let Some(lines) = self.store.meta(MetaKey::LostDatabaseMounts)? else {
+            return Ok(());
+        };
+        // Still waiting for the first mounts answer after the loss.
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let mounts = self.store.mounts()?;
+        let mut left = Vec::new();
+        for id in lines.lines() {
+            // The home mount's place is the sync root, which no folder of
+            // the person's can stand at. A share's line goes once its root
+            // holds the place as synced. "On the disk" alone would do the
+            // same today (mutant R-G11a of the review of 2026-12-01 is
+            // equivalent): once the root has a local picture, any folder
+            // read at that name is the root's by rule 2 of the scan, so Q1
+            // is not asked about the place again before the root's base is
+            // recorded, its next planning pass; only a folder confirmed
+            // gone after a quiet period frees the place. The base is the
+            // rule's word, "Q1 has decided and it held", and is kept.
+            let rooted = match mounts.iter().find(|m| m.id.0 == id) {
+                Some(m) if m.local_path.is_empty() => true,
+                Some(m) => self
+                    .store
+                    .node(m.root_node)?
+                    .is_some_and(|r| r.local.is_some() && r.synced.is_some()),
+                None => false,
+            };
+            if !rooted {
+                left.push(id);
+            }
+        }
+        if left.len() == lines.lines().count() {
+            return Ok(());
+        }
+        self.commit(vec![if left.is_empty() {
+            Write::DelMeta(MetaKey::LostDatabaseMounts)
+        } else {
+            Write::PutMeta(MetaKey::LostDatabaseMounts, left.join("\n"))
+        }])
+    }
+
+    /// Drops what the engine held of a mount from Hearth: the remote
+    /// pictures, the bases (and with them the held ids) and the operations
+    /// in flight (sync-api.md 6.8; R22 part 2). The disk's pictures
+    /// stay, so nothing is deleted: every node is planned again from what
+    /// is on disk and what Hearth lists.
+    ///
+    /// Operations: one that only finishes a change already begun on the
+    /// disk (a rename half done, a replaced file waiting for its check)
+    /// stays, since dropping it would leave a file between two places; an
+    /// upload whose session exists aborts it first (R26); every other one
+    /// is dropped.
+    ///
+    /// Holds: every hold the engine keeps on a node of the mount because
+    /// of something Hearth answered goes too, in memory and, for the E23
+    /// hold of a node with an entry, in the store (`MetaKey::
+    /// RefusedEntries`, rewritten by `commit` with `batch`). A refusal's
+    /// hold names an entry id of the past: kept, it had the next start
+    /// read that id while the listing was untrusted (review 2026-11-30
+    /// delta, G1). The same goes for a lock's end, a move refused for
+    /// rights, a circle's step-aside choice and a count of failed hashes
+    /// (which names Hearth's etag); and, for each operation of the mount,
+    /// the reason it was to be listed for after its abort, its circle's
+    /// refusal and its wait for the feed's echo. Each node is planned
+    /// again from what the listing says, as after a restart.
+    fn drop_held_of_mount(
+        &mut self,
+        env: &mut Env<'_>,
+        m: &MountRow,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        let nodes: std::collections::BTreeSet<NodeId> =
+            self.store.mount_nodes(&m.id)?.into_iter().collect();
+        for n in &nodes {
+            let Some(rec) = self.store.node(*n)? else {
+                continue;
+            };
+            if rec.remote.is_some() {
+                batch.push(Write::DelRemote(*n));
+            }
+            if rec.synced.is_some() {
+                batch.push(Write::DelSynced(*n));
+            }
+            batch.push(Write::MarkDirty(*n));
+            self.refused.remove(n);
+            self.lock_ends.remove(n);
+            self.refused_moves.remove(n);
+            self.swap_refused.remove(n);
+            self.mismatches.remove(n);
+        }
+        for op in self.store.ops()? {
+            let members = self.nodes_in_flight(std::slice::from_ref(&op))?;
+            if members.is_disjoint(&nodes) {
+                continue;
+            }
+            self.after_abort.remove(&op.id);
+            self.swap_refusal.remove(&op.id);
+            self.awaiting_echo.remove(&op.id);
+            self.aborts_answered.remove(&op.id);
+            if super::startup::begun_on_disk(&op) || op.state == OpState::Aborting {
+                continue;
+            }
+            self.runtime.remove(&op.id);
+            if super::exec::has_session(&op) {
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                batch.push(Write::PutOp(op));
+            } else if !Self::downloaded_temp_cleared(self.outside(env)?, &op) {
+                // Not yet swapped in: its temp file holds only bytes Hearth
+                // has, and the operation stays until its removal is
+                // durable (E29).
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                batch.push(Write::PutOp(op));
+            } else {
+                batch.push(Write::DelOp(op.id));
+                // A circle carried through on Hearth may have members in
+                // other mounts: they are planned again too (R22 drops the
+                // operation, R53 point 6).
+                for n in members {
+                    batch.push(Write::MarkDirty(n));
+                }
+            }
+        }
+        // A folder listing of the mount is not needed any more: whatever
+        // follows (a whole listing, or nothing for a mount that left)
+        // brings or drops everything below it.
+        for f in self.store.folder_lists()? {
+            if f.mount == m.id {
+                batch.push(Write::DelFolderList(f.mount, f.folder));
+            }
+        }
+        self.unexplained.retain(|u| u.mount != m.id);
+        Ok(())
+    }
+
+    /// Starts the resync of one mount as after a lost state database
+    /// (sync-api.md 6.8 for `epoch`, `ahead` and `invalid`; R22 part 2):
+    /// what was held of the mount from Hearth is dropped now, before the
+    /// listing, so that no entry is matched by an id or judged against a
+    /// base from a past the server no longer has. The listing is then
+    /// compared with the disk by path and content: equal contents adopted,
+    /// different ones kept both (Hearth's keeps the name), what is only on
+    /// the device uploaded, what is only on Hearth downloaded. Nothing is
+    /// deleted on either side.
+    pub(super) fn resync_untrusted(
+        &mut self,
+        env: &mut Env<'_>,
+        m: &mut MountRow,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        self.drop_held_of_mount(env, m, batch)?;
+        let generation = self.new_generation();
+        m.cursor = None;
+        m.caught_up = false;
+        m.listing = Some(Listing {
+            reason: ListReason::Untrusted,
+            page: None,
+            cursor: None,
+            generation,
+        });
+        Ok(())
+    }
+
+    /// Resyncs each mount named as after `cursor_expired` with reason
+    /// `invalid` (6.8), in one batch: the server's past is not the one this
+    /// device holds of them. For an answer that cannot be true (6.6 rule 9,
+    /// R22 part 3), whatever the epoch says, which is then not applied; and
+    /// for a write refused 412 `epoch` (8.1), for the mounts whose epochs
+    /// it carried.
+    pub(super) fn resync_without_history(
+        &mut self,
+        env: &mut Env<'_>,
+        mounts: &std::collections::BTreeSet<MountId>,
+    ) -> EngineResult<()> {
+        let mut batch = Vec::new();
+        for mut m in self.store.mounts()? {
+            if !mounts.contains(&m.id) || m.has_left() {
+                continue;
+            }
+            self.resync_untrusted(env, &mut m, &mut batch)?;
+            self.wake.insert(m.id.clone());
+            batch.push(Write::PutMount(m));
+        }
+        self.commit(batch)
+    }
+
+    /// An answer of the feed or the tree whose epoch is not the mount's:
+    /// Hearth was restored after the epoch was last read (between the
+    /// mounts answer and a listing, or between two pages). The answer is
+    /// not applied, and the mount is resynced without what was held of it,
+    /// under the new epoch (6.8, R22 part 2). True when that happened.
+    fn restored_under(
+        &mut self,
+        env: &mut Env<'_>,
+        m: &MountRow,
+        epoch: &str,
+    ) -> EngineResult<bool> {
+        if m.epoch == epoch {
+            return Ok(false);
+        }
+        let mut m2 = m.clone();
+        let mut batch = Vec::new();
+        self.resync_untrusted(env, &mut m2, &mut batch)?;
+        epoch.clone_into(&mut m2.epoch);
+        self.wake.insert(m2.id.clone());
+        batch.push(Write::PutMount(m2));
+        self.commit(batch)?;
+        Ok(true)
+    }
+
     /// One page of a whole-mount listing (sync-api.md 6.4).
     fn listing_page(&mut self, env: &mut Env<'_>, m: MountRow) -> EngineResult<()> {
         let Some(mut listing) = m.listing.clone() else {
             return Ok(());
         };
         let limit = self.page_limit();
-        let page = match env.remote.tree(&m.id, None, listing.page.as_deref(), limit) {
+        let page = match self
+            .outside(env)?
+            .remote
+            .tree(&m.id, None, listing.page.as_deref(), limit)
+        {
             Ok(p) => p,
             Err(e) => {
                 if matches!(e.code(), Some(ErrorCode::PageInvalid)) {
@@ -359,59 +950,68 @@ impl<S: Store> Engine<S> {
                     self.mounts_stale = true;
                     return Ok(());
                 }
-                self.remote_unreachable(env, &e)?;
+                self.remote_unreachable(env, &e);
                 return Ok(());
             }
         };
-        self.remote_ok();
+        self.feed_ok(&m.id);
+        if self.restored_under(env, &m, &page.epoch)? {
+            return Ok(());
+        }
         let mut m = m;
         if page.mounts_tag != self.store.meta(MetaKey::MountsTag)?.unwrap_or_default() {
             self.mounts_stale = true;
         }
         let mut ov = Overlay::new(&self.store);
         let mut list_folders = Vec::new();
+        let mut impossible = None;
         for e in &page.entries {
-            Self::upsert(
+            if let Upserted::KindChanged(holder) = Self::upsert(
                 &mut self.ids,
                 &mut ov,
                 &m,
                 e,
+                RowSource::Listing,
                 Some(listing.generation),
                 &mut list_folders,
-            )?;
+            )? {
+                impossible = Some(holder);
+                break;
+            }
+        }
+        if let Some(holder) = impossible {
+            // Rule 9: nothing of the page is applied.
+            drop(ov);
+            return self.resync_without_history(env, &[m.id.clone(), holder].into());
         }
         if listing.cursor.is_none() {
             listing.cursor = Some(page.cursor.clone());
         }
         let mut writes = std::mem::take(&mut ov.writes);
         drop(ov);
-        match page.page {
-            Some(next) => {
-                listing.page = Some(next);
-                m.listing = Some(listing);
-                writes.push(Write::PutMount(m));
-                self.commit(writes)?;
+        if let Some(next) = page.page {
+            listing.page = Some(next);
+            m.listing = Some(listing);
+            writes.push(Write::PutMount(m));
+            self.commit(writes)?;
+        } else {
+            // The last page's rows first: what the listing did not
+            // deliver can only be judged once every delivered row is
+            // marked. A crash between the two commits reads the last
+            // page again, which is harmless (F2).
+            if listing.cursor != m.listing.as_ref().and_then(|l| l.cursor.clone()) {
+                let mut first = m.clone();
+                first.listing = Some(listing.clone());
+                writes.push(Write::PutMount(first));
             }
-            None => {
-                // The last page's rows first: what the listing did not
-                // deliver can only be judged once every delivered row is
-                // marked. A crash between the two commits reads the last
-                // page again, which is harmless (F2).
-                if listing.cursor != m.listing.as_ref().and_then(|l| l.cursor.clone()) {
-                    let mut first = m.clone();
-                    first.listing = Some(listing.clone());
-                    writes.push(Write::PutMount(first));
-                }
-                self.commit(writes)?;
-                let mut done = self.finish_listing(&m, &listing)?;
-                m.cursor = listing.cursor.clone();
-                m.listing = None;
-                m.caught_up = false;
-                m.epoch = page.epoch.clone();
-                self.wake.insert(m.id.clone());
-                done.push(Write::PutMount(m));
-                self.commit(done)?;
-            }
+            self.commit(writes)?;
+            let mut done = self.finish_listing(&m, &listing)?;
+            m.cursor.clone_from(&listing.cursor);
+            m.listing = None;
+            m.caught_up = false;
+            self.wake.insert(m.id.clone());
+            done.push(Write::PutMount(m));
+            self.commit(done)?;
         }
         Ok(())
     }
@@ -431,12 +1031,22 @@ impl<S: Store> Engine<S> {
                 && r.listed != listing.generation
             {
                 match listing.reason {
-                    ListReason::Relist => {
+                    // Not delivered is not yet gone: an entry that changed
+                    // while the pages were read may be missing from them,
+                    // and the feed from the listing's cursor delivers it
+                    // (6.4, F6). Held as departed, it leaves once that
+                    // feed and a round over the other mounts have not
+                    // brought it back (`resolve_departed`). After
+                    // `retention` its node, base and all, is then the one
+                    // the feed's upsert finds (review note 31).
+                    ListReason::Relist | ListReason::Retention => {
                         let mut r2 = r.clone();
                         r2.departed = Some(round);
                         w.push(Write::PutRemote(r2));
                     }
-                    ListReason::First | ListReason::Retention | ListReason::Untrusted => {
+                    // Nothing held is trusted, or nothing is held: what
+                    // the feed brings is compared by content anyway.
+                    ListReason::First | ListReason::Untrusted => {
                         w.push(Write::DelRemote(n));
                     }
                 }
@@ -447,70 +1057,144 @@ impl<S: Store> Engine<S> {
                 w.push(Write::MarkDirty(n));
             }
         }
-        if listing.reason == ListReason::Relist {
+        if matches!(listing.reason, ListReason::Relist | ListReason::Retention) {
             self.wake_all_mounts();
+        }
+        // 6.6 rule 10: a listing of the home mount passes over any `policy`
+        // item before its cursor, so it brings the same single retry (a
+        // first listing holds no refusals).
+        if Some(m.root_node) == self.root && listing.reason != ListReason::First {
+            self.retry_e2ee_refusals(&mut w)?;
         }
         Ok(w)
     }
 
+    /// Whether a `policy` item brings 6.6 rule 10's retry: only in the
+    /// home mount (another never carries one; one that does is no news of
+    /// the person's policy), and not where it says `required`, where a
+    /// retry would only be refused again (the rule lets it be skipped).
+    fn policy_retries(&self, m: &MountRow, e2ee: &E2eePolicy) -> bool {
+        Some(m.root_node) == self.root && *e2ee != E2eePolicy::Required
+    }
+
+    /// The single retry of 6.6 rule 10 (changelog (q)): every item listed
+    /// `e2ee_required` is planned again once. Its listing is what holds it
+    /// (`Planner::mkdir_remote`), so it is taken away in the same batch;
+    /// refused again, the folder is listed again and waits for the next
+    /// `policy` item or listing.
+    fn retry_e2ee_refusals(&mut self, w: &mut Vec<Write>) -> EngineResult<()> {
+        for p in self.store.problems()? {
+            if p.kind == ProblemKind::E2eeRequired
+                && let Subject::Node(n) = p.subject
+                && self.store.node(n)?.is_some()
+            {
+                w.push(Write::DelProblem(Subject::Node(n)));
+                w.push(Write::MarkDirty(n));
+                self.with_problem.remove(&n);
+            }
+        }
+        Ok(())
+    }
+
     /// One page of a folder's listing, for a folder that came into view
     /// with `list: true` (sync-api.md 6.3, 6.4). The mount's own cursor is
-    /// kept.
-    fn folder_list_page(
-        &mut self,
-        env: &mut Env<'_>,
-        mount: &MountId,
-        folder: &RemoteId,
-        page: Option<String>,
-    ) -> EngineResult<()> {
-        let key = (mount.clone(), folder.clone());
-        let Some(m) = self.store.mounts()?.into_iter().find(|m| &m.id == mount) else {
-            self.folder_lists.remove(&key);
-            return Ok(());
+    /// kept. The page's entries, where the listing goes on (or its end),
+    /// and the folders inside it that must be listed in turn are one
+    /// batch: a stop at any point resumes from a durable row (I11).
+    fn folder_list_page(&mut self, env: &mut Env<'_>, f: FolderListRow) -> EngineResult<()> {
+        let done = Write::DelFolderList(f.mount.clone(), f.folder.clone());
+        let Some(m) = self.store.mounts()?.into_iter().find(|m| m.id == f.mount) else {
+            return self.commit(vec![done]);
         };
         let limit = self.page_limit();
-        let ans = match env.remote.tree(mount, Some(folder), page.as_deref(), limit) {
+        let ans = match self.outside(env)?.remote.tree(
+            &f.mount,
+            Some(&f.folder),
+            f.page.as_deref(),
+            limit,
+        ) {
             Ok(a) => a,
             Err(e) => {
-                match e.code() {
-                    Some(ErrorCode::NotFound | ErrorCode::NotFolder) => {
-                        self.folder_lists.remove(&key);
-                    }
+                return match e.code() {
+                    // The folder left the mount or is a file now: the feed
+                    // says what became of it (6.4, rule 8).
+                    Some(ErrorCode::NotFound | ErrorCode::NotFolder) => self.commit(vec![done]),
                     Some(ErrorCode::PageInvalid) => {
-                        self.folder_lists.insert(key, None);
+                        self.commit(vec![Write::PutFolderList(FolderListRow {
+                            page: None,
+                            ..f
+                        })])
                     }
                     _ => {
-                        self.remote_unreachable(env, &e)?;
+                        self.remote_unreachable(env, &e);
+                        Ok(())
                     }
-                }
-                return Ok(());
+                };
             }
         };
-        self.remote_ok();
+        self.feed_ok(&f.mount);
+        if self.restored_under(env, &m, &ans.epoch)? {
+            return Ok(());
+        }
         let mut ov = Overlay::new(&self.store);
         let mut list_folders = Vec::new();
         for e in &ans.entries {
-            Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut list_folders)?;
+            if let Upserted::KindChanged(holder) = Self::upsert(
+                &mut self.ids,
+                &mut ov,
+                &m,
+                e,
+                RowSource::Listing,
+                None,
+                &mut list_folders,
+            )? {
+                drop(ov);
+                return self.resync_without_history(env, &[m.id.clone(), holder].into());
+            }
         }
-        let writes = std::mem::take(&mut ov.writes);
+        let mut writes = std::mem::take(&mut ov.writes);
         drop(ov);
-        self.commit(writes)?;
         match ans.page {
-            Some(p) => {
-                self.folder_lists.insert(key, Some(p));
-            }
-            None => {
-                self.folder_lists.remove(&key);
-            }
+            Some(p) => writes.push(Write::PutFolderList(FolderListRow {
+                page: Some(p),
+                ..f.clone()
+            })),
+            None => writes.push(done),
         }
-        for f in list_folders {
-            self.folder_lists.entry((mount.clone(), f)).or_insert(None);
+        list_folders.retain(|x| x != &f.folder);
+        self.queue_folder_lists(&m.id, list_folders, &mut writes)?;
+        self.commit(writes)
+    }
+
+    /// Adds the rows of folders to list (contract 6.3) to a batch, leaving
+    /// a listing already under way where it is.
+    pub(super) fn queue_folder_lists(
+        &self,
+        mount: &MountId,
+        folders: Vec<RemoteId>,
+        writes: &mut Vec<Write>,
+    ) -> EngineResult<()> {
+        if folders.is_empty() {
+            return Ok(());
+        }
+        let pending = self.store.folder_lists()?;
+        for folder in folders {
+            let known = pending
+                .iter()
+                .any(|p| &p.mount == mount && p.folder == folder);
+            if !known {
+                writes.push(Write::PutFolderList(FolderListRow {
+                    mount: mount.clone(),
+                    folder,
+                    page: None,
+                }));
+            }
         }
         Ok(())
     }
 
     /// One page of the feed (sync-api.md 6.3).
-    fn changes_page(&mut self, env: &mut Env<'_>, m: MountRow) -> EngineResult<()> {
+    fn changes_page(&mut self, env: &mut Env<'_>, m: &MountRow) -> EngineResult<()> {
         let Some(cursor) = m.cursor.clone() else {
             return Ok(());
         };
@@ -518,23 +1202,29 @@ impl<S: Store> Engine<S> {
         self.ids.changed = true;
         let round = self.ids.round;
         let limit = self.page_limit();
-        let page = match env.remote.changes(&m.id, &cursor, limit) {
+        let page = match self.outside(env)?.remote.changes(&m.id, &cursor, limit) {
             Ok(p) => p,
             Err(RemoteError::Api(a)) if a.code == ErrorCode::CursorExpired => {
-                let reason = if a.details.reason.as_deref() == Some("retention") {
-                    ListReason::Retention
-                } else {
-                    ListReason::Untrusted
-                };
-                let generation = self.new_generation();
+                // 6.8. `retention`: the server's past is this device's;
+                // the mount is listed and compared by id and hash, with
+                // its base. Anything else (`epoch`, `ahead`, `invalid`, a
+                // reason this version does not know): it is not, and the
+                // mount is resynced without what was held of it (R22).
                 let mut m2 = m.clone();
-                m2.listing = Some(Listing {
-                    reason,
-                    page: None,
-                    cursor: None,
-                    generation,
-                });
-                self.commit(vec![Write::PutMount(m2)])?;
+                let mut batch = Vec::new();
+                if a.details.reason.as_deref() == Some("retention") {
+                    let generation = self.new_generation();
+                    m2.listing = Some(Listing {
+                        reason: ListReason::Retention,
+                        page: None,
+                        cursor: None,
+                        generation,
+                    });
+                } else {
+                    self.resync_untrusted(env, &mut m2, &mut batch)?;
+                }
+                batch.push(Write::PutMount(m2));
+                self.commit(batch)?;
                 return Ok(());
             }
             Err(e) => {
@@ -543,30 +1233,53 @@ impl<S: Store> Engine<S> {
                     self.wake.remove(&m.id);
                     return Ok(());
                 }
-                self.remote_unreachable(env, &e)?;
+                self.remote_unreachable(env, &e);
                 return Ok(());
             }
         };
-        self.remote_ok();
+        self.feed_ok(&m.id);
+        if self.restored_under(env, m, &page.epoch)? {
+            return Ok(());
+        }
         if page.mounts_tag != self.store.meta(MetaKey::MountsTag)?.unwrap_or_default() {
             self.mounts_stale = true;
         }
         let mut ov = Overlay::new(&self.store);
         let mut list_folders = Vec::new();
         let mut departed = false;
+        let mut policy_changed = false;
         for c in &page.changes {
             match c {
                 Change::Upsert(e) => {
-                    Self::upsert(&mut self.ids, &mut ov, &m, e, None, &mut list_folders)?
+                    if let Upserted::KindChanged(holder) = Self::upsert(
+                        &mut self.ids,
+                        &mut ov,
+                        m,
+                        e,
+                        RowSource::Feed,
+                        None,
+                        &mut list_folders,
+                    )? {
+                        // Rule 9: not applied, and neither is the rest of
+                        // the page; the cursor stays where it was.
+                        drop(ov);
+                        return self.resync_without_history(env, &[m.id.clone(), holder].into());
+                    }
                 }
                 Change::Gone { id, seq, reason } => {
                     departed |= *reason == GoneReason::Moved;
-                    Self::gone(&mut ov, &m, id, *seq, *reason, round)?;
+                    Self::gone(&mut ov, m, id, *seq, *reason, round)?;
                 }
+                Change::Policy { e2ee, .. } => policy_changed |= self.policy_retries(m, e2ee),
             }
         }
         let mut writes = std::mem::take(&mut ov.writes);
         drop(ov);
+        if policy_changed {
+            // In the batch that moves the cursor past the item: a cut that
+            // loses one loses both, and the item is read again (I11).
+            self.retry_e2ee_refusals(&mut writes)?;
+        }
         let mut m2 = m.clone();
         m2.cursor = Some(page.cursor.clone());
         m2.caught_up = !page.more;
@@ -575,9 +1288,14 @@ impl<S: Store> Engine<S> {
             self.wake.remove(&m.id);
         }
         writes.push(Write::PutMount(m2));
+        // The folders to list go in the batch that moves the cursor past
+        // their upserts: the cursor alone would never bring their contents
+        // again (6.3), so the duty must be as durable as the cursor.
+        self.queue_folder_lists(&m.id, list_folders, &mut writes)?;
         self.commit(writes)?;
-        for f in list_folders {
-            self.folder_lists.entry((m.id.clone(), f)).or_insert(None);
+        if !page.more {
+            self.settle_unexplained(env, &m.id, round)?;
+            self.replan_refused_folder_deletes(&m.id)?;
         }
         if departed {
             // Rule 7: a round over every other mount resolves it.
@@ -592,20 +1310,45 @@ impl<S: Store> Engine<S> {
 
     /// Applies an upsert (rules 2, 3 and 4). `listed` marks rows a
     /// whole-mount listing delivered; `list_folders` collects folders to
-    /// list.
+    /// list. An entry whose `type` is not the one held for its id is not
+    /// applied (rule 9): the caller drops what it had applied of the same
+    /// answer and resyncs.
+    // Contract 6.6's rules for one entry, applied in their order.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn upsert(
         ids: &mut super::Counters,
         ov: &mut Overlay<'_>,
         m: &MountRow,
         e: &Entry,
+        source: RowSource,
         listed: Option<u64>,
         list_folders: &mut Vec<RemoteId>,
-    ) -> EngineResult<()> {
+    ) -> EngineResult<Upserted> {
         let held = match ov.node_by_remote(&e.id)? {
             Some(n) => Some(n),
             None if e.id == m.root_remote => Some(m.root_node),
-            None => None,
+            // An id that left for the trash and is back (a restore is an
+            // upsert of the same id, 6.10): the node that held it holds it
+            // again, so its file is not taken off the disk and fetched
+            // anew, and the mark that its content is in the trash goes
+            // with the rest of that branch below (R37).
+            None => match ov.trashed_holder(&e.id)? {
+                Some(n)
+                    if ov.node(n)?.is_some_and(|rec| {
+                        rec.remote.is_none() && rec.synced.is_some_and(|s| s.kind == e.kind)
+                    }) =>
+                {
+                    Some(n)
+                }
+                _ => None,
+            },
         };
+        if let Some(n) = held
+            && let Some(r) = ov.node(n)?.and_then(|rec| rec.remote)
+            && r.kind != e.kind
+        {
+            return Ok(Upserted::KindChanged(r.mount));
+        }
         let row = |node: NodeId, old_listed: u64| RemoteRow {
             node,
             id: e.id.clone(),
@@ -630,68 +1373,107 @@ impl<S: Store> Engine<S> {
             },
             departed: None,
             listed: listed.unwrap_or(old_listed),
+            source,
         };
-        match held {
-            Some(n) => {
-                let rec = match ov.node(n)? {
-                    Some(r) => r,
-                    None => {
-                        ov.create_node(n, m.id.clone());
-                        ov.node(n)?.ok_or_else(|| {
-                            crate::store::StoreError::Corrupt(format!("{n} vanished"))
-                        })?
+        if let Some(n) = held {
+            let rec = if let Some(r) = ov.node(n)? {
+                r
+            } else {
+                ov.create_node(n, m.id.clone());
+                ov.node(n)?
+                    .ok_or_else(|| crate::store::StoreError::Corrupt(format!("{n} vanished")))?
+            };
+            match &rec.remote {
+                Some(r) if r.mount != m.id => {
+                    // Rule 4: it moved between mounts and kept its id.
+                    ov.set_mount(n, m.id.clone())?;
+                    ov.put_remote(row(n, r.listed))?;
+                    ov.push(Write::MarkDirty(n));
+                    // What is inside a folder that crossed mounts keeps
+                    // numbers this mount's feed will not send, and the
+                    // old mount marked it departed: list the folder so
+                    // its contents follow it here (listing is always
+                    // correct, 6.3; see docs/contract-questions.md).
+                    if e.kind == Kind::Folder {
+                        list_folders.push(e.id.clone());
                     }
-                };
-                match &rec.remote {
-                    Some(r) if r.mount != m.id => {
-                        // Rule 4: it moved between mounts and kept its id.
+                }
+                Some(r) if e.seq > r.seq || (r.departed.is_some() && e.seq >= r.seq) => {
+                    ov.put_remote(row(n, r.listed))?;
+                    ov.push(Write::MarkDirty(n));
+                    // A folder held only as departed left this mount's
+                    // view and is back (moved out and in again): what
+                    // is inside it is still marked departed and gets
+                    // no upsert of its own, so it is listed, as for a
+                    // folder the device does not hold (6.3).
+                    if r.departed.is_some() && e.kind == Kind::Folder && e.list {
+                        list_folders.push(e.id.clone());
+                    }
+                }
+                Some(r) => {
+                    // Not newer. A listing that shows the same state is
+                    // still the later reading of it: the row keeps its
+                    // number and takes the listing as its source (a
+                    // marker at that number is then older, rule 6).
+                    let same_seq_listed = source == RowSource::Listing
+                        && e.seq == r.seq
+                        && r.source != RowSource::Listing;
+                    let regenerated = listed.is_some_and(|g| r.listed != g);
+                    if same_seq_listed || regenerated {
+                        let mut same = r.clone();
+                        same.listed = listed.unwrap_or(r.listed);
+                        if same_seq_listed {
+                            same.source = RowSource::Listing;
+                        }
+                        ov.put_remote(same)?;
+                    }
+                }
+                None => {
+                    if rec.mount != m.id {
                         ov.set_mount(n, m.id.clone())?;
-                        ov.put_remote(row(n, r.listed))?;
-                        ov.push(Write::MarkDirty(n));
-                        // What is inside a folder that crossed mounts keeps
-                        // numbers this mount's feed will not send, and the
-                        // old mount marked it departed: list the folder so
-                        // its contents follow it here (listing is always
-                        // correct, 6.3; see docs/contract-questions.md).
-                        if e.kind == Kind::Folder {
-                            list_folders.push(e.id.clone());
-                        }
                     }
-                    Some(r) if e.seq > r.seq || (r.departed.is_some() && e.seq >= r.seq) => {
-                        ov.put_remote(row(n, r.listed))?;
-                        ov.push(Write::MarkDirty(n));
+                    // The entry is back on Hearth (restored from the
+                    // trash): it is not in the trash any more (R37), nor
+                    // removed by itself (R8). A node is found here by its
+                    // trash mark (or as a mount's root), so `trashed` is
+                    // set whenever the second mark is; the test of both
+                    // says the rule, "both marks go when the id comes
+                    // back", and holds if a later way in finds a node by
+                    // another key (review 2026-11-30 delta, G4: V11 is
+                    // equivalent today for that reason).
+                    if let Some(mut s) = rec
+                        .synced
+                        .clone()
+                        .filter(|s| s.trashed.is_some() || s.removed_alone)
+                    {
+                        s.trashed = None;
+                        s.removed_alone = false;
+                        ov.put_synced(s)?;
                     }
-                    Some(r) => {
-                        if let Some(g) = listed
-                            && r.listed != g
-                        {
-                            let mut same = r.clone();
-                            same.listed = g;
-                            ov.put_remote(same)?;
-                        }
-                    }
-                    None => {
-                        if rec.mount != m.id {
-                            ov.set_mount(n, m.id.clone())?;
-                        }
-                        ov.put_remote(row(n, 0))?;
-                        ov.push(Write::MarkDirty(n));
+                    ov.put_remote(row(n, 0))?;
+                    ov.push(Write::MarkDirty(n));
+                    // The device does not hold this id in its remote
+                    // picture (a folder restored from the trash, whose
+                    // node was found by its trash mark): what is
+                    // inside it comes only through a listing (6.3,
+                    // 6.10 "Restored from the trash").
+                    if e.kind == Kind::Folder && e.list {
+                        list_folders.push(e.id.clone());
                     }
                 }
             }
-            None => {
-                let n = NodeId(ids.node);
-                ids.node += 1;
-                ids.changed = true;
-                ov.create_node(n, m.id.clone());
-                ov.put_remote(row(n, 0))?;
-                ov.push(Write::MarkDirty(n));
-                if e.kind == Kind::Folder && e.list {
-                    list_folders.push(e.id.clone());
-                }
+        } else {
+            let n = NodeId(ids.node);
+            ids.node += 1;
+            ids.changed = true;
+            ov.create_node(n, m.id.clone());
+            ov.put_remote(row(n, 0))?;
+            ov.push(Write::MarkDirty(n));
+            if e.kind == Kind::Folder && e.list {
+                list_folders.push(e.id.clone());
             }
         }
-        Ok(())
+        Ok(Upserted::Applied)
     }
 
     /// Applies a removal marker (rules 5 and 6).
@@ -708,12 +1490,28 @@ impl<S: Store> Engine<S> {
             None => None,
         };
         let Some((n, r)) = held.filter(|(_, r)| r.mount == m.id) else {
+            // An id that left for the trash, came back and left again
+            // before this device saw it back: the later marker is the
+            // truth about where its content is (6.10, R37). Only another
+            // `trashed` keeps the mark.
+            if reason != GoneReason::Trashed
+                && let Some(holder) = ov.trashed_holder(id)?
+                && let Some(mut s) = ov.node(holder)?.and_then(|rec| rec.synced)
+            {
+                s.trashed = None;
+                ov.put_synced(s)?;
+            }
             // Rule 6 (amended): an id not held here. What was kept aside
             // below it (arrived before its parent) with a number at or
-            // below the marker's goes, or it would wait for ever.
+            // below the marker's goes, or it would wait for ever. Only the
+            // feed and a listing keep anything aside (rule 3): a row an
+            // answer set was placed under a parent held in this mount, and
+            // the parent's own answer, when it took it to another mount,
+            // listed it there (`Engine::remote_answer_writes`).
             for c in ov.remote_children(id)? {
                 if let Some(cr) = ov.node(c)?.and_then(|x| x.remote)
                     && cr.mount == m.id
+                    && cr.source != RowSource::Answer
                     && cr.seq <= seq
                 {
                     Self::drop_remote_subtree(ov, c, cr)?;
@@ -721,11 +1519,13 @@ impl<S: Store> Engine<S> {
             }
             return Ok(());
         };
-        if r.seq > seq {
+        if Self::newer_than_marker(&r, seq) {
             return Ok(());
         }
-        // The entry and everything held below it, deepest last is fine:
-        // remote rows have no constraint between parent and child.
+        // The entry and everything held below it in this mount, deepest
+        // last is fine: remote rows have no constraint between parent and
+        // child. A row below it held in another mount is not this
+        // marker's to judge (rule 5 speaks of the mount's own tree).
         let mut stack = vec![(n, r)];
         let mut seen = std::collections::BTreeSet::new();
         while let Some((node, row)) = stack.pop() {
@@ -733,12 +1533,32 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             for c in ov.remote_children(&row.id)? {
-                if let Some(cr) = ov.node(c)?.and_then(|x| x.remote) {
+                if let Some(cr) = ov.node(c)?.and_then(|x| x.remote)
+                    && cr.mount == m.id
+                {
                     stack.push((c, cr));
                 }
             }
             match reason {
-                GoneReason::Trashed | GoneReason::Deleted => ov.del_remote(node)?,
+                GoneReason::Trashed | GoneReason::Deleted => {
+                    // R37: only a `trashed` marker says the content is in
+                    // Hearth's trash; the mount's `trash` flag does not.
+                    let mark = (reason == GoneReason::Trashed).then(|| row.id.clone());
+                    // R8 (review 2026-11-29 delta, F6): the marker's own
+                    // entry was removed by itself; what is below it went
+                    // only because it did.
+                    let alone = node == n;
+                    if let Some(mut s) = ov
+                        .node(node)?
+                        .and_then(|rec| rec.synced)
+                        .filter(|s| s.trashed != mark || s.removed_alone != alone)
+                    {
+                        s.trashed = mark;
+                        s.removed_alone = alone;
+                        ov.put_synced(s)?;
+                    }
+                    ov.del_remote(node)?;
+                }
                 GoneReason::Moved => {
                     let mut d = row.clone();
                     d.departed = Some(round);
@@ -748,6 +1568,23 @@ impl<S: Store> Engine<S> {
             ov.push(Write::MarkDirty(node));
         }
         Ok(())
+    }
+
+    /// Whether a held row of the marker's own mount is newer than a marker
+    /// of its id at `seq`, so the marker is stale and ignored (rule 6). A
+    /// higher number is newer (rules 5 and 6). At the same number, a row a
+    /// listing set is newer too: a listing shows the mount after every
+    /// marker at or below its cursor, and the one way an entry is in a
+    /// mount with exactly the number of its own departure from that mount
+    /// is to have come back inside a folder that moved in, which keeps the
+    /// numbers of what it holds (6.2, 9.5); its departure is then the
+    /// past. A row the feed or an answer set at that number takes the
+    /// marker, as rule 5 says: in the feed of one mount a move's marker
+    /// comes with the upsert of the entry's new state at the same number,
+    /// which puts it back (`upsert`, the departed arm), and an answer's
+    /// row names the mount the entry went to (`Engine::remote_answer_writes`).
+    fn newer_than_marker(r: &RemoteRow, seq: u64) -> bool {
+        r.seq > seq || (r.seq == seq && r.source == RowSource::Listing)
     }
 
     /// Removes the remote pictures of a node and of everything held below
@@ -770,11 +1607,123 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The feed of a mount is read to its end: folders whose one-request
+    /// delete Hearth refused ("something below changed since the cursor",
+    /// which the device's own writes above its cursor also cause) are
+    /// planned again from what the feed showed, with the new cursor.
+    fn replan_refused_folder_deletes(&mut self, mount: &MountId) -> EngineResult<()> {
+        if self.split_deletes.is_empty() {
+            return Ok(());
+        }
+        let mut batch = Vec::new();
+        let mut done = Vec::new();
+        for n in &self.split_deletes {
+            match self.store.node(*n)? {
+                Some(rec) if &rec.mount == mount => {
+                    batch.push(Write::MarkDirty(*n));
+                    done.push(*n);
+                }
+                Some(_) => {}
+                None => done.push(*n),
+            }
+        }
+        for n in done {
+            self.split_deletes.remove(&n);
+        }
+        self.commit(batch)
+    }
+
+    /// Records a 404 for an entry the engine holds (rule 8): the feed is
+    /// read to `more: false` before anything is planned again, and must
+    /// explain it. `named` is every node the refused request named.
+    pub(super) fn note_not_found(&mut self, named: &[NodeId]) -> EngineResult<()> {
+        let mut by_mount: std::collections::BTreeMap<MountId, Vec<(RemoteId, u64)>> =
+            std::collections::BTreeMap::new();
+        for n in named {
+            if let Some(r) = self.store.node(*n)?.and_then(|rec| rec.remote) {
+                by_mount.entry(r.mount).or_default().push((r.id, r.seq));
+            }
+        }
+        for (mount, held) in by_mount {
+            self.wake.insert(mount.clone());
+            self.unexplained.push(super::Unexplained {
+                mount,
+                round: self.ids.round,
+                held,
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether a 404 still waits for the feed's explanation: nothing is
+    /// planned meanwhile, so the refused request is not sent again (rule
+    /// 9). A 404 whose mount is no longer followed, or is being listed
+    /// from the start, needs no explanation any more.
+    pub(super) fn awaiting_explanation(&mut self) -> EngineResult<bool> {
+        if self.unexplained.is_empty() {
+            return Ok(false);
+        }
+        let followed: std::collections::BTreeSet<MountId> = self
+            .store
+            .mounts()?
+            .into_iter()
+            .filter(|m| m.selected && m.cursor.is_some() && m.listing.is_none())
+            .map(|m| m.id)
+            .collect();
+        self.unexplained.retain(|u| followed.contains(&u.mount));
+        Ok(!self.unexplained.is_empty())
+    }
+
+    /// The feed of a mount was read to `more: false` in a round begun
+    /// after a 404: either it explained the 404 (the entry, or the folder
+    /// the request named, left, moved or changed), or the 404 cannot be
+    /// true and the mount is resynced without its base (rules 8 and 9,
+    /// R22 parts 3 and 4). While the mounts list is to be read again the
+    /// judgement waits: a mount that left explains it too.
+    fn settle_unexplained(
+        &mut self,
+        env: &mut Env<'_>,
+        mount: &MountId,
+        round: u64,
+    ) -> EngineResult<()> {
+        if self.mounts_stale || !self.unexplained.iter().any(|u| &u.mount == mount) {
+            return Ok(());
+        }
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unexplained)
+            .into_iter()
+            .partition(|u| &u.mount == mount && round > u.round);
+        self.unexplained = rest;
+        let mut unexplained = false;
+        for u in mine {
+            let mut explained = false;
+            for (id, seq) in &u.held {
+                let now = match self.store.node_by_remote(id)? {
+                    Some(n) => self.store.node(n)?.and_then(|rec| rec.remote),
+                    None => None,
+                };
+                explained |=
+                    now.is_none_or(|r| r.seq != *seq || r.departed.is_some() || r.mount != u.mount);
+            }
+            unexplained |= !explained;
+        }
+        if unexplained {
+            self.resync_without_history(env, &[mount.clone()].into())?;
+        }
+        Ok(())
+    }
+
     /// Rule 7: a departed entry that no other mount picked up after a full
-    /// round of requests left the person's view, and is removed.
+    /// round of requests left the person's view, and is removed. Its own
+    /// mount must be caught up as well, with no listing under way: an
+    /// entry a listing did not deliver may still come in that mount's feed
+    /// from the listing's cursor (6.4, F6), which `caught_up` says has
+    /// been read to its end.
+    ///
+    /// Not while a folder listing is pending: a folder that came back may
+    /// hold departed entries that only its listing brings back (6.3).
     pub(super) fn resolve_departed(&mut self) -> EngineResult<bool> {
         let departed = self.store.remote_departed()?;
-        if departed.is_empty() {
+        if departed.is_empty() || !self.store.folder_lists()?.is_empty() {
             return Ok(false);
         }
         let mounts = self.store.mounts()?;
@@ -784,6 +1733,13 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             let Some(at) = r.departed else { continue };
+            let own_read = mounts
+                .iter()
+                .find(|o| o.id == r.mount)
+                .is_none_or(|o| o.caught_up && o.listing.is_none());
+            if !own_read {
+                continue;
+            }
             let all_rounded = mounts
                 .iter()
                 .filter(|o| o.id != r.mount && o.selected && o.cursor.is_some())
@@ -801,15 +1757,18 @@ impl<S: Store> Engine<S> {
     }
 
     /// Whether every followed mount is caught up and nothing on Hearth's
-    /// side waits (rule 7), and no scan is half done.
-    pub(super) fn ready_to_plan(&self) -> EngineResult<bool> {
+    /// side waits (rule 7), and no folder or file waits to be read. Items
+    /// missing but not yet confirmed gone do not hold the pass back: the
+    /// planner leaves them, and what goes into them or below them, waiting
+    /// (`Planner::unconfirmed`).
+    pub(super) fn ready_to_plan(&mut self) -> EngineResult<bool> {
         if self.hello.is_none()
             || self.root.is_none()
             || self.mounts_stale
-            || !self.folder_lists.is_empty()
+            || self.awaiting_explanation()?
+            || !self.store.folder_lists()?.is_empty()
             || !self.scan_queue.is_empty()
             || !self.hash_queue.is_empty()
-            || !self.missing.is_empty()
         {
             return Ok(false);
         }
@@ -821,10 +1780,33 @@ impl<S: Store> Engine<S> {
         Ok(self.store.remote_departed()?.is_empty())
     }
 
-    /// `POST /sync/wait` over every followed mount.
-    pub(super) fn remote_wait(&mut self, env: &mut Env<'_>, wait_s: u32) -> EngineResult<()> {
-        if self.pause.is_some() || self.hello.is_none() {
-            return Ok(());
+    /// `POST /sync/wait` over every followed mount, when nothing stands
+    /// before it (`WaitOutcome` says which case this was).
+    pub(super) fn remote_wait(
+        &mut self,
+        env: &mut Env<'_>,
+        wait_s: u32,
+    ) -> EngineResult<WaitOutcome> {
+        if let Some(p) = &self.pause {
+            return Ok(WaitOutcome::Paused(p.clone()));
+        }
+        if self.hello.is_none() {
+            return Ok(WaitOutcome::NotAsked);
+        }
+        // R24 (b): not even the wait comes before a replaced file's check.
+        if self
+            .store
+            .ops_in_states(&super::startup::WINDOW_STATES)?
+            .iter()
+            .any(super::startup::is_in_window)
+        {
+            return Ok(WaitOutcome::NotAsked);
+        }
+        let now = self.timeline.now(env.clock);
+        if let Some(until_ns) = self.remote_retry_at.filter(|t| *t > now) {
+            return Ok(WaitOutcome::BackingOff {
+                until_ns: self.timeline.to_wall(until_ns),
+            });
         }
         let cursors: Vec<(MountId, Cursor)> = self
             .store
@@ -834,28 +1816,108 @@ impl<S: Store> Engine<S> {
             .filter_map(|m| m.cursor.map(|c| (m.id, c)))
             .collect();
         if cursors.is_empty() {
-            return Ok(());
+            return Ok(WaitOutcome::NotAsked);
+        }
+        self.make_durable()?;
+        if let Some(p) = self.send_acks(env, &cursors, now) {
+            return Ok(WaitOutcome::Paused(p));
         }
         let tag = self.store.meta(MetaKey::MountsTag)?.unwrap_or_default();
         let wait = self
             .hello
             .as_ref()
             .map_or(wait_s, |h| wait_s.min(h.limits.wait_max));
-        match env.remote.wait(&cursors, &tag, wait) {
+        match self.outside(env)?.remote.wait(&cursors, &tag, wait) {
             Ok(a) => {
                 self.remote_ok();
+                let news = !a.changed.is_empty() || a.mounts_changed;
                 for m in a.changed {
                     self.wake.insert(m);
                 }
                 if a.mounts_changed {
                     self.mounts_stale = true;
                 }
+                Ok(WaitOutcome::Answered { news })
             }
-            Err(e) => {
-                self.remote_unreachable(env, &e)?;
-            }
+            // The wait is one request for every mount: whatever refused
+            // it, the next one waits for the backoff.
+            Err(e) => Ok(match classify_feed(&e) {
+                Failure::Stop(r) => {
+                    self.stop(r.clone());
+                    WaitOutcome::Paused(self.pause_for(r))
+                }
+                Failure::Retry { after_s } => WaitOutcome::Unreachable {
+                    retry_at_ns: self.back_off(env, after_s),
+                },
+                Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {
+                    self.mounts_stale = true;
+                    WaitOutcome::Unreachable {
+                        retry_at_ns: self.back_off(env, None),
+                    }
+                }
+            }),
         }
-        Ok(())
+    }
+
+    /// `/sync/ack` before the wait (6.7): the cursors of the mounts whose
+    /// cursor moved since their last ack, each mount at most once a
+    /// minute (`ACK_PERIOD_NS`). `cursors` are those the wait is about to
+    /// carry, each committed with the batch that applied its page, so
+    /// each names what is durably applied. A settled device therefore
+    /// tells each mount's last cursor once and then sends only the wait
+    /// (I7, contract 17): one whose minute had not passed is told by a
+    /// later wait's call, since a host calls the wait again when it ends.
+    ///
+    /// Advice only ("correctness never depends on it"): an ack that fails
+    /// is not sent again for that cursor and starts no backoff (the wait
+    /// sent next finds out about the network for itself), but an answer
+    /// that stops the engine (signed out, another instance) stops it, as
+    /// any request's would. The pause, when there is one, is returned.
+    fn send_acks(
+        &mut self,
+        env: &mut Env<'_>,
+        cursors: &[(MountId, Cursor)],
+        now: i64,
+    ) -> Option<PauseReason> {
+        // Mounts no longer followed are forgotten.
+        self.acked
+            .retain(|m, _| cursors.iter().any(|(c, _)| c == m));
+        let due: Vec<(MountId, Cursor)> = cursors
+            .iter()
+            .filter(|(m, c)| {
+                // On the timeline (`timeline`), which never goes back.
+                self.acked
+                    .get(m)
+                    .is_none_or(|a| &a.cursor != c && now - a.at_ns >= ACK_PERIOD_NS)
+            })
+            .cloned()
+            .collect();
+        if due.is_empty() {
+            return None;
+        }
+        let answer = env.remote.ack(&due);
+        for (m, c) in due {
+            self.acked.insert(
+                m,
+                Acked {
+                    cursor: c,
+                    at_ns: now,
+                },
+            );
+        }
+        match answer.map_err(|e| classify_feed(&e)) {
+            Err(Failure::Stop(r)) => {
+                self.stop(r.clone());
+                Some(self.pause_for(r))
+            }
+            Ok(())
+            | Err(
+                Failure::Retry { .. }
+                | Failure::Replan
+                | Failure::WaitForChange(..)
+                | Failure::Resync,
+            ) => None,
+        }
     }
 
     /// Forgets everything known of Hearth (a new instance the person
@@ -871,15 +1933,130 @@ impl<S: Store> Engine<S> {
             w.push(Write::DelSynced(n));
             w.push(Write::MarkDirty(n));
         }
+        // Two facts of the old mount rows outlive a new instance the person
+        // confirmed (E49), by mount id, until the new instance's first
+        // mounts answer is applied: the folder each mount had on the device,
+        // and the person's yes to an ask mount. Nothing else of them does:
+        // the new instance's mounts are read as new.
+        let mut forgotten = Vec::new();
         for m in self.store.mounts()? {
+            if !m.has_left() && !m.local_path.is_empty() {
+                forgotten.push(ForgottenMount {
+                    id: m.id.clone(),
+                    root: m.root_node,
+                    allowed: m.prompt_ask && m.selected,
+                });
+            }
             w.push(Write::DelMount(m.id));
+        }
+        if forgotten.is_empty() || new_instance.is_none() {
+            w.push(Write::DelMeta(MetaKey::ForgottenMounts));
+        } else {
+            w.push(Write::PutMeta(
+                MetaKey::ForgottenMounts,
+                ForgottenMount::encode(&forgotten),
+            ));
+        }
+        for f in self.store.folder_lists()? {
+            w.push(Write::DelFolderList(f.mount, f.folder));
         }
         match new_instance {
             Some(i) => w.push(Write::PutMeta(MetaKey::InstanceId, i)),
             None => w.push(Write::DelMeta(MetaKey::InstanceId)),
         }
+        // Hearth holds a device to `X-Hearth-Epoch` once it has sent it
+        // (8.1); another instance knows nothing of that, and its own hello
+        // says whether it wants the header.
+        w.push(Write::DelMeta(MetaKey::EpochWrites));
         self.commit(w)?;
         self.mounts_stale = true;
         Ok(())
+    }
+}
+
+/// A mount of an instance the person replaced by confirming a new one, as
+/// `MetaKey::ForgottenMounts` keeps it (E49).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ForgottenMount {
+    /// Its id, under which the new instance may list it again.
+    id: MountId,
+    /// The node of its folder on the device.
+    root: NodeId,
+    /// An ask mount the person allowed.
+    allowed: bool,
+}
+
+impl ForgottenMount {
+    /// One line each: the id's bytes in hex (a mount id is an opaque string,
+    /// contract 1.4, that could hold any separator), the root node, and `1`
+    /// for an allowed ask mount or `0`.
+    fn encode(all: &[ForgottenMount]) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for f in all {
+            for b in f.id.0.as_bytes() {
+                let _ = write!(out, "{b:02x}");
+            }
+            let _ = writeln!(out, " {} {}", f.root.0, u8::from(f.allowed));
+        }
+        out
+    }
+
+    /// The mounts `encode` wrote. A line that is not in its form (a
+    /// database another build wrote) names no mount and is skipped: that
+    /// mount is then new on both counts, its folder decided by the planner
+    /// and an ask mount asked about again, the cautious side.
+    fn decode(v: &str) -> Vec<ForgottenMount> {
+        v.lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ');
+                let (hex, root, allowed) = (parts.next()?, parts.next()?, parts.next()?);
+                if parts.next().is_some() || hex.len() % 2 != 0 {
+                    return None;
+                }
+                let bytes: Option<Vec<u8>> = (0..hex.len())
+                    .step_by(2)
+                    .map(|i| {
+                        hex.get(i..i + 2)
+                            .and_then(|h| u8::from_str_radix(h, 16).ok())
+                    })
+                    .collect();
+                Some(ForgottenMount {
+                    id: MountId(String::from_utf8(bytes?).ok()?),
+                    root: NodeId(root.parse().ok()?),
+                    allowed: match allowed {
+                        "1" => true,
+                        "0" => false,
+                        _ => return None,
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ForgottenMount;
+    use crate::ids::{MountId, NodeId};
+
+    /// Any id, one holding the separators included, comes back as it went;
+    /// a line in another form is skipped.
+    #[test]
+    fn forgotten_mounts_round_trip() {
+        let all: Vec<ForgottenMount> =
+            [("ext:1", 4, true), ("a\nb c", 9, false), ("ü 9", 12, false)]
+                .into_iter()
+                .map(|(id, n, allowed)| ForgottenMount {
+                    id: MountId(id.into()),
+                    root: NodeId(n),
+                    allowed,
+                })
+                .collect();
+        assert_eq!(ForgottenMount::decode(&ForgottenMount::encode(&all)), all);
+        assert_eq!(
+            ForgottenMount::decode("zz 1 1\n0 1 1\n61 x 1\n61 1 2"),
+            Vec::new()
+        );
     }
 }

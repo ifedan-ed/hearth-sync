@@ -208,6 +208,107 @@ fn conflict_names_follow_the_plan() {
     assert!(c.contains("(conflict dev, "));
 }
 
+/// I9, the simulator's seeds 21101 and 43: a conflict copy that loses a
+/// name again never becomes a copy of a copy. The new marker takes the
+/// old one's place (the caller's next number where that name is taken),
+/// and nothing inside a marker is read as an extension.
+#[test]
+fn a_conflict_copys_name_is_never_marked_twice() {
+    let t = 1_795_615_408; // 2026-11-25 14:03:28 UTC
+    let first = conflict_name("p6", "Lap", t, 1, 250).unwrap();
+    assert_eq!(first, "p6 (conflict Lap, 2026-11-25 14.03.28)");
+    assert_eq!(conflict_name(&first, "Lap", t, 1, 250).unwrap(), first);
+    assert_eq!(
+        conflict_name(&first, "Lap", t, 2, 250).unwrap(),
+        "p6 (conflict Lap, 2026-11-25 14.03.28 2)"
+    );
+    let numbered = "f4 (conflict Lap, 2026-11-25 09.03.22 2).txt";
+    assert_eq!(
+        conflict_name(numbered, "Desk", t, 1, 250).unwrap(),
+        "f4 (conflict Desk, 2026-11-25 14.03.28).txt"
+    );
+    // A bracket of the person's own is no marker, and a marker of
+    // another word is left where it is.
+    assert_eq!(
+        conflict_name("notes (conflict of interest) v2.txt", "Lap", t, 1, 250).unwrap(),
+        "notes (conflict of interest) v2 (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+    assert_eq!(
+        conflict_name("a (swap Lap, 2026-11-25 14.03.28).txt", "Lap", t, 1, 250).unwrap(),
+        "a (swap Lap, 2026-11-25 14.03.28) (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+}
+
+/// review-core7, finding 3: a marker is only what the engine's own
+/// format wrote in full. A device label with a bracket in it is
+/// recognised (no marker inside a marker, no `.28)` read as an
+/// extension), and a name of the person's own that ends in
+/// ` (conflict ...)` keeps their words.
+#[test]
+fn a_marker_is_only_what_the_engine_wrote_in_full() {
+    let t = 1_795_615_408; // 2026-11-25 14:03:28 UTC
+    let label = "Laptop (work)";
+    let first = conflict_name("p6", label, t, 1, 250).unwrap();
+    assert_eq!(first, "p6 (conflict Laptop (work), 2026-11-25 14.03.28)");
+    assert_eq!(
+        conflict_name(&first, label, t, 2, 250).unwrap(),
+        "p6 (conflict Laptop (work), 2026-11-25 14.03.28 2)"
+    );
+    assert_eq!(
+        conflict_name(
+            "f (conflict MacBook Pro (2), 2026-11-25 09.03.22 3).txt",
+            "Lap",
+            t,
+            1,
+            250
+        )
+        .unwrap(),
+        "f (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+    // The person's own words are kept whole.
+    assert_eq!(
+        conflict_name("Meeting (conflict with Bob).txt", "Lap", t, 1, 250).unwrap(),
+        "Meeting (conflict with Bob) (conflict Lap, 2026-11-25 14.03.28).txt"
+    );
+    assert_eq!(
+        conflict_name("Plans (conflict zone)", "Lap", t, 1, 250).unwrap(),
+        "Plans (conflict zone) (conflict Lap, 2026-11-25 14.03.28)"
+    );
+    // Nearly a marker is not one: no label, a time of another shape, a
+    // number that is not one, no comma.
+    for own in [
+        "a (conflict , 2026-11-25 14.03.28)",
+        "a (conflict Lap, 2026-11-25 14:03:28)",
+        "a (conflict Lap, 2026-11-25 14.03.28 x)",
+        "a (conflict Lap 2026-11-25 14.03.28)",
+    ] {
+        assert_eq!(super::strip_marker(own, "conflict"), None, "{own}");
+    }
+    assert_eq!(
+        conflict_name("a (conflict Lap, 2026-11-25 14:03:28)", "Lap", t, 1, 250).unwrap(),
+        "a (conflict Lap, 2026-11-25 14:03:28) (conflict Lap, 2026-11-25 14.03.28)"
+    );
+}
+
+/// R53's transient name: 3.5.1's form with `swap`; a folder's whole
+/// name is the stem, a file keeps its extension after the marker.
+#[test]
+fn swap_names_follow_the_plan() {
+    let t = 1_795_615_402; // 2026-11-25 14:03:22 UTC
+    assert_eq!(
+        swap_name("Photos.2024", false, "Daniels-Laptop", t, 1, 250).unwrap(),
+        "Photos.2024 (swap Daniels-Laptop, 2026-11-25 14.03.22)"
+    );
+    assert_eq!(
+        swap_name("Budget.xlsx", true, "Daniels-Laptop", t, 2, 250).unwrap(),
+        "Budget (swap Daniels-Laptop, 2026-11-25 14.03.22 2).xlsx"
+    );
+    let long = "x".repeat(300);
+    let c = swap_name(&long, false, "dev", t, 1, 250).unwrap();
+    assert!(c.len() <= 250);
+    assert!(c.ends_with("(swap dev, 2026-11-25 14.03.22)"));
+}
+
 #[test]
 fn device_names_are_cleaned() {
     assert_eq!(device_label("Dan's:Laptop?"), "Dan'sLaptop");
@@ -321,4 +422,108 @@ proptest! {
         }
         prop_assert_ne!(key_of_str(&c, &VolumeRules::MACOS), key_of_str(&s, &VolumeRules::MACOS));
     }
+}
+
+/// The quick path for ASCII names answers as the key comparison does, on
+/// every kind of volume.
+#[test]
+fn engine_names_by_the_quick_path_and_by_the_key_agree() {
+    let names = [
+        ".hearthsync",
+        ".HearthSync",
+        ".hearthsync2",
+        "x.hearthtmp",
+        "X.HEARTHTMP",
+        ".hearthtmp",
+        "hearthtmp",
+        "a.hearthtmp.txt",
+        "report.txt",
+        "",
+        "p",
+        "\u{17f}.hearthtmp",
+        "x.hearth\u{17f}ync",
+        ".hearth\u{17f}ync",
+    ];
+    for rules in [VolumeRules::LINUX, VolumeRules::MACOS, VolumeRules::WINDOWS] {
+        let quick = EngineNames::new(&rules);
+        for name in names {
+            for at_root in [true, false] {
+                let key = key_of_str(name, &rules).0;
+                let by_key = (at_root && key == key_of_str(ENGINE_DIR, &rules).0)
+                    || key.ends_with(&key_of_str(TEMP_SUFFIX, &rules).0);
+                assert_eq!(
+                    quick.matches(name, at_root),
+                    by_key,
+                    "{name:?} at_root {at_root} {rules:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The engine's moving names are exactly its parking names and the middle
+/// names of its two-step renames; anything else is not one, however close.
+#[test]
+fn moving_names_are_exactly_the_engines_own() {
+    assert_eq!(parking_name(crate::ids::NodeId(3)), ".3.moving.hearthtmp");
+    assert!(is_moving_name(".3.moving.hearthtmp"));
+    assert!(is_moving_name(".op12.hearthtmp"));
+    for name in [
+        "3.moving.hearthtmp",
+        "..moving.hearthtmp",
+        ".x.moving.hearthtmp",
+        ".op.hearthtmp",
+        ".opx.hearthtmp",
+        ".3.moving.HEARTHTMP",
+        ".report.op12.hearthtmp",
+        "x.hearthtmp",
+        ".hearthtmp",
+    ] {
+        assert!(!is_moving_name(name), "{name:?}");
+    }
+}
+
+/// R7 and finding 19 (review b366666, S1): `fold_char` is exactly Unicode
+/// simple case folding, the mappings of status C and S of CaseFolding.txt
+/// of the version docs/decisions.md names (18.0.0, the pinned compiler's
+/// tables), and the identity for every other scalar value. The file is
+/// kept in the repository as published (crates/core/data), so the table
+/// can never drift from the one it is named after.
+#[test]
+fn fold_char_is_the_simple_case_folding_of_the_named_unicode_version() {
+    let data = include_str!("../../data/CaseFolding-18.0.0.txt");
+    assert!(data.starts_with("# CaseFolding-18.0.0.txt"));
+    assert_eq!(
+        char::UNICODE_VERSION,
+        (18, 0, 0),
+        "the version the keys are built on"
+    );
+    let mut simple = std::collections::BTreeMap::new();
+    for line in data.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(';').map(str::trim).collect();
+        let (code, status, mapping) = (fields[0], fields[1], fields[2]);
+        if status != "C" && status != "S" {
+            continue;
+        }
+        let from = char::from_u32(u32::from_str_radix(code, 16).expect("hex")).expect("a char");
+        let to = char::from_u32(u32::from_str_radix(mapping, 16).expect("hex")).expect("a char");
+        simple.insert(from, to);
+    }
+    let differ: Vec<String> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .filter(|c| fold_char(*c) != simple.get(c).copied().unwrap_or(*c))
+        .map(|c| {
+            format!(
+                "U+{:04X}: {:04X} not {:04X}",
+                c as u32,
+                fold_char(c) as u32,
+                simple.get(&c).copied().unwrap_or(c) as u32
+            )
+        })
+        .collect();
+    assert!(differ.is_empty(), "{} differ: {differ:?}", differ.len());
 }

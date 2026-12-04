@@ -10,34 +10,60 @@
 //!
 //! The work, in the order a step looks for it:
 //!
-//! 1. Start: Hearth's hello and instance check, the root guard, recovery
-//!    of operations a crash interrupted (docs/sync.md 3.10, 3.11).
-//! 2. Hearth's side: the mounts list, listings, feed pages (contract 6).
-//! 3. The disk's side: one folder scanned or one file hashed (3.3).
-//! 4. Planning, only when every mount is caught up and no scan is half
+//! 1. Start: the root guard, recovery of operations a crash interrupted,
+//!    the replaced files still waiting for their check, then Hearth's
+//!    hello and instance check (docs/sync.md 3.10, 3.11; R24).
+//! 2. A replaced file waiting for its check (3.7 step 5): before anything
+//!    else, a request included (R24).
+//! 3. Hearth's side: the mounts list, listings, feed pages (contract 6).
+//! 4. The disk's side: one folder scanned or one file hashed (3.3).
+//! 5. Planning, only when every mount is caught up and no scan is half
 //!    done (contract 6.6 rule 7): a pass over dirty nodes (3.5).
-//! 5. One step of one operation, chosen by the scheduler (3.6, 3.7).
-//! 6. Otherwise idle, with the next timer.
+//! 6. One step of one operation, chosen by the scheduler (3.6, 3.7).
+//! 7. Otherwise idle, with the next timer.
+//!
+//! What is always true between two steps, and what a host may rely on:
+//!
+//! - Everything learnt is in the store; what is kept in memory (queues,
+//!   timers, backoffs, the holds of R31 and R35) is rebuilt or harmlessly
+//!   lost at the next start.
+//! - A settled engine (`Idle`, nothing listed as waiting) makes no request
+//!   but the wait (R25). A network change starts a new wait and nothing
+//!   else.
+//! - Every timer (backoff, retry, quiet period, periodic timer) is a
+//!   moment on the engine's own timeline, which moves with the machine's
+//!   elapsed time (`timeline`): a wall clock set back or forward neither
+//!   strands nor hurries one (E65). The times a host is given (`wake_at`,
+//!   `until_ns`, `retry_at_ns`, an operation's `next_try`) are wall
+//!   moments, converted from the timeline at the latest reading.
+//!
+//! docs/core-design.md, "What a host must do", is the host's side of this.
 
+mod choose;
+mod durable;
 mod exec;
+mod noting;
 mod overlay;
 mod plan_pass;
 mod remote_sync;
 mod scan;
 mod startup;
+mod timeline;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::config::{Config, ConfigError};
 use crate::env::Env;
-use crate::ids::{ConflictId, HeldId, MountId, NodeId, OpId, RemoteId};
+use crate::ids::{ConflictId, MountId, NodeId, OpId, RecoveredId, RemoteId};
 use crate::ignore::IgnoreRules;
 use crate::names::{LocalPath, device_label};
 use crate::observe::{MassChangeView, Observation};
 use crate::remote::Hello;
 use crate::store::{Batch, MetaKey, Store, StoreError, Write};
-use crate::tree::{ConflictRow, ProblemKind, ProblemRow, Subject};
+use crate::tree::{
+    ConflictRow, LocalRow, OpKind, OpRow, OpState, ProblemKind, ProblemRow, Subject,
+};
 
 /// What one step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +72,10 @@ pub enum StepOutcome {
     Worked,
     /// Nothing to do until an event, Hearth's wait, or `wake_at` (ns).
     Idle {
-        /// The next timer, if any.
+        /// The next timer, if any, as a wall moment on the `Clock` (the
+        /// timer's delay from the clock's present reading): a host that
+        /// sleeps to it with a clock set meanwhile wakes early or late,
+        /// and the engine's own timers are not moved by that.
         wake_at: Option<i64>,
     },
     /// A guard stopped syncing; nothing changes until it is resolved.
@@ -73,12 +102,61 @@ pub enum PauseReason {
     SignedOut(String),
     /// Hearth refused this client version (`client_refused`).
     ClientRefused(String),
+    /// Hearth answered 403 `forbidden` to a request of the whole root
+    /// (hello, the mounts, the feed, the wait): these credentials do not
+    /// open the sync API, as a guest's do not (sync-api.md 14.1, 3.5).
+    /// Hearth's message is kept, to be shown. `resume()` once the person
+    /// has connected the device with an account of their own.
+    Forbidden(String),
     /// Hearth speaks no contract version this engine speaks.
     ApiVersion,
-    /// The disk is too full for the next download.
-    DiskFull,
-    /// Hearth lists no home mount, so the sync root has no counterpart.
-    NoHomeMount,
+    /// The engine's temporary folder (`.hearthsync/tmp`) cannot be read
+    /// at a start, with the system's words (finding 10). What an earlier
+    /// life left there may be the person's replaced, unexamined file, and
+    /// a new download or removal would meet it under its own temporary
+    /// name; so nothing is synced until the folder can be read and what it
+    /// holds is taken in. `resume()` after the cause is fixed.
+    TempFolderUnreadable(String),
+}
+
+/// What `Engine::wait_remote` came to: what the host does next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// Hearth answered (or the host ended the wait early with an empty
+    /// answer). With `news`, the engine has something to read: step it.
+    /// Without, nothing is new: step once (timers may be due), and wait
+    /// again when the engine is idle again.
+    Answered {
+        /// A mount or the mounts list was named as changed.
+        news: bool,
+    },
+    /// No request was sent, because the engine is not at the point of
+    /// waiting (it has not finished starting and its hello backs off, it
+    /// follows no mount yet, or a replaced file's check waits for its
+    /// retry, R24). The host sleeps until the `wake_at` that `Idle` gave
+    /// (or an event), then steps: stepping at once would answer `Idle`
+    /// again and spin.
+    NotAsked,
+    /// No request was sent, because an earlier request failed and its
+    /// retry time has not come. The host sleeps until `until_ns` (or an
+    /// event, or the time `Idle` gave), then steps. It must not call
+    /// `wait_remote` again before that: nothing would be sent.
+    BackingOff {
+        /// When Hearth may be asked again (a wall moment on the `Clock`,
+        /// as `Idle`'s `wake_at` is).
+        until_ns: i64,
+    },
+    /// The request was sent and got no answer, or one that says "later"
+    /// (a lost connection, 429, 5xx). The engine backs off: the host
+    /// sleeps until `retry_at_ns` (or an event), then steps.
+    Unreachable {
+        /// When Hearth may be asked again (a wall moment on the `Clock`,
+        /// as `Idle`'s `wake_at` is).
+        retry_at_ns: i64,
+    },
+    /// The engine is paused (it was before, or the answer stopped it): the
+    /// host shows the reason and waits for the person.
+    Paused(PauseReason),
 }
 
 /// Something the host saw happen outside.
@@ -92,7 +170,9 @@ pub enum Event {
     WatcherOverflow,
     /// The event stream or a push says Hearth has news.
     RemoteHint,
-    /// The network came back or changed: retry what waits for it now.
+    /// The network came back or changed: every request that backs off is
+    /// tried now. It reads nothing by itself (R25): the host ends its open
+    /// wait and starts a new one, and only that wait tells of news.
     NetworkChanged,
 }
 
@@ -123,12 +203,21 @@ impl std::error::Error for EngineError {}
 /// Shorthand for engine results.
 pub type EngineResult<T> = Result<T, EngineError>;
 
-/// The start-up stages, in order.
+/// The start-up stages, in order. Everything before `Hello` touches only
+/// the disk and the store: a replaced file waiting for its check after a
+/// crash is examined before the first request (R24 (d)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
-    Hello,
+    /// The root guard (3.11) and the id counters.
     Root,
+    /// The journal after a crash (3.10).
     Recover,
+    /// Downloads caught between their swap and its check (3.7 steps 4 and
+    /// 5) finished, one durable step at a time.
+    Window,
+    /// Hearth's hello and the instance check.
+    Hello,
+    /// Syncing.
     Running,
 }
 
@@ -138,11 +227,35 @@ enum Stage {
 pub(super) struct Counters {
     pub(super) node: u64,
     op: u64,
-    held: u64,
+    recovered: u64,
     conflict: u64,
     round: u64,
     generation: u64,
     pub(super) changed: bool,
+}
+
+/// A mount whose storage Hearth said is down (503 `unavailable` naming it:
+/// sync-api.md 4 and 14.1, R31). Its operations and feed reads are held
+/// back together until `until_ns`, then one is tried; a second refusal
+/// holds them again for longer. Kept in memory: after a restart the first
+/// refusal sets it again.
+#[derive(Clone, Copy, Debug)]
+struct MountHold {
+    until_ns: i64,
+    attempt: u32,
+    /// The refusal came for a read of the mount's feed or tree (and not
+    /// for an operation): the next such read that is answered ends it.
+    by_feed: bool,
+}
+
+/// A 404 for an entry the engine holds, waiting for the feed to explain
+/// it (sync-api.md 6.6 rules 8 and 9, R22). `held` is every held entry the
+/// refused request named, with the number held then.
+#[derive(Clone, Debug)]
+struct Unexplained {
+    mount: MountId,
+    round: u64,
+    held: Vec<(RemoteId, u64)>,
 }
 
 /// The state of an upload kept only in memory (rebuilt from Hearth's
@@ -158,8 +271,12 @@ struct OpRuntime {
 }
 
 /// One sync root's engine.
+// Independent switches of the engine's state, each said at its field.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Engine<S: Store> {
     store: S,
+    /// Which committed batches are durable yet (`durable`).
+    durability: durable::Durability,
     cfg: Config,
     device: String,
     ignore: IgnoreRules,
@@ -171,34 +288,168 @@ pub struct Engine<S: Store> {
     // Hearth's side.
     mounts_stale: bool,
     wake: BTreeSet<MountId>,
-    folder_lists: BTreeMap<(MountId, RemoteId), Option<String>>,
     remote_retry_at: Option<i64>,
     remote_attempt: u32,
+    /// The last `/sync/ack` of each mount: the cursor it named and when it
+    /// was sent (6.7: after a batch, at most once a minute per mount). In
+    /// memory: after a restart each mount's cursor is told once more.
+    acked: BTreeMap<MountId, remote_sync::Acked>,
+    /// Mounts whose storage is down (R31).
+    mount_holds: BTreeMap<MountId, MountHold>,
+    /// Owners whose quota a 507 said is used up: uploads that count
+    /// against one wait, listed, until the slow timer tries one again or
+    /// an upload for that owner succeeds (sync-api.md 14.2, R35). Compared
+    /// for equality only.
+    quota_full: BTreeSet<String>,
+    /// Items refused for a lock whose end Hearth gave (`details.lock.
+    /// until`), with that end on the clock: each is planned once more then
+    /// (R46: "once more at a lock's until"), and forgotten. In memory: the
+    /// slow timer still tries them after a restart.
+    lock_ends: BTreeMap<NodeId, i64>,
+    /// 404s for held entries that the feed has not explained yet (R22).
+    unexplained: Vec<Unexplained>,
     // The disk's side.
     scan_queue: BTreeMap<NodeId, bool>,
     full_scan_wanted: bool,
-    missing: BTreeSet<NodeId>,
+    /// Items a read found gone from their folder, not yet confirmed gone
+    /// (`scan::Missing` says when they are).
+    missing: BTreeMap<NodeId, scan::Missing>,
+    /// Full scans begun since the start, numbered from 1.
+    full_scans_begun: u64,
+    /// The number of the full scan under way, if one is.
+    full_scan_running: Option<u64>,
+    /// The number of the last full scan that read every folder.
+    full_scans_done: u64,
     hash_queue: BTreeSet<NodeId>,
+    /// Folders the disk refused to list (not for a missing root), with
+    /// whether the read was to go through everything below: listed, and
+    /// read again on the slow timer or a hint, so a change inside them
+    /// is not lost with the hint (E21). Rebuilt by a start's full scan.
+    unread: BTreeMap<NodeId, bool>,
+    /// Files the system refused the engine reading (E22): listed, and
+    /// read again on the slow timer or a read of their folder. Rebuilt
+    /// by a start's full scan, which reads every file with no hash.
+    refused_reads: BTreeSet<NodeId>,
+    /// Steps of a node in a row that the disk refused because another
+    /// program holds the item open (3.10's "in use"), for the listing at
+    /// the second (`exec::IN_USE_BEFORE_LISTING`). In memory, as the hash
+    /// mismatches are: a restart costs one more try.
+    in_use: BTreeMap<NodeId, u32>,
     hash_tries: BTreeMap<NodeId, u32>,
     absent_roots: BTreeSet<NodeId>,
+    /// Transfers whose bytes did not hash to what they should, per node:
+    /// what was being moved and how often in a row (`exec::Mismatch`).
+    /// In memory: after a restart the count starts again, which costs at
+    /// most a few more transfers before the item is listed.
+    mismatches: BTreeMap<NodeId, exec::Mismatch>,
+    /// The last request of a node that Hearth refused for the state it
+    /// assumed (412, 404, 409, 422, 423: E23). The same request is not
+    /// sent again before the entry is read. Those of nodes with an entry
+    /// are kept in the store too (`MetaKey::RefusedEntries`, written by
+    /// `commit` whenever the set changes), and a start reads them back as
+    /// holds on every write of the node: a feed that brings no news of the
+    /// entry (an answer that cannot be true) must not let a restart send
+    /// the request again unread (review 2026-11-29 delta, F3).
+    refused: BTreeMap<NodeId, exec::Refused>,
+    /// `MetaKey::RefusedEntries` as the store holds it (or will, once the
+    /// batches applied are durable).
+    refused_stored: String,
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
+    /// The names of the items the ignore rules leave out, per folder, by
+    /// their key under the volume's rules. An ignored item holds its name
+    /// on the disk like any other (R42: "ignored or not"), so the planner
+    /// reads these where it asks whether a name is free. In memory: a
+    /// start reads every folder before anything there is placed, and a
+    /// placement that meets one unknown fails `Exists` and reads again.
+    ignored_names: BTreeMap<NodeId, BTreeMap<crate::names::NameKey, String>>,
     // Planning and operations.
     with_problem: BTreeSet<NodeId>,
+    /// Nodes listed as a name clash, each with the node that holds the
+    /// name: when the holder changes or goes, they are planned again at
+    /// once (rebuilt at a start, when every listed node is planned again).
+    blocked_on: BTreeMap<NodeId, NodeId>,
     refused_moves: BTreeSet<NodeId>,
     orphan_temps_pending: bool,
+    /// Items found under one of the engine's moving names that no node or
+    /// operation names (`names::is_moving_name`): a person's item a crash
+    /// and a lost database left between two places. Each goes to
+    /// `.hearthsync/recovered/` (`recover_stray_moving`). In memory: a
+    /// start reads every folder and finds them again.
+    stray_moving: BTreeSet<LocalPath>,
+    /// When a failed adoption of orphan temps is tried again.
+    orphan_retry_ns: Option<i64>,
+    /// Failed adoptions of orphan temps so far, for the backoff.
+    orphan_attempt: u32,
     split_deletes: BTreeSet<NodeId>,
+    /// Nodes whose entry the planner split off to a node of its own, still
+    /// current on Hearth under a name this device leaves out (R21 part 2):
+    /// a removal of such a node's synced file may be unlinked where a
+    /// current file on Hearth holds the content (E34), as Hearth reported
+    /// no removal. In memory: forgotten in a restart, the file goes to the
+    /// computer's trash instead, the safe side (`a_current_file_may_keep_it`).
+    split_off: BTreeSet<NodeId>,
+    /// Upload sessions whose abort Hearth has answered, waiting for a feed
+    /// round before the operation is settled (`step_abort`, E74): the abort
+    /// is not asked again. In memory: a restart asks once more, which
+    /// Hearth answers 204 (10.6).
+    aborts_answered: BTreeSet<OpId>,
     runtime: BTreeMap<OpId, OpRuntime>,
+    /// Members of a circle whose last carrying through Hearth was refused
+    /// at their move (R53 point 3): in that circle, one of them steps aside
+    /// first next time. In memory: after a restart the engine's own choice
+    /// (the lowest node) is as good, only possibly one round slower.
+    swap_refused: BTreeSet<NodeId>,
+    /// The first refusal of a `SwapRemote` that is going back, to be
+    /// handled as a single move's once every answered move is undone (R53
+    /// point 4). In memory: after a restart the members are planned again
+    /// instead, which finds the refusal again if its cause stands.
+    swap_refusal: BTreeMap<OpId, exec::SwapRefusal>,
+    /// Why an upload now aborting its session was given up, when it is to
+    /// be listed after the abort (R26). In memory: after a restart the
+    /// node is planned again instead, and listed again if the cause stands.
+    after_abort: BTreeMap<OpId, (ProblemKind, String)>,
+    /// One-request uploads that may have reached Hearth and whose file
+    /// changed since, with the feed round at which each began to wait
+    /// for the feed to say what Hearth holds (`settle_own_upload`).
+    awaiting_echo: BTreeMap<OpId, u64>,
     mass_approved: Option<u64>,
+    /// The dirty nodes past an operations budget were counted for the
+    /// mass-change guard in this counting period (`plan_pass`). In memory:
+    /// a start counts ahead once more, which counts nothing twice.
+    mass_counted_ahead: bool,
+    /// How many dirty marks the engine's batches have written, for telling
+    /// news that marked nodes dirty (`news_counts_ahead_again`).
+    dirty_marks: usize,
     // Timers.
     next_rescan_ns: Option<i64>,
     next_problem_retry_ns: Option<i64>,
+    /// The earliest time an item listed for a lock, a full quota or a scan
+    /// (`waits_for_the_slow_retry`) comes due for its slow retry, when the
+    /// slow timer last fired before it was due: R46 allows each such item
+    /// one write per period, counted from its last refusal (the listing's
+    /// `last_ns`), so the timer's tick alone never sends one sooner. In
+    /// memory: a start sets it again from the listings (G9).
+    next_slow_retry_ns: Option<i64>,
+    /// When free space is measured again for the items listed as waiting
+    /// for space (`ProblemKind::NoSpace`); none while nothing waits. In
+    /// memory: a start plans every listed item again, which measures.
+    next_space_check_ns: Option<i64>,
+    /// The clock every timer above is read on (`timeline`).
+    timeline: timeline::Timeline,
+    /// A network change was reported: operations that back off are tried
+    /// at the next step.
+    retry_ops_now: bool,
 }
 
 impl<S: Store> Engine<S> {
     /// An engine for one sync root over its store. Nothing is read or
     /// written until the first `step`.
+    ///
+    /// # Errors
+    ///
+    /// `Config` when the settings are refused (`Config::validate`).
     pub fn new(store: S, cfg: Config) -> EngineResult<Engine<S>> {
         cfg.validate().map_err(EngineError::Config)?;
         let device = device_label(&cfg.device_name);
@@ -208,31 +459,62 @@ impl<S: Store> Engine<S> {
             cfg,
             device,
             ignore,
-            stage: Stage::Hello,
+            stage: Stage::Root,
             pause: None,
             hello: None,
             ids: Counters::default(),
             root: None,
             mounts_stale: true,
             wake: BTreeSet::new(),
-            folder_lists: BTreeMap::new(),
             remote_retry_at: None,
             remote_attempt: 0,
+            acked: BTreeMap::new(),
+            mount_holds: BTreeMap::new(),
+            quota_full: BTreeSet::new(),
+            lock_ends: BTreeMap::new(),
+            unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
-            missing: BTreeSet::new(),
+            missing: BTreeMap::new(),
+            full_scans_begun: 0,
+            full_scan_running: None,
+            full_scans_done: 0,
             hash_queue: BTreeSet::new(),
+            unread: BTreeMap::new(),
+            refused_reads: BTreeSet::new(),
+            in_use: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             absent_roots: BTreeSet::new(),
+            mismatches: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            refused_stored: String::new(),
             ignored: BTreeMap::new(),
+            ignored_names: BTreeMap::new(),
             with_problem: BTreeSet::new(),
+            durability: durable::Durability::at_start(),
+            blocked_on: BTreeMap::new(),
             refused_moves: BTreeSet::new(),
             orphan_temps_pending: false,
+            stray_moving: BTreeSet::new(),
+            orphan_retry_ns: None,
+            orphan_attempt: 0,
             split_deletes: BTreeSet::new(),
+            split_off: BTreeSet::new(),
+            aborts_answered: BTreeSet::new(),
             runtime: BTreeMap::new(),
+            swap_refused: BTreeSet::new(),
+            swap_refusal: BTreeMap::new(),
+            after_abort: BTreeMap::new(),
+            awaiting_echo: BTreeMap::new(),
             mass_approved: None,
+            mass_counted_ahead: false,
+            dirty_marks: 0,
             next_rescan_ns: None,
             next_problem_retry_ns: None,
+            next_slow_retry_ns: None,
+            next_space_check_ns: None,
+            timeline: timeline::Timeline::default(),
+            retry_ops_now: false,
         })
     }
 
@@ -267,53 +549,111 @@ impl<S: Store> Engine<S> {
                 self.wake_all_mounts();
                 self.remote_retry_at = None;
             }
+            // R25: a network change wakes no mount and reads nothing. What
+            // backs off (Hearth's side, a mount held back, an operation's
+            // retry) is tried now; a settled engine has none of those and
+            // sends only its wait, which the host opens anew and which
+            // answers at once when anything is new (contract 6.7).
             Event::NetworkChanged => {
                 self.remote_retry_at = None;
                 self.remote_attempt = 0;
-                self.wake_all_mounts();
+                self.mount_holds.clear();
+                self.retry_ops_now = true;
             }
         }
     }
 
     /// Does one unit of work (docs/observation.md 1).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn step(&mut self, env: &mut Env<'_>) -> EngineResult<StepOutcome> {
         if let Some(p) = &self.pause {
             return Ok(StepOutcome::Paused(p.clone()));
         }
+        self.retry_ops_now_if_asked(self.timeline.now(env.clock))?;
         let worked = match self.stage {
-            Stage::Hello => self.start_hello(env)?,
             Stage::Root => self.start_root(env)?,
             Stage::Recover => self.start_recover(env)?,
+            Stage::Window => self.start_window(env)?,
+            Stage::Hello => self.start_hello(env)?,
             Stage::Running => self.run(env)?,
         };
+        if worked && self.pause.is_none() {
+            return Ok(StepOutcome::Worked);
+        }
+        if self.pause.is_none() && self.stage == Stage::Running {
+            self.count_ahead_again_if_settled()?;
+        }
+        // Paused or idle, the host may sleep or stop for long: what was
+        // committed is made durable now, not at the next act
+        // (docs/core-design.md, "The durability boundary").
+        self.make_durable()?;
         if let Some(p) = &self.pause {
             return Ok(StepOutcome::Paused(p.clone()));
         }
-        if worked {
-            Ok(StepOutcome::Worked)
-        } else {
-            Ok(StepOutcome::Idle {
-                wake_at: self.next_wake()?,
-            })
+        Ok(StepOutcome::Idle {
+            wake_at: self
+                .next_wake(self.timeline.now(env.clock))?
+                .map(|t| self.timeline.to_wall(t)),
+        })
+    }
+
+    /// R1 with R52 ("the pause comes before the plan's first removal"),
+    /// for every burst of a counting period: news from either side (a feed
+    /// or listing page, a folder read, a hash) that marked nodes dirty may
+    /// bring a new mass change, so the next pass cut at the budget counts
+    /// ahead again. Before, only a settled engine counted ahead again, and
+    /// one item waiting for ever let a later burst be counted pass by pass
+    /// with its removals under way (review 2026-11-29, finding 4).
+    fn news_counts_ahead_again(&mut self, marked_before: usize) {
+        if self.dirty_marks != marked_before {
+            self.mass_counted_ahead = false;
         }
     }
 
     /// One step of the running engine: the first kind of work found.
     fn run(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
-        let now = env.clock.now_ns();
-        self.fire_timers(now)?;
+        let now = self.timeline.now(env.clock);
+        // R24 (b): a replaced file waiting for its check is examined before
+        // any other work, a request included. One whose step the disk
+        // refused waits for its retry, and so does everything else: no
+        // request, scan or other operation comes before its check.
+        match self.window(now)? {
+            startup::Window::Due(op) => {
+                self.run_op(env, op)?;
+                return Ok(true);
+            }
+            startup::Window::Waiting => return Ok(false),
+            startup::Window::Clear => {}
+        }
+        self.fire_timers(now, env)?;
+        if self.next_space_check_ns.is_some_and(|t| t <= now) {
+            self.check_space(env, now)?;
+        }
         let remote_ready = self.remote_retry_at.is_none_or(|t| t <= now);
+        let marked = self.dirty_marks;
         if remote_ready && self.remote_work(env)? {
+            self.news_counts_ahead_again(marked);
             return Ok(true);
         }
         if self.resolve_departed()? {
             return Ok(true);
         }
-        if self.orphan_temps_pending && self.root.is_some() {
+        if self.orphan_temps_pending
+            && self.root.is_some()
+            && self.orphan_retry_ns.is_none_or(|t| t <= now)
+        {
             self.adopt_orphan_temps(env)?;
             return Ok(true);
         }
         if self.root.is_some() && self.scan_work(env)? {
+            self.news_counts_ahead_again(marked);
+            return Ok(true);
+        }
+        if self.root.is_some() && !self.stray_moving.is_empty() {
+            self.recover_stray_moving(env)?;
             return Ok(true);
         }
         if self.ready_to_plan()? && self.plan_pass(env)? {
@@ -325,16 +665,20 @@ impl<S: Store> Engine<S> {
         if self.op_work(env, now)? {
             return Ok(true);
         }
-        if self.purge_held(env, now)? {
-            return Ok(true);
-        }
         Ok(false)
     }
 
     /// The one request an idle engine makes: Hearth's wait over every
-    /// followed mount (contract 6.7). Mounts with news are read on the
-    /// following steps.
-    pub fn wait_remote(&mut self, env: &mut Env<'_>, wait_s: u32) -> EngineResult<()> {
+    /// followed mount (contract 6.7). The host calls it when `step`
+    /// answered `Idle`, and acts on the outcome (docs/core-design.md,
+    /// "What a host must do"). Mounts with news are read on the following
+    /// steps. Nothing is sent while an earlier request's retry time has
+    /// not come, so a host that is offline cannot spin on it.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
+    pub fn wait_remote(&mut self, env: &mut Env<'_>, wait_s: u32) -> EngineResult<WaitOutcome> {
         self.remote_wait(env, wait_s)
     }
 
@@ -352,42 +696,50 @@ impl<S: Store> Engine<S> {
     /// The person confirmed that the new Hearth instance is theirs: what
     /// the engine knew of the old one is forgotten, nothing is deleted on
     /// either side, and everything is compared again by content (I6, I12).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn confirm_new_instance(&mut self) -> EngineResult<()> {
         if let Some(PauseReason::InstanceChanged { now, .. }) = self.pause.clone() {
             self.forget_remote_history(Some(now))?;
+            self.make_durable()?;
             self.pause = None;
-            self.stage = Stage::Hello;
+            self.stage = Stage::Root;
         }
         Ok(())
     }
 
     /// Tries again after a pause whose cause the person or host fixed (the
-    /// disk plugged in again, space freed, signed in again).
+    /// disk plugged in again, signed in again). A full disk is no pause:
+    /// what waits for space is tried again when space is measured
+    /// (`Config::space_check_s`).
     pub fn resume(&mut self) {
         if matches!(
             self.pause,
             Some(
                 PauseReason::RootUnavailable
-                    | PauseReason::DiskFull
                     | PauseReason::SignedOut(_)
                     | PauseReason::ClientRefused(_)
+                    | PauseReason::Forbidden(_)
                     | PauseReason::ApiVersion
-                    | PauseReason::NoHomeMount
+                    | PauseReason::TempFolderUnreadable(_)
             )
         ) {
             self.pause = None;
-            self.stage = Stage::Hello;
+            self.stage = Stage::Root;
         }
     }
 
     /// "Keep in my files" for a mount that left (R6): its folder becomes an
     /// ordinary folder of the person's own files and uploads from then on.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn keep_in_my_files(&mut self, mount: &MountId) -> EngineResult<()> {
         let mounts = self.store.mounts()?;
-        let Some(gone) = mounts
-            .iter()
-            .find(|m| &m.id == mount && !m.selected && m.cursor.is_none())
-        else {
+        let Some(gone) = mounts.iter().find(|m| &m.id == mount && m.has_left()) else {
             return Ok(());
         };
         let Some(home) = mounts.iter().find(|m| m.local_path.is_empty()) else {
@@ -402,7 +754,7 @@ impl<S: Store> Engine<S> {
         b.push(Write::DelProblem(Subject::Node(gone.root_node)));
         b.push(Write::DelMount(gone.id.clone()));
         self.with_problem.remove(&gone.root_node);
-        self.commit(b)?;
+        self.commit_now(b)?;
         self.queue_full_scan();
         Ok(())
     }
@@ -412,7 +764,15 @@ impl<S: Store> Engine<S> {
     /// what the database held of the old root's disk is forgotten, and the
     /// folder is synced as after a lost database (I12): equal contents
     /// adopted, different ones conflict copies, nothing deleted on either
-    /// side because of it.
+    /// side because of it; every mount's folder is made again (E56). The
+    /// journal goes with the old root's disk, but
+    /// for an upload whose session was started: it stays, as `Aborting`,
+    /// until Hearth has answered its abort (R26), so no finish of the old
+    /// root's bytes can land later.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn confirm_replaced_root(&mut self, env: &mut Env<'_>) -> EngineResult<()> {
         if self.pause != Some(PauseReason::RootUnavailable) {
             return Ok(());
@@ -422,16 +782,40 @@ impl<S: Store> Engine<S> {
             env.random.next_u64(),
             env.random.next_u64()
         );
-        let volume = match (env.fs.write_marker(&marker), env.fs.volume()) {
+        let volume = match (
+            self.outside(env)?.fs.write_marker(&marker),
+            self.outside(env)?.fs.volume(),
+        ) {
             (Ok(()), Ok(v)) => v.to_string(),
             _ => return Ok(()),
         };
         let mut b = Vec::new();
         for op in self.store.ops()? {
-            b.push(Write::DelOp(op.id));
+            let uploading = matches!(op.kind, OpKind::Upload | OpKind::UploadNew);
+            if exec::has_session(&op) || (uploading && op.state == OpState::Aborting) {
+                let mut op = op;
+                op.state = OpState::Aborting;
+                op.next_try_ns = None;
+                b.push(Write::PutOp(op));
+            } else {
+                b.push(Write::DelOp(op.id));
+            }
         }
-        // The disk's pictures, deepest first; the bases of everything.
-        if let Some(root) = self.root {
+        // The disk's pictures, deepest first; the bases of everything. The
+        // root's node is the stored one (`MetaKey::RootNode`) when this run
+        // has not read the mounts yet (a start that paused for the root at
+        // once): with `self.root` alone, such a start kept every picture of
+        // the old disk, and a mount's folder among them was then noted gone
+        // from the new one and kept back for good (E56).
+        let root = match self.root {
+            Some(r) => Some(r),
+            None => self
+                .store
+                .meta(MetaKey::RootNode)?
+                .and_then(|v| v.parse().ok())
+                .map(NodeId),
+        };
+        if let Some(root) = root {
             let mut order = Vec::new();
             let mut stack = vec![root];
             while let Some(n) = stack.pop() {
@@ -450,60 +834,136 @@ impl<S: Store> Engine<S> {
         }
         b.push(Write::PutMeta(MetaKey::RootMarker, marker));
         b.push(Write::PutMeta(MetaKey::Volume, volume));
-        self.commit(b)?;
+        self.commit_now(b)?;
         self.runtime.clear();
+        // What the scans noted in memory of the old root's disk goes with
+        // its pictures; the full scan of `Stage::Root` notes the new one.
+        // A mount's folder noted gone (`absent_roots`) was kept back as
+        // "missing on disk, nothing is changed" for good: with no base it
+        // is a folder of Hearth's to make again, as home's are (E56).
+        self.absent_roots.clear();
+        self.missing.clear();
+        self.unread.clear();
+        self.refused_reads.clear();
+        self.in_use.clear();
+        self.hash_tries.clear();
         self.pause = None;
-        self.stage = Stage::Hello;
+        self.stage = Stage::Root;
         Ok(())
     }
 
     /// Stops syncing a folder (3.13): what is on disk and synced leaves
-    /// through the holding area; nothing is deleted on Hearth.
+    /// the device (a current file on Hearth holds it, so it is removed, as
+    /// R52 has it); nothing is deleted on Hearth.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn unselect(&mut self, folder: NodeId) -> EngineResult<()> {
         let mut b = vec![Write::Unselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
             b.push(Write::MarkDirty(n));
         }
-        self.commit(b)
+        self.commit_now(b)
+    }
+
+    /// The person's "Remove" on an item listed `no_trash` (3.7, R52): the
+    /// computer has no trash for it, so sync left it where it was. Its
+    /// removal, or the replace that waited for it, now goes on and unlinks
+    /// what it takes away. Only for an item so listed; the engine never
+    /// chooses this itself. Between steps.
+    ///
+    /// The decision is stored with the hash of the content listed (the
+    /// file at its name, which the trash refused), so it outlives a
+    /// restart, and applies to that content alone: a file that changed
+    /// since is asked about again.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
+    pub fn remove_without_trash(&mut self, node: NodeId) -> EngineResult<()> {
+        let listed = self
+            .store
+            .problems()?
+            .into_iter()
+            .any(|p| p.subject == Subject::Node(node) && p.kind == ProblemKind::NoTrash);
+        let content = self
+            .store
+            .node(node)?
+            .and_then(|r| r.local)
+            .and_then(|l| l.hash);
+        let (true, Some(content)) = (listed, content) else {
+            return Ok(());
+        };
+        // The listing stays until the removal is done (E35): until then the
+        // old file is still at its name and, for a replace, Hearth's new
+        // content still waits, and a judge at any moment must find why.
+        self.commit_now(vec![
+            Write::PutRemovalApproval(node, content),
+            Write::MarkDirty(node),
+        ])
     }
 
     /// Syncs a folder again.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn reselect(&mut self, folder: NodeId) -> EngineResult<()> {
         let mut b = vec![Write::Reselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
             b.push(Write::MarkDirty(n));
         }
-        self.commit(b)?;
+        self.commit_now(b)?;
         self.queue_full_scan();
         Ok(())
     }
 
     /// Syncs a mount Hearth said to ask about (`prompt: ask`), or stops.
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn select_mount(&mut self, mount: &MountId, selected: bool) -> EngineResult<()> {
         let Some(mut m) = self.store.mounts()?.into_iter().find(|m| &m.id == mount) else {
             return Ok(());
         };
         m.selected = selected;
         let root = m.root_node;
-        self.commit(vec![Write::PutMount(m), Write::MarkDirty(root)])?;
+        self.commit_now(vec![Write::PutMount(m), Write::MarkDirty(root)])?;
         self.wake.insert(mount.clone());
         Ok(())
     }
 
     /// Every conflict copy made (I9).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn conflict_copies(&self) -> EngineResult<Vec<ConflictRow>> {
         Ok(self.store.conflicts()?)
     }
 
     /// A snapshot of everything observable (docs/observation.md 2).
+    ///
+    /// # Errors
+    ///
+    /// `Store` when the state database fails; its last committed state stands.
     pub fn observe(&self) -> EngineResult<Observation> {
-        Ok(crate::observe::observe(
+        let mut o = crate::observe::observe(
             &self.store,
             self.phase(),
             &self.absent_roots,
             &self.ignore,
             self.ignored.values().sum(),
-        )?)
+            &self.mount_holds.keys().cloned().collect(),
+        )?;
+        // An operation's next try is kept on the timeline; a status
+        // screen reads a wall moment.
+        for op in &mut o.ops {
+            op.next_try = op.next_try.map(|t| self.timeline.to_wall(t));
+        }
+        Ok(o)
     }
 
     /// The phase for the observation.
@@ -517,6 +977,35 @@ impl<S: Store> Engine<S> {
     }
 
     // ----- shared helpers -----
+
+    /// Drops a node the store no longer has from every set the engine
+    /// keeps in memory, once the batch that removed it is committed. A set
+    /// that still named it would later write for it (a name clash's
+    /// listed node woken by its holder's change is a `MarkDirty`), and the
+    /// store refuses a write for a node it does not have: the engine
+    /// stopped with `dirty mark on missing nN` (the simulator's E20).
+    fn forget_node(&mut self, n: NodeId) {
+        self.blocked_on.remove(&n);
+        self.blocked_on.retain(|_, holder| *holder != n);
+        self.scan_queue.remove(&n);
+        self.missing.remove(&n);
+        self.hash_queue.remove(&n);
+        self.unread.remove(&n);
+        self.refused_reads.remove(&n);
+        self.in_use.remove(&n);
+        self.hash_tries.remove(&n);
+        self.absent_roots.remove(&n);
+        self.ignored.remove(&n);
+        self.ignored_names.remove(&n);
+        self.lock_ends.remove(&n);
+        self.with_problem.remove(&n);
+        self.refused_moves.remove(&n);
+        self.split_deletes.remove(&n);
+        self.split_off.remove(&n);
+        self.mismatches.remove(&n);
+        self.refused.remove(&n);
+        self.swap_refused.remove(&n);
+    }
 
     /// Commits a batch, with the id counters it used, and wakes the nodes
     /// waiting for what it changes: a node marked dirty or removed wakes
@@ -532,13 +1021,33 @@ impl<S: Store> Engine<S> {
                 _ => None,
             })
             .collect();
+        let cleaned: BTreeSet<NodeId> = batch
+            .iter()
+            .filter_map(|w| match w {
+                Write::ClearDirty(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        let listed_clean: BTreeSet<NodeId> = batch
+            .iter()
+            .filter_map(|w| match w {
+                Write::PutProblem(p) => match p.subject {
+                    Subject::Node(n) if cleaned.contains(&n) => Some(n),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
         let mut targets: BTreeSet<NodeId> = BTreeSet::new();
+        let mut changed: BTreeSet<NodeId> = BTreeSet::new();
         for w in &batch {
             match w {
                 Write::MarkDirty(n) => {
                     targets.insert(*n);
+                    changed.insert(*n);
                 }
                 Write::DelNode(n) => {
+                    changed.insert(*n);
                     targets.insert(*n);
                     targets.insert(crate::store::WAIT_ANY);
                 }
@@ -547,10 +1056,21 @@ impl<S: Store> Engine<S> {
                 }
                 // A node listed as a problem will not move: those waiting
                 // for it decide again (they become problems themselves).
-                Write::PutProblem(p) => {
-                    if let crate::tree::Subject::Node(n) = p.subject {
-                        targets.insert(n);
-                    }
+                Write::PutProblem(p) => targets.extend(p.subject.node()),
+                // A node whose own listing ended may move again: the
+                // nodes listed as clashing with its name decide again. A
+                // listing whose only reason is another item's listing
+                // ends when that item's own reason ends (seed 20556: the
+                // folder listed against a file in use stayed listed when
+                // the file was free, and the file was then listed
+                // against it). Since the record of who is listed for
+                // whom outlives the holder's waking (below), the scenes
+                // end the same without this arm (mutant L2 survives):
+                // it is kept for a holder whose listing ends in a pass
+                // that planned the listed node before it.
+                Write::DelProblem(crate::tree::Subject::Node(n)) => {
+                    changed.insert(*n);
+                    targets.insert(*n);
                 }
                 _ => {}
             }
@@ -567,35 +1087,130 @@ impl<S: Store> Engine<S> {
         for t in &targets {
             let mut ws = self.store.waiters_on(*t)?;
             ws.extend(parked.iter().filter(|(_, pt)| pt == t).map(|(n, _)| *n));
+            // Nodes listed as clashing with this one's name look again when
+            // it changed or went: the clash may be over. Not when it was
+            // merely listed itself: two nodes that hold each other's names
+            // would then wake each other for ever.
+            //
+            // The record stays until the listed node is decided again
+            // (`plan_pass` takes it out as it plans the node, and writes it
+            // anew if the node is listed against a holder again): the
+            // pass that decides the two must still know which of them
+            // is listed for the other. Taken out here, a holder that
+            // changed (the person's file, free again and saved once
+            // more) was decided as if the node listed against it could
+            // not sync for a reason of its own, and the two were listed
+            // each for the other for good (the simulator's seed 20556).
+            if changed.contains(t) {
+                ws.extend(
+                    self.blocked_on
+                        .iter()
+                        .filter(|(_, holder)| *holder == t)
+                        .map(|(listed, _)| *listed),
+                );
+            }
             for w in ws {
-                if !removed.contains(&w) {
+                // A node listed and taken off the dirty set by this very
+                // batch does not wake itself.
+                if !removed.contains(&w) && (w != *t || !listed_clean.contains(&w)) {
                     woken.push(Write::MarkDirty(w));
                 }
             }
         }
         batch.extend(woken);
         if self.ids.changed {
-            batch.push(Write::PutMeta(MetaKey::NextNode, self.ids.node.to_string()));
-            batch.push(Write::PutMeta(MetaKey::NextOp, self.ids.op.to_string()));
-            batch.push(Write::PutMeta(MetaKey::NextHeld, self.ids.held.to_string()));
-            batch.push(Write::PutMeta(
-                MetaKey::NextConflict,
-                self.ids.conflict.to_string(),
-            ));
-            batch.push(Write::PutMeta(
-                MetaKey::FeedRound,
-                self.ids.round.to_string(),
-            ));
-            batch.push(Write::PutMeta(
-                MetaKey::NextGeneration,
-                self.ids.generation.to_string(),
-            ));
+            batch.extend(self.counter_writes());
+        }
+        let refused = self.refused_entries();
+        if !batch.is_empty() {
+            batch.extend(self.refused_write(&refused));
         }
         if batch.is_empty() {
             return Ok(());
         }
-        self.store.apply(batch)?;
+        // A node whose local picture is written here was just seen at its
+        // place (a read, or an operation's look after its own move): it is
+        // no longer missing (`placed_nodes` says which writes count). Otherwise the quiet rule would later drop the
+        // picture of a file that is there, and the next read would take it
+        // for a new item beside its own node (review 2026-11-29, finding 1:
+        // a file put back at its name while a read had missed it).
+        let placed = self.placed_nodes(&batch)?;
+        let marks = batch
+            .iter()
+            .filter(|w| matches!(w, Write::MarkDirty(_)))
+            .count();
+        self.apply_batch(batch)?;
         self.ids.changed = false;
+        self.refused_stored = refused;
+        self.dirty_marks = self.dirty_marks.wrapping_add(marks);
+        for n in placed {
+            self.missing.remove(&n);
+        }
+        for n in &removed {
+            self.forget_node(*n);
+        }
+        Ok(())
+    }
+
+    /// The id counters, as the writes that store them with a batch that
+    /// used them.
+    fn counter_writes(&self) -> Vec<Write> {
+        let ids = &self.ids;
+        vec![
+            Write::PutMeta(MetaKey::NextNode, ids.node.to_string()),
+            Write::PutMeta(MetaKey::NextOp, ids.op.to_string()),
+            Write::PutMeta(MetaKey::NextRecovered, ids.recovered.to_string()),
+            Write::PutMeta(MetaKey::NextConflict, ids.conflict.to_string()),
+            Write::PutMeta(MetaKey::FeedRound, ids.round.to_string()),
+            Write::PutMeta(MetaKey::NextGeneration, ids.generation.to_string()),
+        ]
+    }
+
+    /// The refusals of nodes with an entry, as `MetaKey::RefusedEntries`
+    /// stores them.
+    fn refused_entries(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for (n, r) in &self.refused {
+            if let Some(id) = r.remote() {
+                let _ = writeln!(out, "{}\t{}", n.0, id.0);
+            }
+        }
+        out
+    }
+
+    /// The write that brings `MetaKey::RefusedEntries` to `refused`, when
+    /// the store does not hold that already.
+    fn refused_write(&self, refused: &str) -> Option<Write> {
+        if refused == self.refused_stored {
+            return None;
+        }
+        Some(if refused.is_empty() {
+            Write::DelMeta(MetaKey::RefusedEntries)
+        } else {
+            Write::PutMeta(MetaKey::RefusedEntries, refused.to_owned())
+        })
+    }
+
+    /// At a start: the refusals the life before held (`refused`), as holds
+    /// on every write of their nodes until the entry is read.
+    fn load_refused(&mut self) -> EngineResult<()> {
+        let stored = self
+            .store
+            .meta(MetaKey::RefusedEntries)?
+            .unwrap_or_default();
+        self.refused.clear();
+        for line in stored.lines() {
+            let Some((n, id)) = line.split_once('\t') else {
+                continue;
+            };
+            let Ok(n) = n.parse::<u64>() else {
+                continue;
+            };
+            self.refused
+                .insert(NodeId(n), exec::Refused::read_back(RemoteId(id.to_owned())));
+        }
+        self.refused_stored = stored;
         Ok(())
     }
 
@@ -606,7 +1221,7 @@ impl<S: Store> Engine<S> {
         self.ids = Counters {
             node: get(&self.store, MetaKey::NextNode)?,
             op: get(&self.store, MetaKey::NextOp)?,
-            held: get(&self.store, MetaKey::NextHeld)?,
+            recovered: get(&self.store, MetaKey::NextRecovered)?,
             conflict: get(&self.store, MetaKey::NextConflict)?,
             round: get(&self.store, MetaKey::FeedRound)?,
             generation: get(&self.store, MetaKey::NextGeneration)?,
@@ -622,6 +1237,42 @@ impl<S: Store> Engine<S> {
         n
     }
 
+    /// Every node an operation of the journal acts on: each operation's
+    /// node, and every member of a `SwapRemote` (R53 point 3: none is
+    /// planned on its own while the operation is in the journal), but of
+    /// one `Interrupted`, which keeps its first member alone.
+    fn nodes_in_flight(&self, ops: &[OpRow]) -> EngineResult<BTreeSet<NodeId>> {
+        let mut out = BTreeSet::new();
+        for o in ops {
+            out.insert(o.node);
+            if o.kind == OpKind::SwapRemote && o.state != OpState::Interrupted {
+                for m in self.store.swap_members(o.id)? {
+                    out.insert(m.node);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether one node is in flight, as `nodes_in_flight` says of the
+    /// whole journal, read by the store's indexes of the journal's nodes
+    /// and the circles' members (no whole read of the journal).
+    fn in_flight(&self, n: NodeId) -> EngineResult<bool> {
+        if !self.store.ops_of_node(n)?.is_empty() {
+            return Ok(true);
+        }
+        for id in self.store.swaps_holding(n)? {
+            if self
+                .store
+                .op(id)?
+                .is_some_and(|o| o.kind == OpKind::SwapRemote && o.state != OpState::Interrupted)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn alloc_op(&mut self) -> OpId {
         let n = OpId(self.ids.op);
         self.ids.op += 1;
@@ -629,9 +1280,9 @@ impl<S: Store> Engine<S> {
         n
     }
 
-    fn alloc_held(&mut self) -> HeldId {
-        let n = HeldId(self.ids.held);
-        self.ids.held += 1;
+    fn alloc_recovered(&mut self) -> RecoveredId {
+        let n = RecoveredId(self.ids.recovered);
+        self.ids.recovered += 1;
         self.ids.changed = true;
         n
     }
@@ -651,11 +1302,7 @@ impl<S: Store> Engine<S> {
         reason: String,
         now: i64,
     ) -> EngineResult<Write> {
-        let old = self
-            .store
-            .problems()?
-            .into_iter()
-            .find(|p| p.subject == subject);
+        let old = self.store.problem(&subject)?;
         if let Subject::Node(n) = &subject {
             self.with_problem.insert(*n);
         }
@@ -696,42 +1343,195 @@ impl<S: Store> Engine<S> {
         Ok(out)
     }
 
-    /// The earliest timer.
-    fn next_wake(&self) -> EngineResult<Option<i64>> {
+    /// The earliest timer still ahead. A step that answers `Idle` has done
+    /// everything that was due, so a time not after `now` is a timer with
+    /// nothing left behind it (a backoff whose request is no longer
+    /// wanted): naming it would have the host step again for nothing.
+    fn next_wake(&self, now: i64) -> EngineResult<Option<i64>> {
         let mut t: Option<i64> = None;
         let mut take = |v: Option<i64>| {
-            if let Some(v) = v {
+            if let Some(v) = v.filter(|v| *v > now) {
                 t = Some(t.map_or(v, |x| x.min(v)));
             }
         };
         take(self.next_rescan_ns);
         take(self.next_problem_retry_ns);
+        take(self.next_slow_retry_ns);
+        take(self.next_space_check_ns);
+        take(self.next_missing_confirm_ns());
         take(self.remote_retry_at);
-        for op in self.store.ops()? {
-            take(op.next_try_ns);
+        take(self.lock_ends.values().min().copied());
+        if self.orphan_temps_pending {
+            take(self.orphan_retry_ns);
+        }
+        // The journal by its indexes: its earliest retry, and the retry of
+        // each hash mismatch whose download or upload waits to be tried
+        // again (`Planned`); no whole read of the journal.
+        if self.store.op_count()? > 0 || self.wants_feed()? {
+            // A mount held back matters only while something waits for it.
+            for h in self.mount_holds.values() {
+                take(Some(h.until_ns));
+            }
+        }
+        take(self.store.earliest_retry_after(now)?);
+        for (n, m) in &self.mismatches {
+            if self
+                .store
+                .ops_of_node(*n)?
+                .iter()
+                .any(|o| o.state == OpState::Planned)
+            {
+                take(Some(m.retry_at_ns));
+            }
         }
         Ok(t)
     }
 
     /// Timers that came due put their work in the queues.
-    fn fire_timers(&mut self, now: i64) -> EngineResult<()> {
+    fn fire_timers(&mut self, now: i64, env: &mut Env<'_>) -> EngineResult<()> {
         if self.next_rescan_ns.is_some_and(|t| t <= now) {
             self.next_rescan_ns = Some(now + secs(self.cfg.rescan_interval_s));
             self.queue_full_scan();
         }
-        if self.next_problem_retry_ns.is_some_and(|t| t <= now) {
-            self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
+        // R46: the items whose lock was to end by now are tried once more.
+        let ended: Vec<NodeId> = self
+            .lock_ends
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(n, _)| *n)
+            .collect();
+        if !ended.is_empty() {
             let mut b = Vec::new();
-            for p in self.store.problems()? {
-                if let Subject::Node(n) = p.subject
-                    && self.store.node(n)?.is_some()
-                {
+            for n in ended {
+                self.lock_ends.remove(&n);
+                if self.store.node(n)?.is_some() {
                     b.push(Write::MarkDirty(n));
                 }
             }
             self.commit(b)?;
         }
+        let tick = self.next_problem_retry_ns.is_some_and(|t| t <= now);
+        let item_due = self.next_slow_retry_ns.is_some_and(|t| t <= now);
+        if tick {
+            self.next_problem_retry_ns = Some(now + secs(self.cfg.problem_retry_s));
+            // The mass-change counts' quiet periods are read and stored
+            // (R1), so a reboot loses at most one period of quiet time.
+            self.read_quiet_periods(env.clock)?;
+            // The slow timer tries again what waits for a lock or a full
+            // quota, and nothing else (R25): also an upload for owners
+            // whose quota was full (14.2: "until the quota or the usage
+            // changes", which only a write's answer tells). A download or a
+            // removal the disk refused is woken only after a look at its
+            // place on the disk alone finds it open (E39, E47).
+            self.quota_full.clear();
+            self.read_unread_again();
+        }
+        if tick || item_due {
+            let b = self.slow_retries_due(now, tick)?;
+            self.commit(b)?;
+        }
+        if tick {
+            self.wake_denied_writes(env)?;
+        }
         Ok(())
+    }
+
+    /// The dirty marks of the slow timer (R25, R46): at its tick, every
+    /// listed item it tries again; an item listed for a lock, a full quota
+    /// or a scan only once a whole period has passed since its last
+    /// refusal ("each listed item at most once per period of the slow
+    /// timer", counting the write that was refused), the others' due time
+    /// kept in `next_slow_retry_ns`. Between ticks (`tick` false), only
+    /// those that came due. A listing written later than `now` (by an
+    /// earlier run, whose timeline began at a wall clock since set back)
+    /// is due: an early retry costs one request, a late one leaves the
+    /// item waiting.
+    fn slow_retries_due(&mut self, now: i64, tick: bool) -> EngineResult<Batch> {
+        let period = secs(self.cfg.problem_retry_s);
+        let mut next: Option<i64> = None;
+        let mut b = Vec::new();
+        for p in self.store.problems()? {
+            let Subject::Node(n) = p.subject else {
+                continue;
+            };
+            if !p.kind.retried_by_slow_timer() || self.store.node(n)?.is_none() {
+                continue;
+            }
+            if p.kind.waits_for_the_slow_retry() {
+                let due = p.last_ns.saturating_add(period);
+                if due > now && p.last_ns <= now {
+                    next = Some(next.map_or(due, |x| x.min(due)));
+                    continue;
+                }
+            } else if !tick {
+                continue;
+            }
+            b.push(Write::MarkDirty(n));
+        }
+        self.next_slow_retry_ns = next;
+        Ok(b)
+    }
+}
+
+impl<S: Store> Engine<S> {
+    /// Acts on a reported network change (R25): every operation that
+    /// backs off is tried at this step. A clock set back needs nothing
+    /// here: every timer is on the timeline, which no setting of the clock
+    /// moves (`timeline`, E65).
+    fn retry_ops_now_if_asked(&mut self, now: i64) -> EngineResult<()> {
+        if !self.retry_ops_now {
+            return Ok(());
+        }
+        self.retry_ops_now = false;
+        let mut b = Vec::new();
+        for mut op in self.store.ops()? {
+            if op.next_try_ns.is_some_and(|t| t > now) {
+                op.next_try_ns = None;
+                b.push(Write::PutOp(op));
+            }
+        }
+        self.commit(b)
+    }
+}
+
+impl<S: Store> Engine<S> {
+    /// The nodes a batch places on the disk (`Engine::commit`): those whose
+    /// local picture it writes, except a picture that changes nothing but
+    /// the node of the folder above it. That is a merge of that folder
+    /// with Hearth's folder of its name (3.5, creations; R44), bookkeeping
+    /// that sees nothing on the disk: a child the reads hold as missing
+    /// stays missing. Taken as seen, a folder the person had moved and
+    /// then deleted stopped being missing when a restore's resync merged
+    /// the folder it had been in, and was made on Hearth at its new place
+    /// (E71, I8).
+    fn placed_nodes(&self, batch: &Batch) -> EngineResult<Vec<NodeId>> {
+        let mut placed = Vec::new();
+        // Only a missing node's sighting matters, so only a missing node's
+        // picture is read (none on a first sync: review 2026-12-04, note 5,
+        // a store read for every local picture written).
+        for w in batch {
+            let Write::PutLocal(l) = w else {
+                continue;
+            };
+            if !self.missing.contains_key(&l.node) {
+                continue;
+            }
+            let reparented_only =
+                self.store
+                    .node(l.node)?
+                    .and_then(|r| r.local)
+                    .is_some_and(|old| {
+                        old.parent != l.parent
+                            && LocalRow {
+                                parent: l.parent,
+                                ..old
+                            } == *l
+                    });
+            if !reparented_only {
+                placed.push(l.node);
+            }
+        }
+        Ok(placed)
     }
 }
 
