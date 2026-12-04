@@ -1056,6 +1056,69 @@ seeds 0 to 53999 in 27 spans with the coverage gate, determinism pairs
 0, 17000 and 52000), and the "ready for the delta review" entry only on
 an all-clean result. The proof worktree and its two volumes, and the
 worktree and volume used to replay on feaf097, are removed.
+## 2026-12-04 (night): the core author's round on core-fix (review-core7's findings, the simulator's seeds, two merges)
+
+docs/decisions.md has each point in full; this is the list, what ran,
+and what is open.
+
+Done, one commit each with its regression (all in crates/core):
+
+- F2a's branch removed (no state reaches it: 0 hits in 592 tests and
+  20,000 property cases with a panic in its place).
+- Seeds 21031, 21045 and ruling n5: a mount Hearth moves onto the
+  person's folder (empty folder taken; a file or a folder with content
+  listed `mount_place_taken`; the share's folder kept at its old place,
+  listed with Hearth's place, `other_name`; a home folder at the
+  waiting share's old name is the name clash).
+- Seed 20841: an item moved into another mount whose entry Hearth
+  deleted passes to the mount around it when it stays.
+- review-core7 finding 2 (`place_holder`), finding 3 (a conflict marker
+  is only what the engine wrote in full), finding 4 (scenes and reasons
+  for A7b to A11, G5, P1; A8 built as ruled: a held conflict copy goes
+  up beside its entry in the share).
+- Merged: core-fix-mount (9769b8f) and core-fix-conv (23b5852).
+- The folder rule without birth times (the simulator's e61 family,
+  seeds 20802, 20506, 20794): a synced mount's folder is the known one
+  unless it holds something and nothing in it is known by number and
+  content or by name; four limits written in docs/core-design.md, "A
+  folder's identity".
+- Seed 20556: no two items are listed each for the other's listing
+  (`Planner::cannot_sync`; the record of who is listed for whom is one
+  holder per listed node, kept until that node is planned again; a
+  listing's end wakes the nodes listed against it).
+- A folder made where a left share's folder was removed is the
+  person's own (I3): a left mount whose folder is gone is forgotten.
+- Seed 20645: what is listed of a mount's folder is decided again
+  after a mounts answer.
+- Pins, tests only: a synced share kept at its old place syncs its own
+  content (R42/R10); seed 20837 whole.
+
+Mutants (hearth-sync-wt/core-mutants: mutants26.py, apply26.py,
+runm.sh; each alone, the core library's tests). Killed: every mutant of
+the list but those below. Survivors, each with its reason at the code:
+
+| mutant | what it removes | why no test tells |
+| --- | --- | --- |
+| P1a, P2 | halves of `place_holder` | the other half decides the same in every scene built |
+| A9 | `sendable` for a held edit | equivalent where reached |
+| A7b | `last_place_of_a_held_edit`'s second answer | reached by no scene; reason at the code |
+| F1c | the order of two base mounts | the order is not relied on |
+| A8 | the same-mount check in `place_onto_hearth` | needs an item passed to the mount around it that then stands below a hold |
+| AB3, AB5 | either half of `is_a_held_copy_beside_an_entry` | the two together are killed |
+| BK2 | forgetting a listed node's holder as it is planned | needs a later `name_clash` by another route |
+| L2 | waking the nodes listed against an item when its own listing ends | the scenes end the same since the record is kept; reason at the code |
+
+Not covered by a scene: seed 43 (by reading only); the last synced
+folder gone on both sides; an empty folder at a moved mount's place
+when the mount's folder cannot move; a ring of three listings; a pair
+listed for each other from before a restart (the record is memory).
+What listed the person's file first in the simulator's own run of
+20556 is not known from its log.
+
+The test kit could not make seed 20556's first state by an upload cut
+short (about 5,000 worlds tried, none ended listed); the scene uses a
+file a program holds at the first look, which gives the same pair.
+
 ## 2026-12-04: a mount's folder made again under its freed number, and two faults beside it (core-fix-mount, on core-fix 444a9a6)
 
 Built against the contract at Hearth 904d7d83 (the `CONTRACT` pin). A
