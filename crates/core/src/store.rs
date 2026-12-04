@@ -174,7 +174,9 @@ pub enum Write {
     /// Create a node, or move it to another mount.
     PutNode(NodeId, MountId),
     /// Remove a node and every row about it (pictures, dirty mark,
-    /// problems). Operations on it must be removed first.
+    /// problems, the items a mass-change approval carried for it; an item
+    /// of a running count stays, for the count's denominator). Operations
+    /// on it must be removed first.
     DelNode(NodeId),
     /// Insert or replace the remote picture. Fails if another node holds
     /// the same remote id.
@@ -246,12 +248,15 @@ pub enum Write {
     /// (`MassItem`). Such an item is not counted again for the change
     /// approved while that change is still to be carried out (planned
     /// again after a refusal, a restart or a resync), and it is not one of
-    /// the next count's items: it leaves when an operation of its node is
-    /// done (`DelApprovedMassCounted`), and any other change of the same
-    /// file counts afresh (R1, E59).
+    /// the next count's items: it leaves when the operation that covers its
+    /// node is done (`DelApprovedMassCounted`) or its node is forgotten
+    /// (`DelNode`), and any other change of the same file counts afresh
+    /// (R1, E59).
     ApproveMassCounted(MountId, Side),
-    /// An operation of the node is done: the items an approval carried for
-    /// it leave (`ApproveMassCounted`), in every mount and side.
+    /// An operation that covered the node is done (its own, a circle's it
+    /// is a member of, a folder's delete on Hearth that took its entry):
+    /// the items an approval carried for it leave (`ApproveMassCounted`),
+    /// in every mount and side.
     DelApprovedMassCounted(NodeId),
     /// Record the person's Remove of a node listed `no_trash` (3.7, R52):
     /// where the computer has no trash for it, the node's removal or

@@ -193,7 +193,9 @@ fn e59_an_approved_change_planned_again_after_a_restart_is_not_asked_again() {
     );
 }
 
-/// The approved items carried in the store, as (node, kind).
+/// The approved items carried in the store, as (node, kind). The store
+/// reads an item by its node only, so every node id these scenes can have
+/// given is asked (each gives under a hundred and fifty).
 fn approved_items(e: &Engine<MemStore>) -> Vec<(crate::ids::NodeId, Option<crate::tree::OpKind>)> {
     let mut out = Vec::new();
     for m in e.store().mounts().expect("reads") {
@@ -234,6 +236,41 @@ fn e59_a_folder_delete_approved_and_done_leaves_no_approved_item() {
     assert!(run_to_question(&mut w, &mut e).is_none(), "approved once");
     assert_converged(&w, &e);
     assert!(w.remote.read_path(&["d", "f000.txt"]).is_none(), "the folder went");
+    assert_eq!(approved_items(&e), vec![], "no approval left behind");
+}
+
+/// The same for a file whose node outlives the folder's delete: the
+/// person moved it out of the folder before deleting the folder, and the
+/// device learns of the folder it went to only after the approval. The
+/// delete takes its entry with the folder (Hearth's trash keeps it), its
+/// node stays for the file found again, and the approval carries nothing
+/// for it any more: the file is the person's new file where it is.
+#[test]
+fn e59_a_file_found_again_after_its_folders_approved_delete_carries_no_approval() {
+    let (mut w, mut e, _) = many_in_d(5904, 60);
+    for i in 0..20 {
+        w.remote
+            .client_write(&[format!("k{i:02}.txt").as_str()], b"kept");
+    }
+    w.remote.client_write(&["other", "o.txt"], b"o");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    w.fs.rename(&["d", "f000.txt"], &["other", "f000.txt"]);
+    w.fs.remove(&["d"]);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::root()));
+    let v = run_to_question(&mut w, &mut e).expect("R1: the folder's files ask");
+    e.approve_mass_change(v.token);
+    e.notify(Event::FolderChanged(crate::names::LocalPath::from_strs(&[
+        "other",
+    ])));
+    assert!(run_to_question(&mut w, &mut e).is_none(), "approved once");
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.remote.read_path(&["other", "f000.txt"]).as_deref(),
+        Some(&b"f000.txt"[..]),
+        "the moved file is on Hearth where the person put it"
+    );
+    assert!(w.remote.read_path(&["d", "f001.txt"]).is_none(), "the folder went");
     assert_eq!(approved_items(&e), vec![], "no approval left behind");
 }
 

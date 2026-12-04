@@ -730,6 +730,7 @@ pub fn constraints_refuse_whole_batches<S: Store>(make: &dyn Fn() -> S) {
 pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
     let mut s = make();
     s.apply(base_batch()).unwrap();
+    let home = MountId("home".into());
     s.apply(vec![
         Write::MarkDirty(NodeId(4)),
         Write::PutProblem(ProblemRow {
@@ -741,10 +742,25 @@ pub fn removing_a_node_cascades<S: Store>(make: &dyn Fn() -> S) {
             count: 1,
         }),
         Write::PutRemovalApproval(NodeId(4), Hash([1; 32])),
+        // An item an approval carries for the node, and one of a running
+        // count (review 2026-12-04, finding 2).
+        Write::PutMassCounted(home.clone(), Side::Local, NodeId(4), OpKind::DeleteLocal),
+        Write::ApproveMassCounted(home.clone(), Side::Local),
+        Write::PutMassCounted(home.clone(), Side::Remote, NodeId(4), OpKind::DeleteRemote),
         Write::DelNode(NodeId(4)),
     ])
     .unwrap();
     assert_eq!(s.removal_approval(NodeId(4)).unwrap(), None);
+    assert_eq!(
+        s.mass_counted(&home, Side::Local, NodeId(4)).unwrap(),
+        None,
+        "no approval is carried for a forgotten node"
+    );
+    assert_eq!(
+        s.mass_counted_nodes(&home, Side::Remote).unwrap(),
+        vec![NodeId(4)],
+        "a running count keeps its items (the denominator's files that left)"
+    );
     assert!(s.node(NodeId(4)).unwrap().is_none());
     assert!(s.node_by_remote(&RemoteId("r4".into())).unwrap().is_none());
     assert_empty(&s.dirty(None, 10).unwrap());

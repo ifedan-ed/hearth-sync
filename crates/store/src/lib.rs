@@ -288,6 +288,11 @@ impl SqliteStore {
                     "DELETE FROM dirty WHERE node = ?1",
                     "DELETE FROM unselected WHERE node = ?1",
                     "DELETE FROM removal_approval WHERE node = ?1",
+                    // The items an approval carried for it: there is no
+                    // change of a forgotten node left to carry out. The
+                    // count's own items stay (its denominator counts the
+                    // files that left since the counting began).
+                    "DELETE FROM mass_counted WHERE node = ?1 AND approved = 1",
                     "DELETE FROM node WHERE id = ?1",
                 ] {
                     Self::exec(tx, sql, [id])?;
