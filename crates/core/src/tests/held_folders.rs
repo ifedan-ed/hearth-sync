@@ -2419,7 +2419,12 @@ fn rv7_a9_an_edit_moved_into_a_held_folder_by_a_move_the_rights_refuse() {
 /// for the other for good, with `n1.pdf/n3.pdf` `Stuck` behind them.
 #[test]
 fn seed_20556_two_items_are_never_listed_each_for_the_others_listing() {
-    for (seed, read_refused) in [(20_556, true), (20_557, false)] {
+    for (seed, read_refused, saved_again) in [
+        (20_556, true, false),
+        (20_557, false, false),
+        (20_558, true, true),
+        (20_559, false, true),
+    ] {
         let (mut w, mut e) = synced(seed, VolumeRules::LINUX, &[(&["n1.pdf", "n3.pdf"], b"c1")]);
         w.remote.client_write(&["n1.pdf", "n3.pdf"], b"c0");
         w.fs.remove(&["n1.pdf"]);
@@ -2438,10 +2443,23 @@ fn seed_20556_two_items_are_never_listed_each_for_the_others_listing() {
         );
         w.fs.locked.clear();
         w.fs.in_use.clear();
+        // The simulator's own run: the file, free again, is also saved
+        // once more, so it changes while the folder is listed against
+        // it.
+        let mine: &[u8] = if saved_again {
+            w.fs.write(&["n1.pdf"], b"c6");
+            b"c6"
+        } else {
+            b"c5"
+        };
         let period = i64::try_from(e.config().problem_retry_s).expect("small");
         w.clock.advance(period * 1_000_000_000 + 1);
-        look_at_both(&mut w, &mut e);
-        look_at_both(&mut w, &mut e);
+        // Nothing tells the engine to look again (as in the simulator's
+        // run): the slow timer's own retry must end both listings.
+        if saved_again {
+            e.notify(Event::FolderChanged(LocalPath::root()));
+        }
+        settle(&mut w, &mut e);
         assert_empty(&listed(&e));
         assert_eq!(
             w.remote.read_path(&["n1.pdf", "n3.pdf"]).as_deref(),
@@ -2450,7 +2468,7 @@ fn seed_20556_two_items_are_never_listed_each_for_the_others_listing() {
         );
         let copies = conflict_copies(&w);
         assert_eq!(copies.len(), 1, "{copies:?}");
-        assert_eq!(copies.values().next().map(Vec::as_slice), Some(&b"c5"[..]));
+        assert_eq!(copies.values().next().map(Vec::as_slice), Some(mine));
         assert_converged(&w, &e);
     }
 }

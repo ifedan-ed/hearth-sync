@@ -1090,10 +1090,19 @@ impl<S: Store> Engine<S> {
             // it changed or went: the clash may be over. Not when it was
             // merely listed itself: two nodes that hold each other's names
             // would then wake each other for ever.
+            //
+            // The record stays until the listed node is decided again
+            // (`plan_pass` then takes it out, or writes it anew): the
+            // pass that decides the two must still know which of them
+            // is listed for the other. Taken out here, a holder that
+            // changed (the person's file, free again and saved once
+            // more) was decided as if the node listed against it could
+            // not sync for a reason of its own, and the two were listed
+            // each for the other for good (the simulator's seed 20556).
             if changed.contains(t)
-                && let Some(listed) = self.blocked_on.remove(t)
+                && let Some(listed) = self.blocked_on.get(t)
             {
-                ws.extend(listed);
+                ws.extend(listed.iter().copied());
             }
             for w in ws {
                 // A node listed and taken off the dirty set by this very

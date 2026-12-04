@@ -14,7 +14,7 @@ moved another mount, the removed folder's `mount_root_missing` went and
 never came back; `mount_place_taken` on the person's folder stood
 alone. Now the listing is taken away only where there is one, and the
 folder is decided again in the same batch: the planner lists it again
-where its reason stands (`Engine::apply_mounts`, engine/remote_sync.rs).
+where its reason stands (`Engine::refresh_mounts`, engine/remote_sync.rs).
 Regression: `mount_folder_remade::seed_20645_a_removed_mounts_folder_stays_listed_when_another_mount_moves`.
 
 ## 2026-12-04 (night): a known name counts whatever its kind, as the volume compares names (seeds 20506, 20794)
@@ -179,6 +179,21 @@ when that item's own reason ends; no pair may hold each other up.
   (`Write::DelProblem`), the nodes listed as clashing with its name
   decide again. Before, they looked again only when the holder changed
   or went.
+
+- Second part (the simulator's run still ended with the pair on
+  6a9b89f): the record of who is listed against whom (`blocked_on`) was
+  taken out when the holder was marked for deciding again, which the
+  slow timer's retry does too. The pass that then decided both no
+  longer knew the folder was listed for the file, listed the file for
+  the folder, and nothing looked again. The record now stays until the
+  listed node itself is decided again (`Engine::commit`; `plan_pass`
+  takes out a node listed anew or no longer listed). In the kit: the
+  file held by a program at the first look, then free, and nothing but
+  the slow timer's retry; with and without the file saved once more.
+  What listed the file first in the simulator's own run (no program
+  holds it there) is not known from its log; the pair cannot stand
+  whatever it was, as long as each listing is recorded against its
+  holder, which both `cannot sync` listings are (`Planner::clash`).
 
 Regression: `held_folders::seed_20556_two_items_are_never_listed_each_for_the_others_listing`
 (the file unreadable, and held open, at the first look; both fail

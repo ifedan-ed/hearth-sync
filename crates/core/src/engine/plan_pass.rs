@@ -407,7 +407,20 @@ impl<S: Store> Engine<S> {
                 }
                 self.mass_counted_ahead = true;
             }
-            for (n, holder) in planner.take_blockers() {
+            // Who is listed against whom, as this pass decided it: a
+            // node listed anew is recorded against its holder of now
+            // alone, and one whose listing ended against none.
+            let blockers = planner.take_blockers();
+            let decided: BTreeSet<NodeId> = blockers
+                .keys()
+                .copied()
+                .chain(cleared.iter().copied())
+                .collect();
+            self.blocked_on.retain(|_, listed| {
+                listed.retain(|n| !decided.contains(n));
+                !listed.is_empty()
+            });
+            for (n, holder) in blockers {
                 self.blocked_on.entry(holder).or_default().insert(n);
             }
             self.split_off.extend(planner.take_split_off());
