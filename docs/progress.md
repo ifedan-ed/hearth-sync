@@ -420,6 +420,48 @@ fmt --all --check` clean. `--test properties` with its default seeds
 passed before the last two changes (the hold's end, the lints) and was
 not run again. Not run: the release suites, the proof.
 
+## 2026-12-05: a departed folder watched from the telling answer (sync-model, branch model-fix, not merged)
+
+On top of f888e42; docs/model.md, "A departed folder is watched from
+the answer that tells the device".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| R6's watch begins when the device is told | the `told_gone` filter | `sim_21285_a_download_put_in_place_before_the_device_is_told_the_share_left` |
+| a root removed before the mount left leaves no folder behind, also after the hold's end | (shown by `seed_7525_a_removed_mount_folder_leaves_no_departed_folder`, which failed with the first change alone) | that test |
+
+The stand-in now shows the answer that tells a device of a leave as a
+`Mounts` request of its own, ahead of what the device does about it
+(the mutants `i10_takes_a_departed_share_away*` showed the removal a
+step before any answer).
+
+Debug, the test machine, at this commit: lib 110, mutants 57, rulings
+34, regressions 596, all passed; clippy and fmt clean; decision_table
+and replay not run again (nothing of theirs changed).
+
+## 2026-12-05: the pause rule's exception closed; the simulator's seed 21581 and its race scenes (sync-model, branch model-fix, not merged)
+
+On top of c38ebc7; docs/model.md, "Named pause crossings", "A content a
+program wrote over" and "A moved mount's folder deleted at its old
+place".
+
+| Change | Reverted | Fails without it |
+| --- | --- | --- |
+| a named count that was not over is not restarted after an outside event either | the `owed` condition put back | `pause_crossings_an_outside_event_restarts_nothing_that_was_not_over` |
+| the settled outcome retires the content a program's write replaced | the `retire` | `sim_21581_a_content_a_program_wrote_over_is_not_looked_for` |
+
+| the same for a synced content Hearth's entry still held (seed 21463) | `hearth_has_it` | `sim_21463_a_synced_content_a_program_wrote_over_is_an_edit_of_it` |
+| a mount's folder on the disk is known while its synced row has moved ahead of it | `mount_folders` in `removed_mounts` | `race_a_moved_mounts_folder_deleted_at_its_old_place_retires_nothing` |
+
+Run on the test machine at this commit (debug): lib 110, mutants 57,
+rulings 34, decision_table 92, replay 1, regressions 594, all passed;
+clippy `-D warnings` and fmt clean. The property test was not run on
+it.
+
+Seed 21581 was read on the engine's own trace: the simulator's replay
+(`replay <file> --model`) run from a scratch worktree of the
+simulator's branch with this branch's model in it.
+
 ## 2026-12-05 (early): named pause crossings (sync-model, branch model-fix, not merged)
 
 On top of 72f7051. The rule is quoted in docs/model.md, "Named pause

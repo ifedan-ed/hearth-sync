@@ -335,6 +335,10 @@ pub struct History {
     /// share was away and the device not told: the folder removed was a
     /// present mount's to it, and no folder the share left behind (R6).
     removed_untold: BTreeSet<(String, String)>,
+    /// Per (device, mount), the step of a removal in `roots_missing`
+    /// whose hold ended because the device was told the mount left
+    /// (`History::note_told`): the mount left no folder behind there.
+    removed_before_leaving: std::collections::BTreeMap<(String, String), usize>,
     /// Per (device, mount), the step at which the device was last told
     /// that the mount is gone (`told_mounts`): until then its person's
     /// moves of the mount's folder are moves of a present mount's folder,
@@ -715,9 +719,27 @@ impl History {
             .cloned()
             .collect();
         for id in gone {
-            self.roots_missing.remove(&(device.clone(), id.clone()));
-            self.removed_untold.remove(&(device.clone(), id.clone()));
-            self.told_gone.insert((device.clone(), id), self.seen);
+            // (The hold ends; that the folder was removed before the
+            // mount left stays known: it left no folder behind, seed
+            // 7525.)
+            let key = (device.clone(), id);
+            if let Some(missing) = self.roots_missing.remove(&key) {
+                self.removed_before_leaving.insert(key.clone(), missing);
+            }
+            self.told_gone.insert(key, self.seen);
+        }
+        // (A mount the device is told is back starts anew.)
+        let back: Vec<String> = now
+            .iter()
+            .filter(|id| {
+                self.told_mounts
+                    .get(device)
+                    .is_some_and(|m| !m.contains(*id))
+            })
+            .cloned()
+            .collect();
+        for id in back {
+            self.removed_untold.remove(&(device.clone(), id));
         }
         self.told_mounts.insert(device.clone(), now);
     }
@@ -800,6 +822,7 @@ impl History {
             self.synced_folders.retain(|(d, _), _| d != device);
             self.roots_missing.retain(|(d, _), _| d != device);
             self.removed_untold.retain(|(d, _)| d != device);
+            self.removed_before_leaving.retain(|(d, _), _| d != device);
             // (And which folder a mount left behind there: a folder the
             // share took back on its return, still at its place, is after
             // a lost database judged by Q1 as any other; seed 35107. One
@@ -1132,9 +1155,10 @@ impl History {
     ) -> Option<String> {
         self.departed_folder_by_place(device, path, server, volume)
             .filter(|(left, id)| {
-                self.roots_missing
-                    .get(&(device.to_string(), id.clone()))
-                    .is_none_or(|missing| missing > left)
+                [&self.roots_missing, &self.removed_before_leaving]
+                    .iter()
+                    .filter_map(|m| m.get(&(device.to_string(), id.clone())))
+                    .all(|missing| missing > left)
                     && !self
                         .removed_untold
                         .contains(&(device.to_string(), id.clone()))
@@ -1231,6 +1255,16 @@ impl History {
         self.synced_folders
             .get(&(device.to_string(), place.to_string()))
             == Some(&id)
+    }
+
+    /// Whether `device` has been told that mount `id` is gone: the last
+    /// answer it received that carries its mounts did not have it
+    /// (`told_mounts`).
+    #[must_use]
+    pub fn told_gone(&self, device: &str, id: &str) -> bool {
+        self.told_mounts
+            .get(device)
+            .is_some_and(|mounts| !mounts.contains(id))
     }
 
     /// Whether `device`'s person removed the folder it knew as mount
