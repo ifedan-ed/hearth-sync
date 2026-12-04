@@ -884,6 +884,15 @@ on the unmutated tree and keeps each outcome as the baseline; a mutant is
 caught only by a scenario whose outcome differs from the baseline's. The
 results of the last run are in docs/sim-findings.md.
 
+`MUTANT_CARGO` names the command that runs cargo in a copy (the default
+is the copy's `ci/cargo.sh`; `cargo` is plain cargo). The check can be
+shared out: `tools/mutants.py --baseline-to FILE` runs the unmutated
+tree twice and keeps the baseline, `--baseline-from FILE NAME...` runs
+mutants against it, `--list` names them. The workflow
+`.github/workflows/sim-final.yml` (run by hand) does so, one mutant a
+runner, beside a job that runs the rest of the final set and keeps its
+output.
+
 ## Adding a fault
 
 1. Give it a word in `scenario.rs` (`Fault`, the parser, `op_text`; the
@@ -995,8 +1004,14 @@ should know:
 - Mass-change confirmations. The world restarts R1's count only for the
   crossings (mount, side, count) a confirmation answered
   (`Witness::mass_confirmed`). The model's `Event::Confirm` names the
-  device alone; when the model's trace gains the crossings, the adapter
-  fills them from the pause it answered (`answer_pause`).
+  device alone; the crossings are in the snapshot it answers
+  (`devices[name].pause_crossings`, MR2), filled by the adapter
+  (`model::pause_crossings`) from the engine's `Observation::mass_change`,
+  the view of the `PauseReason::MassChange` that `answer_pause` approves:
+  each side in the model's word, each mount by its path on Hearth, an
+  empty list while no mass-change pause stands. A crossing's `items` are
+  the engine's examples, at most ten paths, not every item it counted:
+  the observation carries no more. The model judges by side and mount.
 - Entry ids (R50). Hearth's tree carries every entry's id (the server's
   entry number), and so do the device's view of Hearth (its nodes'
   remote ids) and its synced tree (the id its node last showed: the

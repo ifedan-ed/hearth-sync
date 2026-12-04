@@ -1063,10 +1063,11 @@ fn device_view(
 ///   model's own count has nothing under it, so such a crossing is judged
 ///   by the model's rule on a crossing with no count of its own and never
 ///   passes for home's or another mount's.
-/// - The items: the engine's `examples`, which are the first paths it
-///   counted (ten at most), not every item: the observation offers no
-///   more. The model reads the side and the mount only (its own counts
-///   say which items); the paths are for a person reading the trace.
+/// - The items: NOT every item the engine counted. They are the engine's
+///   `examples`, the first paths it counted, ten at most a crossing; the
+///   observation offers no more, and it is not to be widened for this
+///   (the lead, 2026-12-04). The model judges by the side and the mount
+///   and takes the items as examples (its own counts say which items).
 fn pause_crossings(obs: &Observation, mounts: &[MountDef]) -> Vec<mt::Crossing> {
     let Some(pause) = &obs.mass_change else {
         return Vec::new();
